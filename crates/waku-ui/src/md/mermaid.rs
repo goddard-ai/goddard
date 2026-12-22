@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use gpui::{App, EntityId, Global, RenderImage, SvgRenderer};
+use gpui::{App, DevicePixels, EntityId, Global, RenderImage, Size, SvgRenderer, SvgSize};
 
 // The measured text element uses the same atomic image metrics for both.
 use super::math::{Metrics, Rendered};
@@ -17,21 +17,27 @@ const MAX_PENDING: usize = 128;
 const WORKERS: usize = 2;
 const BATCH_SIZE: usize = 8;
 const MAX_PIXELS: f64 = 2_000_000.0;
+const MAX_SIDE: f64 = 4096.0;
+const WIDTH_BUCKET: f32 = 64.0;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct Key {
     source: Arc<str>,
     font_size: u32,
     scale: u32,
+    pane_width: u32,
     dark: bool,
 }
 
 impl Key {
-    pub fn new(source: Arc<str>, font_size: f32, scale: f32, dark: bool) -> Self {
+    pub fn new(source: Arc<str>, font_size: f32, scale: f32, dark: bool, width: f32) -> Self {
+        // Round up so dragging a pane does not enqueue a different raster at each pixel.
+        let pane_width = (width / WIDTH_BUCKET).ceil() * WIDTH_BUCKET;
         Self {
             source,
             font_size: font_size.clamp(6.0, 96.0).to_bits(),
             scale: scale.clamp(1.0, 3.0).to_bits(),
+            pane_width: pane_width.to_bits(),
             dark,
         }
     }
@@ -237,21 +243,27 @@ fn render(key: &Key, renderer: &SvgRenderer) -> anyhow::Result<Rendered> {
     let dimensions = mermaid_rs_renderer::measure_svg_dimensions(&layout, &config, None);
     let width = dimensions.width as f64;
     let height = dimensions.height as f64;
-    // GPUI supersamples SVGs at 2x in addition to the display's scale factor.
-    let raster_scale = f32::from_bits(key.scale) as f64 * 2.0;
     anyhow::ensure!(
-        width.is_finite()
-            && height.is_finite()
-            && width > 0.0
-            && height > 0.0
-            && width * raster_scale <= 4096.0
-            && height * raster_scale <= 4096.0
-            && width * height * raster_scale * raster_scale <= MAX_PIXELS,
-        "mermaid image limit"
+        width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0,
+        "invalid mermaid dimensions"
+    );
+    let fit = (f32::from_bits(key.pane_width) as f64 / width).min(1.0);
+    let preferred_scale =
+        fit * f32::from_bits(key.scale) as f64 * f64::from(gpui::SMOOTH_SVG_SCALE_FACTOR);
+    let raster_scale = preferred_scale
+        .min(MAX_SIDE / width)
+        .min(MAX_SIDE / height)
+        .min((MAX_PIXELS / (width * height)).sqrt());
+    // Round down to stay within the pixel budget. ExactSize avoids GPUI
+    // applying its own supersampling to the already budgeted dimensions.
+    let raster_size = Size::new(
+        DevicePixels((width * raster_scale).clamp(1.0, MAX_SIDE) as i32),
+        DevicePixels((height * raster_scale).clamp(1.0, MAX_SIDE) as i32),
     );
     let svg = mermaid_rs_renderer::render_svg(&layout, &theme, &config);
     anyhow::ensure!(svg.len() <= 2 * 1024 * 1024, "mermaid svg limit");
-    let image = renderer.render_single_frame(svg.as_bytes(), f32::from_bits(key.scale))?;
+    let svg = renderer.parse_svg(svg.as_bytes())?;
+    let image = renderer.render_parsed(&svg, SvgSize::ExactSize(raster_size))?;
     Ok(Rendered {
         metrics: Metrics {
             width: width as f32,
@@ -278,7 +290,7 @@ mod tests {
         ] {
             for dark in [false, true] {
                 let rendered =
-                    render(&Key::new(source.into(), 14.0, 2.0, dark), &renderer).unwrap();
+                    render(&Key::new(source.into(), 14.0, 2.0, dark, 800.0), &renderer).unwrap();
                 assert!(rendered.metrics.width > 0.0 && rendered.metrics.ascent > 0.0);
                 let bytes = rendered.image.as_bytes(0).unwrap();
                 assert!(bytes.len() <= MAX_PIXELS as usize * 4);
@@ -290,18 +302,52 @@ mod tests {
             "not a diagram".into(),
             "x".repeat(MAX_SOURCE_BYTES + 1),
         ] {
-            assert!(render(&Key::new(source.into(), 14.0, 2.0, false), &renderer).is_err());
+            assert!(render(&Key::new(source.into(), 14.0, 2.0, false, 800.0), &renderer).is_err());
         }
-        let huge = format!("flowchart LR\n A[{}] --> B", "word ".repeat(1000));
-        assert!(render(&Key::new(huge.into(), 14.0, 3.0, false), &renderer).is_err());
+    }
+
+    #[test]
+    fn wide_diagram_uses_pane_width_and_stays_within_the_raster_budget() {
+        let renderer = SvgRenderer::new(
+            Arc::new(()),
+            Arc::new(gpui::TextSystem::new(Arc::new(gpui::NoopTextSystem))),
+        );
+        let mut source = String::from("flowchart TD\n");
+        for index in 0..10 {
+            source.push_str(&format!(
+                "Root --> Module{index}[Module {index} implementation]\n\
+                 Module{index} --> Stage{index}[Process input]\n\
+                 Stage{index} --> Output{index}[Publish result]\n"
+            ));
+        }
+        let source: Arc<str> = source.into();
+        let narrow = render(
+            &Key::new(source.clone(), 14.0, 2.0, false, 320.0),
+            &renderer,
+        )
+        .unwrap();
+        let wide = render(&Key::new(source, 14.0, 2.0, false, 1600.0), &renderer).unwrap();
+        let narrow_bytes = narrow.image.as_bytes(0).unwrap();
+        let wide_bytes = wide.image.as_bytes(0).unwrap();
+        assert!(wide.metrics.width > 1600.0);
+        assert_eq!(narrow.metrics, wide.metrics);
+        assert!(narrow_bytes.len() < wide_bytes.len());
+        assert!(wide_bytes.len() <= MAX_PIXELS as usize * 4);
+        assert!(wide_bytes.chunks_exact(4).any(|pixel| pixel[3] > 0));
     }
 
     #[test]
     fn work_is_deduplicated_bounded_and_failures_are_cached() {
         let mut cache = Cache::default();
-        let key = Key::new("invalid".into(), 14.0, 2.0, false);
+        let key = Key::new("invalid".into(), 14.0, 2.0, false, 800.0);
         let view = EntityId::from(1);
-        let oversized = Key::new("x".repeat(MAX_SOURCE_BYTES + 1).into(), 14.0, 2.0, false);
+        let oversized = Key::new(
+            "x".repeat(MAX_SOURCE_BYTES + 1).into(),
+            14.0,
+            2.0,
+            false,
+            800.0,
+        );
         assert!(cache.request(&oversized, view).is_none());
         assert!(cache.entries.is_empty() && cache.queue.is_empty());
         for _ in 0..1000 {

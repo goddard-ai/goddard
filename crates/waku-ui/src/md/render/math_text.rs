@@ -62,7 +62,6 @@ impl MathData {
 struct LayoutCache {
     style: Option<(f32, f32, f32)>,
     keys: Vec<math::Key>,
-    diagram_key: Option<mermaid::Key>,
     metrics: Vec<Option<math::Metrics>>,
     tokens: Vec<Token>,
     flow: Option<(f32, TextAlign, Rc<Flow>)>,
@@ -438,7 +437,7 @@ struct MathText {
 }
 
 impl Element for MathText {
-    type RequestLayoutState = Vec<Option<Arc<math::Rendered>>>;
+    type RequestLayoutState = Rc<RefCell<Vec<Option<Arc<math::Rendered>>>>>;
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
@@ -453,7 +452,7 @@ impl Element for MathText {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         window: &mut Window,
-        cx: &mut App,
+        _: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let style = window.text_style();
         let font_size = f32::from(style.font_size.to_pixels(window.rem_size()));
@@ -464,57 +463,11 @@ impl Element for MathText {
         );
         let scale = window.scale_factor();
         let data = self.flat.math.as_ref().unwrap();
-        let mut cache = data.cache.borrow_mut();
-        if cache.style != Some((font_size, line_height, scale)) {
-            cache.style = Some((font_size, line_height, scale));
-            cache.diagram_key = data.mermaid.then(|| {
-                mermaid::Key::new(
-                    data.spans[0].latex.clone(),
-                    font_size,
-                    scale,
-                    self.palette.is_dark,
-                )
-            });
-            cache.keys = data
-                .spans
-                .iter()
-                .map(|span| {
-                    math::Key::new(
-                        span.latex.clone(),
-                        span.display,
-                        font_size,
-                        scale,
-                        self.palette.text,
-                    )
-                })
-                .collect();
-            cache.tokens.clear();
-            cache.flow = None;
-            cache.intrinsic_flow = None;
-        }
-        let images = if let Some(key) = &cache.diagram_key {
-            mermaid::request(std::slice::from_ref(key), window.current_view(), cx)
-        } else {
-            math::request(&cache.keys, window.current_view(), cx)
-        };
-        let metrics = images
-            .iter()
-            .map(|image| image.as_ref().map(|image| image.metrics))
-            .collect::<Vec<_>>();
-        if cache.tokens.is_empty() || cache.metrics != metrics {
-            cache.tokens = tokens(
-                &self.flat,
-                &data.spans,
-                &metrics,
-                font_size,
-                line_height,
-                window,
-            );
-            cache.metrics = metrics;
-            cache.flow = None;
-            cache.intrinsic_flow = None;
-        }
-        drop(cache);
+        let view = window.current_view();
+        let dark = self.palette.is_dark;
+        let color = self.palette.text;
+        let images = Rc::new(RefCell::new(Vec::new()));
+        let measured_images = images.clone();
         let flat = self.flat.clone();
         let geometry = self.geometry.clone();
         let alignment = if !data.mermaid && data.spans.len() == 1 && data.spans[0].display {
@@ -522,8 +475,9 @@ impl Element for MathText {
         } else {
             style.text_align
         };
-        let id =
-            window.request_measured_layout(Default::default(), move |known, available, _, _| {
+        let id = window.request_measured_layout(
+            Default::default(),
+            move |known, available, window, cx| {
                 let width = known
                     .width
                     .or(match available.width {
@@ -531,12 +485,57 @@ impl Element for MathText {
                         _ => None,
                     })
                     .map_or(f32::INFINITY, |width| f32::from(width).max(1.0));
-                let mut cache = flat.math.as_ref().unwrap().cache.borrow_mut();
+                let data = flat.math.as_ref().unwrap();
+                let mut cache = data.cache.borrow_mut();
+                if cache.style != Some((font_size, line_height, scale)) {
+                    cache.style = Some((font_size, line_height, scale));
+                    if !data.mermaid {
+                        cache.keys = data
+                            .spans
+                            .iter()
+                            .map(|span| {
+                                math::Key::new(
+                                    span.latex.clone(),
+                                    span.display,
+                                    font_size,
+                                    scale,
+                                    color,
+                                )
+                            })
+                            .collect();
+                    }
+                    cache.tokens.clear();
+                }
+                let images = if data.mermaid {
+                    let key = mermaid::Key::new(
+                        data.spans[0].latex.clone(),
+                        font_size,
+                        scale,
+                        dark,
+                        width,
+                    );
+                    mermaid::request(&[key], view, cx)
+                } else {
+                    math::request(&cache.keys, view, cx)
+                };
+                let metrics = images
+                    .iter()
+                    .map(|image| image.as_ref().map(|image| image.metrics))
+                    .collect::<Vec<_>>();
+                if cache.tokens.is_empty() || cache.metrics != metrics {
+                    cache.tokens =
+                        tokens(&flat, &data.spans, &metrics, font_size, line_height, window);
+                    cache.metrics = metrics;
+                    cache.flow = None;
+                    cache.intrinsic_flow = None;
+                }
+                *measured_images.borrow_mut() = images;
                 let flow = cache.flow(width, line_height, alignment);
                 let size = flow.size;
                 *geometry.0.borrow_mut() = Some((Bounds::new(point(px(0.0), px(0.0)), size), flow));
                 size
-            });
+            },
+        );
         (id, images)
     }
 
@@ -641,6 +640,7 @@ impl Element for MathText {
             }
         }
         if let Some((_, flow)) = self.geometry.0.borrow().as_ref() {
+            let images = images.borrow();
             for fragment in &flow.fragments {
                 let origin = bounds.origin + fragment.origin;
                 match &fragment.token.content {
@@ -655,7 +655,7 @@ impl Element for MathText {
                         );
                     }
                     Content::Formula(index) => {
-                        if let Some(image) = &images[*index] {
+                        if let Some(Some(image)) = images.get(*index) {
                             let image_bounds = Bounds::new(
                                 origin,
                                 size(

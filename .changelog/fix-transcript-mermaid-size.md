@@ -1,0 +1,1 @@
+- Wide Mermaid diagrams in desktop chat now fit the conversation pane instead of falling back to source code.
