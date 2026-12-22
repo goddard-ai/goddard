@@ -1,1 +1,1 @@
-- Press Up in an empty composer to browse saved drafts. Use the arrow keys to select one and Enter to move it into the composer without sending. Find hidden drafts under **View hidden drafts** in the command palette.
+- Press Up in an empty composer to browse saved drafts. Use the arrow keys to select one and Enter to move it into the composer without sending. Find hidden drafts under **View hidden drafts** in the command palette. Press Delete to remove the selected draft and Cmd-Z to bring it back.

@@ -2290,6 +2290,8 @@ daemon.ssh_password_label: パスワードまたはパスフレーズ
 daemon.ssh_password_submit: 接続
 daemon.ssh_password_title: SSH 認証
 drafts.menu.use: 使う
+drafts.delete_selected: 選択した下書きを削除
+drafts.undo_deletion: 下書きの削除を元に戻す
 drafts.no_composer: 下書きを保存できる入力欄がありません
 drafts.nothing_to_save: 入力欄が空です — 保存するものがありません
 drafts.save_action: 下書きを保存

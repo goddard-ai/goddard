@@ -494,6 +494,10 @@ drafts.saved_toast:
   en: Saved to drafts
 drafts.menu.use:
   en: Use
+drafts.delete_selected:
+  en: Delete selected draft
+drafts.undo_deletion:
+  en: Undo draft deletion
 recent_prompts.action:
   en: Restore recent prompt…
 recent_prompts.menu_header:

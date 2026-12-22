@@ -4287,9 +4287,8 @@ pub struct Waku {
     /// Per-project page state kept across page toggles.
     projects_page_states: HashMap<Uuid, projects::ProjectsPageState>,
     draft_picker: Option<saved_drafts::DraftPicker>,
-    /// Drafts whose "Use" is still undoable: each was consumed from the
-    /// list, and ⌘Z puts it back.
-    draft_use_undos: Vec<saved_drafts::DraftUseUndo>,
+    /// Recent draft operations that can be reversed with ⌘Z.
+    draft_undos: Vec<saved_drafts::DraftUndo>,
     boss_ui: boss::BossUi,
     boss_tx: Sender<(waku_client::DaemonKey, waku_client::boss::BossState)>,
     boss_events: Receiver<(waku_client::DaemonKey, waku_client::boss::BossState)>,
@@ -4781,6 +4780,7 @@ pub use push_base::init as init_push_base_dialog_keys;
 pub use reclaim_dialog::init as init_reclaim_dialog_keys;
 pub use reset_credit_dialog::init as init_reset_credit_dialog_keys;
 pub use saved_drafts::init as init_drafts_keys;
+pub(crate) use saved_drafts::{DeleteSavedDraft, UndoDraftDeletion};
 pub use send_file_dialog::init as init_send_file_dialog_keys;
 pub use settings::init as init_settings_keys;
 pub use shortcuts_dialog::init as init_shortcuts_dialog_keys;
@@ -8347,7 +8347,7 @@ impl Waku {
                 last_projects_page_project: None,
                 projects_page_states: HashMap::new(),
                 draft_picker: None,
-                draft_use_undos: Vec::new(),
+                draft_undos: Vec::new(),
                 boss_ui: boss::BossUi::default(),
                 boss_tx,
                 boss_events,

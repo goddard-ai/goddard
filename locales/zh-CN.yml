@@ -2242,6 +2242,8 @@ daemon.ssh_password_label: 密码或密钥口令
 daemon.ssh_password_submit: 连接
 daemon.ssh_password_title: SSH 认证
 drafts.menu.use: 使用
+drafts.delete_selected: 删除选中的草稿
+drafts.undo_deletion: 撤销删除草稿
 drafts.no_composer: 没有可从中保存草稿的输入框
 drafts.nothing_to_save: 输入框为空 — 没有可保存的内容
 drafts.save_action: 保存草稿

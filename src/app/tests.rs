@@ -10443,6 +10443,23 @@ mod live_employee_approvals {
         vcx.simulate_keystrokes("up");
         assert!(read_app(vcx, &view, |w| w.draft_picker.is_none()));
         update_app(vcx, &view, |w, window, cx| {
+            w.composer
+                .update(cx, |input, cx| input.set_content("restore me", cx));
+            w.create_saved_draft(window, cx);
+        });
+        let saved = read_app(vcx, &view, |w| w.state.saved_drafts[0].clone());
+        vcx.simulate_keystrokes("up backspace");
+        assert!(read_app(vcx, &view, |w| w.state.saved_drafts.is_empty()));
+        vcx.simulate_keystrokes("secondary-z");
+        update_app(vcx, &view, |w, _, cx| {
+            assert!(w.draft_picker.is_some());
+            assert_eq!(w.state.saved_drafts.len(), 1);
+            assert_eq!(w.state.saved_drafts[0], saved);
+            assert_eq!(w.composer.read(cx).content(cx), "");
+        });
+        vcx.simulate_keystrokes("enter");
+        assert!(read_app(vcx, &view, |w| w.state.saved_drafts.is_empty()));
+        update_app(vcx, &view, |w, window, cx| {
             for text in [
                 "oldest", "older", "third", "fourth", "fifth", "sixth", "newest",
             ] {

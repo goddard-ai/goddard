@@ -1,13 +1,15 @@
 //! Project-scoped saved drafts and their composer picker.
 
 use super::composer::ComposerCard;
-use gpui::{Anchor, KeyBinding, anchored, deferred};
+use gpui::{Anchor, KeyBinding, actions, anchored, deferred};
 
 use super::*;
 use crate::persistence::{ComposerDraft, ComposerDraftKey, SavedDraft};
 
 /// Cap on kept undo records — each holds a full draft payload.
-pub(super) const DRAFT_USE_UNDO_CAP: usize = 16;
+const DRAFT_UNDO_CAP: usize = 16;
+
+actions!(waku_draft_picker, [DeleteSavedDraft, UndoDraftDeletion]);
 
 pub fn init(cx: &mut App) {
     let picker = Some("DraftPicker > TextInput");
@@ -20,8 +22,20 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("up", SelectPreviousEntry, picker),
         KeyBinding::new("down", SelectNextEntry, picker),
         KeyBinding::new("enter", ConfirmEntry, picker),
+        KeyBinding::new("backspace", DeleteSavedDraft, picker),
+        KeyBinding::new("delete", DeleteSavedDraft, picker),
+        KeyBinding::new(
+            "secondary-z",
+            UndoDraftDeletion,
+            Some("DraftDeletionPending > TextInput"),
+        ),
         KeyBinding::new("escape", DismissMenu, picker),
     ]);
+}
+
+pub(super) enum DraftUndo {
+    Use(DraftUseUndo),
+    Delete { saved: SavedDraft, index: usize },
 }
 
 /// What one draft-landing operation staged, kept so ⌘Z can hand it all
@@ -163,9 +177,13 @@ impl Waku {
     }
 
     pub(super) fn push_draft_use_undo(&mut self, undo: DraftUseUndo) {
-        self.draft_use_undos.push(undo);
-        if self.draft_use_undos.len() > DRAFT_USE_UNDO_CAP {
-            self.draft_use_undos.remove(0);
+        self.push_draft_undo(DraftUndo::Use(undo));
+    }
+
+    fn push_draft_undo(&mut self, undo: DraftUndo) {
+        self.draft_undos.push(undo);
+        if self.draft_undos.len() > DRAFT_UNDO_CAP {
+            self.draft_undos.remove(0);
         }
     }
 
@@ -177,8 +195,10 @@ impl Waku {
         source: ComposerDraftKey,
         destination: ComposerDraftKey,
     ) {
-        for undo in self.draft_use_undos.iter_mut() {
-            if undo.key == source {
+        for undo in self.draft_undos.iter_mut() {
+            if let DraftUndo::Use(undo) = undo
+                && undo.key == source
+            {
                 undo.key = destination;
             }
         }
@@ -191,10 +211,12 @@ impl Waku {
         self.state
             .saved_drafts
             .retain(|draft| draft.project_id != project_id);
-        self.draft_use_undos.retain(|undo| {
-            undo.saved
-                .as_ref()
-                .is_none_or(|saved| saved.project_id != project_id)
+        self.draft_undos.retain(|undo| {
+            let saved = match undo {
+                DraftUndo::Use(undo) => undo.saved.as_ref(),
+                DraftUndo::Delete { saved, .. } => Some(saved),
+            };
+            saved.is_none_or(|saved| saved.project_id != project_id)
         });
     }
 
@@ -204,8 +226,22 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(undo) = self.draft_use_undos.pop() else {
-            return;
+        let undo = match self.draft_undos.pop() {
+            Some(DraftUndo::Use(undo)) => undo,
+            Some(DraftUndo::Delete { saved, index }) => {
+                let id = saved.id;
+                let insert_at = index.min(self.state.saved_drafts.len());
+                self.state.saved_drafts.insert(insert_at, saved);
+                if self.save() {
+                    self.refresh_draft_picker(Some(id));
+                } else {
+                    let saved = self.state.saved_drafts.remove(insert_at);
+                    self.push_draft_undo(DraftUndo::Delete { saved, index });
+                }
+                cx.notify();
+                return;
+            }
+            None => return,
         };
         self.draft_picker = None;
         if matches!(undo.kind, DraftUndoKind::RestorePrompt) {
@@ -487,6 +523,51 @@ impl Waku {
         cx.notify();
     }
 
+    fn delete_selected_draft(&mut self, cx: &mut Context<Self>) {
+        let Some(picker) = &self.draft_picker else {
+            return;
+        };
+        let Some(&(index, id)) = picker.rows.get(picker.selected) else {
+            return;
+        };
+        if self.attachment_draft_key(&picker.surface) != Some(picker.key)
+            || !self
+                .available_drafts(&picker.surface, picker.hidden)
+                .any(|(i, draft)| i == index && draft.id == id)
+        {
+            return;
+        }
+        let saved = self.state.saved_drafts.remove(index);
+        if self.save() {
+            self.push_draft_undo(DraftUndo::Delete { saved, index });
+            self.refresh_draft_picker(None);
+        } else {
+            self.state.saved_drafts.insert(index, saved);
+        }
+        cx.notify();
+    }
+
+    fn refresh_draft_picker(&mut self, selected_id: Option<Uuid>) {
+        let Some(mut picker) = self.draft_picker.take() else {
+            return;
+        };
+        picker.rows = self
+            .available_drafts(&picker.surface, picker.hidden)
+            .rev()
+            .map(|(index, draft)| (index, draft.id))
+            .collect();
+        picker.selected = picker
+            .rows
+            .iter()
+            .position(|&(_, id)| Some(id) == selected_id)
+            .unwrap_or_else(|| picker.selected.min(picker.rows.len().saturating_sub(1)));
+        picker.list.reset(picker.rows.len());
+        if !picker.rows.is_empty() {
+            picker.list.scroll_to_reveal_item(picker.selected);
+        }
+        self.draft_picker = Some(picker);
+    }
+
     fn pick_draft(&mut self, row: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(picker) = self.draft_picker.take() else {
             return;
@@ -573,6 +654,12 @@ impl Waku {
             .min(px(276.))
             .min((anchor.y - px(52.)).max(px(0.)));
         let entity = cx.entity().downgrade();
+        let can_undo_deletion = matches!(self.draft_undos.last(), Some(DraftUndo::Delete { .. }));
+        let navigation_hint_min_width = if can_undo_deletion {
+            px(535.)
+        } else {
+            px(450.)
+        };
         let header = div()
             .h(px(32.))
             .px(px(10.))
@@ -593,7 +680,19 @@ impl Waku {
             )
             .child(picker.rows.len().to_string())
             .child(div().flex_1())
-            .when(bounds.size.width > px(390.), |header| {
+            .when(!picker.rows.is_empty(), |header| {
+                header.child("⌫").child(tr!("common.delete"))
+            })
+            .when(can_undo_deletion, |header| {
+                header
+                    .child(if cfg!(target_os = "macos") {
+                        "⌘Z"
+                    } else {
+                        "Ctrl+Z"
+                    })
+                    .child(tr!("common.undo"))
+            })
+            .when(bounds.size.width > navigation_hint_min_width, |header| {
                 header
                     .child(icon("icons/arrow-up.svg", 13., theme.text_secondary))
                     .child(icon("icons/arrow-down.svg", 13., theme.text_secondary))
@@ -628,7 +727,18 @@ impl Waku {
                     )
                     .child(scrollbar::vertical(&picker.list, &picker.scrollbar)),
             );
-        card.key_context("DraftPicker")
+        let context = if can_undo_deletion {
+            "DraftPicker DraftDeletionPending"
+        } else {
+            "DraftPicker"
+        };
+        card.key_context(context)
+            .on_action(cx.listener(|this, _: &DeleteSavedDraft, _, cx| {
+                this.delete_selected_draft(cx);
+            }))
+            .on_action(cx.listener(|this, _: &UndoDraftDeletion, window, cx| {
+                this.undo_draft_use_action(&Undo, window, cx);
+            }))
             .on_action(
                 cx.listener(|this, _: &SelectPreviousEntry, _, cx| this.step_draft_picker(-1, cx)),
             )

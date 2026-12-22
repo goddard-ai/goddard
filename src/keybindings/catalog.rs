@@ -563,6 +563,24 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         builtin_label: None,
     },
     CommandDescriptor {
+        id: "draft_picker.delete",
+        action: || Box::new(crate::app::DeleteSavedDraft),
+        title_key: "drafts.delete_selected",
+        title_index: None,
+        category: C::Menus,
+        editability: MODAL_NAV,
+        builtin_label: None,
+    },
+    CommandDescriptor {
+        id: "draft_picker.undo_deletion",
+        action: || Box::new(crate::app::UndoDraftDeletion),
+        title_key: "drafts.undo_deletion",
+        title_index: None,
+        category: C::Menus,
+        editability: MODAL_NAV,
+        builtin_label: None,
+    },
+    CommandDescriptor {
         id: "menu.next_tab",
         action: || Box::new(crate::ui::menu::SelectNextTab),
         title_key: "shortcuts.select_next",
@@ -2887,6 +2905,9 @@ pub static ENTRIES: &[CatalogEntry] = &[
     e("menu.select_previous", All, "up", DraftPicker),
     e("menu.select_next", All, "down", DraftPicker),
     e("menu.confirm", All, "enter", DraftPicker),
+    e("draft_picker.delete", All, "backspace", DraftPicker),
+    e("draft_picker.delete", All, "delete", DraftPicker),
+    e("draft_picker.undo_deletion", All, "secondary-z", DraftDeletionPending),
     e("menu.dismiss", All, "escape", DraftPicker),
     // === app::init_shortcuts_dialog_keys ======================================================
     e("dialog.shortcuts.dismiss", All, "escape", ShortcutsDialog),
@@ -3282,6 +3303,7 @@ mod ctx {
     pub const InboxPage: &str = "InboxPage";
     pub const DraftReady: &str = "DraftReady > TextInput";
     pub const DraftPicker: &str = "DraftPicker > TextInput";
+    pub const DraftDeletionPending: &str = "DraftDeletionPending > TextInput";
     pub const WorkspaceNotTerminal: &str = "Workspace && !Terminal";
     pub const WorkspaceNotTerminalMaximize: &str =
         "Workspace && !StandaloneTerminal && !(RightPanel > Terminal)";
