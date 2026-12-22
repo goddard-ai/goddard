@@ -350,6 +350,7 @@ pub(super) const SETTINGS_SEARCH_TITLES: &[(SettingsPage, &[&str])] = &[
             "settings.check_for_updates",
             "settings.update_channel",
             "settings.default_workspace",
+            "settings.shortcut_selects_no_project",
             "settings.sidebar_group_related_tasks",
             "settings.sidebar_show_landed",
             "settings.task_read_delay",
@@ -2412,6 +2413,29 @@ impl Waku {
                     {
                         let enabled = self.state.sidebar_composer_drafts;
                         move |this, _, cx| this.set_sidebar_composer_drafts(!enabled, cx)
+                    },
+                ),
+                theme,
+                search,
+            ),
+            setting_card(
+                "icons/keyboard.svg",
+                tr!("settings.shortcut_selects_no_project"),
+                tr!(
+                    "settings.shortcut_selects_no_project_description",
+                    keys = crate::platform::primary_shortcut("⌘⇧N", "Ctrl+Shift+N")
+                ),
+                toggle_switch(
+                    "shortcut-selects-no-project-toggle",
+                    self.state.shortcut_selects_no_project,
+                    false,
+                    theme,
+                    cx,
+                    |this, _, cx| {
+                        this.state.shortcut_selects_no_project =
+                            !this.state.shortcut_selects_no_project;
+                        this.save();
+                        cx.notify();
                     },
                 ),
                 theme,

@@ -1950,6 +1950,10 @@ settings.three_finger_swipe_navigation:
   en: Three-finger swipe navigation
 settings.three_finger_swipe_navigation_description:
   en: Swipe left or right with three fingers on the trackpad to move between tasks. Requires "Swipe between full-screen apps" to use four fingers in System Settings → Trackpad.
+settings.shortcut_selects_no_project:
+  en: Select No project with a shortcut
+settings.shortcut_selects_no_project_description:
+  en: Press %{keys} on the New Task page to select No project immediately. While the project switcher is open, the shortcut cycles backward.
 settings.sidebar_shortcut_tags:
   en: Sidebar shortcut tags
 settings.sidebar_shortcut_tags_description:

@@ -424,10 +424,25 @@ impl Waku {
             self.advance_project_switcher(reverse, window, cx);
             return;
         }
-        // ⌘⇧N never opens the switcher — the chord is "New task in…" and
-        // only ever reverse-cycles the overlay ⌘N already raised.
         if reverse {
-            cx.propagate();
+            if self.state.shortcut_selects_no_project
+                && self.settings_page.is_none()
+                && !self.big_picture.is_open()
+                && !self.command_palette.open
+                && self.main_screen(self.live_deliverable_page().is_some())
+                    == render::MainScreen::Session
+                && self.boss_chat_key().is_none()
+                && self.selected_session().is_some_and(|session| {
+                    !session.has_started()
+                        && !session.is_busy()
+                        && !session.is_side_chat()
+                        && !self.session_is_boss_managed(session)
+                })
+            {
+                self.create_projectless_session_from_composer(cx);
+            } else {
+                cx.propagate();
+            }
             return;
         }
         // Over Big Picture the ⌘N chord's "which project" job belongs to the

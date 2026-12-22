@@ -1536,6 +1536,7 @@ pub struct AppSettings {
     /// macOS-only: move back and forward between tasks with a three-finger
     /// horizontal trackpad swipe.
     pub three_finger_swipe_navigation: bool,
+    pub shortcut_selects_no_project: bool,
     /// Tag the sidebar's first tasks with their ⌘n chords while the shortcut
     /// modifier is held. The chords keep working with the tags off.
     pub sidebar_shortcut_tags: bool,
@@ -1839,6 +1840,7 @@ impl Default for AppSettings {
             border_intensity: DEFAULT_BORDER_INTENSITY,
             high_contrast: false,
             three_finger_swipe_navigation: false,
+            shortcut_selects_no_project: false,
             sidebar_shortcut_tags: true,
             sidebar_composer_drafts: false,
             sidebar_employee_groups: true,
@@ -2487,6 +2489,8 @@ pub struct PersistedState {
     /// three-finger horizontal trackpad swipe.
     #[serde(default)]
     pub three_finger_swipe_navigation: bool,
+    #[serde(default)]
+    pub shortcut_selects_no_project: bool,
     /// Whether holding the shortcut modifier tags the sidebar's first tasks
     /// with their ⌘n chords. The chords keep working with the tags off.
     #[serde(default = "default_sidebar_shortcut_tags")]
@@ -3120,6 +3124,7 @@ impl PersistedState {
             border_intensity: DEFAULT_BORDER_INTENSITY,
             high_contrast: false,
             three_finger_swipe_navigation: false,
+            shortcut_selects_no_project: false,
             sidebar_shortcut_tags: true,
             sidebar_composer_drafts: false,
             sidebar_employee_groups: true,
@@ -3728,6 +3733,7 @@ impl PersistedState {
             border_intensity: self.border_intensity,
             high_contrast: self.high_contrast,
             three_finger_swipe_navigation: self.three_finger_swipe_navigation,
+            shortcut_selects_no_project: self.shortcut_selects_no_project,
             sidebar_shortcut_tags: self.sidebar_shortcut_tags,
             sidebar_composer_drafts: self.sidebar_composer_drafts,
             sidebar_employee_groups: self.sidebar_employee_groups,
@@ -3939,6 +3945,7 @@ impl PersistedState {
         self.border_intensity = sanitized_border_intensity(settings.border_intensity);
         self.high_contrast = settings.high_contrast;
         self.three_finger_swipe_navigation = settings.three_finger_swipe_navigation;
+        self.shortcut_selects_no_project = settings.shortcut_selects_no_project;
         self.sidebar_shortcut_tags = settings.sidebar_shortcut_tags;
         self.sidebar_composer_drafts = settings.sidebar_composer_drafts;
         self.sidebar_employee_groups = settings.sidebar_employee_groups;
@@ -6044,6 +6051,21 @@ mod tests {
         let mut restored = PersistedState::empty();
         restored.apply_app_settings(serde_json::from_value(settings).unwrap());
         assert!(restored.three_finger_swipe_navigation);
+    }
+
+    #[test]
+    fn shortcut_selects_no_project_defaults_off_and_round_trips() {
+        let older_settings: AppSettings = serde_json::from_str("{}").unwrap();
+        assert!(!older_settings.shortcut_selects_no_project);
+
+        let mut state = PersistedState::empty();
+        assert!(!state.shortcut_selects_no_project);
+        state.shortcut_selects_no_project = true;
+        let settings = serde_json::to_value(state.app_settings()).unwrap();
+
+        let mut restored = PersistedState::empty();
+        restored.apply_app_settings(serde_json::from_value(settings).unwrap());
+        assert!(restored.shortcut_selects_no_project);
     }
 
     #[test]

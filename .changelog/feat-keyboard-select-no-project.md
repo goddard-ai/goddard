@@ -1,0 +1,1 @@
+- Enable “Select No project with a shortcut” in Settings → General to choose No project directly from a New Task draft with ⌘⇧N. The shortcut still cycles backward in the open project switcher.
