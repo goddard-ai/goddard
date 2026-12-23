@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, anyhow, bail};
 use uuid::Uuid;
 
+use crate::process::CaptureError;
+
 pub use waku_base::ansi::strip_ansi;
 pub use waku_protocol::git::{
     AgentInvocation, ArchivePreview, CheckoutStatus, CommitSnapshot as Snapshot, StatusEntry,
@@ -182,30 +184,60 @@ fn is_checkout(cwd: &Path) -> anyhow::Result<bool> {
 
 /// What archiving a checkout would stash: every dirty working-tree file and
 /// the subjects of commits on HEAD no other ref has. `Ok(None)` outside a
-/// work tree. `base` is the worktree's recorded base branch.
+/// work tree. A deleted directory has an empty preview: there is nothing
+/// left to preserve. `base` is the worktree's recorded base branch.
 pub fn archive_preview(cwd: &Path, base: Option<&str>) -> anyhow::Result<Option<ArchivePreview>> {
+    inspect_archive(cwd, base, false)
+}
+
+/// Check whether both archive preview lists would be empty. A dirty checkout
+/// needs preserving regardless of what its commit history contains.
+pub fn archive_eligibility(cwd: &Path, base: Option<&str>) -> anyhow::Result<Option<ArchivePreview>> {
+    inspect_archive(cwd, base, true)
+}
+
+fn inspect_archive(
+    cwd: &Path,
+    base: Option<&str>,
+    eligibility_only: bool,
+) -> anyhow::Result<Option<ArchivePreview>> {
+    if !cwd
+        .try_exists()
+        .context("could not inspect archive directory")?
+    {
+        return Ok(Some(ArchivePreview::default()));
+    }
     if !git_optional_stdout(cwd, &["rev-parse", "--is-inside-work-tree"])?
         .is_some_and(|answer| answer == "true")
     {
         return Ok(None);
     }
-    let files = git_stdout(cwd, &["status", "--porcelain=v1", "--untracked-files=all"])?
-        .lines()
-        .filter_map(|line| {
-            // Porcelain v1 is "XY <path>"; renames append " -> <original>",
-            // which stays part of the shown path.
-            let (status, path) = line.split_at_checked(3)?;
-            Some(StatusEntry {
-                status: status.trim().to_owned(),
-                path: path.to_owned(),
-            })
+    let untracked = if eligibility_only {
+        "--untracked-files=normal"
+    } else {
+        "--untracked-files=all"
+    };
+    let status = git_stdout(cwd, &["status", "--porcelain=v1", untracked])?;
+    let mut files = status.lines().filter_map(|line| {
+        // Porcelain v1 is "XY <path>"; renames append " -> <original>",
+        // which stays part of the shown path.
+        let (status, path) = line.split_at_checked(3)?;
+        Some(StatusEntry {
+            status: status.trim().to_owned(),
+            path: path.to_owned(),
         })
-        .collect();
+    });
+    if eligibility_only && let Some(file) = files.next() {
+        return Ok(Some(ArchivePreview {
+            files: vec![file],
+            unpushed_commits: Vec::new(),
+        }));
+    }
     // Match `checkout_status`: commits only this checkout holds, and none at
     // all when the repository has no remote to push to.
     let unpushed_commits = checkout_only_subjects(cwd, base)?;
     Ok(Some(ArchivePreview {
-        files,
+        files: files.collect(),
         unpushed_commits,
     }))
 }
@@ -231,31 +263,97 @@ pub(crate) fn checkout_only_subjects(
     {
         return Ok(Vec::new());
     }
-    let mut args = vec!["log", "--format=%H%x00%s", "HEAD", "--not"];
-    let exclude = complete_git_optional_stdout(cwd, &["symbolic-ref", "-q", "--short", "HEAD"])?
+    checkout_only_subjects_at(
+        cwd,
+        "HEAD",
+        complete_git_optional_stdout(cwd, &["symbolic-ref", "-q", "HEAD"])?.as_deref(),
+        CheckoutHistoryBase::Resolve(base),
+    )
+}
+
+pub(crate) enum CheckoutHistoryBase<'a> {
+    Resolve(Option<&'a str>),
+    Resolved(Option<&'a str>),
+}
+
+pub(crate) fn checkout_only_subjects_at(
+    cwd: &Path,
+    head: &str,
+    head_ref: Option<&str>,
+    base: CheckoutHistoryBase<'_>,
+) -> anyhow::Result<Vec<String>> {
+    let mut args = vec!["log", "--format=%H%x00%s", head, "--not"];
+    // `--exclude` before `--branches` takes a name relative to refs/heads.
+    let exclude = head_ref
+        .and_then(|name| name.strip_prefix("refs/heads/"))
         .map(|branch| format!("--exclude={branch}"));
     if let Some(exclude) = &exclude {
         args.push(exclude.as_str());
     }
     args.extend(["--branches", "--tags", "--remotes"]);
-    let log = complete_git_stdout(cwd, &args)?;
-    let mut commits: Vec<(String, String)> = log
+    let plain_log = |args: &[&str]| complete_git_stdout(cwd, args).map(|log| (log, false));
+    let (log, includes_parents) = if matches!(base, CheckoutHistoryBase::Resolved(Some(_))) {
+        args[1] = "--format=%H%x00%P%x00%s";
+        match complete_git_stdout(cwd, &args) {
+            Ok(log) => (log, true),
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<CaptureError>(),
+                    Some(CaptureError::OutputLimit {
+                        stream: "stdout",
+                        ..
+                    })
+                ) =>
+            {
+                args[1] = "--format=%H%x00%s";
+                plain_log(&args)?
+            }
+            Err(error) => return Err(error),
+        }
+    } else {
+        plain_log(&args)?
+    };
+    let mut base_is_ancestor = false;
+    let mut commits: Vec<(&str, &str)> = log
         .lines()
         .filter_map(|line| line.split_once('\0'))
+        .filter_map(|(sha, entry)| {
+            if !includes_parents {
+                return Some((sha, entry));
+            }
+            let (parents, subject) = entry.split_once('\0')?;
+            if let CheckoutHistoryBase::Resolved(Some(base)) = base {
+                base_is_ancestor |= parents
+                    .split_ascii_whitespace()
+                    .any(|parent| parent == base);
+            }
+            Some((sha, subject))
+        })
         .filter(|(_, subject)| !subject.trim().is_empty())
-        .map(|(sha, subject)| (sha.to_owned(), subject.to_owned()))
         .collect();
-    if !commits.is_empty()
-        && let Some(base) = crate::git_panel::land_base(cwd, base)?
-    {
-        let cherry = complete_git_stdout(cwd, &["cherry", &base, "HEAD"])?;
-        let landed: std::collections::HashSet<&str> = cherry
-            .lines()
-            .filter_map(|line| line.strip_prefix("- "))
-            .collect();
-        commits.retain(|(sha, _)| !landed.contains(sha.as_str()));
+    // An ancestor has no base-only patches for `git cherry` to match.
+    if !commits.is_empty() && !base_is_ancestor {
+        let resolved;
+        let base = match base {
+            CheckoutHistoryBase::Resolve(base) => {
+                resolved = crate::git_panel::land_base(cwd, base)?;
+                resolved.as_deref()
+            }
+            CheckoutHistoryBase::Resolved(base) => base,
+        };
+        if let Some(base) = base {
+            let cherry = complete_git_stdout(cwd, &["cherry", base, head])?;
+            let landed: std::collections::HashSet<&str> = cherry
+                .lines()
+                .filter_map(|line| line.strip_prefix("- "))
+                .collect();
+            commits.retain(|(sha, _)| !landed.contains(sha));
+        }
     }
-    Ok(commits.into_iter().map(|(_, subject)| subject).collect())
+    Ok(commits
+        .into_iter()
+        .map(|(_, subject)| subject.to_owned())
+        .collect())
 }
 
 /// Metadata and history must be complete before they can become cache keys or
@@ -1053,7 +1151,7 @@ pub fn command_error(output: &CapturedOutput) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+mod host_tests {
     use super::*;
 
     fn run_git(cwd: &Path, args: &[&str]) {
@@ -1145,6 +1243,27 @@ mod tests {
             preview.files
         );
         assert_eq!(preview.unpushed_commits, ["add new.txt"]);
+
+        let eligibility = archive_eligibility(&root, None).unwrap().unwrap();
+        assert_eq!(eligibility.files.len(), 1);
+        assert!(eligibility.unpushed_commits.is_empty());
+
+        fs::remove_file(root.join("scratch.txt")).unwrap();
+        run_git(&root, &["restore", "README.md"]);
+        let eligibility = archive_eligibility(&root, None).unwrap().unwrap();
+        assert!(eligibility.files.is_empty());
+        assert_eq!(eligibility.unpushed_commits, ["add new.txt"]);
+
+        run_git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let eligibility = archive_eligibility(&root, None).unwrap().unwrap();
+        assert!(eligibility.files.is_empty());
+        assert!(eligibility.unpushed_commits.is_empty());
+
+        fs::create_dir(root.join("scratch")).unwrap();
+        fs::write(root.join("scratch").join("nested.txt"), "untracked\n").unwrap();
+        let eligibility = archive_eligibility(&root, None).unwrap().unwrap();
+        assert_eq!(eligibility.files.len(), 1);
+        assert_eq!(eligibility.files[0].status, "??");
     }
 
     #[test]
@@ -1243,6 +1362,24 @@ mod tests {
     }
 
     #[test]
+    fn archive_preview_tolerates_deleted_paths_but_preserves_file_deletions() {
+        let root = repository();
+        fs::remove_file(root.join("README.md")).unwrap();
+        let preview = archive_preview(&root, None).unwrap().unwrap();
+        assert!(
+            preview
+                .files
+                .iter()
+                .any(|file| file.path == "README.md" && file.status == "D")
+        );
+
+        fs::remove_dir_all(&root).unwrap();
+        let preview = archive_preview(&root, None).unwrap().unwrap();
+        assert!(preview.files.is_empty());
+        assert!(preview.unpushed_commits.is_empty());
+    }
+
+    #[test]
     fn checkout_status_is_none_outside_a_repository() {
         let root = std::env::temp_dir().join(format!("waku-status-test-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
@@ -1305,6 +1442,11 @@ mod tests {
         let all_prompt = commit_prompt(&root, true).unwrap();
         assert!(all_prompt.contains("unstaged line"));
     }
+}
+
+#[cfg(test)]
+mod logic_tests {
+    use super::*;
 
     #[test]
     fn normalizes_plain_or_wrapped_agent_output() {

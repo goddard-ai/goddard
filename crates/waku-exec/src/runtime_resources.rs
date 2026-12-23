@@ -7,7 +7,8 @@ use uuid::Uuid;
 /// Locate the `goddard-agent` binary to place on a provider's `PATH`.
 /// Packaged macOS builds prefer their own Resources copy, retaining a
 /// commit-scoped fallback for a bundle lost under a running daemon.
-pub fn agent_cli_path() -> anyhow::Result<PathBuf> {
+/// A macOS debug daemon supplies the commit embedded in its executable.
+pub fn agent_cli_path(build_commit: Option<&str>) -> anyhow::Result<PathBuf> {
     let executable =
         std::env::current_exe().context("Goddard daemon executable path is unavailable")?;
     let name = if cfg!(windows) {
@@ -26,15 +27,18 @@ pub fn agent_cli_path() -> anyhow::Result<PathBuf> {
     let packaged = candidates.into_iter().flatten().find(|path| path.is_file());
     #[cfg(all(target_os = "macos", debug_assertions))]
     {
-        let commit = option_env!("GODDARD_COMMIT_SHA").context(
+        let commit = build_commit.context(
             "this debug daemon has no build identity; rebuild before using its agent CLI",
         )?;
         let staged = runtime_install_root()?.join(commit).join(name);
         return resolve_debug_cli(packaged.as_deref(), &staged, commit);
     }
     #[cfg(not(all(target_os = "macos", debug_assertions)))]
-    staged_resource(packaged.as_deref(), name, None)
-        .ok_or_else(|| anyhow!("the goddard-agent CLI is missing from this Goddard build"))
+    {
+        let _ = build_commit;
+        staged_resource(packaged.as_deref(), name, None)
+            .ok_or_else(|| anyhow!("the goddard-agent CLI is missing from this Goddard build"))
+    }
 }
 
 #[cfg(all(target_os = "macos", debug_assertions))]
@@ -218,6 +222,12 @@ mod tests {
     #[test]
     fn debug_cli_prefers_its_bundle_and_refuses_a_stale_fallback() {
         use std::os::unix::fs::PermissionsExt as _;
+        assert!(
+            agent_cli_path(None)
+                .unwrap_err()
+                .to_string()
+                .contains("debug daemon has no build identity")
+        );
         let root = std::env::temp_dir().join(format!("runtime-identity-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let packaged = root.join("goddard-agent");

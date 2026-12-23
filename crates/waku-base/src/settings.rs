@@ -83,6 +83,12 @@ impl DaemonSettingsStore {
         phase("settings.readLock", || self.snapshot.read()).clone()
     }
 
+    /// Save ordering needs the opt-in flag without cloning the entire
+    /// settings document on each client transcript update.
+    pub fn stable_runtime_experiment_enabled(&self) -> bool {
+        self.snapshot.read().stable_runtime_experiment_enabled
+    }
+
     pub fn replace(&self, mut settings: DaemonSettings) -> io::Result<()> {
         settings.discard_legacy_app_keys();
         // Keep persistence and publication in the same order across writers.

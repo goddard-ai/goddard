@@ -1,8 +1,11 @@
 //! Reproducible synthetic contention probe; never opens application data.
 use std::sync::{Arc, Barrier};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use waku_boss::BossService;
-use waku_protocol::model::{AgentSession, MessageRole, ProviderKind};
+use waku_protocol::model::{
+    ActivityItem, ActivityKind, AgentSession, MessageRole, ProviderKind, TranscriptBlock,
+};
+use waku_protocol::transcript::TranscriptWindowTarget;
 use waku_store::persistence::{PersistedState, StateStore};
 
 fn main() -> anyhow::Result<()> {
@@ -15,12 +18,22 @@ fn main() -> anyhow::Result<()> {
         (1..=10_000).contains(&rounds),
         "rounds must be between 1 and 10000"
     );
+    let history: Option<usize> = std::env::args().nth(2).map(|arg| arg.parse()).transpose()?;
+    if let Some(history) = history {
+        anyhow::ensure!(
+            (2..=100_000).contains(&history),
+            "initial transcript entries must be between 2 and 100000"
+        );
+    }
     let root = std::env::temp_dir().join(format!(
         "goddard-persistence-probe-{}",
         uuid::Uuid::new_v4()
     ));
     std::fs::create_dir_all(&root)?;
     let result = (|| -> anyhow::Result<()> {
+        if let Some(history) = history {
+            return transcript_probe(&root, rounds, history);
+        }
         let path = root.join("app.db");
         let initializer = StateStore::daemon(path.clone());
         let mut template = PersistedState::fresh(root.clone());
@@ -95,4 +108,113 @@ fn main() -> anyhow::Result<()> {
     })();
     std::fs::remove_dir_all(&root)?;
     result
+}
+
+fn transcript_probe(root: &std::path::Path, rounds: usize, history: usize) -> anyhow::Result<()> {
+    let store = StateStore::daemon(root.join("app.db"));
+    let mut state = PersistedState::fresh(root.to_owned());
+    let id = state.sessions[0].id;
+    let session = state.session_mut(id).expect("synthetic task");
+    let turn = session.begin_turn("synthetic long transcript");
+    for entry in 1..history {
+        if entry % 10 == 0 {
+            let mut activity = ActivityItem::new(
+                Some(format!("synthetic-{entry}")),
+                ActivityKind::Command,
+                "synthetic command".to_owned(),
+                None,
+                true,
+            );
+            activity.output = Some("synthetic tool output\n".repeat(128));
+            session.transcript_blocks.push(TranscriptBlock {
+                after_message: session.messages.len(),
+                turn_id: Some(turn),
+                activities: vec![activity],
+            });
+        } else {
+            session.push_message(MessageRole::Assistant, "synthetic response chunk");
+        }
+    }
+    let mut competing = AgentSession::new(state.projects[0].id, ProviderKind::Codex);
+    competing.begin_turn("synthetic concurrent save");
+    competing.push_message(MessageRole::Assistant, "synthetic concurrent response");
+    state.push_session(competing.clone());
+    store.save(&mut state)?;
+
+    let mut append = Vec::with_capacity(rounds);
+    let mut edit = Vec::with_capacity(rounds);
+    let mut clean_window = Vec::with_capacity(rounds);
+    let mut dirty_window = Vec::with_capacity(rounds);
+    let barrier = Barrier::new(2);
+    std::thread::scope(|scope| -> anyhow::Result<()> {
+        let competitor = scope.spawn(|| -> anyhow::Result<()> {
+            barrier.wait();
+            for _ in 0..rounds {
+                competing.messages.last_mut().unwrap().content.push('.');
+                store.write_landing_receipt_batch(store.landing_receipt_batch(&competing))?;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(())
+        });
+        barrier.wait();
+        let read = || {
+            store.read_transcript_window(id, &TranscriptWindowTarget::Latest, 48, 32 * 1024, None)
+        };
+        for _ in 0..rounds {
+            let started = Instant::now();
+            state
+                .session_mut(id)
+                .unwrap()
+                .push_message(MessageRole::Assistant, "synthetic streaming reply");
+            store.save(&mut state)?;
+            append.push(started.elapsed());
+
+            let started = Instant::now();
+            edit_tail(&mut state, id);
+            store.save(&mut state)?;
+            edit.push(started.elapsed());
+
+            let started = Instant::now();
+            anyhow::ensure!(read()?.is_some(), "missing synthetic transcript");
+            clean_window.push(started.elapsed());
+
+            let started = Instant::now();
+            edit_tail(&mut state, id);
+            let batch = store.transcript_read_batch(&mut state, id).unwrap();
+            state.unmark_sessions_dirty(&batch.dirty_ids);
+            store.write_batch(&batch)?;
+            anyhow::ensure!(read()?.is_some(), "missing synthetic transcript");
+            dirty_window.push(started.elapsed());
+        }
+        competitor
+            .join()
+            .map_err(|_| anyhow::anyhow!("competing writer panicked"))??;
+        Ok(())
+    })?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "initial_entries": history,
+            "rounds": rounds,
+            "append": latency(append),
+            "edit_tail": latency(edit),
+            "clean_window": latency(clean_window),
+            "dirty_window": latency(dirty_window),
+            "metrics": waku_base::persistence_metrics::snapshot(),
+        }))?
+    );
+    Ok(())
+}
+
+fn edit_tail(state: &mut PersistedState, id: uuid::Uuid) {
+    let message = state.session_mut(id).unwrap().messages.last_mut().unwrap();
+    message.streaming = true;
+    message.content.push('.');
+}
+
+fn latency(mut samples: Vec<Duration>) -> serde_json::Value {
+    samples.sort_unstable();
+    let at =
+        |percent: usize| samples[(samples.len() * percent).div_ceil(100) - 1].as_micros() as u64;
+    serde_json::json!({"p50_us": at(50), "p95_us": at(95)})
 }

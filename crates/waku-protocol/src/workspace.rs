@@ -13,6 +13,16 @@ use crate::git::{
 };
 use crate::model::{Checkpoint, ProviderKind};
 
+/// The refs whose reachable commits are included in a search.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum CommitSearchScope {
+    Head,
+    Base { branch: Option<String> },
+    AllRefs,
+    File { path: String },
+}
+
 /// Confirmed commands for a project's local QA sessions.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -831,6 +841,9 @@ pub enum WorkspaceOperation {
     InspectBranchMetadata {
         #[ts(type = "string")]
         cwd: PathBuf,
+        /// Only repository, current branch, and detached HEAD are needed.
+        #[serde(default, skip_serializing_if = "crate::model::is_false")]
+        identity_only: bool,
     },
     /// Checkout identity and upstream divergence without worktree scans.
     InspectUpstreamStatus {
@@ -1004,6 +1017,10 @@ pub enum WorkspaceOperation {
         cwd: PathBuf,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base: Option<String>,
+        /// Only the emptiness of both lists together is meaningful. The
+        /// daemon can return the first reason the worktree needs preserving.
+        #[serde(default, skip_serializing_if = "crate::model::is_false")]
+        eligibility_only: bool,
     },
     /// Reproducible-output directories (dependency installs, build
     /// artifacts) under `cwd` — git-ignored and on the daemon's
@@ -1125,6 +1142,15 @@ pub enum WorkspaceOperation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base: Option<String>,
     },
+    /// Whether the turn introduced a commit still available to land.
+    InspectTurnLand {
+        #[ts(type = "string")]
+        cwd: PathBuf,
+        session_id: Uuid,
+        turn_count: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+    },
     StageFile {
         #[ts(type = "string")]
         cwd: PathBuf,
@@ -1224,6 +1250,14 @@ pub enum WorkspaceOperation {
         base: Option<String>,
         skip: usize,
         limit: usize,
+    },
+    /// Search commit metadata from the selected refs on the workspace host.
+    SearchCommits {
+        #[ts(type = "string")]
+        cwd: PathBuf,
+        scope: CommitSearchScope,
+        query: String,
+        offset: usize,
     },
     /// `git log` for `@{upstream} --not HEAD`, paged like `ListCommits`:
     /// the commits the tracking branch has that the checkout lacks.
@@ -1646,6 +1680,10 @@ pub enum WorkspaceResult {
     },
     Commits {
         entries: Vec<CommitEntry>,
+    },
+    CommitSearch {
+        entries: Vec<CommitEntry>,
+        next_offset: Option<usize>,
     },
     CommitEntry {
         entry: CommitEntry,

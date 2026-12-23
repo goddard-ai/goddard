@@ -66,6 +66,18 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "taskHandoffs"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "roster"
             }
           },
@@ -377,6 +389,9 @@
                   "type": "null"
                 }
               ]
+            },
+            "serviceTier": {
+              "type": "string"
             },
             "workspace": {
               "anyOf": [
@@ -3055,6 +3070,9 @@
             }
           ]
         },
+        "serviceTier": {
+          "type": "string"
+        },
         "permissions": {
           "$ref": "#/definitions/PersonaPermissions"
         },
@@ -3252,6 +3270,23 @@
             "provider",
             "model",
             "mode"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "clear"
+            },
+            "sessionId": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "type",
+            "sessionId"
           ],
           "additionalProperties": false
         },
@@ -3568,6 +3603,12 @@
         },
         {
           "const": "goal"
+        },
+        {
+          "const": "assistant"
+        },
+        {
+          "const": "actor"
         }
       ]
     },
@@ -4445,6 +4486,25 @@
           "required": [
             "type",
             "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "taskHandoffs"
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "protocolType": "BossTaskHandoff"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "rows"
           ],
           "additionalProperties": false
         },

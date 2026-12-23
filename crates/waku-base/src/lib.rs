@@ -57,6 +57,8 @@ macro_rules! localized {
 pub mod ansi;
 pub mod attachments;
 pub mod blob_store;
+pub mod bookmarks;
+pub mod daemon_path;
 pub mod frontmatter;
 pub mod fs_ext;
 pub mod http_wire;
@@ -76,3 +78,5 @@ pub mod resource_broker;
 pub mod settings;
 pub mod subprocess;
 pub mod theme;
+#[cfg(any(windows, test))]
+pub mod update_preferences;

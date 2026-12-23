@@ -43,10 +43,17 @@ daemon/app reconciliation, watcher/updater.
   surviving host session, pumps replay into the forwarder from the durable
   `stable_runtime_links.applied_seq` cursor, acks only after the forwarder
   applies, and answers forwarded agent requests from durable
-  `stable_runtime_receipts` before executing them. Opt-in is
-  `WAKU_STABLE_RUNTIME_ROOT`/`WAKU_STABLE_RUNTIME_PROVIDERS` (and
-  `WAKU_RUNTIME_HOST_BIN` to locate the host executable); without them the
-  legacy in-process drivers own providers until stage 4.
+  `stable_runtime_receipts` before executing them.
+  On macOS and Linux, Settings → Experiments → Sessions & agents →
+  Keep Codex running during daemon restarts enables eligible local Codex
+  launches. The daemon setting defaults off, including debug builds. The
+  bundled host sits beside the daemon and uses `<data-dir>/runtime/goddard`.
+  Turning the experiment off leaves existing ownership intact. Reattachment
+  verifies the default host instance and generation before using it.
+  A missing or mismatched owner blocks a competing legacy launch.
+  Explicit `WAKU_STABLE_RUNTIME_ROOT` and `WAKU_STABLE_RUNTIME_PROVIDERS`
+  overrides retain their strict launch checks. `WAKU_RUNTIME_HOST_BIN`
+  overrides the host executable.
 
 The crate has **no `waku-*` dependencies** by design: nothing in its
 transitive inputs is product, locale, UI, daemon, or CLI code, so ordinary
@@ -72,6 +79,11 @@ product edits cannot rebuild it. Keep it that way.
   unconfirmed terminate stays visibly stopping and the command is
   `Uncertain { OutcomeUnknown }`. Interrupt (backpressure/crash/drain-forced)
   is reported as `Interrupted`, distinct from a clean `Terminated`.
+  During IPC dispatch or cancellation the calling thread temporarily owns
+  the adapter. Its intake waits in the bounded queue until dispatch returns.
+  The host can still record emergency fences and stop other sessions.
+  A fence on the active adapter takes effect before another held delivery
+  can be dispatched.
 - **Held dispatch.** `CancelTurn` records a hold; queued submits become
   `DispatchPending` until `PermitDispatch` — the controller's explicit
   policy release, never implicit unwind. The link sends that release only
@@ -154,10 +166,13 @@ host cursor commit in one SQLite transaction before host acknowledgement.
 
 Codex admissions use the strict adapter launch schema: supervised mode maps to
 `untrusted`/`read-only`, automatic edits to `on-request`/`workspace-write`, and
-full access to `never`/`danger-full-access`. Devin admissions carry only `cwd`
-and require supervised mode. Unsupported product options fail before admission:
-CLI credentials, MCP, Computer Use, nonempty presets/subagents, service tiers,
-context windows, sandbox VMs, ephemeral sessions and legacy resume cursors.
+full access to `never`/`danger-full-access`. The Codex subagent hint shares
+`developerInstructions` with scoped CLI instructions. Devin requires supervised
+mode and the explicit environment opt-in. The desktop experiment keeps new
+launches on the ordinary driver for automated approval review, MCP, Computer
+Use, agent presets, service tiers, context windows, sandbox VMs, ephemeral
+sessions and legacy resume cursors. Once admission begins, a host error
+cannot trigger a second launch through the ordinary driver.
 Stable admission also requires a saved, persistent product task so output has a
 durable transcript owner before the provider starts. This is a qualification
 boundary, not a replacement bridge. The default remains the legacy driver.
@@ -221,17 +236,35 @@ checkpoints so an older save cannot overwrite an acknowledged transcript.
 
 | Durable link state | Meaning on attachment |
 | --- | --- |
+| `admitting`, cursor 0 | The task reserved a host session ID before launch. Attach if the original host lists that live owner. If absent, use the reserved ID for both session and admission command so the host can deduplicate the request. |
 | `live`, cursor N | Transcript and cursor N committed together; acknowledge N and replay later events. |
 | `applying`, cursor N | Application of events after N began but was not confirmed complete; block automatic attachment for explicit reconciliation. |
 
-Before any page effect, the daemon writes the `applying` fence. After processing
-the page it commits the session snapshot and new cursor together and returns the
-row to `live`. A terminal process event commits before retiring its forwarder.
+The initial reservation is insert-only. A definitive admission refusal
+releases it. An ambiguous result leaves it in place. Confirmation changes
+only that reservation to `live` after any required agent provisioning.
+A different host instance, missing original grant or conflicting generation
+still blocks attachment.
+
+Pages containing only assistant text, reasoning deltas or no visible events
+have no downstream actions. The daemon holds the task state lock while
+projecting one such page and committing the transcript and cursor together
+from `live` to `live`. It restores the in-memory changes on failure and publishes
+the stream only after commit. A replacement replays from the old cursor if the
+daemon died before commit, or acknowledges the new cursor if it died afterward.
+Keep this allowlist narrow. Adding an event requires checking all its effects
+and covering any new mutations in the rollback path.
+
+For all other pages, the daemon writes the `applying` fence first. After
+processing the page it commits the session snapshot and new cursor together
+and returns the row to `live`. Both paths reject a cursor advance if a rewind
+or newer save superseded the transcript write. A terminal process event
+commits before retiring its forwarder.
 A failed write stops application and new dispatch through that link, preserves
 the provider and host log, and reports the failure to clients. A lost host ACK
 is harmless because the next attachment acknowledges the durable cursor again.
-Both transitions compare the recorded host owner, generation, prior cursor and
-status rather than unconditionally replacing the link row.
+Each transition checks the recorded host owner, generation, prior cursor and
+status.
 
 This is a conservative checkpoint, not automatic recovery of a partially applied
 page. Some event handlers persist transcripts or perform automation, queue and
@@ -240,8 +273,8 @@ Boss effects before the final checkpoint. A crash in that interval leaves
 receipts before that state can recover automatically. Do not clear the fence
 and replay blindly. There is not yet a product repair flow for this state.
 
-Tests cover rollback of transcript and cursor on an injected SQLite failure,
-owner replacement, host ACK retention and dispatch refusal after failure, and
+Tests cover rollback and reattachment after an injected SQLite failure,
+rewind conflicts, owner replacement, host ACK retention, dispatch refusal, and
 an unfinished text/reasoning stream across backend replacement without client
 saves or duplicated text. These are controlled harness checks, not actual
 provider/rebuilt-app qualification.
@@ -277,6 +310,11 @@ This consumes the landed `RuntimeClient`/`RuntimeServer` and ingress vocabulary.
 Discovery is atomically published, private and verified against the live hello;
 both ends verify the OS user. Framing is bounded at 8 MiB, with eight normal
 connections and two reserved emergency connections on a separate private socket.
+Each daemon uses three persistent normal connections per host namespace for
+commands, replay and agent ingress. All three connect before admission.
+Each task owns its replay cursor. A single task can long-poll, while multiple
+tasks take turns reading without waiting and poll at the streaming cadence.
+One worker routes agent requests by session and generation across all tasks.
 Read/write waits and long-polls are bounded. `HostError` uses adjacent `error` and
 `detail` fields: the previous internally tagged encoding could not serialize
 scalar errors such as `Incompatible`, silently closing the handshake instead.

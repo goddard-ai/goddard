@@ -46,8 +46,6 @@ module.exports = async function updateReleasePr({ github, context, core }) {
   if (!/^[a-f0-9]{40}$/.test(source)) throw new Error('Invalid source SHA');
   let pr = await openCandidate(github, repo);
   if (!editable(pr)) return core.notice('Release candidate is frozen or is not owned by this automation');
-  const releases = await github.paginate(github.rest.repos.listReleases, { ...repo, per_page: 100 });
-  if (releases.some((release) => release.draft)) return core.notice('Publish or remove the existing draft release before preparing another');
 
   git(['fetch', 'origin', source]);
   const dev = (await github.rest.git.getRef({ ...repo, ref: 'heads/dev' })).data.object.sha;
@@ -102,6 +100,7 @@ module.exports = async function updateReleasePr({ github, context, core }) {
       if (error.status === 404) return null;
       throw error;
     });
+    const releases = await github.paginate(github.rest.repos.listReleases, { ...repo, per_page: 100 });
     if (existingTag || releases.some((release) => release.tag_name === `v${version}`)) {
       throw new Error(`v${version} already exists; choose a new version on dev`);
     }
@@ -119,7 +118,7 @@ module.exports = async function updateReleasePr({ github, context, core }) {
     const changelog = readFileSync(join(candidate, 'CHANGELOG.md'), 'utf8');
     const body = `${marker}\n\nSource: ${source}\nBase: ${main}\n\n` +
       'This draft follows passing dev checkpoints. Review the entire diff for unfinished work.\n\n' +
-      'Mark ready to freeze the candidate and run full CI. Merge with a merge commit; publishing remains manual.\n\n' +
+      'Mark ready to freeze the candidate and verify release metadata. Merge with a merge commit; publishing remains manual.\n\n' +
       '## Release notes\n\n' + (changelog.split(`## [${version}]`)[1]?.split(/^## /m)[0]?.trim() || 'No user-facing changelog entries.');
     if (pr) {
       await github.rest.pulls.update({ ...repo, pull_number: pr.number, title: `Release v${version}`, body });

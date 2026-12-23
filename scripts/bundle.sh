@@ -77,9 +77,9 @@ if [ "${GODDARD_SKIP_CARGO_BUILD:-0}" != "1" ]; then
     cargo_runner=mbx
   fi
   if [ "$profile" != "debug" ]; then
-    "$cargo_runner" build --profile "$profile" --package waku --bin goddard --bin goddard_js_repl --package waku-daemon --bin goddard-daemon --package waku-agent --bin goddard-agent
+    "$cargo_runner" build --profile "$profile" --package waku --bin goddard --bin goddard_js_repl --package waku-daemon --bin goddard-daemon --package waku-runtime-host --bin waku-runtime-host --package waku-agent --bin goddard-agent
   else
-    "$cargo_runner" build --package waku --bin goddard --bin goddard_js_repl --package waku-daemon --features dev-binary --bin goddard-debug-daemon --package waku-agent --bin goddard-agent
+    "$cargo_runner" build --package waku --bin goddard --bin goddard_js_repl --package waku-daemon --features dev-binary --bin goddard-debug-daemon --package waku-runtime-host --bin waku-runtime-host --package waku-agent --bin goddard-agent
   fi
 fi
 
@@ -97,6 +97,7 @@ agent_executable="$contents/Resources/goddard-agent"
 daemon_name="goddard-daemon"
 if [ "$profile" = "debug" ]; then daemon_name="goddard-debug-daemon"; fi
 daemon_executable="$contents/MacOS/$daemon_name"
+runtime_host="$contents/MacOS/waku-runtime-host"
 shuru_executable="$contents/Resources/shuru"
 swift_module_cache="$cargo_target_dir/$profile/swift-module-cache"
 helper_source="resources/computer-use/WakuComputerUse.swift"
@@ -201,14 +202,6 @@ else
   rm -rf "$bundle"
   mkdir -p "$contents/MacOS" "$contents/Resources/computer-use" "$contents/Resources/skills/goddard-computer-use" "$contents/Helpers"
   cp "$cargo_target_dir/$profile/goddard" "$contents/MacOS/$app_name"
-  # espeak-ng's phoneme tables ship under Contents/Resources — piper-rs voices
-  # text through libespeak-ng, and data files in Contents/MacOS invalidate the
-  # code signature since that directory may only hold executable code. The
-  # app's build script stages the compiled tables into the profile dir, and
-  # piper.rs resolves Contents/Resources from the executable at runtime.
-  if [ -d "$cargo_target_dir/$profile/espeak-ng-data" ]; then
-    cp -R "$cargo_target_dir/$profile/espeak-ng-data" "$contents/Resources/espeak-ng-data"
-  fi
   cp "$cargo_target_dir/$profile/goddard_js_repl" "$repl_executable"
   chmod 755 "$repl_executable"
   cp "$cargo_target_dir/$profile/goddard-agent" "$agent_executable"
@@ -252,6 +245,8 @@ cp src/app/boss_moods/agent-LICENSE src/app/boss_moods/avvvatars-LICENSE \
 sparkle_framework="$contents/Frameworks/Sparkle.framework"
 cp "$cargo_target_dir/$profile/$daemon_name" "$daemon_executable"
 chmod 755 "$daemon_executable"
+cp "$cargo_target_dir/$profile/waku-runtime-host" "$runtime_host"
+chmod 755 "$runtime_host"
 # Refresh the CLI alongside a daemon-only rebuild as well.
 cp "$cargo_target_dir/$profile/goddard-agent" "$agent_executable"
 chmod 755 "$agent_executable"
@@ -272,6 +267,7 @@ if [ "$codesign_identity" = "-" ]; then
   codesign --force --identifier "$bundle_identifier.js-repl" --sign - "$repl_executable"
   codesign --force --identifier "$bundle_identifier.agent" --sign - "$agent_executable"
   codesign --force --identifier "$bundle_identifier.daemon" --sign - "$daemon_executable"
+  codesign --force --identifier "$bundle_identifier.runtime-host" --sign - "$runtime_host"
   if [ "$profile" = "debug" ]; then
     # An ordinary ad-hoc signature's designated requirement contains its
     # changing code hash, so macOS TCC treats every rebuild as a different app
@@ -288,6 +284,7 @@ elif [ "$profile" != "debug" ]; then
   codesign --force --options runtime --timestamp --sign "$codesign_identity" "$sparkle_framework"
   codesign --force --options runtime --timestamp --identifier "$bundle_identifier.js-repl" --sign "$codesign_identity" "$repl_executable"
   codesign --force --options runtime --timestamp --identifier "$bundle_identifier.daemon" --sign "$codesign_identity" "$daemon_executable"
+  codesign --force --options runtime --timestamp --identifier "$bundle_identifier.runtime-host" --sign "$codesign_identity" "$runtime_host"
   codesign --force --options runtime --timestamp --identifier "$bundle_identifier.agent" --sign "$codesign_identity" "$agent_executable"
   if [ -f "$shuru_executable" ]; then
     codesign --force --options runtime --timestamp --entitlements scripts/shuru.entitlements --identifier "$bundle_identifier.shuru" --sign "$codesign_identity" "$shuru_executable"
@@ -299,12 +296,14 @@ else
   codesign --force --options runtime --sign "$codesign_identity" "$sparkle_framework"
   codesign --force --options runtime --identifier "$bundle_identifier.js-repl" --sign "$codesign_identity" "$repl_executable"
   codesign --force --options runtime --identifier "$bundle_identifier.daemon" --sign "$codesign_identity" "$daemon_executable"
+  codesign --force --options runtime --identifier "$bundle_identifier.runtime-host" --sign "$codesign_identity" "$runtime_host"
   codesign --force --options runtime --identifier "$bundle_identifier.agent" --sign "$codesign_identity" "$agent_executable"
   codesign --force --options runtime --entitlements scripts/goddard.entitlements --sign "$codesign_identity" "$bundle"
 fi
 if [ "$profile" != "debug" ]; then
   codesign --verify --strict --verbose=2 "$repl_executable"
   codesign --verify --strict --verbose=2 "$daemon_executable"
+  codesign --verify --strict --verbose=2 "$runtime_host"
   codesign --verify --strict --verbose=2 "$agent_executable"
   if [ -f "$shuru_executable" ]; then
     codesign --verify --strict --verbose=2 "$shuru_executable"

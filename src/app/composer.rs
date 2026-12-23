@@ -19,6 +19,7 @@ use base64::Engine as _;
 use gpui::{AnyView, KeyBinding};
 
 use crate::input::Clear;
+use crate::persistence::ComposerDraftKey;
 
 mod paste_classification;
 
@@ -31,6 +32,44 @@ pub(super) const SESSION_DROP_GROUP: &str = "session-file-drop";
 /// stored as a durable `.txt` blob instead — a real file attachment the agent
 /// opens itself, rather than a block of bytes folded into every draft sync.
 const PASTED_TEXT_FILE_BYTES: usize = 64 * 1024;
+const PASTED_TEXT_FILE_NAME: &str = "paste.txt";
+const WIREFRAME_FEEDBACK_LABEL: &str = "Wireframe feedback";
+
+pub(super) fn configure_paste_submit(
+    input: &mut ComposerInput,
+    state: &PersistedState,
+    cx: &mut Context<ComposerInput>,
+) {
+    let parser = state
+        .composer_paste_submit_enabled
+        .then(|| paste_submit_parser(&state.composer_paste_submit_word));
+    input.set_paste_submit_parser(parser, cx);
+}
+
+fn paste_submit_parser(words: &str) -> impl for<'a> Fn(&'a str) -> Option<&'a str> + use<> {
+    let mut markers: Vec<String> = words
+        .split(',')
+        .map(str::trim)
+        .filter_map(|word| {
+            let mut chars = word.chars();
+            let first = chars.next()?;
+            let sentence_case = format!("{}{}", first.to_uppercase(), chars.as_str());
+            let with_period = format!("{sentence_case}.");
+            Some([word.to_owned(), sentence_case, with_period])
+        })
+        .flatten()
+        .collect();
+    // A phrase wins over an alias that matches only its last word.
+    markers.sort_unstable_by_key(|marker| std::cmp::Reverse(marker.len()));
+    move |text| {
+        let text = text.trim_end();
+        markers
+            .iter()
+            .filter_map(|marker| text.strip_suffix(marker.as_str()))
+            .find(|prefix| prefix.is_empty() || prefix.ends_with(char::is_whitespace))
+            .map(str::trim_end)
+    }
+}
 
 const DOUBLE_CHECK_PROMPT: &str = "Double check the parent task's current position. Read its relevant transcript and identify the strongest reasonable challenge to its assumptions, reasoning, or conclusion. Be cordial but firm, specific, and fair. If the human holds a strong belief, acknowledge its importance and apologize briefly if the challenge may feel uncomfortable; then explore the disagreement thoughtfully and respectfully without dismissing the belief. Distinguish evidence from interpretation, concede sound points, and explain what would change your mind. If the parent agent can be messaged, send it one focused challenge and consider its reply. Otherwise, present the challenge here. Do not edit files or take other actions beyond reading and this discussion. If there is no clear position yet, ask the human what they want checked.";
 
@@ -375,7 +414,7 @@ pub(super) enum ComposerSubmitAction {
 /// session column's field is fully interactive; a side chat's panel copy
 /// renders the same card bound to the chat's own session and input —
 /// full typing, autocomplete, atoms, and drops, minus the main-only
-/// chrome (Big Picture chip, attachments, the pasted-text editor). Its
+/// chrome (Big Picture chip and the pasted-text editor). Its
 /// model pickers also stay live until the chat starts: there is no
 /// provider conversation to preserve yet, so provider, model, effort,
 /// and preset stay pickable until the first prompt locks the posture the
@@ -519,6 +558,7 @@ pub(super) fn undelivered_turn_resend(
             atoms: Vec::new(),
             annotations: Vec::new(),
             queued_id: None,
+            from_durable_queue: false,
             hidden: message.hidden,
         },
     ))
@@ -542,17 +582,21 @@ pub(super) enum ContinueState {
     Covered,
 }
 
-pub(super) fn continue_state(session: &AgentSession) -> ContinueState {
-    if session
-        .queued_messages
-        .iter()
-        .any(queued_message_is_continue)
-    {
+pub(super) fn continue_state(
+    session: &AgentSession,
+    requested: Option<&HashSet<Uuid>>,
+) -> ContinueState {
+    let stopped = Waku::latest_turn_was_user_stopped(session);
+    if session.queued_messages.iter().any(|message| {
+        queued_message_is_continue(message)
+            && (!stopped || requested.is_some_and(|ids| ids.contains(&message.id)))
+    }) {
         ContinueState::Armed
-    } else if session
-        .queued_messages
-        .iter()
-        .any(|message| !message.hidden)
+    } else if !stopped
+        && session
+            .queued_messages
+            .iter()
+            .any(|message| !message.hidden)
     {
         ContinueState::Covered
     } else {
@@ -3246,20 +3290,27 @@ impl Waku {
         )
     }
 
-    /// Stage files dropped onto the composer as attachment chips. The mention
-    /// each chip will submit takes the autocomplete's form: relative to the
-    /// project root when the file is inside it, absolute otherwise,
-    /// directories with a trailing slash.
+    /// Stage files dropped onto the main task column.
     pub(super) fn stage_dropped_files(
         &mut self,
         paths: &ExternalPaths,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.stage_attachment_paths(paths.paths(), cx) {
+        self.stage_dropped_files_for(&ComposerCard::Main, paths, window, cx);
+    }
+
+    fn stage_dropped_files_for(
+        &mut self,
+        surface: &ComposerCard,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.stage_attachment_paths(surface, paths.paths(), cx) {
             return;
         }
-        let focus = self.composer.read(cx).focus();
+        let focus = self.surface_composer(surface).read(cx).focus();
         window.focus(&focus, cx);
     }
 
@@ -3455,18 +3506,149 @@ impl Waku {
         remap_atoms_for_splice(&composer, &mut chat.atoms, splice, &planning, &avatars, cx);
     }
 
-    fn stage_attachment_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) -> bool {
+    pub(super) fn attachment_draft_key(&self, surface: &ComposerCard) -> Option<ComposerDraftKey> {
+        match surface {
+            ComposerCard::Main => self.composer_draft_key(),
+            ComposerCard::SideChat {
+                session_id,
+                composer,
+            } => self
+                .side_chat_composers
+                .get(session_id)
+                .filter(|chat| chat.composer == *composer)
+                .map(|_| ComposerDraftKey::Session(*session_id)),
+        }
+    }
+
+    fn pick_composer_attachment(
+        &self,
+        surface: ComposerCard,
+        directory: bool,
+        focus_restore: FocusHandle,
+        cx: &mut Context<Self>,
+    ) {
+        let draft_owner = self.attachment_draft_key(&surface);
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: !directory,
+            directories: directory,
+            multiple: !directory,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if draft_owner.is_some() && this.attachment_draft_key(&surface) == draft_owner {
+                    window.focus(&focus_restore, cx);
+                    if let Ok(Ok(Some(paths))) = result {
+                        this.stage_attachment_paths(&surface, &paths, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn render_attachment_control(
+        &self,
+        surface: &ComposerCard,
+        controls: &ComposerControls,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::current(cx);
+        let handle = self.menu_handle(controls.model_menu_id("composer-attachment"), cx);
+        let weak = cx.entity().downgrade();
+        let surface = surface.clone();
+        let focus_restore = controls.focus_restore.clone();
+        dropdown_menu_on_hover(
+            icon_button(
+                controls.chip_id("composer-attachment"),
+                "icons/paperclip.svg",
+                theme,
+            )
+            .size(px(28.0))
+            .tab_index(0)
+            .focus_visible(|style| style.bg(theme.focus_highlight()))
+            .aria_label(tr!("composer.attach")),
+            controls.chip_id("composer-attachment-menu"),
+            &handle,
+            MenuAlign::AboveLeft,
+            move |_| {
+                [false, true]
+                    .into_iter()
+                    .map(|directory| {
+                        let weak = weak.clone();
+                        let surface = surface.clone();
+                        let focus_restore = focus_restore.clone();
+                        MenuItem::new(
+                            if directory {
+                                tr!("composer.attach_folder")
+                            } else {
+                                tr!("composer.attach_files")
+                            },
+                            move |_, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.pick_composer_attachment(
+                                        surface.clone(),
+                                        directory,
+                                        focus_restore.clone(),
+                                        cx,
+                                    );
+                                });
+                            },
+                        )
+                        .icon(if directory {
+                            "icons/folder.svg"
+                        } else {
+                            "icons/file.svg"
+                        })
+                    })
+                    .collect()
+            },
+        )
+    }
+
+    fn composer_attachments_mut(
+        &mut self,
+        surface: &ComposerCard,
+    ) -> Option<&mut Vec<ComposerAttachment>> {
+        match surface {
+            ComposerCard::Main => Some(&mut self.composer_attachments),
+            ComposerCard::SideChat {
+                session_id,
+                composer,
+            } => self
+                .side_chat_composers
+                .get_mut(session_id)
+                .filter(|chat| chat.composer == *composer)
+                .map(|chat| &mut chat.attachments),
+        }
+    }
+
+    fn composer_attachments_edited(&mut self, surface: &ComposerCard, cx: &mut Context<Self>) {
+        if matches!(surface, ComposerCard::Main) {
+            self.schedule_composer_draft_save(cx);
+        }
+        cx.notify();
+    }
+
+    fn stage_attachment_paths(
+        &mut self,
+        surface: &ComposerCard,
+        paths: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) -> bool {
         if paths.is_empty() {
             return false;
         }
         let paths = paths.to_vec();
-        let draft_owner = self.composer_draft_key();
+        let draft_owner = self.attachment_draft_key(surface);
         let daemon = draft_owner.and_then(|key| self.daemon_for_draft_key(key));
         let Some(daemon) = daemon else {
             self.show_toast(tr!("errors.daemon_disconnected"));
             cx.notify();
             return false;
         };
+        let surface = surface.clone();
         cx.spawn(async move |waku, cx| {
             let result = cx
                 .background_executor()
@@ -3497,12 +3679,13 @@ impl Waku {
                 .await;
             let _ = waku.update(cx, |waku, cx| match result {
                 Ok(stored) => {
-                    if waku.composer_draft_key() != draft_owner {
+                    if waku.attachment_draft_key(&surface) != draft_owner {
                         return;
                     }
                     let mut changed = false;
                     for (attachment, preview_image, is_image) in stored {
                         changed |= waku.stage_daemon_attachment(
+                            &surface,
                             attachment.path,
                             attachment.name,
                             attachment.is_dir,
@@ -3513,8 +3696,7 @@ impl Waku {
                         );
                     }
                     if changed {
-                        waku.schedule_composer_draft_save(cx);
-                        cx.notify();
+                        waku.composer_attachments_edited(&surface, cx);
                     }
                 }
                 Err(error) => {
@@ -3529,6 +3711,7 @@ impl Waku {
 
     fn stage_daemon_attachment(
         &mut self,
+        surface: &ComposerCard,
         path: PathBuf,
         name: String,
         is_dir: bool,
@@ -3537,7 +3720,10 @@ impl Waku {
         client_preview_image: Option<Arc<gpui::Image>>,
         pasted_text_preview: Option<String>,
     ) -> bool {
-        if self.composer_attachments.iter().any(|attachment| {
+        let Some(attachments) = self.composer_attachments_mut(surface) else {
+            return false;
+        };
+        if attachments.iter().any(|attachment| {
             attachment.path == path
                 || attachment.blob_reference.as_deref() == Some(reference.as_str())
         }) {
@@ -3547,7 +3733,7 @@ impl Waku {
         if is_dir && !mention.ends_with('/') {
             mention.push('/');
         }
-        self.composer_attachments.push(ComposerAttachment {
+        attachments.push(ComposerAttachment {
             path,
             client_preview_image,
             mention,
@@ -3566,6 +3752,7 @@ impl Waku {
     /// durable blob store on the background executor before their chip appears.
     pub(super) fn stage_pasted_attachments(
         &mut self,
+        surface: &ComposerCard,
         entries: Vec<ClipboardEntry>,
         cx: &mut Context<Self>,
     ) {
@@ -3580,18 +3767,19 @@ impl Waku {
                 ClipboardEntry::String(_) | ClipboardEntry::Image(_) => {}
             }
         }
-        self.stage_attachment_paths(&paths, cx);
+        self.stage_attachment_paths(surface, &paths, cx);
         if images.is_empty() {
             return;
         }
 
-        let draft_owner = self.composer_draft_key();
+        let draft_owner = self.attachment_draft_key(surface);
         let daemon = draft_owner.and_then(|key| self.daemon_for_draft_key(key));
         let Some(daemon) = daemon else {
             self.show_toast(tr!("errors.daemon_disconnected"));
             cx.notify();
             return;
         };
+        let surface = surface.clone();
         cx.spawn(async move |waku, cx| {
             let stored = cx
                 .background_executor()
@@ -3635,12 +3823,13 @@ impl Waku {
                 .await;
             let _ = waku.update(cx, |waku, cx| match stored {
                 Ok(stored) => {
-                    if waku.composer_draft_key() != draft_owner {
+                    if waku.attachment_draft_key(&surface) != draft_owner {
                         return;
                     }
                     let mut staged = false;
                     for (path, name, reference, preview_image) in stored {
                         staged |= waku.stage_daemon_attachment(
+                            &surface,
                             path,
                             name,
                             false,
@@ -3651,8 +3840,7 @@ impl Waku {
                         );
                     }
                     if staged {
-                        waku.schedule_composer_draft_save(cx);
-                        cx.notify();
+                        waku.composer_attachments_edited(&surface, cx);
                     }
                 }
                 Err(error) => {
@@ -3670,20 +3858,93 @@ impl Waku {
     /// attachment; under it the paste folds into the field as an inline
     /// atom at the caret, and still joins the submission verbatim.
     pub(super) fn stage_pasted_text(&mut self, text: String, cx: &mut Context<Self>) {
+        self.stage_text_block(text, None, PASTED_TEXT_FILE_NAME, cx);
+    }
+
+    pub(super) fn stage_wireframe_feedback(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.composer_inline_atoms.iter().any(|atom| {
+            matches!(&atom.kind, ComposerAtomKind::PastedText(staged) if staged.trim() == text.trim())
+        }) {
+            return;
+        }
+        self.stage_text_block(
+            text,
+            Some(WIREFRAME_FEEDBACK_LABEL),
+            "wireframe-feedback.txt",
+            cx,
+        );
+    }
+
+    pub(super) fn stage_saved_wireframe_comment(
+        &mut self,
+        owner: crate::persistence::ComposerDraftKey,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = self.rotated_draft_key(owner);
+        if self.composer_draft_key() == Some(owner) {
+            self.stage_wireframe_feedback(text, cx);
+            return;
+        }
+        if self.draft_key_incognito(owner) {
+            return;
+        }
+        let mut draft = self.composer_drafts.get(owner).cloned().unwrap_or_default();
+        let payload = text.trim();
+        if draft.inline_atoms.iter().any(|atom| {
+            matches!(&atom.kind, crate::persistence::ComposerDraftInlineAtomKind::PastedText { text, .. } if text.trim() == payload)
+        }) {
+            return;
+        }
+        if !draft.text.is_empty() {
+            draft.text.push_str("\n\n");
+        }
+        let offset = draft.text.len();
+        draft.text.push_str(payload);
+        draft
+            .inline_atoms
+            .push(crate::persistence::ComposerDraftInlineAtom {
+                offset,
+                length: payload.len(),
+                revision: Uuid::new_v4(),
+                kind: crate::persistence::ComposerDraftInlineAtomKind::PastedText {
+                    text,
+                    paste_category: Some(WIREFRAME_FEEDBACK_LABEL.to_owned()),
+                },
+            });
+        self.composer_drafts.set(owner, draft);
+        self.schedule_composer_draft_save(cx);
+        cx.notify();
+    }
+
+    fn stage_text_block(
+        &mut self,
+        text: String,
+        label: Option<&str>,
+        file_name: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         if text.len() <= PASTED_TEXT_FILE_BYTES {
             let revision = Uuid::new_v4();
-            let marker = self
-                .composer
-                .update(cx, |composer, cx| composer.insert_inline_marker(cx));
+            let marker = self.composer.update(cx, |composer, cx| {
+                if label.is_some() {
+                    let end = composer.content(cx).len();
+                    composer.insert_inline_marker_at(end..end, cx)
+                } else {
+                    composer.insert_inline_marker(cx)
+                }
+            });
             self.composer_inline_atoms.push(ComposerInlineAtom {
                 marker,
                 revision,
-                paste_category: None,
+                paste_category: label.map(str::to_owned),
                 kind: ComposerAtomKind::PastedText(text),
             });
             self.composer_inline_atoms.sort_by_key(|atom| atom.marker);
             self.sync_inline_atoms(cx);
-            self.classify_pasted_atom(revision, cx);
+            if label.is_none() {
+                self.classify_pasted_atom(revision, cx);
+            }
             self.schedule_composer_draft_save(cx);
             cx.notify();
             return;
@@ -3724,8 +3985,9 @@ impl Waku {
                         return;
                     }
                     if waku.stage_daemon_attachment(
+                        &ComposerCard::Main,
                         path,
-                        "paste.txt".to_owned(),
+                        file_name.to_owned(),
                         false,
                         false,
                         reference,
@@ -4126,6 +4388,7 @@ impl Waku {
             atoms,
             annotations,
             queued_id: None,
+            from_durable_queue: false,
             hidden: false,
         })
     }
@@ -4139,7 +4402,7 @@ impl Waku {
             || self.execute_rename_composer_command(prompt, cx)
             || self.execute_land_composer_command(prompt, cx)
             || self.execute_compact_composer_command(prompt, cx)
-            || self.execute_clear_boss_command(prompt, cx)
+            || self.execute_clear_managed_command(prompt, cx)
             || self.execute_counsel_composer_command(prompt, cx)
             || self.execute_side_composer_command(prompt, cx)
             || self.execute_incognito_composer_command(prompt, cx)
@@ -4147,32 +4410,29 @@ impl Waku {
             || self.execute_goal_composer_command(prompt, cx)
     }
 
-    /// `/clear` on the Boss chat — reset the session and remove the retired
-    /// boss-owned chat generations. Reserved on boss surfaces only: on any
-    /// other session the text resolves against the command catalog, so a
-    /// provider's own `/clear` still reaches it.
-    fn execute_clear_boss_command(&mut self, prompt: &str, cx: &mut Context<Self>) -> bool {
+    /// Reserve the local reset for the Boss and Counsel conversations.
+    fn execute_clear_managed_command(&mut self, prompt: &str, cx: &mut Context<Self>) -> bool {
         if prompt.trim() != "/clear" {
             return false;
         }
         let Some(session_id) = self.composer_session_id() else {
             return false;
         };
-        let Some(key) = self
-            .boss_ui
-            .states
-            .iter()
-            .find_map(|(key, state)| (state.session_id == Some(session_id)).then_some(*key))
-        else {
+        let Some((key, is_counsel)) = self.managed_chat_clear_target(session_id) else {
             return false;
         };
+        let (operation, reply) = if is_counsel {
+            (
+                waku_client::boss::BossOperation::Counsel {
+                    action: waku_protocol::counsel::CounselOperation::Clear { session_id },
+                },
+                boss::BossReply::CounselOpen(Some(session_id)),
+            )
+        } else {
+            (waku_client::boss::BossOperation::Clear, boss::BossReply::Clear)
+        };
         self.composer.update(cx, |input, cx| input.clear(cx));
-        self.boss_request(
-            key,
-            waku_client::boss::BossOperation::Clear,
-            boss::BossReply::Clear,
-            cx,
-        );
+        self.boss_request(key, operation, reply, cx);
         true
     }
 
@@ -4341,7 +4601,7 @@ impl Waku {
     /// A side chat prompt's routing: `/side` stays reserved since a lane
     /// cannot nest one, session-scoped Waku commands execute against the
     /// chat's own session, and the rest becomes a submission carrying the
-    /// lane's atoms and annotations. Both of the composer's submit routes
+    /// lane's attachments, atoms, and annotations. Both submit routes
     /// (Enter and the card's send button) funnel through here.
     pub(super) fn submit_side_chat_prompt(
         &mut self,
@@ -4349,6 +4609,68 @@ impl Waku {
         prompt: String,
         cx: &mut Context<Self>,
     ) {
+        self.send_side_chat_prompt(session_id, prompt, false, cx);
+    }
+
+    pub(super) fn send_side_chat_prompt(
+        &mut self,
+        session_id: Uuid,
+        prompt: String,
+        steer: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self
+            .state
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+        else {
+            return;
+        };
+        let is_side_chat = session.is_side_chat();
+        let ready = self.session_detail_is_ready(session);
+        let employee_command = (!is_side_chat && ready)
+            .then(|| self.employee_panel_command(session_id))
+            .flatten();
+        if let Some(command) = employee_command {
+            if let Some(submission) = self.side_chat_submission(session_id, prompt, cx) {
+                match self.composer_target(&command) {
+                    boss::ComposerTarget::Boss => {
+                        self.submit_boss_composer_command(command, submission, steer, cx);
+                    }
+                    target => self.submit_composer_employee_send(
+                        command,
+                        target,
+                        submission,
+                        if steer {
+                            waku_client::AgentPromptDelivery::Interrupt
+                        } else {
+                            waku_client::AgentPromptDelivery::Queue
+                        },
+                        cx,
+                    ),
+                }
+            }
+            return;
+        }
+        if !is_side_chat {
+            if let Some(chat) = self.side_chat_composers.get(&session_id) {
+                chat.composer
+                    .update(cx, |composer, cx| composer.set_content(prompt, cx));
+            }
+            if ready {
+                self.show_toast(tr!("boss.unreachable"));
+            } else {
+                self.ensure_session_loaded(session_id, cx);
+            }
+            return;
+        }
+        if steer {
+            if let Some(submission) = self.side_chat_submission(session_id, prompt, cx) {
+                self.steer_session_submission(session_id, submission, cx);
+            }
+            return;
+        }
         if crate::composer_complete::parse_side_submission(&prompt).is_some() {
             self.show_toast(tr!("side_chat.no_nesting"));
             return;
@@ -4390,12 +4712,17 @@ impl Waku {
             let (text, inline_atoms) = composer_draft_content(&prompt, &chat.atoms);
             crate::persistence::ComposerDraft {
                 text,
-                attachments: Vec::new(),
+                attachments: chat.attachments.iter().map(Into::into).collect(),
                 annotations: Vec::new(),
                 inline_atoms,
             }
         });
         let atoms = std::mem::take(&mut chat.atoms);
+        let attachments = chat
+            .attachments
+            .drain(..)
+            .map(MessageAttachment::from)
+            .collect::<Vec<_>>();
         let commands = chat.commands.clone();
         chat.composer
             .update(cx, |composer, cx| composer.set_inline_atoms(Vec::new(), cx));
@@ -4403,12 +4730,17 @@ impl Waku {
         // Markers splice back to their atoms in place — pasted text and
         // session tokens.
         let body = splice_inline_atoms(&prompt, &atoms);
-        let submission = if !body.trim().is_empty() {
+        let provider_body = if attachments.is_empty() {
+            (!body.trim().is_empty()).then(|| body.clone())
+        } else {
+            merged_submission(&body, &attachments)
+        };
+        let submission = if let Some(body) = provider_body {
             // Resolve command syntax while the body's leading `/` is still
             // visible — the annotation header would hide it from the
             // transport-boundary resolver.
             if annotations.is_empty() {
-                format!("{}{}", annotation_prompt_prefix(&annotations), body)
+                body
             } else {
                 let resolved = crate::composer_complete::resolved_submission(
                     session.provider,
@@ -4441,18 +4773,19 @@ impl Waku {
                 typed.to_owned()
             }
         });
-        let display_content = (!annotations.is_empty() || !atoms.is_empty()).then(|| {
-            let typed = if atoms.is_empty() {
-                body.clone()
-            } else {
-                atom_display_content(&prompt, &atoms)
-            };
-            if annotations.is_empty() {
-                typed
-            } else {
-                annotation_bubble_content(&annotations, &typed)
-            }
-        });
+        let display_content =
+            (!attachments.is_empty() || !annotations.is_empty() || !atoms.is_empty()).then(|| {
+                let typed = if atoms.is_empty() {
+                    body.clone()
+                } else {
+                    atom_display_content(&prompt, &atoms)
+                };
+                if annotations.is_empty() {
+                    typed
+                } else {
+                    annotation_bubble_content(&annotations, &typed)
+                }
+            });
         if let Some(draft) = history_draft {
             self.record_recent_prompt(draft);
         }
@@ -4464,13 +4797,21 @@ impl Waku {
             prompt: submission,
             display_content,
             human_content,
-            attachments: Vec::new(),
+            attachments,
             message_atoms: atoms.iter().map(ComposerInlineAtom::message_atom).collect(),
             atoms,
             annotations,
             queued_id: None,
+            from_durable_queue: false,
             hidden: false,
         })
+    }
+
+    pub(super) fn side_chat_has_staged_content(&self, session_id: Uuid) -> bool {
+        self.side_chat_composers
+            .get(&session_id)
+            .is_some_and(|chat| !chat.atoms.is_empty() || !chat.attachments.is_empty())
+            || self.side_chat_has_annotations(session_id)
     }
 
     /// The lane's reserved-command executor: session-scoped commands
@@ -4911,7 +5252,9 @@ impl Waku {
             // leaves the composer as it was rather than revealing it.
             return;
         }
-        if self.side_chat_composers.contains_key(&session_id) {
+        if self.state.selected_session != Some(session_id)
+            && self.side_chat_composers.contains_key(&session_id)
+        {
             self.restore_side_chat_submission(session_id, submission, cx);
             return;
         }
@@ -5018,7 +5361,7 @@ impl Waku {
         cx.notify();
     }
 
-    /// The lane's restore: the chat's field, atoms, and annotation store get
+    /// The lane's restore: the chat's field, attachments, atoms, and annotation store get
     /// their draft back. Called only when the lane's composer still exists.
     fn restore_side_chat_submission(
         &mut self,
@@ -5064,6 +5407,15 @@ impl Waku {
         let Some(chat) = self.side_chat_composers.get_mut(&session_id) else {
             return;
         };
+        for attachment in submission.attachments {
+            if !chat
+                .attachments
+                .iter()
+                .any(|existing| existing.path == attachment.path)
+            {
+                chat.attachments.push(attachment.into());
+            }
+        }
         if !seated_atoms.is_empty() {
             chat.atoms = seated_atoms;
         }
@@ -5160,7 +5512,13 @@ impl Waku {
     /// The staged-attachment chips above the input: a thumbnail tile per
     /// image and a one-line file chip for everything else, each with a remove
     /// button — T3 Code's attachment row in graphite.
-    pub(super) fn render_composer_attachments(&self, cx: &mut Context<Self>) -> Div {
+    fn render_composer_attachments(
+        &self,
+        surface: &ComposerCard,
+        attachments: &[ComposerAttachment],
+        controls: &ComposerControls,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let theme = Theme::current(cx);
         let mut row = div()
             .px(px(14.0))
@@ -5169,13 +5527,16 @@ impl Waku {
             .flex()
             .flex_wrap()
             .gap(px(8.0));
-        for (index, attachment) in self.composer_attachments.iter().enumerate() {
+        for (index, attachment) in attachments.iter().enumerate() {
             if let Some(session_id) = attachment.session_id {
                 row = row
                     .child(self.render_session_attachment_chip(index, session_id, attachment, cx));
                 continue;
             }
-            let menu = self.menu_handle(format!("composer-attachment-{index}-menu"), cx);
+            let menu = self.menu_handle(
+                controls.chip_id(&format!("composer-attachment-{index}-menu")),
+                cx,
+            );
             if attachment.pasted_text_preview.is_some() {
                 row = row
                     .child(self.render_pasted_text_attachment_chip(index, attachment, &menu, cx));
@@ -5187,7 +5548,7 @@ impl Waku {
                 super::right_panel::file_icon_for_path(&attachment.mention)
             };
             let mut tile = div()
-                .id(SharedString::from(format!("composer-attachment-{index}")))
+                .id(controls.chip_id(&format!("composer-attachment-{index}")))
                 .relative()
                 .rounded(px(10.0))
                 .overflow_hidden()
@@ -5322,11 +5683,11 @@ impl Waku {
                     cx.stop_propagation();
                 }
             }));
+            let click_surface = surface.clone();
+            let key_surface = surface.clone();
             let tile = tile.child(
                 div()
-                    .id(SharedString::from(format!(
-                        "composer-attachment-remove-{index}"
-                    )))
+                    .id(controls.chip_id(&format!("composer-attachment-remove-{index}")))
                     .absolute()
                     .when(attachment.is_image, |button| button.top(px(3.0)))
                     .when(!attachment.is_image, |button| button.top(px(6.0)))
@@ -5346,19 +5707,11 @@ impl Waku {
                     .child(icon("icons/x.svg", 9.0, theme.text_secondary))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        if index < this.composer_attachments.len() {
-                            this.composer_attachments.remove(index);
-                            this.schedule_composer_draft_save(cx);
-                            cx.notify();
-                        }
+                        this.remove_composer_attachment(&click_surface, index, cx);
                     }))
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                         if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            if index < this.composer_attachments.len() {
-                                this.composer_attachments.remove(index);
-                                this.schedule_composer_draft_save(cx);
-                                cx.notify();
-                            }
+                            this.remove_composer_attachment(&key_surface, index, cx);
                             cx.stop_propagation();
                         }
                     })),
@@ -5366,12 +5719,26 @@ impl Waku {
             let reveal_path = attachment.path.clone();
             row = row.child(context_menu(
                 tile,
-                SharedString::from(format!("composer-attachment-{index}-context-menu")),
+                controls.chip_id(&format!("composer-attachment-{index}-context-menu")),
                 &menu,
                 move |_| image_preview::attachment_menu_items(reveal_path.clone(), can_reveal),
             ));
         }
         row
+    }
+
+    fn remove_composer_attachment(
+        &mut self,
+        surface: &ComposerCard,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(attachments) = self.composer_attachments_mut(surface)
+            && index < attachments.len()
+        {
+            attachments.remove(index);
+            self.composer_attachments_edited(surface, cx);
+        }
     }
 
     /// A paste too large to stay inline, stored as a durable `.txt` blob: the
@@ -5429,7 +5796,11 @@ impl Waku {
                     .truncate()
                     .text_size(sp(12.5))
                     .text_color(theme.text_secondary)
-                    .child(tr!("composer.pasted_block")),
+                    .child(if attachment.name.as_ref() == PASTED_TEXT_FILE_NAME {
+                        SharedString::from(tr!("composer.pasted_block"))
+                    } else {
+                        attachment.name.clone()
+                    }),
             )
             .child(
                 div()
@@ -5655,17 +6026,46 @@ impl Waku {
     }
 
     fn has_visible_queued_messages(&self, session: &AgentSession) -> bool {
-        let session_id = session.id;
-        let boss_chat = self.is_boss_chat_session(session_id);
-        session.queued_messages.iter().any(|message| {
-            // A steer parked mid-turn renders at the transcript's end, not
-            // in this card.
-            // Employee notifications stay in the durable queue, where the
-            // daemon waits behind user prompts; they are not Boss chat drafts.
-            (!boss_chat || !message.is_agent_owned())
-                && !super::runtime::queued_message_is_pending_steer(session, message)
-                && (!message.hidden || queued_message_is_continue(message))
-        })
+        self.visible_queued_messages(session).next().is_some()
+    }
+
+    /// Show pending writes in the card without adding them to the queue
+    /// that dispatch and edit actions operate on.
+    fn visible_queued_messages<'a>(
+        &'a self,
+        session: &'a AgentSession,
+    ) -> impl Iterator<Item = (&'a QueuedMessage, bool)> {
+        let boss_chat = self.is_boss_chat_session(session.id);
+        let pending = self.pending_desktop_queue_writes.get(&session.id);
+        session
+            .queued_messages
+            .iter()
+            .map(move |message| {
+                let optimistic =
+                    pending.is_some_and(|writes| writes.iter().any(|write| write.id == message.id));
+                (message, optimistic)
+            })
+            .chain(
+                pending
+                    .into_iter()
+                    .flatten()
+                    .filter(|message| {
+                        !session
+                            .queued_messages
+                            .iter()
+                            .any(|queued| queued.id == message.id)
+                    })
+                    .map(|message| (message, true)),
+            )
+            .filter(move |(message, _)| {
+                // A steer parked mid-turn renders at the transcript's end, not
+                // in this card.
+                // Employee notifications stay in the durable queue, where the
+                // daemon waits behind user prompts; they are not Boss chat drafts.
+                (!boss_chat || !message.is_agent_owned())
+                    && !super::runtime::queued_message_is_pending_steer(session, message)
+                    && (!message.hidden || queued_message_is_continue(message))
+            })
     }
 
     fn is_boss_chat_session(&self, session_id: Uuid) -> bool {
@@ -5684,24 +6084,20 @@ impl Waku {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let session_id = session.id;
-        if !self.has_visible_queued_messages(session) {
+        let mut messages = self.visible_queued_messages(session).peekable();
+        if messages.peek().is_none() {
             return None;
         }
-        let boss_chat = self.is_boss_chat_session(session_id);
         let theme = Theme::current(cx);
-        let steerable = self.session_can_steer(session)
-            || (session.is_busy()
-                && self
-                    .runtimes
-                    .get(&session.id)
-                    .is_some_and(|runtime| runtime.driver.supports_steer()));
+        let steerable = self.session_can_request_steer(session)
+            || (!session.is_busy() && Self::latest_turn_was_user_stopped(session));
         let mut list = div().flex().flex_col().py(px(4.0));
         // Painted rows, not message indices: hidden entries leave gaps, and
         // the card's overflow_hidden clips to a rectangle rather than its
         // rounded corners — so the first rendered row carries the card's top
         // radii itself and only later rows draw a separator.
         let mut rows = 0usize;
-        for message in &session.queued_messages {
+        for (message, optimistic) in messages {
             let message_id = message.id;
             // The parked continue nudge is client work too: it renders as a
             // labelled row with a remove control instead of hiding, so the
@@ -5746,17 +6142,6 @@ impl Waku {
                 rows += 1;
                 continue;
             }
-            if boss_chat && message.is_agent_owned() {
-                continue;
-            }
-            if message.hidden {
-                continue;
-            }
-            // A parked steer's preview trails the working indicator at the
-            // transcript's end — it is not a queue card row.
-            if super::runtime::queued_message_is_pending_steer(session, message) {
-                continue;
-            }
             // A daemon-owned agent prompt is a parked delivery, not a draft:
             // it renders with the agent badge, and the only local action is
             // cancelling it — edit and steer stay client-owned.
@@ -5771,7 +6156,9 @@ impl Waku {
             } else {
                 waku_protocol::model::atom_visible_text(message.visible_content())
             };
-            let steer_control = (steerable && !agent_owned).then(|| {
+            let retryable = !session.is_busy() && message.durable;
+            let interactive = !agent_owned && !optimistic;
+            let steer_control = ((steerable || retryable) && interactive).then(|| {
                 div()
                     .id(SharedString::from(format!(
                         "queued-message-steer-{message_id}"
@@ -5795,10 +6182,15 @@ impl Waku {
                         theme.text_secondary,
                     ))
                     .child(tr!("composer.steer"))
-                    .tooltip(Tooltip::text_with_action(
-                        tr!("composer.steer_current"),
-                        &crate::input::SubmitSteer,
-                    ))
+                    .when(session.is_busy(), |element| {
+                        element.tooltip(Tooltip::text_with_action(
+                            tr!("composer.steer_current"),
+                            &crate::input::SubmitSteer,
+                        ))
+                    })
+                    .when(!session.is_busy(), |element| {
+                        element.tooltip(Tooltip::text(tr!("composer.send_queued")))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.steer_queued_message(session_id, message_id, cx);
@@ -5874,7 +6266,7 @@ impl Waku {
                     .items_start()
                     .gap(px(9.0))
                     .cursor_default()
-                    .when(!agent_owned, |row| {
+                    .when(interactive, |row| {
                         row.tab_index(0)
                             .focus_visible(|style| style.bg(theme.focus_highlight()))
                             .hover(|element| element.bg(theme.overlay))
@@ -5895,21 +6287,21 @@ impl Waku {
                     // Three lines is enough to recognise a prompt without
                     // the queue becoming a second transcript.
                     .child(queued_preview_body(message, &content, &theme))
-                    .child(
-                        div()
-                            .h(px(30.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(2.0))
-                            .children(steer_control)
-                            .child(
-                                self.queued_message_remove_button(
+                    .when(!optimistic, |row| {
+                        row.child(
+                            div()
+                                .h(px(30.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(2.0))
+                                .children(steer_control)
+                                .child(self.queued_message_remove_button(
                                     session_id, message_id, &theme, cx,
-                                ),
-                            )
-                            .child(more_control),
-                    )
-                    .when(!agent_owned, |row| {
+                                ))
+                                .child(more_control),
+                        )
+                    })
+                    .when(interactive, |row| {
                         row.on_click(cx.listener(move |this, _, window, cx| {
                             this.edit_queued_message(session_id, message_id, window, cx);
                         }))
@@ -6017,10 +6409,10 @@ impl Waku {
     /// it (Big Picture remounts the same entity, so it stays mounted).
     pub(super) fn composer_mounted(&self) -> bool {
         self.selected_project().is_some()
+            && !self.git_commit_overview_visible()
             && self.selected_terminal.is_none()
             && self.projects_page.is_none()
             && !self.notifications.open
-            && !self.drafts_page
             && !self.automations_page
             && self.boss_ui.page.is_none()
             && !self
@@ -6149,11 +6541,12 @@ impl Waku {
 
     /// A submit click goes where Enter would: the overlay's own routing while
     /// Big Picture is open, the selected session otherwise.
-    pub(super) fn route_composer_submission(
+    fn route_composer_submission(
         &mut self,
         submission: ComposerSubmission,
+        navigate_after_send: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if !submission.hidden {
             let prompt = submission.human_prompt().trim().to_owned();
             if !prompt.is_empty() {
@@ -6161,9 +6554,10 @@ impl Waku {
             }
         }
         if self.big_picture.is_open() {
-            self.submit_big_picture_submission(submission, cx);
+            self.submit_big_picture_draft(submission, navigate_after_send, cx)
         } else {
             self.submit_composer_submission(submission, cx);
+            true
         }
     }
 
@@ -6485,9 +6879,7 @@ impl Waku {
     /// shared by the session column and a side chat's panel copy.
     /// `surface` decides which session the card reports and where its
     /// submit goes: a side chat's copy leaves out the affordances that
-    /// stage into the main draft (attachments, annotations, autocomplete,
-    /// drops) and renders its pickers disabled, so the chips are the
-    /// chat's inherited context rather than controls.
+    /// belong to the main draft and gives each side chat its own attachments.
     pub(super) fn render_composer_card(
         &self,
         surface: &ComposerCard,
@@ -6532,29 +6924,36 @@ impl Waku {
         // Stop — while a response fork has no abandon path at all.
         let preparing = session
             .is_some_and(|session| self.response_fork_preparations.contains_key(&session.id));
-        // Atoms and staged annotations count as draft on either surface —
-        // attachments stay main-only.
-        let (atom_count, annotation_count) = match surface {
-            ComposerCard::Main => (self.composer_inline_atoms.len(), self.annotation_count()),
-            ComposerCard::SideChat { session_id, .. } => (
-                self.side_chat_composers
-                    .get(session_id)
-                    .map_or(0, |chat| chat.atoms.len()),
-                self.side_chat_views
-                    .get(session_id)
-                    .map_or(0, |view| view.selection.annotations.borrow().items.len()),
+        let (has_staged_content, attachments) = match surface {
+            ComposerCard::Main => (
+                !self.composer_inline_atoms.is_empty() || self.annotation_count() != 0,
+                self.composer_attachments.as_slice(),
             ),
+            ComposerCard::SideChat { session_id, .. } => {
+                let chat = self.side_chat_composers.get(session_id);
+                (
+                    self.side_chat_has_staged_content(*session_id),
+                    chat.map(|chat| chat.attachments.as_slice()).unwrap_or_default(),
+                )
+            }
         };
         let has_draft = !composer.read(cx).content(cx).trim().is_empty()
-            || atom_count != 0
-            || annotation_count != 0
-            || (interactive && !self.composer_attachments.is_empty())
+            || has_staged_content
+            || !attachments.is_empty()
             // A scratchpad holding speech counts as draft — its send is
             // the same one Enter performs while the panel is up.
             || (interactive && self.voice_scratchpad_sendable());
-        let employee_control = interactive
-            .then(|| self.direct_employee_prompt_control())
-            .flatten();
+        let panel_employee = match surface {
+            ComposerCard::Main => None,
+            ComposerCard::SideChat { session_id, .. } => Some(*session_id),
+        };
+        let boss_command = match panel_employee {
+            Some(id) => self.employee_panel_command(id),
+            None => self.composer_boss_command(),
+        };
+        let employee_control = boss_command
+            .as_ref()
+            .and_then(|command| self.employee_prompt_control(command));
         let prompt_blocked = employee_control
             .as_ref()
             .is_some_and(|control| control.reason.is_some());
@@ -6588,6 +6987,15 @@ impl Waku {
             }
         };
         let autocomplete_loading = autocomplete.is_some() && !autocomplete_actionable;
+        let draft_ready = !has_draft
+            && !prompt_blocked
+            && autocomplete.is_none()
+            && composer.read(cx).content(cx).is_empty();
+        let draft_count = if draft_ready {
+            self.available_drafts(surface, false).count()
+        } else {
+            0
+        };
         // Files dragged in from the OS light the card up as a drop target and
         // stage as attachment chips. The wash arrives pre-blended because a
         // drag-over refinement replaces the card's fill rather than
@@ -6601,10 +7009,9 @@ impl Waku {
         // along as context. A chip-picked employee leaves the boss path
         // entirely, so its send keeps the plain filled disc too.
         let boss_send = session.is_some_and(|session| self.session_is_boss_owned(session))
-            || (interactive
-                && self.composer_boss_command().is_some_and(|command| {
-                    matches!(self.composer_target(&command), boss::ComposerTarget::Boss)
-                }));
+            || boss_command.as_ref().is_some_and(|command| {
+                matches!(self.composer_target(command), boss::ComposerTarget::Boss)
+            });
         let send_route = surface.clone();
         let queue_route = surface.clone();
         let continue_route = surface.clone();
@@ -6646,13 +7053,19 @@ impl Waku {
                     this.stage_deliverable_reference_for(&surface, drag, window, cx);
                 })
             })
-            .when(interactive, |card| {
-                card.drag_over::<ExternalPaths>(move |style, _, _, _| {
-                    style.bg(drop_wash).border_color(drop_ring)
+            .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                style.bg(drop_wash).border_color(drop_ring)
+            })
+            .on_drop({
+                let surface = surface.clone();
+                cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+                    this.stage_dropped_files_for(&surface, paths, window, cx);
                 })
+            })
+            .when(interactive, |card| {
                 // The same highlight when the drag is anywhere over the
                 // session column — the card is where the chips will land.
-                .group_drag_over::<ExternalPaths>(SESSION_DROP_GROUP, move |style| {
+                card.group_drag_over::<ExternalPaths>(SESSION_DROP_GROUP, move |style| {
                     style.bg(drop_wash).border_color(drop_ring)
                 })
                 .group_drag_over::<SidebarSessionDrag>(SESSION_DROP_GROUP, move |style| {
@@ -6661,11 +7074,6 @@ impl Waku {
                 .group_drag_over::<SidebarDeliverableDrag>(SESSION_DROP_GROUP, move |style| {
                     style.bg(drop_wash).border_color(drop_ring)
                 })
-                .on_drop(cx.listener(
-                    |this, paths: &ExternalPaths, window, cx| {
-                        this.stage_dropped_files(paths, window, cx);
-                    },
-                ))
             })
             // Anchor for the bounds probe the autocomplete popup aligns to.
             .relative()
@@ -6709,13 +7117,17 @@ impl Waku {
                         this.dismiss_autocomplete(&surface, cx);
                     }))
             })
+            .when(
+                draft_ready && (draft_count > 0 || self.draft_picker.is_some()),
+                |card| self.with_draft_picker(card, surface, window, cx),
+            )
             .children(autocomplete)
             .when(interactive, |card| {
                 // Big Picture's "replying to" chip; absent everywhere else.
                 card.children(self.render_big_picture_target_chip(cx))
-                    .when(!self.composer_attachments.is_empty(), |card| {
-                        card.child(self.render_composer_attachments(cx))
-                    })
+            })
+            .when(!attachments.is_empty(), |card| {
+                card.child(self.render_composer_attachments(surface, attachments, &controls, cx))
             })
             .children(self.render_annotation_chip_for(surface, cx))
             // The `Voicepad · N lines` pill — and the clear's explicit
@@ -6756,9 +7168,9 @@ impl Waku {
                     )
                 })
                 .when_some(control.successor_id, |card, successor| {
-                    let key = self
-                        .composer_boss_command()
-                        .and_then(|command| self.composer_command_daemon(&command));
+                    let key = boss_command
+                        .as_ref()
+                        .and_then(|command| self.composer_command_daemon(command));
                     card.child(
                         div().px(px(14.0)).pt(px(4.0)).child(
                             div()
@@ -6781,7 +7193,12 @@ impl Waku {
                                         cx,
                                     );
                                     if let Some(key) = key {
-                                        this.set_composer_target(key, Some(successor), cx);
+                                        this.set_composer_target_for(
+                                            key,
+                                            Some(successor),
+                                            panel_employee.map(|_| successor),
+                                            cx,
+                                        );
                                     }
                                 }),
                         ),
@@ -6811,17 +7228,16 @@ impl Waku {
                     // An armed boss command names its destination before
                     // the model picker — the chips still describe the
                     // viewed session.
-                    .children(if interactive {
-                        self.render_boss_command_chip(cx)
-                    } else {
-                        None
-                    })
+                    .children(boss_command.as_ref().and_then(|command| {
+                        self.render_boss_command_chip(command, panel_employee, cx)
+                    }))
+                    .child(self.render_attachment_control(surface, &controls, cx))
                     .child(self.render_provider_model_control(&controls, cx))
                     .children(self.render_model_traits_control(&controls, cx))
                     .children(self.render_agent_preset_control(&controls, cx))
                     .children(self.render_access_control(&controls, cx))
                     .children(self.render_composer_incognito_chip(&controls, cx))
-                    .children(self.render_drafts_count_button(&controls, has_draft, cx))
+                    .children(self.render_drafts_count_button(&controls, surface, draft_count, cx))
                     .children(self.render_goal_control(&controls, cx))
                     .when(
                         interactive
@@ -7088,8 +7504,9 @@ impl Waku {
                                 this.submit_composer_card_draft(&send_route, cx);
                             })),
                         ComposerSubmitAction::Continue => {
-                            let continue_state =
-                                session.map_or(ContinueState::Ready, continue_state);
+                            let continue_state = session.map_or(ContinueState::Ready, |session| {
+                                continue_state(session, self.stopped_queue_sends.get(&session.id))
+                            });
                             let armed = continue_state != ContinueState::Ready;
                             let live = !armed && can_continue;
                             let tooltip = match continue_state {
@@ -7166,8 +7583,7 @@ impl Waku {
     }
 
     /// Where a card's send button routes its draft. The session column's
-    /// send stages attachments and honors Big Picture's targeting; a side
-    /// chat's is a plain prompt to the chat's own session.
+    /// honors Big Picture's targeting; a side chat sends to its own session.
     fn submit_composer_card_draft(&mut self, surface: &ComposerCard, cx: &mut Context<Self>) {
         let session_id = match surface {
             ComposerCard::Main => self.composer_session().map(|session| session.id),
@@ -7191,29 +7607,57 @@ impl Waku {
                     self.submit_voice_scratchpad(cx);
                     return;
                 }
-                let prompt = self.composer.read(cx).content(cx).to_owned();
-                if let Some(submission) = self.submission_with_attachments(&prompt, cx) {
-                    self.composer.update(cx, |input, cx| input.clear(cx));
-                    self.route_composer_submission(submission, cx);
-                }
+                self.send_main_composer_draft(false, cx);
             }
             ComposerCard::SideChat {
                 session_id,
                 composer,
             } => {
                 let prompt = composer.read(cx).content(cx).to_owned();
-                if prompt.trim().is_empty()
-                    && self
-                        .side_chat_composers
-                        .get(session_id)
-                        .is_none_or(|chat| chat.atoms.is_empty())
-                    && !self.side_chat_has_annotations(*session_id)
-                {
+                if prompt.trim().is_empty() && !self.side_chat_has_staged_content(*session_id) {
                     return;
                 }
                 composer.update(cx, |input, cx| input.clear(cx));
                 self.submit_side_chat_prompt(*session_id, prompt, cx);
             }
+        }
+    }
+
+    fn send_main_composer_draft(
+        &mut self,
+        navigate_after_send: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let prompt = self.composer.read(cx).content(cx).to_owned();
+        let Some(submission) = self.submission_with_attachments(&prompt, cx) else {
+            return false;
+        };
+        self.composer.update(cx, |input, cx| input.clear(cx));
+        self.route_composer_submission(submission, navigate_after_send, cx)
+    }
+
+    pub(super) fn submit_composer_marked_paste(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.composer_session() {
+            let session_id = session.id;
+            if !self.qa_accepts_submission(session_id)
+                || self.response_fork_preparations.contains_key(&session_id)
+            {
+                return;
+            }
+            if !self.session_detail_is_ready(session) {
+                self.ensure_session_loaded(session_id, cx);
+                cx.notify();
+                return;
+            }
+        } else if !self.big_picture.is_open() && self.composer_boss_command().is_none() {
+            return;
+        }
+        if self.send_main_composer_draft(true, cx) {
+            self.go_to_next_unread_completion_action(&GoToNextUnreadCompletion, window, cx);
         }
     }
 
@@ -8274,23 +8718,30 @@ impl Waku {
         // runs in its boss's workspace, so its resolved Boss project still
         // makes the same swap to the boss's own identity. An employee
         // working in a project keeps the same chips as any task.
-        let managed = subject_session_id
-            .and_then(|id| self.boss_session_identity(id))
-            .filter(|_| subject_project_path.is_none() || subject_planning)
-            .map(|identity| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .pl(px(2.0))
-                    .child(self.boss_avatar(&identity, 16.0, cx))
-                    .child(SharedString::from(identity.name))
-            });
+        let counsel = subject_session_id.and_then(|id| self.counsel_state_for_session(id));
+        let managed = if let Some((_, state)) = counsel {
+            state.identity.clone()
+        } else {
+            subject_session_id
+                .and_then(|id| self.boss_session_identity(id))
+                .filter(|_| subject_project_path.is_none() || subject_planning)
+        }
+        .map(|identity| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .pl(px(2.0))
+                .child(self.boss_avatar(&identity, 16.0, cx))
+                .child(SharedString::from(identity.name))
+        });
+        let counsel = counsel.is_some();
         // With no workspace choice to make, the selector follows the branch
         // chip and drops out entirely. A bound worktree keeps it — "Local"
         // remains a way back to the checkout — and an open menu stays mounted
         // until its own dismissal runs.
-        let hide_workspace_selector = managed.is_some()
+        let hide_workspace_selector = counsel
+            || managed.is_some()
             || self.boss_chat_key().is_some()
             || (projectless_selected || project_gitless)
                 && !matches!(workspace, SessionWorkspace::Worktree { .. })
@@ -8612,7 +9063,7 @@ impl Waku {
 
         // The identity swap covers the branch too — the boss workspace's
         // branch is no more the session's to pick than its project.
-        let branch_selector = if managed.is_some() {
+        let branch_selector = if counsel || managed.is_some() {
             None
         } else {
             self.render_branch_selector(cx)
@@ -8645,9 +9096,10 @@ impl Waku {
                             .tab_index(0)
                             .tab_group()
                             .tab_stop(false)
-                            .when(managed.is_none() && self.boss_chat_key().is_none(), |row| {
-                                row.child(project_selector)
-                            })
+                            .when(
+                                !counsel && managed.is_none() && self.boss_chat_key().is_none(),
+                                |row| row.child(project_selector),
+                            )
                             .when_some(managed, |row, chip| row.child(chip))
                             .when(!hide_workspace_selector, |row| row.child(worktree_selector))
                             .children(branch_selector)
@@ -10148,7 +10600,35 @@ fn composer_content_is_empty(
 
 #[cfg(test)]
 mod composer_content_tests {
-    use super::composer_content_is_empty;
+    use super::{composer_content_is_empty, paste_submit_parser};
+
+    #[test]
+    fn only_a_standalone_final_paste_marker_submits() {
+        let parse = paste_submit_parser("bo");
+        for marker in ["bo", "Bo.", "Bo"] {
+            assert_eq!(parse(marker), Some(""));
+            assert_eq!(
+                parse(&format!("Review the changes.\n{marker}\r\n")),
+                Some("Review the changes.")
+            );
+        }
+        for text in ["", "combo", "review bo first", "review bo.", "review BO"] {
+            assert_eq!(parse(text), None);
+        }
+    }
+
+    #[test]
+    fn comma_separated_paste_aliases_ignore_empty_entries_and_prefer_longer_matches() {
+        let parse = paste_submit_parser(" now, , go! , send now, bow, ");
+        assert_eq!(parse("Review this. Go!"), Some("Review this."));
+        assert_eq!(parse("Review this. send now"), Some("Review this."));
+        assert_eq!(parse("Review this. Send now."), Some("Review this."));
+        assert_eq!(parse("Review this. Bow."), Some("Review this."));
+        assert_eq!(parse("Review this. now"), Some("Review this."));
+        assert_eq!(parse("Review this. Bo."), None);
+        assert_eq!(parse("Review this."), None);
+        assert_eq!(paste_submit_parser(" , , ")("Review this."), None);
+    }
 
     #[test]
     fn suggestion_emptiness_includes_all_composer_content() {

@@ -42,6 +42,7 @@ impl DaemonFixture {
                         task_views_available: false,
                         transcript_windows_available: false,
                         landing_queue_available: false,
+                        landing_receipts_available: false,
                     },
                     ClientMessage::Request(request) => {
                         let payload = match &request.command {
@@ -218,7 +219,7 @@ fn offline_remote_submissions_survive_local_checkpoint_and_restart() {
 #[test]
 fn offline_remote_checkpoint_rejects_write_failure_and_excludes_incognito() {
     let local = DaemonFixture::new();
-    let mut fixture = StoreFixture::new(&local);
+    let fixture = StoreFixture::new(&local);
     let mut state = PersistedState::empty();
     let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
     session.incognito = true;
@@ -240,10 +241,18 @@ fn offline_remote_checkpoint_rejects_write_failure_and_excludes_incognito() {
     let bytes = fs::read_to_string(&fixture.store.app_state_path).unwrap();
     assert!(!bytes.contains("private fixture text"));
     // An unwritable destination must report failure, never claim durability.
-    fixture.store.app_state_path = fixture.root.join("blocked");
+    fs::remove_file(&fixture.store.app_state_path).unwrap();
     fs::create_dir(&fixture.store.app_state_path).unwrap();
     state.selected_project = Some(Uuid::new_v4());
     assert!(fixture.store.save_app_state(&state).is_err());
+    fs::remove_dir(&fixture.store.app_state_path).unwrap();
+    fixture.store.save_app_state(&state).unwrap();
+    assert_eq!(
+        read_app_state_file(&fixture.store.app_state_path)
+            .unwrap()
+            .selected_project,
+        state.selected_project
+    );
     assert!(local.requests.is_empty());
 }
 
@@ -431,6 +440,47 @@ fn transcript_search_publishes_fast_hosts_and_merges_before_limiting() {
     assert_eq!(first.matches[0].session_id, strong_id);
     assert_eq!(final_hits.len(), 1);
     assert_eq!(final_hits[0].session_id, strong_id);
+}
+
+#[test]
+fn transcript_search_prefers_sidebar_tasks_before_the_result_cap() {
+    let sidebar_hit = transcript_match(1);
+    let sidebar_id = sidebar_hit.session_id;
+    let other_hit = transcript_match(100);
+    let other_id = other_hit.session_id;
+    let local = DaemonFixture::with_handler(move |command| {
+        let Command::SearchSessionMessages {
+            session_ids, limit, ..
+        } = command
+        else {
+            return None;
+        };
+        let matches = [&other_hit, &sidebar_hit]
+            .into_iter()
+            .filter(|hit| {
+                session_ids
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(&hit.session_id))
+            })
+            .take(*limit)
+            .cloned()
+            .collect();
+        Some(ResponsePayload::SessionMessageMatches { matches })
+    });
+    let fixture = StoreFixture::new(&local);
+
+    let hits = fixture.store.session_message_search_with_priority(
+        "needle".into(),
+        1,
+        SessionMessageSearchScope::Active,
+        Some(vec![other_id, sidebar_id]),
+        HashSet::from([sidebar_id]),
+        |_| {},
+    )()
+    .unwrap();
+
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].session_id, sidebar_id);
 }
 
 #[test]

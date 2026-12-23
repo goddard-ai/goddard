@@ -30,7 +30,7 @@ import type { ResourcePolicy } from "./ResourcePolicy";
 import type { ResourceSet } from "./ResourceSet";
 import type { RuntimeMode } from "./RuntimeMode";
 
-export type BossOperation = { "type": "counsel", action: CounselOperation, } | { "type": "instructionPin", action: InstructionPinOperation, } | { "type": "chain", action: ChainOperation, } | { "type": "view" } | { "type": "roster" } | { "type": "context" } | { "type": "projects", action: ProjectOperation, } | { "type": "retryRotation" } | { "type": "clear" } | { "type": "open", provider: ProviderKind, model: string | null, mode: RuntimeMode, } | { "type": "createPlan", title: string, planFile: string, prompt: string, provider: ProviderKind | null, model: string | null, reasoningEffort: string | null, } | { "type": "browse", url: string, title: string | null, } | { "type": "terminal", title: string, cwd: string, command?: string, } | { "type": "finalizePlan", planFile: string | null, items?: Array<string>, reviewed?: PlanReview, } | { "type": "previewPlan", plan: string, } | { "type": "automation", action: AutomationOperation, } | { "type": "summon",
+export type BossOperation = { "type": "resourceStatus" } | { "type": "clearResourceLock", reservationId: string, } | { "type": "counsel", action: CounselOperation, } | { "type": "instructionPin", action: InstructionPinOperation, } | { "type": "chain", action: ChainOperation, } | { "type": "view" } | { "type": "taskHandoffs" } | { "type": "roster" } | { "type": "context" } | { "type": "projects", action: ProjectOperation, } | { "type": "retryRotation" } | { "type": "clear" } | { "type": "open", provider: ProviderKind, model: string | null, mode: RuntimeMode, } | { "type": "createPlan", title: string, planFile: string, prompt: string, provider: ProviderKind | null, model: string | null, reasoningEffort: string | null, } | { "type": "browse", url: string, title: string | null, } | { "type": "terminal", title: string, cwd: string, command?: string, } | { "type": "finalizePlan", planFile: string | null, items?: Array<string>, reviewed?: PlanReview, } | { "type": "previewPlan", plan: string, } | { "type": "automation", action: AutomationOperation, } | { "type": "summon",
 /**
  * The employee role layered on the canonical Employee base — a
  * shipped specialist or a custom persona. `None` assigns the
@@ -45,6 +45,10 @@ personaId: string | null, jobTitle: string, prompt: string, project: string, pro
  * the summon rather than silently applying another effort.
  */
 reasoningEffort: string | null,
+/**
+ * Omit to inherit the supervisor’s tier when compatible, or use "default" to override it.
+ */
+serviceTier?: string,
 /**
  * Where the employee's checkout runs; `None` uses the project
  * itself, `worktree` forks a daemon-managed Git worktree, and
@@ -80,9 +84,8 @@ permissions: PermissionOverrides | null,
  */
 bossAuthority: boolean,
 /**
- * The work kind fixed at summon — `errand` (the default) reports
- * its finish to the supervisor; `goal` expires silently and lists
- * on the client's Goals page.
+ * New submissions must specify `assistant` or `actor`. The legacy
+ * default remains decodable so the daemon can return migration guidance.
  */
 workGoal: EmployeeGoal,
 /**

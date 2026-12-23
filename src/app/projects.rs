@@ -251,6 +251,11 @@ fn apply_row_select(
     key: ProjectsRowKey,
     modifiers: gpui::Modifiers,
 ) {
+    let secondary = if cfg!(target_os = "macos") {
+        modifiers.platform
+    } else {
+        modifiers.control
+    };
     if modifiers.shift {
         if let Some(anchor_key) = anchor.clone()
             && let (Some(from), Some(to)) = (
@@ -268,7 +273,7 @@ fn apply_row_select(
         selection.clear();
         selection.insert(key.clone());
         *anchor = Some(key);
-    } else if modifiers.secondary() {
+    } else if secondary {
         if !selection.remove(&key) {
             selection.insert(key.clone());
         }
@@ -538,12 +543,11 @@ impl Waku {
         // The page claims the main area — a selected terminal gives way and
         // the Terminals group folds, same as picking a chat does, unless the
         // user opened the group deliberately. The selected task stays
-        // selected underneath, the same contract the Drafts, Automations,
+        // selected underneath, the same contract the Automations,
         // and Inbox pages share: closing the page uncovers it, and any
         // activation clears the page.
         self.selected_terminal = None;
         self.pending_session_activation = None;
-        self.drafts_page = false;
         self.automations_page = false;
         self.boss_ui.page = None;
         self.automations_detail = None;

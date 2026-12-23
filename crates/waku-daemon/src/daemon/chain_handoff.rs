@@ -1536,6 +1536,7 @@ mod tests {
                 provider: ProviderKind::Codex,
                 model: "gpt-5.5".into(),
                 reasoning_effort: None,
+                service_tier: None,
                 permissions: PersonaPermissions::default(),
                 resources: ResourceSet::default(),
                 workspace: AgentWorkspace::Worktree,

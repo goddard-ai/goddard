@@ -74,6 +74,7 @@ pub(super) fn handle_driver_command(
         Command::CancelUserInput { request_id } => driver.cancel_user_input(request_id),
         Command::Cancel => driver.cancel(),
         Command::CancelComputerUse => driver.cancel_computer_use(),
+        Command::ReloadMcpServers => driver.reload_mcp_servers(),
         Command::RefreshBackgroundWork => driver.refresh_background_work(),
         Command::StopBackgroundWork { key, control_id } => {
             driver.stop_background_work(
@@ -162,12 +163,13 @@ pub(super) fn handle_driver_command(
         | Command::TrashSkills { .. }
         | Command::LoadTaskState
         | Command::SaveTaskState { .. }
+        | Command::SaveLandingReceipt { .. }
         | Command::UpdateTaskMetadata { .. }
         | Command::SwitchSessionProvider { .. }
         | Command::ApplySidebarIntent { .. }
         | Command::RemoveSession
         | Command::RemoveProject { .. }
-        | Command::RefreshSessionHistory
+        | Command::RefreshSessionHistory { .. }
         | Command::HydrateSession { .. }
         | Command::IndexSession
         | Command::SearchSessionMessages { .. }
@@ -194,16 +196,23 @@ pub(super) fn handle_driver_command(
         | Command::CloseSession
         | Command::AgentCreateSession { .. }
         | Command::AgentPrompt { .. }
+        | Command::AgentOpenTerminal
         | Command::AgentWireframe { .. }
         | Command::WireframeComments { .. }
         | Command::AgentRenameSelf { .. }
         | Command::AgentScratch { .. }
         | Command::AgentProposeArchive { .. }
+        | Command::ListSubmittedCommits
+        | Command::AgentLand { .. }
         | Command::AgentMergeSubmit
+        | Command::InspectMergeSubmitBackup { .. }
+        | Command::ConfigureMergeSubmitBackup { .. }
+        | Command::RetryMergeSubmitBackup { .. }
         | Command::AgentReadSession { .. }
         | Command::AgentSearchSessions { .. }
         | Command::AgentHistorySearch { .. }
         | Command::AgentProjectMap { .. }
+        | Command::AgentWorkspaceInspect { .. }
         | Command::AgentAsk { .. }
         | Command::AgentResources { .. }
         | Command::AgentListModels
@@ -211,6 +220,7 @@ pub(super) fn handle_driver_command(
         | Command::AgentComputerUseRun { .. }
         | Command::AgentComputerUseReset
         | Command::CancelQueuedPrompt { .. }
+        | Command::SetDesktopQueuedPrompt { .. }
         | Command::UpsertCustomCommand { .. }
         | Command::RemoveCustomCommand { .. }
         | Command::ListCustomCommands
@@ -228,6 +238,7 @@ pub(super) fn handle_driver_command(
         | Command::WithdrawFriendRequest { .. }
         | Command::RemoveFriend { .. }
         | Command::SendFileToFriend { .. }
+        | Command::FriendStatus { .. }
         | Command::SendMessageToFriend { .. }
         | Command::CancelTransfer { .. }
         | Command::ProbeFriend { .. }

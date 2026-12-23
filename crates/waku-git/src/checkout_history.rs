@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, bail};
 
 use crate::git_commit::{
-    checkout_only_subjects, complete_git_optional_stdout, complete_git_stdout,
+    CheckoutHistoryBase, checkout_only_subjects_at, complete_git_optional_stdout,
+    complete_git_stdout,
 };
 
 const MAX_GRAPH_METADATA_BYTES: u64 = 1024 * 1024;
@@ -17,9 +18,8 @@ const MAX_GRAPH_METADATA_BYTES: u64 = 1024 * 1024;
 pub struct CheckoutHistoryState {
     common_dir: PathBuf,
     git_dir: PathBuf,
-    head: Option<String>,
+    head: String,
     branch: Option<String>,
-    has_remote: bool,
     refs: String,
     base: Option<(String, String)>,
     shallow: Option<Vec<u8>>,
@@ -33,36 +33,67 @@ impl CheckoutHistoryState {
     /// `None` means there is no configured remote or no HEAD commit: history
     /// is immediately zero and does not need a retained cache entry.
     pub fn read(cwd: &Path, recorded_base: Option<&str>) -> anyhow::Result<Option<Self>> {
-        let has_remote = !complete_git_stdout(cwd, &["remote"])?.is_empty();
-        if !has_remote {
+        if complete_git_stdout(cwd, &["remote"])?.is_empty() {
             return Ok(None);
         }
-        let head =
-            complete_git_optional_stdout(cwd, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
-        if head.is_none() {
-            return Ok(None);
-        }
-        let directories = complete_git_stdout(
-            cwd,
-            &[
-                "rev-parse",
-                "--path-format=absolute",
-                "--git-common-dir",
-                "--git-dir",
-            ],
-        )?;
-        let mut directories = directories.lines();
-        let common_dir = directories
+        let combined_identity = recorded_base.and_then(|recorded| {
+            complete_git_stdout(
+                cwd,
+                &[
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-common-dir",
+                    "--git-dir",
+                    "--revs-only",
+                    "--end-of-options",
+                    "HEAD",
+                    recorded,
+                    "--",
+                ],
+            )
+            .ok()
+            .filter(|output| output.lines().count() == 4)
+        });
+        let (identity, includes_recorded_oid) = match combined_identity {
+            Some(identity) => (identity, true),
+            None => {
+                // A missing recorded base does not mean HEAD is missing.
+                // Verify HEAD alone before applying the normal base fallback.
+                let Some(identity) = complete_git_optional_stdout(
+                    cwd,
+                    &[
+                        "rev-parse",
+                        "--path-format=absolute",
+                        "--git-common-dir",
+                        "--git-dir",
+                        "--verify",
+                        "--quiet",
+                        "HEAD",
+                    ],
+                )?
+                else {
+                    return Ok(None);
+                };
+                (identity, false)
+            }
+        };
+        let mut identity = identity.lines();
+        let common_dir = identity
             .next()
             .context("Git returned no common directory")?;
-        let git_dir = directories
+        let git_dir = identity
             .next()
             .context("Git returned no worktree directory")?;
+        let head = identity.next().context("Git returned no HEAD")?.to_owned();
+        let recorded_oid = if includes_recorded_oid {
+            identity.next()
+        } else {
+            None
+        };
         let common_dir = dunce::canonicalize(common_dir)
             .context("could not resolve the common Git directory")?;
         let git_dir =
             dunce::canonicalize(git_dir).context("could not resolve the worktree Git directory")?;
-        let branch = complete_git_optional_stdout(cwd, &["symbolic-ref", "-q", "HEAD"])?;
         // Checkpoint refs cannot change checkout_only_subjects and must not
         // invalidate every cache entry whenever another task finishes a turn.
         // Replace refs and shallow/graft metadata can change reachability even
@@ -72,23 +103,36 @@ impl CheckoutHistoryState {
             &[
                 "for-each-ref",
                 "--sort=refname",
-                "--format=%(refname)%00%(objectname)%00%(symref)",
+                "--format=%(refname)%00%(objectname)%00%(symref)%00%(HEAD)",
                 "refs/heads",
                 "refs/tags",
                 "refs/remotes",
                 "refs/replace",
             ],
         )?;
-        let base = if has_remote && head.is_some() {
-            crate::git_panel::land_base(cwd, recorded_base)?
-                .map(|base| {
-                    let oid = complete_git_stdout(cwd, &["rev-parse", "--verify", &base])?;
-                    Ok::<_, anyhow::Error>((base, oid))
-                })
-                .transpose()?
-        } else {
-            None
+        let checked_out = refs.lines().find_map(|line| {
+            let (name, _) = line.strip_suffix("\0*")?.split_once('\0')?;
+            Some(name.to_owned())
+        });
+        let branch = match checked_out {
+            Some(branch) => Some(branch),
+            // Detached HEAD and symbolic refs outside the snapshot have
+            // no marker. Keep Git's direct HEAD probe for those cases.
+            None => complete_git_optional_stdout(cwd, &["symbolic-ref", "-q", "HEAD"])?,
         };
+        let selected_base = match recorded_base_from_refs(recorded_base, branch.as_deref(), &refs) {
+            Some(base) => Some(base.to_owned()),
+            None => crate::git_panel::land_base(cwd, recorded_base)?,
+        };
+        let base = selected_base
+            .map(|base| {
+                let oid = match recorded_oid.filter(|_| Some(base.as_str()) == recorded_base) {
+                    Some(oid) => oid.to_owned(),
+                    None => complete_git_stdout(cwd, &["rev-parse", "--verify", &base])?,
+                };
+                Ok::<_, anyhow::Error>((base, oid))
+            })
+            .transpose()?;
         let shallow = graph_metadata(&common_dir.join("shallow"))?;
         let grafts = graph_metadata(&common_dir.join("info/grafts"))?;
         Ok(Some(Self {
@@ -96,7 +140,6 @@ impl CheckoutHistoryState {
             git_dir,
             head,
             branch,
-            has_remote,
             refs,
             base,
             shallow,
@@ -110,7 +153,7 @@ impl CheckoutHistoryState {
         std::mem::size_of::<Self>()
             + self.common_dir.as_os_str().len()
             + self.git_dir.as_os_str().len()
-            + self.head.as_ref().map_or(0, String::capacity)
+            + self.head.capacity()
             + self.branch.as_ref().map_or(0, String::capacity)
             + self.refs.capacity()
             + self
@@ -121,6 +164,15 @@ impl CheckoutHistoryState {
             + self.grafts.as_ref().map_or(0, Vec::capacity)
     }
 
+    /// A remote-tracking ref at HEAD excludes its entire history from the
+    /// checkout-only count, regardless of the selected landing base.
+    pub fn head_matches_remote_tip(&self) -> bool {
+        self.refs
+            .lines()
+            .filter_map(|line| line.strip_prefix("refs/remotes/"))
+            .any(|line| line.split('\0').nth(1) == Some(self.head.as_str()))
+    }
+
     /// A count is publishable only if the ref-dependent inputs remain the
     /// ones the caller used to identify it. Archive previews do not call this
     /// cache-facing API and continue to inspect their full subject list.
@@ -129,12 +181,40 @@ impl CheckoutHistoryState {
         cwd: &Path,
         recorded_base: Option<&str>,
     ) -> anyhow::Result<u64> {
-        let count = checkout_only_subjects(cwd, recorded_base)?.len() as u64;
+        let count = checkout_only_subjects_at(
+            cwd,
+            &self.head,
+            self.branch.as_deref(),
+            CheckoutHistoryBase::Resolved(self.base.as_ref().map(|(_, oid)| oid.as_str())),
+        )?
+        .len() as u64;
         if Some(self) != Self::read(cwd, recorded_base)?.as_ref() {
             bail!("repository refs changed while inspecting checkout history; retry shortly");
         }
         Ok(count)
     }
+}
+
+/// An existing recorded base takes precedence over Git's fallback candidates.
+/// The ref snapshot already contains the full local name and the checked-out
+/// branch is already known.
+fn recorded_base_from_refs<'a>(
+    recorded: Option<&'a str>,
+    branch: Option<&str>,
+    refs: &str,
+) -> Option<&'a str> {
+    let recorded = recorded?;
+    let current = match branch {
+        Some(branch) => Some(branch.strip_prefix("refs/heads/")?),
+        None => None,
+    };
+    if current == Some(recorded) {
+        return None;
+    }
+    refs.lines()
+        .filter_map(|line| line.strip_prefix("refs/heads/")?.split_once('\0'))
+        .any(|(name, _)| name == recorded)
+        .then_some(recorded)
 }
 
 fn graph_metadata(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
@@ -153,7 +233,7 @@ fn graph_metadata(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
 }
 
 #[cfg(test)]
-mod tests {
+mod host_tests {
     use super::*;
     use uuid::Uuid;
 
@@ -225,8 +305,25 @@ mod tests {
             );
         }
 
+        git(&repo.0, &["symbolic-ref", "HEAD", "refs/heads/unborn"]);
+        assert!(CheckoutHistoryState::read(&repo.0, None).unwrap().is_none());
+        git(&repo.0, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         git(&repo.0, &["remote", "remove", "origin"]);
         assert!(CheckoutHistoryState::read(&repo.0, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_same_named_tag_does_not_make_the_checkout_branch_a_safety_ref() {
+        let repo = Repository::new();
+        git(&repo.0, &["tag", "session", "main"]);
+        let state = CheckoutHistoryState::read(&repo.0, Some("main"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.count_if_unchanged(&repo.0, Some("main")).unwrap(), 1);
+        let preview = crate::git_commit::archive_preview(&repo.0, Some("main"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(preview.unpushed_commits, ["session work"]);
     }
 
     #[test]
@@ -269,6 +366,14 @@ mod tests {
         let dev = CheckoutHistoryState::read(&repo.0, None).unwrap().unwrap();
         assert_ne!(main, dev);
         assert_eq!(dev.base.as_ref().unwrap().0, "dev");
+
+        git(&repo.0, &["update-ref", "refs/waku/private", "HEAD"]);
+        git(&repo.0, &["symbolic-ref", "HEAD", "refs/waku/private"]);
+        let custom_head = CheckoutHistoryState::read(&repo.0, Some("main"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(custom_head.head, detached.head);
+        assert_eq!(custom_head.branch.as_deref(), Some("refs/waku/private"));
     }
 
     #[test]
@@ -299,6 +404,34 @@ mod tests {
         assert_eq!(before.head, after.head);
         assert_ne!(before, after);
         assert_eq!(after.base.as_ref().unwrap().0, "dev");
+    }
+
+    #[test]
+    fn recorded_base_ref_lookup_preserves_fallback_and_git_revision_resolution() {
+        let repo = Repository::new();
+        git(&repo.0, &["branch", "team/base", "main"]);
+        // A name can be both a local branch and a tag. Keep Git's resolution
+        // of the short name used by the history comparison.
+        git(&repo.0, &["tag", "team/base", "HEAD"]);
+        let key = CheckoutHistoryState::read(&repo.0, Some("team/base"))
+            .unwrap()
+            .unwrap();
+        let base = key.base.unwrap();
+        assert_eq!(base.0, "team/base");
+        assert_eq!(
+            base.1,
+            complete_git_stdout(&repo.0, &["rev-parse", "--verify", "team/base"]).unwrap()
+        );
+        for recorded in ["session", "missing", "base"] {
+            assert_eq!(
+                CheckoutHistoryState::read(&repo.0, Some(recorded))
+                    .unwrap()
+                    .unwrap()
+                    .base
+                    .map(|(name, _)| name),
+                crate::git_panel::land_base(&repo.0, Some(recorded)).unwrap()
+            );
+        }
     }
 
     #[cfg(unix)]

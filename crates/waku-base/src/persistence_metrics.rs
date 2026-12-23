@@ -8,6 +8,8 @@ const WINDOW: usize = 256;
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct WriteSample {
     pub prepare_us: u64,
+    #[serde(default)]
+    pub storage_wait_us: u64,
     pub writer_wait_us: u64,
     pub transaction_us: u64,
     pub commit_us: u64,
@@ -28,7 +30,13 @@ pub struct PersistenceSample {
     pub failures: u64,
     pub recent_count: usize,
     pub total_p95_us: u64,
+    #[serde(default)]
+    pub prepare_p95_us: u64,
+    #[serde(default)]
+    pub storage_wait_p95_us: u64,
     pub writer_wait_p95_us: u64,
+    #[serde(default)]
+    pub transaction_p95_us: u64,
     pub commit_p95_us: u64,
     pub latest: WriteSample,
 }
@@ -58,6 +66,9 @@ impl WriteMeasurement {
     }
     pub fn waited(&mut self, duration: Duration) {
         self.sample.writer_wait_us = micros(duration);
+    }
+    pub fn storage_waited(&mut self, duration: Duration) {
+        self.sample.storage_wait_us = micros(duration);
     }
     pub fn worked(&mut self, duration: Duration) {
         self.sample.transaction_us = micros(duration);
@@ -101,7 +112,10 @@ pub fn snapshot() -> Vec<PersistenceSample> {
                 failures: lane.failures,
                 recent_count: lane.recent.len(),
                 total_p95_us: percentile(|s| s.total_us),
+                prepare_p95_us: percentile(|s| s.prepare_us),
+                storage_wait_p95_us: percentile(|s| s.storage_wait_us),
                 writer_wait_p95_us: percentile(|s| s.writer_wait_us),
+                transaction_p95_us: percentile(|s| s.transaction_us),
                 commit_p95_us: percentile(|s| s.commit_us),
                 latest: lane.recent.back().cloned().unwrap_or_default(),
             }

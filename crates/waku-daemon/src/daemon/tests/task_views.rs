@@ -39,6 +39,239 @@ fn landing_receipt_settles_in_place_and_stale_progress_cannot_restore_it() {
     );
 }
 
+#[test]
+fn landing_receipt_rpc_settles_in_place_and_fences_retired_history() {
+    use crate::model::{Message, TranscriptNotice};
+
+    let root = std::env::temp_dir().join(format!("waku-landing-receipt-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let request = |receipt: Message, settled, history_generation| {
+        backend
+            .handle(
+                Request {
+                    request_id: Uuid::new_v4(),
+                    session_id,
+                    runtime_id: Uuid::nil(),
+                    command: Command::SaveLandingReceipt {
+                        history_generation,
+                        receipt: Box::new(receipt),
+                        settled,
+                    },
+                },
+                EventSink::detached(),
+                None,
+            )
+            .unwrap()
+    };
+    let stored = || {
+        backend
+            .task_store
+            .load_session_detail(session_id)
+            .unwrap()
+            .unwrap()
+    };
+    let generation = stored().history_generation;
+    let initial_messages = stored().messages.len();
+    let progress = Message::new(MessageRole::System, "Requesting landing…");
+    assert!(matches!(
+        request(progress.clone(), false, generation),
+        ResponsePayload::Ack
+    ));
+
+    let mut final_receipt = progress.clone();
+    final_receipt.content = "Landed on dev".into();
+    final_receipt.notice = Some(TranscriptNotice::Landed {
+        base: "dev".into(),
+        commits: Vec::new(),
+        ahead: 1,
+    });
+    request(final_receipt, true, generation);
+    request(progress.clone(), false, generation);
+    request(progress.clone(), true, generation + 1);
+
+    let detail = stored();
+    assert_eq!(detail.messages.len(), initial_messages + 1);
+    assert_eq!(detail.messages[initial_messages].id, progress.id);
+    assert_eq!(detail.messages[initial_messages].content, "Landed on dev");
+    assert!(matches!(
+        &detail.messages[initial_messages].notice,
+        Some(TranscriptNotice::Landed { .. })
+    ));
+    drop(backend);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn agent_land_finishes_a_resolved_merge_and_reconciles_a_manual_fast_forward() {
+    use waku_protocol::git::{LandOutcome, PullStrategy};
+    use waku_protocol::workspace::WorkspaceResult;
+
+    for manual in [false, true] {
+        let root = std::env::temp_dir().join(format!("waku-agent-land-{}", Uuid::new_v4()));
+        let (backend, task) = surface_test_backend(&root);
+        let repo = root.join("repo");
+        let worktree = root.join("worktree");
+        let git = |cwd: &Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(cwd)
+                .args([
+                    "-c",
+                    "user.name=Landing Test",
+                    "-c",
+                    "user.email=land@example.test",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        let commit = |cwd: &Path, text: &str| {
+            std::fs::write(cwd.join("conflict.txt"), text).unwrap();
+            git(cwd, &["add", "conflict.txt"]);
+            git(cwd, &["commit", "-m", text]);
+        };
+        git(&repo, &["init", "-b", "main"]);
+        commit(&repo, "original");
+        git(
+            &repo,
+            &["worktree", "add", "--detach", worktree.to_str().unwrap()],
+        );
+        commit(&worktree, "task change");
+        commit(&repo, "base change");
+        {
+            let mut state = backend.task_state.lock();
+            state.session_mut(task).unwrap().workspace = SessionWorkspace::Worktree {
+                path: worktree.clone(),
+                name: "worktree".into(),
+                branch: None,
+                base_branch: Some("main".into()),
+                adopted_by: None,
+                borrowed: false,
+            };
+        }
+
+        let land = |agent| {
+            backend.handle(
+                Request {
+                    request_id: Uuid::new_v4(),
+                    session_id: Uuid::nil(),
+                    runtime_id: Uuid::nil(),
+                    command: Command::AgentLand {
+                        strategy: PullStrategy::Merge,
+                    },
+                },
+                EventSink::detached(),
+                agent,
+            )
+        };
+        assert!(land(None).is_err());
+        assert!(matches!(
+            land(Some(task)).unwrap(),
+            ResponsePayload::Workspace {
+                result: WorkspaceResult::Land {
+                    outcome: LandOutcome::Conflict { .. }
+                }
+            }
+        ));
+        assert!(backend.task_store.load().unwrap().sessions[0].last_work_hit_land_conflict());
+
+        commit(&worktree, "resolved");
+        if manual {
+            let head = std::process::Command::new("git")
+                .current_dir(&worktree)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap();
+            git(
+                &repo,
+                &[
+                    "merge",
+                    "--ff-only",
+                    std::str::from_utf8(&head.stdout).unwrap().trim(),
+                ],
+            );
+        }
+        let ResponsePayload::Workspace {
+            result: WorkspaceResult::Land { outcome },
+        } = land(Some(task)).unwrap()
+        else {
+            panic!("expected a landing outcome");
+        };
+        assert_eq!(matches!(outcome, LandOutcome::AlreadyLanded { .. }), manual);
+        assert!(matches!(
+            outcome,
+            LandOutcome::Landed { .. } | LandOutcome::AlreadyLanded { .. }
+        ));
+        let stored = backend.task_store.load().unwrap();
+        assert!(stored.sessions[0].last_work_landed());
+        assert!(!stored.sessions[0].last_work_hit_land_conflict());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("conflict.txt")).unwrap(),
+            "resolved"
+        );
+        drop(backend);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn landing_activity_releases_task_state_while_waiting_for_sqlite() {
+    let root = std::env::temp_dir().join(format!("waku-landing-writer-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let mut sqlite = rusqlite::Connection::open(backend.task_store.path()).unwrap();
+    let blocker = sqlite
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let outcome = waku_protocol::git::LandOutcome::Landed {
+        base: "dev".into(),
+        commits: Vec::new(),
+        ahead: 1,
+    };
+
+    let (released, recorded) = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            catalog_ops::record_land_outcome(
+                &backend.task_state,
+                &backend.task_store,
+                Some(session_id),
+                &root.join("repo"),
+                &outcome,
+            )
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut released = false;
+        while std::time::Instant::now() < deadline {
+            if backend.task_state.try_lock().is_some_and(|state| {
+                state
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == session_id && session.last_work_landed())
+            }) {
+                released = !worker.is_finished();
+                break;
+            }
+            std::thread::yield_now();
+        }
+        blocker.rollback().unwrap();
+        (released, worker.join().unwrap())
+    });
+    assert!(
+        released,
+        "the catalog is readable while the marker waits for its writer"
+    );
+    assert!(recorded);
+    assert!(backend.task_store.load().unwrap().sessions[0].last_work_landed());
+    drop(sqlite);
+    drop(backend);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn next(events: &crossbeam_channel::Receiver<waku_protocol::ServerMessage>) -> DriverEvent {
     loop {
         if let waku_protocol::ServerMessage::Event(event) = events
@@ -279,6 +512,15 @@ fn task_views_handoff_recovers_hidden_output_and_fences_stale_saves() {
 
     let mut queued = crate::model::QueuedMessage::new("also this");
     queued.display_content = Some("steer presentation".into());
+    {
+        let mut state = backend.task_state.lock();
+        let task = state.session_mut(session_id).unwrap();
+        task.queued_messages.push(queued.clone());
+        let mut preview = crate::model::Message::new(MessageRole::User, queued.content.clone());
+        preview.id = queued.id;
+        task.messages.push(preview);
+        backend.task_store.save(&mut state).unwrap();
+    }
     let steer = || {
         backend
             .handle(

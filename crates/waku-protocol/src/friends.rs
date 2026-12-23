@@ -44,6 +44,12 @@ pub struct FriendsState {
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct FriendInfo {
+    #[serde(default)]
+    pub status_policy: StatusPolicy,
+    #[serde(default)]
+    pub status_draft: Option<StatusDraft>,
+    #[serde(default)]
+    pub status_pending: bool,
     /// `gfr-…` / endpoint id string.
     pub node_id: String,
     /// The friend's self-reported display name.
@@ -254,4 +260,35 @@ pub enum FriendSyncAlertAction {
     Abort,
     /// Close the alert without touching git state — refused syncs.
     Dismiss,
+}
+
+/// Local only. An empty project list never authorizes a request.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusPolicy {
+    pub mode: StatusMode,
+    pub projects: Vec<Uuid>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum StatusMode {
+    #[default]
+    Off,
+    Review,
+    Automatic,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+pub struct StatusDraft {
+    pub id: Uuid,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[serde(tag = "action", rename_all = "camelCase")]
+pub enum StatusAction {
+    Request,
+    Configure { policy: StatusPolicy },
+    Review { id: Uuid, text: Option<String> },
 }

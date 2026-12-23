@@ -149,6 +149,11 @@ fn employee_archive_guard_preserves_dirty_and_unlanded_work() {
         WakuBackend::employee_archive_blocker(&session).unwrap(),
         Some((path, "unlanded commits")) if path == worktree
     ));
+    std::fs::remove_dir_all(&worktree).unwrap();
+    assert_eq!(
+        WakuBackend::employee_archive_blocker(&session).unwrap(),
+        None
+    );
     std::fs::remove_dir_all(root).ok();
 }
 
@@ -455,6 +460,7 @@ fn agent_create_inherits_the_senders_access_posture() {
             .last()
             .expect("the spawned task persisted before the failed launch");
         assert_ne!(created.id, sandboxed_id);
+        assert_eq!(created.spawn_group_root, Some(sandboxed_id));
         assert_eq!(created.provider, ProviderKind::Codex);
         assert_eq!(created.runtime_mode, crate::model::RuntimeMode::FullAccess);
         assert_eq!(
@@ -470,16 +476,29 @@ fn agent_create_inherits_the_senders_access_posture() {
     let supervised_id = supervised.id;
     backend.task_state.lock().sessions.push(supervised);
     assert!(create(Some(supervised_id)).is_err());
-    {
+    let child_id = {
         let state = backend.task_state.lock();
         let created = state.sessions.last().unwrap();
         assert_ne!(created.id, supervised_id);
+        assert_eq!(created.spawn_group_root, Some(supervised_id));
         assert_eq!(created.runtime_mode, crate::model::RuntimeMode::Ask);
         assert_eq!(
             created.environment(),
             crate::model::SessionEnvironment::Local
         );
-    }
+        created.id
+    };
+    assert!(create(Some(child_id)).is_err());
+    assert_eq!(
+        backend
+            .task_state
+            .lock()
+            .sessions
+            .last()
+            .unwrap()
+            .spawn_group_root,
+        Some(supervised_id),
+    );
 
     // Senderless creation (the automation scheduler's path) keeps the
     // ordinary defaults.
@@ -487,6 +506,7 @@ fn agent_create_inherits_the_senders_access_posture() {
     {
         let state = backend.task_state.lock();
         let created = state.sessions.last().unwrap();
+        assert_eq!(created.spawn_group_root, None);
         assert_eq!(
             created.runtime_mode,
             crate::model::RuntimeMode::AutoAcceptEdits
@@ -1580,6 +1600,81 @@ fn an_agent_can_request_a_project_map_and_get_an_explicit_local_fallback() {
     assert!(result.text.starts_with("src/cache.rs:2\n"));
     assert!(result.text.contains("Refreshes cached credentials"));
     assert!(result.estimated_tokens <= 128);
+}
+
+#[test]
+fn workspace_inspection_uses_the_assistant_credential_instead_of_the_request_target() {
+    use waku_protocol::WorkspaceInspection;
+    use waku_protocol::boss::EmployeeGoal;
+
+    let root = std::env::temp_dir().join(format!("workspace-rpc-{}", Uuid::new_v4()));
+    let (backend, boss) = surface_test_backend(&root);
+    assert!(!backend.settings.get().agent_tools_enabled);
+    backend.boss.set_session_id(boss).unwrap();
+    let assistant = backend
+        .boss
+        .prepare_employee(
+            boss,
+            None,
+            "Inspect checkout".into(),
+            None,
+            false,
+            EmployeeGoal::Assistant,
+            None,
+        )
+        .unwrap();
+    let caller = assistant.session_id;
+    backend.boss.add_employee(assistant).unwrap();
+    let checkout = root.join("repo");
+    std::fs::write(checkout.join("answer.txt"), "workspace evidence\n").unwrap();
+    std::fs::write(root.join("answer.txt"), "outside\n").unwrap();
+    backend.agent.note_surface(
+        caller,
+        crate::agent::AgentSurfaceScope {
+            task_tools: true,
+            settings_writes: false,
+            parent_task_id: None,
+            boss: false,
+            memory: false,
+        },
+    );
+    backend.sessions.lock().insert(
+        caller,
+        runtime_generation_entry(Uuid::new_v4(), Arc::new(CaptureDriver::default()), &checkout),
+    );
+    // A provider can index a private launch directory instead of the checkout.
+    backend
+        .repo_maps
+        .0
+        .lock()
+        .sessions
+        .insert(caller, root.clone());
+
+    let read = |agent, path: &str| {
+        backend.handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id: boss,
+                runtime_id: Uuid::nil(),
+                command: Command::AgentWorkspaceInspect {
+                    operation: WorkspaceInspection::Read {
+                        path: path.into(),
+                        lines: None,
+                    },
+                },
+            },
+            EventSink::detached(),
+            agent,
+        )
+    };
+    assert!(matches!(read(Some(caller), "answer.txt").unwrap(),
+        ResponsePayload::AgentWorkspaceInspection { text, truncated: false } if text == "1\tworkspace evidence\n"
+    ));
+    assert!(read(Some(caller), "../answer.txt").is_err());
+    assert!(read(Some(boss), "answer.txt").is_err());
+    assert!(read(None, "answer.txt").is_err());
+    drop(backend);
+    remove_tree(root);
 }
 
 #[test]
@@ -8030,6 +8125,123 @@ fn the_boss_delegates_resource_acquires_to_employees() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[cfg(unix)]
+#[test]
+fn turn_resources_reuse_capacity_and_release_it_on_settlement() {
+    use waku_protocol::resources::{ResourceOperation, ResourceSet};
+
+    let root = std::env::temp_dir().join(format!("turn-resources-{}", Uuid::new_v4()));
+    let (backend, task) = surface_test_backend(&root);
+    *backend.broker_root.lock() = Some(root.join("broker"));
+    let broker = backend.resource_broker().unwrap();
+    let _token = backend.agent.mint(task);
+    // SAFETY: getppid reads the test process's live parent PID.
+    let holder_pid = unsafe { libc::getppid() } as u32;
+    let acquire = || ResourceOperation::Acquire {
+        resources: ResourceSet {
+            native_builds: 1,
+            ..Default::default()
+        },
+        purpose: "test turn resources".into(),
+        holder_pid,
+        wait_seconds: 30,
+        parent: None,
+    };
+    let request = |operation| {
+        let response = backend
+            .handle(
+                Request {
+                    request_id: Uuid::new_v4(),
+                    session_id: task,
+                    runtime_id: Uuid::nil(),
+                    command: Command::AgentResources { operation },
+                },
+                EventSink::detached(),
+                Some(task),
+            )
+            .unwrap();
+        let ResponsePayload::AgentResources { status } = response else {
+            panic!("unexpected response: {response:?}");
+        };
+        status
+    };
+    for settlement in [
+        DriverEvent::TurnFinished {
+            success: true,
+            summary: None,
+            summary_i18n: None,
+        },
+        DriverEvent::TurnCancelled,
+        DriverEvent::ProcessExited,
+    ] {
+        backend
+            .agent
+            .note_driver_event(task, &DriverEvent::TurnStarted);
+        let acquired = request(acquire());
+        let id = acquired.request_id.unwrap();
+        assert!(
+            acquired
+                .reservations
+                .iter()
+                .any(|r| r.id == id && r.turn_id.is_some() && r.granted_at.is_some())
+        );
+        request(ResourceOperation::Finish { id, holder_pid });
+
+        backend
+            .agent
+            .note_driver_event(task, &DriverEvent::TurnParked);
+        let reused = request(acquire());
+        assert_eq!(reused.request_id, Some(id));
+        assert!(!reused.borrowed);
+        request(ResourceOperation::Finish { id, holder_pid });
+
+        let rival = Uuid::new_v4();
+        let waiting = broker.operate(rival, acquire()).unwrap();
+        let rival_id = waiting.request_id.unwrap();
+        assert!(
+            waiting
+                .reservations
+                .iter()
+                .any(|r| r.id == rival_id && r.granted_at.is_none())
+        );
+        backend.agent.note_driver_event(task, &settlement);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let status = broker
+                .operate(rival, ResourceOperation::Status { id: Some(rival_id) })
+                .unwrap();
+            if status
+                .reservations
+                .iter()
+                .any(|r| r.id == rival_id && r.granted_at.is_some())
+            {
+                assert!(!status.reservations.iter().any(|r| r.id == id));
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "turn reservation did not release"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        broker
+            .operate(rival, ResourceOperation::Release { id: rival_id })
+            .unwrap();
+        if matches!(settlement, DriverEvent::TurnCancelled) {
+            // Stop precedes the provider's final settlement.
+            backend.agent.note_driver_event(
+                task,
+                &DriverEvent::TurnFinished {
+                    success: false,
+                    summary: None,
+                    summary_i18n: None,
+                },
+            );
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn a_supervisor_prompt_resurrects_an_expired_employee() {
     use waku_protocol::boss::{BossOperation, EmployeeControl};
@@ -8351,6 +8563,228 @@ fn a_retired_employees_task_stays_boss_managed() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[test]
+fn retained_unstarted_employee_task_stays_in_catalog_after_retirement() {
+    use waku_protocol::boss::EmployeeGoal;
+
+    let root = std::env::temp_dir().join(format!("boss-retained-catalog-{}", Uuid::new_v4()));
+    let (backend, supervisor) = surface_test_backend(&root);
+    backend.boss.set_session_id(supervisor).unwrap();
+    let employee = backend
+        .boss
+        .prepare_employee(
+            supervisor,
+            Some(backend.boss.document().personas[0].id),
+            "Blocked before launch".into(),
+            None,
+            false,
+            EmployeeGoal::Errand,
+            None,
+        )
+        .unwrap();
+    let employee_id = employee.session_id;
+    backend.boss.add_employee(employee).unwrap();
+    let now = crate::model::unix_time();
+    let eleven_days_ago = now - 11 * 24 * 60 * 60;
+    {
+        let mut state = backend.task_state.lock();
+        let project = state.sessions[0].project_id;
+        let mut child = AgentSession::new(project, ProviderKind::Codex);
+        child.id = employee_id;
+        child.boss_managed = true;
+        assert!(!child.has_started());
+        state.push_session(child);
+        state.push_session(AgentSession::new(project, ProviderKind::Codex));
+        backend.task_store.save(&mut state).unwrap();
+    }
+    backend
+        .boss
+        .set_employee_expired_at(employee_id, eleven_days_ago)
+        .unwrap();
+    assert_eq!(backend.boss.retire_expired(now).unwrap().len(), 1);
+
+    let request = |command| {
+        backend
+            .handle(
+                Request {
+                    request_id: Uuid::new_v4(),
+                    session_id: Uuid::nil(),
+                    runtime_id: Uuid::nil(),
+                    command,
+                },
+                EventSink::detached(),
+                None,
+            )
+            .unwrap()
+    };
+    let ResponsePayload::TaskState { sessions, .. } = request(Command::LoadTaskState) else {
+        panic!("expected catalog");
+    };
+    assert!(sessions.iter().any(|session| session.id == employee_id));
+    assert!(sessions.iter().all(|session| {
+        session.id == employee_id || session.id == supervisor
+    }));
+    let ResponsePayload::Session { session: Some(session) } =
+        request(Command::HydrateSession { session_id: employee_id })
+    else {
+        panic!("expected retained employee detail");
+    };
+    assert_eq!(session.id, employee_id);
+    assert!(!session.has_started());
+    drop(backend);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "set GODDARD_TEST_AGENT_CLI to the built goddard-agent executable"]
+fn boss_creates_a_normal_worktree_task_through_the_cli() {
+    struct FixtureRoot(PathBuf);
+    impl Drop for FixtureRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = FixtureRoot(std::env::temp_dir().join(format!("boss-create-{}", Uuid::new_v4())));
+    let (mut backend, boss) = surface_test_backend(&root.0);
+    backend.boss.set_session_id(boss).unwrap();
+    runtime_generation_configure_launch(&mut backend, &root.0);
+    let mut settings = backend.settings.get();
+    settings.agent_tools_enabled = true;
+    backend.settings.replace(settings).unwrap();
+    let capture = Arc::new(CaptureDriver::default());
+    let driver_capture = capture.clone();
+    backend.runtime_test_start = Some(Arc::new(move |_, _, _| {
+        Ok(DriverHandle::from_control(driver_capture.clone()))
+    }));
+
+    let repo = root.0.join("repo");
+    let git = |cwd: &Path, args: &[&str]| {
+        let output = crate::command_env::search_path_command("git")
+            .current_dir(cwd)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&repo, &["init", "-b", "dev"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Local dev base",
+        ],
+    );
+    git(&repo, &["checkout", "-b", "other"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Different checkout head",
+        ],
+    );
+
+    let token = backend.agent.mint(boss);
+    let backend = Arc::new(backend);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server_shutdown = shutdown.clone();
+    let server_backend = backend.clone();
+    let server = std::thread::spawn(move || {
+        crate::server::serve(
+            listener,
+            "test-desktop-token".into(),
+            server_backend,
+            server_shutdown,
+            crate::server::ServerOptions::default(),
+        )
+        .unwrap()
+    });
+
+    let output = std::process::Command::new(std::env::var_os("GODDARD_TEST_AGENT_CLI").unwrap())
+        .env_remove(waku_protocol::RUNTIME_INGRESS_ENV)
+        .env("GODDARD_DAEMON_ADDRESS", address.to_string())
+        .env("GODDARD_AGENT_TOKEN", token)
+        .env("GODDARD_TASK_ID", boss.to_string())
+        .args([
+            "create",
+            "--output",
+            "json",
+            "--project",
+            repo.to_str().unwrap(),
+            "--workspace",
+            "worktree",
+            "--base-branch",
+            "dev",
+            "--provider",
+            "codex",
+            "--model",
+            "gpt-6.1-sol",
+            "--effort",
+            "medium",
+            "--text",
+            "Fixture prompt",
+        ])
+        .output();
+    shutdown.store(true, std::sync::atomic::Ordering::Release);
+    server.join().unwrap();
+    let output = output.unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let created: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let id: Uuid = created["task_id"].as_str().unwrap().parse().unwrap();
+    let mut state = backend.task_state.lock();
+    let task = state.session_mut(id).unwrap();
+    backend.task_store.hydrate(task).unwrap();
+    assert!(!task.boss_managed);
+    assert!(!backend.boss.is_managed(id));
+    assert_eq!(task.provider, ProviderKind::Codex);
+    assert_eq!(task.model.as_deref(), Some("gpt-6.1-sol"));
+    assert_eq!(task.reasoning_effort.as_deref(), Some("medium"));
+    let SessionWorkspace::Worktree {
+        path, base_branch, ..
+    } = &task.workspace
+    else {
+        panic!("expected a worktree task");
+    };
+    assert_eq!(base_branch.as_deref(), Some("dev"));
+    assert_ne!(
+        git(&repo, &["rev-parse", "HEAD"]),
+        git(path, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(
+        git(&repo, &["rev-parse", "dev"]),
+        git(path, &["rev-parse", "HEAD"])
+    );
+    assert!(
+        capture
+            .prompts
+            .lock()
+            .iter()
+            .any(|prompt| prompt.contains("Fixture prompt"))
+    );
+}
+
 /// A worktree summon is the same managed worktree `agent create` makes:
 /// the employee task runs in the detached checkout and its assignment
 /// names that path, not the supervisor's primary checkout. The launch
@@ -8412,6 +8846,7 @@ fn boss_summon_runs_the_employee_in_a_managed_worktree() {
             provider: Some(ProviderKind::Codex),
             model: None,
             reasoning_effort: None,
+            service_tier: None,
             workspace: Some(AgentWorkspace::Worktree),
             base_branch: Some("main".into()),
             adopt_worktree: None,
@@ -8497,6 +8932,7 @@ fn boss_summon_marker_freezes_the_card_identity() {
             provider: Some(ProviderKind::Codex),
             model: None,
             reasoning_effort: None,
+            service_tier: None,
             workspace: None,
             base_branch: None,
             adopt_worktree: None,
@@ -8737,6 +9173,7 @@ impl AdoptFixture {
                 provider: Some(ProviderKind::Codex),
                 model: None,
                 reasoning_effort: None,
+                service_tier: None,
                 workspace,
                 base_branch: Some("main".into()),
                 adopt_worktree,
@@ -9098,6 +9535,7 @@ fn boss_summon_validates_the_requested_reasoning_effort() {
                 provider: Some(ProviderKind::Codex),
                 model: Some(model_id.clone()),
                 reasoning_effort: effort.map(str::to_owned),
+                service_tier: None,
                 workspace: None,
                 base_branch: None,
                 adopt_worktree: None,
@@ -9410,6 +9848,7 @@ fn summon_op(
         provider: Some(provider),
         model: model.map(str::to_owned),
         reasoning_effort: None,
+        service_tier: None,
         workspace: None,
         base_branch: None,
         adopt_worktree: None,
@@ -10476,20 +10915,21 @@ fn a_queued_ticket_dispatches_after_restart() {
     let (backend, boss) = summon_test_backend(&root);
     set_model_policy(&backend, ProviderKind::Codex, "gpt-5.5", 1, 1);
     let (held_task, held) = hold_model_slot(&backend, ProviderKind::Codex, "gpt-5.5");
+    let mut operation = summon_op(
+        &backend,
+        &root,
+        "queued job",
+        ProviderKind::Codex,
+        Some("gpt-5.5"),
+    );
+    let BossOperation::Summon { service_tier, .. } = &mut operation else {
+        unreachable!();
+    };
+    *service_tier = Some("fast".into());
     let BossResult::Summoned {
         session_id, state, ..
     } = backend
-        .handle_boss_operation(
-            Some(boss),
-            summon_op(
-                &backend,
-                &root,
-                "queued job",
-                ProviderKind::Codex,
-                Some("gpt-5.5"),
-            ),
-            &EventSink::detached(),
-        )
+        .handle_boss_operation(Some(boss), operation, &EventSink::detached())
         .expect("at capacity the summon must still be accepted")
     else {
         panic!("expected a summoned result")
@@ -10501,7 +10941,14 @@ fn a_queued_ticket_dispatches_after_restart() {
         .release_admission(held_task, held);
     drop(backend);
 
-    let backend = reopen_backend(&root);
+    let mut backend = reopen_backend(&root);
+    backend.remove_session_shell(session_id);
+    backend.runtime_test_start = Some(Arc::new(|_, options, _| {
+        assert_eq!(options.service_tier.as_deref(), Some("fast"));
+        Ok(DriverHandle::from_control(Arc::new(
+            CaptureDriver::default(),
+        )))
+    }));
     *backend.broker_root.lock() = Some(root.join("broker"));
     backend.run_summon_scheduler();
     let employee = backend.boss.employee(session_id).unwrap();
@@ -16020,6 +16467,17 @@ fn merge_submit_requires_per_project_opt_in() {
     };
     git(&project, &["init", "--quiet", "-b", "main"]);
     git(&project, &["config", "core.autocrlf", "false"]);
+    git(&project, &["config", "user.name", "Goddard Tests"]);
+    git(&project, &["config", "user.email", "waku@example.com"]);
+    git(
+        &project,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:example/project.git",
+        ],
+    );
     std::fs::write(project.join("README.md"), "main\n").unwrap();
     git(&project, &["add", "."]);
     git(
@@ -16065,6 +16523,10 @@ fn merge_submit_requires_per_project_opt_in() {
         ],
     );
 
+    let original_sha = git(&employee_worktree, &["rev-parse", "HEAD"]);
+    std::fs::write(dev.join("README.md"), "advance QA directly\n").unwrap();
+    git(&dev, &["commit", "-qam", "advance QA without merge submit"]);
+
     let (backend, supervisor) = surface_test_backend(&root);
     backend.boss.set_session_id(supervisor).unwrap();
     let git_project = Project::from_path(dunce::canonicalize(&project).unwrap());
@@ -16081,6 +16543,7 @@ fn merge_submit_requires_per_project_opt_in() {
         adopted_by: None,
         borrowed: false,
     };
+    child.begin_turn("Submit the unit to QA");
     {
         let mut state = backend.task_state.lock();
         state.projects.push(git_project);
@@ -16094,6 +16557,11 @@ fn merge_submit_requires_per_project_opt_in() {
         format!("{error:#}").contains("submissions not enabled for this project"),
         "{error:#}"
     );
+
+    assert!(matches!(
+        backend.list_submitted_commits().unwrap(),
+        ResponsePayload::SubmittedCommits { commits } if commits.is_empty()
+    ));
 
     // An employee credential cannot opt its own project in, and an
     // unknown reference fails instead of materializing state.
@@ -16133,7 +16601,7 @@ fn merge_submit_requires_per_project_opt_in() {
             &EventSink::detached(),
         )
         .unwrap();
-    let ResponsePayload::AgentMergeSubmitted { sha } =
+    let ResponsePayload::AgentMergeSubmitted { sha, .. } =
         backend.agent_merge_submit(Some(employee_id)).unwrap()
     else {
         panic!("expected a landed sha")
@@ -16144,6 +16612,76 @@ fn merge_submit_requires_per_project_opt_in() {
         "the QA worktree fast-forwarded to the landed unit"
     );
     assert!(dev.join("unit.txt").exists());
+    assert_ne!(original_sha.trim(), sha);
+    let stored = backend.task_store.load().unwrap();
+    let child = stored
+        .sessions
+        .iter()
+        .find(|child| child.id == employee_id)
+        .unwrap();
+    assert!(
+        child.last_work_landed(),
+        "the catalog retains the landing on reload"
+    );
+    {
+        let mut state = backend.task_state.lock();
+        let child = state.session_mut(employee_id).unwrap();
+        child.finish_active_turn(TurnStatus::Completed);
+        assert!(child.list_projection().last_work_landed());
+        child.begin_turn("Continue with new work");
+        assert!(!child.last_work_landed());
+    }
+    backend.agent_merge_submit(Some(employee_id)).unwrap();
+    assert!(
+        !backend
+            .task_state
+            .lock()
+            .session_mut(employee_id)
+            .unwrap()
+            .last_work_landed(),
+        "a no-op submit does not supersede new work"
+    );
+    let submitted_commits = || match backend.list_submitted_commits().unwrap() {
+        ResponsePayload::SubmittedCommits { commits } => commits,
+        other => panic!("expected submitted commits, got {other:?}"),
+    };
+    let commits = submitted_commits();
+    let [commit] = commits.as_slice() else {
+        panic!("only the employee landing belongs in the feed, got {commits:?}");
+    };
+    assert_eq!(commit.sha, sha);
+    assert_eq!(commit.task_id, Some(employee_id));
+    assert_eq!(commit.workspace, dunce::canonicalize(&project).unwrap());
+    assert_eq!(commit.subject, "feat: unit");
+    assert_eq!((commit.additions, commit.deletions), (1, 0));
+    assert_eq!(
+        commit.web_url,
+        Some(format!("https://github.com/example/project/commit/{sha}"))
+    );
+    assert!(
+        commit
+            .submitted_at
+            .abs_diff(waku_protocol::model::unix_time())
+            < 60
+    );
+
+    // An unavailable task removes the link while leaving the receipt visible.
+    backend
+        .task_state
+        .lock()
+        .sessions
+        .retain(|session| session.id != employee_id);
+    assert_eq!(submitted_commits()[0].task_id, None);
+
+    let connection = rusqlite::Connection::open(backend.task_store.path()).unwrap();
+    let old = waku_protocol::model::unix_time() - (30 * 24 * 60 * 60 + 5);
+    connection
+        .execute(
+            "UPDATE submitted_commits SET submitted_at = ?1 WHERE sha = ?2",
+            rusqlite::params![old, sha],
+        )
+        .unwrap();
+    assert!(submitted_commits().is_empty());
 
     // The flag lives on the project row, not in memory.
     let restored = backend.task_store.load().unwrap();
@@ -16318,10 +16856,12 @@ fn registered_project_reference_covers_descendants_and_skips_temporaries() {
 /// override lands `merge submit` units on it, `project_qa_branch`
 /// resolves it for the project's checkout and its linked worktrees,
 /// and clearing the override re-inherits the daemon-global setting.
+/// Backups use that same landing SHA and the confirmed push destination.
 /// An unusable branch name is rejected at the op, not at submit time.
 #[test]
-fn merge_submit_honors_a_per_project_qa_branch() {
+fn merge_submit_honors_per_project_qa_branch_and_backup() {
     use waku_protocol::boss::BossOperation;
+    use waku_protocol::landing::{MergeSubmitBackupOutcome, MergeSubmitBackupTarget};
     let root = std::env::temp_dir().join(format!("waku-qa-branch-{}", Uuid::new_v4()));
     let project = root.join("project");
     std::fs::create_dir_all(&project).unwrap();
@@ -16340,6 +16880,8 @@ fn merge_submit_honors_a_per_project_qa_branch() {
     };
     git(&project, &["init", "--quiet", "-b", "main"]);
     git(&project, &["config", "core.autocrlf", "false"]);
+    git(&project, &["config", "user.name", "Goddard Tests"]);
+    git(&project, &["config", "user.email", "waku@example.com"]);
     std::fs::write(project.join("README.md"), "main\n").unwrap();
     git(&project, &["add", "."]);
     git(
@@ -16463,11 +17005,88 @@ fn merge_submit_honors_a_per_project_qa_branch() {
         backend.settings.get().qa_branch
     );
 
-    let ResponsePayload::AgentMergeSubmitted { sha } =
-        backend.agent_merge_submit(Some(employee_id)).unwrap()
+    let remote = root.join("backup.git");
+    let decoy = root.join("unconfirmed.git");
+    for path in [&remote, &decoy] {
+        git(
+            &root,
+            &["init", "--quiet", "--bare", path.to_str().unwrap()],
+        );
+    }
+    git(
+        &project,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    // Even a mirror remote may only publish the one confirmed ref.
+    git(&project, &["config", "remote.origin.mirror", "true"]);
+    let request = |agent: Option<Uuid>, command| {
+        backend.handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id: agent.unwrap_or(Uuid::nil()),
+                runtime_id: Uuid::nil(),
+                command,
+            },
+            EventSink::detached(),
+            agent,
+        )
+    };
+    let inspect = || {
+        let ResponsePayload::MergeSubmitBackupProject { project } =
+            request(None, Command::InspectMergeSubmitBackup { project_id }).unwrap()
+        else {
+            panic!("expected backup configuration")
+        };
+        project
+    };
+    let info = inspect();
+    assert_eq!(info.qa_branch, "release");
+    let backup_ref = "refs/heads/backup/release";
+    let configure = Command::ConfigureMergeSubmitBackup {
+        project_id,
+        target: Some(MergeSubmitBackupTarget {
+            qa_branch: info.qa_branch,
+            remote: info.remotes[0].clone(),
+            branch: "backup/release".into(),
+        }),
+    };
+    assert!(request(Some(employee_id), configure.clone()).is_err());
+    request(None, configure).unwrap();
+    assert!(git(&remote, &["for-each-ref"]).is_empty());
+
+    std::fs::write(release.join("local.txt"), "local\n").unwrap();
+    git(&release, &["add", "local.txt"]);
+    git(
+        &release,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=waku@example.com",
+            "commit",
+            "--quiet",
+            "-m",
+            "earlier local work",
+        ],
+    );
+    let ResponsePayload::AgentMergeSubmitted { sha, backup, .. } =
+        request(Some(employee_id), Command::AgentMergeSubmit).unwrap()
     else {
         panic!("expected a landed sha")
     };
+    assert!(matches!(
+        backup,
+        Some(MergeSubmitBackupOutcome::Pushed { .. })
+    ));
+    assert_eq!(
+        git(&remote, &["for-each-ref", "--format=%(refname)"]).trim(),
+        backup_ref
+    );
+    assert_eq!(git(&remote, &["rev-parse", backup_ref]).trim(), sha);
+    assert_eq!(
+        git(&remote, &["show", "backup/release:local.txt"]),
+        "local\n"
+    );
     assert_eq!(
         git(&release, &["rev-parse", "--verify", "HEAD"]).trim(),
         sha,
@@ -16475,6 +17094,46 @@ fn merge_submit_honors_a_per_project_qa_branch() {
     );
     assert!(release.join("unit-a.txt").exists());
     assert!(!dev.join("unit-a.txt").exists(), "dev was not advanced");
+
+    git(
+        &project,
+        &["remote", "set-url", "origin", decoy.to_str().unwrap()],
+    );
+    commit_unit("unit-b.txt");
+    let ResponsePayload::AgentMergeSubmitted {
+        sha: new_sha,
+        backup,
+        ..
+    } = request(Some(employee_id), Command::AgentMergeSubmit).unwrap()
+    else {
+        panic!("the local landing should succeed when the backup fails")
+    };
+    assert!(matches!(
+        backup,
+        Some(MergeSubmitBackupOutcome::Failed { .. })
+    ));
+    assert!(git(&decoy, &["for-each-ref"]).is_empty());
+    assert_eq!(git(&remote, &["rev-parse", backup_ref]).trim(), sha);
+    assert_eq!(git(&release, &["rev-parse", "HEAD"]).trim(), new_sha);
+    let state = inspect().state.unwrap();
+    assert_eq!(state.last_backed_up.as_deref(), Some(sha.as_str()));
+    assert_eq!(state.pending.unwrap().sha, new_sha);
+
+    git(
+        &project,
+        &["remote", "set-url", "origin", remote.to_str().unwrap()],
+    );
+    let retry = Command::RetryMergeSubmitBackup { project_id };
+    assert!(request(Some(employee_id), retry.clone()).is_err());
+    assert!(matches!(
+        request(None, retry).unwrap(),
+        ResponsePayload::MergeSubmitBackupRetried {
+            sha,
+            backup: MergeSubmitBackupOutcome::Pushed { .. },
+        } if sha == new_sha
+    ));
+    assert_eq!(git(&remote, &["rev-parse", backup_ref]).trim(), new_sha);
+    assert!(inspect().state.unwrap().pending.is_none());
 
     // Clearing the override re-inherits the global setting.
     backend
@@ -16503,6 +17162,7 @@ fn merge_submit_honors_a_per_project_qa_branch() {
     drop(backend);
     let _ = std::fs::remove_dir_all(root);
 }
+
 
 /// Scripts chain bound operations in one invocation, and non-boss
 /// sessions are refused. Rhai variables do not survive the call.
@@ -17555,6 +18215,7 @@ fn summon_with_tag(
         provider: Some(ProviderKind::Codex),
         model: None,
         reasoning_effort: None,
+        service_tier: None,
         workspace: None,
         base_branch: None,
         adopt_worktree: None,
@@ -20003,6 +20664,32 @@ fn employee_history_search_reaches_itself_and_supervised_only() {
     std::fs::remove_dir_all(root).ok();
 }
 
+#[test]
+fn boss_resource_management_rejects_task_credentials() {
+    let root = std::env::temp_dir().join(format!("boss-resource-auth-{}", Uuid::new_v4()));
+    let settings = DaemonSettingsStore::open(root.join("settings.json")).unwrap();
+    let mut document = settings.get();
+    document.boss_experiment_enabled = true;
+    settings.replace(document).unwrap();
+    let (backend, boss_id) = surface_test_backend(&root);
+    backend.boss.set_session_id(boss_id).unwrap();
+    let was_active = backend.boss.is_active();
+    for operation in [
+        BossOperation::ResourceStatus,
+        BossOperation::ClearResourceLock {
+            reservation_id: Uuid::new_v4(),
+        },
+    ] {
+        let error = backend
+            .handle_boss_operation(Some(boss_id), operation, &EventSink::detached())
+            .unwrap_err();
+        assert!(error.to_string().contains("only a human"));
+    }
+    assert_eq!(backend.boss.is_active(), was_active);
+    drop(backend);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// The app's History lookup rides `BossOperation::HistorySearch`: the
 /// human searches with the boss's reach — archived and employee records
 /// included — and a scoped agent cannot ride the operation at all, so
@@ -20173,6 +20860,7 @@ fn chain_api_validates_every_step_before_acceptance_and_never_launches() {
         provider: ProviderKind::Codex,
         model: "gpt-5.5".into(),
         reasoning_effort: None,
+        service_tier: None,
         permissions: PersonaPermissions::default(),
         resources: Default::default(),
         workspace: AgentWorkspace::Local,
@@ -20615,6 +21303,7 @@ fn chain_test_definition(
                 provider: ProviderKind::Codex,
                 model: "gpt-5.5".into(),
                 reasoning_effort: None,
+                service_tier: None,
                 permissions: waku_protocol::boss::PersonaPermissions::default(),
                 resources: waku_protocol::resources::ResourceSet::default(),
                 workspace: waku_protocol::AgentWorkspace::Worktree,
@@ -20638,6 +21327,7 @@ fn chain_test_definition(
                 provider: ProviderKind::Codex,
                 model: "gpt-5.5".into(),
                 reasoning_effort: None,
+                service_tier: None,
                 permissions: waku_protocol::boss::PersonaPermissions::default(),
                 resources: waku_protocol::resources::ResourceSet::default(),
                 workspace: waku_protocol::AgentWorkspace::Local,
@@ -20777,6 +21467,110 @@ fn reopen_backend(root: &Path) -> WakuBackend {
 }
 
 #[test]
+fn boss_submission_rejects_legacy_employee_kinds() {
+    use waku_protocol::boss::BossOperation;
+
+    let root = std::env::temp_dir().join(format!("waku-legacy-summon-{}", Uuid::new_v4()));
+    let (backend, boss) = summon_test_backend(&root);
+    for goal in [None, Some("errand"), Some("goal")] {
+        let mut request = serde_json::json!({
+            "type": "summon", "jobTitle": "Legacy job", "prompt": "Do work", "project": root,
+        });
+        if let Some(goal) = goal {
+            request["workGoal"] = goal.into();
+        }
+        let operation: BossOperation = serde_json::from_value(request).unwrap();
+        let error = backend
+            .submit_boss_operation(Some(boss), operation, &EventSink::detached())
+            .unwrap_err();
+        assert!(error.to_string().contains("Use boss assist or boss act."));
+    }
+    let script = r#"op(#{type:"summon", jobTitle:"Legacy job", prompt:"Do work", project:"/repo"})"#;
+    let error = backend
+        .submit_boss_operation(
+            Some(boss),
+            BossOperation::Eval { script: script.into() },
+            &EventSink::detached(),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("Use boss assist or boss act."));
+    assert!(backend.boss.document().employees.is_empty());
+    remove_tree(root);
+}
+
+#[test]
+fn assistant_answers_the_originating_prompt_without_opening_a_boss_turn() {
+    use crate::model::{MessageRole, TranscriptNotice};
+    use waku_protocol::boss::{BossOperation, BossResult, EmployeeGoal, EmployeeSettle};
+
+    let root = std::env::temp_dir().join(format!("waku-assistant-answer-{}", Uuid::new_v4()));
+    let (backend, boss, _) = chain_backend(&root);
+    assert_eq!(rotation_boss(&backend), boss);
+    let prompt_id = {
+        let mut state = backend.task_state.lock();
+        let session = state.session_mut(boss).unwrap();
+        backend.task_store.hydrate(session).unwrap();
+        session.begin_turn("Can I see tasks across all projects?");
+        let id = session.messages.last().unwrap().id;
+        state.mark_session_dirty(boss);
+        backend.task_store.save(&mut state).unwrap();
+        id
+    };
+    backend
+        .summon_scheduler_started
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut operation = summon_op(
+        &backend,
+        &root,
+        "Answer the question",
+        ProviderKind::Codex,
+        Some("gpt-5.5"),
+    );
+    let BossOperation::Summon { work_goal, .. } = &mut operation else {
+        unreachable!()
+    };
+    *work_goal = EmployeeGoal::Assistant;
+    let BossResult::Summoned {
+        session_id: assistant,
+        ..
+    } = backend
+        .submit_boss_operation(Some(boss), operation, &EventSink::detached())
+        .unwrap()
+    else {
+        panic!("expected an Assistant")
+    };
+
+    let newer_turn = {
+        let mut state = backend.task_state.lock();
+        let session = state.session_mut(boss).unwrap();
+        session.finish_active_turn(crate::model::TurnStatus::Completed);
+        let turn = session.begin_turn("Restore my project filter.");
+        state.mark_session_dirty(boss);
+        backend.task_store.save(&mut state).unwrap();
+        turn
+    };
+    write_employee_final(&backend, assistant, "Yes. Select **All projects**.");
+    backend
+        .finish_boss_employee(assistant, false, EmployeeSettle::TurnFinished)
+        .unwrap();
+    {
+        let mut state = backend.task_state.lock();
+        let session = state.session_mut(boss).unwrap();
+        backend.task_store.hydrate(session).unwrap();
+        let reply = session.messages.last().unwrap();
+        assert_eq!(reply.role, MessageRole::Assistant);
+        assert_eq!(reply.content, "Yes. Select **All projects**.");
+        assert!(
+            matches!(&reply.notice, Some(TranscriptNotice::BossAnswer { prompt, .. }) if *prompt == prompt_id)
+        );
+        assert_eq!(reply.turn_id, None);
+        assert_eq!(session.active_turn_id(), Some(newer_turn));
+        assert!(session.queued_messages.is_empty());
+    }
+    remove_tree(root);
+}
+
+#[test]
 fn chains_execute_in_order_sealing_handoffs_quietly() {
     let root = std::env::temp_dir().join(format!("waku-chain-order-{}", Uuid::new_v4()));
     let (backend, boss, head) = chain_backend(&root);
@@ -20899,7 +21693,7 @@ fn chains_execute_in_order_sealing_handoffs_quietly() {
     assert!(prompt.contains(&attempt1.id.to_string()));
     backend.run_summon_scheduler();
 
-    // The final step finishes the chain — exactly one consolidated report.
+    // The final step closes the outcome and publishes one quiet transcript event.
     backend
         .handle_boss_operation(
             Some(second.session_id),
@@ -20927,51 +21721,26 @@ fn chains_execute_in_order_sealing_handoffs_quietly() {
         outcome.map(|outcome| outcome.state),
         Some(waku_protocol::boss::OutcomeState::Completed)
     );
-    let reports = chain_reports(&backend, boss);
-    assert_eq!(reports.len(), 1, "one final report per chain");
-    assert!(reports[0].contains("finished"));
-    assert!(reports[0].contains("all verified"));
-    assert!(reports[0].contains("Outcome"));
-    backend.drive_chains();
-    assert_eq!(chain_reports(&backend, boss).len(), 1, "redelivery dedupes");
-    // Finished employees may already have left the live roster when chain
-    // routing runs. Their notification must still name the turn's trigger.
-    backend
-        .boss
-        .retire_expired(crate::model::unix_time() + 86_401)
-        .unwrap();
-    assert!(backend.boss.employee(second.session_id).is_none());
-    {
+    let completion_count = |backend: &WakuBackend, session_id| {
         let mut state = backend.task_state.lock();
-        let session = state.sessions.iter_mut().find(|s| s.id == boss).unwrap();
-        session.messages.retain(|message| message.id != chain_id);
+        let session = state.session_mut(session_id).unwrap();
+        backend.task_store.hydrate(session).unwrap();
         session
-            .queued_messages
-            .retain(|message| message.id != chain_id);
-        session.finish_active_turn(crate::model::TurnStatus::Completed);
-        state.mark_session_dirty(boss);
-        backend.task_store.save(&mut state).unwrap();
-    }
-    backend.agent.note_driver_event(
-        boss,
-        &DriverEvent::TurnFinished {
-            success: true,
-            summary: None,
-            summary_i18n: None,
-        },
-    );
-    backend.drive_chains();
-    {
-        let state = backend.task_state.lock();
-        let session = state.sessions.iter().find(|s| s.id == boss).unwrap();
-        let trigger = session
             .messages
             .iter()
-            .find(|m| m.id == chain_id)
-            .and_then(|m| m.report_trigger.as_ref())
-            .unwrap();
-        assert_eq!(trigger.kind, crate::model::ReportTriggerKind::Finished);
-    }
+            .filter(|message| {
+                message.id == chain_id
+                    && matches!(
+                        message.notice,
+                        Some(crate::model::TranscriptNotice::BossOutcomeCompleted { .. })
+                    )
+            })
+            .count()
+    };
+    assert_eq!(completion_count(&backend, boss), 1);
+    assert!(chain_reports(&backend, boss).is_empty());
+    backend.drive_chains();
+    assert_eq!(completion_count(&backend, boss), 1, "redelivery dedupes");
     let BossResult::Session { session: fresh, .. } = backend
         .handle_boss_operation(None, BossOperation::Clear, &EventSink::detached())
         .unwrap()
@@ -20979,15 +21748,17 @@ fn chains_execute_in_order_sealing_handoffs_quietly() {
         panic!("fresh Boss chat expected")
     };
     backend.drive_chains();
-    assert!(
-        chain_reports(&backend, fresh.id).is_empty(),
-        "clear consumes old reports"
+    assert_eq!(
+        completion_count(&backend, fresh.id),
+        0,
+        "clear consumes old events"
     );
     drop(backend);
     let backend = reopen_backend(&root);
     backend.drive_chains();
-    assert!(
-        chain_reports(&backend, fresh.id).is_empty(),
+    assert_eq!(
+        completion_count(&backend, fresh.id),
+        0,
         "receipts survive restart"
     );
     remove_tree(root);
@@ -21933,19 +22704,16 @@ fn chain_restart_recovers_at_admission_and_handoff_boundaries() {
         .boss
         .create_outcome(Some(boss), "Investigate then verify", "Evidence verified")
         .unwrap();
+    let mut definition =
+        chain_test_definition(project, outcome.id, personas[0].id, 0, head.clone());
+    definition.steps[0].service_tier = Some("fast".into());
     let BossResult::State { state } = backend
         .handle_boss_operation(
             Some(boss),
             BossOperation::Chain {
                 action: ChainOperation::Create {
                     request_id: Uuid::new_v4(),
-                    definition: chain_test_definition(
-                        project,
-                        outcome.id,
-                        personas[0].id,
-                        0,
-                        head.clone(),
-                    ),
+                    definition,
                 },
             },
             &EventSink::detached(),
@@ -21960,7 +22728,14 @@ fn chain_restart_recovers_at_admission_and_handoff_boundaries() {
     // Restart after admission but before dispatch — the durable ticket and
     // binding survive; driving replays the same identity, never a second
     // admission.
-    let backend = reopen_backend(&root);
+    let mut backend = reopen_backend(&root);
+    backend.remove_session_shell(first.session_id);
+    backend.runtime_test_start = Some(Arc::new(|_, options, _| {
+        assert_eq!(options.service_tier.as_deref(), Some("fast"));
+        Ok(DriverHandle::from_control(Arc::new(
+            CaptureDriver::default(),
+        )))
+    }));
     backend.drive_chains();
     let document = backend.boss.document();
     // The admission-boundary attempt never executed — no pause, no

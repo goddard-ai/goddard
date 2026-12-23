@@ -407,7 +407,7 @@ fn validate_overrides(overrides: &[UserOverride]) -> Result<(), CommitError> {
             }
             for stroke in sequence {
                 let spelling = stroke.join("-");
-                gpui::Keystroke::parse(&spelling).map_err(|_| {
+                gpui::Keystroke::parse_native(&spelling).map_err(|_| {
                     CommitError::Invalid(format!("unparseable stroke {spelling:?}"))
                 })?;
             }
@@ -490,12 +490,26 @@ fn resolve(overrides: &[UserOverride]) -> Vec<EffectiveBinding> {
     // `add` operations append at the end (highest precedence), in file order.
     let mut add_index = 0usize;
     for over in overrides {
-        if over.operation != BindingOperation::Add || !platform_applies(&over.platforms) {
+        if !platform_applies(&over.platforms) {
             continue;
         }
         let Some(descriptor) = command(&over.command_id) else {
             continue;
         };
+        // For an opt-in command the editor adds the first shortcut, then
+        // replaces it. There is no catalog entry to handle those edits above.
+        if over.operation != BindingOperation::Add {
+            if super::current_entries().any(|entry| entry.command == descriptor.id) {
+                continue;
+            }
+            result.retain(|binding| {
+                binding.command != descriptor.id
+                    || (over.context.is_some() && binding.context != over.context)
+            });
+            if over.operation == BindingOperation::Unbind {
+                continue;
+            }
+        }
         if let Some(sequence) = &over.sequence {
             result.push(EffectiveBinding {
                 command: descriptor.id,
@@ -525,4 +539,37 @@ fn canonical(sequence: &[Vec<String>]) -> String {
 #[allow(dead_code)]
 fn _assert_descriptor_send(descriptor: &CommandDescriptor) -> &CommandDescriptor {
     descriptor
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opt_in_shortcut_can_be_assigned_replaced_and_cleared() {
+        let command = "app.unfocus_project";
+        let edit = |operation, key: Option<&str>| UserOverride {
+            command_id: command.into(),
+            platforms: default_platforms(),
+            context: None,
+            operation,
+            semantics: default_semantics(),
+            sequence: key.map(|key| vec![vec!["secondary".into(), key.into()]]),
+            extra: Default::default(),
+        };
+        let shortcuts = |overrides: &[UserOverride]| {
+            resolve(overrides)
+                .into_iter()
+                .filter(|binding| binding.command == command)
+                .map(|binding| binding.sequence)
+                .collect::<Vec<_>>()
+        };
+        assert!(shortcuts(&[]).is_empty());
+        let mut edits = vec![edit(BindingOperation::Add, Some("j"))];
+        assert_eq!(shortcuts(&edits), ["secondary-j"]);
+        edits.push(edit(BindingOperation::Replace, Some("k")));
+        assert_eq!(shortcuts(&edits), ["secondary-k"]);
+        edits.push(edit(BindingOperation::Unbind, None));
+        assert!(shortcuts(&edits).is_empty());
+    }
 }

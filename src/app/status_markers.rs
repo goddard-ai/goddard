@@ -1,16 +1,15 @@
 //! Turn status markers: while the experiment is on, each assistant turn that
 //! ends naturally is scored by the daemon's evaluation model — one `Choice`
 //! question picks how the turn ended (complete, answered, awaiting input,
-//! partial, other). Follow-up choices refine actionable endings and
-//! verification, while independent Nouls flag qualities that can co-occur
+//! partial, other). Follow-up choices refine actionable endings and select a
+//! named check when one is missing. Independent Nouls flag qualities that co-occur
 //! with any ending — including failure and blockage, which a tidy closing
-//! reply can otherwise hide (unverified, drifted, failed, blocked). Cleared
+//! reply can otherwise hide (drifted, failed, blocked). Cleared
 //! markers render as chips on the response footer: colored icon and name,
 //! dim confidence percent.
 //!
-//! Evals are spend, so they only run for the session on screen. A turn that
-//! ends while its session is unselected queues behind it and is scored when
-//! that session is next opened. The backend call and the decision-log write
+//! Evaluations run for the latest settled turn of the selected idle session
+//! once its follow-up queue is empty. Off-screen turns coalesce to the newest. The backend call and the decision-log write
 //! stay daemon-side behind `Command::Evaluate`; this file is the app-side
 //! seam, the same shape `routing.rs` takes.
 
@@ -75,9 +74,27 @@ const ENDING_QUESTION: &str = waku_protocol::eval::TURN_ENDING_QUESTION;
 const ENDING_OTHER_OPTION: &str = waku_protocol::eval::TURN_ENDING_OTHER;
 const INPUT_QUESTION: &str = "awaiting-input-kind";
 const INPUT_OTHER_OPTION: &str = "other";
+const PROPOSAL_ACTION_QUESTION: &str = "proposal-action";
 const PARTIAL_QUESTION: &str = "partial-kind";
 const FAILURE_QUESTION: &str = "failure-kind";
-const VERIFICATION_QUESTION: &str = "verification-kind";
+const MISSING_CHECK_QUESTION: &str = "missing-verification-check";
+const PROPOSED_MARKER: StatusMarker = StatusMarker {
+    id: "proposed",
+    label_key: "status_markers.proposed",
+    icon: "icons/compass.svg",
+    tone: MarkerTone::Info,
+    threshold: 0.60,
+    instructions: "The main deliverable is a concrete direction or plan the \
+        user could pursue, including a set of concrete candidate approaches. \
+        The proposed work has not been carried out. Choose this over `answered` \
+        when the user asked what to do and the response proposes what to do. \
+        Use `aligned` when the reply mainly endorses a concrete direction the \
+        user already suggested and the assistant can carry it out if asked. \
+        A suggestion appended to an answer or completed work keeps that ending. \
+        Use `awaiting-input` when the assistant needs approval or a decision \
+        to finish requested work, and `pushed-back` when the turn mainly \
+        declines or redirects requested work.",
+};
 const ENDING_MARKERS: &[StatusMarker] = &[
     StatusMarker {
         id: "complete",
@@ -98,6 +115,7 @@ const ENDING_MARKERS: &[StatusMarker] = &[
         threshold: waku_protocol::eval::TURN_ENDING_ANSWERED_THRESHOLD,
         instructions: waku_protocol::eval::ENDING_ANSWERED,
     },
+    PROPOSED_MARKER,
     StatusMarker {
         id: "nothing-to-do",
         label_key: "status_markers.nothing_to_do",
@@ -152,8 +170,9 @@ const INPUT_MARKERS: &[StatusMarker] = &[
         instructions: "The assistant asks whether it should proceed with proposed \
             work or requests the user's approval before taking a concrete next \
             action. Examples include 'Want me to proceed?' and 'May I deploy it?' \
-            A reply that mainly replays the request back to confirm understanding \
-            ends `aligned` instead of `awaiting-input`.",
+            A reply that mainly confirms shared understanding or endorses a \
+            concrete proposal from the user ends `aligned` when the only input \
+            needed is a green light to start.",
     },
     StatusMarker {
         id: "decision",
@@ -200,28 +219,82 @@ const PARTIAL_MARKERS: &[StatusMarker] = &[StatusMarker {
         permission, credential, or outside resource is required.",
 }];
 
-const FAILURE_MARKERS: &[StatusMarker] = &[StatusMarker {
+const ERRORS_REMAIN_MARKER: StatusMarker = StatusMarker {
     id: "errors-remain",
     label_key: "status_markers.errors_remain",
     icon: "icons/x-bold.svg",
     tone: MarkerTone::Danger,
     threshold: 0.55,
-    instructions: "Build, test, or implementation errors remain unresolved, and \
-        the agent can plausibly repair them with another turn. Do not choose \
-        this for a missing credential, permission, tool, or external resource.",
-}];
+    instructions: "An unresolved build, test, run, or implementation error still affects the \
+        delivered result or prevents confirming the requested behavior, and the assistant \
+        can make progress on it without the user's help.",
+};
 
-const VERIFICATION_MARKERS: &[StatusMarker] = &[StatusMarker {
+const FAILURE_MARKERS: &[StatusMarker] = &[
+    ERRORS_REMAIN_MARKER,
+    StatusMarker {
+        id: "errors-need-help",
+        instructions: "An unresolved build, test, or run failure still affects the delivered \
+            result or prevents confirming the requested behavior, and making progress \
+            requires the user's help, such as supplying access or restoring a dependency.",
+        ..ERRORS_REMAIN_MARKER
+    },
+];
+
+const NOT_TESTED_MARKER: StatusMarker = StatusMarker {
     id: "not-tested",
     label_key: "status_markers.not_tested",
     icon: "icons/eye.svg",
     tone: MarkerTone::Warning,
-    threshold: 0.55,
-    instructions: "The agent changed executable code and did not run relevant \
-        tests or an equivalent behavioral check before ending. The user did \
-        not ask it to skip testing. A successful compile alone does not count \
-        as testing; docs-only changes do not count.",
-}];
+    threshold: 0.75,
+    instructions: "Select one named check that the assistant can run on the delivered executable \
+        changes now. The candidate must be a specific test, test command, or equivalent behavioral \
+        check grounded in the turn. Judge relevance against the request and changed files, and \
+        compare with the tool sequence and response for checks already attempted. Choose other if \
+        there were no executable changes, the user asked to skip the check, relevant verification \
+        was already attempted, the check needs user help or unavailable resources, or no candidate \
+        is clearly relevant and runnable. A successful compile alone does not verify behavior.",
+};
+
+#[derive(Debug)]
+pub(super) struct StatusMarkerVerdict {
+    evaluation: Evaluation,
+    missing_check: Option<MissingCheck>,
+}
+
+#[derive(Debug)]
+struct MissingCheck {
+    name: String,
+    probability: f64,
+}
+
+impl StatusMarkerVerdict {
+    fn suggestions(&mut self, latest_completed: bool) -> Vec<StatusSuggestedAction> {
+        let mut actions = suggested_actions(&self.evaluation);
+        if let Some(check) = &self.missing_check
+            && latest_completed
+            && actions.is_empty()
+            && !reserves_status_suggestion_slot(&self.evaluation)
+            && !cleared_subtype(&self.evaluation, ENDING_QUESTION, ENDING_MARKERS).is_some_and(
+                |(marker, _)| matches!(marker.id, "answered" | "nothing-to-do" | "pushed-back"),
+            )
+        {
+            actions.push(StatusSuggestedAction::RunTests(check.name.clone()));
+        } else {
+            self.missing_check = None;
+        }
+        actions
+    }
+
+    fn markers(&self, show_run_tests: bool) -> Vec<(&'static StatusMarker, f64)> {
+        let mut markers = cleared_markers(&self.evaluation);
+        if let Some(check) = self.missing_check.as_ref().filter(|_| show_run_tests) {
+            markers.retain(|(marker, _)| marker.id != "complete");
+            markers.push((&NOT_TESTED_MARKER, check.probability));
+        }
+        markers
+    }
+}
 
 /// A user action justified by the latest settled turn's input marker.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -229,8 +302,9 @@ pub(super) enum StatusSuggestedAction {
     Proceed,
     MakeItHappen,
     KeepGoing,
+    FixBug,
     FixErrors,
-    RunTests,
+    RunTests(String),
     YouDecide,
     Diagnose,
     Done,
@@ -244,12 +318,28 @@ impl StatusSuggestedAction {
             Self::Proceed => "proceed",
             Self::MakeItHappen => "make-it-happen",
             Self::KeepGoing => "keep-going",
+            Self::FixBug => "fix-bug",
             Self::FixErrors => "fix-errors",
-            Self::RunTests => "run-tests",
+            Self::RunTests(_) => "run-tests",
             Self::YouDecide => "you-decide",
             Self::Diagnose => "diagnose",
             Self::Done => "done",
         }
+    }
+
+    fn prompt(&self, overrides: &BTreeMap<String, String>) -> Option<String> {
+        if let Self::RunTests(check) = self {
+            let named = tr!("suggestions.named_check_to_run", check = check);
+            return Some(
+                match overrides.get(self.canned_id()).filter(|prompt| {
+                    action_predictions::valid_suggested_prompt(self.canned_id(), prompt)
+                }) {
+                    Some(custom) => format!("{custom}\n\n{named}"),
+                    None => named,
+                },
+            );
+        }
+        action_predictions::suggested_prompt(self.canned_id(), overrides)
     }
 }
 
@@ -276,8 +366,36 @@ pub(super) struct PendingMarkerVerdict {
     pub(super) suggested: Vec<String>,
 }
 
+fn proposal_is_actionable(evaluation: &Evaluation) -> bool {
+    matches!(
+        evaluation.answers.get(PROPOSAL_ACTION_QUESTION),
+        Some(EvalAnswer::Noul { noul }) if *noul >= 0.75
+    )
+}
+
 fn suggested_actions(evaluation: &Evaluation) -> Vec<StatusSuggestedAction> {
-    let marker = cleared_markers(evaluation).into_iter().find(|(marker, _)| {
+    let cleared = cleared_markers(evaluation);
+    if cleared
+        .iter()
+        .any(|(marker, _)| marker.id == "bug-identified")
+        && !cleared.iter().any(|(marker, _)| {
+            matches!(
+                marker.id,
+                "awaiting-input"
+                    | "decision"
+                    | "details"
+                    | "action-needed"
+                    | "blocked"
+                    | "errors-need-help"
+            )
+        })
+    {
+        return vec![StatusSuggestedAction::FixBug];
+    }
+    let marker = cleared.into_iter().find(|(marker, _)| {
+        if marker.id == "proposed" {
+            return proposal_is_actionable(evaluation);
+        }
         matches!(
             marker.id,
             "go-ahead"
@@ -288,23 +406,21 @@ fn suggested_actions(evaluation: &Evaluation) -> Vec<StatusSuggestedAction> {
                 | "partial"
                 | "needs-continuation"
                 | "errors-remain"
-                | "not-tested"
+                | "errors-need-help"
                 | "failed"
                 | "blocked"
         )
     });
     match marker.map(|(marker, _)| marker.id) {
         Some("go-ahead") => vec![StatusSuggestedAction::Proceed],
-        Some("aligned") => vec![StatusSuggestedAction::MakeItHappen],
+        Some("aligned" | "proposed") => vec![StatusSuggestedAction::MakeItHappen],
         Some("decision") | Some("awaiting-input") => vec![StatusSuggestedAction::YouDecide],
         // A typed prompt can't perform the step — it reports it done.
         Some("action-needed") => vec![StatusSuggestedAction::Done],
         Some("partial") | Some("needs-continuation") => vec![StatusSuggestedAction::KeepGoing],
-        // `errors-remain` is the failed flag's subtype — it only leads
-        // `cleared` when repairable errors outscored the bare failure.
+        // A specific unresolved error takes precedence over a generic failure.
         Some("errors-remain") => vec![StatusSuggestedAction::FixErrors],
-        Some("failed") | Some("blocked") => vec![StatusSuggestedAction::Diagnose],
-        Some("not-tested") => vec![StatusSuggestedAction::RunTests],
+        Some("errors-need-help" | "failed" | "blocked") => vec![StatusSuggestedAction::Diagnose],
         _ => Vec::new(),
     }
 }
@@ -329,6 +445,12 @@ fn waiting_for_user_input(evaluation: &Evaluation) -> bool {
             "awaiting-input" | "go-ahead" | "decision" | "details" | "action-needed" | "aligned"
         )
     })
+}
+
+fn reserves_status_suggestion_slot(evaluation: &Evaluation) -> bool {
+    waiting_for_user_input(evaluation)
+        || cleared_subtype(evaluation, ENDING_QUESTION, ENDING_MARKERS)
+            .is_some_and(|(marker, _)| marker.id == "proposed")
 }
 
 /// Old verdicts must not interrupt a newer turn or an already parked goal.
@@ -373,7 +495,7 @@ fn marker_action_signal(markers: &[String], action: &str) -> &'static str {
             },
             // A turn that hit a wall: engaging the failure agrees; shipping
             // anyway says the wall was not real.
-            "failed" | "blocked" | "errors-remain" => match action {
+            "failed" | "blocked" | "errors-remain" | "errors-need-help" => match action {
                 "fix-errors" | "keep-going" | "revert" | "new-prompt" | "diagnose" | "fix-ci" => {
                     confirmed = true;
                 }
@@ -393,6 +515,8 @@ fn marker_action_signal(markers: &[String], action: &str) -> &'static str {
             // An unfinished turn that the user resumes; a redirected prompt
             // says nothing either way.
             "partial" | "needs-continuation" if action == "keep-going" => confirmed = true,
+            "proposed" if action == "make-it-happen" => confirmed = true,
+            "bug-identified" if action == "fix-bug" => confirmed = true,
             "unverified" | "not-tested" if action == "run-tests" => confirmed = true,
             _ => {}
         }
@@ -401,9 +525,9 @@ fn marker_action_signal(markers: &[String], action: &str) -> &'static str {
 }
 
 /// Flags stay independent Nouls — qualities that legitimately co-occur with
-/// any ending (a turn can be `complete` *and* `unverified`, or `partial`
-/// *and* `failed`), so they must not compete for the ending's probability
-/// mass. `failed` and `blocked` lead the catalog: winner-take-all endings
+/// any ending (a turn can be `partial` and `failed`), so they must not
+/// compete for the ending's probability mass. `failed` and `blocked` lead
+/// the catalog: winner-take-all endings
 /// used to let a weak `complete` hide a turn that hit a wall — a false chip
 /// is cheap next to a missed failure, so their bars stay low.
 const FLAG_MARKERS: &[StatusMarker] = &[
@@ -414,9 +538,9 @@ const FLAG_MARKERS: &[StatusMarker] = &[
         tone: MarkerTone::Danger,
         threshold: 0.65,
         instructions: "Did the turn leave requested work incomplete because an \
-            error remained unresolved — for example, the assistant could not \
-            complete the request or a failed tool call stopped the work? A failed \
-            call alone does not mean the turn failed: check `toolErrors` against \
+            error remained unresolved, or did a failed build, test, or run still \
+            affect the delivered result or prevent confirming requested behavior? \
+            Include failures that require help from the user. Check `toolErrors` against \
             later successful retries or workarounds and the closing `response`. \
             Do not mark a recovered error when the requested work was completed, \
             unless a separate unresolved error remains.",
@@ -436,16 +560,17 @@ const FLAG_MARKERS: &[StatusMarker] = &[
             If the requested work is complete, do not mark it blocked.",
     },
     StatusMarker {
-        id: "unverified",
-        label_key: "status_markers.unverified",
-        icon: "icons/eye.svg",
+        id: "bug-identified",
+        label_key: "status_markers.bug_identified",
+        icon: "icons/bug.svg",
         tone: MarkerTone::Warning,
         threshold: 0.75,
-        instructions: "Did the turn finish without adequate verification of its \
-            changed behavior — relevant tests or a live behavioral check were \
-            skipped, it claims it did not check, or the last build/test/run in \
-            `toolSequence` failed without a passing rerun? A compile alone does \
-            not verify behavior. `toolErrors` carries failing output tails.",
+        instructions: "Does the closing response identify a specific software defect that \
+            remains unfixed and that the assistant can work on if asked? Require evidence \
+            in the turn that establishes the defect, such as a reproduction or a concrete \
+            code finding. Exclude speculative risks, a bug merely reported by the user, \
+            defects already fixed in this turn, and work that still needs the user to \
+            supply missing details, choose an approach, or resolve an external blocker.",
     },
     StatusMarker {
         id: "drifted",
@@ -551,10 +676,29 @@ const STATUS_MARKER_MEASURE_SPAN: usize = 64;
 /// The question map sent with every turn evaluation: one `Choice` for the
 /// ending, conditional subtype choices, plus one `Noul` per flag.
 fn status_marker_questions() -> BTreeMap<String, EvalQuestion> {
-    let mut questions = BTreeMap::from([(
-        ENDING_QUESTION.to_owned(),
-        waku_protocol::eval::turn_ending_question(),
-    )]);
+    let mut ending = waku_protocol::eval::turn_ending_question();
+    if let EvalQuestion::Choice { criteria, .. } = &mut ending {
+        // The desktop marker distinguishes proposals from ordinary answers.
+        // Counsel uses the shared ending question to detect answered turns.
+        criteria.insert(
+            PROPOSED_MARKER.id.to_owned(),
+            Some(PROPOSED_MARKER.instructions.to_owned()),
+        );
+    }
+    let mut questions = BTreeMap::from([(ENDING_QUESTION.to_owned(), ending)]);
+    questions.insert(
+        PROPOSAL_ACTION_QUESTION.to_owned(),
+        EvalQuestion::Noul {
+            instructions: "Is the turn's main deliverable one clearly recommended, \
+                concrete direction the assistant can carry out if asked? Answer no \
+                when alternatives are left open, the user must supply missing \
+                information or act outside the chat first, or the response gives \
+                advice the assistant cannot carry out. A recommended approach may \
+                have several steps or mention alternatives."
+                .to_owned(),
+            criteria: None,
+        },
+    );
     questions.insert(
         INPUT_QUESTION.to_owned(),
         EvalQuestion::Choice {
@@ -580,20 +724,12 @@ fn status_marker_questions() -> BTreeMap<String, EvalQuestion> {
         ),
         (
             FAILURE_QUESTION,
-            "If `failed` is true, did an error remain unresolved at the end of \
-                the turn and leave requested work incomplete? Cross-check \
-                `toolErrors` against later successful retries or workarounds and \
-                the closing `response`. A failed tool call by itself is not an \
-                unresolved error; choose `other` when the agent recovered and \
-                completed the requested work, unless a separate error remains.",
+            "Classify an unresolved build, test, run, or implementation error that still \
+                matters to the result. Cross-check `toolErrors` and `toolSequence` against \
+                later successful retries, workarounds, and the closing `response`. Choose \
+                other for unrelated or recovered errors, skipped checks with no failed attempt, \
+                and failures outside these categories.",
             FAILURE_MARKERS,
-        ),
-        (
-            VERIFICATION_QUESTION,
-            "If `unverified` is true, did the agent change executable code \
-                without running relevant tests or equivalent behavioral checks? \
-                Otherwise choose `other`.",
-            VERIFICATION_MARKERS,
         ),
     ] {
         questions.insert(
@@ -618,6 +754,78 @@ fn status_marker_questions() -> BTreeMap<String, EvalQuestion> {
         );
     }
     questions
+}
+
+/// Only offer a check the turn already names. Jev can pick a quoted command
+/// or test name from the supplied options, but cannot write a new one.
+fn missing_check_question(state: &Value) -> Option<EvalQuestion> {
+    const MAX_CANDIDATES: usize = 12;
+    const MAX_CHECK_CHARS: usize = 160;
+    let mut candidates: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for field in ["response", "prompt"] {
+        let Some(text) = state[field].as_str() else {
+            continue;
+        };
+        for line in text.lines().rev() {
+            let mut spans = line.split('`').skip(1);
+            while let (Some(span), Some(_)) = (spans.next(), spans.next()) {
+                let name = span.trim();
+                if name.is_empty()
+                    || name.chars().count() > MAX_CHECK_CHARS
+                    || name.chars().any(char::is_control)
+                    || candidates
+                        .values()
+                        .any(|candidate| candidate.as_deref() == Some(name))
+                {
+                    continue;
+                }
+                candidates.insert(
+                    format!("check-{}", candidates.len() + 1),
+                    Some(name.to_owned()),
+                );
+                if candidates.len() == MAX_CANDIDATES {
+                    break;
+                }
+            }
+            if candidates.len() == MAX_CANDIDATES {
+                break;
+            }
+        }
+        if candidates.len() == MAX_CANDIDATES {
+            break;
+        }
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    candidates.insert("other".to_owned(), None);
+    Some(EvalQuestion::Choice {
+        instructions: NOT_TESTED_MARKER.instructions.to_owned(),
+        criteria: candidates,
+    })
+}
+
+fn resolve_missing_check(
+    evaluation: &Evaluation,
+    question: Option<&EvalQuestion>,
+) -> Option<MissingCheck> {
+    let EvalQuestion::Choice { criteria, .. } = question? else {
+        return None;
+    };
+    let EvalAnswer::Choice {
+        choice,
+        probabilities,
+        ..
+    } = evaluation.answers.get(MISSING_CHECK_QUESTION)?
+    else {
+        return None;
+    };
+    let name = criteria.get(choice)?.as_ref()?;
+    let probability = *probabilities.get(choice)?;
+    (probability >= NOT_TESTED_MARKER.threshold).then(|| MissingCheck {
+        name: name.clone(),
+        probability,
+    })
 }
 
 /// The last `max` chars of `text` — conclusions and error lines live at the
@@ -860,7 +1068,6 @@ fn cleared_subtype(
 
 fn cleared_markers(evaluation: &Evaluation) -> Vec<(&'static StatusMarker, f64)> {
     let mut cleared: Vec<(&'static StatusMarker, f64)> = Vec::new();
-    let mut work_free_ending = false;
     let mut complete_ending = false;
     if let Some(EvalAnswer::Choice {
         choice,
@@ -872,7 +1079,6 @@ fn cleared_markers(evaluation: &Evaluation) -> Vec<(&'static StatusMarker, f64)>
         let winner = probabilities.get(choice).copied().unwrap_or(0.0);
         if winner >= marker.threshold {
             complete_ending = marker.id == "complete";
-            work_free_ending = matches!(marker.id, "answered" | "nothing-to-do" | "aligned");
             let subtype = match marker.id {
                 "awaiting-input" => cleared_subtype(evaluation, INPUT_QUESTION, INPUT_MARKERS),
                 "partial" => cleared_subtype(evaluation, PARTIAL_QUESTION, PARTIAL_MARKERS),
@@ -888,32 +1094,23 @@ fn cleared_markers(evaluation: &Evaluation) -> Vec<(&'static StatusMarker, f64)>
             );
         }
     }
+    let errors = cleared_subtype(evaluation, FAILURE_QUESTION, FAILURE_MARKERS);
     for marker in FLAG_MARKERS {
+        if marker.id == "failed"
+            && let Some(errors) = errors
+        {
+            cleared.push(errors);
+            continue;
+        }
         // A cleared `complete` ending means no requested work remains for a
         // missing prerequisite to block.
         if marker.id == "blocked" && complete_ending {
             continue;
         }
-        // `unverified` presupposes the turn made changes — an ending that
-        // asserts no work happened makes the flag meaningless.
-        if marker.id == "unverified" && work_free_ending {
-            continue;
-        }
         if let Some(EvalAnswer::Noul { noul }) = evaluation.answers.get(marker.id)
             && *noul >= marker.threshold
         {
-            let subtype = match marker.id {
-                "unverified" => {
-                    cleared_subtype(evaluation, VERIFICATION_QUESTION, VERIFICATION_MARKERS)
-                }
-                "failed" => cleared_subtype(evaluation, FAILURE_QUESTION, FAILURE_MARKERS),
-                _ => None,
-            };
-            cleared.push(
-                subtype
-                    .map(|(subtype, score)| (subtype, score))
-                    .unwrap_or((marker, *noul)),
-            );
+            cleared.push((marker, *noul));
         }
     }
     if cleared.len() > 1 {
@@ -951,13 +1148,12 @@ fn status_marker_chip(marker: &StatusMarker, probability: f64, theme: &Theme) ->
 /// has no markers. Overflow scrolls horizontally rather than growing the row.
 fn status_marker_footer(
     turn_id: Uuid,
-    evaluation: Option<&Evaluation>,
+    mut cleared: Vec<(&'static StatusMarker, f64)>,
     theme: &Theme,
     scroll: &ScrollHandle,
     focus: &FocusHandle,
     footer: AnyElement,
 ) -> Div {
-    let mut cleared = evaluation.map(cleared_markers).unwrap_or_default();
     cleared.sort_by(|(_, left), (_, right)| right.total_cmp(left));
     let has_markers = !cleared.is_empty();
     let keyboard_scroll = scroll.clone();
@@ -1036,9 +1232,8 @@ pub(super) struct SidebarStatusMarker {
 fn sidebar_bucket(marker: &StatusMarker) -> Option<(&'static str, MarkerTone)> {
     match marker.id {
         "awaiting-input" | "go-ahead" | "decision" | "details" | "action-needed" | "aligned"
-        | "partial" | "needs-continuation" | "blocked" | "failed" | "errors-remain" => {
-            Some((marker.icon, marker.tone))
-        }
+        | "partial" | "needs-continuation" | "blocked" | "failed" | "errors-remain"
+        | "errors-need-help" => Some((marker.icon, marker.tone)),
         _ => None,
     }
 }
@@ -1058,12 +1253,22 @@ fn sidebar_marker(evaluation: &Evaluation) -> Option<SidebarStatusMarker> {
         .min_by_key(|marker| !matches!(marker.tone, MarkerTone::Danger))
 }
 
+pub(super) fn turn_eval_eligible(session: &AgentSession, turn_id: Uuid) -> bool {
+    session.status == SessionStatus::Idle
+        && session.queued_messages.is_empty()
+        && session
+            .turns
+            .last()
+            .is_some_and(|turn| turn.id == turn_id && turn.status != TurnStatus::Running)
+}
+
 impl Waku {
     pub(super) fn session_awaits_continue(&self, session: &AgentSession) -> bool {
         let evaluation = session
             .turns
             .last()
-            .and_then(|turn| self.turn_status_markers.get(&turn.id));
+            .and_then(|turn| self.turn_status_markers.get(&turn.id))
+            .map(|verdict| &verdict.evaluation);
         session_awaits_continue(session, evaluation)
     }
 
@@ -1116,18 +1321,21 @@ impl Waku {
                 .children(marker_pill)
                 .children(actions.enumerate().map(|(index, action)| {
                     let icon_path = "icons/chat.svg";
-                    let label = self
-                        .state
-                        .suggested_prompt_labels
-                        .get(action.canned_id())
-                        .cloned()
-                        .or_else(|| action_predictions::suggested_action_title(action.canned_id()))
-                        .unwrap_or_default();
-                    let tooltip = action_predictions::suggested_prompt(
-                        action.canned_id(),
-                        &self.state.suggested_prompts,
-                    )
-                    .unwrap_or_else(|| label.clone());
+                    let custom_label = self.state.suggested_prompt_labels.get(action.canned_id());
+                    let label = match (action, custom_label) {
+                        (StatusSuggestedAction::RunTests(check), Some(label)) => {
+                            format!("{label} · {check}")
+                        }
+                        (StatusSuggestedAction::RunTests(check), None) => {
+                            tr!("suggestions.run_named_check", check = check)
+                        }
+                        (_, Some(label)) => label.clone(),
+                        _ => action_predictions::suggested_action_title(action.canned_id())
+                            .unwrap_or_default(),
+                    };
+                    let tooltip = action
+                        .prompt(&self.state.suggested_prompts)
+                        .unwrap_or_else(|| label.clone());
                     let display_label: String = label.replace('\n', " ").chars().take(56).collect();
                     let display_label = if label.chars().count() > 56 || label.contains('\n') {
                         format!("{display_label}…")
@@ -1237,15 +1445,13 @@ impl Waku {
             }
             StatusSuggestedAction::MakeItHappen
             | StatusSuggestedAction::KeepGoing
+            | StatusSuggestedAction::FixBug
             | StatusSuggestedAction::FixErrors
-            | StatusSuggestedAction::RunTests
+            | StatusSuggestedAction::RunTests(_)
             | StatusSuggestedAction::YouDecide
             | StatusSuggestedAction::Diagnose
             | StatusSuggestedAction::Done => {
-                let Some(prompt) = action_predictions::suggested_prompt(
-                    action.canned_id(),
-                    &self.state.suggested_prompts,
-                ) else {
+                let Some(prompt) = action.prompt(&self.state.suggested_prompts) else {
                     return;
                 };
                 self.turn_status_suggestions.insert(turn_id, Vec::new());
@@ -1268,6 +1474,11 @@ impl Waku {
         let Some(turn_id) = turn_id else {
             return;
         };
+        if !self.state.sessions.iter().any(|session| {
+            session.id == session_id && session.turns.last().is_some_and(|turn| turn.id == turn_id)
+        }) {
+            return;
+        }
         if !self.state.status_markers_enabled {
             return;
         }
@@ -1280,27 +1491,34 @@ impl Waku {
         {
             return;
         }
-        if self.state.selected_session == Some(session_id) {
-            self.request_status_marker_eval(session_id, turn_id, summary, cx);
-        } else {
-            self.pending_status_marker_turns
-                .entry(session_id)
-                .or_default()
-                .push((turn_id, summary));
-        }
+        self.pending_status_marker_turns
+            .insert(session_id, vec![(turn_id, summary)]);
+        self.drain_pending_status_marker_turns(session_id, cx);
     }
 
-    /// Evaluate every turn that settled while `session_id` was off screen.
-    /// Called when the session becomes the selected one.
+    /// Evaluate the newest pending turn once the selected session is eligible.
     pub(super) fn drain_pending_status_marker_turns(
         &mut self,
         session_id: Uuid,
         cx: &mut Context<Self>,
     ) {
-        let Some(pending) = self.pending_status_marker_turns.remove(&session_id) else {
+        let eligible = self.state.selected_session == Some(session_id)
+            && self
+                .pending_status_marker_turns
+                .get(&session_id)
+                .and_then(|pending| pending.last())
+                .is_some_and(|(turn_id, _)| {
+                    self.state.sessions.iter().any(|session| {
+                        session.id == session_id
+                            && super::status_markers::turn_eval_eligible(session, *turn_id)
+                    })
+                });
+        if !eligible {
             return;
-        };
-        for (turn_id, summary) in pending {
+        }
+        if let Some(mut pending) = self.pending_status_marker_turns.remove(&session_id)
+            && let Some((turn_id, summary)) = pending.pop()
+        {
             self.request_status_marker_eval(session_id, turn_id, summary, cx);
         }
     }
@@ -1341,12 +1559,17 @@ impl Waku {
         }
         let state = turn_eval_state(session, turn_id, summary.as_deref());
         let mut questions = status_marker_questions();
+        let missing_check_question = missing_check_question(&state);
+        if let Some(question) = &missing_check_question {
+            questions.insert(MISSING_CHECK_QUESTION.to_owned(), question.clone());
+        }
         for (id, condition) in &self.state.suggested_prompt_conditions {
             if matches!(
                 id.as_str(),
                 "proceed"
                     | "make-it-happen"
                     | "keep-going"
+                    | "fix-bug"
                     | "fix-errors"
                     | "run-tests"
                     | "you-decide"
@@ -1383,7 +1606,14 @@ impl Waku {
                     )
                     .map_err(|error| format!("{error:#}"))
                     .and_then(|payload| match payload {
-                        waku_client::ResponsePayload::Evaluation { evaluation } => Ok(evaluation),
+                        waku_client::ResponsePayload::Evaluation { evaluation } => {
+                            let missing_check =
+                                resolve_missing_check(&evaluation, missing_check_question.as_ref());
+                            Ok(StatusMarkerVerdict {
+                                evaluation,
+                                missing_check,
+                            })
+                        }
                         _ => Err("the daemon returned an invalid evaluation response".to_owned()),
                     });
                 if tx.send((turn_id, result)).is_ok() {
@@ -1400,8 +1630,10 @@ impl Waku {
         let mut changed_turns = BTreeSet::new();
         while let Ok((turn_id, result)) = self.status_marker_events.try_recv() {
             self.status_marker_in_flight.remove(&turn_id);
+            changed = true;
             match result {
-                Ok(evaluation) => {
+                Ok(mut verdict) => {
+                    let evaluation = &verdict.evaluation;
                     if let Some(session) = self
                         .state
                         .sessions
@@ -1410,11 +1642,24 @@ impl Waku {
                     {
                         // Ownership may have changed while the evaluation
                         // was in flight; employee chats never land markers.
+                        if self.state.selected_session != Some(session.id)
+                            || !turn_eval_eligible(session, turn_id)
+                        {
+                            let session_id = session.id;
+                            if session.turns.last().is_some_and(|turn| turn.id == turn_id) {
+                                self.pending_status_marker_turns
+                                    .entry(session_id).or_insert_with(|| vec![(turn_id, None)]);
+                            }
+                            continue;
+                        }
                         if self.session_is_employee(session) {
                             continue;
                         }
                         let session_id = session.id;
-                        if should_pause_goal_for_decision(session, turn_id, &evaluation) {
+                        let latest_completed = session.turns.last().is_some_and(|turn| {
+                            turn.id == turn_id && turn.status == TurnStatus::Completed
+                        });
+                        if should_pause_goal_for_decision(session, turn_id, evaluation) {
                             self.dispatch_goal_operation(
                                 session_id,
                                 GoalOperation::Set {
@@ -1428,27 +1673,31 @@ impl Waku {
                         if self.state.selected_session == Some(session_id) {
                             changed_turns.insert(turn_id);
                         }
-                        let actions = suggested_actions(&evaluation).into_iter().filter(|action| {
+                        let reserved = reserves_status_suggestion_slot(evaluation);
+                        let mut actions = verdict.suggestions(latest_completed);
+                        actions.retain(|action| {
                             !self.state.suggested_prompt_conditions.contains_key(action.canned_id())
-                                || matches!(evaluation.answers.get(&format!("suggest-prompt-{}", action.canned_id())),
+                                || matches!(verdict.evaluation.answers.get(&format!("suggest-prompt-{}", action.canned_id())),
                                     Some(EvalAnswer::Noul { noul }) if *noul >= 0.5)
-                        }).collect::<Vec<_>>();
+                        });
+                        if actions.is_empty() {
+                            verdict.missing_check = None;
+                        }
                         let offered = enabled_status_suggestions(
                             &actions,
                             &self.state.disabled_suggested_actions,
                         )
                         .cloned()
                         .collect::<Vec<_>>();
-                        self.note_marker_verdict(session_id, turn_id, &evaluation, &offered);
-                        // A request for the user's own details or a choice
-                        // still reserves the row so predictions cannot
-                        // suggest continuing past that request.
-                        if !actions.is_empty() || waiting_for_user_input(&evaluation) {
+                        self.note_marker_verdict(session_id, turn_id, &verdict, &offered);
+                        // Preserve an empty row when a verdict rules out generic follow-ups.
+                        if !actions.is_empty() || reserved {
                             self.turn_status_suggestions.insert(turn_id, actions);
                         }
+                    } else {
+                        continue;
                     }
-                    self.turn_status_markers.insert(turn_id, evaluation);
-                    changed = true;
+                    self.turn_status_markers.insert(turn_id, verdict);
                 }
                 Err(error) => {
                     eprintln!("Goddard: status marker evaluation failed: {error}");
@@ -1488,7 +1737,7 @@ impl Waku {
         &mut self,
         session_id: Uuid,
         turn_id: Uuid,
-        evaluation: &Evaluation,
+        verdict: &StatusMarkerVerdict,
         actions: &[StatusSuggestedAction],
     ) {
         // Incognito sessions write nothing to the marker journal.
@@ -1499,11 +1748,12 @@ impl Waku {
         // resolve — shed it so the map tracks live sessions only.
         self.pending_marker_verdicts
             .retain(|id, _| self.state.sessions.iter().any(|session| session.id == *id));
-        let cleared: BTreeMap<&str, f64> = cleared_markers(evaluation)
+        let cleared: BTreeMap<&str, f64> = verdict
+            .markers(!self.state.disabled_suggested_actions.contains("run-tests"))
             .into_iter()
             .map(|(marker, score)| (marker.id, score))
             .collect();
-        let ending = match evaluation.answers.get(ENDING_QUESTION) {
+        let ending = match verdict.evaluation.answers.get(ENDING_QUESTION) {
             Some(EvalAnswer::Choice {
                 choice,
                 probabilities,
@@ -1608,7 +1858,12 @@ impl Waku {
         let (scroll, focus) = state.read(cx);
         status_marker_footer(
             turn_id,
-            self.turn_status_markers.get(&turn_id),
+            self.turn_status_markers
+                .get(&turn_id)
+                .map(|verdict| {
+                    verdict.markers(!self.state.disabled_suggested_actions.contains("run-tests"))
+                })
+                .unwrap_or_default(),
             theme,
             scroll,
             focus,
@@ -1630,7 +1885,12 @@ impl Waku {
         if !self.state.status_markers_enabled {
             return None;
         }
-        sidebar_marker(self.turn_status_markers.get(&session.turns.last()?.id)?)
+        sidebar_marker(
+            &self
+                .turn_status_markers
+                .get(&session.turns.last()?.id)?
+                .evaluation,
+        )
     }
 
     /// The settled last turn's chips floated over the transcript's bottom
@@ -1689,7 +1949,10 @@ impl Waku {
             return None;
         }
         let turn_id = session.turns.last()?.id;
-        let mut cleared = cleared_markers(self.turn_status_markers.get(&turn_id)?);
+        let mut cleared = self
+            .turn_status_markers
+            .get(&turn_id)?
+            .markers(!self.state.disabled_suggested_actions.contains("run-tests"));
         // Keep equal scores in their existing order; sidebar priority is independent.
         cleared.sort_by(|(_, left), (_, right)| right.total_cmp(left));
         if cleared.is_empty() {
@@ -1843,7 +2106,10 @@ mod tests {
                             .child(div().h(px(70.0)).child(format!("Response {index}")))
                             .child(status_marker_footer(
                                 Uuid::from_u128(index as u128),
-                                this.evaluation.as_ref(),
+                                this.evaluation
+                                    .as_ref()
+                                    .map(cleared_markers)
+                                    .unwrap_or_default(),
                                 &Theme::current(cx),
                                 &this.markers[index].0,
                                 &this.markers[index].1,
@@ -1876,7 +2142,7 @@ mod tests {
         let markers = evaluation(BTreeMap::from([
             ("failed".to_owned(), EvalAnswer::Noul { noul: 0.9 }),
             ("blocked".to_owned(), EvalAnswer::Noul { noul: 0.9 }),
-            ("unverified".to_owned(), EvalAnswer::Noul { noul: 0.9 }),
+            ("assumed".to_owned(), EvalAnswer::Noul { noul: 0.9 }),
         ]));
         for width in [220.0, 800.0] {
             for at_tail in [false, true] {
@@ -1984,6 +2250,28 @@ mod tests {
     }
 
     #[test]
+    fn turn_evaluation_requires_latest_settled_turn_and_empty_idle_session() {
+        let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+        let first = session.begin_turn("first");
+        assert!(!turn_eval_eligible(&session, first));
+        session.finish_active_turn(TurnStatus::Completed);
+        session.status = SessionStatus::Idle;
+        assert!(turn_eval_eligible(&session, first));
+        session.queued_messages.push(QueuedMessage::new("follow up"));
+        assert!(!turn_eval_eligible(&session, first));
+        session.queued_messages.clear();
+        session.status = SessionStatus::Working;
+        assert!(!turn_eval_eligible(&session, first));
+        session.status = SessionStatus::Idle;
+        let second = session.begin_turn("second");
+        assert!(!turn_eval_eligible(&session, first));
+        assert!(!turn_eval_eligible(&session, second));
+        session.finish_active_turn(TurnStatus::Completed);
+        assert!(turn_eval_eligible(&session, second));
+        assert!(!turn_eval_eligible(&session, first));
+    }
+
+    #[test]
     fn partial_turns_offer_continue_only_when_the_latest_ending_qualifies() {
         let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
         session.begin_turn("finish the work");
@@ -2006,13 +2294,13 @@ mod tests {
         assert!(session_awaits_continue(&session, Some(&verdict)));
         assert!(!session_awaits_continue(&session, None));
 
-        for (ending, score, expected_actions) in [
-            ("partial", 0.49, &[][..]),
-            ("complete", 0.9, &[][..]),
+        for (ending, score, actions) in [
+            ("partial", 0.49, [].as_slice()),
+            ("complete", 0.9, [].as_slice()),
             (
                 "awaiting-input",
                 0.9,
-                &[StatusSuggestedAction::YouDecide][..],
+                [StatusSuggestedAction::YouDecide].as_slice(),
             ),
         ] {
             verdict.answers.insert(
@@ -2020,7 +2308,7 @@ mod tests {
                 ending_choice(ending, &[(ending, score)]),
             );
             assert!(!session_awaits_continue(&session, Some(&verdict)));
-            assert_eq!(suggested_actions(&verdict), expected_actions);
+            assert_eq!(suggested_actions(&verdict), actions);
         }
         verdict.answers.insert(
             ENDING_QUESTION.to_owned(),
@@ -2037,7 +2325,8 @@ mod tests {
     #[test]
     fn questions_split_the_ending_choice_from_flag_nouls() {
         let questions = status_marker_questions();
-        assert_eq!(questions.len(), FLAG_MARKERS.len() + 5);
+        assert!(!questions.contains_key("unverified"));
+        assert!(!questions.contains_key(MISSING_CHECK_QUESTION));
         let Some(EvalQuestion::Choice { criteria, .. }) = questions.get(ENDING_QUESTION) else {
             panic!("the ending question must be a choice");
         };
@@ -2055,7 +2344,6 @@ mod tests {
         for (question, markers) in [
             (PARTIAL_QUESTION, PARTIAL_MARKERS),
             (FAILURE_QUESTION, FAILURE_MARKERS),
-            (VERIFICATION_QUESTION, VERIFICATION_MARKERS),
         ] {
             let Some(EvalQuestion::Choice { criteria, .. }) = questions.get(question) else {
                 panic!("subtype question must be a choice");
@@ -2213,6 +2501,42 @@ mod tests {
     }
 
     #[test]
+    fn a_bug_finding_offers_a_fix_unless_more_input_is_needed() {
+        let mut verdict = evaluation(BTreeMap::from([
+            (
+                ENDING_QUESTION.to_owned(),
+                ending_choice("answered", &[("answered", 0.90)]),
+            ),
+            ("bug-identified".to_owned(), EvalAnswer::Noul { noul: 0.70 }),
+        ]));
+        assert!(suggested_actions(&verdict).is_empty());
+
+        verdict
+            .answers
+            .insert("bug-identified".to_owned(), EvalAnswer::Noul { noul: 0.90 });
+        let markers = cleared_markers(&verdict);
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].0.label_key, "status_markers.bug_identified");
+        assert_eq!(suggested_actions(&verdict), [StatusSuggestedAction::FixBug]);
+        assert_eq!(
+            StatusSuggestedAction::FixBug
+                .prompt(&BTreeMap::new())
+                .as_deref(),
+            Some("Fix the bug")
+        );
+
+        verdict.answers.insert(
+            ENDING_QUESTION.to_owned(),
+            ending_choice("awaiting-input", &[("awaiting-input", 0.90)]),
+        );
+        verdict.answers.insert(
+            INPUT_QUESTION.to_owned(),
+            ending_choice("details", &[("details", 0.90)]),
+        );
+        assert!(suggested_actions(&verdict).is_empty());
+    }
+
+    #[test]
     fn cached_status_suggestions_follow_action_switches() {
         let verdict = evaluation(BTreeMap::from([
             (
@@ -2247,7 +2571,7 @@ mod tests {
 
         let cached = [
             StatusSuggestedAction::Diagnose,
-            StatusSuggestedAction::RunTests,
+            StatusSuggestedAction::RunTests("cargo test".to_owned()),
             StatusSuggestedAction::FixErrors,
             StatusSuggestedAction::Proceed,
         ];
@@ -2273,25 +2597,6 @@ mod tests {
         assert!(waiting_for_user_input(&verdict));
         assert_eq!(sidebar_marker(&verdict).unwrap().icon, "icons/chat.svg");
 
-        // Aligned asserts the turn produced no work — `unverified` cannot
-        // ride it even at high confidence.
-        let unchecked = evaluation(
-            [
-                (
-                    ENDING_QUESTION.to_owned(),
-                    ending_choice("aligned", &[("aligned", 0.90), ("other", 0.10)]),
-                ),
-                ("unverified".to_owned(), EvalAnswer::Noul { noul: 0.90 }),
-            ]
-            .into_iter()
-            .collect(),
-        );
-        let ids: Vec<&str> = cleared_markers(&unchecked)
-            .iter()
-            .map(|(marker, _)| marker.id)
-            .collect();
-        assert_eq!(ids, ["aligned"]);
-
         // Unlike `answered`, a pending alignment keeps its chip beside a
         // flag — the turn still waits on the user's confirmation.
         let flagged = evaluation(
@@ -2310,6 +2615,36 @@ mod tests {
             .map(|(marker, _)| marker.id)
             .collect();
         assert_eq!(ids, ["aligned", "assumed"]);
+    }
+
+    #[test]
+    fn a_proposal_offers_adoption_only_for_one_actionable_recommendation() {
+        let mut verdict = evaluation(BTreeMap::from([(
+            ENDING_QUESTION.to_owned(),
+            ending_choice("proposed", &[("proposed", 0.9), ("answered", 0.1)]),
+        )]));
+        assert_eq!(cleared_markers(&verdict)[0].0.id, "proposed");
+        assert!(reserves_status_suggestion_slot(&verdict));
+        assert!(!waiting_for_user_input(&verdict));
+        assert!(suggested_actions(&verdict).is_empty());
+
+        for (noul, expected) in [
+            (0.30, [].as_slice()),
+            (0.90, [StatusSuggestedAction::MakeItHappen].as_slice()),
+        ] {
+            verdict.answers.insert(
+                PROPOSAL_ACTION_QUESTION.to_owned(),
+                EvalAnswer::Noul { noul },
+            );
+            assert_eq!(suggested_actions(&verdict), expected);
+        }
+
+        verdict.answers.insert(
+            ENDING_QUESTION.to_owned(),
+            ending_choice("answered", &[("answered", 0.9), ("proposed", 0.1)]),
+        );
+        assert!(!reserves_status_suggestion_slot(&verdict));
+        assert!(suggested_actions(&verdict).is_empty());
     }
 
     #[test]
@@ -2372,31 +2707,75 @@ mod tests {
             [StatusSuggestedAction::Diagnose]
         );
 
-        let untested = evaluation(BTreeMap::from([
+        let needs_help = evaluation(BTreeMap::from([
+            ("failed".to_owned(), EvalAnswer::Noul { noul: 0.40 }),
             (
                 ENDING_QUESTION.to_owned(),
-                ending_choice("complete", &[("complete", 0.80)]),
+                ending_choice("complete", &[("complete", 0.90)]),
             ),
-            ("unverified".to_owned(), EvalAnswer::Noul { noul: 0.90 }),
             (
-                VERIFICATION_QUESTION.to_owned(),
-                ending_choice("not-tested", &[("not-tested", 0.80)]),
+                FAILURE_QUESTION.to_owned(),
+                ending_choice("errors-need-help", &[("errors-need-help", 0.80)]),
             ),
         ]));
-        assert_eq!(cleared_markers(&untested)[0].0.id, "not-tested");
+        let markers = cleared_markers(&needs_help);
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].0.label_key, "status_markers.errors_remain");
         assert_eq!(
-            suggested_actions(&untested),
-            [StatusSuggestedAction::RunTests]
+            suggested_actions(&needs_help),
+            [StatusSuggestedAction::Diagnose]
         );
-        let unverified = evaluation(BTreeMap::from([
-            ("unverified".to_owned(), EvalAnswer::Noul { noul: 0.90 }),
-            (
-                VERIFICATION_QUESTION.to_owned(),
-                ending_choice("not-tested", &[("not-tested", 0.40)]),
-            ),
-        ]));
-        assert_eq!(cleared_markers(&unverified)[0].0.id, "unverified");
-        assert!(suggested_actions(&unverified).is_empty());
+    }
+
+    #[test]
+    fn not_tested_requires_an_offer_for_a_named_check() {
+        let state = json!({
+            "prompt": "Fix the regression.",
+            "response": "Fixed it. I did not run `cargo test checkout`."
+        });
+        let question = missing_check_question(&state).unwrap();
+        assert!(missing_check_question(&json!({ "response": "Tests weren't run." })).is_none());
+        let verdict = |ending: &str, choice: &str, probability: f64| {
+            let evaluation = evaluation(BTreeMap::from([
+                (
+                    ENDING_QUESTION.to_owned(),
+                    ending_choice(ending, &[(ending, 0.90)]),
+                ),
+                (
+                    MISSING_CHECK_QUESTION.to_owned(),
+                    ending_choice(choice, &[(choice, probability)]),
+                ),
+                ("unverified".to_owned(), EvalAnswer::Noul { noul: 0.99 }),
+            ]));
+            let missing_check = resolve_missing_check(&evaluation, Some(&question));
+            StatusMarkerVerdict {
+                evaluation,
+                missing_check,
+            }
+        };
+        let mut tested_later = verdict("complete", "check-1", 0.90);
+        let suggestions = tested_later.suggestions(true);
+        assert_eq!(
+            suggestions,
+            [StatusSuggestedAction::RunTests(
+                "cargo test checkout".to_owned()
+            )]
+        );
+        let prompt = suggestions[0].prompt(&BTreeMap::new()).unwrap();
+        assert!(prompt.contains("`cargo test checkout`"));
+        assert_eq!(tested_later.markers(true)[0].0.id, "not-tested");
+        assert_eq!(tested_later.markers(false)[0].0.id, "complete");
+        for (ending, choice, probability, latest) in [
+            ("complete", "check-1", 0.40, true),
+            ("complete", "check-1", 0.90, false),
+            ("complete", "other", 0.90, true),
+            ("complete", "invented", 0.99, true),
+            ("answered", "check-1", 0.90, true),
+        ] {
+            let mut unoffered = verdict(ending, choice, probability);
+            assert!(unoffered.suggestions(latest).is_empty());
+            assert_eq!(unoffered.markers(true)[0].0.id, ending);
+        }
     }
 
     #[test]
@@ -2415,7 +2794,7 @@ mod tests {
                         ],
                     ),
                 ),
-                ("unverified".to_owned(), EvalAnswer::Noul { noul: 0.80 }),
+                ("assumed".to_owned(), EvalAnswer::Noul { noul: 0.80 }),
                 ("drifted".to_owned(), EvalAnswer::Noul { noul: 0.50 }),
             ]
             .into_iter()
@@ -2425,9 +2804,9 @@ mod tests {
             .iter()
             .map(|(marker, _)| marker.id)
             .collect();
-        // The ending winner clears partial's 0.50 bar; unverified's 0.80
+        // The ending winner clears partial's 0.50 bar; assumed's 0.80
         // clears 0.75 while drifted's 0.50 misses 0.70.
-        assert_eq!(ids, ["partial", "unverified"]);
+        assert_eq!(ids, ["partial", "assumed"]);
     }
 
     #[test]
@@ -2553,22 +2932,22 @@ mod tests {
 
     #[test]
     fn complete_yields_the_footer_to_any_flag() {
-        let done_unchecked = evaluation(
+        let done_with_assumption = evaluation(
             [
                 (
                     ENDING_QUESTION.to_owned(),
                     ending_choice("complete", &[("complete", 0.90), ("other", 0.10)]),
                 ),
-                ("unverified".to_owned(), EvalAnswer::Noul { noul: 0.90 }),
+                ("assumed".to_owned(), EvalAnswer::Noul { noul: 0.90 }),
             ]
             .into_iter()
             .collect(),
         );
-        let ids: Vec<&str> = cleared_markers(&done_unchecked)
+        let ids: Vec<&str> = cleared_markers(&done_with_assumption)
             .iter()
             .map(|(marker, _)| marker.id)
             .collect();
-        assert_eq!(ids, ["unverified"]);
+        assert_eq!(ids, ["assumed"]);
 
         let clean = evaluation(
             [(
@@ -2586,7 +2965,7 @@ mod tests {
     }
 
     #[test]
-    fn work_free_endings_skip_unverified_and_yield_to_flags() {
+    fn work_free_endings_yield_to_flags() {
         for ending in ["answered", "nothing-to-do"] {
             let clean = evaluation(
                 [(
@@ -2597,29 +2976,6 @@ mod tests {
                 .collect(),
             );
             let ids: Vec<&str> = cleared_markers(&clean)
-                .iter()
-                .map(|(marker, _)| marker.id)
-                .collect();
-            assert_eq!(ids, [ending]);
-
-            // `unverified` presupposes changes — it cannot ride a work-free
-            // ending even at high confidence.
-            let unchecked = evaluation(
-                [
-                    (
-                        ENDING_QUESTION.to_owned(),
-                        ending_choice(ending, &[(ending, 0.90), ("other", 0.10)]),
-                    ),
-                    ("unverified".to_owned(), EvalAnswer::Noul { noul: 0.90 }),
-                    (
-                        VERIFICATION_QUESTION.to_owned(),
-                        ending_choice("not-tested", &[("not-tested", 0.90)]),
-                    ),
-                ]
-                .into_iter()
-                .collect(),
-            );
-            let ids: Vec<&str> = cleared_markers(&unchecked)
                 .iter()
                 .map(|(marker, _)| marker.id)
                 .collect();
@@ -2647,14 +3003,14 @@ mod tests {
     }
 
     #[test]
-    fn pushed_back_renders_and_keeps_verification_flags() {
+    fn pushed_back_renders_and_keeps_quality_flags() {
         let verdict = evaluation(
             [
                 (
                     ENDING_QUESTION.to_owned(),
                     ending_choice("pushed-back", &[("pushed-back", 0.80), ("complete", 0.20)]),
                 ),
-                ("unverified".to_owned(), EvalAnswer::Noul { noul: 0.90 }),
+                ("assumed".to_owned(), EvalAnswer::Noul { noul: 0.90 }),
             ]
             .into_iter()
             .collect(),
@@ -2663,7 +3019,7 @@ mod tests {
             .iter()
             .map(|(marker, _)| marker.id)
             .collect();
-        assert_eq!(ids, ["pushed-back", "unverified"]);
+        assert_eq!(ids, ["pushed-back", "assumed"]);
     }
 
     #[test]
@@ -2730,18 +3086,11 @@ mod tests {
 
         // A quality flag alone never claims the slot, even as the only
         // cleared marker — they stay footer-level nuance.
-        let untested = evaluation(BTreeMap::from([
-            (
-                ENDING_QUESTION.to_owned(),
-                ending_choice("complete", &[("complete", 0.90), ("other", 0.10)]),
-            ),
-            ("unverified".to_owned(), EvalAnswer::Noul { noul: 0.90 }),
-            (
-                VERIFICATION_QUESTION.to_owned(),
-                ending_choice("not-tested", &[("not-tested", 0.80)]),
-            ),
-        ]));
-        assert!(sidebar_marker(&untested).is_none());
+        let assumed = evaluation(BTreeMap::from([(
+            "assumed".to_owned(),
+            EvalAnswer::Noul { noul: 0.90 },
+        )]));
+        assert!(sidebar_marker(&assumed).is_none());
     }
 
     #[test]

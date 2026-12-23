@@ -19,6 +19,8 @@ def hold(point):
 for line in sys.stdin:
     request = json.loads(line)
     method = request.get("method")
+    if method == "initialize":
+        hold("initialize")
     if method == "thread/turns/list":
         hold("read")
         result = {"data": [{"id": "turn-2"}, {"id": "turn-1"}]}

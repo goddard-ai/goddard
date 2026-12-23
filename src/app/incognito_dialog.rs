@@ -117,7 +117,14 @@ impl Waku {
             weak.clone(),
             &theme,
             |waku, window, cx| waku.confirm_incognito_dialog(window, cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &ConfirmIncognitoDisclosure,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
         let cancel_row = render_incognito_action_row(
             "incognito-dialog-cancel",
             &dialog.cancel_focus,
@@ -126,7 +133,14 @@ impl Waku {
             weak,
             &theme,
             |waku, window, cx| waku.close_incognito_dialog(window, cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &DismissIncognitoDisclosure,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
 
         let card = div()
             .id("incognito-dialog-card")

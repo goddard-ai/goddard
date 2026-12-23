@@ -9,10 +9,14 @@
 //! cadence cheap. The rare writes shell back to `gh api`, which owns auth
 //! and host resolution on its own.
 
+use std::io;
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
+
 use serde::Deserialize;
+use waku_exec::capture::{CaptureError, CaptureOptions, OutputLimit, capture};
 
 use waku_protocol::workspace::{
     GitHubAvailability, NotificationPoll, NotificationReason, NotificationSubjectType,
@@ -20,31 +24,11 @@ use waku_protocol::workspace::{
 };
 
 const API_ROOT: &str = "https://api.github.com";
+const AUTH_TOKEN_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_AUTH_TOKEN_BYTES: usize = 16 * 1024;
 /// First page only — the endpoint serves newest-first, and an inbox deeper
 /// than one page is a triage problem the list's filters already solve.
 const NOTIFICATIONS_PER_PAGE: usize = 50;
-
-/// The `gh` credential check, mapped onto the same availability model the
-/// repo-level surfaces report.
-fn auth_token() -> Result<String, GitHubAvailability> {
-    let output = crate::command_env::search_path_command("gh")
-        .args(["auth", "token"])
-        .stdin(Stdio::null())
-        .output();
-    let output = match output {
-        // The binary itself could not be spawned.
-        Err(_) => return Err(GitHubAvailability::MissingCli),
-        Ok(output) => output,
-    };
-    if !output.status.success() {
-        return Err(GitHubAvailability::Unauthenticated);
-    }
-    let token = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if token.is_empty() {
-        return Err(GitHubAvailability::Unauthenticated);
-    }
-    Ok(token)
-}
 
 /// One page of the notification inbox. `etag`/`if_modified_since` replay
 /// the previous poll's validators — a 304 costs no rate limit. The endpoint
@@ -57,10 +41,32 @@ pub fn list(
     if_modified_since: Option<&str>,
     include_read: bool,
 ) -> anyhow::Result<NotificationPoll> {
-    let token = match auth_token() {
-        Ok(token) => token,
-        Err(availability) => return Ok(NotificationPoll::Unavailable { availability }),
+    let mut command = crate::command_env::search_path_command("gh");
+    command.args(["auth", "token"]);
+    let output = match capture(
+        &mut command,
+        CaptureOptions {
+            deadline: Instant::now() + AUTH_TOKEN_TIMEOUT,
+            stdout: OutputLimit::Exact(MAX_AUTH_TOKEN_BYTES),
+            stderr: OutputLimit::Prefix(waku_git::process::MAX_DIAGNOSTIC_BYTES),
+        },
+        None,
+    ) {
+        Ok(output) => output,
+        Err(CaptureError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(NotificationPoll::Unavailable {
+                availability: GitHubAvailability::MissingCli,
+            });
+        }
+        Err(error) => return Err(error).context("could not read GitHub inbox credentials"),
     };
+    let token_output = String::from_utf8_lossy(&output.stdout);
+    let token = token_output.trim();
+    if !output.status.success() || token.is_empty() {
+        return Ok(NotificationPoll::Unavailable {
+            availability: GitHubAvailability::Unauthenticated,
+        });
+    }
     let mut url = format!("{API_ROOT}/notifications?per_page={NOTIFICATIONS_PER_PAGE}");
     if include_read {
         url.push_str("&all=true");

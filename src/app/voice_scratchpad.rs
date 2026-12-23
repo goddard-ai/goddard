@@ -4160,7 +4160,7 @@ impl Waku {
         if modifiers.platform || modifiers.control || modifiers.function {
             // The one chord this surface claims — Select All is bound only
             // under the text-input context, which the rows don't carry.
-            if modifiers == Modifiers::secondary_key() && keystroke.key == "a" {
+            if modifiers == Modifiers::secondary_key(cx) && keystroke.key == "a" {
                 self.voice_scratchpad_select_all(cx);
                 cx.stop_propagation();
             }
@@ -5787,7 +5787,7 @@ impl Waku {
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&scroll)
-                            .on_scroll_wheel({
+                            .on_scroll({
                                 let scroll = scroll.clone();
                                 let weak = weak.clone();
                                 move |_, _, cx| {
@@ -6693,7 +6693,7 @@ impl Waku {
         // Fades and morphs ride the shared pulse clock — the window
         // repaints at ~30fps only while a transition is in flight.
         if motion_live {
-            motion::pulse_lease(window.current_view(), cx);
+            motion::pulse_lease(window, cx);
         }
         element
     }

@@ -223,9 +223,15 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
             crate::projectless::remove_workspace(&path)?;
             WorkspaceResult::Ack
         }
-        WorkspaceOperation::InspectBranchMetadata { cwd } => WorkspaceResult::BranchMetadata {
-            snapshot: crate::git_branch::inspect_metadata(&cwd)?,
-        },
+        WorkspaceOperation::InspectBranchMetadata { cwd, identity_only } => {
+            WorkspaceResult::BranchMetadata {
+                snapshot: if identity_only {
+                    crate::git_branch::inspect_identity(&cwd)?
+                } else {
+                    crate::git_branch::inspect_metadata(&cwd)?
+                },
+            }
+        }
         WorkspaceOperation::InspectUpstreamStatus { cwd } => WorkspaceResult::UpstreamStatus {
             snapshot: crate::git_branch::inspect_upstream(&cwd)?,
         },
@@ -324,9 +330,17 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
                 status: crate::git_commit::checkout_status(&cwd, base.as_deref())?,
             }
         }
-        WorkspaceOperation::InspectArchivePreview { cwd, base } => {
+        WorkspaceOperation::InspectArchivePreview {
+            cwd,
+            base,
+            eligibility_only,
+        } => {
             WorkspaceResult::ArchivePreview {
-                preview: crate::git_commit::archive_preview(&cwd, base.as_deref())?,
+                preview: if eligibility_only {
+                    crate::git_commit::archive_eligibility(&cwd, base.as_deref())?
+                } else {
+                    crate::git_commit::archive_preview(&cwd, base.as_deref())?
+                },
             }
         }
         WorkspaceOperation::InspectReclaimable { cwd } => WorkspaceResult::Reclaimable {
@@ -412,6 +426,19 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
         WorkspaceOperation::InspectGitPanel { cwd, base } => WorkspaceResult::GitPanel {
             snapshot: crate::git_panel::inspect(&cwd, base.as_deref())?,
         },
+        WorkspaceOperation::InspectTurnLand {
+            cwd,
+            session_id,
+            turn_count,
+            base,
+        } => WorkspaceResult::Bool {
+            value: crate::checkpoint::turn_has_unlanded_commits(
+                &cwd,
+                session_id,
+                turn_count,
+                base.as_deref(),
+            )?,
+        },
         WorkspaceOperation::StageFile { cwd, path } => {
             crate::git_panel::stage(&cwd, &path)?;
             WorkspaceResult::Ack
@@ -472,6 +499,21 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
         } => WorkspaceResult::Commits {
             entries: crate::git_panel::base_commits(&cwd, base.as_deref(), skip, limit)?,
         },
+        WorkspaceOperation::SearchCommits {
+            cwd,
+            scope,
+            query,
+            offset,
+        } => {
+            let (entries, next_offset) = waku_git::process::with_deadline(
+                std::time::Instant::now() + waku_git::process::READ_TIMEOUT,
+                || crate::git_panel::search_commits(&cwd, &scope, &query, offset),
+            )?;
+            WorkspaceResult::CommitSearch {
+                entries,
+                next_offset,
+            }
+        }
         WorkspaceOperation::ListUpstreamCommits { cwd, skip, limit } => WorkspaceResult::Commits {
             entries: crate::git_panel::upstream_commits(&cwd, skip, limit)?,
         },
@@ -950,15 +992,19 @@ fn search_directories(roots: &[PathBuf], max_depth: usize, cap: usize) -> Vec<Pa
             if name.starts_with('.') || DIRECTORY_SEARCH_SKIP.contains(&name) {
                 continue;
             }
-            // `fs::metadata` follows symlinks; the depth cap bounds the
-            // cycles a linked tree could create.
-            let Ok(metadata) = fs::metadata(entry.path()) else {
+            let Ok(file_type) = entry.file_type() else {
                 continue;
             };
-            if !metadata.is_dir() {
+            if !file_type.is_dir() && !file_type.is_symlink() {
                 continue;
             }
             let path = entry.path();
+            // Follow directory symlinks. The depth cap bounds linked cycles.
+            if file_type.is_symlink()
+                && !fs::metadata(&path).is_ok_and(|metadata| metadata.is_dir())
+            {
+                continue;
+            }
             let is_repo = path.join(".git").exists();
             found.push((is_repo, depth, path.clone()));
             visit(&path, depth + 1, max_depth, found, cap);

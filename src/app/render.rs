@@ -2,6 +2,23 @@ use super::*;
 
 use crate::ui::ActivationExt;
 
+fn time_sidebar_peek_paint(entered: Instant, render_started: Instant, cx: &App) {
+    let painted = Instant::now();
+    if !cfg!(debug_assertions) && painted - entered < Duration::from_millis(50) {
+        return;
+    }
+    let at = std::time::SystemTime::now();
+    cx.background_executor()
+        .spawn(async move {
+            crate::diagnostics::record_sidebar_peek_frame(
+                at,
+                render_started - entered,
+                painted - render_started,
+            );
+        })
+        .detach();
+}
+
 fn should_render_empty_state(session: Option<&AgentSession>) -> bool {
     // Turns count as content even before any message exists: a
     // provider-initiated turn (Codex goal continuation) reasons for a while
@@ -19,11 +36,11 @@ fn should_render_empty_state(session: Option<&AgentSession>) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MainScreen {
     Session,
+    GitCommitOverview,
     Terminal(Uuid),
     Brain,
     VoiceScratchpad,
     Deliverable,
-    Drafts,
     Automations,
     Projects,
     Inbox,
@@ -31,7 +48,9 @@ pub(super) enum MainScreen {
 
 impl Waku {
     pub(super) fn main_screen(&self, deliverable_available: bool) -> MainScreen {
-        if let Some(id) = self
+        if self.git_commit_overview_visible() {
+            MainScreen::GitCommitOverview
+        } else if let Some(id) = self
             .selected_terminal
             .filter(|id| self.right_panel_terminals.contains_key(id))
         {
@@ -42,8 +61,6 @@ impl Waku {
             MainScreen::VoiceScratchpad
         } else if deliverable_available {
             MainScreen::Deliverable
-        } else if self.drafts_page {
-            MainScreen::Drafts
         } else if self.automations_page {
             MainScreen::Automations
         } else if self.projects_page.is_some() {
@@ -60,7 +77,11 @@ impl MainScreen {
     fn uses_session_header(self) -> bool {
         match self {
             Self::Session | Self::Terminal(_) | Self::VoiceScratchpad | Self::Deliverable => true,
-            Self::Brain | Self::Drafts | Self::Automations | Self::Projects | Self::Inbox => false,
+            Self::GitCommitOverview
+            | Self::Brain
+            | Self::Automations
+            | Self::Projects
+            | Self::Inbox => false,
         }
     }
 }
@@ -133,6 +154,20 @@ impl Waku {
                     .w(px(2.0))
                     .h_full())),
             PanelResizeTarget::GitPanelTop => strip
+                .debug_selector(|| "git-panel-top-resize-handle".into())
+                .track_focus(&self.transcript_control_focus("git-panel-top-resize-handle", cx))
+                .tab_index(0)
+                .aria_label(tr!("git_panel.resize_history"))
+                .tooltip(Tooltip::text(tr!("git_panel.resize_history")))
+                .focus_visible(|style| style.bg(theme.focus_highlight()))
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    if !event.keystroke.modifiers.modified()
+                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                    {
+                        this.toggle_git_history_size(cx);
+                        cx.stop_propagation();
+                    }
+                }))
                 .left_0()
                 .right_0()
                 .bottom_0()
@@ -147,7 +182,12 @@ impl Waku {
         };
         strip.on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, event, window, cx| {
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                if target == PanelResizeTarget::GitPanelTop && event.click_count == 2 {
+                    this.toggle_git_history_size(cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 this.begin_panel_resize(target, event, window, cx);
             }),
         )
@@ -233,16 +273,7 @@ impl Waku {
         }
         let (sidebar_content, right_panel_fitted) = self.effective_panel_widths(window);
         let right_panel_visible = self.right_panel_content_visible();
-        // An open commit turns the Git panel into the workspace's main
-        // surface: the slot stretches to the sidebar so the diff column gets
-        // everything the transcript had. The pane reads the unexpanded width
-        // back out of `effective_panel_widths` for its own column.
-        let commit_expanded = self.git_panel_visible && self.git_panel_commit_diff.is_some();
-        let mut right_panel_content = if commit_expanded {
-            (f32::from(window.viewport_size().width) - sidebar_content).max(right_panel_fitted)
-        } else {
-            right_panel_fitted
-        };
+        let mut right_panel_content = right_panel_fitted;
         let sidebar = slide_width(
             &mut self.sidebar_slide,
             if self.sidebar_visible {
@@ -266,10 +297,7 @@ impl Waku {
         // the settled fit without a snap. The surface keeps laying out at
         // the uncrowded fit meanwhile, so it reflows once at the settle —
         // the container clips the difference, like the slot's own slide.
-        // An expanded commit deliberately covers the chat column, and a
-        // slide of the slot's own already owns the edge; that pair still
-        // may not squeeze the chat under its minimum.
-        if self.sidebar_slide.is_some() && !commit_expanded {
+        if self.sidebar_slide.is_some() {
             if self.right_panel_slide.is_none() {
                 (right_panel, right_panel_content) = sidebar_slide_right_panel_widths(
                     f32::from(window.viewport_size().width),
@@ -367,9 +395,11 @@ impl Waku {
         {
             return;
         }
-        self.sidebar_peek = SidebarPeek::Shown {
-            entered: Instant::now(),
-        };
+        let entered = Instant::now();
+        if matches!(self.sidebar_peek, SidebarPeek::Hidden) {
+            self.sidebar_peek_first_frame = Some(entered);
+        }
+        self.sidebar_peek = SidebarPeek::Shown { entered };
         self.sidebar_peek_action_hold = false;
         cx.notify();
     }
@@ -396,7 +426,7 @@ impl Waku {
         cx: &mut Context<Self>,
     ) {
         if *hovered {
-            // The pointer is back on the panel — a row action's hold is
+            // The pointer is back on the panel — an action's hold is
             // spent, and a mid-exit return settles the overlay back.
             self.sidebar_peek_action_hold = false;
             if matches!(self.sidebar_peek, SidebarPeek::Exiting { .. }) {
@@ -440,9 +470,9 @@ impl Waku {
         cx.notify();
     }
 
-    /// A row action run from the peek-mounted sidebar (pin, archive) keeps
-    /// the overlay after its menu closes or its contents change; the hold
-    /// releases the next time the pointer enters the panel.
+    /// Keep a peek open across actions that can interrupt hover, such as
+    /// archiving a row or toggling the right panel with the keyboard.
+    /// The hold releases the next time the pointer enters the panel.
     pub(super) fn hold_sidebar_peek(&mut self) {
         if matches!(
             self.sidebar_peek,
@@ -649,6 +679,10 @@ impl Waku {
 
 impl Render for Waku {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sidebar_peek_first_frame = self
+            .sidebar_peek_first_frame
+            .take()
+            .map(|entered| (entered, Instant::now()));
         // Panel geometry first: the browser sync right below reads whether a
         // panel is mid-slide, and settling here rather than at the point of
         // use keeps the pane islands and the transcript on one set of widths.
@@ -661,12 +695,13 @@ impl Render for Waku {
         if self.qa_window.is_some() {
             return self.render_qa_window(window, cx);
         }
+        self.sync_task_read_visits(window, cx);
         let sidebar_peek = self.settle_sidebar_peek(window, cx);
         // Before anything can early-return (the settings page below), settle
         // whether each native browser webview belongs on screen this frame —
         // it floats above everything GPUI paints.
         self.show_pending_rush(window, cx);
-        self.sync_browser_webviews(cx);
+        self.sync_browser_webviews(window, cx);
         if self.fps_counter_visible {
             self.tick_fps(window);
         }
@@ -676,34 +711,53 @@ impl Render for Waku {
         let keyboard_options = self.render_keyboard_options(window, cx);
         let big_picture = self.render_big_picture(window, cx);
         if self.settings_page.is_some() {
+            self.chat_intro_focus = None;
             let speed_reader = self.render_speed_reader_overlay(cx);
             let command_palette = self.render_command_palette(window, cx);
             let qa_setup = self.render_qa_setup(cx);
             let file_finder = self.render_file_finder(window, cx);
-            let commit_dialog = self.render_commit_dialog(cx);
-            let issue_dialog = self.render_issue_dialog(cx);
-            let archive_dialog = self.render_archive_dialog(cx);
-            let full_access_dialog = self.render_full_access_dialog(cx);
+            let commit_dialog = self.render_commit_dialog(window, cx);
+            let issue_dialog = self.render_issue_dialog(window, cx);
+            let archive_dialog = self.render_archive_dialog(window, cx);
+            let full_access_dialog = self.render_full_access_dialog(window, cx);
             let incognito_dialog = self.render_incognito_dialog(window, cx);
-            let terminal_close_dialog = self.render_terminal_close_dialog(cx);
-            let close_dialog = self.render_close_dialog(cx);
-            let daemon_restart_dialog = self.render_daemon_restart_dialog(cx);
-            let provider_switch_dialog = self.render_provider_switch_dialog(cx);
+            let terminal_close_dialog = self.render_terminal_close_dialog(window, cx);
+            let close_dialog = self.render_close_dialog(window, cx);
+            let daemon_restart_dialog = self.render_daemon_restart_dialog(window, cx);
+            let provider_switch_dialog = self.render_provider_switch_dialog(window, cx);
             let push_base_dialog = self.render_push_base_dialog(window, cx);
-            let reset_credit_dialog = self.render_reset_credit_dialog(cx);
-            let shortcuts_dialog = self.render_shortcuts_dialog(cx);
+            let reset_credit_dialog = self.render_reset_credit_dialog(window, cx);
+            let weekly_dialog = self.render_weekly(cx);
+            let shortcuts_dialog = self.render_shortcuts_dialog(window, cx);
             let goal_dialog = self.render_goal_dialog(window, cx);
-            let send_file_dialog = self.render_send_file_dialog(cx);
+            let send_file_dialog = self.render_send_file_dialog(window, cx);
             let ssh_prompt = self.render_ssh_prompt(window, cx);
-            let toast = self.render_active_toast(window, cx);
+            let notifications = self.render_notifications(window, cx);
             let content = div()
                 .relative()
                 .size_full()
+                .children(self.sidebar_older_tasks_mouse_activity())
                 .on_action(cx.listener(Self::quit_action))
                 .on_action(cx.listener(Self::new_session_action))
                 .on_action(cx.listener(Self::new_task_in_action))
+                .on_action(cx.listener(Self::open_focus_project_action))
+                .on_action(cx.listener(Self::unfocus_project_action))
+                .on_action(cx.listener(Self::create_draft_action))
+                .on_action(cx.listener(Self::view_drafts_action))
+                .on_action(cx.listener(Self::unarchive_action))
                 .on_action(cx.listener(Self::toggle_command_palette_action))
                 .on_action(cx.listener(Self::toggle_file_finder_action))
+                .when(
+                    matches!(
+                        self.right_panel_live_owner,
+                        RightPanelOwner::ProjectFiles(_)
+                    ) && self.right_panel_visible,
+                    |content| {
+                        content
+                            .on_action(cx.listener(Self::close_window_or_right_panel_tab_action))
+                            .on_action(cx.listener(Self::save_right_panel_file_action))
+                    },
+                )
                 .on_action(cx.listener(Self::toggle_big_picture_action))
                 .on_action(cx.listener(Self::open_resume_picker_action))
                 .on_action(cx.listener(Self::run_project_script_action))
@@ -738,8 +792,34 @@ impl Render for Waku {
                 .on_modifiers_changed(cx.listener(Self::sidebar_shortcuts_modifiers_changed))
                 .on_modifiers_changed(cx.listener(Self::keyboard_options_modifiers_changed))
                 .capture_key_down(cx.listener(Self::sidebar_shortcuts_key_down))
-                .child(self.render_settings(window, cx))
-                .children(toast)
+                .child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(self.render_settings(window, cx)),
+                        )
+                        .when(
+                            matches!(
+                                self.right_panel_live_owner,
+                                RightPanelOwner::ProjectFiles(_)
+                            ) && self.right_panel_visible,
+                            |row| {
+                                row.child(
+                                    self.right_panel_pane.clone().cached(
+                                        StyleRefinement::default()
+                                            .flex_none()
+                                            .w(px(panels.right_panel_content))
+                                            .h_full(),
+                                    ),
+                                )
+                            },
+                        ),
+                )
+                .children(notifications)
                 .children(command_palette)
                 .children(qa_setup)
                 .children(file_finder)
@@ -755,6 +835,7 @@ impl Render for Waku {
                 .children(push_base_dialog)
                 .children(reset_credit_dialog)
                 .children(shortcuts_dialog)
+                .children(weekly_dialog)
                 .children(goal_dialog)
                 .children(send_file_dialog)
                 .children(ssh_prompt)
@@ -790,37 +871,44 @@ impl Render for Waku {
         let agy_surface = self
             .selected_session()
             .is_some_and(|session| session.uses_antigravity_terminal());
+        let commit_overview_visible = self.git_commit_overview_visible();
         let composer_mounted = self.composer_mounted();
         let (deliverable_header, deliverable_page) = self
             .render_deliverable_preview_page(window, cx)
             .map(|(header, page)| (Some(header), Some(page)))
             .unwrap_or((None, None));
         let screen = self.main_screen(deliverable_page.is_some());
+        let chat_intro = self.render_chat_intro(
+            screen == MainScreen::Session && !panels.panel_fullscreen,
+            window,
+            cx,
+        );
         let computer_use = self.render_computer_use_overlay(window, cx);
         let speed_reader = self.render_speed_reader_overlay(cx);
         let command_palette = self.render_command_palette(window, cx);
         let qa_setup = self.render_qa_setup(cx);
         let file_finder = self.render_file_finder(window, cx);
-        let commit_dialog = self.render_commit_dialog(cx);
-        let issue_dialog = self.render_issue_dialog(cx);
-        let archive_dialog = self.render_archive_dialog(cx);
-        let full_access_dialog = self.render_full_access_dialog(cx);
+        let commit_dialog = self.render_commit_dialog(window, cx);
+        let issue_dialog = self.render_issue_dialog(window, cx);
+        let archive_dialog = self.render_archive_dialog(window, cx);
+        let full_access_dialog = self.render_full_access_dialog(window, cx);
         let incognito_dialog = self.render_incognito_dialog(window, cx);
-        let terminal_close_dialog = self.render_terminal_close_dialog(cx);
-        let close_dialog = self.render_close_dialog(cx);
+        let terminal_close_dialog = self.render_terminal_close_dialog(window, cx);
+        let close_dialog = self.render_close_dialog(window, cx);
         let scratchpad_discard = self.render_scratchpad_discard(cx);
-        let daemon_restart_dialog = self.render_daemon_restart_dialog(cx);
-        let provider_switch_dialog = self.render_provider_switch_dialog(cx);
+        let daemon_restart_dialog = self.render_daemon_restart_dialog(window, cx);
+        let provider_switch_dialog = self.render_provider_switch_dialog(window, cx);
         let push_base_dialog = self.render_push_base_dialog(window, cx);
-        let reset_credit_dialog = self.render_reset_credit_dialog(cx);
-        let shortcuts_dialog = self.render_shortcuts_dialog(cx);
+        let reset_credit_dialog = self.render_reset_credit_dialog(window, cx);
+        let weekly_dialog = self.render_weekly(cx);
+        let shortcuts_dialog = self.render_shortcuts_dialog(window, cx);
         let goal_dialog = self.render_goal_dialog(window, cx);
-        let send_file_dialog = self.render_send_file_dialog(cx);
+        let send_file_dialog = self.render_send_file_dialog(window, cx);
         let automation_editor = self.render_automation_editor(window, cx);
         let ssh_prompt = self.render_ssh_prompt(window, cx);
         let sync_branch_modal = self.render_sync_branch(window, cx);
         let git_panel_overlays = self.render_git_panel_overlays(window, cx);
-        let toast = self.render_active_toast(window, cx);
+        let notifications = self.render_notifications(window, cx);
         let workspace_context = match (
             composer_mounted,
             self.state.big_picture_enabled,
@@ -846,11 +934,17 @@ impl Render for Waku {
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
             .on_action(cx.listener(Self::new_session_action))
             .on_action(cx.listener(Self::new_task_in_action))
+            .on_action(cx.listener(Self::open_focus_project_action))
+            .on_action(cx.listener(Self::unfocus_project_action))
+            .on_action(cx.listener(Self::create_draft_action))
+            .on_action(cx.listener(Self::view_drafts_action))
+            .on_action(cx.listener(Self::unarchive_action))
             .on_action(cx.listener(Self::new_project_action))
             .on_action(cx.listener(Self::open_settings_action))
             .on_action(cx.listener(Self::toggle_sidebar_action))
             .on_action(cx.listener(Self::toggle_right_panel_action))
             .on_action(cx.listener(Self::toggle_git_panel_action))
+            .on_action(cx.listener(Self::land_changes_action))
             .on_action(cx.listener(Self::toggle_command_palette_action))
             .on_action(cx.listener(Self::save_prompt_as_template_action))
             .on_action(cx.listener(Self::double_check_action))
@@ -957,6 +1051,7 @@ impl Render for Waku {
             .flex()
             .text_color(theme.text)
             .font_family(crate::fonts::current(cx).ui)
+            .children(self.sidebar_older_tasks_mouse_activity())
             // Both panels slide through a container that narrows while their
             // content keeps its full width and is clipped: the sidebar list
             // and the right panel's surfaces never reflow on the way in or
@@ -1071,13 +1166,14 @@ impl Render for Waku {
                         ))
                     })
                     .children(self.friend_watch_banner(cx))
-                    .children(self.daemon_degraded_banner(cx))
                     // The docked terminal card sits in flow at the top of
                     // the column — whatever surface is active below it
                     // shifts down to make room.
                     .children(
                         self.docked_terminal
-                            .filter(|id| self.docked_terminal_visible(*id))
+                            .filter(|id| {
+                                !commit_overview_visible && self.docked_terminal_visible(*id)
+                            })
                             .map(|terminal_id| {
                                 self.render_docked_terminal_card(
                                     terminal_id,
@@ -1090,6 +1186,9 @@ impl Render for Waku {
                     // A selected terminal takes the column in place of the
                     // transcript, the Projects page, or the new-task prompt.
                     .child(match screen {
+                        MainScreen::GitCommitOverview => {
+                            self.render_git_panel_commit_view(window, cx)
+                        }
                         MainScreen::Terminal(terminal_id) => self.render_main_terminal(
                             terminal_id,
                             self.chat_viewport_width(window),
@@ -1101,7 +1200,6 @@ impl Render for Waku {
                         MainScreen::Deliverable => {
                             deliverable_page.unwrap_or_else(|| div().into_any_element())
                         }
-                        MainScreen::Drafts => self.render_drafts_page(window, cx),
                         MainScreen::Automations => self.render_automations_page(window, cx),
                         MainScreen::Projects => self.render_projects_page(window, cx),
                         MainScreen::Inbox => self.render_inbox_page(window, cx),
@@ -1127,7 +1225,11 @@ impl Render for Waku {
                             }
                         }
                     })
-                    .children(permission.map(|card| div().flex_none().child(card)))
+                    .children(
+                        permission
+                            .filter(|_| !commit_overview_visible)
+                            .map(|card| div().flex_none().child(card)),
+                    )
                     // Big Picture remounts the one composer entity inside its
                     // own layer; mounting it here too would collide. The
                     // pages own no composer at all. While the overlay is
@@ -1146,7 +1248,7 @@ impl Render for Waku {
                         }
                     })
                     .relative()
-                    .children(toast)
+                    .children(notifications)
                     .when(self.sidebar_visible, |element| {
                         element.child(self.render_panel_resize_handle(
                             "sidebar-resize-handle",
@@ -1279,6 +1381,21 @@ impl Render for Waku {
                                 .clone()
                                 .cached(StyleRefinement::default().size_full()),
                         )
+                        .when_some(
+                            sidebar_peek_first_frame,
+                            |overlay, (entered, render_started)| {
+                                overlay.child(
+                                    canvas(
+                                        |_, _, _| (),
+                                        move |_, _, _, cx| {
+                                            time_sidebar_peek_paint(entered, render_started, cx);
+                                        },
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                            },
+                        )
                         // The hover surface is a probe painted last: a
                         // topmost Normal hitbox spanning the panel stays
                         // hovered over anything the pane paints inside it.
@@ -1314,12 +1431,14 @@ impl Render for Waku {
             .children(push_base_dialog)
             .children(reset_credit_dialog)
             .children(shortcuts_dialog)
+            .children(weekly_dialog)
             .children(goal_dialog)
             .children(send_file_dialog)
             .children(automation_editor)
             .children(ssh_prompt)
             .children(sync_branch_modal)
             .children(git_panel_overlays)
+            .children(chat_intro)
             .children(image_preview)
             .children(task_switcher)
             .children(project_switcher)
@@ -1431,8 +1550,8 @@ mod tests {
     #[test]
     fn unrelated_pages_own_their_headers() {
         for screen in [
+            MainScreen::GitCommitOverview,
             MainScreen::Brain,
-            MainScreen::Drafts,
             MainScreen::Automations,
             MainScreen::Projects,
             MainScreen::Inbox,
@@ -1449,15 +1568,18 @@ mod tests {
 }
 
 impl Waku {
-    /// Arm the dismiss timer and build the floating toast layer, if a toast
-    /// is active. Every full-window surface (workspace and settings alike)
-    /// must include this, or a toast raised there stays invisible until the
-    /// user navigates away.
-    pub(super) fn render_active_toast(
+    /// Stack persistent notices and timed toasts outside the workspace layout.
+    pub(super) fn render_notifications(
         &mut self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // The QA window does not host the restart confirmation dialog.
+        let notice = if self.qa_window.is_none() {
+            self.daemon_outage_notice(cx)
+        } else {
+            None
+        };
         self.start_toast_dismiss_timer(cx);
         let toast = self.toast.as_ref().map(|toast| {
             (
@@ -1468,10 +1590,28 @@ impl Waku {
                 toast.id,
             )
         });
-        toast.map(|(message, detail, tone, action, generation)| {
+        if notice.is_none() && toast.is_none() {
+            return None;
+        }
+        let toast = toast.map(|(message, detail, tone, action, generation)| {
             self.render_toast(message, detail, tone, action, generation, window, cx)
                 .into_any_element()
-        })
+        });
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .top(px(56.0))
+                .w_full()
+                .px(px(20.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(8.0))
+                .children(notice)
+                .children(toast)
+                .into_any_element(),
+        )
     }
 
     fn render_toast(
@@ -1550,13 +1690,14 @@ impl Waku {
                 .text_size(sp(11.5))
                 .line_height(sp(15.0))
                 .text_color(theme.text_tertiary)
-                .children(lines.into_iter().map(|line| {
-                    div()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .overflow_hidden()
-                        .child(SharedString::from(line))
-                }))
+                .whitespace_normal()
+                .child(md::render::plain_text(
+                    lines.join("\n"),
+                    text_ctx.families().code.clone(),
+                    FontWeight::NORMAL,
+                    theme.text_tertiary,
+                    &text_ctx,
+                ))
         });
 
         let action_button = action.map(|action| {
@@ -1604,6 +1745,7 @@ impl Waku {
             }
             div()
                 .id(SharedString::from(format!("toast-action-{generation}")))
+                .debug_selector(|| format!("toast-action-{generation}"))
                 .tab_index(0)
                 .h(px(22.0))
                 .px(px(8.0))
@@ -1703,19 +1845,24 @@ impl Waku {
 
         div()
             .id(SharedString::from(format!("toast-layer-{generation}")))
-            .absolute()
-            .left_0()
-            .top(px(56.0))
             .w_full()
-            .px(px(20.0))
             .flex()
             .justify_center()
-            // Keep the toast top-centered just beneath Goddard's 48px header.
             .child(motion::surface_enter(
                 SharedString::from(format!("toast-enter-{generation}")),
                 div()
                     .id(SharedString::from(format!("toast-{generation}")))
                     .occlude()
+                    .focusable()
+                    .key_context("Toast")
+                    .on_action(cx.listener(|this, _: &crate::input::Copy, _, cx| {
+                        if let Some(item) = this.toast_selection.selection.borrow().clipboard_item()
+                        {
+                            cx.write_to_clipboard(item);
+                        } else {
+                            cx.propagate();
+                        }
+                    }))
                     .max_w(px(560.0))
                     .min_w_0()
                     // A command's output tail republishes on a ~125ms
@@ -1816,6 +1963,7 @@ impl Waku {
                 .border_color(theme.border_strong)
                 .flex()
                 .items_center()
+                .gap(px(6.0))
                 .cursor_default()
                 .text_size(sp(13.0))
                 .text_color(theme.text_secondary)
@@ -1879,15 +2027,27 @@ impl Waku {
                     .justify_end()
                     .gap(px(8.0))
                     .child(
-                        button("ssh-prompt-cancel", tr!("common.cancel")).on_activation(
-                            cx,
-                            |this, _, cx| {
+                        button("ssh-prompt-cancel", tr!("common.cancel"))
+                            .children(super::modal_shortcut::hint(
+                                &crate::ui::menu::DismissMenu,
+                                "SshPrompt",
+                                &theme,
+                                window,
+                                cx,
+                            ))
+                            .on_activation(cx, |this, _, cx| {
                                 this.answer_ssh_prompt(true, cx);
-                            },
-                        ),
+                            }),
                     )
                     .child(
                         button("ssh-prompt-submit", tr!("daemon.ssh_password_submit"))
+                            .children(super::modal_shortcut::hint(
+                                &crate::input::Enter,
+                                "TextInput",
+                                &theme,
+                                window,
+                                cx,
+                            ))
                             .on_activation(cx, |this, _, cx| {
                                 this.answer_ssh_prompt(false, cx);
                             }),

@@ -17,6 +17,7 @@ import type { SessionPlanning } from "./SessionPlanning";
 import type { SessionStatus } from "./SessionStatus";
 import type { SessionWorkspace } from "./SessionWorkspace";
 import type { SuspendedProviderSession } from "./SuspendedProviderSession";
+import type { TaskWorkActivity } from "./TaskWorkActivity";
 import type { ThreadGoal } from "./ThreadGoal";
 import type { TranscriptBlock } from "./TranscriptBlock";
 import type { WorkspaceMove } from "./WorkspaceMove";
@@ -80,14 +81,19 @@ workspace_move?: WorkspaceMove | null,
  * parent's right panel, and deleted when the parent is archived or
  * removed.
  */
-side_chat_of?: string | null, provider: ProviderKind,
+side_chat_of?: string | null,
+/**
+ * The first task in this task's agent-spawned group. Copied from the
+ * spawning task so descendants stay together if an ancestor is removed.
+ */
+spawn_group_root?: string | null, provider: ProviderKind,
 /**
  * Older Antigravity tasks ran in the desktop terminal. New tasks use ACP.
  */
 antigravity_acp?: boolean, model?: string | null,
 /**
- * A same-provider model change to note after this session's next visible
- * user prompt. Kept pending so choosing a model alone doesn't add a row.
+ * A same-provider model change to note on the next visible prompt or
+ * empty-composer continuation. Choosing a model alone doesn't add a row.
  */
 pending_model_switch?: PendingModelSwitch | null, runtime_mode: RuntimeMode,
 /**
@@ -185,7 +191,7 @@ quarantined?: boolean,
  * When the session's workspace landed on its base branch, unix seconds.
  * `None` while the session's work has not been landed through the app.
  */
-landed_at?: number | null,
+landed_at?: number | null, work_activity?: TaskWorkActivity | null,
 /**
  * Incognito sessions are held in memory only: the daemon never writes
  * them to its store, never injects project memory, and never feeds them

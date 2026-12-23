@@ -10,7 +10,7 @@ import type { TransferManifestEntry } from "./TransferManifestEntry";
  * predate a variant still show the pill; renderers that know it draw the
  * bespoke element instead.
  */
-export type TranscriptNotice = { "type": "landed", base: string, commits: Array<CommitEntry>, ahead: number, } | { "type": "status", kind: TranscriptNoticeStatus, } | { "type": "providerSwitched", from: ProviderKind, to: ProviderKind, restarted?: boolean, } | { "type": "transferReceived", peerName: string,
+export type TranscriptNotice = { "type": "bossAnswer", prompt: string, excerpt: string, } | { "type": "bossOutcomeCompleted", outcome: string, } | { "type": "bossNeedsHandoff", employee: string, project: string, outcome: string | null, } | { "type": "bossDecision", employee: string, blocker: string, } | { "type": "landed", base: string, commits: Array<CommitEntry>, ahead: number, } | { "type": "status", kind: TranscriptNoticeStatus, } | { "type": "providerSwitched", from: ProviderKind, to: ProviderKind, restarted?: boolean, } | { "type": "transferReceived", peerName: string,
 /**
  * Display title — the file or folder name the sender offered.
  */

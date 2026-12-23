@@ -791,6 +791,7 @@ impl Waku {
                                     || match workspace.request(
                                         waku_client::WorkspaceOperation::InspectBranchMetadata {
                                             cwd: cwd.clone(),
+                                            identity_only: true,
                                         },
                                     ) {
                                         Ok(waku_client::WorkspaceResult::BranchMetadata {
@@ -847,7 +848,7 @@ impl Waku {
                         && this.git_panel.is_none()
                         && this.standalone_git_panel_terminal().is_some()
                     {
-                        this.open_git_panel(window, cx, false);
+                        this.open_git_panel(window, cx);
                     }
                 });
             });
@@ -967,6 +968,9 @@ impl Waku {
         self.right_panel_terminal_programs.remove(&terminal_id);
         self.custom_command_runs.remove(&terminal_id);
         self.terminal_records.remove(&terminal_id);
+        if self.sidebar_hovered_terminal == Some(terminal_id) {
+            self.sidebar_hovered_terminal = None;
+        }
         self.terminal_order.retain(|id| *id != terminal_id);
         self.unseen_terminal_completions.remove(&terminal_id);
         self.session_navigation.remove_terminal(terminal_id);
@@ -1466,6 +1470,73 @@ impl Waku {
         )
     }
 
+    pub(super) fn drain_task_terminal_events(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        while let Ok((key, session_id)) = self.task_terminal_events.try_recv() {
+            if self.daemons.session_owner(session_id) != key {
+                continue;
+            }
+            let Some(session) = self
+                .state
+                .sessions
+                .iter()
+                .find(|session| session.id == session_id && session.archived_at.is_none())
+            else {
+                continue;
+            };
+            // Side chats share their parent's strip.
+            let owner_id = session.side_chat_of.unwrap_or(session_id);
+            if !self
+                .state
+                .sessions
+                .iter()
+                .any(|owner| owner.id == owner_id && owner.archived_at.is_none())
+                || self.boss_ui.managed.contains(&owner_id)
+            {
+                continue;
+            }
+            let Some(directory) = self
+                .workspace_path_for_session(session)
+                .map(Path::to_path_buf)
+            else {
+                continue;
+            };
+            // The terminal spawner routes by path. A colliding checkout on
+            // another host must never cause a shell to open on that host.
+            if self.daemon_key_for_path(&directory) != key {
+                continue;
+            }
+
+            self.sync_right_panel_owner(cx);
+            let Some(terminal_id) = self.create_terminal(directory, Some(owner_id), None, cx)
+            else {
+                continue;
+            };
+            let owner = RightPanelOwner::Session(owner_id);
+            if self.right_panel_live_owner == owner {
+                if let Some(index) = self
+                    .right_panel_surfaces
+                    .iter()
+                    .position(|surface| surface.terminal_id() == Some(terminal_id))
+                {
+                    self.right_panel_active_surface = Some(index);
+                    self.reveal_right_panel_tab(index);
+                    self.set_right_panel_visible(true, cx);
+                }
+            } else if let Some(panel) = self.right_panel_states.get_mut(&owner) {
+                let index = panel.surfaces.len() - 1;
+                panel.active_surface = Some(index);
+                panel.pending_tab_reveal = Some(index);
+                panel.visible = true;
+            }
+            changed = true;
+        }
+        if changed {
+            self.save();
+        }
+        changed
+    }
+
     /// A terminal tab running a bare program rather than a shell or a
     /// custom-command script — the sandbox sign-in `shuru run` argv lands
     /// here.
@@ -1892,6 +1963,24 @@ impl Waku {
         terminal_group_ids(&self.terminal_records, anchor_id)
     }
 
+    pub(super) fn focused_docked_terminal_pane(
+        &self,
+        anchor_id: Uuid,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Uuid> {
+        self.terminal_group_panes(anchor_id).into_iter().find(|id| {
+            self.right_panel_terminals
+                .get(id)
+                .is_some_and(|view| view.read(cx).focus_handle(cx).contains_focused(window, cx))
+                || self
+                    .transcript_control_focuses
+                    .borrow()
+                    .get(&format!("terminal-pane-close-{id}"))
+                    .is_some_and(|focus| focus.is_focused(window))
+        })
+    }
+
     /// Whether the terminal is the surface on screen — the full-width
     /// selection, or the visible right panel's active tab. An inactive tab
     /// or a background session's surface counts as unseen even when its
@@ -2142,7 +2231,10 @@ impl Waku {
                     let WorkspaceResult::BranchMetadata {
                         snapshot: Some(metadata),
                     } = workspace
-                        .request(WorkspaceOperation::InspectBranchMetadata { cwd: cwd.clone() })?
+                        .request(WorkspaceOperation::InspectBranchMetadata {
+                            cwd: cwd.clone(),
+                            identity_only: false,
+                        })?
                     else {
                         anyhow::bail!("terminal is not in a Git checkout");
                     };
@@ -2284,6 +2376,34 @@ impl Waku {
                     }
                 });
             });
+        }
+    }
+
+    pub(super) fn request_close_terminal_pane(
+        &mut self,
+        terminal_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(record) = self.terminal_records.get(&terminal_id) else {
+            return;
+        };
+        if record.pane_of.is_none() && record.panes.is_empty() {
+            self.close_main_terminal(terminal_id, window, cx);
+            return;
+        }
+        if self
+            .right_panel_terminals
+            .get(&terminal_id)
+            .is_some_and(|view| view.read(cx).command_running())
+        {
+            let focus = self.open_terminal_pane_close_dialog(terminal_id, cx);
+            // The deferred dialog must draw before it can receive key actions.
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |window, cx| window.focus(&focus, cx));
+            });
+        } else {
+            self.close_terminal_pane(terminal_id, cx);
         }
     }
 
@@ -2787,6 +2907,57 @@ impl Waku {
         cx.notify();
     }
 
+    fn activate_sidebar_terminal(
+        &mut self,
+        terminal_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let terminal_id = self.terminal_group_anchor(terminal_id);
+        if let Some(session_id) = self
+            .terminal_records
+            .get(&terminal_id)
+            .and_then(|record| record.session)
+        {
+            self.settings_page = None;
+            self.sidebar_group_alt.set(None);
+            if self.navigation_location() != Some(NavigationLocation::Task(session_id))
+                || self.big_picture.rush_session_id().is_some()
+                || self
+                    .pending_session_activation
+                    .is_some_and(|pending| pending.session_id != session_id)
+            {
+                // Mount the owner's strip before selecting its terminal, even
+                // while the task's transcript is still loading.
+                self.request_session_activation(session_id, SessionActivationTransition::Visit, cx);
+            }
+            if self.state.selected_session == Some(session_id) {
+                self.dismiss_project_files_panel(cx);
+                if let Some(index) = self
+                    .right_panel_surfaces
+                    .iter()
+                    .position(|surface| surface.terminal_id() == Some(terminal_id))
+                {
+                    self.right_panel_active_surface = Some(index);
+                    self.reveal_right_panel_tab(index);
+                    self.set_right_panel_visible(true, cx);
+                    cx.notify();
+                    return;
+                }
+                if self
+                    .terminal_records
+                    .get(&terminal_id)
+                    .and_then(|record| record.session)
+                    == Some(session_id)
+                {
+                    self.open_right_panel_surface(RightPanelSurface::Terminal(terminal_id), cx);
+                    return;
+                }
+            }
+        }
+        self.select_terminal(terminal_id, window, cx);
+    }
+
     /// Show a terminal full-width in the main area. Entering terminal mode
     /// parks the session selection — composer draft, transcript scroll, and
     /// right-panel state are stored exactly as a session switch stores them.
@@ -2858,7 +3029,6 @@ impl Waku {
         // A terminal claims the main area too: open pages fold, keeping
         // their state for the next visit.
         self.projects_page = None;
-        self.drafts_page = false;
         self.automations_page = false;
         self.boss_ui.page = None;
         self.automations_detail = None;
@@ -3306,6 +3476,72 @@ impl Waku {
         Some(pinned)
     }
 
+    fn can_close_idle_terminal(&self, terminal_id: Uuid, cx: &App) -> bool {
+        let Some(record) = self.terminal_records.get(&terminal_id) else {
+            return false;
+        };
+        !record.pinned
+            && record.pane_of.is_none()
+            && std::iter::once(terminal_id)
+                .chain(record.panes.iter().copied())
+                .all(|id| {
+                    self.right_panel_terminals
+                        .get(&id)
+                        .is_none_or(|terminal| !terminal.read(cx).command_running())
+                })
+    }
+
+    pub(super) fn request_close_idle_terminals(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut ids: Vec<_> = self
+            .sidebar_terminal_ids()
+            .filter(|&id| self.can_close_idle_terminal(id, cx))
+            .collect();
+        if ids.is_empty() {
+            self.show_toast(tr!("terminal.no_idle_terminals"));
+            return;
+        }
+        let message = tr!("terminal.close_idle_confirm", count = ids.len());
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &message,
+            Some(&tr!("terminal.close_idle_detail")),
+            &[
+                gpui::PromptButton::cancel(tr!("common.cancel")),
+                gpui::PromptButton::ok(tr!("terminal.close_idle_action")),
+            ],
+            cx,
+        );
+        cx.spawn(async move |waku, cx| {
+            if answer.await.ok().map(prompt_answer_index) != Some(1) {
+                return;
+            }
+            let _ = waku.update(cx, |waku, cx| {
+                // Closing the selected terminal activates a neighbor. Close
+                // it last so that neighbor won't be another cleanup candidate.
+                ids.sort_by_key(|id| Some(*id) == waku.selected_terminal);
+                let total = ids.len();
+                let mut closed = 0;
+                for id in ids {
+                    if waku.can_close_idle_terminal(id, cx) {
+                        waku.close_terminal(id, cx);
+                        closed += 1;
+                    }
+                }
+                waku.show_toast(tr!(
+                    "terminal.closed_idle_count",
+                    count = closed,
+                    skipped = total - closed
+                ));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Close a terminal wherever it lives — the active session's tab
     /// strip, a background session's stored surfaces, or the global list.
     /// An anchor takes its whole group down; a pane's own close is a
@@ -3439,7 +3675,6 @@ impl Waku {
                         NavigationLocation::ProjectsPage(project_id) => {
                             this.show_projects_page(project_id, window, cx);
                         }
-                        NavigationLocation::DraftsPage => this.show_drafts_page(window, cx),
                         NavigationLocation::AutomationsPage => {
                             this.show_automations_page(window, cx);
                         }
@@ -3813,7 +4048,10 @@ impl Waku {
                     .key_context("DockedTerminal")
                     .on_action(
                         cx.listener(move |this, _: &CloseDockedTerminal, window, cx| {
-                            this.close_main_terminal(terminal_id, window, cx);
+                            let pane_id = this
+                                .focused_docked_terminal_pane(terminal_id, window, cx)
+                                .unwrap_or(terminal_id);
+                            this.request_close_terminal_pane(pane_id, window, cx);
                         }),
                     )
                     .on_action(
@@ -3988,7 +4226,6 @@ impl Waku {
             return div().into_any_element();
         };
         let focused = view.read(cx).focus_handle(cx).is_focused(window);
-        let busy = view.read(cx).command_running();
         let close_focus =
             self.transcript_control_focus(format!("terminal-pane-close-{terminal_id}"), cx);
         let controls = div()
@@ -4008,18 +4245,7 @@ impl Waku {
                 .focus_visible(|style| style.bg(theme.focus_highlight()))
                 .tooltip(Tooltip::text(tr!("common.close")))
                 .on_activation(cx, move |this, window, cx| {
-                    // The same running-command guard a surface close
-                    // gets: a busy pane's shell dies with the cell,
-                    // so it asks first.
-                    if busy {
-                        let focus = this.open_terminal_pane_close_dialog(terminal_id, cx);
-                        // The deferred dialog must draw before it can receive key actions.
-                        window.on_next_frame(move |window, _| {
-                            window.on_next_frame(move |window, cx| window.focus(&focus, cx));
-                        });
-                    } else {
-                        this.close_terminal_pane(terminal_id, cx);
-                    }
+                    this.request_close_terminal_pane(terminal_id, window, cx);
                 }),
             )
             .when(
@@ -4290,7 +4516,7 @@ impl Waku {
         let row_focus = menu.trigger_focus_handle().clone();
         let keyboard_menu = menu.clone();
         let waku = cx.entity().downgrade();
-        let group_name = SharedString::from(format!("terminal-row-{terminal_id}"));
+        let hovered = self.sidebar_hovered_terminal == Some(terminal_id);
         let close_focus = self
             .sidebar_terminal_close_focuses
             .borrow_mut()
@@ -4319,7 +4545,7 @@ impl Waku {
             .justify_center()
             .cursor_default()
             .opacity(0.0)
-            .group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
+            .when(hovered, |element| element.w(px(20.0)).opacity(1.0))
             .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
             .hover(|style| style.bg(theme.overlay))
             .active(|style| style.bg(theme.overlay_strong))
@@ -4367,7 +4593,7 @@ impl Waku {
             .justify_center()
             .cursor_default()
             .opacity(0.0)
-            .group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
+            .when(hovered, |element| element.w(px(20.0)).opacity(1.0))
             .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
             .hover(|style| style.bg(theme.overlay))
             .active(|style| style.bg(theme.overlay_strong))
@@ -4388,7 +4614,16 @@ impl Waku {
             .id(SharedString::from(format!(
                 "sidebar-terminal-{terminal_id}"
             )))
-            .group(group_name.clone())
+            .debug_selector(|| format!("sidebar-terminal-{terminal_id}"))
+            // Hover changes after layout too, including when another row closes.
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.sidebar_hovered_terminal = Some(terminal_id);
+                } else if this.sidebar_hovered_terminal == Some(terminal_id) {
+                    this.sidebar_hovered_terminal = None;
+                }
+                cx.notify();
+            }))
             .w_full()
             .min_w_0()
             .h(px(SIDEBAR_TERMINAL_CARD_HEIGHT))
@@ -4465,7 +4700,7 @@ impl Waku {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .group_hover(group_name.clone(), |style| style.invisible())
+                                .when(hovered, |element| element.invisible())
                                 .child(status_icon),
                         )
                     })
@@ -4502,7 +4737,7 @@ impl Waku {
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                         let key = event.keystroke.key.as_str();
                         if matches!(key, "enter" | "space") {
-                            this.select_terminal(terminal_id, window, cx);
+                            this.activate_sidebar_terminal(terminal_id, window, cx);
                             cx.stop_propagation();
                         } else if key == "f10" && event.keystroke.modifiers.shift {
                             keyboard_menu.open_context_menu(window, cx);
@@ -4538,7 +4773,7 @@ impl Waku {
                         },
                     ))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.select_terminal(terminal_id, window, cx);
+                        this.activate_sidebar_terminal(terminal_id, window, cx);
                     }))
             });
 

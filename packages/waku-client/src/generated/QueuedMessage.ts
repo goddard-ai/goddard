@@ -46,4 +46,9 @@ outcome_reminder?: Array<OutcomeReminderTask>,
  * Which queue owns the entry. Absent in documents written before the
  * field existed — those are all composer-owned, so `User` is default.
  */
-source?: QueuedMessageSource, created_at: number, };
+source?: QueuedMessageSource,
+/**
+ * Visible desktop follow-up committed by a queue mutation. Transcript
+ * saves carry a projection of this entry and cannot change it.
+ */
+durable?: boolean, created_at: number, };

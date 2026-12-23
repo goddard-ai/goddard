@@ -351,6 +351,7 @@ struct ResultsMemo {
     /// Whether `/incognito` was offered — the draft-only command is filtered
     /// out once the composer session has started, so it keys the memo too.
     incognito_offered: bool,
+    command_usage_revision: u64,
     /// Which composer these rows belong to — a side chat's session id, or
     /// `None` for the session column's composer. Indexes differ per surface,
     /// so rows must never carry across.
@@ -573,6 +574,7 @@ impl Waku {
     /// background executor and re-runs this when it arrives. Nothing here may
     /// touch the filesystem directly.
     pub(super) fn refresh_composer_sources(&mut self, cx: &mut Context<Self>) {
+        self.refresh_turn_land_suggestion(cx);
         let Some(files_key) = self
             .transcript_session()
             .and_then(|session| self.mention_files_key(session))
@@ -619,14 +621,18 @@ impl Waku {
                         template: None,
                     });
                 }
-                // `/clear` is the Boss chat's own reset — offered only on
-                // that surface and shadowing any provider entry so the
-                // shown row matches what Enter actually runs.
-                if self.transcript_boss_chat_key().is_some() {
+                if let Some((_, counsel)) = self
+                    .composer_session_id()
+                    .and_then(|id| self.managed_chat_clear_target(id))
+                {
                     merged.retain(|command| command.name != "clear");
                     merged.push(SlashCommand {
                         name: "clear".to_owned(),
-                        description: tr!("commands.clear_description"),
+                        description: if counsel {
+                            tr!("commands.clear_counsel_description")
+                        } else {
+                            tr!("commands.clear_description")
+                        },
                         scope: composer_complete::CommandScope::Waku,
                         argument_hint: None,
                         template: None,
@@ -1085,28 +1091,39 @@ impl Waku {
     /// CLI takes by path, including the current project. Special and
     /// Boss-minted workspaces are not ordinary project targets.
     fn mentionable_projects(&self, surface: &composer::ComposerCard) -> Vec<composer::ComposerRef> {
-        let home = self.home_directory.as_deref();
         self.state
             .projects
             .iter()
-            .filter(|project| {
-                !project.temporary
-                    && !project.is_projectless()
-                    && !project.is_friends()
-                    && !self.boss_ui.projects.contains_key(&project.id)
-                    && self.surface_ref_atom_allowed(
-                        surface,
-                        AtomRefKind::Project,
-                        &project.path.display().to_string(),
-                    )
-            })
-            .map(|project| composer::ComposerRef {
-                kind: AtomRefKind::Project,
-                name: SharedString::from(project.display_name()),
-                target: SharedString::from(project.path.display().to_string()),
-                detail: SharedString::from(settings::abbreviate_home_path(&project.path, home)),
+            .filter(|project| self.is_composer_project_reference(project))
+            .filter_map(|project| {
+                let target = project.path.display().to_string();
+                self.surface_ref_atom_allowed(surface, AtomRefKind::Project, &target)
+                    .then(|| self.composer_project_reference(project, target))
             })
             .collect()
+    }
+
+    pub(super) fn is_composer_project_reference(&self, project: &Project) -> bool {
+        !project.temporary
+            && !project.is_projectless()
+            && !project.is_friends()
+            && !self.boss_ui.projects.contains_key(&project.id)
+    }
+
+    pub(super) fn composer_project_reference(
+        &self,
+        project: &Project,
+        target: String,
+    ) -> composer::ComposerRef {
+        composer::ComposerRef {
+            kind: AtomRefKind::Project,
+            name: SharedString::from(project.display_name()),
+            target: SharedString::from(target),
+            detail: SharedString::from(settings::abbreviate_home_path(
+                &project.path,
+                self.home_directory.as_deref(),
+            )),
+        }
     }
 
     /// The boss-domain references a boss surface's `@` pool offers: the
@@ -1308,6 +1325,7 @@ impl Waku {
             && self
                 .composer_session()
                 .is_none_or(|session| !session.has_started());
+        let command_usage_revision = self.state.slash_command_uses_revision;
         let Some(ui) = self.surface_ui(surface) else {
             return Rc::new(Vec::new());
         };
@@ -1322,6 +1340,7 @@ impl Waku {
                     && memo.source == source
                     && memo.commands == Rc::as_ptr(&commands) as usize
                     && memo.incognito_offered == incognito_offered
+                    && memo.command_usage_revision == command_usage_revision
                     && memo.chat == chat
             }) {
                 return memo.rows.clone();
@@ -1330,13 +1349,26 @@ impl Waku {
         let mut matcher = ui.matcher.borrow_mut();
         let rows = match trigger.kind {
             TriggerKind::Command => {
-                composer_complete::filter_commands(&commands, &trigger.query, &mut matcher)
-                    .into_iter()
-                    .filter(|scored| incognito_offered || scored.item.name != "incognito")
-                    .filter(|scored| {
+                let mut eligible = commands
+                    .iter()
+                    .filter(|command| incognito_offered || command.name != "incognito")
+                    .filter(|command| {
                         chat.is_none()
-                            || !SIDE_CHAT_HIDDEN_COMMANDS.contains(&scored.item.name.as_str())
+                            || !SIDE_CHAT_HIDDEN_COMMANDS.contains(&command.name.as_str())
                     })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                // The fuzzy matcher uses input order for equal match scores.
+                let now = waku_protocol::model::unix_time();
+                eligible.sort_by_cached_key(|command| {
+                    self.state
+                        .slash_command_uses
+                        .get(&command.name)
+                        .map(|usage| usage.rank_key(now))
+                        .unwrap_or_default()
+                });
+                composer_complete::filter_commands(&eligible, &trigger.query, &mut matcher)
+                    .into_iter()
                     .map(AutocompleteRow::Command)
                     .collect::<Vec<_>>()
             }
@@ -1446,6 +1478,7 @@ impl Waku {
             source,
             commands: Rc::as_ptr(&commands) as usize,
             incognito_offered,
+            command_usage_revision,
             chat,
             rows: rows.clone(),
         });
@@ -1539,7 +1572,15 @@ impl Waku {
             AutocompleteRow::WorkItem(scored) => format!("#{} ", scored.item.number),
             AutocompleteRow::Session(_) | AutocompleteRow::Ref(_) => unreachable!(),
         };
-        if matches!(row, AutocompleteRow::Command(_)) {
+        if let AutocompleteRow::Command(scored) = row {
+            self.state
+                .slash_command_uses
+                .entry(scored.item.name.clone())
+                .or_default()
+                .record(waku_protocol::model::unix_time());
+            self.state.slash_command_uses_revision =
+                self.state.slash_command_uses_revision.wrapping_add(1);
+            self.save();
             let mut submission = composer.read(cx).content(cx).to_owned();
             submission.replace_range(trigger.range.clone(), &insert);
             if self.execute_composer_command_for(surface, &submission, cx) {

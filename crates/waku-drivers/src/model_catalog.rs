@@ -11,6 +11,7 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::schema::v1::{ClientCapabilities, Implementation, InitializeRequest};
 use agent_client_protocol::{Agent, Client, ConnectionTo, UntypedMessage};
 use serde_json::{Map, Value, json};
+use waku_exec::capture::{CaptureOptions, CapturedOutput, OutputLimit, capture};
 
 use crate::model::{ProviderAgentPreset, ProviderKind, ProviderModel, ProviderModelOption};
 use waku_protocol::model_catalog::normalize_reasoning_effort;
@@ -25,6 +26,24 @@ const CODEX_RPC_TIMEOUT: Duration = Duration::from_secs(5);
 const PI_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const CURSOR_ACP_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(15);
 const DROID_ACP_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(20);
+const CLI_CATALOG_TIMEOUT: Duration = Duration::from_secs(10);
+const CLI_CATALOG_OUTPUT_BYTES: usize = 1024 * 1024;
+
+fn capture_catalog_listing(
+    command: &mut crate::command_env::Proc,
+    deadline: Instant,
+) -> Option<CapturedOutput> {
+    capture(
+        command,
+        CaptureOptions {
+            deadline,
+            stdout: OutputLimit::Exact(CLI_CATALOG_OUTPUT_BYTES),
+            stderr: OutputLimit::Exact(CLI_CATALOG_OUTPUT_BYTES),
+        },
+        None,
+    )
+    .ok()
+}
 
 pub fn fallback_models(provider: ProviderKind) -> Vec<ProviderModel> {
     match provider {
@@ -432,7 +451,8 @@ fn discover_cursor_models(binary: &Path) -> Vec<ProviderModel> {
     }
     let mut command = crate::command_env::command(binary);
     let command = command.arg("models");
-    let Ok(output) = command.output() else {
+    let Some(output) = capture_catalog_listing(command, Instant::now() + CLI_CATALOG_TIMEOUT)
+    else {
         return Vec::new();
     };
     let combined = format!(
@@ -1435,21 +1455,25 @@ fn parse_droid_models(entries: &[Value]) -> Vec<ProviderModel> {
 }
 
 fn discover_fx_models(binary: &Path) -> Vec<ProviderModel> {
+    let deadline = Instant::now() + CLI_CATALOG_TIMEOUT;
     let mut command = crate::command_env::command(binary);
     let command = command.args(["models", "--json"]);
-    let Ok(output) = command.output() else {
+    let Some(output) = capture_catalog_listing(command, deadline) else {
         return Vec::new();
     };
     let Ok(catalog) = serde_json::from_slice::<Value>(&output.stdout) else {
         return Vec::new();
     };
-    parse_fx_models(&catalog, discover_fx_default_model(binary).as_deref())
+    parse_fx_models(
+        &catalog,
+        discover_fx_default_model(binary, deadline).as_deref(),
+    )
 }
 
-fn discover_fx_default_model(binary: &Path) -> Option<String> {
+fn discover_fx_default_model(binary: &Path, deadline: Instant) -> Option<String> {
     let mut command = crate::command_env::command(binary);
     let command = command.args(["status", "--json"]);
-    let output = command.output().ok()?;
+    let output = capture_catalog_listing(command, deadline)?;
     let status = serde_json::from_slice::<Value>(&output.stdout).ok()?;
     status
         .get("model")
@@ -1491,7 +1515,8 @@ fn discover_devin_models(binary: &Path) -> Vec<ProviderModel> {
     }
     let mut command = crate::command_env::command(binary);
     let command = command.args(["models", "list", "--format", "json"]);
-    let Ok(output) = command.output() else {
+    let Some(output) = capture_catalog_listing(command, Instant::now() + CLI_CATALOG_TIMEOUT)
+    else {
         return Vec::new();
     };
     let Ok(catalog) = serde_json::from_slice::<Value>(&output.stdout) else {
@@ -1691,7 +1716,8 @@ fn parse_devin_model(value: &Value) -> Option<ProviderModel> {
 fn discover_antigravity_models(binary: &Path) -> Vec<ProviderModel> {
     let mut command = crate::command_env::command(binary);
     let command = command.arg("models");
-    let Ok(output) = command.output() else {
+    let Some(output) = capture_catalog_listing(command, Instant::now() + CLI_CATALOG_TIMEOUT)
+    else {
         return Vec::new();
     };
     parse_antigravity_models(&String::from_utf8_lossy(&output.stdout))
@@ -1718,7 +1744,8 @@ fn parse_antigravity_models(output: &str) -> Vec<ProviderModel> {
 fn discover_grok_models(binary: &Path) -> Vec<ProviderModel> {
     let mut command = crate::command_env::command(binary);
     let command = command.arg("models");
-    let Ok(output) = command.output() else {
+    let Some(output) = capture_catalog_listing(command, Instant::now() + CLI_CATALOG_TIMEOUT)
+    else {
         return Vec::new();
     };
     let combined = format!(
@@ -1868,21 +1895,25 @@ fn parse_grok_models_cache(bytes: &[u8]) -> HashMap<String, GrokCachedEfforts> {
 /// catalog itself; it omits the configured default, so the human-readable
 /// listing supplies that single field.
 fn discover_kimi_models(binary: &Path) -> Vec<ProviderModel> {
+    let deadline = Instant::now() + CLI_CATALOG_TIMEOUT;
     let mut command = crate::command_env::command(binary);
     let command = command.args(["provider", "list", "--json"]);
-    let Ok(output) = command.output() else {
+    let Some(output) = capture_catalog_listing(command, deadline) else {
         return Vec::new();
     };
     let Ok(catalog) = serde_json::from_slice::<Value>(&output.stdout) else {
         return Vec::new();
     };
-    parse_kimi_models(&catalog, discover_kimi_default_model(binary).as_deref())
+    parse_kimi_models(
+        &catalog,
+        discover_kimi_default_model(binary, deadline).as_deref(),
+    )
 }
 
-fn discover_kimi_default_model(binary: &Path) -> Option<String> {
+fn discover_kimi_default_model(binary: &Path, deadline: Instant) -> Option<String> {
     let mut command = crate::command_env::command(binary);
     let command = command.args(["provider", "list"]);
-    let output = command.output().ok()?;
+    let output = capture_catalog_listing(command, deadline)?;
     parse_kimi_default_model(&String::from_utf8_lossy(&output.stdout))
 }
 
@@ -2174,11 +2205,8 @@ fn pi_reasoning_options(dialect: PiDialect, model: &Value) -> Vec<ProviderModelO
 
 fn discover_codex_models(binary: &Path) -> Vec<ProviderModel> {
     let mut command = crate::command_env::command(binary);
-    let command = command
-        .args(["app-server", "--listen", "stdio://"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+    command.args(["app-server", "--listen", "stdio://"]);
+    // The provider launcher supplies the stdio pipes.
     let Ok(mut child) = crate::sandbox::spawn(command.command_ref(), None) else {
         return Vec::new();
     };
@@ -2190,12 +2218,10 @@ fn discover_codex_models(binary: &Path) -> Vec<ProviderModel> {
         let _ = child.kill();
         return Vec::new();
     };
-    let Some(stderr) = child.stderr.take() else {
-        let _ = child.kill();
-        return Vec::new();
-    };
-    let stderr_reader = std::thread::spawn(move || {
-        let _ = std::io::copy(&mut std::io::BufReader::new(stderr), &mut std::io::sink());
+    let stderr_reader = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+        })
     });
     let (tx, rx) = mpsc::channel();
     let reader = std::thread::spawn(move || {
@@ -2254,10 +2280,15 @@ fn discover_codex_models(binary: &Path) -> Vec<ProviderModel> {
             break;
         }
     }
+    // Close input before killing the launcher. On Windows an npm shim can
+    // exit while its Codex child still holds the output pipes open.
+    drop(stdin);
     let _ = child.kill();
     let _ = child.wait();
     let _ = reader.join();
-    let _ = stderr_reader.join();
+    if let Some(stderr_reader) = stderr_reader {
+        let _ = stderr_reader.join();
+    }
     models
 }
 
@@ -3579,6 +3610,33 @@ printf '%s\n' '{"type":"control_response","response":{"request_id":"waku-initial
             Some("kimi-code/k3")
         );
         assert!(parse_kimi_default_model("no default here").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_rpc_discovery_returns_models_from_the_app_server() {
+        let binary = write_fake_model_cli(
+            "codex",
+            r#"#!/bin/sh
+printf '%s\n' 'Codex App Server started' >&2
+while IFS= read -r request; do
+  case "$request" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"id":0,"result":{}}'
+      ;;
+    *'"method":"model/list"'*)
+      printf '%s\n' '{"id":1,"result":{"data":[{"model":"test-codex-model","displayName":"Test Codex Model"}]}}'
+      ;;
+  esac
+done
+"#,
+        );
+
+        let models = discover_codex_models(&binary);
+        let _ = std::fs::remove_file(binary);
+
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "test-codex-model");
     }
 
     #[test]

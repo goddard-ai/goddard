@@ -142,7 +142,11 @@ impl Waku {
         cx.notify();
     }
 
-    pub(super) fn render_send_file_dialog(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_send_file_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let dialog = self.send_file_dialog.as_ref()?;
         let theme = Theme::current(cx);
         let weak = cx.entity().downgrade();
@@ -166,7 +170,14 @@ impl Waku {
             weak.clone(),
             &theme,
             |waku, cx| waku.confirm_send_file_dialog(cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &ConfirmSendFileDialog,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
         let cancel_row = render_send_file_action_row(
             "send-file-dialog-cancel",
             &dialog.cancel_focus,
@@ -175,7 +186,14 @@ impl Waku {
             weak.clone(),
             &theme,
             |waku, cx| waku.close_send_file_dialog(cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &DismissSendFileDialog,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
 
         let card = div()
             .id("send-file-dialog-card")

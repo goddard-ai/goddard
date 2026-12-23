@@ -217,6 +217,9 @@ host gate. Provider executables/resources must remain available at trusted
 launch paths; only the runtime executable is copied into the immutable artifact
 store here. No frozen-snapshot requirement was expanded to include Nightly.
 
-Dispatch/initialization RPC waits are bounded but synchronous. A native provider
-stall can delay host controls by those waits; a control-latency bound under stall
-is not qualified here. The legacy provider-stall investigation is untouched.
+The IPC host releases its state lock while the adapter waits on dispatch or
+cancellation. Emergency stops can fence that session and stop unrelated
+sessions during the wait. The active session stays stopping until its
+adapter returns and termination is confirmed. Provider initialization and
+termination remain synchronous under the host lock. Controller commands,
+control transfer and drain still serialize with an in-flight command.

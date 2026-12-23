@@ -96,6 +96,10 @@ pub(super) fn preserve_task_view_projection(existing: &AgentSession, incoming: &
             .messages
             .iter()
             .find(|message| message.turn_id == Some(turn.id) && message.role == MessageRole::User)
+        && !existing
+            .queued_messages
+            .iter()
+            .any(|queued| queued.durable && queued.id == prompt.id)
     {
         turns.push(turn.clone());
         messages.push(prompt.clone());
@@ -316,7 +320,8 @@ pub(super) fn merge_session_list_columns(
     existing.pinned_at = incoming.pinned_at;
     existing.dormant_at = incoming.dormant_at;
     existing.dormant_exempt_until = incoming.dormant_exempt_until;
-    existing.landed_at = incoming.landed_at;
+    existing.landed_at = existing.landed_at.or(incoming.landed_at);
+    existing.work_activity = existing.work_activity.max(incoming.work_activity);
     // Set once at creation and never mutated, but a skeleton merge should
     // still carry it: the daemon's cascade reads it without hydrating.
     existing.side_chat_of = incoming.side_chat_of;
@@ -331,6 +336,7 @@ pub(super) fn merge_session_list_columns(
 }
 
 pub(super) fn merge_stale_session_metadata(existing: &mut AgentSession, incoming: AgentSession) {
+    existing.work_activity = existing.work_activity.max(incoming.work_activity);
     let revision = existing.metadata_revision.max(incoming.metadata_revision);
     let configuration = waku_protocol::task_metadata::TaskMetadataEdit::capture(
         waku_protocol::task_metadata::TaskMetadataField::Configuration,
@@ -371,7 +377,7 @@ pub(super) fn merge_stale_session_metadata(existing: &mut AgentSession, incoming
         existing.pinned_at = incoming.pinned_at;
         existing.dormant_at = incoming.dormant_at;
         existing.dormant_exempt_until = incoming.dormant_exempt_until;
-        existing.landed_at = incoming.landed_at;
+        existing.landed_at = existing.landed_at.or(incoming.landed_at);
     }
     // The stamp is monotonic; a client's older copy must not clear it.
     existing.boss_managed |= incoming.boss_managed;
@@ -391,6 +397,7 @@ pub(super) fn merge_stale_session_metadata(existing: &mut AgentSession, incoming
         // daemon-owned either way.
         existing.queued_messages.retain(|queued| {
             queued.is_agent_owned()
+                || queued.durable
                 || incoming
                     .queued_messages
                     .iter()
@@ -401,7 +408,7 @@ pub(super) fn merge_stale_session_metadata(existing: &mut AgentSession, incoming
         // Client saves never create daemon-owned entries: a mirrored agent
         // prompt absent from the daemon's copy was delivered or cancelled,
         // and re-adding it would resurrect — then re-deliver — the prompt.
-        if queued.is_agent_owned() {
+        if queued.is_agent_owned() || queued.durable {
             continue;
         }
         if !existing
@@ -417,21 +424,43 @@ pub(super) fn merge_stale_session_metadata(existing: &mut AgentSession, incoming
 }
 
 /// Client saves never mutate the daemon-owned slice of a follow-up queue:
-/// `existing` entries are the truth, `incoming` agent entries are only
+/// `existing` entries are the truth, `incoming` copies are only
 /// echoes of them. Union them back before the wholesale replace so a
 /// projection written before a mirror arrived cannot erase a parked prompt.
 pub(super) fn preserve_daemon_queued_messages(
     existing: &AgentSession,
     incoming: &mut AgentSession,
 ) {
+    let queued_ids: HashSet<_> = existing
+        .queued_messages
+        .iter()
+        .filter(|queued| queued.durable)
+        .map(|queued| queued.id)
+        .collect();
+    if !queued_ids.is_empty() {
+        // A transcript save cannot turn a provisional prompt into a send.
+        if let Some(turn_id) = incoming.messages.iter().find_map(|message| {
+            if queued_ids.contains(&message.id) {
+                message.turn_id
+            } else {
+                None
+            }
+        }) {
+            incoming.unwind_unstarted_turn(turn_id);
+            incoming.status = existing.status;
+        }
+        incoming
+            .messages
+            .retain(|message| !queued_ids.contains(&message.id));
+    }
     incoming
         .queued_messages
-        .retain(|queued| !queued.is_agent_owned());
+        .retain(|queued| !queued.is_agent_owned() && !queued.durable);
     incoming.queued_messages.extend(
         existing
             .queued_messages
             .iter()
-            .filter(|queued| queued.is_agent_owned())
+            .filter(|queued| queued.is_agent_owned() || queued.durable)
             .cloned(),
     );
     incoming

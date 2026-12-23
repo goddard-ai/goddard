@@ -140,6 +140,12 @@ fn readonly_argv(words: &[String]) -> bool {
     matches!(
         path.as_slice(),
         [] | ["help" | "schema" | "read" | "search" | "map" | "models", ..]
+            | ["workspace"]
+            | [
+                "workspace",
+                "files" | "grep" | "read" | "status" | "diff",
+                ..
+            ]
             | ["history", "search", ..]
             | ["resource", "status", ..]
             | ["command", "list", ..]
@@ -189,6 +195,11 @@ mod tests {
             "goddard-agent search 'retry logic'",
             "goddard-agent history search --text 'old work'",
             "goddard-agent map --text 'callers?'",
+            "goddard-agent workspace files --glob '*.rs'",
+            "goddard-agent workspace grep 'request_permission' --path crates",
+            "goddard-agent workspace read src/app.rs --lines 40-100",
+            "goddard-agent workspace status",
+            "goddard-agent workspace diff --path src/app.rs",
             "goddard-agent boss view outcomes",
             "goddard-agent boss projects resolve --name goddard",
             "goddard-agent memory scan 'auth'",
@@ -230,6 +241,8 @@ mod tests {
             "goddard-agent read $(touch /tmp/pwn)",
             "goddard-agent read \"`touch /tmp/pwn`\"",
             "goddard-agent read | sh",
+            "goddard-agent workspace grep text > file",
+            "goddard-agent workspace run tool",
             "echo goddard-agent read",
             "sh -c 'goddard-agent read'",
             "goddard-agent read &",

@@ -164,6 +164,11 @@ sandbox_default_enabled: boolean,
  */
 wireframes_experiment_enabled: boolean,
 /**
+ * Keep eligible local Codex tasks running across daemon restarts.
+ * Off by default even in development builds.
+ */
+stable_runtime_experiment_enabled: boolean,
+/**
  * Seconds a settled provider runtime may sit idle before the daemon
  * reclaims it. `None` keeps the built-in default (30 minutes); `0`
  * disables eviction. A reclaimed runtime restarts lazily from the

@@ -1457,6 +1457,10 @@ pub struct QueuedMessage {
     /// field existed — those are all composer-owned, so `User` is default.
     #[serde(default, skip_serializing_if = "QueuedMessageSource::is_user")]
     pub source: QueuedMessageSource,
+    /// Visible desktop follow-up committed by a queue mutation. Transcript
+    /// saves carry a projection of this entry and cannot change it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub durable: bool,
     pub created_at: u64,
 }
 
@@ -1479,6 +1483,7 @@ impl QueuedMessage {
             report_trigger: None,
             outcome_reminder: Vec::new(),
             source: QueuedMessageSource::User,
+            durable: false,
             created_at: unix_time(),
         }
     }
@@ -1817,6 +1822,26 @@ impl SessionPlanning {
     }
 }
 
+/// The latest turn start, accepted steer, or landing activity for a task.
+/// A turn finishing does not supersede a landing that happened inside it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize, TS)]
+pub struct TaskWorkActivity {
+    #[ts(type = "number")]
+    at: u64,
+    landed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    land_conflict: Option<LandConflictActivity>,
+}
+
+/// A stopped landing stays marked through the next turn so handing the
+/// conflict to the agent preserves its sidebar indicator.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum LandConflictActivity {
+    Pending,
+    Resolving,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 pub struct AgentSession {
     pub id: Uuid,
@@ -1871,14 +1896,18 @@ pub struct AgentSession {
     /// removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side_chat_of: Option<Uuid>,
+    /// The first task in this task's agent-spawned group. Copied from the
+    /// spawning task so descendants stay together if an ancestor is removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_group_root: Option<Uuid>,
     pub provider: ProviderKind,
     /// Older Antigravity tasks ran in the desktop terminal. New tasks use ACP.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub antigravity_acp: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// A same-provider model change to note after this session's next visible
-    /// user prompt. Kept pending so choosing a model alone doesn't add a row.
+    /// A same-provider model change to note on the next visible prompt or
+    /// empty-composer continuation. Choosing a model alone doesn't add a row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_model_switch: Option<PendingModelSwitch>,
     pub runtime_mode: RuntimeMode,
@@ -1967,6 +1996,8 @@ pub struct AgentSession {
     /// `None` while the session's work has not been landed through the app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_activity: Option<TaskWorkActivity>,
     /// Incognito sessions are held in memory only: the daemon never writes
     /// them to its store, never injects project memory, and never feeds them
     /// to distillation. The flag is fixed at creation — a session that has
@@ -2136,6 +2167,7 @@ impl AgentSession {
             friend_peer_name: None,
             workspace_move: None,
             side_chat_of: None,
+            spawn_group_root: None,
             provider,
             antigravity_acp: provider == ProviderKind::Antigravity,
             model: None,
@@ -2163,6 +2195,7 @@ impl AgentSession {
             dormant_exempt_until: None,
             quarantined: false,
             landed_at: None,
+            work_activity: None,
             incognito: false,
             agent_rename_allowed: false,
             boss_managed: false,
@@ -2210,6 +2243,7 @@ impl AgentSession {
             // List consumers need the link: it is how they know to keep the
             // row out of the task list.
             side_chat_of: self.side_chat_of,
+            spawn_group_root: self.spawn_group_root,
             provider: self.provider,
             antigravity_acp: self.antigravity_acp,
             model: self.model.clone(),
@@ -2238,6 +2272,7 @@ impl AgentSession {
             dormant_exempt_until: self.dormant_exempt_until,
             quarantined: self.quarantined,
             landed_at: self.landed_at,
+            work_activity: self.work_activity,
             // A list column: the sidebar and drafts list badge incognito rows.
             incognito: self.incognito,
             agent_rename_allowed: self.agent_rename_allowed,
@@ -2540,6 +2575,56 @@ impl AgentSession {
             .last()
             .map(|turn| turn.completed_at.unwrap_or(turn.started_at))
             .filter(|_| self.has_started());
+    }
+
+    pub fn last_work_landed(&self) -> bool {
+        self.last_work_landed_at_ms().is_some()
+    }
+
+    /// Timestamp in milliseconds when the latest work activity was a landing.
+    pub fn last_work_landed_at_ms(&self) -> Option<u64> {
+        self.work_activity
+            .filter(|activity| activity.landed)
+            .map(|activity| activity.at)
+    }
+
+    pub fn last_work_hit_land_conflict(&self) -> bool {
+        self.work_activity
+            .is_some_and(|activity| activity.land_conflict.is_some())
+    }
+
+    pub fn record_landing(&mut self) {
+        self.record_work_activity(true, None);
+    }
+
+    pub fn record_land_conflict(&mut self) {
+        self.record_work_activity(false, Some(LandConflictActivity::Pending));
+    }
+
+    fn record_turn_started(&mut self) {
+        let land_conflict = match self.work_activity.and_then(|activity| activity.land_conflict) {
+            Some(LandConflictActivity::Pending) => Some(LandConflictActivity::Resolving),
+            _ => None,
+        };
+        self.record_work_activity(false, land_conflict);
+    }
+
+    pub fn record_steer_accepted(&mut self) {
+        if !self.last_work_hit_land_conflict() {
+            self.record_work_activity(false, None);
+        }
+    }
+
+    fn record_work_activity(&mut self, landed: bool, land_conflict: Option<LandConflictActivity>) {
+        let at = unix_time_millis();
+        let at = self
+            .work_activity
+            .map_or(at, |previous| at.max(previous.at.saturating_add(1)));
+        self.work_activity = Some(TaskWorkActivity {
+            at,
+            landed,
+            land_conflict,
+        });
     }
 
     pub fn uses_antigravity_terminal(&self) -> bool {
@@ -2963,7 +3048,9 @@ impl AgentSession {
         attachments: Vec<MessageAttachment>,
         atoms: Vec<MessageAtom>,
     ) -> Uuid {
-        self.begin_turn_inner(prompt, display_content, attachments, atoms, false)
+        let turn_id = self.begin_turn_inner(prompt, display_content, attachments, atoms, false);
+        self.show_pending_model_switch();
+        turn_id
     }
 
     /// Begin a turn whose prompt is provider-facing only — the internal
@@ -2972,6 +3059,20 @@ impl AgentSession {
     /// no transcript row renders it.
     pub fn begin_hidden_turn(&mut self, prompt: impl Into<String>) -> Uuid {
         self.begin_turn_inner(prompt, None, Vec::new(), Vec::new(), true)
+    }
+
+    /// Begin an empty-composer continuation and show a pending model change
+    /// when the continuation's settings select that model.
+    pub fn begin_resumed_turn(&mut self, prompt: impl Into<String>, model: Option<&str>) -> Uuid {
+        let turn_id = self.begin_hidden_turn(prompt);
+        if self
+            .pending_model_switch
+            .as_ref()
+            .is_some_and(|switch| model == Some(switch.to.as_str()))
+        {
+            self.show_pending_model_switch();
+        }
+        turn_id
     }
 
     fn begin_turn_inner(
@@ -2983,6 +3084,7 @@ impl AgentSession {
         hidden: bool,
     ) -> Uuid {
         // A draft can switch to Antigravity before its first turn.
+        self.record_turn_started();
         self.antigravity_acp |= self.provider == ProviderKind::Antigravity;
         let id = Uuid::new_v4();
         let now = unix_time();
@@ -3005,7 +3107,12 @@ impl AgentSession {
         );
         prompt.hidden = hidden;
         self.messages.push(prompt);
-        if !hidden && let Some(switch) = self.pending_model_switch.take() {
+        self.last_reply_at = Some(now);
+        id
+    }
+
+    fn show_pending_model_switch(&mut self) {
+        if let Some(switch) = self.pending_model_switch.take() {
             self.push_notice_message(
                 MessageRole::System,
                 tr!(
@@ -3018,8 +3125,6 @@ impl AgentSession {
                 },
             );
         }
-        self.last_reply_at = Some(now);
-        id
     }
 
     /// Begin a turn the provider runs on its own — Codex goal continuation
@@ -3029,6 +3134,7 @@ impl AgentSession {
     /// start report marks it via [`Self::mark_active_turn_provider_started`],
     /// and an unconfirmed one can be unwound if the pursuit never begins.
     pub fn begin_provider_turn(&mut self) -> Uuid {
+        self.record_turn_started();
         let id = Uuid::new_v4();
         let now = unix_time();
         self.turns.push(AgentTurn {
@@ -3157,6 +3263,7 @@ impl AgentSession {
         self.status = SessionStatus::Connecting;
         self.last_reply_at = Some(now);
         self.updated_at = now;
+        self.record_turn_started();
         true
     }
 
@@ -3297,6 +3404,27 @@ impl AgentSession {
             turn.interruption = Some(who);
         }
         Some(finished)
+    }
+
+    pub fn active_turn_has_boss_action(&self) -> bool {
+        let Some(turn) = self.active_turn_id() else {
+            return false;
+        };
+        self.transcript_blocks
+            .iter()
+            .rev()
+            .take_while(|block| block.turn_id == Some(turn))
+            .flat_map(|block| &block.activities)
+            .any(|item| item.tool_name.as_deref() == Some(BOSS_SUMMON_TOOL_NAME))
+            || self
+                .messages
+                .iter()
+                .rev()
+                .take_while(|message| message.turn_id.is_none() || message.turn_id == Some(turn))
+                .any(|message| {
+                    message.turn_id == Some(turn)
+                        && matches!(message.notice, Some(TranscriptNotice::BossDecision { .. }))
+                })
     }
 
     pub fn push_message(&mut self, role: MessageRole, content: impl Into<String>) -> Uuid {
@@ -3441,6 +3569,7 @@ impl AgentSession {
 
         let mut fork = self.clone();
         fork.truncate_after_turn(turn_count);
+        fork.work_activity = None;
         let fork_id = Uuid::new_v4();
         let turn_ids = fork
             .turns
@@ -3470,6 +3599,7 @@ impl AgentSession {
         fork.agent_rename_allowed = false;
         // The fork is the user's ordinary task, whatever its source was.
         fork.boss_managed = false;
+        fork.spawn_group_root = None;
         fork.auto_title = Some(fork_title.to_owned());
         fork.auto_title_is_prompt = false;
         fork.status = SessionStatus::Idle;
@@ -3562,6 +3692,18 @@ pub struct MessageAttachment {
     tag = "type"
 )]
 pub enum TranscriptNotice {
+    /// A settled answer delivered directly to Boss chat without prompting its provider.
+    BossAnswer { prompt: Uuid, excerpt: String },
+    /// An outcome transition delivered to the transcript only.
+    BossOutcomeCompleted { outcome: Uuid },
+    /// A stopped Actor's worktree has outstanding changes.
+    BossNeedsHandoff {
+        employee: Uuid,
+        project: String,
+        outcome: Option<String>,
+    },
+    /// An instruction that Boss sent in response to an Actor's blocker.
+    BossDecision { employee: Uuid, blocker: String },
     /// The workspace's commits were landed on `base` — rebase-or-merge
     /// integration plus a base fast-forward. `commits` is newest-first and
     /// may be capped shorter than `ahead`, the true total.
@@ -3660,8 +3802,8 @@ pub enum TranscriptNoticeStatus {
     ModelSwitched,
 }
 
-/// Model IDs staged at selection time and added to the transcript only when
-/// the user submits the next visible prompt.
+/// Model IDs staged at selection time and shown with the next visible
+/// prompt or empty-composer continuation.
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 pub struct PendingModelSwitch {
     pub from: String,
@@ -3829,6 +3971,8 @@ pub const BOSS_SUMMON_TOOL_NAME: &str = "boss_summon";
 #[serde(rename_all = "camelCase")]
 pub struct BossSummonCard {
     pub session_id: Uuid,
+    #[serde(default)]
+    pub work_goal: crate::boss::EmployeeGoal,
     pub name: String,
     pub avatar_seed: String,
     #[serde(default = "crate::boss::legacy_avatar_style")]
@@ -3848,6 +3992,7 @@ impl BossSummonCard {
         if let Ok(session_id) = Uuid::parse_str(arguments) {
             return Some(Self {
                 session_id,
+                work_goal: Default::default(),
                 name: String::new(),
                 avatar_seed: session_id.to_string(),
                 avatar_style: crate::boss::legacy_avatar_style(),
@@ -4206,6 +4351,8 @@ impl ReportTrigger {
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 pub struct Message {
     pub id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_item_id: Option<String>,
     #[serde(default)]
     pub turn_id: Option<Uuid>,
     pub role: MessageRole,
@@ -4263,6 +4410,7 @@ impl Message {
         Self {
             id: Uuid::new_v4(),
             turn_id: None,
+            provider_item_id: None,
             role,
             content: content.into(),
             notice: None,
@@ -4796,8 +4944,19 @@ pub enum SandboxSetupStatus {
     Ready,
 }
 
+/// An incremental chunk, or the authoritative full text at item completion.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TextItem {
+    pub id: String,
+    pub text: String,
+    pub complete: bool,
+}
+
 #[derive(Clone, Debug)]
 pub enum DriverEvent {
+    TextItem(TextItem),
+    /// A daemon-authored transcript message independent of any running turn.
+    TranscriptMessage(Box<Message>),
     /// Daemon-assigned identity for an autonomous provider turn.
     TaskTurnStarted(AgentTurn),
     /// Connection-local canonical projection at a task-view handoff. Providers
@@ -5442,6 +5601,11 @@ pub struct ActivityItem {
 }
 
 impl ActivityItem {
+    /// A session-wide integration status can change between turns.
+    pub fn mcp_status_server(&self) -> Option<&str> {
+        self.source_id.as_deref()?.strip_prefix("codex-mcp-status:")
+    }
+
     pub fn new(
         source_id: Option<String>,
         kind: ActivityKind,
@@ -6963,6 +7127,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn land_conflict_marker_survives_the_resolution_turn() {
+        let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+        session.begin_turn("Prepare the change");
+        session.finish_active_turn(TurnStatus::Completed);
+        session.record_land_conflict();
+
+        assert!(session.list_projection().last_work_hit_land_conflict());
+        assert!(!session.last_work_landed());
+        session.begin_turn("Resolve the conflicts and finish landing");
+        session.record_steer_accepted();
+        assert!(session.list_projection().last_work_hit_land_conflict());
+        session.finish_active_turn(TurnStatus::Completed);
+        assert!(session.last_work_hit_land_conflict());
+
+        let stored = serde_json::to_string(&session).unwrap();
+        let mut session: AgentSession = serde_json::from_str(&stored).unwrap();
+        assert!(session.list_projection().last_work_hit_land_conflict());
+
+        session.begin_turn("Start new work");
+        assert!(!session.last_work_hit_land_conflict());
+    }
+
+    #[test]
     fn reply_reference_context_belongs_to_the_opening_prompt() {
         let context = ReferenceContext {
             project_root: "/employee-project".into(),
@@ -7031,6 +7218,7 @@ mod tests {
     fn summon_card_arguments_parse_both_payload_shapes() {
         let session_id = Uuid::new_v4();
         let card = BossSummonCard {
+            work_goal: Default::default(),
             session_id,
             name: "Alden".into(),
             avatar_seed: "seed-1".into(),
@@ -8462,6 +8650,7 @@ mod tests {
     fn response_fork_is_a_distinct_idle_session_through_the_selected_turn() {
         let project = Project::from_path(PathBuf::from("/tmp/waku"));
         let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.spawn_group_root = Some(Uuid::new_v4());
 
         let first_turn = session.begin_turn("first");
         let first_message = session.push_message(MessageRole::Assistant, "first answer");
@@ -8481,6 +8670,7 @@ mod tests {
             .unwrap();
 
         assert_ne!(fork.id, session.id);
+        assert_eq!(fork.spawn_group_root, None);
         assert_eq!(fork.title, AgentSession::DEFAULT_TITLE);
         assert_eq!(fork.auto_title.as_deref(), Some("New task (2)"));
         assert_eq!(fork.status, SessionStatus::Idle);
@@ -8690,6 +8880,44 @@ mod tests {
             None,
         ));
         assert_eq!(session.messages.last().unwrap().visible_content(), prompt);
+    }
+
+    #[test]
+    fn empty_resume_shows_the_pending_model_switch_once() {
+        let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+        session.begin_turn("Start the task");
+        session.finish_active_turn(TurnStatus::Interrupted);
+        session.pending_model_switch = Some(PendingModelSwitch {
+            from: "gpt-5".into(),
+            to: "gpt-5-mini".into(),
+        });
+        session.begin_hidden_turn("Check the active goal again");
+        session.finish_active_turn(TurnStatus::Interrupted);
+        assert!(session.pending_model_switch.is_some());
+
+        let continuation = "Continue the current task if able.";
+        session.begin_resumed_turn(continuation, Some("gpt-5"));
+        session.finish_active_turn(TurnStatus::Interrupted);
+        assert!(session.pending_model_switch.is_some());
+
+        let resumed_turn = session.begin_resumed_turn(continuation, Some("gpt-5-mini"));
+        let [prompt, notice] = &session.messages[3..] else {
+            panic!("the continuation should add a hidden prompt and a model switch notice");
+        };
+        assert!(prompt.hidden);
+        assert!(!notice.hidden);
+        assert_eq!(notice.turn_id, Some(resumed_turn));
+        assert!(matches!(
+            notice.notice,
+            Some(TranscriptNotice::Status {
+                kind: TranscriptNoticeStatus::ModelSwitched,
+            })
+        ));
+        assert!(session.pending_model_switch.is_none());
+
+        session.finish_active_turn(TurnStatus::Completed);
+        session.begin_turn("Next prompt");
+        assert_eq!(session.messages.len(), 6);
     }
 
     #[test]
@@ -9264,6 +9492,7 @@ mod tests {
         let project = Project::from_path(PathBuf::from("/tmp/waku"));
         let mut session = AgentSession::new(project.id, ProviderKind::Codex);
         session.title = "Visible title".into();
+        session.spawn_group_root = Some(Uuid::new_v4());
         session.model = Some("gpt-5".into());
         session.status = SessionStatus::Working;
         session.workspace = SessionWorkspace::Worktree {
@@ -9297,6 +9526,7 @@ mod tests {
         let projection = session.list_projection();
 
         assert_eq!(projection.id, session.id);
+        assert_eq!(projection.spawn_group_root, session.spawn_group_root);
         assert_eq!(projection.title, "Visible title");
         assert_eq!(projection.model.as_deref(), Some("gpt-5"));
         assert_eq!(projection.status, SessionStatus::Working);

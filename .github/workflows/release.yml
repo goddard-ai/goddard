@@ -8,17 +8,22 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      revision:
+        description: Commit SHA on main (defaults to the selected main commit)
+        type: string
+      platform:
+        description: Platform to build
+        type: choice
+        options: [all, macos, linux, windows]
+        default: all
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}
-  cancel-in-progress: false
-
 env:
-  RELEASE_SHA: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
   RUSTC_WRAPPER: sccache
   # sccache storage lives in the goddard-ci-cache R2 bucket: GitHub's
   # 10 GiB Actions cache cap was evicting entries between runs.
@@ -32,8 +37,9 @@ env:
 jobs:
   version:
     if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.pull_request.merged == true &&
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && github.event.pull_request.merged == true &&
        github.event.pull_request.head.ref == 'release/next' &&
        github.event.pull_request.head.repo.full_name == github.repository)
     name: Resolve version
@@ -41,57 +47,42 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.resolve.outputs.version }}
-      tag: ${{ steps.resolve.outputs.tag }}
-      published: ${{ steps.published.outputs.published }}
+      sha: ${{ steps.resolve.outputs.sha }}
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ env.RELEASE_SHA }}
+          ref: main
+          fetch-depth: 0
 
-      - name: Resolve version from Cargo.toml
+      - name: Resolve release commit and version
         id: resolve
+        env:
+          RELEASE_REF: ${{ inputs.revision || github.event.pull_request.merge_commit_sha || github.sha }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          if [ -z "$version" ]; then
-            echo "::error::No version found in Cargo.toml"
+          [[ "$RELEASE_REF" =~ ^[a-f0-9]{40}$ ]]
+          sha=$(git rev-parse --verify "$RELEASE_REF^{commit}")
+          git merge-base --is-ancestor "$sha" HEAD
+          version=$(git show "$sha:Cargo.toml" | sed -n 's/^version = "\([^"]*\)".*/\1/p' | head -1)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == push && "$RELEASE_TAG" != "v$version" ]]; then
+            echo "::error::Tag $RELEASE_TAG does not match Cargo.toml version $version"
             exit 1
           fi
-          # Cargo.toml is the source of truth. A tag push must agree with it;
-          # a manual run has no tag and simply releases what Cargo.toml says.
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            tag="${GITHUB_REF_NAME#v}"
-            if [ "$tag" != "$version" ]; then
-              echo "::error::Tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${version}"
-              exit 1
-            fi
-          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=v$version" >> "$GITHUB_OUTPUT"
-          echo "Releasing $version as v$version"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          jq -n --arg version "$version" --arg sha "$sha" '{version: $version, sha: $sha}' > release.json
 
-      # A published release for this version is already the finished product,
-      # so rebuilding it would burn 90 minutes and could replace artifacts
-      # people have downloaded. A leftover draft is this workflow's own
-      # output, so it does not count and gets overwritten as before.
-      - name: Look for an existing published release
-        id: published
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.resolve.outputs.tag }}
-        run: |
-          draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --json isDraft --jq .isDraft 2>/dev/null) || draft=missing
-          if [ "$draft" = false ]; then
-            echo "published=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::$TAG is already published; skipping this run"
-          else
-            echo "published=false" >> "$GITHUB_OUTPUT"
-          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-metadata
+          path: release.json
+          if-no-files-found: error
 
   linux-x86_64:
     name: Linux x86_64
     needs: version
-    if: needs.version.outputs.published != 'true'
+    if: inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'linux'
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     env:
@@ -102,7 +93,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ env.RELEASE_SHA }}
+          ref: ${{ needs.version.outputs.sha }}
 
       - uses: oven-sh/setup-bun@v2
 
@@ -144,6 +135,9 @@ jobs:
           restore-keys: |
             ubuntu-22.04-rust-1.96.0-cargo-
 
+      - name: Run Rust workspace suite
+        run: cargo test --workspace --locked --no-fail-fast
+
       - name: Bundle
         env:
           GODDARD_POSTHOG_API_KEY: ${{ secrets.WAKU_POSTHOG_API_KEY }}
@@ -170,7 +164,7 @@ jobs:
   linux-arm64:
     name: Linux arm64
     needs: version
-    if: needs.version.outputs.published != 'true'
+    if: inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'linux'
     runs-on: ubuntu-22.04-arm
     timeout-minutes: 90
     env:
@@ -178,7 +172,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ env.RELEASE_SHA }}
+          ref: ${{ needs.version.outputs.sha }}
 
       - uses: oven-sh/setup-bun@v2
 
@@ -241,17 +235,18 @@ jobs:
   windows-x86_64:
     name: Windows x86_64
     needs: version
-    if: needs.version.outputs.published != 'true'
+    if: inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'windows'
     runs-on: windows-latest
     timeout-minutes: 90
     env:
       # rust-lld is a drop-in link.exe bundled in the toolchain — a large
       # single-codegen-unit binary takes link.exe minutes it doesn't take lld.
       RUSTFLAGS: "-C linker=rust-lld"
+      _CL_: '/FI"${{ github.workspace }}/scripts/msvc-espeak-compat.h"'
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ env.RELEASE_SHA }}
+          ref: ${{ needs.version.outputs.sha }}
 
       - name: Install Rust
         run: |
@@ -279,12 +274,18 @@ jobs:
 
       - name: Bundle
         env:
-          _CL_: '/FI"${{ github.workspace }}/scripts/msvc-espeak-compat.h"'
           GODDARD_POSTHOG_API_KEY: ${{ secrets.WAKU_POSTHOG_API_KEY }}
           GODDARD_POSTHOG_HOST: ${{ secrets.WAKU_POSTHOG_HOST }}
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: bun scripts/bundle-windows.ts
+
+      - name: Link the daemon for native readiness tests
+        run: cargo build --locked -p waku-daemon --bin goddard-daemon
+
+      - name: Run native Rust tests
+        shell: bash
+        run: bash scripts/test-native.sh "$RUNNER_OS"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -297,15 +298,16 @@ jobs:
   windows-arm64:
     name: Windows arm64
     needs: version
-    if: needs.version.outputs.published != 'true'
+    if: inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'windows'
     runs-on: windows-11-arm
     timeout-minutes: 90
     env:
       RUSTFLAGS: "-C linker=rust-lld"
+      _CL_: '/FI"${{ github.workspace }}/scripts/msvc-espeak-compat.h"'
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ env.RELEASE_SHA }}
+          ref: ${{ needs.version.outputs.sha }}
 
       - name: Install Rust
         run: |
@@ -333,12 +335,18 @@ jobs:
 
       - name: Bundle
         env:
-          _CL_: '/FI"${{ github.workspace }}/scripts/msvc-espeak-compat.h"'
           GODDARD_POSTHOG_API_KEY: ${{ secrets.WAKU_POSTHOG_API_KEY }}
           GODDARD_POSTHOG_HOST: ${{ secrets.WAKU_POSTHOG_HOST }}
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: bun scripts/bundle-windows.ts
+
+      - name: Link the daemon for native readiness tests
+        run: cargo build --locked -p waku-daemon --bin goddard-daemon
+
+      - name: Run native Rust tests
+        shell: bash
+        run: bash scripts/test-native.sh "$RUNNER_OS"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -351,13 +359,13 @@ jobs:
   macos:
     name: macOS
     needs: version
-    if: needs.version.outputs.published != 'true'
+    if: inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'macos'
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ env.RELEASE_SHA }}
+          ref: ${{ needs.version.outputs.sha }}
 
       - name: Install Rust
         run: |
@@ -417,8 +425,17 @@ jobs:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: bun run release --local
 
+      - name: Check the packaged Sparkle protocol
+        run: >-
+          "${CARGO_TARGET_DIR:-target}/release/Goddard.app/Contents/MacOS/Goddard"
+          --check-sparkle-protocol
+
       - name: Package goddard-daemon
         run: ./scripts/bundle-daemon.sh
+
+      - name: Run native Rust tests
+        shell: bash
+        run: bash scripts/test-native.sh "$RUNNER_OS"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -431,189 +448,3 @@ jobs:
             target/release/goddard-daemon-${{ needs.version.outputs.version }}-aarch64-apple-darwin.tar.gz
             target/release/goddard-daemon-${{ needs.version.outputs.version }}-aarch64-apple-darwin.tar.gz.sha256
           if-no-files-found: error
-
-  draft-release:
-    name: Draft GitHub release
-    needs:
-      [
-        version,
-        linux-x86_64,
-        linux-arm64,
-        windows-x86_64,
-        windows-arm64,
-        macos,
-      ]
-    if: needs.version.outputs.published != 'true'
-    runs-on: ubuntu-latest
-    # Per-asset retries can serialize a few minutes of backoff behind a
-    # single hanging transfer.
-    timeout-minutes: 25
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ env.RELEASE_SHA }}
-
-      - uses: oven-sh/setup-bun@v2
-
-      - uses: actions/download-artifact@v8
-        with:
-          path: artifacts
-          merge-multiple: true
-
-      # upload-artifact keeps each file's path below the common ancestor of
-      # the upload's paths. Every job but macOS uploads only under
-      # target/release/ and flattens cleanly; macOS spans dist/ and
-      # target/release/, so its files download under those directories.
-      # Flatten to the root the globs and appcast scripts below expect.
-      - name: Flatten artifact directories
-        run: find artifacts -mindepth 2 -type f -exec mv -f {} artifacts/ \;
-
-      - name: Write the version pointers
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          # What `install.sh` and the site's Windows download page resolve
-          # "latest" to. In-app updates read the appcasts instead.
-          echo "$VERSION" > artifacts/latest-linux.txt
-          echo "$VERSION" > artifacts/latest-windows.txt
-
-      # Signed here rather than on platform runners: this is the only job that
-      # holds every native artifact, and the signing key stays in one place.
-      - name: Sign the Linux and Windows update feeds
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-        run: |
-          # Merge the latest GitHub-hosted feeds so older releases keep their
-          # entries; a first run simply starts from nothing.
-          for platform in linux windows; do
-            for arch in x86_64 aarch64; do
-              curl -fsSL --max-time 30 \
-                "https://github.com/${{ github.repository }}/releases/latest/download/appcast-$platform-$arch.xml" \
-                -o "artifacts/appcast-$platform-$arch.xml" || true
-            done
-          done
-          bun scripts/appcast-linux.ts artifacts "$VERSION"
-          bun scripts/appcast-windows.ts artifacts "$VERSION"
-
-      - name: Write release notes
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          # shellcheck disable=SC2016
-          bun -e '
-            import { extractReleaseNotes } from "./scripts/changelog.ts";
-            const version = process.env.VERSION;
-            const file = Bun.file("CHANGELOG.md");
-            const notes = (await file.exists())
-              ? extractReleaseNotes(await file.text(), version)
-              : null;
-            // Mobile fragments fold into their own changelog so they stay
-            // out of the desktop updater prompt; the release covers the
-            // whole tag, so the body still carries them under ### Mobile.
-            const mobileFile = Bun.file("CHANGELOG.mobile.md");
-            const mobile = (await mobileFile.exists())
-              ? extractReleaseNotes(await mobileFile.text(), version)
-              : null;
-            const mobileNotes = mobile
-              ? `\n### Mobile\n\n${mobile.replace(/^### /gm, "#### ")}\n`
-              : "";
-            await Bun.write(
-              "release-notes.md",
-              `${notes ?? "See CHANGELOG.md for details."}\n${mobileNotes}`,
-            );
-          '
-
-      # Downloads sit above the changelog and link directly to this release's
-      # GitHub assets. The install.sh URL pins the release tag so the script it
-      # fetches always matches this version.
-      - name: Prepend download links
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-          TAG: ${{ needs.version.outputs.tag }}
-        run: |
-          cat > downloads.md <<EOF
-          ### Downloads
-
-          - **macOS** — [Goddard-${VERSION}.dmg](https://github.com/${{ github.repository }}/releases/download/${TAG}/Goddard-${VERSION}.dmg)
-          - **Windows** — [x64 installer](https://github.com/${{ github.repository }}/releases/download/${TAG}/Goddard-${VERSION}-x86_64-Setup.exe) · [arm64 installer](https://github.com/${{ github.repository }}/releases/download/${TAG}/Goddard-${VERSION}-aarch64-Setup.exe) · [x64 zip](https://github.com/${{ github.repository }}/releases/download/${TAG}/Goddard-${VERSION}-x86_64-pc-windows-msvc.zip) · [arm64 zip](https://github.com/${{ github.repository }}/releases/download/${TAG}/Goddard-${VERSION}-aarch64-pc-windows-msvc.zip)
-          - **Linux** — \`curl -fsSL https://raw.githubusercontent.com/goddard-ai/goddard/${TAG}/install.sh | sh\` · [x64 tarball](https://github.com/${{ github.repository }}/releases/download/${TAG}/Goddard-${VERSION}-x86_64-unknown-linux-gnu.tar.gz) · [arm64 tarball](https://github.com/${{ github.repository }}/releases/download/${TAG}/Goddard-${VERSION}-aarch64-unknown-linux-gnu.tar.gz)
-          EOF
-          cat downloads.md release-notes.md > notes.md
-          mv notes.md release-notes.md
-
-      - name: Draft the release
-        uses: softprops/action-gh-release@v3
-        with:
-          draft: true
-          # Prereleases publish to GitHub only; the one-time R2 compatibility
-          # bridge is run manually for the final stable release.
-          prerelease: ${{ contains(needs.version.outputs.version, '-') }}
-          # A manual run has no tag yet; publishing the draft creates this one
-          # at the commit that was built.
-          tag_name: ${{ needs.version.outputs.tag }}
-          target_commitish: ${{ env.RELEASE_SHA }}
-          name: ${{ needs.version.outputs.tag }}
-          body_path: release-notes.md
-
-      # The action uploads every asset at once and never retries, so one
-      # dropped connection or GitHub 500 fails the job with the other fifteen
-      # assets already in place. `gh release upload` per file keeps the same
-      # overwrite semantics via --clobber but retries only the transfer that
-      # died.
-      - name: Upload release assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.version.outputs.tag }}
-        run: |
-          shopt -s nullglob
-          files=()
-          for pattern in \
-            'artifacts/*.tar.gz' \
-            'artifacts/*.sha256' \
-            'artifacts/*.dmg' \
-            'artifacts/*.md' \
-            'artifacts/*.zip' \
-            'artifacts/*.exe' \
-            'artifacts/appcast.xml' \
-            'artifacts/appcast-linux-*.xml' \
-            'artifacts/appcast-windows-*.xml' \
-            'artifacts/latest-linux.txt' \
-            'artifacts/latest-windows.txt'
-          do
-            # Intentionally unquoted: expand the glob like the action's
-            # `files` list did, so an empty expansion can fail the job the
-            # way `fail_on_unmatched_files` did.
-            # shellcheck disable=SC2206
-            matches=( $pattern )
-            if (( ${#matches[@]} == 0 )); then
-              echo "::error::No files matched: $pattern"
-              exit 1
-            fi
-            files+=("${matches[@]}")
-          done
-
-          upload() {
-            local file=$1
-            for attempt in 1 2 3; do
-              if gh release upload "$TAG" "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
-                return 0
-              fi
-              echo "::warning::Upload of $file failed (attempt $attempt/3)"
-              sleep $((attempt * 15))
-            done
-            return 1
-          }
-
-          pids=()
-          for file in "${files[@]}"; do
-            upload "$file" &
-            pids+=($!)
-          done
-          failed=0
-          for pid in "${pids[@]}"; do
-            wait "$pid" || failed=1
-          done
-          exit $failed

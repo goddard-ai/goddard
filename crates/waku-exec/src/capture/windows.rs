@@ -155,7 +155,7 @@ pub(super) fn wait_for_child(
 }
 
 #[cfg(test)]
-mod tests {
+mod native_tests {
     use super::*;
     use std::io::{Read as _, Write as _};
     use std::process::Stdio;
@@ -164,7 +164,7 @@ mod tests {
 
     const CHILD_MODE: &str = "GODDARD_WINDOWS_CAPTURE_CHILD_MODE";
     const CHILD_PID_FILE: &str = "GODDARD_WINDOWS_CAPTURE_CHILD_PID_FILE";
-    const CHILD_TEST: &str = "capture::windows::tests::child_fixture";
+    const CHILD_TEST: &str = "capture::windows::native_tests::child_fixture";
 
     #[test]
     fn child_fixture() {

@@ -252,6 +252,9 @@ struct Session {
     effective: Option<EffectiveConfig>,
     status: SessionStatus,
     adapter: Option<Box<dyn AdapterHandle>>,
+    /// The dispatching thread temporarily owns the adapter. Intake stays
+    /// queued until its receipt is recorded, just as for a synchronous call.
+    dispatching: bool,
     rx: Option<mpsc::Receiver<ProviderEvent>>,
     /// Index 0 is generation 1. The last entry is the current generation.
     gens: Vec<Generation>,
@@ -311,7 +314,44 @@ impl Session {
                 .map(|r| r.request_id)
                 .collect(),
             claims: g.claims.values().cloned().collect(),
-            adapter_alive: self.adapter.as_ref().is_some_and(|a| a.alive()),
+            adapter_alive: self.dispatching || self.adapter.as_ref().is_some_and(|a| a.alive()),
+        }
+    }
+}
+
+struct Dispatch {
+    command_id: Uuid,
+    target: SessionRef,
+    action: CanonicalAction,
+}
+
+impl Dispatch {
+    fn run(&self, adapter: &mut dyn AdapterHandle) -> CommandDisposition {
+        if let CanonicalAction::CancelTurn { turn_id } = self.action {
+            return match adapter.cancel(turn_id) {
+                CancelOutcome::Confirmed => CommandDisposition::ProviderAccepted,
+                CancelOutcome::NotRunning | CancelOutcome::Failed { .. } => {
+                    CommandDisposition::Terminal {
+                        outcome: TerminalOutcome::Refused,
+                        event_sequence: None,
+                    }
+                }
+                CancelOutcome::Unknown { detail } => CommandDisposition::Uncertain {
+                    stage: UncertainStage::AcceptanceUnknown,
+                    detail,
+                },
+            };
+        }
+        match adapter.dispatch(&self.action) {
+            DispatchOutcome::Accepted => CommandDisposition::ProviderAccepted,
+            DispatchOutcome::Rejected { code, detail } => CommandDisposition::Rejected {
+                code: RejectCode::ProviderRefused,
+                detail: format!("{code}: {detail}"),
+            },
+            DispatchOutcome::Unknown { detail } => CommandDisposition::Uncertain {
+                stage: UncertainStage::AcceptanceUnknown,
+                detail,
+            },
         }
     }
 }
@@ -702,6 +742,42 @@ impl RuntimeHost {
         credential: &str,
         env: ActionEnvelope,
     ) -> Result<CommandReceipt, HostError> {
+        let id = env.command_id;
+        for pending in self.prepare_command(credential, env)? {
+            if let Some((call, mut adapter)) = self.begin_dispatch(pending) {
+                let outcome = call.run(adapter.as_mut());
+                self.finish_dispatch(call, adapter, outcome);
+            }
+        }
+        self.command_result(id)
+    }
+
+    /// The server serializes controller commands, lease transfers and drain.
+    /// Emergency authority can fence any session while a provider is busy.
+    #[cfg(unix)]
+    pub(crate) fn execute_shared(
+        host: &std::sync::Mutex<Self>,
+        credential: &str,
+        env: ActionEnvelope,
+    ) -> Result<CommandReceipt, HostError> {
+        let id = env.command_id;
+        let mut state = host.lock().unwrap();
+        for pending in state.prepare_command(credential, env)? {
+            if let Some((call, mut adapter)) = state.begin_dispatch(pending) {
+                drop(state);
+                let outcome = call.run(adapter.as_mut());
+                state = host.lock().unwrap();
+                state.finish_dispatch(call, adapter, outcome);
+            }
+        }
+        state.command_result(id)
+    }
+
+    fn prepare_command(
+        &mut self,
+        credential: &str,
+        env: ActionEnvelope,
+    ) -> Result<Vec<Uuid>, HostError> {
         self.check_controller(credential)?;
         if env.namespace != self.namespace {
             return Err(HostError::Malformed("wrong runtime namespace".into()));
@@ -723,10 +799,7 @@ impl RuntimeHost {
             if existing.action != env.action || existing.session != env.session {
                 return Err(HostError::PayloadMismatch);
             }
-            return Ok(CommandReceipt {
-                command_id: env.command_id,
-                disposition: existing.disposition.clone(),
-            });
+            return Ok(Vec::new());
         }
         if self.expired.contains(&env.command_id) {
             return Err(HostError::ExpiredWindow(env.command_id));
@@ -779,15 +852,20 @@ impl RuntimeHost {
                 disposition: CommandDisposition::Recorded,
             },
         );
-        self.route(env.command_id);
+        let mut calls = Vec::new();
+        self.route(env.command_id, &mut calls);
+        Ok(calls)
+    }
+
+    fn command_result(&self, command_id: Uuid) -> Result<CommandReceipt, HostError> {
         if !self.persistence_ok {
             return Err(HostError::PersistenceUnavailable);
         }
         Ok(CommandReceipt {
-            command_id: env.command_id,
+            command_id,
             disposition: self
                 .commands
-                .get(&env.command_id)
+                .get(&command_id)
                 .map(|c| c.disposition.clone())
                 .unwrap_or(CommandDisposition::Recorded),
         })
@@ -1451,6 +1529,13 @@ impl RuntimeHost {
     // -- internals -----------------------------------------------------
 
     fn pump_session(&mut self, session_id: Uuid) -> usize {
+        if self
+            .sessions
+            .get(&session_id)
+            .is_some_and(|s| s.dispatching)
+        {
+            return 0;
+        }
         let mut count = 0;
         loop {
             let next = {
@@ -1866,7 +1951,7 @@ impl RuntimeHost {
         });
     }
 
-    fn route(&mut self, command_id: Uuid) {
+    fn route(&mut self, command_id: Uuid, calls: &mut Vec<Uuid>) {
         let (session, action) = match self.commands.get(&command_id) {
             Some(c) => (c.session, c.action.clone()),
             None => return,
@@ -1889,7 +1974,7 @@ impl RuntimeHost {
                     );
                     return;
                 };
-                self.route_session(command_id, target, action)
+                self.route_session(command_id, target, action, calls)
             }
         }
     }
@@ -1973,6 +2058,7 @@ impl RuntimeHost {
                         effective: None,
                         status: SessionStatus::Live,
                         adapter: Some(handle),
+                        dispatching: false,
                         rx: Some(rx),
                         gens: vec![Generation::new(1)],
                     },
@@ -2002,6 +2088,7 @@ impl RuntimeHost {
                         effective: None,
                         status: SessionStatus::Interrupted,
                         adapter: None,
+                        dispatching: false,
                         rx: None,
                         gens: vec![Generation::new(1)],
                     },
@@ -2040,7 +2127,13 @@ impl RuntimeHost {
         Ok(())
     }
 
-    fn route_session(&mut self, command_id: Uuid, target: SessionRef, action: CanonicalAction) {
+    fn route_session(
+        &mut self,
+        command_id: Uuid,
+        target: SessionRef,
+        action: CanonicalAction,
+        calls: &mut Vec<Uuid>,
+    ) {
         let session_id = target.session_id;
         if let Err((code, detail)) = self.session_gate(target) {
             return self.reject(command_id, code, detail);
@@ -2059,7 +2152,7 @@ impl RuntimeHost {
                         .push_back(command_id);
                     return;
                 }
-                self.dispatch(command_id, target, action);
+                calls.push(command_id);
             }
             CanonicalAction::CancelTurn { turn_id } => {
                 let open = self.sessions[&session_id].current().turns.get(&turn_id)
@@ -2094,42 +2187,7 @@ impl RuntimeHost {
                     g.hold = true;
                     g.turns.insert(turn_id, TurnState::Cancelling);
                 }
-                if !self.record_dispatch_attempt(command_id) {
-                    return;
-                }
-                let outcome = self
-                    .sessions
-                    .get_mut(&session_id)
-                    .and_then(|s| s.adapter.as_mut())
-                    .map(|a| a.cancel(turn_id));
-                match outcome {
-                    Some(CancelOutcome::Confirmed) => {
-                        self.set_disposition(command_id, CommandDisposition::ProviderAccepted)
-                    }
-                    Some(CancelOutcome::NotRunning) | Some(CancelOutcome::Failed { .. }) => self
-                        .set_disposition(
-                            command_id,
-                            CommandDisposition::Terminal {
-                                outcome: TerminalOutcome::Refused,
-                                event_sequence: None,
-                            },
-                        ),
-                    Some(CancelOutcome::Unknown { detail }) => self.set_disposition(
-                        command_id,
-                        CommandDisposition::Uncertain {
-                            stage: UncertainStage::AcceptanceUnknown,
-                            detail,
-                        },
-                    ),
-                    None => self.set_disposition(
-                        command_id,
-                        CommandDisposition::Uncertain {
-                            stage: UncertainStage::DispatchUnknown,
-                            detail: "no adapter owns this generation".into(),
-                        },
-                    ),
-                }
-                self.pump();
+                calls.push(command_id);
             }
             CanonicalAction::StopSession => {
                 self.fence_and_terminate(session_id, FenceKind::Stop);
@@ -2165,21 +2223,17 @@ impl RuntimeHost {
                         event_sequence: None,
                     },
                 );
-                for held_id in held {
-                    let pending = self
-                        .commands
-                        .get(&held_id)
-                        .filter(|c| c.disposition == CommandDisposition::DispatchPending)
-                        .map(|c| (c.session, c.action.clone()));
-                    if let Some((Some(t), held_action)) = pending {
-                        self.dispatch(held_id, t, held_action);
-                    }
-                }
+                // Keep just the identities here. Clone each payload only as
+                // it reaches the front of the queue.
+                calls.extend(held.into_iter().filter(|id| {
+                    self.commands
+                        .get(id)
+                        .is_some_and(|c| c.disposition == CommandDisposition::DispatchPending)
+                }));
             }
-            CanonicalAction::ResolveRequest {
-                request_id,
-                resolution,
-            } => self.route_resolve(command_id, target, request_id, resolution),
+            CanonicalAction::ResolveRequest { request_id, .. } => {
+                self.route_resolve(command_id, target, request_id, calls)
+            }
             CanonicalAction::Reconfigure {
                 revision,
                 target: cfg,
@@ -2215,15 +2269,7 @@ impl RuntimeHost {
                     session.requested_revision = revision;
                     session.requested = cfg;
                 }
-                let requested = self.sessions[&session_id].requested.clone();
-                self.dispatch(
-                    command_id,
-                    target,
-                    CanonicalAction::Reconfigure {
-                        revision,
-                        target: requested,
-                    },
-                );
+                calls.push(command_id);
             }
             CanonicalAction::AdmitSession { .. } => unreachable!("handled in route"),
         }
@@ -2234,7 +2280,7 @@ impl RuntimeHost {
         command_id: Uuid,
         target: SessionRef,
         request_id: String,
-        resolution: Value,
+        calls: &mut Vec<Uuid>,
     ) {
         let session_id = target.session_id;
         let blocked = {
@@ -2283,14 +2329,11 @@ impl RuntimeHost {
             let g = session.generation_at_mut(target.generation).unwrap();
             g.pending.get_mut(&request_id).unwrap().answer = AnswerDisposition::Attempted;
         }
-        self.dispatch(
-            command_id,
-            target,
-            CanonicalAction::ResolveRequest {
-                request_id: request_id.clone(),
-                resolution,
-            },
-        );
+        calls.push(command_id);
+    }
+
+    fn finish_resolution(&mut self, command_id: Uuid, target: SessionRef, request_id: String) {
+        let session_id = target.session_id;
         // Dispatch can synchronously pump consumption evidence. Never
         // overwrite that evidence with a guessed post-dispatch disposition.
         if self.sessions[&session_id]
@@ -2349,50 +2392,61 @@ impl RuntimeHost {
         true
     }
 
-    fn dispatch(&mut self, command_id: Uuid, target: SessionRef, action: CanonicalAction) {
-        if !self.record_dispatch_attempt(command_id) {
-            return;
+    fn begin_dispatch(&mut self, command_id: Uuid) -> Option<(Dispatch, Box<dyn AdapterHandle>)> {
+        let command = self.commands.get(&command_id)?;
+        let call = Dispatch {
+            command_id,
+            target: command.session?,
+            action: command.action.clone(),
+        };
+        // A stop may have fenced the generation while the previous held
+        // delivery was in flight. Recheck before contacting the provider.
+        if let Err((code, detail)) = self.session_gate(call.target) {
+            self.reject(call.command_id, code, detail);
+            return None;
         }
-        let outcome = self
-            .sessions
-            .get_mut(&target.session_id)
-            .and_then(|s| s.adapter.as_mut())
-            .map(|a| a.dispatch(&action));
-        match outcome {
-            Some(DispatchOutcome::Accepted) => {
-                self.set_disposition(command_id, CommandDisposition::ProviderAccepted);
+        if !self.record_dispatch_attempt(call.command_id) {
+            if let CanonicalAction::ResolveRequest { request_id, .. } = call.action {
+                self.finish_resolution(call.command_id, call.target, request_id);
             }
-            Some(DispatchOutcome::Rejected { code, detail }) => {
-                self.set_disposition(
-                    command_id,
-                    CommandDisposition::Rejected {
-                        code: RejectCode::ProviderRefused,
-                        detail: format!("{code}: {detail}"),
-                    },
-                );
-            }
-            Some(DispatchOutcome::Unknown { detail }) => {
-                self.set_disposition(
-                    command_id,
-                    CommandDisposition::Uncertain {
-                        stage: UncertainStage::AcceptanceUnknown,
-                        detail,
-                    },
-                );
-            }
-            None => {
-                self.set_disposition(
-                    command_id,
-                    CommandDisposition::Uncertain {
-                        stage: UncertainStage::DispatchUnknown,
-                        detail: "no adapter owns this generation".into(),
-                    },
-                );
-            }
+            return None;
         }
-        // The provider may have emitted synchronously during dispatch;
-        // capture it in order before returning.
+        let session = self.sessions.get_mut(&call.target.session_id).unwrap();
+        let Some(adapter) = session.adapter.take() else {
+            self.set_disposition(
+                call.command_id,
+                CommandDisposition::Uncertain {
+                    stage: UncertainStage::DispatchUnknown,
+                    detail: "no adapter owns this generation".into(),
+                },
+            );
+            return None;
+        };
+        session.dispatching = true;
+        Some((call, adapter))
+    }
+
+    fn finish_dispatch(
+        &mut self,
+        call: Dispatch,
+        adapter: Box<dyn AdapterHandle>,
+        outcome: CommandDisposition,
+    ) {
+        let id = call.target.session_id;
+        let session = self.sessions.get_mut(&id).unwrap();
+        session.dispatching = false;
+        session.adapter = Some(adapter);
+        let fence = session.current().fence;
+        self.set_disposition(call.command_id, outcome);
+        if let Some(fence) = fence {
+            // An emergency stop during this very call already persisted the
+            // fence. Only now can the adapter confirm its termination.
+            self.fence_and_terminate(id, fence);
+        }
         self.pump();
+        if let CanonicalAction::ResolveRequest { request_id, .. } = call.action {
+            self.finish_resolution(call.command_id, call.target, request_id);
+        }
     }
 
     /// Fence first, terminate second. Once the fence is durable no delayed
@@ -2846,6 +2900,7 @@ impl RuntimeHost {
                             effective: None,
                             status: SessionStatus::Live,
                             adapter: None,
+                            dispatching: false,
                             rx: None,
                             gens: vec![Generation::new(*generation)],
                         },

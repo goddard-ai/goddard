@@ -10,8 +10,10 @@ and how to read them together.
 | `errors.jsonl` | `~/.goddard/` | One JSONL record per error toast the app showed — `{at, atLocal, app, kind, message}` where `kind` is `alert` or `failure`, plus a `context` object (`sessionId`, `session`, `provider`, `workingDir`, `daemon`) naming the task on screen when it fired; incognito tasks leave only `provider`. The Diagnostics settings page reads this plus `daemon-recovery.jsonl` and `daemon-panics.jsonl` into one feed |
 | `daemon-stderr.jsonl` | `~/.goddard/` | Redacted stderr from the local managed daemon, one `{atMs, line}` record per line. Common credential assignments, bearer values, and URL userinfo are redacted; home paths become `~`. Lines over 8 KiB are omitted and the file caps at 256 KiB. Review it before sharing: redaction covers known credential formats, not every possible secret |
 | `sidebar-checkout-scans.jsonl` | `~/.goddard/` | Numeric-only scan records: completion time, duration, unique checkout and daemon counts, request/result/failure/timeout counts, and total/max request latency. It records no paths or task data and caps at 256 KiB; correlate its timestamps with `daemon-stats.jsonl` queue-wait samples |
+| `sidebar-peek-frames.jsonl` | `~/.goddard/` | Time from the processed edge-hover event to render start, then from render start through the overlay's first paint. Debug builds record every reveal. Release builds record reveals taking at least 50 ms. The log caps at 256 KiB and contains no paths or task data. |
 | `daemon.recovery` | PostHog event | One recovery episode: `cause` (`unexpected_exit`, `disconnect`, `rebuild`), `outcome` (`recovered`, `unreachable`), `sessionsResumed`, `daemonRssMb`/`childrenRssMb` (pre-restart readings), `exitCode`/`exitSignal`/`exitSignalCode` when a real exit happened, `previousBootClean`. The same record lands in `~/.goddard/daemon-recovery.jsonl` with `atLocal` and `app` added |
 | `daemon.crash` | PostHog event | One OS crash report per unseen `goddard-daemon-*.ips`, scanned at launch: `termination` namespace (`exc_resource` = jetsam/resource limits, `signal` = crash/kill), `signal`, `uptimeSecs` |
+| `daemon-slowdowns.jsonl` | Daemon data directory | Local snapshots of machine pressure, subprocess contention and pooled requests around a stall. Capped at 8 MiB. See [Slowdown snapshots](#slowdown-snapshots). |
 | `daemon-stats.jsonl` | `~/Library/Application Support/<App>/` | One JSONL sample per minute per boot: `boot`, `at`, `daemonRssMb`, `childrenRssMb` (whole descendant tree — provider runtimes carry memory under their own pids), `runtimes`, `terminals`, plus per-subtree `children` rows (`pid`, `name`, subtree `rssMb`, `processes`, `kind`, `sessionId`/`provider` when claimed), per-session `sessions` rows (`detailLoaded`, `running`, `residentMessages`/`residentActivities`/`residentBytes`; capped at the 16 heaviest by `residentBytes` with `sessionsOmitted` counting the rest), per-label `subprocesses` counters, and per-pool `requestPools` rows. A `"shutdown": true` line is the clean-exit marker |
 | `daemon-panics.jsonl` | `~/Library/Application Support/<App>/` | One line per panic: `at`, `atLocal`, `version`, `cwd`, `thread`, `location` (file:line:col), `message` (first line, 400 chars). Request-thread panics unwind without killing the daemon — a wedged handler leaves its trace here |
 | `daemon-crashes.json` | `~/.goddard/` | Internal watermark for the `.ips` scan (`lastSeenAt` mtime); not diagnostic data itself |
@@ -20,6 +22,34 @@ Analytics are release-only; the files exist in every build and are the
 fallback forensics. `daemon-stats.jsonl` and `daemon-panics.jsonl` each
 cap at 16 MB by keeping the newest half. The `~/.goddard/` JSONL files
 cap at 256 KiB by keeping the newest half.
+
+## Slowdown snapshots
+
+The daemon samples every two seconds and keeps six readings in memory. Each
+incident line includes the same `boot` as the minute log and up to ten seconds
+of preceding activity. Compare `samples[].atMs` (Unix milliseconds) with the
+minute log's `at` (seconds). Overlapping incidents can repeat samples. Bursts
+produce at most one line per five ticks.
+
+- Look for a rejection, at least one second waiting for admission or a worker,
+  or at least five seconds in a pooled request including the wait. Expected
+  worker time in `notification-poll` and `long-control` is exempt. Check
+  `pools` for queued operation counts, active workers and newly observed
+  completions from the pool's bounded slow-request history. Match operations
+  by boot, pool and sequence.
+- In `machine.subprocesses`, a new `slowWaits` or `slowHolds` count also
+  triggers capture when a bounded subprocess waited at least one second for
+  a slot or held it for at least five seconds. Compare cumulative `waitMs`
+  and `holdMs` across samples. `inFlight` includes waiters.
+- Compare CPU use, one-minute load, available memory and swap with queue delay.
+  On macOS, check the kernel's `memoryPressureLevel` and subtract adjacent
+  `disk` counters to measure bytes, operations and service time in nanoseconds
+  across block devices. Skip deltas when drivers change or counters decrease.
+  A null reading means that probe was unavailable. `dataDirStatUs` measures
+  a metadata lookup which may hit the filesystem cache.
+
+These snapshots stay on the daemon host. They contain timing labels and
+aggregate counters without chat text, command arguments or user paths.
 
 ## How the supervisor decides
 

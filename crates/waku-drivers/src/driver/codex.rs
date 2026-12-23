@@ -81,6 +81,7 @@ enum CommandMessage {
     },
     Options(SessionOptions),
     Goal(GoalOperation),
+    ReloadMcpServers,
     RefreshBackgroundWork,
     StopBackgroundWork {
         key: BackgroundWorkKey,
@@ -463,6 +464,8 @@ impl CodexDriver {
             pending: None,
         }));
 
+        let mcp = Arc::new(Mutex::new(McpAvailability::default()));
+        let writer_mcp = mcp.clone();
         let writer_thread_id = thread_id.clone();
         let writer_paginated_history = paginated_history.clone();
         let writer_turn_id = turn_id.clone();
@@ -609,6 +612,7 @@ impl CodexDriver {
                 let _ = write_json_line(&mut stdin, &open_thread);
 
                 let mut next_request_id = 10_u64;
+                let mut sketch_listening = false;
                 while let Ok(command) = command_rx.recv() {
                     let message = match command {
                         CommandMessage::Prompt(text) => {
@@ -632,6 +636,16 @@ impl CodexDriver {
                                 }
                             }
                             next_request_id += 1;
+                            // Codex applies a pending MCP reload at the next turn boundary.
+                            if writer_mcp.lock().should_reload(&text) {
+                                let _ = write_json_line(
+                                    &mut stdin,
+                                    &json!({
+                                        "id": format!("mcp-auto-{next_request_id}"), "method": "config/mcpServer/reload"
+                                    }),
+                                );
+                                next_request_id += 1;
+                            }
                             let mut params = turn_start_params(
                                 &thread_id,
                                 text,
@@ -967,7 +981,26 @@ impl CodexDriver {
                             writer_goal_rpcs.lock().pending.insert(request_id, pending);
                             message
                         }
+                        CommandMessage::ReloadMcpServers => {
+                            next_request_id += 1;
+                            json!({"method":"config/mcpServer/reload","id":format!("mcp-reload-{next_request_id}")})
+                        }
                         CommandMessage::RefreshBackgroundWork => {
+                            // Reuse the active session's background poll. Only probe the
+                            // known loopback endpoint, never an address from an error.
+                            let check_sketch = writer_mcp.lock().failures.get("sketch")
+                                .is_some_and(|detail| detail.contains("http://localhost:31126/mcp"));
+                            let listening = check_sketch && std::net::TcpStream::connect_timeout(
+                                &std::net::SocketAddr::from(([127, 0, 0, 1], 31126)),
+                                Duration::from_millis(50),
+                            ).is_ok();
+                            if listening && !sketch_listening {
+                                next_request_id += 1;
+                                let _ = write_json_line(&mut stdin, &json!({
+                                    "id": format!("mcp-auto-{next_request_id}"), "method": "config/mcpServer/reload"
+                                }));
+                            }
+                            sketch_listening = listening;
                             if writer_background_rpcs.lock().unsupported {
                                 continue;
                             }
@@ -1097,7 +1130,10 @@ impl CodexDriver {
         let reader_thread = thread::Builder::new()
             .name("waku-codex-reader".into())
             .spawn(move || {
-                let mut stream_state = CodexStreamState::default();
+                let mut stream_state = CodexStreamState {
+                    mcp,
+                    ..Default::default()
+                };
                 for line in BufReader::new(stdout).lines() {
                     match line {
                         Ok(line) if !line.trim().is_empty() => {
@@ -1470,6 +1506,10 @@ impl DriverControl for CodexDriver {
 
     fn computer_use_available(&self) -> bool {
         self.computer_use.is_some()
+    }
+
+    fn reload_mcp_servers(&self) {
+        let _ = self.commands.send(CommandMessage::ReloadMcpServers);
     }
 
     fn refresh_background_work(&self) {
@@ -1871,25 +1911,88 @@ const CODEX_CITATION_END: char = '\u{e201}';
 const CODEX_CITATION_SEPARATOR: char = '\u{e202}';
 
 #[derive(Default)]
+struct McpAvailability {
+    failures: HashMap<String, String>,
+    requested: Vec<String>,
+    shown: Vec<String>,
+}
+
+impl McpAvailability {
+    fn should_reload(&self, prompt: &str) -> bool {
+        if self.failures.is_empty() {
+            return false;
+        }
+        let text = waku_protocol::model::strip_injected_prompt_blocks(prompt);
+        self.failures
+            .keys()
+            .any(|name| mentions_server(&text, name))
+    }
+
+    fn show_requested(&mut self, events: &impl DriverEventSink) {
+        for (name, detail) in &self.failures {
+            if self.shown.contains(name)
+                || !self
+                    .requested
+                    .iter()
+                    .any(|text| mentions_server(text, name))
+            {
+                continue;
+            }
+            self.shown.push(name.clone());
+            mcp_status(events, name, Some(detail));
+        }
+    }
+}
+
+fn mcp_status(events: &impl DriverEventSink, name: &str, error: Option<&str>) {
+    let mut item = ActivityItem::new(
+        Some(format!("codex-mcp-status:{name}")),
+        ActivityKind::Tool,
+        if error.is_some() {
+            format!("{name} is unavailable")
+        } else {
+            format!("{name} connected")
+        },
+        None,
+        true,
+    );
+    item.output = Some(error.unwrap_or_default().to_owned());
+    item.failed = error.is_some();
+    let _ = events.send(DriverEvent::RichActivity(item));
+}
+
+fn mentions_server(text: &str, name: &str) -> bool {
+    !name.is_empty()
+        && text
+            .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+            .any(|word| word.eq_ignore_ascii_case(name))
+}
+
+fn mcp_startup_notice(message: &str) -> bool {
+    message.contains("MCP startup incomplete")
+        || (message.contains("MCP client for `")
+            && message.contains("` failed to start: MCP startup failed:"))
+}
+
+#[derive(Default)]
 struct CodexStreamState {
+    mcp: Arc<Mutex<McpAvailability>>,
     citations: HashMap<String, String>,
     citation_numbers: HashMap<String, usize>,
     citation_buffer: String,
     next_citation_number: usize,
     /// Item id and part index of the reasoning chunk currently streaming.
     reasoning_part: Option<(String, u64)>,
-    /// Item id of the agent message currently streaming.
-    agent_message_item: Option<String>,
 }
 
 impl CodexStreamState {
     fn begin_turn(&mut self) {
+        self.mcp.lock().requested.clear();
         self.citations.clear();
         self.citation_numbers.clear();
         self.citation_buffer.clear();
         self.next_citation_number = 1;
         self.reasoning_part = None;
-        self.agent_message_item = None;
     }
 
     fn capture_citations(&mut self, item: &Value) {
@@ -2266,6 +2369,20 @@ fn handle_codex_message(
     // the same numeric ID as one of Goddard's earlier requests. Only messages
     // without a method are responses to Goddard-originated requests.
     let is_response = value.get("method").is_none();
+    if is_response && let Some(id) = value["id"].as_str() {
+        if id.starts_with("mcp-auto-") {
+            return;
+        }
+        if id.starts_with("mcp-reload-") {
+            if let Some(error) = value.pointer("/error/message").and_then(Value::as_str) {
+                let mcp = stream_state.mcp.lock();
+                for name in &mcp.shown {
+                    mcp_status(events, name, Some(error));
+                }
+            }
+            return;
+        }
+    }
     let pending_goal = is_response
         .then(|| value.get("id").and_then(Value::as_u64))
         .flatten()
@@ -2494,17 +2611,19 @@ fn handle_codex_message(
             if let Some(delta) = params.get("delta").and_then(Value::as_str) {
                 let delta = stream_state.rewrite_citation_delta(delta);
                 if !delta.is_empty() {
-                    // A turn can produce several agentMessage items — interim
-                    // commentary updates as well as the final answer — and the
-                    // deltas carry no separator of their own, so consecutive
-                    // items would run together without a boundary here.
-                    if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
-                        let previous = stream_state.agent_message_item.replace(item_id.to_owned());
-                        if previous.is_some_and(|previous| previous != item_id) {
-                            let _ = events.send(DriverEvent::TextDelta("\n\n".to_owned()));
-                        }
-                    }
-                    let _ = events.send(DriverEvent::TextDelta(delta));
+                    let event = match params
+                        .get("itemId")
+                        .and_then(Value::as_str)
+                        .filter(|id| !id.is_empty())
+                    {
+                        Some(id) => DriverEvent::TextItem(crate::model::TextItem {
+                            id: id.into(),
+                            text: delta,
+                            complete: false,
+                        }),
+                        None => DriverEvent::TextDelta(delta),
+                    };
+                    let _ = events.send(event);
                 }
             }
         }
@@ -2556,8 +2675,41 @@ fn handle_codex_message(
         }
         "item/started" | "item/completed" => {
             if let Some(item) = params.get("item") {
+                if method == "item/started"
+                    && item["type"] == "userMessage"
+                    && let Some(parts) = item["content"].as_array()
+                {
+                    let mut mcp = stream_state.mcp.lock();
+                    for part in parts {
+                        if let Some(text) = part["text"].as_str() {
+                            mcp.requested
+                                .push(waku_protocol::model::strip_injected_prompt_blocks(text));
+                        }
+                    }
+                    mcp.show_requested(events);
+                }
                 stream_state.capture_citations(item);
                 let complete = method == "item/completed";
+                if item.get("type").and_then(Value::as_str) == Some("agentMessage") {
+                    if complete
+                        && let Some(id) = item
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .filter(|id| !id.is_empty())
+                    {
+                        stream_state.citation_buffer.clear();
+                        let text = stream_state.rewrite_citation_delta(
+                            item.get("text").and_then(Value::as_str).unwrap_or_default(),
+                        );
+                        stream_state.citation_buffer.clear();
+                        let _ = events.send(DriverEvent::TextItem(crate::model::TextItem {
+                            id: id.into(),
+                            text,
+                            complete: true,
+                        }));
+                    }
+                    return;
+                }
                 if item.get("type").and_then(Value::as_str) == Some("contextCompaction") {
                     // `thread/compact/start` reports through the item's
                     // started/completed lifecycle; the id is stable across
@@ -2620,6 +2772,7 @@ fn handle_codex_message(
             }
         }
         "turn/completed" => {
+            stream_state.mcp.lock().requested.clear();
             stream_state.citation_buffer.clear();
             *turn_id.lock() = None;
             let status = params
@@ -2734,6 +2887,9 @@ fn handle_codex_message(
             // explain an otherwise silent stall. One row per thread keeps a
             // superseded warning from stacking.
             if let Some(message) = params.get("message").and_then(Value::as_str) {
+                if mcp_startup_notice(message) {
+                    return;
+                }
                 let scope = params
                     .get("threadId")
                     .and_then(Value::as_str)
@@ -2748,12 +2904,31 @@ fn handle_codex_message(
                 let _ = events.send(DriverEvent::RichActivity(activity));
             }
         }
-        "mcpServer/startupStatus/updated"
-            if params.get("status").and_then(Value::as_str) == Some("failed") =>
-        {
-            if let Some(message) = params.get("error").and_then(Value::as_str) {
-                let name = params.get("name").and_then(Value::as_str).unwrap_or("MCP");
-                let _ = events.send(codex_error_event(format!("{name}: {message}")));
+        "mcpServer/startupStatus/updated" => {
+            if let Some(name) = params["name"].as_str() {
+                let mut mcp = stream_state.mcp.lock();
+                match params["status"].as_str() {
+                    Some("failed") => {
+                        if let Some(error) = params["error"].as_str() {
+                            let previous = mcp.failures.insert(name.to_owned(), error.to_owned());
+                            if mcp.shown.iter().any(|server| server == name) {
+                                if previous.as_deref() != Some(error) {
+                                    mcp_status(events, name, Some(error));
+                                }
+                            } else {
+                                mcp.show_requested(events);
+                            }
+                        }
+                    }
+                    Some("ready") => {
+                        mcp.failures.remove(name);
+                        if mcp.shown.iter().any(|server| server == name) {
+                            mcp.shown.retain(|server| server != name);
+                            mcp_status(events, name, None);
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         "item/tool/requestUserInput" if value.get("id").is_some() => {
@@ -3319,7 +3494,8 @@ fn clean_stderr(line: &str) -> String {
 
 fn is_visible_stderr_notice(line: &str) -> bool {
     let lowercase = line.to_ascii_lowercase();
-    if lowercase.contains("transport channel closed")
+    if mcp_startup_notice(line)
+        || lowercase.contains("transport channel closed")
         || lowercase.contains("missing authorization header")
     {
         return false;
@@ -3330,7 +3506,6 @@ fn is_visible_stderr_notice(line: &str) -> bool {
         || lowercase.contains("fatal")
         || lowercase.contains("warning")
         || lowercase.contains("no such file or directory")
-        || lowercase.contains("mcp startup incomplete")
 }
 
 #[cfg(test)]
@@ -3523,6 +3698,7 @@ mod tests {
                     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                     .unwrap()
                 {
+                    DriverEvent::TextItem(item) if !item.complete => text.push_str(&item.text),
                     DriverEvent::TextDelta(delta) => text.push_str(&delta),
                     DriverEvent::TurnFinished { success, .. } => {
                         assert!(success);
@@ -3674,6 +3850,7 @@ mod tests {
                     DriverEvent::Connected { provider_cursor } => {
                         eprintln!("live fork test cursor: {provider_cursor:?}");
                     }
+                    DriverEvent::TextItem(item) if !item.complete => text.push_str(&item.text),
                     DriverEvent::TextDelta(delta) => text.push_str(&delta),
                     DriverEvent::TurnFinished {
                         success,
@@ -3753,7 +3930,10 @@ mod tests {
         }
 
         fn handle(&self, value: Value) {
-            let mut stream_state = CodexStreamState::default();
+            self.handle_in(value, &mut CodexStreamState::default());
+        }
+
+        fn handle_in(&self, value: Value, stream_state: &mut CodexStreamState) {
             handle_codex_message(
                 value,
                 &self.thread_id,
@@ -3765,7 +3945,7 @@ mod tests {
                 &self.goals,
                 &self.commands,
                 &self.events,
-                &mut stream_state,
+                stream_state,
             );
         }
     }
@@ -4501,7 +4681,7 @@ mod tests {
         let mut stream_state = CodexStreamState::default();
 
         let deltas = [
-            ("item-1", "Checking the file."),
+            ("item-1", "the file."),
             ("item-2", "The bug"),
             ("item-2", " is in the parser."),
         ];
@@ -4529,15 +4709,32 @@ mod tests {
             );
         }
 
-        let mut text = String::new();
-        while let Ok(event) = event_rx.try_recv() {
-            match event {
-                DriverEvent::TextDelta(delta) => text.push_str(&delta),
-                other => panic!("expected text deltas, got {other:?}"),
-            }
+        handle_codex_message(
+            json!({"method":"item/completed", "params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"agentMessage","id":"item-1","text":"I am checking the file."}}}),
+            &thread_id,
+            &turn_id,
+            &turn_ids,
+            &pending_rollbacks,
+            &pending_steers,
+            &background_rpcs,
+            &goal_rpcs,
+            &goal_commands,
+            &event_tx,
+            &mut stream_state,
+        );
+        let mut session = crate::model::AgentSession::new(
+            uuid::Uuid::new_v4(),
+            crate::model::ProviderKind::Codex,
+        );
+        session.begin_turn("Investigate");
+        for event in event_rx.try_iter() {
+            let wire = waku_protocol::event_to_wire(event).unwrap();
+            let event = waku_protocol::event_from_wire(wire).unwrap();
+            waku_protocol::streaming::apply_assistant_text(&mut session, &event, true);
         }
-
-        assert_eq!(text, "Checking the file.\n\nThe bug is in the parser.");
+        assert_eq!(session.messages.len(), 3);
+        assert_eq!(session.messages[1].content, "I am checking the file.");
+        assert_eq!(session.messages[2].content, "The bug is in the parser.");
     }
 
     #[test]
@@ -5230,6 +5427,38 @@ mod tests {
             panic!("the legacy flat message shape must still surface");
         };
         assert_eq!(message, "legacy flat message");
+    }
+
+    #[test]
+    fn optional_mcp_failure_is_quiet_until_requested() {
+        let harness = GoalHarness::new();
+        let mut stream = CodexStreamState::default();
+        let status = |status: &str| {
+            json!({"method":"mcpServer/startupStatus/updated",
+            "params":{"name":"sketch","status":status,"error":"offline"}})
+        };
+        let prompt = |text: &str| {
+            json!({"method":"item/started","params":{"threadId":"thread-1",
+            "item":{"type":"userMessage","content":[{"type":"text","text":text}]}}})
+        };
+        harness.handle_in(status("failed"), &mut stream);
+        harness.handle_in(prompt("Edit sketchbook.rs"), &mut stream);
+        assert!(harness.received.try_recv().is_err());
+        assert!(stream.mcp.lock().should_reload("Inspect Sketch."));
+        harness.handle_in(prompt("Inspect Sketch."), &mut stream);
+        harness.handle_in(status("failed"), &mut stream);
+        let DriverEvent::RichActivity(row) = harness.received.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(row.output.as_deref(), Some("offline"));
+        assert!(harness.received.try_recv().is_err());
+        harness.handle_in(status("ready"), &mut stream);
+        assert!(!stream.mcp.lock().should_reload("Inspect Sketch."));
+        let DriverEvent::RichActivity(ready) = harness.received.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(ready.source_id, row.source_id);
+        assert!(!ready.failed);
     }
 
     #[test]

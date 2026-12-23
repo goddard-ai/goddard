@@ -29,7 +29,7 @@ use crate::usage::PlanUsage;
 use crate::usage_history::{UsageHistory, UsageWindow};
 use crate::workspace::{WorkspaceOperation, WorkspaceResult};
 
-pub const PROTOCOL_VERSION: u32 = 21;
+pub const PROTOCOL_VERSION: u32 = 22;
 pub const MAX_WIRE_MESSAGE_BYTES: usize = 48 * 1024 * 1024;
 pub const DAEMON_TOKEN_ENV: &str = "GODDARD_DAEMON_TOKEN";
 pub const DAEMON_ADDRESS_ENV: &str = "GODDARD_DAEMON_ADDRESS";
@@ -174,6 +174,27 @@ pub struct SessionDetailTail {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum WorkspaceInspection {
+    Files {
+        glob: Option<String>,
+        path: Option<String>,
+    },
+    Grep {
+        pattern: String,
+        path: Option<String>,
+    },
+    Read {
+        path: String,
+        lines: Option<[u32; 2]>,
+    },
+    Status,
+    Diff {
+        path: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -291,6 +312,7 @@ pub enum Command {
     Compact,
     Cancel,
     CancelComputerUse,
+    ReloadMcpServers,
     RefreshBackgroundWork,
     StopBackgroundWork {
         key: Value,
@@ -442,6 +464,13 @@ pub enum Command {
     SwitchSessionProvider {
         request: ProviderSwitchRequest,
     },
+    /// Persist one desktop landing receipt in its existing transcript position.
+    SaveLandingReceipt {
+        #[ts(type = "number")]
+        history_generation: u64,
+        receipt: Box<crate::model::Message>,
+        settled: bool,
+    },
     SaveTaskState {
         projects: Vec<Project>,
         live_session_ids: Vec<Uuid>,
@@ -462,9 +491,13 @@ pub enum Command {
     RemoveProject {
         project_id: Uuid,
     },
-    /// Read current native history for an idle Codex task. The client guards,
-    /// appends, and saves the suffix through the ordinary task-save path.
-    RefreshSessionHistory,
+    /// Read current native history for an idle Codex task.
+    RefreshSessionHistory {
+        /// Import on the daemon and report an append with Ack. A paged
+        /// client can fetch the new entries through its existing cursor.
+        #[serde(default, skip_serializing_if = "crate::model::is_false")]
+        windowed: bool,
+    },
     HydrateSession {
         session_id: Uuid,
     },
@@ -772,6 +805,8 @@ pub enum Command {
         #[serde(default)]
         delivery: AgentPromptDelivery,
     },
+    /// Ask connected desktop clients to open a shell for the authenticated task.
+    AgentOpenTerminal,
     /// Validate a workspace wireframe and request its preview in connected desktop clients.
     AgentWireframe {
         path: String,
@@ -808,9 +843,24 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// Land the calling task's worktree onto its recorded base.
+    AgentLand {
+        strategy: crate::git::PullStrategy,
+    },
     /// Submit the calling employee's daemon-managed worktree onto the
     /// configured QA branch after serialized rebase and verification.
     AgentMergeSubmit,
+    InspectMergeSubmitBackup {
+        project_id: Uuid,
+    },
+    ConfigureMergeSubmitBackup {
+        project_id: Uuid,
+        target: Option<crate::landing::MergeSubmitBackupTarget>,
+    },
+    RetryMergeSubmitBackup {
+        project_id: Uuid,
+    },
+    ListSubmittedCommits,
     /// Cancel a daemon-owned queued agent prompt before it delivers. The
     /// session id rides the request envelope; `queued_message_id` names the
     /// mirrored [`crate::model::QueuedMessage`] entry. User-queued follow-ups
@@ -818,6 +868,11 @@ pub enum Command {
     /// through this command.
     CancelQueuedPrompt {
         queued_message_id: Uuid,
+    },
+    /// Persist or delete one desktop follow-up without saving a transcript.
+    SetDesktopQueuedPrompt {
+        queued_message_id: Uuid,
+        message: Option<Box<crate::model::QueuedMessage>>,
     },
     /// Read the daemon-owned friends document (friend code, friends,
     /// pending requests, transfers). Global command — nil session id.
@@ -857,6 +912,10 @@ pub enum Command {
     SendMessageToFriend {
         node_id: String,
         text: String,
+    },
+    FriendStatus {
+        node_id: String,
+        action: crate::friends::StatusAction,
     },
     CancelTransfer {
         transfer_id: Uuid,
@@ -990,6 +1049,10 @@ pub enum Command {
         #[serde(default)]
         #[ts(type = "string[]")]
         known_paths: Vec<PathBuf>,
+    },
+    /// Inspect the checkout assigned to the authenticated agent session.
+    AgentWorkspaceInspect {
+        operation: WorkspaceInspection,
     },
     /// Scoped agent credential only: ask the session's user a structured
     /// question mid-turn. The daemon emits the session's ordinary
@@ -1236,6 +1299,9 @@ pub struct PromptPresentation {
     pub display_content: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub atoms: Vec<crate::model::MessageAtom>,
+    /// Require the queued message to still exist at the dispatch boundary.
+    #[serde(default, skip_serializing_if = "crate::model::is_false")]
+    pub from_durable_queue: bool,
 }
 
 impl PromptConfiguration {
@@ -1275,7 +1341,7 @@ impl WireDriverEvent {
     /// without an open transcript. Terminal and friend routing is independent.
     pub fn is_task_detail(&self) -> bool {
         match self.kind.as_str() {
-            "textDelta" | "reasoningDelta" | "activity" | "usageUpdated" => true,
+            "textItem" | "textDelta" | "reasoningDelta" | "activity" | "usageUpdated" => true,
             "richActivity" => !matches!(
                 self.payload.get("tool_name").and_then(Value::as_str),
                 Some(crate::model::BOSS_SUMMON_TOOL_NAME | crate::model::MEMORY_RECORD_TOOL_NAME)
@@ -1342,6 +1408,8 @@ pub enum ServerMessage {
         transcript_windows_available: bool,
         #[serde(default)]
         landing_queue_available: bool,
+        #[serde(default)]
+        landing_receipts_available: bool,
     },
     Rejected {
         message: String,
@@ -1403,6 +1471,10 @@ pub enum ServerMessage {
         session_id: Uuid,
         url: String,
         title: Option<String>,
+    },
+    /// Live-only request to open a shell in the owning task's right panel.
+    TaskTerminalRequested {
+        session_id: Uuid,
     },
     /// Live-only request to preview a validated wireframe in its owning task.
     WireframePreviewRequested {
@@ -1711,6 +1783,18 @@ pub enum ResponsePayload {
     },
     AgentMergeSubmitted {
         sha: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backup: Option<crate::landing::MergeSubmitBackupOutcome>,
+    },
+    MergeSubmitBackupProject {
+        project: crate::landing::MergeSubmitBackupProject,
+    },
+    MergeSubmitBackupRetried {
+        sha: String,
+        backup: crate::landing::MergeSubmitBackupOutcome,
+    },
+    SubmittedCommits {
+        commits: Vec<crate::landing::SubmittedCommit>,
     },
     AgentResources {
         status: crate::resources::ResourceStatus,
@@ -1954,6 +2038,10 @@ pub enum ResponsePayload {
     /// The source-backed result an agent requested from its own workspace.
     AgentProjectMap {
         result: AgentProjectMapResult,
+    },
+    AgentWorkspaceInspection {
+        text: String,
+        truncated: bool,
     },
     /// The resolution of a parked `agentAsk` — the user's answers, their
     /// free-form clarification, or a cancellation.
@@ -2394,6 +2482,7 @@ mod tests {
 
         let response = ResponsePayload::AgentMergeSubmitted {
             sha: "0123456789abcdef".into(),
+            backup: None,
         };
         let value = serde_json::to_value(response).unwrap();
         assert_eq!(value["type"], "agentMergeSubmitted");

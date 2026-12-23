@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 use waku_protocol::scratch::{ScratchEntry, ScratchOperation};
 use waku_protocol::workspace::ReclaimFailure;
 
@@ -211,55 +212,135 @@ impl WakuBackend {
         }
     }
 
-    /// Delete scratch pools whose owner no longer qualifies — archived,
-    /// removed, or never known. Runs with the archive purge (daemon
-    /// startup and every `LoadTaskState`), so retention needs no timer
-    /// and a crash between the state write and the unlink heals on the
-    /// next pass. Only UUID-named directories are in scope — anything
-    /// else under `scratch/` is left alone.
-    pub(super) fn sweep_scratch(&self) {
-        let keep: HashSet<Uuid> = {
-            let state = self.task_state.lock();
-            state
-                .sessions
-                .iter()
-                .filter(|session| session.archived_at.is_none())
-                .map(|session| {
-                    let mut id = session.id;
-                    for _ in 0..32 {
-                        match state
-                            .sessions
-                            .iter()
-                            .find(|parent| parent.id == id)
-                            .and_then(|parent| parent.side_chat_of)
-                        {
-                            Some(parent) => id = parent,
-                            None => break,
-                        }
-                    }
-                    id
-                })
-                .collect()
-        };
-        let root = self.scratch_root();
-        let Ok(entries) = std::fs::read_dir(&root) else {
+    /// Startup and catalog reads trigger reconciliation without waiting for
+    /// recursive deletion. Concurrent catalog reads share the in-flight sweep.
+    pub(super) fn start_scratch_sweep(&self) {
+        if self.scratch_sweep_running.swap(true, Ordering::AcqRel) {
             return;
-        };
-        for entry in entries.flatten() {
-            let owned = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| name.parse::<Uuid>().ok())
-                .is_some_and(|id| !keep.contains(&id));
-            if owned
-                && entry.file_type().is_ok_and(|kind| kind.is_dir())
-                && let Err(error) = std::fs::remove_dir_all(entry.path())
-            {
-                eprintln!(
-                    "could not sweep task scratch {}: {error:#}",
-                    entry.path().display()
-                );
-            }
         }
+        let running = ScratchSweep(Arc::clone(&self.scratch_sweep_running));
+        let root = self.scratch_root();
+        let state = Arc::clone(&self.task_state);
+        if let Err(error) = std::thread::Builder::new()
+            .name("waku-scratch-sweep".into())
+            .spawn(move || {
+                let _running = running;
+                sweep_scratch(&root, &state);
+            })
+        {
+            eprintln!("could not start task scratch sweep: {error:#}");
+        }
+    }
+}
+
+struct ScratchSweep(Arc<AtomicBool>);
+
+impl Drop for ScratchSweep {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+pub(super) fn sweep_scratch(root: &Path, state: &Mutex<PersistedState>) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let keep: HashSet<Uuid> = {
+        let state = state.lock();
+        let parents: HashMap<Uuid, Uuid> = state
+            .sessions
+            .iter()
+            .filter_map(|session| Some((session.id, session.side_chat_of?)))
+            .collect();
+        state
+            .sessions
+            .iter()
+            .filter(|session| session.archived_at.is_none())
+            .map(|session| {
+                let mut id = session.id;
+                for _ in 0..32 {
+                    let Some(parent) = parents.get(&id) else {
+                        break;
+                    };
+                    id = *parent;
+                }
+                id
+            })
+            .collect()
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|name| name.parse::<Uuid>().ok()) else {
+            continue;
+        };
+        if keep.contains(&id) || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let path = entry.path();
+        let result = if name.len() == 32 {
+            // Recover a staging directory left by an interrupted sweep.
+            std::fs::remove_dir_all(&path)
+        } else {
+            retire_scratch_pool(root, state, id, &path)
+        };
+        if let Err(error) = result
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("could not sweep task scratch {}: {error:#}", path.display());
+        }
+    }
+}
+
+fn retire_scratch_pool(
+    root: &Path,
+    state: &Mutex<PersistedState>,
+    id: Uuid,
+    path: &Path,
+) -> std::io::Result<()> {
+    // Task paths use hyphenated UUIDs. A staged pool is inaccessible as
+    // task scratch and remains recognizable after restart.
+    let staging = root.join(Uuid::new_v4().simple().to_string());
+    std::fs::create_dir(&staging)?;
+    let retired = {
+        let state = state.lock();
+        if state
+            .sessions
+            .iter()
+            .any(|session| session.id == id && session.archived_at.is_none())
+        {
+            Ok(())
+        } else {
+            // Recheck ownership and detach as one operation with respect to
+            // catalog changes. Recursive deletion happens after unlocking.
+            std::fs::rename(path, staging.join("pool"))
+        }
+    };
+    let cleanup = std::fs::remove_dir_all(&staging);
+    retired.and(cleanup)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retiring_stale_scratch_preserves_a_restored_pool() {
+        let root = std::env::temp_dir().join(format!("waku-scratch-restored-{}", Uuid::new_v4()));
+        let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+        let id = session.id;
+        let pool = root.join(id.to_string());
+        std::fs::create_dir_all(&pool).unwrap();
+        let artifact = pool.join("keep");
+        std::fs::write(&artifact, b"restored scratch").unwrap();
+        session.archived_at = Some(crate::model::unix_time());
+        let mut state = PersistedState::empty();
+        state.push_session(session);
+        let state = Mutex::new(state);
+        // A sweep found an archived candidate before the task was restored.
+        state.lock().session_mut(id).unwrap().archived_at = None;
+        retire_scratch_pool(&root, &state, id, &pool).unwrap();
+        let bytes = std::fs::read(artifact);
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(bytes.unwrap(), b"restored scratch");
     }
 }

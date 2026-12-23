@@ -57,6 +57,20 @@ failures to the boss with `goddard-agent boss report-blocker --text 'BLOCKER'`, 
 the outcome in the task finish. Never claim a unit landed until the command
 returns its SHA.
 
+The desktop command **Configure Merge Submit Backup** lets the user confirm a
+dedicated Git remote branch for a registered project. The daemon pushes the
+landed SHA and its history to that one ref, including any earlier local
+commits missing from the backup. Git creates the destination branch on the
+first push if needed. A different QA branch or effective push URL requires
+confirmation again.
+
+When enabled, the CLI result includes a `backup` object with a `pushed` or
+`failed` status alongside the local landing SHA. A failed push leaves the
+landing and the submission record in place. Reopen **Configure Merge Submit
+Backup** for the project to retry that commit after resolving the remote
+problem. A subsequent successful backup includes earlier landings in its
+history.
+
 Bosses should include “agent-merge per rules” in assignments that use a
 daemon-managed worktree. The assigned employee commits, submits, and reports
 the SHA; a separate Worktree Integrator employee is not needed.

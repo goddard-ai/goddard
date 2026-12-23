@@ -877,6 +877,10 @@ pub enum EmployeeGoal {
     /// on the daemon's roster past the one-hour retirement window so the
     /// client's Goals page can list it.
     Goal,
+    /// Read-only work that answers a human prompt in the Boss transcript.
+    Assistant,
+    /// Outcome-bound work whose progress and completion are shown as events.
+    Actor,
 }
 
 /// Where an employee sits in the summon queue's admission lifecycle.
@@ -1149,6 +1153,10 @@ pub struct SummonTicket {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reasoning_effort: Option<String>,
+    /// The explicit tier override, including "default", for shell recovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub service_tier: Option<String>,
     /// The assignment as the summoner wrote it — dispatch resolves the
     /// Boss employee wrapper and appends `pending_prompts` in order.
     pub prompt: String,
@@ -1189,6 +1197,8 @@ pub struct SummonTicket {
     /// second turn, including after expiry or daemon replacement.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub composer_receipts: Vec<EmployeeComposerReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_prompt: Option<Uuid>,
     /// Prompts parked while the ticket waits — they join the dispatch
     /// envelope in submission order and survive restart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3391,6 +3401,10 @@ pub struct BossFile {
     deny_unknown_fields
 )]
 pub enum BossOperation {
+    ResourceStatus,
+    ClearResourceLock {
+        reservation_id: Uuid,
+    },
     Counsel {
         action: crate::counsel::CounselOperation,
     },
@@ -3402,6 +3416,8 @@ pub enum BossOperation {
         action: crate::chains::ChainOperation,
     },
     View,
+    /// Inspect settled employees for changes still awaiting handoff.
+    TaskHandoffs,
     /// A compact text summary of employee state, without session transcripts.
     Roster,
     /// A bounded digest of the user's projects, tasks, and automations —
@@ -3516,6 +3532,10 @@ pub enum BossOperation {
         /// the summon rather than silently applying another effort.
         #[serde(default)]
         reasoning_effort: Option<String>,
+        /// Omit to inherit the supervisor’s tier when compatible, or use "default" to override it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        service_tier: Option<String>,
         /// Where the employee's checkout runs; `None` uses the project
         /// itself, `worktree` forks a daemon-managed Git worktree, and
         /// `adopt` hands it a finished employee's worktree (see
@@ -3547,9 +3567,8 @@ pub enum BossOperation {
         /// and does not survive re-admission.
         #[serde(default)]
         boss_authority: bool,
-        /// The work kind fixed at summon — `errand` (the default) reports
-        /// its finish to the supervisor; `goal` expires silently and lists
-        /// on the client's Goals page.
+        /// New submissions must specify `assistant` or `actor`. The legacy
+        /// default remains decodable so the daemon can return migration guidance.
         #[serde(default)]
         work_goal: EmployeeGoal,
         /// Icon for this employee — overrides the persona's icon for this
@@ -4113,6 +4132,19 @@ fn default_true() -> bool {
     true
 }
 
+/// An employee conversation with outstanding changes or an inaccessible checkout.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BossTaskHandoff {
+    pub session_id: Uuid,
+    pub project_id: Uuid,
+    pub project_name: String,
+    pub job_title: String,
+    pub outcome: Option<String>,
+    pub stopped_at: u64,
+    pub workspace_unavailable: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(
     tag = "type",
@@ -4120,6 +4152,9 @@ fn default_true() -> bool {
     rename_all_fields = "camelCase"
 )]
 pub enum BossResult {
+    Resources {
+        status: crate::resources::ResourceStatus,
+    },
     Counsel {
         state: crate::counsel::CounselState,
     },
@@ -4136,6 +4171,9 @@ pub enum BossResult {
     },
     State {
         state: BossState,
+    },
+    TaskHandoffs {
+        rows: Vec<BossTaskHandoff>,
     },
     Roster {
         roster: String,

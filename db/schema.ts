@@ -12,6 +12,7 @@
  * fetched only when a session is opened.
  */
 
+import { sql } from "drizzle-orm";
 import { blob, index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 /** Independent of transcript saves: design regeneration never replaces discussion. */
@@ -79,6 +80,7 @@ export const sessions = sqliteTable(
     dormantExemptUntil: integer("dormant_exempt_until"),
     /** When the session's workspace landed on its base, unix seconds. */
     landedAt: integer("landed_at"),
+    workActivity: text("work_activity"),
     /**
      * JSON-serialized SessionWorkspace, duplicated from `session_details.data`
      * so list rows can show worktree state without hydrating the session.
@@ -90,6 +92,7 @@ export const sessions = sqliteTable(
      * tasks. Side chats stay out of task lists and die with their parent.
      */
     sideChatOf: text("side_chat_of"),
+    spawnGroupRoot: text("spawn_group_root"),
     /**
      * The friend whose chat or transfer created this session — endpoint id
      * and display name, duplicated from `session_details.data` so sidebar
@@ -171,15 +174,21 @@ export const messages = sqliteTable(
      *  delivered, so the transcript can mark which report woke the turn. */
     reportTrigger: text("report_trigger"),
     referenceContext: text("reference_context"),
+    providerItemId: text("provider_item_id"),
     /** Provider-facing text no client renders — the internal "continue" nudge. */
     hidden: integer("hidden", { mode: "boolean" }).notNull().default(false),
   },
-  (table) => [index("messages_by_session").on(table.sessionId, table.position)],
+  (table) => [
+    index("messages_by_session").on(table.sessionId, table.position),
+    index("messages_by_visible_prompt")
+      .on(table.sessionId, table.position)
+      .where(sql`role = 'user' AND hidden = 0`),
+  ],
 );
 
 /**
- * The rest of `AgentSession` as JSON — transcript blocks, turns, provider
- * cursor.
+ * The rest of `AgentSession` as JSON, including transcript structure, turns
+ * and provider cursor. Large tool text can live in transcript_payloads.
  *
  * Split from `sessions` because it is large and rarely read: keeping it in the
  * row would mean listing sessions pages through every transcript, and every
@@ -188,6 +197,8 @@ export const messages = sqliteTable(
 export const sessionDetails = sqliteTable("session_details", {
   sessionId: text("session_id").primaryKey(),
   data: text("data").notNull(),
+  /** Count of tool text fields in transcript_payloads instead of data. */
+  toolTextFields: integer("tool_text_fields").notNull().default(0),
 });
 
 /**
@@ -275,6 +286,7 @@ export const transcriptTurns = sqliteTable(
   (table) => [
     primaryKey({ columns: [table.sessionId, table.turnId] }),
     index("transcript_turns_by_count").on(table.sessionId, table.turnCount),
+    index("transcript_turns_by_position").on(table.sessionId, table.position, table.turnId),
   ],
 );
 
@@ -291,6 +303,8 @@ export const transcriptHeads = sqliteTable("transcript_heads", {
   messageCount: integer("message_count").notNull(),
   /** JSON-serialized QueuedMessage array. */
   queuedMessages: text("queued_messages").notNull().default("[]"),
+  /** Saved session detail without transcript rows or queued messages. */
+  sessionHeader: text("session_header"),
   detailsPruned: integer("details_pruned", { mode: "boolean" }).notNull().default(false),
 });
 
@@ -314,7 +328,7 @@ export const stableRuntimeLinks = sqliteTable("stable_runtime_links", {
   generation: integer("generation").notNull(),
   /** Last host event sequence durably applied to daemon state. */
   appliedSeq: integer("applied_seq").notNull().default(0),
-  /** live | interrupted | ended, or applying while a daemon replay checkpoint is pending. */
+  /** admitting | live | interrupted | ended, or applying while a daemon replay checkpoint is pending. */
   status: text("status").notNull(),
   updatedAt: integer("updated_at").notNull(),
 });
@@ -364,3 +378,14 @@ export const bossPayloads = sqliteTable("boss_payloads", {
   digest: text("digest").primaryKey(),
   data: text("data").notNull(),
 });
+
+/** Landed employee submissions survive task removal and daemon restarts. */
+export const submittedCommits = sqliteTable("submitted_commits", {
+  projectId: text("project_id").notNull(),
+  sha: text("sha").notNull(),
+  submittedAt: integer("submitted_at").notNull(),
+  data: text("data").notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.projectId, table.sha] }),
+  index("submitted_commits_by_time").on(table.submittedAt),
+]);

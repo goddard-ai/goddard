@@ -16,6 +16,7 @@ pub use waku_base::{keyed, localized, tr};
 pub mod acp_session;
 pub use waku_sessions::agent;
 mod agent_merge;
+mod merge_submit_backup;
 pub use waku_sessions::amp_session;
 pub mod auto_prompts;
 pub mod automations;

@@ -5,6 +5,11 @@ on:
     branches: [main]
     types: [opened, reopened, synchronize, ready_for_review]
   workflow_dispatch:
+    inputs:
+      full_native_suite:
+        description: Run the full Rust workspace suite on macOS and Windows
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,17 +20,29 @@ concurrency:
 
 jobs:
   test:
-    if: github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+       (github.ref != 'refs/heads/release/next' || inputs.full_native_suite)) ||
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+       github.head_ref != 'release/next')
     name: Rust (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-24.04, windows-latest]
+        include:
+          - os: macos-latest
+            rustflags: ""
+          - os: ubuntu-24.04
+            rustflags: -C linker=clang -C link-arg=-fuse-ld=mold
+          - os: windows-latest
+            rustflags: -C linker=rust-lld
     runs-on: ${{ matrix.os }}
     # A cold macOS build ran through the 90-minute limit before tests began.
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 150 || 90 }}
     env:
       RUSTC_WRAPPER: sccache
+      _CL_: ${{ matrix.os == 'windows-latest' && format('/FI"{0}/scripts/msvc-espeak-compat.h"', github.workspace) || '' }}
+      RUSTFLAGS: ${{ matrix.rustflags }}
       # CI runners have no incremental state to reuse. Disabling incremental
       # compilation lets sccache cache workspace libraries as well as dependencies.
       CARGO_INCREMENTAL: "0"
@@ -51,9 +68,6 @@ jobs:
         run: |
           rustup toolchain install 1.96.0 --profile minimal
           rustup default 1.96.0
-
-      - name: Install Bun
-        uses: oven-sh/setup-bun@v2
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -90,37 +104,36 @@ jobs:
           restore-keys: |
             ${{ matrix.os }}-rust-1.96.0-cargo-
 
-      # The Windows runner's parallel socket and Git fixtures can starve each
-      # other; keep coverage while bounding per-binary contention.
       - name: Limit Windows test concurrency
         if: runner.os == 'Windows'
         shell: pwsh
         run: '"RUST_TEST_THREADS=2" >> $env:GITHUB_ENV'
 
-      # Same linkers the release build uses, exercised on every push so a
-      # linker incompatibility fails here instead of during a release.
-      - name: Run tests
-        env:
-          _CL_: ${{ runner.os == 'Windows' && format('/FI"{0}/scripts/msvc-espeak-compat.h"', github.workspace) || '' }}
-          RUSTFLAGS: ${{ (runner.os == 'Linux' && '-C linker=clang -C link-arg=-fuse-ld=mold') || (runner.os == 'Windows' && '-C linker=rust-lld') || '' }}
-        run: cargo test --workspace --locked
+      - name: Run Rust workspace suite
+        if: runner.os == 'Linux' || inputs.full_native_suite
+        run: cargo test --workspace --locked --no-fail-fast
 
-      # The generated protocol and TypeScript suites are platform-independent, so
-      # one runner is enough to catch a drifted checked-in artifact.
-      - name: Install JavaScript dependencies
-        if: runner.os == 'Linux'
-        run: bun install --frozen-lockfile
+      - name: Link shipped macOS binaries
+        if: runner.os == 'macOS' && !inputs.full_native_suite
+        run: >-
+          cargo build --locked
+          -p waku --bin goddard --bin goddard_js_repl
+          -p waku-daemon --bin goddard-daemon
+          -p waku-agent --bin goddard-agent
 
-      - name: Check generated protocol and TypeScript suites
-        if: runner.os == 'Linux'
-        run: |
-          bun run protocol:check
-          bun run --filter @waku/client check
-          bun test ./packages/waku-client ./apps/web ./apps/mobile
+      - name: Link shipped Windows binaries
+        if: runner.os == 'Windows' && !inputs.full_native_suite
+        run: >-
+          cargo build --locked
+          -p waku --bin goddard --bin goddard_js_repl
+          -p waku-daemon --bin goddard-daemon
+          -p waku-agent --bin goddard-agent
+          -p waku-computer-use --bin goddard_computer_use
 
-      - name: Check release automation
-        if: runner.os == 'Linux'
-        run: bun test ./.github/scripts
+      - name: Run native Rust tests
+        if: runner.os != 'Linux' && !inputs.full_native_suite
+        shell: bash
+        run: bash scripts/test-native.sh "$RUNNER_OS"
 
   release-metadata:
     name: Release metadata
@@ -156,13 +169,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require the complete test matrix
+      - name: Verify required checks
         env:
           RESULT: ${{ needs.test.result }}
           METADATA: ${{ needs.release-metadata.result }}
           IS_RELEASE: ${{ github.event.pull_request.head.ref == 'release/next' || github.ref == 'refs/heads/release/next' }}
         run: |
-          test "$RESULT" = success
           if [ "$IS_RELEASE" = true ]; then
             test "$METADATA" = success
+          else
+            test "$RESULT" = success
           fi

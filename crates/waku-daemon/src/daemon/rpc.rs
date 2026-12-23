@@ -2,6 +2,75 @@ use super::*;
 use waku_base::request_timing::phase;
 
 impl WakuBackend {
+    fn set_desktop_queued_prompt(
+        &self,
+        session_id: Uuid,
+        id: Uuid,
+        message: Option<crate::model::QueuedMessage>,
+    ) -> anyhow::Result<ResponsePayload> {
+        anyhow::ensure!(!id.is_nil(), "queued prompt requires an id");
+        let mut state = self.task_state.lock();
+        let session = state
+            .session_mut(session_id)
+            .ok_or_else(|| anyhow!("task {session_id} is unknown to the daemon"))?;
+        self.task_store.hydrate(session)?;
+        anyhow::ensure!(
+            !session.incognito && !session.boss_managed && session.has_started(),
+            "task does not support durable desktop follow-ups"
+        );
+        let previous = session.queued_messages.clone();
+        if let Some(mut message) = message {
+            anyhow::ensure!(
+                session.archived_at.is_none()
+                    && message.id == id
+                    && !message.hidden
+                    && !message.is_agent_owned()
+                    && !message.content.trim().is_empty(),
+                "invalid desktop follow-up"
+            );
+            if session.messages.iter().any(|stored| stored.id == id) {
+                return Ok(ResponsePayload::Ack);
+            }
+            message.durable = true;
+            if let Some(existing) = session
+                .queued_messages
+                .iter_mut()
+                .find(|queued| queued.id == id)
+            {
+                anyhow::ensure!(
+                    !existing.is_agent_owned(),
+                    "queued prompt id is already in use"
+                );
+                if existing.durable {
+                    anyhow::ensure!(*existing == message, "queued prompt id was reused");
+                    return Ok(ResponsePayload::Ack);
+                }
+                *existing = message;
+            } else {
+                session.queued_messages.push(message);
+            }
+        } else {
+            session
+                .queued_messages
+                .retain(|queued| queued.id != id || !queued.durable);
+            if session.queued_messages.len() == previous.len() {
+                anyhow::ensure!(
+                    !session.messages.iter().any(|stored| stored.id == id),
+                    "the queued prompt has already been sent"
+                );
+                return Ok(ResponsePayload::Ack);
+            }
+        }
+        state.mark_session_dirty(session_id);
+        if let Err(error) = self.task_store.save(&mut state) {
+            if let Some(session) = state.session_mut(session_id) {
+                session.queued_messages = previous;
+            }
+            return Err(error.into());
+        }
+        Ok(ResponsePayload::Ack)
+    }
+
     fn persist_user_steer_submission(
         &self,
         session_id: Uuid,
@@ -34,33 +103,35 @@ impl WakuBackend {
             "task is archived; reopen it before steering"
         );
 
-        if let Some(existing) = session
-            .messages
-            .iter()
-            .find(|message| message.id == queued.id)
-        {
-            anyhow::ensure!(
-                existing.role == crate::model::MessageRole::User
-                    && existing.content == queued.content,
-                "steer submission id was reused with different content"
-            );
-            return Ok((queued.id, false));
-        }
-        if let Some(existing) = session
+        let queued_entry = session
             .queued_messages
             .iter()
-            .find(|message| message.id == queued.id)
-        {
+            .find(|entry| entry.id == queued.id);
+        if let Some(existing) = session.messages.iter().find(|message| message.id == queued.id) {
             anyhow::ensure!(
-                existing.content == queued.content
-                    && existing.display_content == queued.display_content
-                    && existing.attachments == queued.attachments
-                    && existing.atoms == queued.atoms,
+                existing.role == crate::model::MessageRole::User
+                    && (queued.durable || existing.content == queued.content),
+                "steer submission id was reused with different content"
+            );
+            // Desktop can save a preview before its deferred steer reaches
+            // the daemon. Only an accepted message settles that queue entry.
+            if existing.turn_id.is_some() || queued_entry.is_none() {
+                return Ok((queued.id, false));
+            }
+        }
+        if let Some(existing) = queued_entry {
+            anyhow::ensure!(
+                (existing.durable && queued.durable)
+                    || (existing.content == queued.content
+                        && existing.display_content == queued.display_content
+                        && existing.attachments == queued.attachments
+                        && existing.atoms == queued.atoms),
                 "steer submission id was reused with different content"
             );
             return Ok((queued.id, true));
         }
 
+        anyhow::ensure!(!queued.durable, "the saved follow-up no longer exists");
         session.queued_messages.push(queued.clone());
         session
             .queued_messages
@@ -77,6 +148,9 @@ impl WakuBackend {
         !self
             .archive_detail_prune_running
             .load(std::sync::atomic::Ordering::Acquire)
+            && !self
+                .scratch_sweep_running
+                .load(std::sync::atomic::Ordering::Acquire)
             && self.repo_maps.0.lock().building.is_empty()
             && self.sessions.lock().is_empty()
             && self.terminals.lock().is_empty()
@@ -105,6 +179,50 @@ impl WakuBackend {
 }
 
 impl Backend for WakuBackend {
+    fn prepare_checkpoint(
+        self: Arc<Self>,
+        request: &Request,
+    ) -> Option<anyhow::Result<crate::server::CheckpointWait>> {
+        use super::lifecycle::CheckpointKind;
+
+        let (cwd, session_id, turn_count, kind) = match &request.command {
+            Command::Workspace {
+                operation:
+                    WorkspaceOperation::CaptureTurnStart {
+                        cwd,
+                        session_id,
+                        turn_count,
+                        history_generation,
+                    },
+            } => (
+                cwd,
+                session_id,
+                turn_count,
+                CheckpointKind::Start(*history_generation),
+            ),
+            Command::Workspace {
+                operation:
+                    WorkspaceOperation::CaptureTurn {
+                        cwd,
+                        session_id,
+                        turn_count,
+                        untouched,
+                        identity,
+                    },
+            } => (
+                cwd,
+                session_id,
+                turn_count,
+                CheckpointKind::End {
+                    untouched: *untouched,
+                    identity: *identity,
+                },
+            ),
+            _ => return None,
+        };
+        Some(self.prepare_turn_checkpoint(cwd, *session_id, *turn_count, kind))
+    }
+
     fn prepare_idle_shutdown(&self, owner: Uuid, request: Uuid) -> Option<Uuid> {
         self.idle_shutdown
             .prepare(owner, request, || self.idle_shutdown_quiescent())
@@ -426,6 +544,32 @@ impl Backend for WakuBackend {
                 "Counsel can read work, propose recommendations, and relay human instructions"
             );
         }
+        if agent.is_some_and(|caller| {
+            self.boss.employee(caller).is_some_and(|employee| {
+                employee.work_goal == waku_protocol::boss::EmployeeGoal::Assistant
+            })
+        }) {
+            use waku_protocol::boss::BossOperation;
+            anyhow::ensure!(
+                matches!(
+                    &request.command,
+                    Command::AgentReadSession { .. }
+                        | Command::AgentSearchSessions { .. }
+                        | Command::AgentHistorySearch { .. }
+                        | Command::AgentProjectMap { .. }
+                        | Command::AgentWorkspaceInspect { .. }
+                        | Command::Boss {
+                            operation: BossOperation::ReadFile { .. }
+                                | BossOperation::Transcript { .. }
+                                | BossOperation::ReportBlocker { .. }
+                                | BossOperation::Context
+                                | BossOperation::View
+                                | BossOperation::Roster
+                        }
+                ),
+                "an Assistant can read context and report blockers"
+            );
+        }
         // Conditional sidebar edits and older user metadata paths share an
         // ordering boundary. Reentrant because the receipt path delegates to
         // the existing metadata/Boss handlers on this same thread.
@@ -514,6 +658,21 @@ impl Backend for WakuBackend {
             self.notify_task_state();
             return Ok(ResponsePayload::Ack);
         }
+        if self.boss.employee(session_id).is_some_and(|employee| {
+            employee.work_goal == waku_protocol::boss::EmployeeGoal::Assistant
+        }) {
+            anyhow::ensure!(
+                prompt_configuration.is_none()
+                    && !matches!(
+                        &request.command,
+                        Command::Respond { .. }
+                            | Command::RunComputerTool { .. }
+                            | Command::ApplyOptions { .. }
+                            | Command::Goal { .. }
+                    ),
+                "an Assistant cannot change runtime permissions, approve elevated access, or use computer controls"
+            );
+        }
         if let Command::Respond { request_id, .. } = &request.command
             && request_id.starts_with(waku_protocol::PLAN_FINALIZE_REQUEST_PREFIX)
         {
@@ -569,7 +728,7 @@ impl Backend for WakuBackend {
         }
         match request.command {
             Command::Boss { operation } => Ok(ResponsePayload::Boss {
-                result: self.handle_boss_operation(agent, operation, &events)?,
+                result: self.submit_boss_operation(agent, operation, &events)?,
             }),
             Command::EmployeeComposerPrompt {
                 viewed_employee_id,
@@ -627,8 +786,8 @@ impl Backend for WakuBackend {
                 // snapshot — it materializes through `readTranscriptWindow`,
                 // so subscribing must not hydrate. Its snapshot stays the
                 // summary shape; turns and queue arrive inside the window.
-                let compact = detail
-                    && payloads == waku_protocol::transcript::TaskViewPayloadInterest::Compact;
+                let compact =
+                    payloads == waku_protocol::transcript::TaskViewPayloadInterest::Compact;
                 let locate = |state: &PersistedState| {
                     state
                         .sessions
@@ -789,6 +948,10 @@ impl Backend for WakuBackend {
             }
             Command::SendMessageToFriend { node_id, text } => {
                 self.share.send_chat(node_id, text)?;
+                Ok(ResponsePayload::Ack)
+            }
+            Command::FriendStatus { node_id, action } => {
+                self.share.friend_status(node_id, action)?;
                 Ok(ResponsePayload::Ack)
             }
             Command::CancelTransfer { transfer_id } => {
@@ -1308,11 +1471,12 @@ impl Backend for WakuBackend {
             }
             Command::LoadTaskState => {
                 self.purge_expired_archived_sessions();
+                self.start_scratch_sweep();
                 self.start_archive_detail_prune();
                 let boss = self.boss.document();
                 // Boss-managed rows ride the catalog even unstarted — a
-                // queued employee's task shell is what its roster click
-                // selects. Other unstarted rows are client drafts:
+                // queued or retired employee's retained task shell is what
+                // its Boss row selects. Other unstarted rows are client drafts:
                 // cataloguing one would project a phantom "New task"
                 // skeleton to every client.
                 let managed = |session_id: Uuid| {
@@ -1320,6 +1484,7 @@ impl Backend for WakuBackend {
                         || boss
                             .employees
                             .iter()
+                            .chain(boss.retired_employees.iter())
                             .any(|employee| employee.session_id == session_id)
                         || boss
                             .planning
@@ -1337,7 +1502,9 @@ impl Backend for WakuBackend {
                     sessions: state
                         .sessions
                         .iter()
-                        .filter(|session| session.has_started() || managed(session.id))
+                        .filter(|session| {
+                            session.has_started() || session.boss_managed || managed(session.id)
+                        })
                         .map(|session| {
                             let mut projection = session.list_projection();
                             project_employee_selection(
@@ -1356,6 +1523,15 @@ impl Backend for WakuBackend {
             Command::ApplySidebarIntent { intent } => {
                 anyhow::ensure!(agent.is_none(), "sidebar edits require user authority");
                 self.apply_sidebar_intent(intent, events)
+            }
+            Command::SaveLandingReceipt {
+                history_generation,
+                receipt,
+                settled,
+            } => {
+                anyhow::ensure!(agent.is_none(), "landing receipts require user authority");
+                self.save_landing_receipt(session_id, history_generation, *receipt, settled)?;
+                Ok(ResponsePayload::Ack)
             }
             command @ (Command::SaveTaskState { .. } | Command::UpdateTaskMetadata { .. }) => {
                 let metadata_only = matches!(&command, Command::UpdateTaskMetadata { .. });
@@ -1556,6 +1732,8 @@ impl Backend for WakuBackend {
                         {
                             session = existing.clone();
                         }
+                        session.work_activity = session.work_activity.max(existing.work_activity);
+                        session.landed_at = existing.landed_at.or(session.landed_at);
                         let employee = self.boss.employee_including_retired(session_id);
                         // Boss chat archival belongs to rotation, never a client
                         // projection. Preserve both the active and retired flags.
@@ -1702,6 +1880,9 @@ impl Backend for WakuBackend {
                             merge_stale_session_metadata(existing, session);
                             true
                         } else {
+                            // A daemon restart leaves catalog rows cold.
+                            // Recover the durable queue before replacing detail.
+                            self.task_store.hydrate(existing)?;
                             preserve_daemon_checkpoints(existing, &mut session);
                             preserve_daemon_queued_messages(existing, &mut session);
                             honor_details_pruned(existing, &mut session);
@@ -1709,6 +1890,7 @@ impl Backend for WakuBackend {
                             // provider activation mark merges independently.
                             session.config_activation =
                                 existing.config_activation.max(session.config_activation);
+                            session.spawn_group_root = existing.spawn_group_root;
                             *existing = session;
                             true
                         }
@@ -1811,6 +1993,7 @@ impl Backend for WakuBackend {
                 #[cfg(not(test))]
                 let test_root = None;
                 let serialized = if !stable_sessions.is_empty()
+                    || self.settings.stable_runtime_experiment_enabled()
                     || crate::stable_runtime::configured(test_root)
                 {
                     Some(state)
@@ -1879,17 +2062,43 @@ impl Backend for WakuBackend {
                 self.remove_project(project_id)?;
                 Ok(ResponsePayload::Ack)
             }
-            Command::RefreshSessionHistory => {
+            Command::RefreshSessionHistory { windowed } => {
                 use waku_protocol::provider_session::CodexHistoryRefresh;
-                let baseline = {
+                let baseline = loop {
+                    let generation = {
+                        let state = self.task_state.lock();
+                        let session = state
+                            .sessions
+                            .iter()
+                            .find(|s| s.id == session_id)
+                            .ok_or_else(|| anyhow!("the task no longer exists"))?;
+                        if session.detail_loaded {
+                            break CodexHistoryRefresh::capture(session);
+                        }
+                        session.history_generation
+                    };
+                    let stored = self.task_store.load_session_detail(session_id)?;
                     let mut state = self.task_state.lock();
                     let session = state
                         .sessions
                         .iter_mut()
                         .find(|s| s.id == session_id)
                         .ok_or_else(|| anyhow!("the task no longer exists"))?;
-                    self.task_store.hydrate(session)?;
-                    CodexHistoryRefresh::capture(session)
+                    if session.history_generation != generation {
+                        continue;
+                    }
+                    if !session.detail_loaded {
+                        if let Some(stored) = stored {
+                            anyhow::ensure!(
+                                stored.history_generation == generation,
+                                "stored detail belongs to a different task history generation"
+                            );
+                            crate::persistence::apply_session_detail(session, stored);
+                        } else {
+                            session.detail_loaded = true;
+                        }
+                    }
+                    break CodexHistoryRefresh::capture(session);
                 };
                 let Some(baseline) = baseline else {
                     return Ok(ResponsePayload::ProviderSessionHistory {
@@ -1900,29 +2109,68 @@ impl Backend for WakuBackend {
                 let binary = self.provider_binary(ProviderKind::Codex)?;
                 // Read all display text for the missing suffix, including gaps
                 // longer than the catalog import's 100-turn preview window.
-                let history = crate::codex_session::provider_session_history(
+                // A refresh can race the initial view registration. Only a
+                // previously observed detail view can be withdrawn. Legacy
+                // clients have no view registration at all.
+                let observed = std::cell::Cell::new(false);
+                let withdrawn = std::cell::Cell::new(false);
+                let cancelled = || {
+                    if events.observes_task_detail() {
+                        observed.set(true);
+                    } else if observed.get() {
+                        withdrawn.set(true);
+                    }
+                    withdrawn.get() || cancellation.is_cancelled()
+                };
+                let history = crate::codex_session::provider_session_history_cancellable(
                     &binary,
                     baseline.thread_id(),
                     usize::MAX,
-                )?;
-                let mut state = self.task_state.lock();
-                let session = state.sessions.iter_mut().find(|s| s.id == session_id);
-                let current = session
-                    .as_ref()
-                    .is_some_and(|session| baseline.still_current(session));
-                // Filtered clients cannot own transcript replacement. Import
-                // the native suffix under the same baseline fence here.
-                if current
-                    && events.task_views_enabled()
-                    && let Some(session) = session
-                    && waku_protocol::provider_session::append_codex_history(session, &history)
-                {
-                    state.mark_session_dirty(session_id);
-                    self.task_store.save(&mut state)?;
+                    Some(&cancelled),
+                );
+                if withdrawn.get() {
+                    return Ok(ResponsePayload::ProviderSessionHistory {
+                        history: Default::default(),
+                        resolved_cwd: None,
+                    });
+                }
+                let history = history?;
+                let (current, batch) = {
+                    let mut state = self.task_state.lock();
+                    let session = state.sessions.iter_mut().find(|s| s.id == session_id);
+                    let current = session
+                        .as_ref()
+                        .is_some_and(|session| baseline.still_current(session));
+                    // Apply the provider suffix only to the history it was read for.
+                    let batch = if current
+                        && (windowed || events.task_views_enabled())
+                        && let Some(session) = session
+                        && waku_protocol::provider_session::append_codex_history(session, &history)
+                    {
+                        state.mark_session_dirty(session_id);
+                        let batch = self.task_store.transcript_read_batch(&mut state, session_id);
+                        if let Some(batch) = &batch {
+                            state.unmark_sessions_dirty(&batch.dirty_ids);
+                        }
+                        batch
+                    } else {
+                        None
+                    };
+                    (current, batch)
+                };
+                if let Some(batch) = batch {
+                    self.write_transcript_read_batch(&batch)?;
+                    if windowed {
+                        return Ok(ResponsePayload::Ack);
+                    }
                 }
                 // Legacy clients keep their existing merge-and-save contract.
                 Ok(ResponsePayload::ProviderSessionHistory {
-                    history: if current { history } else { Default::default() },
+                    history: if current && !windowed {
+                        history
+                    } else {
+                        Default::default()
+                    },
                     resolved_cwd: None,
                 })
             }
@@ -2400,6 +2648,9 @@ impl Backend for WakuBackend {
                 let workspace = cwd.clone();
                 let target = base.clone();
                 let share = self.share.clone();
+                let task_state = self.task_state.clone();
+                let task_store = self.task_store.clone();
+                let notifier = self.task_notifier.lock().clone();
                 // Admission returns before execution; queued/running Git work
                 // must still keep the daemon's idle-shutdown gate occupied.
                 let admission = self.idle_shutdown.enter()?;
@@ -2418,6 +2669,16 @@ impl Backend for WakuBackend {
                             strategy,
                             permit,
                         )?;
+                        if catalog_ops::record_land_outcome(
+                            &task_state,
+                            &task_store,
+                            task,
+                            &workspace,
+                            &outcome,
+                        ) && let Some(notifier) = notifier
+                        {
+                            notifier();
+                        }
                         share.note_repo_activity();
                         Ok(waku_protocol::landing::LandingResult::Land { outcome })
                     },
@@ -2435,6 +2696,10 @@ impl Backend for WakuBackend {
                 })
             }
             Command::Workspace { operation } => {
+                let landing_workspace = match &operation {
+                    WorkspaceOperation::Land { cwd, .. } => Some(cwd.clone()),
+                    _ => None,
+                };
                 // Commit/push/land move local refs — prompt the share
                 // poll so synced branches push and notify promptly
                 // rather than waiting out the interval.
@@ -2469,6 +2734,18 @@ impl Backend for WakuBackend {
                     _ => self.settings.get().qa_branch,
                 };
                 let mut result = crate::workspace::execute(operation, &qa_branch)?;
+                if let Some(workspace) = landing_workspace
+                    && let WorkspaceResult::Land { outcome } = &result
+                    && catalog_ops::record_land_outcome(
+                        &self.task_state,
+                        &self.task_store,
+                        (!session_id.is_nil()).then_some(session_id),
+                        &workspace,
+                        outcome,
+                    )
+                {
+                    self.notify_task_state();
+                }
                 let queue = match &result {
                     WorkspaceResult::LandingJob { job: Some(job) } => Some(job.queue_id),
                     WorkspaceResult::LandingQueue { snapshot } => Some(snapshot.queue_id),
@@ -2669,12 +2946,6 @@ impl Backend for WakuBackend {
                 let sender = agent.or_else(|| {
                     (!session_id.is_nil() && self.known_session(session_id)).then_some(session_id)
                 });
-                // The coordinator delegates execution — an unmanaged task
-                // launch would bypass employee admission, grants and durable
-                // records. Boss principals summon instead.
-                if sender.is_some_and(|id| self.boss.is_boss_principal(id)) {
-                    bail!("the boss delegates task work to employees — summon one instead");
-                }
                 self.agent_create_session(
                     sender,
                     AgentCreateSelection {
@@ -2705,6 +2976,16 @@ impl Backend for WakuBackend {
                 self.agent_prompt(
                     sender, task_id, thread_id, provider, prompt, delivery, events,
                 )
+            }
+            Command::AgentOpenTerminal => {
+                let caller = agent.ok_or_else(|| {
+                    anyhow!("opening a task terminal requires a scoped task credential")
+                })?;
+                if self.boss.is_managed(caller) || !self.session_active(caller) {
+                    bail!("opening a task terminal requires an active ordinary task");
+                }
+                events.task_terminal_requested(caller);
+                Ok(ResponsePayload::Ack)
             }
             Command::AgentWireframe { path } => self.agent_wireframe(agent, &path, &events),
             Command::WireframeComments {
@@ -2741,6 +3022,77 @@ impl Backend for WakuBackend {
             Command::AgentProposeArchive { task_ids, reason } => {
                 self.agent_propose_archive(agent, task_ids, reason, &events)
             }
+            Command::ListSubmittedCommits => {
+                anyhow::ensure!(
+                    agent.is_none(),
+                    "submission history requires a human client"
+                );
+                self.list_submitted_commits()
+            }
+            Command::AgentLand { strategy } => {
+                let task = agent.context("land requires a scoped task credential")?;
+                anyhow::ensure!(
+                    !self.boss.is_boss_principal(task),
+                    "land requires a worktree task"
+                );
+                let (workspace, base, project) = {
+                    let state = self.task_state.lock();
+                    let session = state
+                        .sessions
+                        .iter()
+                        .find(|session| session.id == task)
+                        .context("landing task is missing")?;
+                    anyhow::ensure!(
+                        session.archived_at.is_none() && !session.quarantined,
+                        "land requires an active worktree task"
+                    );
+                    let SessionWorkspace::Worktree {
+                        path,
+                        base_branch,
+                        adopted_by: None,
+                        ..
+                    } = &session.workspace
+                    else {
+                        bail!("land requires this task's worktree");
+                    };
+                    let project = state
+                        .projects
+                        .iter()
+                        .find(|project| project.id == session.project_id)
+                        .context("landing project is missing")?;
+                    (path.clone(), base_branch.clone(), project.path.clone())
+                };
+                anyhow::ensure!(
+                    crate::worktree::is_worktree_of(&project, &workspace),
+                    "task worktree is no longer linked to its recorded project"
+                );
+                let job = waku_git::git_panel::enqueue_land(
+                    &workspace,
+                    request_id,
+                    Some(task),
+                    base.as_deref(),
+                    strategy,
+                )?;
+                use waku_protocol::landing::LandingResult;
+                let outcome = match waku_git::landing_queue::wait(job.id)? {
+                    LandingResult::Land { outcome } => outcome,
+                    LandingResult::Failed { message } => bail!("{message}"),
+                    _ => bail!("unexpected landing result"),
+                };
+                if catalog_ops::record_land_outcome(
+                    &self.task_state,
+                    &self.task_store,
+                    Some(task),
+                    &workspace,
+                    &outcome,
+                ) {
+                    self.notify_task_state();
+                }
+                self.share.note_repo_activity();
+                Ok(ResponsePayload::Workspace {
+                    result: WorkspaceResult::Land { outcome },
+                })
+            }
             Command::AgentMergeSubmit => {
                 // Merge submission is employee integration work — the
                 // coordinator's own unit is the Boss document.
@@ -2748,6 +3100,40 @@ impl Backend for WakuBackend {
                     bail!("the boss delegates merge submission to its assigned employee");
                 }
                 self.agent_merge_submit(agent)
+            }
+            Command::InspectMergeSubmitBackup { project_id } => {
+                anyhow::ensure!(agent.is_none(), "backup settings require user authority");
+                let (project, qa_branch) = self.merge_submit_backup_project(project_id)?;
+                Ok(ResponsePayload::MergeSubmitBackupProject {
+                    project: self.merge_submit_backups.inspect(
+                        project_id,
+                        &project.path,
+                        qa_branch,
+                    )?,
+                })
+            }
+            Command::ConfigureMergeSubmitBackup { project_id, target } => {
+                anyhow::ensure!(agent.is_none(), "backup settings require user authority");
+                let (project, qa_branch) = self.merge_submit_backup_project(project_id)?;
+                self.merge_submit_backups.configure(
+                    project_id,
+                    &project.path,
+                    &qa_branch,
+                    target,
+                )?;
+                Ok(ResponsePayload::Ack)
+            }
+            Command::RetryMergeSubmitBackup { project_id } => {
+                anyhow::ensure!(agent.is_none(), "backup retry requires user authority");
+                let (project, qa_branch) = self.merge_submit_backup_project(project_id)?;
+                anyhow::ensure!(
+                    project.submissions_enabled,
+                    "Merge Submit is disabled for this project"
+                );
+                let (sha, backup) =
+                    self.merge_submit_backups
+                        .retry(project_id, &project.path, &qa_branch)?;
+                Ok(ResponsePayload::MergeSubmitBackupRetried { sha, backup })
             }
             Command::AgentReadSession {
                 task_id,
@@ -2801,6 +3187,9 @@ impl Backend for WakuBackend {
                     &anchors,
                     &known_paths,
                 )
+            }
+            Command::AgentWorkspaceInspect { operation } => {
+                self.agent_workspace_inspect(agent, operation)
             }
             Command::AgentAsk { questions } => {
                 self.agent_ask(session_id, agent, questions, &events)
@@ -2858,7 +3247,16 @@ impl Backend for WakuBackend {
                         "the boss stays available to the human — summon an employee to run workloads that reserve host resources"
                     );
                 }
-                let status = self.resource_broker()?.operate(owner, operation)?;
+                use waku_protocol::resources::ResourceOperation;
+                let acquiring = matches!(operation, ResourceOperation::Acquire { .. });
+                let turn = match operation {
+                    ResourceOperation::Acquire { .. }
+                    | ResourceOperation::Attach { .. }
+                    | ResourceOperation::Finish { .. } => self.agent.resource_turn(owner)?,
+                    _ => None,
+                };
+                let broker = self.resource_broker()?;
+                let status = broker.operate_for_turn(owner, operation, turn)?;
                 // A granted lease for a runtime-owned session anchors on the
                 // surviving host, so a later daemon detachment cannot
                 // silently release provider-held work.
@@ -2868,10 +3266,11 @@ impl Backend for WakuBackend {
                             && reservation.granted_at.is_some()
                             && !reservation.cancelled
                             && !reservation.released
+                            && reservation.turn_id.is_none()
                             && reservation.owner_pid != Some(anchor)
                     })
                 {
-                    let _ = self.resource_broker()?.operate(
+                    let _ = broker.operate(
                         owner,
                         waku_protocol::resources::ResourceOperation::Reanchor {
                             id,
@@ -2880,7 +3279,12 @@ impl Backend for WakuBackend {
                     );
                 }
                 if let Some(id) = status.request_id {
-                    self.agent.note_resource(owner, id);
+                    if acquiring
+                        && !status.borrowed
+                        && !self.agent.note_resource(owner, turn, id, broker)
+                    {
+                        bail!("the agent turn ended during resource acquisition");
+                    }
                     if let Some(reservation) = status.reservations.iter().find(|r| r.id == id) {
                         let waiting = reservation.granted_at.is_none() && !reservation.cancelled;
                         let title = if waiting {
@@ -2912,6 +3316,17 @@ impl Backend for WakuBackend {
             Command::AgentListModels => self.agent_model_options(),
             Command::CancelQueuedPrompt { queued_message_id } => {
                 self.cancel_queued_prompt(session_id, queued_message_id, &events)
+            }
+            Command::SetDesktopQueuedPrompt {
+                queued_message_id,
+                message,
+            } => {
+                anyhow::ensure!(agent.is_none(), "queue edits require user authority");
+                self.set_desktop_queued_prompt(
+                    session_id,
+                    queued_message_id,
+                    message.map(|message| *message),
+                )
             }
             command => {
                 // The user's next prompt or steer is the resume the held
@@ -3137,12 +3552,9 @@ impl Backend for WakuBackend {
                     // This gate excludes the forwarder until the normal Stop
                     // record below is visible, including any late settlement.
                     driver.clear_user_cancel();
-                    self.agent.cancel_resources(session_id);
-                    // Hold parked Boss deliveries until the user's next
+                    // Hold parked deliveries until the user's next
                     // prompt, and publish Stop before the provider can settle.
-                    if self.boss.is_boss_principal(session_id) {
-                        self.agent.note_user_stop(session_id);
-                    }
+                    self.agent.note_user_stop(session_id);
                     // The lifecycle gate keeps provider events behind the
                     // Stop broadcast. Still cancel if transcript persistence
                     // fails: a storage error must not leave the agent running.
@@ -3219,6 +3631,16 @@ impl Backend for WakuBackend {
                         "Boss coordination is fenced while an ownership transition is reconciled"
                     );
                     let submitted_message_id = message_id.unwrap_or_else(Uuid::new_v4);
+                    if prompt_stopped
+                        && prompt_presentation
+                            .as_ref()
+                            .is_some_and(|presentation| presentation.from_durable_queue)
+                    {
+                        return Err(waku_protocol::RpcError::configuration_rejected(
+                            "the queued follow-up stayed parked after Stop",
+                        )
+                        .into());
+                    }
                     let transcript_prompt = prompt_presentation
                         .as_ref()
                         .and_then(|presentation| presentation.content.as_ref())

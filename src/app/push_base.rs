@@ -389,7 +389,6 @@ impl Waku {
                     queued: false,
                 });
             }
-            self.set_action_follow_up(session_id, "archive", None);
             cx.notify();
         }
         cx.spawn(async move |waku, cx| {
@@ -456,6 +455,43 @@ impl Waku {
         .detach();
     }
 
+    pub(super) fn finish_push_archive_follow_up(
+        &mut self,
+        op: &GitPanelOperation,
+        pushed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ArchiveFollowUp { session_id, queued }) = op.archive_follow_up else {
+            return;
+        };
+        if !pushed {
+            let retry = if op.base.is_some() {
+                "push-base"
+            } else {
+                "push"
+            };
+            self.set_action_follow_up(session_id, retry, op.base.clone());
+        } else if queued {
+            if self
+                .action_suggestion
+                .as_ref()
+                .is_some_and(|suggestion| suggestion.session_id == session_id)
+            {
+                self.action_suggestion = None;
+            }
+            let waku = cx.entity();
+            let window_handle = self.window_handle;
+            cx.defer(move |cx| {
+                let _ = window_handle.update(cx, move |_, window, cx| {
+                    waku.update(cx, |this, cx| this.archive_session(session_id, window, cx));
+                });
+            });
+        } else {
+            self.set_action_follow_up(session_id, "archive", None);
+        }
+        cx.notify();
+    }
+
     /// A `PushBase` op resolved. `Rejected` opens the failure modal — the
     /// remote moved and the base must sync first — everything else settles
     /// the progress toast.
@@ -465,23 +501,6 @@ impl Waku {
         outcome: PushBaseOutcome,
         cx: &mut Context<Self>,
     ) {
-        if let Some(ArchiveFollowUp {
-            session_id,
-            queued: true,
-        }) = op.archive_follow_up
-            && matches!(
-                &outcome,
-                PushBaseOutcome::Pushed { .. } | PushBaseOutcome::UpToDate { .. }
-            )
-        {
-            let waku = cx.entity();
-            let window_handle = self.window_handle;
-            cx.defer(move |cx| {
-                let _ = window_handle.update(cx, move |_, window, cx| {
-                    waku.update(cx, |this, cx| this.archive_session(session_id, window, cx));
-                });
-            });
-        }
         match outcome {
             PushBaseOutcome::Pushed { base, upstream } => {
                 self.settle_operation_toast(
@@ -503,9 +522,6 @@ impl Waku {
                     tr!("push_base.no_upstream", base = base),
                     ToastTone::Notice,
                 );
-                if op.archive_follow_up.is_some() {
-                    self.action_suggestion = None;
-                }
             }
             PushBaseOutcome::Rejected {
                 base,
@@ -775,7 +791,14 @@ impl Waku {
             weak.clone(),
             &theme,
             |waku, _window, cx| waku.confirm_push_base_dialog(cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &ConfirmPushBaseDialog,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
         let copy_row = push_base_dialog_row(
             "push-base-dialog-copy",
             &failure.copy_focus,
@@ -793,7 +816,14 @@ impl Waku {
             weak,
             &theme,
             |waku, _window, cx| waku.dismiss_push_base_dialog(cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &DismissPushBaseDialog,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
 
         let card = div()
             .id("push-base-dialog-card")

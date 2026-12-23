@@ -65,14 +65,14 @@ impl Waku {
         &mut self,
         session_id: Uuid,
         runtime: &mut SessionRuntime,
-        delta: String,
+        event: &DriverEvent,
     ) {
         let previous_phase = runtime.stream_phase;
         if previous_phase == Some(StreamPhase::Reasoning) {
             self.complete_reasoning_activity(session_id);
         }
         let continuing = previous_phase == Some(StreamPhase::Text);
-        append_text_delta_to_session(&mut self.state.sessions, session_id, continuing, delta);
+        append_text_delta_to_session(&mut self.state.sessions, session_id, continuing, event);
         if runtime.detail_visible.is_none() {
             self.state.mark_session_dirty(session_id);
         }
@@ -240,7 +240,10 @@ impl Waku {
     /// question — gated by its own setting and the same "app in the
     /// background" rule as the finished-turn banner. The per-session tag
     /// replaces any earlier banner for the same task.
-    fn notify_waiting_input(&self, session_id: Uuid, body: String, cx: &mut Context<Self>) {
+    fn notify_waiting_input(&mut self, session_id: Uuid, body: String, cx: &mut Context<Self>) {
+        if !self.session_incognito(session_id) {
+            self.weekly.wait(session_id);
+        }
         if !self.state.notify_waiting_input || cx.active_window().is_some() {
             return;
         }
@@ -424,9 +427,7 @@ impl Waku {
                         *existing = snapshot;
                     }
                     if self.transcript_session_id() == Some(session_id) {
-                        self.reset_visible_state();
-                        self.reset_transcript_rows(self.transcript_row_count());
-                        self.reapply_transcript_landing(session_id, cx);
+                        self.reset_transcript_after_refresh(session_id, cx);
                     }
                 } else if detail {
                     // A compact view's detail snapshot carries control state —
@@ -603,6 +604,14 @@ impl Waku {
                     self.state.mark_session_dirty(session_id);
                 }
             }
+            DriverEvent::TranscriptMessage(message) => {
+                if let Some(session) = self.state.session_mut(session_id)
+                    && !session.messages.iter().any(|known| known.id == message.id)
+                {
+                    session.messages.push(*message);
+                    self.state.mark_session_dirty(session_id);
+                }
+            }
             DriverEvent::TaskTurnStarted(turn) => {
                 if let Some(session) = self.state.session_mut(session_id)
                     && !session.turns.iter().any(|known| known.id == turn.id)
@@ -642,8 +651,27 @@ impl Waku {
                     return true;
                 }
                 runtime.last_driver_error = None;
+                let mut first_workspace_use = None;
                 if let Some(session) = self.state.session_mut(session_id) {
                     if session.active_turn_id().is_some() {
+                        if !session.incognito
+                            && !session.is_side_chat()
+                            && session.turns.last().is_some_and(|turn| {
+                                turn.turn_count == 1 && !turn.provider_turn_started
+                            })
+                        {
+                            let workspace = match &session.workspace {
+                                SessionWorkspace::Worktree {
+                                    base_branch,
+                                    borrowed: false,
+                                    ..
+                                } => SessionWorkspace::NewWorktree {
+                                    base_branch: base_branch.clone(),
+                                },
+                                workspace => workspace.clone(),
+                            };
+                            first_workspace_use = Some((session.project_id, workspace));
+                        }
                         // Covers submissions and the optimistic pursuit turn
                         // a `/goal` began: the provider's start confirms it.
                         session.mark_active_turn_provider_started();
@@ -671,6 +699,9 @@ impl Waku {
                         session.status = SessionStatus::Working;
                         self.state.mark_session_dirty(session_id);
                     }
+                }
+                if let Some((project_id, workspace)) = first_workspace_use {
+                    self.state.remember_workspace(project_id, &workspace);
                 }
             }
             DriverEvent::TurnCancelled => {
@@ -708,9 +739,9 @@ impl Waku {
                     self.splice_active_transcript_rows_after_visibility_change(previous_kinds);
                 }
             }
-            DriverEvent::TextDelta(delta) => {
+            DriverEvent::TextItem(_) | DriverEvent::TextDelta(_) => {
                 if self.accepts_turn_output(session_id) {
-                    self.append_text_delta(session_id, runtime, delta);
+                    self.append_text_delta(session_id, runtime, &event);
                 }
             }
             DriverEvent::ReasoningDelta(delta) => {
@@ -747,7 +778,13 @@ impl Waku {
                     Some(crate::model::BOSS_SUMMON_TOOL_NAME)
                         | Some(crate::model::MEMORY_RECORD_TOOL_NAME)
                 );
-                if transcript_card || self.accepts_turn_output(session_id) {
+                // A retry can settle while idle. Only update an existing status
+                // in that case, never append new output to a finished turn.
+                if item.mcp_status_server().is_some() && !self.accepts_turn_output(session_id) {
+                    if let Some(session) = self.state.session_mut(session_id) {
+                        let _ = update_transcript_activity(session, item);
+                    }
+                } else if transcript_card || self.accepts_turn_output(session_id) {
                     let refresh_branch =
                         should_refresh_branch_after_activity(item.kind, item.complete)
                             && self.state.selected_session == Some(session_id);
@@ -902,6 +939,9 @@ impl Waku {
                     runtime.pending_user_input = None;
                     settled = true;
                 }
+                if settled {
+                    self.weekly.answered(session_id);
+                }
                 // A `Waiting` session with no running turn was held only by
                 // the settled request — provider asks can't arrive there —
                 // so nothing else will move the status back to Idle.
@@ -943,7 +983,7 @@ impl Waku {
                 }
                 let preview =
                     submission_id.and_then(|id| self.take_employee_prompt_preview(session_id, id));
-                if submission_id.is_some_and(|id| {
+                if let Some(id) = submission_id.filter(|id| {
                     self.state
                         .sessions
                         .iter()
@@ -952,10 +992,18 @@ impl Waku {
                             session
                                 .messages
                                 .iter()
-                                .any(|message| message.id == id && message.turn_id.is_some())
+                                .any(|message| message.id == *id && message.turn_id.is_some())
                         })
                 }) {
-                    take_steer_submission(runtime, submission_id, &message);
+                    if take_steer_submission(runtime, submission_id, &message).is_some()
+                        && !hidden
+                    {
+                        self.clear_task_unread(session_id, cx);
+                    }
+                    if let Some(session) = self.state.session_mut(session_id) {
+                        session.queued_messages.retain(|queued| queued.id != id);
+                    }
+                    self.queued_annotations.remove(&id);
                     return true;
                 }
                 let queued_submission = self
@@ -1010,7 +1058,11 @@ impl Waku {
                     }
                     return true;
                 }
-                let mut submission = take_steer_submission(runtime, submission_id, &message)
+                let local_submission = take_steer_submission(runtime, submission_id, &message);
+                if local_submission.is_some() {
+                    self.clear_task_unread(session_id, cx);
+                }
+                let mut submission = local_submission
                     .or(queued_submission)
                     .unwrap_or_else(|| ComposerSubmission::plain(message.clone()));
                 if let Some(preview) = preview {
@@ -1087,16 +1139,14 @@ impl Waku {
             DriverEvent::SteerRejected {
                 submission_id,
                 message,
-                reason,
-                reason_i18n,
                 hidden,
+                ..
             } => {
                 // A hidden context steer is the daemon's own delivery — it
                 // retries on the next prompt, so no toast and no queue entry.
                 if hidden {
                     return true;
                 }
-                let reason = reason_i18n.map(|i18n| i18n.render()).unwrap_or(reason);
                 let preview =
                     submission_id.and_then(|id| self.take_employee_prompt_preview(session_id, id));
                 let mut submission = take_steer_submission(runtime, submission_id, &message)
@@ -1137,12 +1187,6 @@ impl Waku {
                     if !already_queued {
                         self.enqueue_steer_follow_up_submission(session_id, submission, cx);
                     }
-                    if self.state.selected_session == Some(session_id) {
-                        self.show_toast(tr!(
-                            "session.steer_rejected",
-                            error = compact_driver_error(&reason)
-                        ));
-                    }
                 } else if settled_cleanly {
                     // The turn settled before the steer arrived; run the
                     // message as a fresh turn instead of losing it. Submission
@@ -1151,16 +1195,15 @@ impl Waku {
                     // events are handled — an inline submit would spawn a
                     // second driver process only to have it clobbered when the
                     // drain re-inserts the detached runtime.
-                    if already_queued {
-                        if allow_queue_drain {
-                            self.pending_queue_drains.push(session_id);
-                        }
-                    } else if let Some(session) = self.state.session_mut(session_id) {
+                    if !already_queued
+                        && let Some(session) = self.state.session_mut(session_id)
+                    {
                         let annotations = std::mem::take(&mut submission.annotations);
                         let queued = submission.into_queued_message();
                         if !annotations.is_empty() {
                             self.queued_annotations.insert(queued.id, annotations);
                         }
+                        super::runtime::append_queued_steer_preview(session, &queued);
                         session.queued_messages.insert(0, queued);
                     }
                     if allow_queue_drain {
@@ -1171,7 +1214,7 @@ impl Waku {
                     // the steer landed. Keep the message visible and
                     // user-controlled instead of auto-running it.
                     if !already_queued {
-                        self.enqueue_follow_up_submission(session_id, submission, cx);
+                        self.enqueue_steer_follow_up_submission(session_id, submission, cx);
                     }
                 }
             }
@@ -1266,12 +1309,11 @@ impl Waku {
                 summary,
                 summary_i18n,
             } => {
-                // The cancelled turn's settle is what frees a driver parked
-                // inside its in-flight prompt: follow-ups queued behind the
-                // drain can finally reach it. This clears before the
-                // finished-turn early return — that turn was already closed
-                // by the cancel itself.
-                if allow_queue_drain && self.cancel_drains.remove(&session_id).is_some() {
+                // The acknowledgement frees the driver for an explicit send.
+                if self.cancel_drains.remove(&session_id).is_some()
+                    && allow_queue_drain
+                    && self.stopped_queue_sends.contains_key(&session_id)
+                {
                     self.pending_queue_drains.push(session_id);
                 }
                 self.settle_foreground_work(
@@ -1330,7 +1372,7 @@ impl Waku {
                     } else {
                         SessionStatus::Failed
                     };
-                    if needs_fallback {
+                    if needs_fallback && !(success && session.active_turn_has_boss_action()) {
                         let kind = if success {
                             TranscriptNoticeStatus::Completed
                         } else {
@@ -1402,21 +1444,13 @@ impl Waku {
                 if success {
                     self.runtime_auto_resumes.remove(&session_id);
                 }
-                // A natural end is the only finish the status-marker eval
-                // scores; failed and interrupted turns keep their own status.
+                self.note_turn_finished_for_status_markers(
+                    session_id, finished_turn_id, summary.clone(), cx,
+                );
+                self.note_turn_finished_for_action_predictions(
+                    session_id, finished_turn_id, summary.clone(), cx,
+                );
                 if success {
-                    self.note_turn_finished_for_status_markers(
-                        session_id,
-                        finished_turn_id,
-                        summary.clone(),
-                        cx,
-                    );
-                    self.note_turn_finished_for_action_predictions(
-                        session_id,
-                        finished_turn_id,
-                        summary.clone(),
-                        cx,
-                    );
                     self.check_session_title_quality(
                         session_id,
                         finished_turn_id,
@@ -1538,9 +1572,10 @@ impl Waku {
                 }
             }
             DriverEvent::RuntimeLost | DriverEvent::ProcessExited => {
-                // The parked driver died mid-drain: queued follow-ups go to
-                // the fresh runtime the next submission spawns.
-                if allow_queue_drain && self.cancel_drains.remove(&session_id).is_some() {
+                if self.cancel_drains.remove(&session_id).is_some()
+                    && allow_queue_drain
+                    && self.stopped_queue_sends.contains_key(&session_id)
+                {
                     self.pending_queue_drains.push(session_id);
                 }
                 // The runtime a pending project-switch reset would drop is
@@ -1877,16 +1912,11 @@ fn note_configuration_activation(session: &mut AgentSession, generation: u64, re
 
 pub(super) fn stream_delta_kind(event: &DriverEvent) -> Option<StreamDeltaKind> {
     match event {
-        DriverEvent::TextDelta(_) => Some(StreamDeltaKind::Text),
+        DriverEvent::TextItem(waku_protocol::model::TextItem {
+            complete: false, ..
+        })
+        | DriverEvent::TextDelta(_) => Some(StreamDeltaKind::Text),
         DriverEvent::ReasoningDelta(_) => Some(StreamDeltaKind::Reasoning),
-        _ => None,
-    }
-}
-
-pub(super) fn stream_delta_text(event: &DriverEvent, kind: StreamDeltaKind) -> Option<&str> {
-    match (kind, event) {
-        (StreamDeltaKind::Text, DriverEvent::TextDelta(text))
-        | (StreamDeltaKind::Reasoning, DriverEvent::ReasoningDelta(text)) => Some(text),
         _ => None,
     }
 }
@@ -1924,6 +1954,7 @@ pub(super) fn pop_stream_batch(
 ) -> Option<DriverEvent> {
     let mut chunk = String::new();
     let mut latest_cursor = None;
+    let mut item_id = None;
     for _ in 0..max_events {
         // Coalescing itself is bounded; one run of adjacent token deltas must
         // not consume an entire recovery backlog before the pump can yield.
@@ -1934,9 +1965,20 @@ pub(super) fn pop_stream_batch(
             Some(DriverEvent::RuntimeEventCursorAdvanced(_)) => {
                 latest_cursor = events.pop_front();
             }
-            Some(event) if stream_delta_text(event, kind).is_some() => {
+            Some(event) if stream_delta_kind(event) == Some(kind) => {
+                let id = match event {
+                    DriverEvent::TextItem(item) => Some(&item.id),
+                    _ => None,
+                };
+                if !chunk.is_empty() && item_id.as_ref() != id {
+                    break;
+                }
                 let event = events.pop_front()?;
                 match (kind, event) {
+                    (StreamDeltaKind::Text, DriverEvent::TextItem(item)) => {
+                        item_id = Some(item.id);
+                        chunk.push_str(&item.text);
+                    }
                     (StreamDeltaKind::Text, DriverEvent::TextDelta(text)) => {
                         chunk.push_str(&text);
                     }
@@ -1953,63 +1995,29 @@ pub(super) fn pop_stream_batch(
         events.push_front(cursor);
     }
     match kind {
-        StreamDeltaKind::Text => Some(DriverEvent::TextDelta(chunk)),
+        StreamDeltaKind::Text => Some(match item_id {
+            Some(id) => DriverEvent::TextItem(waku_protocol::model::TextItem {
+                id,
+                text: chunk,
+                complete: false,
+            }),
+            None => DriverEvent::TextDelta(chunk),
+        }),
         StreamDeltaKind::Reasoning => Some(DriverEvent::ReasoningDelta(chunk)),
     }
 }
 
 pub(super) use waku_protocol::streaming::push_reasoning_delta;
-use waku_protocol::streaming::text_delta_rejoins;
-
 pub(super) fn append_text_delta_to_session(
     sessions: &mut [AgentSession],
     session_id: Uuid,
     continuing: bool,
-    delta: String,
+    event: &DriverEvent,
 ) {
     let Some(session) = sessions.iter_mut().find(|session| session.id == session_id) else {
         return;
     };
-    if !continuing {
-        for message in &mut session.messages {
-            if message.role == MessageRole::Assistant && message.streaming {
-                message.streaming = false;
-            }
-        }
-    }
-    let existing = if continuing {
-        session
-            .messages
-            .iter_mut()
-            .rev()
-            .find(|message| message.role == MessageRole::Assistant && message.streaming)
-    } else {
-        // An interleaved activity is not a boundary in the provider's own
-        // message: it dispatches tool calls wherever a sentence happens to
-        // be, and its transcript keeps the text as one. Rejoin the last
-        // assistant text when it clearly ended mid-thought and the delta
-        // reads as its continuation — a completed sentence still opens a
-        // fresh row.
-        let turn_id = session.active_turn_id();
-        session.messages.last_mut().filter(|message| {
-            message.role == MessageRole::Assistant
-                && turn_id.is_some_and(|id| message.turn_id == Some(id))
-                && message.notice.is_none()
-                && !message.hidden
-                && text_delta_rejoins(&message.content, &delta)
-        })
-    };
-    if let Some(message) = existing {
-        message.content.push_str(&delta);
-        message.streaming = true;
-    } else {
-        let mut message = session
-            .active_turn_id()
-            .map(|turn_id| Message::new_for_turn(MessageRole::Assistant, delta.clone(), turn_id))
-            .unwrap_or_else(|| Message::new(MessageRole::Assistant, delta));
-        message.streaming = true;
-        session.messages.push(message);
-    }
+    waku_protocol::streaming::apply_assistant_text(session, event, continuing);
     session.updated_at = unix_time();
 }
 

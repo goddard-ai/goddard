@@ -591,7 +591,11 @@ impl Waku {
         .detach();
     }
 
-    pub(super) fn render_commit_dialog(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_commit_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let dialog = self.commit_dialog.as_ref()?;
         let theme = Theme::current(cx);
         let branch = dialog.snapshot.branch.clone();
@@ -730,7 +734,17 @@ impl Waku {
             },
             can_generate,
             generate_active,
-            Some(crate::platform::primary_shortcut("⌘G", "Ctrl+G")),
+            can_generate
+                .then(|| {
+                    super::modal_shortcut::hint(
+                        &GenerateCommitDialog,
+                        DIALOG_CONTEXT,
+                        &theme,
+                        window,
+                        cx,
+                    )
+                })
+                .flatten(),
             CommitRowTarget::Generate,
             weak.clone(),
             &theme,
@@ -749,7 +763,17 @@ impl Waku {
             },
             can_commit,
             commit_active,
-            Some(crate::platform::primary_shortcut("⌘↩", "Ctrl+Enter")),
+            can_commit
+                .then(|| {
+                    super::modal_shortcut::hint(
+                        &ConfirmCommitDialog,
+                        DIALOG_CONTEXT,
+                        &theme,
+                        window,
+                        cx,
+                    )
+                })
+                .flatten(),
             CommitRowTarget::Action(CommitAction::Commit),
             weak.clone(),
             &theme,
@@ -913,7 +937,7 @@ fn render_commit_action_row(
     label: String,
     enabled: bool,
     active: bool,
-    shortcut: Option<&'static str>,
+    shortcut: Option<Div>,
     target: CommitRowTarget,
     weak: WeakEntity<Waku>,
     theme: &Theme,
@@ -952,27 +976,7 @@ fn render_commit_action_row(
         })
         .child(indicator)
         .child(div().min_w_0().flex_1().truncate().child(label))
-        .when_some(shortcut, |row, shortcut| {
-            row.child(
-                div()
-                    .h(px(22.0))
-                    .min_w(px(34.0))
-                    .px(px(7.0))
-                    .rounded(px(13.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(theme.overlay_strong)
-                    .text_size(sp(12.5))
-                    .text_color(if enabled {
-                        theme.text_secondary
-                    } else {
-                        theme.text_ghost
-                    })
-                    .child(shortcut),
-            )
-        })
+        .children(shortcut)
         .when(enabled, |row| {
             row.on_click(move |_, window, cx| {
                 let _ = click_weak.update(cx, |waku, cx| match target {

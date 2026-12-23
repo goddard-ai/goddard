@@ -111,6 +111,9 @@ main() {
             echo "No Goddard version published for Linux yet." >&2
             exit 1
         fi
+        if [ "$releases" = "https://github.com/goddard-ai/goddard/releases/latest/download" ]; then
+            releases="https://github.com/goddard-ai/goddard/releases/download/v$version"
+        fi
         echo "Downloading Goddard $version for $machine"
         if ! fetch "$releases/Goddard-$version-$target.tar.gz" >"$archive"; then
             echo "Download failed: $releases/Goddard-$version-$target.tar.gz" >&2

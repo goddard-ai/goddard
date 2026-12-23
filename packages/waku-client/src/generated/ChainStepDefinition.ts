@@ -21,7 +21,11 @@ projectId?: string, project?: ChainProjectSelector, personaId: string | null, pr
 /**
  * Concrete selection, never inherited or auto-routed at dispatch.
  */
-model: string, reasoningEffort: string | null, permissions: PersonaPermissions, resources: ResourceSet, workspace: AgentWorkspace,
+model: string, reasoningEffort: string | null,
+/**
+ * Provider tier ID. Omit to inherit when compatible, or use "default" to override it.
+ */
+serviceTier?: string, permissions: PersonaPermissions, resources: ResourceSet, workspace: AgentWorkspace,
 /**
  * Fresh-worktree base: a full commit id, a ref resolved at step
  * admission, or `{"type":"previousStepLanded"}` for the previous
