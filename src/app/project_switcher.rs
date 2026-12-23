@@ -31,17 +31,14 @@ const VERTICAL_BIAS_MAX: f32 = 96.0;
 const TEMPORARY_CHAT_PICKER_ID: Uuid = Uuid::from_u128(u128::MAX);
 const NEW_CHAT_PICKER_ID: Uuid = Uuid::from_u128(u128::MAX - 1);
 
-/// What a commit retargets: the draft the ⌘N gesture was opened on, the
-/// open Projects page's own project — the ⌘⇧P gesture's — Big Picture's
-/// standing new-task draft, the boss chat, whose pick lands on a New
-/// Task page like the draft's, or a standalone terminal — the ⌘T
-/// gesture's — whose pick becomes the terminal's working directory.
+/// What the project selection applies to when the switcher commits.
 #[derive(Clone, Copy, PartialEq)]
 enum ProjectSwitcherTarget {
     Draft,
     ProjectsPage,
     BigPicture,
     BossChat,
+    BossProjectContext,
     Terminal,
     FileFinder,
 }
@@ -428,7 +425,7 @@ impl Waku {
             if self.state.shortcut_selects_no_project
                 && self.settings_page.is_none()
                 && !self.big_picture.is_open()
-                && !self.command_palette.open
+                && !self.command_palette.is_open()
                 && self.main_screen(self.live_deliverable_page().is_some())
                     == render::MainScreen::Session
                 && self.boss_chat_key().is_none()
@@ -471,8 +468,7 @@ impl Waku {
         }
         // ⌘N lands wherever the user worked most recently: a boss chat
         // messaged since the last New Task start wins over the page. On
-        // the boss chat itself the chord asks "which project" — the
-        // picker's commit lands on the New Task page.
+        // the Boss chat itself the chord opens the project switcher.
         if self.boss_chat_key().is_some() && self.session_surface_active() {
             if self.open_boss_chat_project_switcher(window, cx) {
                 return;
@@ -576,9 +572,7 @@ impl Waku {
         opened
     }
 
-    /// ⌘N over the boss chat: the same searching switcher the New Task
-    /// page raises, headed by the boss's own row. Its project picks land
-    /// on the New Task page; its boss pick stays on the chat.
+    /// ⌘N over the Boss chat opens the shared project switcher.
     fn open_boss_chat_project_switcher(
         &mut self,
         window: &mut Window,
@@ -587,20 +581,32 @@ impl Waku {
         let Some(key) = self.boss_chat_key() else {
             return false;
         };
-        let current = self.boss_ui.states.get(&key).map(|state| state.identity.id);
-        if !self.open_switcher(
+        let (current, target) = if self.state.boss_project_context_shortcut {
+            (None, ProjectSwitcherTarget::BossProjectContext)
+        } else {
+            (
+                self.boss_ui.states.get(&key).map(|state| state.identity.id),
+                ProjectSwitcherTarget::BossChat,
+            )
+        };
+        if self.open_switcher(
             current,
             self.state.selected_session,
-            ProjectSwitcherTarget::BossChat,
+            target,
             false,
             false,
             window,
             cx,
         ) {
-            return false;
+            self.begin_project_switcher_search(window, cx);
+            return true;
         }
-        self.begin_project_switcher_search(window, cx);
-        true
+        if target == ProjectSwitcherTarget::BossProjectContext {
+            self.show_toast(tr!("boss.project_context_no_projects"));
+            cx.notify();
+            return true;
+        }
+        false
     }
 
     /// ⌘T over the boss chat: the switcher asks which project the new
@@ -689,6 +695,9 @@ impl Waku {
             .clone();
         search.update(cx, |input, cx| {
             let label = match target {
+                ProjectSwitcherTarget::BossProjectContext => {
+                    tr!("boss.project_context_picker_placeholder")
+                }
                 ProjectSwitcherTarget::Terminal => tr!("project_switcher.terminal_placeholder"),
                 ProjectSwitcherTarget::FileFinder => tr!("file_finder.project_placeholder"),
                 _ => tr!("command_palette.new_task_in_placeholder"),
@@ -752,18 +761,15 @@ impl Waku {
     ) -> Vec<Project> {
         if matches!(
             target,
-            ProjectSwitcherTarget::Terminal | ProjectSwitcherTarget::FileFinder
+            ProjectSwitcherTarget::BossProjectContext
+                | ProjectSwitcherTarget::Terminal
+                | ProjectSwitcherTarget::FileFinder
         ) {
             return self
                 .state
                 .projects
                 .iter()
-                .filter(|project| {
-                    !project.temporary
-                        && !project.is_projectless()
-                        && !project.is_friends()
-                        && !self.boss_ui.projects.contains_key(&project.id)
-                })
+                .filter(|project| self.is_composer_project_reference(project))
                 .cloned()
                 .collect();
         }
@@ -937,6 +943,52 @@ impl Waku {
         let original = self.project_switcher.original_session_id;
         let target = self.project_switcher.target;
         let previous_focus = self.project_switcher.dismiss();
+        if target == ProjectSwitcherTarget::BossProjectContext {
+            if self.state.boss_project_context_shortcut
+                && self.state.selected_session == original
+                && self.session_surface_active()
+                && self.live_deliverable_page().is_none()
+                && !self.big_picture.is_open()
+                && self.boss_chat_key().is_some()
+                && let Some(project_id) = selected
+                && let Some(project) = self
+                    .state
+                    .projects
+                    .iter()
+                    .find(|project| project.id == project_id)
+                && self.is_composer_project_reference(project)
+            {
+                let surface = composer::ComposerCard::Main;
+                let reference =
+                    self.composer_project_reference(project, project.path.display().to_string());
+                if self.surface_ref_atom_allowed(&surface, reference.kind, &reference.target) {
+                    let marker = self.composer.update(cx, |input, cx| {
+                        let content = input.content(cx);
+                        let end = content.len();
+                        let separator =
+                            if content.ends_with(char::is_whitespace) || content.is_empty() {
+                                ""
+                            } else {
+                                " "
+                            };
+                        input.replace_range(
+                            end..end,
+                            &format!("{separator}{} ", waku_ui::input::INLINE_ATOM_MARKER),
+                            cx,
+                        );
+                        (input.content(cx).len() > end).then_some(end + separator.len())
+                    });
+                    if let Some(marker) = marker {
+                        self.record_ref_atom_for(&surface, reference, marker, cx);
+                    }
+                }
+                window.focus(&self.composer_focus(cx), cx);
+            } else if let Some(previous_focus) = previous_focus {
+                window.focus(&previous_focus, cx);
+            }
+            cx.notify();
+            return;
+        }
         if target == ProjectSwitcherTarget::Draft
             && !pointer_selection
             && self.state.selected_session != original

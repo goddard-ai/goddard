@@ -1091,28 +1091,39 @@ impl Waku {
     /// CLI takes by path, including the current project. Special and
     /// Boss-minted workspaces are not ordinary project targets.
     fn mentionable_projects(&self, surface: &composer::ComposerCard) -> Vec<composer::ComposerRef> {
-        let home = self.home_directory.as_deref();
         self.state
             .projects
             .iter()
-            .filter(|project| {
-                !project.temporary
-                    && !project.is_projectless()
-                    && !project.is_friends()
-                    && !self.boss_ui.projects.contains_key(&project.id)
-                    && self.surface_ref_atom_allowed(
-                        surface,
-                        AtomRefKind::Project,
-                        &project.path.display().to_string(),
-                    )
-            })
-            .map(|project| composer::ComposerRef {
-                kind: AtomRefKind::Project,
-                name: SharedString::from(project.display_name()),
-                target: SharedString::from(project.path.display().to_string()),
-                detail: SharedString::from(settings::abbreviate_home_path(&project.path, home)),
+            .filter(|project| self.is_composer_project_reference(project))
+            .filter_map(|project| {
+                let target = project.path.display().to_string();
+                self.surface_ref_atom_allowed(surface, AtomRefKind::Project, &target)
+                    .then(|| self.composer_project_reference(project, target))
             })
             .collect()
+    }
+
+    pub(super) fn is_composer_project_reference(&self, project: &Project) -> bool {
+        !project.temporary
+            && !project.is_projectless()
+            && !project.is_friends()
+            && !self.boss_ui.projects.contains_key(&project.id)
+    }
+
+    pub(super) fn composer_project_reference(
+        &self,
+        project: &Project,
+        target: String,
+    ) -> composer::ComposerRef {
+        composer::ComposerRef {
+            kind: AtomRefKind::Project,
+            name: SharedString::from(project.display_name()),
+            target: SharedString::from(target),
+            detail: SharedString::from(settings::abbreviate_home_path(
+                &project.path,
+                self.home_directory.as_deref(),
+            )),
+        }
     }
 
     /// The boss-domain references a boss surface's `@` pool offers: the

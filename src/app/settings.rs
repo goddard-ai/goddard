@@ -8139,6 +8139,27 @@ impl Waku {
                         .collect()
                 },
             );
+            let project_context_shortcut = self.state.boss_project_context_shortcut;
+            cards.extend(setting_card(
+                "icons/folder.svg",
+                tr!("boss.project_context_shortcut"),
+                tr!("boss.project_context_shortcut_description"),
+                toggle_switch(
+                    "boss-project-context-shortcut",
+                    project_context_shortcut,
+                    false,
+                    theme,
+                    cx,
+                    move |this, _, cx| {
+                        this.state.boss_project_context_shortcut = !project_context_shortcut;
+                        this.save();
+                        cx.notify();
+                    },
+                ),
+                theme,
+                search,
+            ));
+
             let in_panel = self.state.employee_chats_in_boss_panel;
             cards.extend(setting_card(
                 "icons/chat.svg",

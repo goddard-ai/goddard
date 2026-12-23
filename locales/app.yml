@@ -7687,6 +7687,14 @@ settings.boss:
   en: Boss
 settings.boss_keywords:
   en: boss employees personas planning sessions avatar style sidebar groups grouping outcomes errands waiting search history
+boss.project_context_shortcut:
+  en: Attach project context with the New Task shortcut
+boss.project_context_shortcut_description:
+  en: In Boss chat, use the New Task shortcut to pick a project to attach to your next message.
+boss.project_context_picker_placeholder:
+  en: Choose a project to attach…
+boss.project_context_no_projects:
+  en: Add a project to attach it to a Boss message
 boss.employee_chats_in_panel:
   en: Open employee chats in the right panel
 boss.employee_chats_in_panel_description:

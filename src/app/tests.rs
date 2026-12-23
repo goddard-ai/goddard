@@ -11312,6 +11312,52 @@ mod live_employee_approvals {
         });
     }
 
+    #[gpui::test]
+    fn boss_project_switcher_attaches_context_to_one_submission(cx: &mut gpui::TestAppContext) {
+        cx.skip_drawing();
+        let (_env, dir) = isolated_env();
+        let boss_project = Project::from_path(dir.clone());
+        let project = Project::from_path(dir.join("project"));
+        let mut boss_chat = AgentSession::new(boss_project.id, ProviderKind::Codex);
+        boss_chat.boss_managed = true;
+        boss_chat.detail_loaded = true;
+        let boss_id = boss_chat.id;
+        let mut boss = boss_state(Some(boss_id), Vec::new());
+        boss.identity.id = boss_project.id;
+        let daemon = FakeDaemon::start(
+            dir,
+            boss_project.clone(),
+            vec![boss_chat.clone()],
+            boss.clone(),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.state.boss_experiment_enabled = true;
+            waku.state.boss_project_context_shortcut = true;
+            waku.provider_detection_checked_at.clear();
+            waku.boss_ui.states.insert(waku_client::DaemonKey::Local, boss);
+            waku.boss_ui.projects.insert(boss_project.id, boss_project);
+            waku.state.projects = vec![project.clone()];
+            waku.state.sessions = vec![boss_chat];
+            waku.state.selected_session = Some(boss_id);
+            waku.composer
+                .update(cx, |input, cx| input.set_content("What changed?", cx));
+
+            waku.switch_project_forward_action(&crate::SwitchProjectForward, window, cx);
+            waku.confirm_project_switch_action(&crate::ConfirmProjectSwitch, window, cx);
+            assert_eq!(waku.state.selected_session, Some(boss_id));
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            let prompt = waku.composer.read(cx).content(cx).to_owned();
+            let submission = waku.submission_with_attachments(&prompt, cx).unwrap();
+            let payload = format!("[project \"project\" (path: {})]", project.path.display());
+            assert_eq!(submission.prompt, format!("What changed? {payload}"));
+            assert_eq!(submission.message_atoms[0].payload, payload);
+            assert!(waku.composer_inline_atoms.is_empty());
+        });
+    }
+
     // Headless state/navigation regression; no screenshots or visual assertions.
     #[gpui::test]
     fn empty_enter_resumes_idle_counsel(cx: &mut gpui::TestAppContext) {
