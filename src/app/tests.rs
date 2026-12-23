@@ -11526,6 +11526,10 @@ mod live_employee_approvals {
 
     #[gpui::test]
     fn provider_switch_takes_focus_from_the_active_window(cx: &mut gpui::TestAppContext) {
+        use super::super::provider_switch_dialog::{
+            ConfirmProviderSwitchDialog, DismissProviderSwitchDialog,
+        };
+
         let (_env, dir) = isolated_env();
         let project = Project::from_path(dir.join("project"));
         let mut session = AgentSession::new(project.id, ProviderKind::Codex);
@@ -11579,6 +11583,24 @@ mod live_employee_approvals {
                     .any(|context| context.contains("ProviderSwitchDialog")),
                 "the dialog must own keyboard focus after opening"
             );
+            let theme = crate::theme::Theme::current(cx);
+            for action in [
+                &ConfirmProviderSwitchDialog as &dyn gpui::Action,
+                &DismissProviderSwitchDialog,
+            ] {
+                assert!(
+                    super::super::modal_shortcut::hint(
+                        action,
+                        "ProviderSwitchDialog",
+                        &theme,
+                        window,
+                        cx,
+                    )
+                    .is_some(),
+                    "the focused provider dialog must show the active shortcut for {}",
+                    action.name(),
+                );
+            }
         });
         vcx.simulate_keystrokes("escape");
         update_app(vcx, &view, |waku, window, cx| {

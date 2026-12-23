@@ -2425,10 +2425,20 @@ impl Waku {
                     .rounded(px(8.0))
                     .flex()
                     .items_center()
+                    .gap(px(6.0))
                     .cursor_default()
                     .text_color(theme.text_secondary)
                     .focus_visible(|style| style.bg(theme.focus_highlight()))
                     .child(tr!("rush.dismiss"))
+                    .when(!self.transcript_search_open(), |button| {
+                        button.children(super::modal_shortcut::hint(
+                            &DismissBigPicture,
+                            "RushModal",
+                            &theme,
+                            window,
+                            cx,
+                        ))
+                    })
                     .on_activation(cx, |this, window, cx| this.close_big_picture(window, cx)),
             );
         let header =

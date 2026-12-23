@@ -6223,9 +6223,6 @@ impl Waku {
         } else if self.git_panel_land_prompt.take().is_some() {
             self.land_git_panel_workspace(PullStrategy::Rebase, cx);
             cx.notify();
-        } else if let Some(discard) = self.git_panel_discard_prompt.take() {
-            self.discard_git_panel_file(discard.path, cx);
-            cx.notify();
         }
     }
 
@@ -6250,7 +6247,7 @@ impl Waku {
     /// needs an explicit choice before sweeping the whole worktree in.
     fn render_git_panel_unstaged_modal(
         &self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.git_panel_unstaged_prompt {
@@ -6279,7 +6276,14 @@ impl Waku {
                 this.git_panel_unstaged_prompt = false;
                 this.run_git_panel_commit(true, cx);
             },
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &ConfirmGitPanelModal,
+            MODAL_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
         let cancel = modal_button(
             "git-panel-commit-all-cancel",
             tr!("common.cancel"),
@@ -6290,8 +6294,15 @@ impl Waku {
             |this, _, cx| {
                 this.dismiss_git_panel_modal(cx);
             },
-        );
-        let card = self.git_panel_modal_card(cx).child(
+        )
+        .children(super::modal_shortcut::hint(
+            &DismissGitPanelModal,
+            MODAL_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
+        let card = self.git_panel_modal_card(true, cx).child(
             div()
                 .px(px(16.0))
                 .py(px(14.0))
@@ -6329,7 +6340,7 @@ impl Waku {
     /// the base branch itself.
     fn render_git_panel_land_modal(
         &self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let target = self.git_panel_land_prompt.as_ref()?;
@@ -6357,7 +6368,14 @@ impl Waku {
                 this.git_panel_land_prompt = None;
                 this.land_git_panel_workspace(PullStrategy::Rebase, cx);
             },
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &ConfirmGitPanelModal,
+            MODAL_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
         let cancel = modal_button(
             "git-panel-land-cancel",
             tr!("common.cancel"),
@@ -6368,8 +6386,15 @@ impl Waku {
             |this, _, cx| {
                 this.dismiss_git_panel_modal(cx);
             },
-        );
-        let card = self.git_panel_modal_card(cx).child(
+        )
+        .children(super::modal_shortcut::hint(
+            &DismissGitPanelModal,
+            MODAL_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
+        let card = self.git_panel_modal_card(true, cx).child(
             div()
                 .px(px(16.0))
                 .py(px(14.0))
@@ -6407,7 +6432,7 @@ impl Waku {
     /// says which before it runs.
     fn render_git_panel_discard_modal(
         &self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let discard = self.git_panel_discard_prompt.as_ref()?;
@@ -6452,8 +6477,15 @@ impl Waku {
             |this, _, cx| {
                 this.dismiss_git_panel_modal(cx);
             },
-        );
-        let card = self.git_panel_modal_card(cx).child(
+        )
+        .children(super::modal_shortcut::hint(
+            &DismissGitPanelModal,
+            MODAL_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
+        let card = self.git_panel_modal_card(false, cx).child(
             div()
                 .px(px(16.0))
                 .py(px(14.0))
@@ -6490,7 +6522,7 @@ impl Waku {
     /// abort back to where the checkout was.
     fn render_git_panel_conflict_modal(
         &self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let conflict = self.git_panel_sync_conflict.as_ref()?;
@@ -6526,7 +6558,14 @@ impl Waku {
             theme,
             cx,
             |this, window, cx| this.git_panel_resolve_in_chat(window, cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &ConfirmGitPanelModal,
+            MODAL_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
         let abort = modal_button(
             "git-panel-abort-sync",
             abort_label,
@@ -6632,11 +6671,15 @@ impl Waku {
                     )),
             );
         }
-        let card = self.git_panel_modal_card(cx).child(content.child(buttons));
+        let card = self.git_panel_modal_card(true, cx).child(content.child(buttons));
         Some(self.git_panel_modal_layer("git-panel-conflict-modal", card, cx))
     }
 
-    fn git_panel_modal_card(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn git_panel_modal_card(
+        &self,
+        confirm_on_shortcut: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let theme = Theme::current(cx);
         div()
             .id("git-panel-modal-card")
@@ -6644,9 +6687,11 @@ impl Waku {
             .tab_index(0)
             .key_context(MODAL_CONTEXT)
             .tab_group()
-            .on_action(cx.listener(|this, _: &ConfirmGitPanelModal, window, cx| {
-                this.confirm_git_panel_modal(window, cx);
-            }))
+            .when(confirm_on_shortcut, |card| {
+                card.on_action(cx.listener(|this, _: &ConfirmGitPanelModal, window, cx| {
+                    this.confirm_git_panel_modal(window, cx);
+                }))
+            })
             .on_action(cx.listener(|this, _: &DismissGitPanelModal, _, cx| {
                 this.dismiss_git_panel_modal(cx);
             }))
@@ -7422,6 +7467,7 @@ fn modal_button(
         .border_color(theme.border.opacity(0.0))
         .flex()
         .items_center()
+        .gap(px(6.0))
         .justify_center()
         .cursor_default()
         .text_size(sp(12.5))

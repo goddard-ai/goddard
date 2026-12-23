@@ -185,6 +185,7 @@ impl Waku {
 
     pub(super) fn render_daemon_restart_dialog(
         &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let dialog = self.daemon_restart_dialog.as_ref()?;
@@ -199,7 +200,14 @@ impl Waku {
             weak.clone(),
             &theme,
             |waku, window, cx| waku.confirm_daemon_restart(window, cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &ConfirmDaemonRestart,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
         let cancel_row = render_daemon_restart_row(
             "daemon-restart-dialog-cancel",
             &dialog.cancel_focus,
@@ -208,7 +216,14 @@ impl Waku {
             weak,
             &theme,
             |waku, window, cx| waku.dismiss_daemon_restart(window, cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &DismissDaemonRestart,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
 
         let card = div()
             .id("daemon-restart-dialog-card")

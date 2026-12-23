@@ -324,7 +324,11 @@ impl Waku {
         true
     }
 
-    pub(super) fn render_archive_dialog(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_archive_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let dialog = self.archive_dialog.as_ref()?;
         let theme = Theme::current(cx);
         let weak = cx.entity().downgrade();
@@ -488,7 +492,14 @@ impl Waku {
             weak.clone(),
             &theme,
             |waku, window, cx| waku.confirm_archive_dialog(window, cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &ConfirmArchiveDialog,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
         let clean_row = can_clean.then(|| {
             render_archive_action_row(
                 "archive-dialog-clean",
@@ -519,7 +530,14 @@ impl Waku {
             weak,
             &theme,
             |waku, window, cx| waku.cancel_archive_dialog(window, cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &DismissArchiveDialog,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
 
         let card = div()
             .id("archive-dialog-card")

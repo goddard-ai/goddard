@@ -175,7 +175,11 @@ impl Waku {
         cx.notify();
     }
 
-    pub(super) fn render_close_dialog(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_close_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let dialog = self.close_dialog.as_ref()?;
         let theme = Theme::current(cx);
         let weak = cx.entity().downgrade();
@@ -222,7 +226,14 @@ impl Waku {
             weak.clone(),
             &theme,
             |waku, window, cx| waku.confirm_close_dialog(window, cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &ConfirmAppClose,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
         let cancel_row = render_close_dialog_row(
             "close-dialog-cancel",
             &dialog.cancel_focus,
@@ -231,7 +242,14 @@ impl Waku {
             weak,
             &theme,
             |waku, window, cx| waku.dismiss_close_dialog(window, cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &DismissAppClose,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
 
         let card = div()
             .id("close-dialog-card")

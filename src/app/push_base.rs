@@ -775,7 +775,14 @@ impl Waku {
             weak.clone(),
             &theme,
             |waku, _window, cx| waku.confirm_push_base_dialog(cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &ConfirmPushBaseDialog,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
         let copy_row = push_base_dialog_row(
             "push-base-dialog-copy",
             &failure.copy_focus,
@@ -793,7 +800,14 @@ impl Waku {
             weak,
             &theme,
             |waku, _window, cx| waku.dismiss_push_base_dialog(cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &DismissPushBaseDialog,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
 
         let card = div()
             .id("push-base-dialog-card")

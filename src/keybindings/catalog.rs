@@ -2785,12 +2785,6 @@ pub static ENTRIES: &[CatalogEntry] = &[
     e("dialog.reclaim.confirm", All, "enter", ReclaimDialog),
     // === app::init_terminal_close_dialog_keys ==========================================
     e(
-        "dialog.terminal_close.confirm",
-        All,
-        "enter",
-        TerminalCloseDialog,
-    ),
-    e(
         "dialog.terminal_close.dismiss",
         All,
         "escape",
@@ -2816,12 +2810,6 @@ pub static ENTRIES: &[CatalogEntry] = &[
     e("dialog.push_base.confirm", All, "enter", PushBaseDialog),
     e("dialog.push_base.dismiss", All, "escape", PushBaseDialog),
     // === app::init_reset_credit_dialog_keys ======================================
-    e(
-        "dialog.reset_credit.confirm",
-        All,
-        "enter",
-        ResetCreditDialog,
-    ),
     e(
         "dialog.reset_credit.dismiss",
         All,

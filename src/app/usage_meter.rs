@@ -667,7 +667,7 @@ fn reset_credits_section(
         .into_any_element()
 }
 
-/// Open the redemption confirmation, then land focus on its confirm row —
+/// Open the redemption confirmation, then land focus on its cancel row —
 /// the dialog joins the dispatch tree on the deferred draw, so like the
 /// other modals focus waits two frames.
 fn open_reset_credit_from_panel(weak: &WeakEntity<Waku>, window: &mut Window, cx: &mut App) {

@@ -716,21 +716,21 @@ impl Render for Waku {
             let command_palette = self.render_command_palette(window, cx);
             let qa_setup = self.render_qa_setup(cx);
             let file_finder = self.render_file_finder(window, cx);
-            let commit_dialog = self.render_commit_dialog(cx);
-            let issue_dialog = self.render_issue_dialog(cx);
-            let archive_dialog = self.render_archive_dialog(cx);
-            let full_access_dialog = self.render_full_access_dialog(cx);
+            let commit_dialog = self.render_commit_dialog(window, cx);
+            let issue_dialog = self.render_issue_dialog(window, cx);
+            let archive_dialog = self.render_archive_dialog(window, cx);
+            let full_access_dialog = self.render_full_access_dialog(window, cx);
             let incognito_dialog = self.render_incognito_dialog(window, cx);
-            let terminal_close_dialog = self.render_terminal_close_dialog(cx);
-            let close_dialog = self.render_close_dialog(cx);
-            let daemon_restart_dialog = self.render_daemon_restart_dialog(cx);
-            let provider_switch_dialog = self.render_provider_switch_dialog(cx);
+            let terminal_close_dialog = self.render_terminal_close_dialog(window, cx);
+            let close_dialog = self.render_close_dialog(window, cx);
+            let daemon_restart_dialog = self.render_daemon_restart_dialog(window, cx);
+            let provider_switch_dialog = self.render_provider_switch_dialog(window, cx);
             let push_base_dialog = self.render_push_base_dialog(window, cx);
-            let reset_credit_dialog = self.render_reset_credit_dialog(cx);
+            let reset_credit_dialog = self.render_reset_credit_dialog(window, cx);
             let weekly_dialog = self.render_weekly(cx);
-            let shortcuts_dialog = self.render_shortcuts_dialog(cx);
+            let shortcuts_dialog = self.render_shortcuts_dialog(window, cx);
             let goal_dialog = self.render_goal_dialog(window, cx);
-            let send_file_dialog = self.render_send_file_dialog(cx);
+            let send_file_dialog = self.render_send_file_dialog(window, cx);
             let ssh_prompt = self.render_ssh_prompt(window, cx);
             let notifications = self.render_notifications(window, cx);
             let content = div()
@@ -888,22 +888,22 @@ impl Render for Waku {
         let command_palette = self.render_command_palette(window, cx);
         let qa_setup = self.render_qa_setup(cx);
         let file_finder = self.render_file_finder(window, cx);
-        let commit_dialog = self.render_commit_dialog(cx);
-        let issue_dialog = self.render_issue_dialog(cx);
-        let archive_dialog = self.render_archive_dialog(cx);
-        let full_access_dialog = self.render_full_access_dialog(cx);
+        let commit_dialog = self.render_commit_dialog(window, cx);
+        let issue_dialog = self.render_issue_dialog(window, cx);
+        let archive_dialog = self.render_archive_dialog(window, cx);
+        let full_access_dialog = self.render_full_access_dialog(window, cx);
         let incognito_dialog = self.render_incognito_dialog(window, cx);
-        let terminal_close_dialog = self.render_terminal_close_dialog(cx);
-        let close_dialog = self.render_close_dialog(cx);
+        let terminal_close_dialog = self.render_terminal_close_dialog(window, cx);
+        let close_dialog = self.render_close_dialog(window, cx);
         let scratchpad_discard = self.render_scratchpad_discard(cx);
-        let daemon_restart_dialog = self.render_daemon_restart_dialog(cx);
-        let provider_switch_dialog = self.render_provider_switch_dialog(cx);
+        let daemon_restart_dialog = self.render_daemon_restart_dialog(window, cx);
+        let provider_switch_dialog = self.render_provider_switch_dialog(window, cx);
         let push_base_dialog = self.render_push_base_dialog(window, cx);
-        let reset_credit_dialog = self.render_reset_credit_dialog(cx);
+        let reset_credit_dialog = self.render_reset_credit_dialog(window, cx);
         let weekly_dialog = self.render_weekly(cx);
-        let shortcuts_dialog = self.render_shortcuts_dialog(cx);
+        let shortcuts_dialog = self.render_shortcuts_dialog(window, cx);
         let goal_dialog = self.render_goal_dialog(window, cx);
-        let send_file_dialog = self.render_send_file_dialog(cx);
+        let send_file_dialog = self.render_send_file_dialog(window, cx);
         let automation_editor = self.render_automation_editor(window, cx);
         let ssh_prompt = self.render_ssh_prompt(window, cx);
         let sync_branch_modal = self.render_sync_branch(window, cx);
@@ -1963,6 +1963,7 @@ impl Waku {
                 .border_color(theme.border_strong)
                 .flex()
                 .items_center()
+                .gap(px(6.0))
                 .cursor_default()
                 .text_size(sp(13.0))
                 .text_color(theme.text_secondary)
@@ -2026,15 +2027,27 @@ impl Waku {
                     .justify_end()
                     .gap(px(8.0))
                     .child(
-                        button("ssh-prompt-cancel", tr!("common.cancel")).on_activation(
-                            cx,
-                            |this, _, cx| {
+                        button("ssh-prompt-cancel", tr!("common.cancel"))
+                            .children(super::modal_shortcut::hint(
+                                &crate::ui::menu::DismissMenu,
+                                "SshPrompt",
+                                &theme,
+                                window,
+                                cx,
+                            ))
+                            .on_activation(cx, |this, _, cx| {
                                 this.answer_ssh_prompt(true, cx);
-                            },
-                        ),
+                            }),
                     )
                     .child(
                         button("ssh-prompt-submit", tr!("daemon.ssh_password_submit"))
+                            .children(super::modal_shortcut::hint(
+                                &crate::input::Enter,
+                                "TextInput",
+                                &theme,
+                                window,
+                                cx,
+                            ))
                             .on_activation(cx, |this, _, cx| {
                                 this.answer_ssh_prompt(false, cx);
                             }),

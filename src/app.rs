@@ -4689,6 +4689,7 @@ mod keyboard_options;
 mod landing;
 mod memory_annotations;
 mod memory_card;
+mod modal_shortcut;
 mod model_picker;
 mod notifications;
 mod phases;
