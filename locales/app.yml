@@ -5006,9 +5006,9 @@ git_panel.already_landed_commit_prompt:
 git_panel.land_conflict_description:
   en: Landing onto %{base} stopped midway — the conflicts are still in the working tree.
 git_panel.resolve_land_rebase_prompt:
-  en: "The rebase of this worktree onto `%{base}` stopped on conflicts. Resolve the conflicts in the working tree and run `git rebase --continue` until the rebase completes. Then run `goddard-agent land` to finish landing onto `%{base}`. If landing stops on another conflict, resolve it in this worktree and retry the command. If the command is unavailable, ask the user to retry /land."
+  en: "The rebase of this worktree onto `%{base}` stopped on conflicts. Resolve the conflicts in the working tree and run `git rebase --continue` until the rebase completes. Then run `goddard-agent land` to finish landing onto `%{base}`. If this landing stops on another conflict, resolve it in this worktree and retry the command. If the command is unavailable, ask the user to retry /land. This instruction applies only to the current landing attempt. Wait for an explicit request before automatically landing any future conflict resolution or commit."
 git_panel.resolve_land_merge_prompt:
-  en: "The merge of `%{base}` into this worktree stopped on conflicts. Resolve the conflicts in the working tree and complete the merge. Then run `goddard-agent land --merge` to finish landing onto `%{base}`. If landing stops on another conflict, resolve it in this worktree and retry the command. If the command is unavailable, ask the user to retry /land."
+  en: "The merge of `%{base}` into this worktree stopped on conflicts. Resolve the conflicts in the working tree and complete the merge. Then run `goddard-agent land --merge` to finish landing onto `%{base}`. If this landing stops on another conflict, resolve it in this worktree and retry the command. If the command is unavailable, ask the user to retry /land. This instruction applies only to the current landing attempt. Wait for an explicit request before automatically landing any future conflict resolution or commit."
 git_panel.auto_resolving_in_chat:
   en: "Landing onto %{base} stopped on conflicts — resolving in the task's chat"
 git_panel.rebasing:

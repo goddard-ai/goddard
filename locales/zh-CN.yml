@@ -2040,8 +2040,8 @@ git_panel.land_local_checkout: 此任务直接在项目检出目录中工作，�
 git_panel.already_landed: "%{base} 已包含此处的所有提交"
 git_panel.already_landed_commit_prompt: 如果尚未提交更改，请提交
 git_panel.land_conflict_description: 合入 %{base} 中途停止——冲突仍留在工作区中。
-git_panel.resolve_land_rebase_prompt: "此工作区变基到 `%{base}` 时因冲突而停止。请解决工作区中的冲突并运行 `git rebase --continue` 直至变基完成。然后运行 `goddard-agent land` 完成合入 `%{base}`。如果合入再次因冲突停止，请在此工作区解决冲突后重试该命令。如果无法使用该命令，请让用户重试 /land。"
-git_panel.resolve_land_merge_prompt: "`%{base}` 合并到此工作区时因冲突而停止。请解决工作区中的冲突并完成合并。然后运行 `goddard-agent land --merge` 完成合入 `%{base}`。如果合入再次因冲突停止，请在此工作区解决冲突后重试该命令。如果无法使用该命令，请让用户重试 /land。"
+git_panel.resolve_land_rebase_prompt: "此工作区变基到 `%{base}` 时因冲突而停止。请解决工作区中的冲突并运行 `git rebase --continue` 直至变基完成。然后运行 `goddard-agent land` 完成合入 `%{base}`。如果本次合入再次因冲突停止，请在此工作区解决冲突后重试该命令。如果无法使用该命令，请让用户重试 /land。此指令仅适用于本次合入。今后只有在用户明确要求时，才自动合入冲突解决结果或提交。"
+git_panel.resolve_land_merge_prompt: "`%{base}` 合并到此工作区时因冲突而停止。请解决工作区中的冲突并完成合并。然后运行 `goddard-agent land --merge` 完成合入 `%{base}`。如果本次合入再次因冲突停止，请在此工作区解决冲突后重试该命令。如果无法使用该命令，请让用户重试 /land。此指令仅适用于本次合入。今后只有在用户明确要求时，才自动合入冲突解决结果或提交。"
 git_panel.auto_resolving_in_chat: "合入 %{base} 因冲突而停止——正在该任务的聊天中解决"
 a11y.composer: 输入框
 a11y.address_bar: 地址栏
