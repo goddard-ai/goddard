@@ -1,5 +1,5 @@
 use super::*;
-use waku_protocol::git::{LandOutcome, SyncInProgress};
+use waku_protocol::git::LandOutcome;
 use waku_protocol::landing::SubmittedCommit;
 
 const SUBMISSION_WINDOW_SECS: u64 = 30 * 24 * 60 * 60;
@@ -22,12 +22,12 @@ pub(super) fn record_land_outcome(
 ) -> bool {
     let record: Option<fn(&mut AgentSession)> = match outcome {
         LandOutcome::Landed { .. } => Some(AgentSession::record_landing),
-        LandOutcome::Conflict {
-            in_progress: SyncInProgress::Rebase,
-            ..
-        } => Some(AgentSession::record_land_conflict),
-        LandOutcome::AlreadyLanded { .. } => None,
-        LandOutcome::Conflict { .. } => return false,
+        LandOutcome::Conflict { .. } => Some(AgentSession::record_land_conflict),
+        LandOutcome::AlreadyLanded { .. } => Some(|session| {
+            if session.last_work_hit_land_conflict() {
+                session.record_landing();
+            }
+        }),
     };
     let landed = matches!(
         outcome,
@@ -70,8 +70,9 @@ fn record_task_landing_activity(
                 && (task == Some(session.id)
                     || task.is_none() && session.workspace.path().is_some())
             {
+                let previous = session.work_activity;
                 record(session);
-                updated = true;
+                updated = session.work_activity != previous;
             }
             if mark_workspace_landed && session.landed_at.is_none() {
                 session.landed_at = Some(now);

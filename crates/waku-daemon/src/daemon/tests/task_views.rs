@@ -102,6 +102,125 @@ fn landing_receipt_rpc_settles_in_place_and_fences_retired_history() {
 }
 
 #[test]
+fn agent_land_finishes_a_resolved_merge_and_reconciles_a_manual_fast_forward() {
+    use waku_protocol::git::{LandOutcome, PullStrategy};
+    use waku_protocol::workspace::WorkspaceResult;
+
+    for manual in [false, true] {
+        let root = std::env::temp_dir().join(format!("waku-agent-land-{}", Uuid::new_v4()));
+        let (backend, task) = surface_test_backend(&root);
+        let repo = root.join("repo");
+        let worktree = root.join("worktree");
+        let git = |cwd: &Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(cwd)
+                .args([
+                    "-c",
+                    "user.name=Landing Test",
+                    "-c",
+                    "user.email=land@example.test",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        let commit = |cwd: &Path, text: &str| {
+            std::fs::write(cwd.join("conflict.txt"), text).unwrap();
+            git(cwd, &["add", "conflict.txt"]);
+            git(cwd, &["commit", "-m", text]);
+        };
+        git(&repo, &["init", "-b", "main"]);
+        commit(&repo, "original");
+        git(
+            &repo,
+            &["worktree", "add", "--detach", worktree.to_str().unwrap()],
+        );
+        commit(&worktree, "task change");
+        commit(&repo, "base change");
+        {
+            let mut state = backend.task_state.lock();
+            state.session_mut(task).unwrap().workspace = SessionWorkspace::Worktree {
+                path: worktree.clone(),
+                name: "worktree".into(),
+                branch: None,
+                base_branch: Some("main".into()),
+                adopted_by: None,
+                borrowed: false,
+            };
+        }
+
+        let land = |agent| {
+            backend.handle(
+                Request {
+                    request_id: Uuid::new_v4(),
+                    session_id: Uuid::nil(),
+                    runtime_id: Uuid::nil(),
+                    command: Command::AgentLand {
+                        strategy: PullStrategy::Merge,
+                    },
+                },
+                EventSink::detached(),
+                agent,
+            )
+        };
+        assert!(land(None).is_err());
+        assert!(matches!(
+            land(Some(task)).unwrap(),
+            ResponsePayload::Workspace {
+                result: WorkspaceResult::Land {
+                    outcome: LandOutcome::Conflict { .. }
+                }
+            }
+        ));
+        assert!(backend.task_store.load().unwrap().sessions[0].last_work_hit_land_conflict());
+
+        commit(&worktree, "resolved");
+        if manual {
+            let head = std::process::Command::new("git")
+                .current_dir(&worktree)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap();
+            git(
+                &repo,
+                &[
+                    "merge",
+                    "--ff-only",
+                    std::str::from_utf8(&head.stdout).unwrap().trim(),
+                ],
+            );
+        }
+        let ResponsePayload::Workspace {
+            result: WorkspaceResult::Land { outcome },
+        } = land(Some(task)).unwrap()
+        else {
+            panic!("expected a landing outcome");
+        };
+        assert_eq!(matches!(outcome, LandOutcome::AlreadyLanded { .. }), manual);
+        assert!(matches!(
+            outcome,
+            LandOutcome::Landed { .. } | LandOutcome::AlreadyLanded { .. }
+        ));
+        let stored = backend.task_store.load().unwrap();
+        assert!(stored.sessions[0].last_work_landed());
+        assert!(!stored.sessions[0].last_work_hit_land_conflict());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("conflict.txt")).unwrap(),
+            "resolved"
+        );
+        drop(backend);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn landing_activity_releases_task_state_while_waiting_for_sqlite() {
     let root = std::env::temp_dir().join(format!("waku-landing-writer-{}", Uuid::new_v4()));
     let (backend, session_id) = surface_test_backend(&root);

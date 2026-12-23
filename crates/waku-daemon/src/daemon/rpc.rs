@@ -3029,6 +3029,70 @@ impl Backend for WakuBackend {
                 );
                 self.list_submitted_commits()
             }
+            Command::AgentLand { strategy } => {
+                let task = agent.context("land requires a scoped task credential")?;
+                anyhow::ensure!(
+                    !self.boss.is_boss_principal(task),
+                    "land requires a worktree task"
+                );
+                let (workspace, base, project) = {
+                    let state = self.task_state.lock();
+                    let session = state
+                        .sessions
+                        .iter()
+                        .find(|session| session.id == task)
+                        .context("landing task is missing")?;
+                    anyhow::ensure!(
+                        session.archived_at.is_none() && !session.quarantined,
+                        "land requires an active worktree task"
+                    );
+                    let SessionWorkspace::Worktree {
+                        path,
+                        base_branch,
+                        adopted_by: None,
+                        ..
+                    } = &session.workspace
+                    else {
+                        bail!("land requires this task's worktree");
+                    };
+                    let project = state
+                        .projects
+                        .iter()
+                        .find(|project| project.id == session.project_id)
+                        .context("landing project is missing")?;
+                    (path.clone(), base_branch.clone(), project.path.clone())
+                };
+                anyhow::ensure!(
+                    crate::worktree::is_worktree_of(&project, &workspace),
+                    "task worktree is no longer linked to its recorded project"
+                );
+                let job = waku_git::git_panel::enqueue_land(
+                    &workspace,
+                    request_id,
+                    Some(task),
+                    base.as_deref(),
+                    strategy,
+                )?;
+                use waku_protocol::landing::LandingResult;
+                let outcome = match waku_git::landing_queue::wait(job.id)? {
+                    LandingResult::Land { outcome } => outcome,
+                    LandingResult::Failed { message } => bail!("{message}"),
+                    _ => bail!("unexpected landing result"),
+                };
+                if catalog_ops::record_land_outcome(
+                    &self.task_state,
+                    &self.task_store,
+                    Some(task),
+                    &workspace,
+                    &outcome,
+                ) {
+                    self.notify_task_state();
+                }
+                self.share.note_repo_activity();
+                Ok(ResponsePayload::Workspace {
+                    result: WorkspaceResult::Land { outcome },
+                })
+            }
             Command::AgentMergeSubmit => {
                 // Merge submission is employee integration work — the
                 // coordinator's own unit is the Boss document.

@@ -203,6 +203,7 @@ pub(super) fn handle_driver_command(
         | Command::AgentScratch { .. }
         | Command::AgentProposeArchive { .. }
         | Command::ListSubmittedCommits
+        | Command::AgentLand { .. }
         | Command::AgentMergeSubmit
         | Command::InspectMergeSubmitBackup { .. }
         | Command::ConfigureMergeSubmitBackup { .. }

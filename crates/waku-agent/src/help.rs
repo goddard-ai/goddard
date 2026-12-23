@@ -217,6 +217,7 @@ fn purpose(path: &str) -> &str {
         "workspace status" => "List staged, unstaged, untracked, and conflicted paths.",
         "workspace diff" => "Show staged and unstaged patches in the assigned checkout.",
         "models" => "Discover supported provider/model combinations and efforts.",
+        "land" => "Land this task’s worktree onto its base branch.",
         "merge submit" => "Submit this employee's committed worktree to the project's QA branch.",
         "steer-supervisor" => {
             "Unavailable: employees report actionable blockers or results at turn end."

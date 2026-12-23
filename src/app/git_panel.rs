@@ -2248,6 +2248,14 @@ impl Waku {
             return;
         };
         let new_chat_workspace = match &conflict {
+            SyncConflict::Land { workspace, .. } => {
+                if let Some(task) = self.land_workspace_session(workspace) {
+                    self.select_session(task, cx);
+                    None
+                } else {
+                    Some(workspace.clone())
+                }
+            }
             SyncConflict::Pull {
                 workspace,
                 new_chat: true,
@@ -2277,14 +2285,20 @@ impl Waku {
     }
 
     /// The `auto_resolve_in_chat` form of Resolve in chat: every conflict —
-    /// not only the picker's — opens a fresh chat on the checkout and sends
-    /// the resolution prompt itself, no click. When no provider can take the
-    /// send, the prompt still lands in the new chat's composer as a draft.
+    /// not only the picker's — sends the resolution prompt automatically.
+    /// A landing uses the worktree's owning task when available so its agent
+    /// can finish through the task-scoped CLI. Other conflicts open a fresh
+    /// chat on the checkout.
     pub(super) fn auto_resolve_sync_conflict(
         &mut self,
         conflict: SyncConflict,
         cx: &mut Context<Self>,
     ) {
+        if matches!(conflict, SyncConflict::Land { .. })
+            && self.send_land_conflict_to_chat(&conflict, false, cx)
+        {
+            return;
+        }
         let workspace = conflict.workspace();
         let prompt = sync_conflict_prompt(&conflict);
         if let SyncConflict::Rebase { base, .. } = &conflict {
@@ -2573,10 +2587,9 @@ impl Waku {
                     // The job result can arrive before the daemon's task
                     // projection. Apply the marker before starting a turn
                     // locally so that turn preserves it too.
-                    if in_progress == SyncInProgress::Rebase
-                        && let Some(task) = op
-                            .transcript_session
-                            .or_else(|| self.journal_session_for_workspace(&op.workspace))
+                    if let Some(task) = op
+                        .transcript_session
+                        .or_else(|| self.journal_session_for_workspace(&op.workspace))
                         && let Some(session) = self.state.sessions.iter_mut().find(|s| s.id == task)
                     {
                         session.record_land_conflict();
@@ -2587,8 +2600,7 @@ impl Waku {
                     }
                     // The land-specific setting wins first — it hands the
                     // conflict to the session that owns the worktree. The
-                    // broader sync setting — or no session owning the path —
-                    // falls back to a fresh chat on the checkout.
+                    // broader sync setting can also hand off the conflict.
                     let sent_to_owner = self.state.auto_resolve_land_conflicts
                         && self.send_land_conflict_to_chat(
                             &conflict,

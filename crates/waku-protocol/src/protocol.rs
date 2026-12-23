@@ -843,6 +843,10 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// Land the calling task's worktree onto its recorded base.
+    AgentLand {
+        strategy: crate::git::PullStrategy,
+    },
     /// Submit the calling employee's daemon-managed worktree onto the
     /// configured QA branch after serialized rebase and verification.
     AgentMergeSubmit,

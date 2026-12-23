@@ -844,6 +844,11 @@ fn leaf_schema(path: &str) -> serde_json::Value {
             json!({"json":"updated CustomCommand[]"}),
             "goddard-agent command remove --name Check".to_owned(),
         ),
+        "land" => (
+            json!({"--merge":{"optional":true,"description":"Merge if the base advanced during conflict resolution"}}),
+            json!({"json":"LandOutcome; conflicts return a nonzero exit status"}),
+            "goddard-agent land".to_owned(),
+        ),
         "merge submit" => (
             json!({}),
             json!({"json":{"landed":"true after the worktree is rebased, verified, and landed","sha":"landed commit SHA"}}),
@@ -1061,6 +1066,7 @@ fn schema() -> serde_json::Value {
         "command list",
         "command upsert",
         "command remove",
+        "land",
         "merge submit",
         "scratch",
         "scratch list",
@@ -1403,6 +1409,33 @@ fn run() -> anyhow::Result<()> {
         }
         "memory" => task_memory(arguments.collect()),
         "computer" => computer(arguments.collect()),
+        "land" => {
+            use waku_protocol::git::{LandOutcome, PullStrategy};
+            use waku_protocol::workspace::WorkspaceResult;
+
+            let strategy = match (arguments.next().as_deref(), arguments.next()) {
+                (None, None) => PullStrategy::Rebase,
+                (Some("--merge"), None) => PullStrategy::Merge,
+                _ => bail!("usage: goddard-agent land [--merge]"),
+            };
+            match connect()?.request_with_timeout(
+                request_session_id(),
+                Uuid::nil(),
+                Command::AgentLand { strategy },
+                None,
+            )? {
+                ResponsePayload::Workspace {
+                    result: WorkspaceResult::Land { outcome },
+                } => {
+                    println!("{}", serde_json::to_string(&outcome)?);
+                    if matches!(outcome, LandOutcome::Conflict { .. }) {
+                        bail!("landing stopped on conflicts");
+                    }
+                    Ok(())
+                }
+                other => bail!("daemon returned an unexpected response: {other:?}"),
+            }
+        }
         "merge" => {
             if arguments.next().as_deref() != Some("submit") || arguments.next().is_some() {
                 bail!("usage: goddard-agent merge submit");

@@ -2923,7 +2923,8 @@ impl RequestDispatcher {
         // responsive even when many worktrees submit simultaneously.
         if matches!(
             request.command,
-            Command::AgentMergeSubmit
+            Command::AgentLand { .. }
+                | Command::AgentMergeSubmit
                 | Command::Workspace {
                     operation: WorkspaceOperation::Land { .. }
                 }
@@ -4315,6 +4316,7 @@ fn is_agent_command(command: &Command) -> bool {
             | Command::AgentRenameSelf { .. }
             | Command::AgentScratch { .. }
             | Command::AgentProposeArchive { .. }
+            | Command::AgentLand { .. }
             | Command::AgentMergeSubmit
             | Command::AgentReadSession { .. }
             | Command::AgentSearchSessions { .. }
@@ -4400,6 +4402,7 @@ fn is_subprocess_heavy(command: &Command) -> bool {
             | Command::AgentCreateSession { .. }
             | Command::AgentPrompt { .. }
             | Command::AgentAsk { .. }
+            | Command::AgentLand { .. }
             | Command::AgentMergeSubmit
             | Command::InspectMergeSubmitBackup { .. }
             | Command::ConfigureMergeSubmitBackup { .. }
@@ -4895,6 +4898,7 @@ fn command_kind(command: &Command) -> &'static str {
         Command::AgentRenameSelf { .. } => "agentRenameSelf",
         Command::AgentScratch { .. } => "agentScratch",
         Command::AgentProposeArchive { .. } => "agentProposeArchive",
+        Command::AgentLand { .. } => "agentLand",
         Command::AgentMergeSubmit => "agentMergeSubmit",
         Command::InspectMergeSubmitBackup { .. } => "inspectMergeSubmitBackup",
         Command::ConfigureMergeSubmitBackup { .. } => "configureMergeSubmitBackup",

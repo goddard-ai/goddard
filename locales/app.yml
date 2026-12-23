@@ -5006,9 +5006,9 @@ git_panel.already_landed_commit_prompt:
 git_panel.land_conflict_description:
   en: Landing onto %{base} stopped midway — the conflicts are still in the working tree.
 git_panel.resolve_land_rebase_prompt:
-  en: "The rebase of this worktree onto `%{base}` stopped on conflicts. Resolve the conflicts in the working tree and run `git rebase --continue` until the rebase completes. Then land the result by fast-forwarding `%{base}` to this HEAD: use `git worktree list` to find where `%{base}` is checked out and run `git -C <path> merge --ff-only HEAD` there — or `git branch -f %{base} HEAD` when it is not checked out anywhere. Do not switch branches in that other checkout."
+  en: "The rebase of this worktree onto `%{base}` stopped on conflicts. Resolve the conflicts in the working tree and run `git rebase --continue` until the rebase completes. Then run `goddard-agent land` to finish landing onto `%{base}`. If landing stops on another conflict, resolve it in this worktree and retry the command. If the command is unavailable, ask the user to retry /land."
 git_panel.resolve_land_merge_prompt:
-  en: "The merge of `%{base}` into this worktree stopped on conflicts. Resolve the conflicts in the working tree and complete the merge. Then land the result by fast-forwarding `%{base}` to this HEAD: use `git worktree list` to find where `%{base}` is checked out and run `git -C <path> merge --ff-only HEAD` there — or `git branch -f %{base} HEAD` when it is not checked out anywhere. Do not switch branches in that other checkout."
+  en: "The merge of `%{base}` into this worktree stopped on conflicts. Resolve the conflicts in the working tree and complete the merge. Then run `goddard-agent land --merge` to finish landing onto `%{base}`. If landing stops on another conflict, resolve it in this worktree and retry the command. If the command is unavailable, ask the user to retry /land."
 git_panel.auto_resolving_in_chat:
   en: "Landing onto %{base} stopped on conflicts — resolving in the task's chat"
 git_panel.rebasing:
