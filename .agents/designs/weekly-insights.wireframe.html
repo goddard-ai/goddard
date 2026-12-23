@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="goddard-wireframe-version" content="1">
+<meta name="goddard-wireframe-id" content="weekly-insights">
+<title>Weekly insights</title>
+<style>
+section {
+  display:grid; place-items:center; background:var(--wf-inset);
+  font-size:14px; font-variant-numeric:tabular-nums;
+}
+main {
+  width:506px; border:1px solid var(--wf-border); border-radius:18px;
+  background:var(--wf-surface); box-shadow:0 12px 32px #0002;
+}
+header,footer,.summary,.row {display:flex; align-items:center; justify-content:space-between}
+header {padding:22px 24px 18px}
+h1 {font-size:21px; letter-spacing:-.5px; margin:0}
+small,.days,footer {font-size:13px; color:var(--wf-secondary)}
+article {margin:0 16px; padding:16px; background:var(--wf-inset); border-radius:12px}
+strong {display:block; font-size:34px; letter-spacing:-1px; margin:3px 0; font-weight:550}
+.summary {align-items:end}
+.summary small {padding-bottom:8px}
+.days {display:grid;grid-template-columns:repeat(7,1fr);text-align:center;align-items:end;margin:12px 0 16px}
+.days b {display:block; width:26px; border-radius:5px 5px 1px 1px; background:var(--wf-info);margin:5px auto 6px}
+aside {padding:12px 24px 18px}
+.row {padding:7px 0}
+.row small {display:inline-block; width:96px; text-align:right}
+footer {border-top:1px solid var(--wf-border); padding:15px 24px}
+label {display:flex;align-items:center;gap:7px}
+input {accent-color:var(--wf-info);margin:0}
+button {padding:7px 20px; border-radius:8px; background:var(--wf-text);color:var(--wf-surface);border:none;font-weight:550}
+</style>
+</head>
+<body>
+<section data-wireframe-screen="weekly" aria-label="Weekly recap · sample data" data-wireframe-width="566" data-wireframe-height="570">
+<main role="dialog" aria-label="Your week in Goddard">
+<header><h1>Your week in Goddard</h1><small>Dec 16–22, 2026</small></header>
+<article data-wireframe-id="attention" aria-label="Average time from idle to first view">
+Average time to first view
+<div class="summary"><strong>6m 00s</strong><small>2m faster than last week</small></div>
+<div class="days" data-wireframe-id="daily" aria-label="Daily average time to first view">
+<span>8m<b style="height:48px"></b>Wed</span>
+<span>5m<b style="height:30px"></b>Thu</span>
+<span>7m<b style="height:42px"></b>Fri</span>
+<span>4m<b style="height:24px"></b>Sat</span>
+<span>10m<b style="height:60px"></b>Sun</span>
+<span>5m<b style="height:30px"></b>Mon</span>
+<span>3m<b style="height:18px"></b>Tue</span>
+</div>
+<small>From task idle to first view. Based on 84 replies. 3 still unread.</small>
+</article>
+<aside data-wireframe-id="comparison" aria-label="This week compared with last week">
+<div class="row"><span style="color:var(--wf-secondary)">Activity</span><div><small>This week</small><small>Last week</small></div></div>
+<div class="row">Tasks completed<div>47<small>42</small></div></div>
+<div class="row">Agent work<div>86h 10m<small>71h 20m</small></div></div>
+<div class="row">Waiting for your input<div>2h 34m<small>3h 06m</small></div></div>
+</aside>
+<footer>
+<label data-wireframe-id="schedule"><input type="checkbox" checked>Show every 7 days</label>
+<span>Only on this device</span>
+<button data-wireframe-id="dismiss">Done</button>
+</footer>
+</main>
+</section>
+</body>
+</html>
