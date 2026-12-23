@@ -688,7 +688,7 @@ fn command_j_reopens_the_terminal_when_its_workspace_returns(cx: &mut gpui::Test
 }
 
 #[gpui::test]
-fn sidebar_landed_group_tracks_latest_activity(cx: &mut gpui::TestAppContext) {
+fn sidebar_landed_group_sorts_by_landing_time(cx: &mut gpui::TestAppContext) {
     let (fixture, cx) = open_waku_fixture(cx);
     let first = fixture.sessions.today.id;
     let second = fixture.sessions.yesterday.id;
@@ -744,6 +744,10 @@ fn sidebar_landed_group_tracks_latest_activity(cx: &mut gpui::TestAppContext) {
 
         let second_task = this.state.sessions.iter_mut().find(|task| task.id == second).unwrap();
         second_task.updated_at = 4;
+        assert_order(this, first, second);
+
+        let second_task = this.state.sessions.iter_mut().find(|task| task.id == second).unwrap();
+        second_task.record_landing();
         assert_order(this, second, first);
 
         let second_task = this.state.sessions.iter_mut().find(|task| task.id == second).unwrap();

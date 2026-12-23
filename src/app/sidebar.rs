@@ -968,14 +968,10 @@ pub(super) fn sidebar_session_timestamp(session: &AgentSession) -> u64 {
 }
 
 fn sidebar_landed_recency(session: &AgentSession) -> Option<u64> {
-    let landed_at_ms = session.last_work_landed_at_ms()?;
-    (session.status == SessionStatus::Idle).then(|| {
-        session
-            .updated_at
-            .max(session.landed_at.unwrap_or(0))
-            .saturating_mul(1_000)
-            .max(landed_at_ms)
-    })
+    if session.status != SessionStatus::Idle {
+        return None;
+    }
+    session.last_work_landed_at_ms()
 }
 
 /// The dormancy threshold as seconds; `None` — the "Never" setting —
