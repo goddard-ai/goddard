@@ -2081,6 +2081,8 @@ struct AppState {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     recent_sessions: Vec<Uuid>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recent_projects: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     recent_project_scripts: Vec<RecentProjectScript>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     mention_uses: HashMap<Uuid, HashMap<String, u64>>,
@@ -2305,6 +2307,9 @@ pub struct PersistedState {
     /// like the selection, not task state.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_sessions: Vec<Uuid>,
+    /// Projects the user last opened a task in or sent a prompt to, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_projects: Vec<Uuid>,
     /// Project scripts run from the command palette, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_project_scripts: Vec<RecentProjectScript>,
@@ -3073,6 +3078,7 @@ impl PersistedState {
             selected_session: None,
             unseen_completions: HashMap::new(),
             recent_sessions: Vec::new(),
+            recent_projects: Vec::new(),
             recent_project_scripts: Vec::new(),
             mention_uses: HashMap::new(),
             mention_uses_revision: 0,
@@ -3587,6 +3593,18 @@ impl PersistedState {
         self.mention_uses_revision = self.mention_uses_revision.wrapping_add(1);
     }
 
+    pub fn record_project_access(&mut self, project_id: Uuid) {
+        if self
+            .projects
+            .iter()
+            .any(|project| project.id == project_id && project.is_projectless())
+        {
+            return;
+        }
+        self.recent_projects.retain(|id| *id != project_id);
+        self.recent_projects.insert(0, project_id);
+    }
+
     /// Records a script run, moving its project-scoped key to the front.
     pub fn record_project_script_use(&mut self, project_id: Uuid, key: &str) {
         self.recent_project_scripts
@@ -3841,6 +3859,7 @@ impl PersistedState {
             selected_session: self.persistable_selected_session(),
             unseen_completions: self.unseen_completions.clone(),
             recent_sessions: self.recent_sessions.clone(),
+            recent_projects: self.recent_projects.clone(),
             recent_project_scripts: self.recent_project_scripts.clone(),
             mention_uses: self.mention_uses.clone(),
             new_task_project_uses: self.new_task_project_uses.clone(),
@@ -4066,6 +4085,7 @@ impl PersistedState {
         self.selected_session = app_state.selected_session;
         self.unseen_completions = app_state.unseen_completions;
         self.recent_sessions = app_state.recent_sessions;
+        self.recent_projects = app_state.recent_projects;
         self.recent_project_scripts = app_state.recent_project_scripts;
         self.mention_uses = app_state.mention_uses;
         self.mention_uses_revision = self.mention_uses_revision.wrapping_add(1);
@@ -4256,6 +4276,23 @@ impl PersistedState {
         // while the app was away would resurrect nothing.
         self.recent_sessions
             .retain(|session_id| live.contains(session_id));
+        if self.recent_projects.is_empty() {
+            let mut seen = HashSet::new();
+            self.recent_projects = self
+                .recent_sessions
+                .iter()
+                .filter_map(|id| self.sessions.iter().find(|session| session.id == *id))
+                .filter(|session| session.has_started() && !session.incognito)
+                .map(|session| session.project_id)
+                .filter(|id| seen.insert(*id))
+                .filter(|id| {
+                    !self
+                        .projects
+                        .iter()
+                        .any(|project| project.id == *id && project.is_projectless())
+                })
+                .collect();
+        }
         self.version = STATE_VERSION;
         normalize_computer_app_grants(&mut self.computer_use_allowed_apps);
         self.backfill_remembered_selection();
@@ -7117,6 +7154,23 @@ mod tests {
         // Order survives the round trip; the slot for a task deleted while
         // the app was away is pruned on load.
         assert_eq!(restored.recent_sessions, vec![newer_id, older]);
+    }
+
+    #[test]
+    fn project_recency_survives_restart_without_the_original_tasks() {
+        let mut state = PersistedState::empty();
+        let alpha = Uuid::new_v4();
+        let beta = Uuid::new_v4();
+        state.record_project_access(alpha);
+        state.record_project_access(beta);
+        state.record_project_access(alpha);
+
+        let app_state = serde_json::to_value(state.app_state()).unwrap();
+        let mut restored = PersistedState::empty();
+        restored.apply_app_state(serde_json::from_value(app_state).unwrap());
+        restored.migrate_loaded();
+
+        assert_eq!(restored.recent_projects, vec![alpha, beta]);
     }
 
     #[test]

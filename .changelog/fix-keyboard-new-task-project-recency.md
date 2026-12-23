@@ -1,0 +1,1 @@
+- ⌘N cycles projects by when you last used them. Search can still find projects you haven’t used yet.

@@ -3529,6 +3529,16 @@ impl Waku {
     /// instead. Callers gate on `!submission.hidden`, so system nudges and
     /// continuations never count as either.
     pub(super) fn note_user_message_target(&mut self, session_id: Uuid) {
+        if let Some(project_id) = self
+            .state
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id && !session.incognito)
+            .map(|session| session.project_id)
+        {
+            self.state.record_project_access(project_id);
+        }
+
         let boss_key = self
             .boss_ui
             .states

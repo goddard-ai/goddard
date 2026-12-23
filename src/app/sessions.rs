@@ -1854,6 +1854,14 @@ impl Waku {
         self.selected_terminal = None;
         let attention = self.record_selected_session_attention(session_changed);
         self.task_switcher.record_access(session_id);
+        if let Some(project_id) = self
+            .selected_session()
+            .filter(|session| session.has_started() && !session.incognito)
+            .map(|session| session.project_id)
+        {
+            self.state.record_project_access(project_id);
+        }
+
         // Picking a task hands the main area back to the transcript; the
         // Projects, Automations, and Inbox pages keep their state
         // for the next visit.
