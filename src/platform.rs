@@ -1934,16 +1934,17 @@ pub fn open_with_default_app(path: &std::path::Path, cx: &gpui::App) {
     cx.open_with_system(path);
 }
 
-/// Decode the embedded desktop icon once. X11 consumes the RGBA pixels from
+/// Decode the embedded desktop icon once. X11 consumes the BGRA icon from
 /// `WindowOptions`; Wayland associates the window through `app_id` and its
 /// installed desktop entry.
 #[cfg(target_os = "linux")]
-pub fn linux_app_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
-    static ICON: std::sync::LazyLock<Option<std::sync::Arc<image::RgbaImage>>> =
+pub fn linux_app_icon() -> Option<std::sync::Arc<gpui::BgraImage>> {
+    static ICON: std::sync::LazyLock<Option<std::sync::Arc<gpui::BgraImage>>> =
         std::sync::LazyLock::new(|| {
             image::load_from_memory(include_bytes!("../resources/linux/app-icon.png"))
                 .ok()
-                .map(|image| std::sync::Arc::new(image.into_rgba8()))
+                .and_then(|image| gpui::BgraImage::from_rgba(image.into_rgba8()).ok())
+                .map(std::sync::Arc::new)
         });
     ICON.clone()
 }
@@ -2390,7 +2391,7 @@ mod logic_tests {
     fn embedded_linux_icon_decodes_at_desktop_size() {
         let icon = super::linux_app_icon().expect("embedded PNG should decode");
 
-        assert_eq!(icon.dimensions(), (256, 256));
+        assert_eq!(icon.size(), gpui::size(256u32.into(), 256u32.into()));
     }
 
     #[test]
