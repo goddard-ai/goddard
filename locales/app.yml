@@ -4062,6 +4062,10 @@ suggestions.push_changes:
   en: Push changes
 suggestions.archive:
   en: Archive
+suggestions.archive_after_push:
+  en: Archive after push
+suggestions.cancel_queued_archive:
+  en: Archive queued · Cancel
 suggestions.sync:
   en: Pull changes
 suggestions.land:

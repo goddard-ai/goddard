@@ -403,6 +403,7 @@ enum SuggestionDispatch {
     PushBase,
     /// Archive the task after its base was pushed.
     Archive,
+    ToggleQueuedArchive,
 }
 
 /// The dispatch behind an actionable candidate id.
@@ -414,6 +415,9 @@ fn suggestion_dispatch(action: &str) -> Option<SuggestionDispatch> {
         "land" => Some(SuggestionDispatch::Land),
         "push-base" => Some(SuggestionDispatch::PushBase),
         "archive" => Some(SuggestionDispatch::Archive),
+        "archive-after-push" | "cancel-queued-archive" => {
+            Some(SuggestionDispatch::ToggleQueuedArchive)
+        }
         canned => CANNED_PROMPTS
             .iter()
             .find(|(id, _)| *id == canned)
@@ -1470,7 +1474,7 @@ impl Waku {
                     });
                 if let Some(workspace) = workspace {
                     if action == "push" {
-                        self.start_workspace_push(workspace, cx);
+                        self.start_workspace_push_with_follow_up(workspace, Some(session_id), cx);
                     } else {
                         self.start_workspace_sync(workspace, PullStrategy::Rebase, cx);
                     }
@@ -1698,6 +1702,13 @@ impl Waku {
             "push" => Some(("icons/arrow-up.svg", tr!("suggestions.push"))),
             "push-base" => Some(("icons/arrow-up.svg", tr!("suggestions.push_changes"))),
             "archive" => Some(("icons/archive.svg", tr!("suggestions.archive"))),
+            "archive-after-push" => {
+                Some(("icons/archive.svg", tr!("suggestions.archive_after_push")))
+            }
+            "cancel-queued-archive" => Some((
+                "icons/archive.svg",
+                tr!("suggestions.cancel_queued_archive"),
+            )),
             "sync" => Some(("icons/arrow-down.svg", tr!("suggestions.sync"))),
             "land" => Some(("icons/git-merge.svg", tr!("suggestions.land"))),
             // These canned ids label the action rather than echoing the
@@ -1768,6 +1779,25 @@ impl Waku {
     /// state. This path never starts a Git query.
     fn displayed_suggestion(&self) -> Option<DisplayedSuggestion> {
         let session = self.composer_session()?;
+        if let Some(follow_up) = self
+            .git_panel_operation
+            .as_ref()
+            .and_then(|op| op.archive_follow_up)
+            .filter(|follow_up| follow_up.session_id == session.id)
+        {
+            return Some(DisplayedSuggestion::Action(ActionSuggestion {
+                prediction_id: None,
+                session_id: session.id,
+                turn_id: None,
+                action: if follow_up.queued {
+                    "cancel-queued-archive"
+                } else {
+                    "archive-after-push"
+                },
+                base: None,
+                preempts_status: true,
+            }));
+        }
         if let Some(suggestion) = self.preemptive_suggestion(session) {
             return self
                 .suggestion_parts(suggestion.action)
@@ -1965,16 +1995,16 @@ impl Waku {
                 }
             }
             Some(SuggestionDispatch::Archive) => {
+                self.archive_session(suggestion.session_id, window, cx);
+            }
+            Some(SuggestionDispatch::ToggleQueuedArchive) => {
                 if let Some(op) = self.git_panel_operation.as_mut()
                     && let Some(follow_up) = op.archive_follow_up.as_mut()
                     && follow_up.session_id == suggestion.session_id
                 {
-                    follow_up.queued = true;
-                    self.action_suggestion = None;
+                    follow_up.queued = !follow_up.queued;
                     cx.notify();
-                    return;
                 }
-                self.archive_session(suggestion.session_id, window, cx);
             }
             Some(dispatch) => {
                 let workspace = self
@@ -1988,7 +2018,11 @@ impl Waku {
                     });
                 if let Some(workspace) = workspace {
                     match dispatch {
-                        SuggestionDispatch::Push => self.start_workspace_push(workspace, cx),
+                        SuggestionDispatch::Push => self.start_workspace_push_with_follow_up(
+                            workspace,
+                            Some(suggestion.session_id),
+                            cx,
+                        ),
                         SuggestionDispatch::Sync => {
                             self.start_workspace_pull_changes(workspace, cx)
                         }

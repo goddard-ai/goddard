@@ -1726,11 +1726,30 @@ impl Waku {
     /// Push `workspace` without the panel being open — the suggestion chip
     /// and the button share this.
     pub(super) fn start_workspace_push(&mut self, workspace: PathBuf, cx: &mut Context<Self>) {
+        self.start_workspace_push_with_follow_up(workspace, None, cx);
+    }
+
+    pub(super) fn start_workspace_push_with_follow_up(
+        &mut self,
+        workspace: PathBuf,
+        session_id: Option<Uuid>,
+        cx: &mut Context<Self>,
+    ) {
         let Some((op_id, workspace)) =
             self.begin_workspace_op(GitPanelPending::Pushing, workspace, cx)
         else {
             return;
         };
+        if let Some(session_id) = session_id {
+            let toast_id = self.show_progress_toast(tr!("commit.pushing"), PROGRESS_TOAST_DURATION);
+            if let Some(op) = self.git_panel_operation.as_mut() {
+                op.toast_id = Some(toast_id);
+                op.archive_follow_up = Some(push_base::ArchiveFollowUp {
+                    session_id,
+                    queued: false,
+                });
+            }
+        }
         let Some(client) = self.workspace_client_for_path(&workspace) else {
             self.finish_git_panel_op(
                 op_id,
@@ -2433,16 +2452,19 @@ impl Waku {
             let (content, notice) = landing::landing_transcript_outcome(&result);
             self.update_landing_transcript(session, op.id, content, notice, true);
         }
-        if let Some(follow_up) = op.archive_follow_up
-            && !matches!(
-                &result,
-                Ok(WorkspaceResult::PushBase {
-                    outcome: waku_client::git::PushBaseOutcome::Pushed { .. }
-                        | waku_client::git::PushBaseOutcome::UpToDate { .. }
-                })
-            )
-        {
-            self.set_action_follow_up(follow_up.session_id, "push-base", op.base.clone());
+        if op.archive_follow_up.is_some() {
+            let pushed = matches!(
+                (&op.pending, &result),
+                (GitPanelPending::Pushing, Ok(WorkspaceResult::Ack))
+                    | (
+                        GitPanelPending::PushingBase,
+                        Ok(WorkspaceResult::PushBase {
+                            outcome: waku_client::git::PushBaseOutcome::Pushed { .. }
+                                | waku_client::git::PushBaseOutcome::UpToDate { .. }
+                        })
+                    )
+            );
+            self.finish_push_archive_follow_up(&op, pushed, cx);
         }
         let daemon_records_landing = matches!(op.pending, GitPanelPending::Landing)
             && self
@@ -2694,6 +2716,16 @@ impl Waku {
                 self.finish_sync_base(&op, checkout, outcome, cx);
             }
             Ok(result) => {
+                if op.pending == GitPanelPending::Pushing
+                    && op.archive_follow_up.is_some()
+                    && matches!(result, WorkspaceResult::Ack)
+                {
+                    self.settle_operation_toast(
+                        op.toast_id,
+                        tr!("commit.pushed"),
+                        ToastTone::Success,
+                    );
+                }
                 if op.pending == GitPanelPending::Pulling {
                     self.settle_operation_toast(
                         op.toast_id,
