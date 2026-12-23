@@ -689,6 +689,34 @@ fn command_j_reopens_the_terminal_when_its_workspace_returns(cx: &mut gpui::Test
 }
 
 #[gpui::test]
+fn sidebar_multi_selection_keeps_only_unfinished_tasks(cx: &mut gpui::TestAppContext) {
+    use super::sidebar::SidebarSelection::Session;
+
+    let (fixture, cx) = open_waku_fixture(cx);
+    let first = fixture.sessions.today.id;
+    let second = fixture.sessions.yesterday.id;
+    cx.update(|window, cx| {
+        fixture.view.update(cx, |this, cx| {
+            let active = this.state.selected_session;
+            this.sidebar_multi_selection.extend([Session(first), Session(second)]);
+            this.sidebar_multi_selection_anchor = Some(Session(second));
+            this.copy_working_directory_action(&CopyWorkingDirectory, window, cx);
+            assert_eq!(this.sidebar_multi_selection.len(), 2);
+
+            // A task that became ineligible while the menu was open stays selected.
+            this.state.session_mut(second).unwrap().archived_at = Some(unix_time());
+            assert_eq!(this.set_sessions_pinned(&[first, second], true, cx), 1);
+            assert_eq!(this.sidebar_multi_selection, HashSet::from([Session(second)]));
+            this.state.session_mut(second).unwrap().archived_at = None;
+            this.mark_session_unread_action(&MarkSessionUnread, window, cx);
+            assert!(this.sidebar_multi_selection.is_empty());
+            assert_eq!(this.sidebar_multi_selection_anchor, None);
+            assert_eq!(this.state.selected_session, active);
+        });
+    });
+}
+
+#[gpui::test]
 fn sidebar_landed_group_sorts_by_landing_time(cx: &mut gpui::TestAppContext) {
     let (fixture, cx) = open_waku_fixture(cx);
     let first = fixture.sessions.today.id;

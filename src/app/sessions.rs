@@ -3300,13 +3300,7 @@ impl Waku {
         self.session_navigation.remove(session_id);
         self.task_switcher.remove(session_id);
         self.project_switcher.session_removed(session_id);
-        self.sidebar_multi_selection
-            .remove(&sidebar::SidebarSelection::Session(session_id));
-        if self.sidebar_multi_selection_anchor
-            == Some(sidebar::SidebarSelection::Session(session_id))
-        {
-            self.sidebar_multi_selection_anchor = None;
-        }
+        self.finish_sidebar_member(sidebar::SidebarSelection::Session(session_id));
         self.transcript_scroll_positions.remove(&session_id);
         self.viewed_transcripts.retain(|id| *id != session_id);
         if self
@@ -3718,13 +3712,7 @@ impl Waku {
         self.session_navigation.remove(session_id);
         self.task_switcher.remove(session_id);
         self.project_switcher.session_removed(session_id);
-        self.sidebar_multi_selection
-            .remove(&sidebar::SidebarSelection::Session(session_id));
-        if self.sidebar_multi_selection_anchor
-            == Some(sidebar::SidebarSelection::Session(session_id))
-        {
-            self.sidebar_multi_selection_anchor = None;
-        }
+        self.finish_sidebar_member(sidebar::SidebarSelection::Session(session_id));
         self.transcript_scroll_positions.remove(&session_id);
         self.viewed_transcripts.retain(|id| *id != session_id);
         if self
@@ -4025,6 +4013,7 @@ impl Waku {
             session.dormant_exempt_until = None;
             session.updated_at = now;
         }
+        self.finish_sidebar_member(sidebar::SidebarSelection::Session(session_id));
         self.record_task_metadata(
             session_id,
             waku_protocol::task_metadata::TaskMetadataField::Placement,
@@ -4085,6 +4074,7 @@ impl Waku {
                 session.dormant_exempt_until = exempt_until;
                 session.updated_at = now;
             }
+            self.finish_sidebar_member(sidebar::SidebarSelection::Session(*session_id));
             self.record_task_metadata(
                 *session_id,
                 waku_protocol::task_metadata::TaskMetadataField::Placement,
@@ -4181,7 +4171,6 @@ impl Waku {
             self.set_deliverable_archived(key, id, true, cx);
         }
         self.sidebar_intents.batch = None;
-        self.clear_sidebar_multi_selection(cx);
         cx.notify();
     }
 
@@ -4260,6 +4249,7 @@ impl Waku {
             else {
                 continue;
             };
+            self.finish_sidebar_member(sidebar::SidebarSelection::Session(*session_id));
             if current == pinned {
                 continue;
             }
@@ -4359,6 +4349,8 @@ impl Waku {
                 {
                     self.set_deliverable_pinned(key, id, pin, cx);
                     deliverables_changed += 1;
+                } else if self.boss_deliverable(key, id).is_some() {
+                    self.finish_sidebar_member(sidebar::SidebarSelection::Deliverable(key, id));
                 }
             }
             // The toast counts the kind it names: tasks first, then
@@ -5452,6 +5444,7 @@ impl Waku {
         {
             return false;
         }
+        self.finish_sidebar_member(sidebar::SidebarSelection::Session(session_id));
         self.unread_sweep_visited.remove(&session_id);
         self.state
             .unseen_completions

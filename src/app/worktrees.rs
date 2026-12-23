@@ -743,6 +743,7 @@ impl Waku {
             cx.notify();
             return;
         }
+        self.finish_sidebar_member(sidebar::SidebarSelection::Session(session_id));
         // A retained runtime still runs in the old checkout; drop it so the
         // next turn starts in the worktree.
         self.reset_session_runtime(session_id);

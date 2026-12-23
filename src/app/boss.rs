@@ -6635,9 +6635,7 @@ impl Waku {
                 // The batch settles at open like a task row's menu: a menu on
                 // a member of the multi-selection acts on the whole
                 // deliverable batch, while a menu on an outsider drops the
-                // set and acts on that row alone. Item callbacks run after
-                // the root's plain-click capture has cleared the set, so
-                // they close over the resolved list instead of re-reading it.
+                // set and acts on that row alone.
                 let member = sidebar::SidebarSelection::Deliverable(key, deliverable_id);
                 let (targets, all_pinned, dormant_targets) = waku
                     .update(cx, |waku, cx| {
@@ -6712,18 +6710,9 @@ impl Waku {
                                         deliverable.pinned_at.is_some() != !all_pinned
                                     }) {
                                         waku.set_deliverable_pinned(key, id, !all_pinned, cx);
+                                    } else if waku.boss_deliverable(key, id).is_some() {
+                                        waku.prune_deliverable_multi_selection(key, id);
                                     }
-                                }
-                                // The menu click clears selection in capture phase.
-                                // Keep the batch selected so the next menu can undo it.
-                                if batch {
-                                    waku.sidebar_multi_selection.extend(
-                                        pin_targets.iter().copied().map(|(key, id)| {
-                                            sidebar::SidebarSelection::Deliverable(key, id)
-                                        }),
-                                    );
-                                    waku.sidebar_multi_selection_anchor = Some(member);
-                                    cx.notify();
                                 }
                             });
                         },
@@ -7176,11 +7165,7 @@ impl Waku {
     /// A deliverable whose row left the sidebar — archived or dismissed —
     /// drops out of the multi-selection the way a departed task does.
     fn prune_deliverable_multi_selection(&mut self, key: DaemonKey, id: Uuid) {
-        let member = sidebar::SidebarSelection::Deliverable(key, id);
-        self.sidebar_multi_selection.remove(&member);
-        if self.sidebar_multi_selection_anchor == Some(member) {
-            self.sidebar_multi_selection_anchor = None;
-        }
+        self.finish_sidebar_member(sidebar::SidebarSelection::Deliverable(key, id));
     }
 
     /// Task affordances on a deliverable row are daemon mutations — the deliverable
@@ -7193,6 +7178,7 @@ impl Waku {
         pinned: bool,
         cx: &mut Context<Self>,
     ) {
+        self.prune_deliverable_multi_selection(key, id);
         self.record_deliverable_intent(
             key,
             waku_protocol::sidebar_intent::SidebarEdit::DeliverablePin { id, pinned },
@@ -7207,6 +7193,7 @@ impl Waku {
         dormant: bool,
         cx: &mut Context<Self>,
     ) {
+        self.prune_deliverable_multi_selection(key, id);
         self.record_deliverable_intent(
             key,
             waku_protocol::sidebar_intent::SidebarEdit::DeliverableDormant { id, dormant },

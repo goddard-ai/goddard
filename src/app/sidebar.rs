@@ -5788,17 +5788,30 @@ impl Waku {
         targets
     }
 
-    /// The root's capture phase: a left mouse-down without the primary
-    /// modifier ends the multi-selection before the click lands — including
-    /// one inside an open row menu, whose item callbacks already captured
-    /// their target set when the menu opened.
+    pub(super) fn finish_sidebar_member(&mut self, member: SidebarSelection) {
+        self.sidebar_multi_selection.remove(&member);
+        if self.sidebar_multi_selection.is_empty()
+            || self.sidebar_multi_selection_anchor == Some(member)
+        {
+            self.sidebar_multi_selection_anchor = None;
+        }
+    }
+
+    /// Row menus own the click until dismissal. Copy and cancellation leave
+    /// the selection alone, and mutations retire each successful member.
     pub(super) fn sidebar_multi_selection_mouse_down(
         &mut self,
         event: &MouseDownEvent,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.button == MouseButton::Left && !event.modifiers.secondary(cx) {
+        if event.button == MouseButton::Left
+            && !event.modifiers.secondary(cx)
+            && !self.sidebar_multi_selection.is_empty()
+            && !self.menus.borrow().iter().any(|(id, menu)| {
+                (id.starts_with("session-") || id.starts_with("deliverable-")) && menu.is_open()
+            })
+        {
             self.clear_sidebar_multi_selection(cx);
         }
     }
@@ -7756,9 +7769,6 @@ impl Waku {
                     // The batch settles at open: a menu on a member of the
                     // multi-selection acts on the whole set, while a menu on
                     // an outsider drops the set and acts on that row alone.
-                    // Item callbacks run after the root's plain-click capture
-                    // has cleared the set, so they close over the resolved
-                    // list instead of re-reading it.
                     let (
                         targets,
                         local_workspace,
@@ -7861,19 +7871,6 @@ impl Waku {
                             move |_, cx| {
                                 let _ = pin_waku.update(cx, |waku, cx| {
                                     waku.set_sessions_pinned(&pin_targets, !all_pinned, cx);
-                                    // The menu click clears selection in capture phase.
-                                    // Keep the batch selected so the next menu can undo it.
-                                    if batch {
-                                        waku.sidebar_multi_selection.extend(
-                                            pin_targets
-                                                .iter()
-                                                .copied()
-                                                .map(SidebarSelection::Session),
-                                        );
-                                        waku.sidebar_multi_selection_anchor =
-                                            Some(SidebarSelection::Session(session_id));
-                                        cx.notify();
-                                    }
                                 });
                             },
                         )

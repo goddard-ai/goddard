@@ -1,0 +1,1 @@
+- Sidebar tasks leave the selection as each bulk action succeeds. Copying a working directory or canceling a menu keeps the selection.
