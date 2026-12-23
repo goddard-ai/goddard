@@ -1,0 +1,1 @@
+- Sidebar terminal actions appear immediately when closing a terminal moves another row under the pointer.

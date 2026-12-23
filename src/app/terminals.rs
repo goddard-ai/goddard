@@ -968,6 +968,9 @@ impl Waku {
         self.right_panel_terminal_programs.remove(&terminal_id);
         self.custom_command_runs.remove(&terminal_id);
         self.terminal_records.remove(&terminal_id);
+        if self.sidebar_hovered_terminal == Some(terminal_id) {
+            self.sidebar_hovered_terminal = None;
+        }
         self.terminal_order.retain(|id| *id != terminal_id);
         self.unseen_terminal_completions.remove(&terminal_id);
         self.session_navigation.remove_terminal(terminal_id);
@@ -4513,7 +4516,7 @@ impl Waku {
         let row_focus = menu.trigger_focus_handle().clone();
         let keyboard_menu = menu.clone();
         let waku = cx.entity().downgrade();
-        let group_name = SharedString::from(format!("terminal-row-{terminal_id}"));
+        let hovered = self.sidebar_hovered_terminal == Some(terminal_id);
         let close_focus = self
             .sidebar_terminal_close_focuses
             .borrow_mut()
@@ -4542,7 +4545,7 @@ impl Waku {
             .justify_center()
             .cursor_default()
             .opacity(0.0)
-            .group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
+            .when(hovered, |element| element.w(px(20.0)).opacity(1.0))
             .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
             .hover(|style| style.bg(theme.overlay))
             .active(|style| style.bg(theme.overlay_strong))
@@ -4590,7 +4593,7 @@ impl Waku {
             .justify_center()
             .cursor_default()
             .opacity(0.0)
-            .group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
+            .when(hovered, |element| element.w(px(20.0)).opacity(1.0))
             .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
             .hover(|style| style.bg(theme.overlay))
             .active(|style| style.bg(theme.overlay_strong))
@@ -4612,7 +4615,15 @@ impl Waku {
                 "sidebar-terminal-{terminal_id}"
             )))
             .debug_selector(|| format!("sidebar-terminal-{terminal_id}"))
-            .group(group_name.clone())
+            // Hover changes after layout too, including when another row closes.
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.sidebar_hovered_terminal = Some(terminal_id);
+                } else if this.sidebar_hovered_terminal == Some(terminal_id) {
+                    this.sidebar_hovered_terminal = None;
+                }
+                cx.notify();
+            }))
             .w_full()
             .min_w_0()
             .h(px(SIDEBAR_TERMINAL_CARD_HEIGHT))
@@ -4689,7 +4700,7 @@ impl Waku {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .group_hover(group_name.clone(), |style| style.invisible())
+                                .when(hovered, |element| element.invisible())
                                 .child(status_icon),
                         )
                     })

@@ -3775,6 +3775,7 @@ pub struct Waku {
     /// that temporarily interrupts hover.
     sidebar_peek_action_hold: bool,
     sidebar_hovered_session: Option<Uuid>,
+    sidebar_hovered_terminal: Option<Uuid>,
     /// Pointer is inside the sidebar's bottom strip — the whole footer row,
     /// not just the settings button — which raises the quick-action dock.
     sidebar_dock_zone_hovered: bool,
@@ -8114,6 +8115,7 @@ impl Waku {
                 sidebar_peek_exit_hold: false,
                 sidebar_peek_action_hold: false,
                 sidebar_hovered_session: None,
+                sidebar_hovered_terminal: None,
                 sidebar_dock_zone_hovered: false,
                 sidebar_dock_hovered: false,
                 sidebar_dock_hover_item: None,
