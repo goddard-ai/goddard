@@ -133,6 +133,11 @@ command_palette.resume_provider_placeholder: プロバイダーを選択…
 command_palette.best_match: 最適な一致
 command_palette.suggested: おすすめ
 command_palette.tasks: タスク
+command_palette.search_history: 履歴全体を検索
+command_palette.history: 会話履歴
+command_palette.history_fallback: 一致するタスクがないため、会話履歴を表示しています。
+command_palette.searching_history: 会話履歴を検索中…
+command_palette.no_history: 一致するメッセージはありません
 command_palette.sessions: ターミナルセッション
 command_palette.providers: プロバイダー
 command_palette.commands: コマンド

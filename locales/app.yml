@@ -130,6 +130,16 @@ command_palette.suggested:
   en: Suggested
 command_palette.tasks:
   en: Tasks
+command_palette.search_history:
+  en: Search full history
+command_palette.history:
+  en: Conversation history
+command_palette.history_fallback:
+  en: No matching tasks. Showing conversation history.
+command_palette.searching_history:
+  en: Searching conversation history…
+command_palette.no_history:
+  en: No matching messages
 command_palette.sessions:
   en: Terminal sessions
 command_palette.providers:
