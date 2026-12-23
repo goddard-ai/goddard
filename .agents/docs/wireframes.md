@@ -16,8 +16,13 @@ remain separate from the authored design.
 ## Workflow
 
 1. Read this format reference before writing your first wireframe.
-2. Write a UTF-8 `.wireframe.html` file inside this task's workspace. Use
-   `.wireframe.json` when a native sketch or Linux preview is required.
+2. Write a UTF-8 `.wireframe.html` file under `temp/wireframes/` inside the
+   task's workspace. Use `.wireframe.json` when a native sketch or Linux
+   preview is required. If Git tracks the workspace and the directory is
+   not already ignored, add `/temp/wireframes/` to the repository's local
+   Git exclude file (locate it with `git rev-parse --git-path info/exclude`).
+   Only stage or commit a task wireframe if the user explicitly asks to
+   version it.
 3. Run `goddard-agent wireframe PATH` with its workspace-relative path.
 4. Fix any validation errors and run the command again.
 
@@ -32,7 +37,7 @@ not replayed.
 
 ## HTML example
 
-Save this as `designs/tasks.wireframe.html`:
+Save this as `temp/wireframes/tasks.wireframe.html`:
 
 ```html
 <!doctype html>
@@ -58,7 +63,7 @@ Save this as `designs/tasks.wireframe.html`:
 </html>
 ```
 
-Run `goddard-agent wireframe designs/tasks.wireframe.html`. The right panel
+Run `goddard-agent wireframe temp/wireframes/tasks.wireframe.html`. The right panel
 opens the themed preview. Use its screen selector to switch between named
 screens and its source toggle to inspect or edit HTML. Linux shows a clear
 HTML-preview limitation; source remains available.
@@ -108,7 +113,7 @@ file access, navigation, downloads, and form submission are unavailable.
 Attach a comment after writing the document:
 
 ```sh
-goddard-agent wireframe comment add designs/tasks.wireframe.html \
+goddard-agent wireframe comment add temp/wireframes/tasks.wireframe.html \
   --screen tasks --anchor sidebar --idempotency-key sidebar-rationale-v1 \
   --text 'Keep task navigation visible while reviewing a thread.'
 ```
@@ -133,7 +138,7 @@ before attaching comments to new anchors.
 Read discussion with:
 
 ```sh
-goddard-agent wireframe comment list designs/tasks.wireframe.html
+goddard-agent wireframe comment list temp/wireframes/tasks.wireframe.html
 ```
 
 The response includes thread IDs and `nextOffset`; pass the returned offset
@@ -141,8 +146,8 @@ with `--offset` to read another page. To inspect or answer a particular thread,
 replace `THREAD_UUID` below with its returned ID:
 
 ```sh
-goddard-agent wireframe comment read designs/tasks.wireframe.html --thread THREAD_UUID
-goddard-agent wireframe comment reply designs/tasks.wireframe.html \
+goddard-agent wireframe comment read temp/wireframes/tasks.wireframe.html --thread THREAD_UUID
+goddard-agent wireframe comment reply temp/wireframes/tasks.wireframe.html \
   --thread THREAD_UUID --idempotency-key sidebar-answer-v1 --text 'Agreed.'
 ```
 
@@ -159,7 +164,7 @@ the user's reply draft.
 
 ## Legacy JSON example
 
-Save this as `designs/tasks.wireframe.json`:
+Save this as `temp/wireframes/tasks.wireframe.json`:
 
 ```json
 {
@@ -233,7 +238,7 @@ Save this as `designs/tasks.wireframe.json`:
 Then run:
 
 ```sh
-goddard-agent wireframe designs/tasks.wireframe.json
+goddard-agent wireframe temp/wireframes/tasks.wireframe.json
 ```
 
 ## Document and screens
@@ -354,5 +359,5 @@ For a planning-session companion, place the wireframe beside its plan with the
 matching stem: `plans/example.md` and `plans/example.wireframe.html`, or the
 legacy `plans/example.wireframe.json`. HTML takes precedence when both exist;
 invalid HTML is reported rather than silently falling back to JSON. The plan
-preview names the selected HTML companion. Ordinary task wireframes can use
-any workspace-relative location.
+preview names the selected HTML companion. Keep planning companions out of
+Git as well unless the user explicitly asks to version them.

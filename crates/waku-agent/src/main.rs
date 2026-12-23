@@ -865,29 +865,29 @@ fn leaf_schema(path: &str) -> serde_json::Value {
             "goddard-agent terminal open".to_owned(),
         ),
         "wireframe" => (
-            json!({"PATH":{"positional":true,"required":true,"type":"workspace-relative .wireframe.html or .wireframe.json file"},"description":"Write the document, then validate it and request a right-panel preview. HTML previews use the active Goddard theme on macOS and Windows. Requires Settings → Experiments → Wireframes. See formatGuide for authoring and anchored comments."}),
+            json!({"PATH":{"positional":true,"required":true,"type":"workspace-relative .wireframe.html or .wireframe.json file"},"description":"Save task wireframes under temp/wireframes/ by default. Only commit them if the user explicitly asks to version them. Validate the document and request a right-panel preview. HTML previews use the active Goddard theme on macOS and Windows. Requires Settings → Experiments → Wireframes. See formatGuide for authoring and anchored comments."}),
             json!({"accepted":{"ok":true},"meaning":"document validated and preview request broadcast; does not confirm a client opened it"}),
-            "goddard-agent wireframe designs/main.wireframe.json".to_owned(),
+            "goddard-agent wireframe temp/wireframes/main.wireframe.json".to_owned(),
         ),
         "wireframe comment add" => (
             json!({"PATH":{"positional":true,"required":true,"type":"workspace-relative .wireframe.html file"},"--screen":{"required":true,"type":"stable screen ID"},"--anchor":{"type":"stable element ID; omit for screen-level comment"},"--text|--file":{"required":true,"exactlyOne":true,"type":"plain text or file path; - reads stdin"},"--idempotency-key":{"required":true,"type":"stable retry key, 1–128 bytes"}}),
             json!({"json":"WireframeCommentsPage; author is the authenticated agent; discussion persists independently of HTML"}),
-            "goddard-agent wireframe comment add designs/main.wireframe.html --screen tasks --anchor sidebar --idempotency-key sidebar-v1 --text 'Keep navigation visible.'".to_owned(),
+            "goddard-agent wireframe comment add temp/wireframes/main.wireframe.html --screen tasks --anchor sidebar --idempotency-key sidebar-v1 --text 'Keep navigation visible.'".to_owned(),
         ),
         "wireframe comment reply" => (
             json!({"PATH":{"positional":true,"required":true,"type":"workspace-relative .wireframe.html file"},"--thread":{"required":true,"type":"thread UUID"},"--text|--file":{"required":true,"exactlyOne":true,"type":"plain text or file path; - reads stdin"},"--idempotency-key":{"required":true,"type":"stable retry key, 1–128 bytes"}}),
             json!({"json":"WireframeCommentsPage; replies append without replacing earlier comments"}),
-            "goddard-agent wireframe comment reply designs/main.wireframe.html --thread THREAD_UUID --idempotency-key answer-v1 --text 'The sidebar stays fixed.'".to_owned(),
+            "goddard-agent wireframe comment reply temp/wireframes/main.wireframe.html --thread THREAD_UUID --idempotency-key answer-v1 --text 'The sidebar stays fixed.'".to_owned(),
         ),
         "wireframe comment read" => (
             json!({"PATH":{"positional":true,"required":true,"type":"workspace-relative .wireframe.html file"},"--thread":{"required":true,"type":"thread UUID"}}),
             json!({"json":"WireframeCommentsPage containing the requested thread; does not change the user's unread state"}),
-            "goddard-agent wireframe comment read designs/main.wireframe.html --thread THREAD_UUID".to_owned(),
+            "goddard-agent wireframe comment read temp/wireframes/main.wireframe.html --thread THREAD_UUID".to_owned(),
         ),
         "wireframe comment list" => (
             json!({"PATH":{"positional":true,"required":true,"type":"workspace-relative .wireframe.html file"},"--offset":{"type":"unsigned page offset","default":0}}),
             json!({"json":"WireframeCommentsPage; follow nextOffset until null"}),
-            "goddard-agent wireframe comment list designs/main.wireframe.html".to_owned(),
+            "goddard-agent wireframe comment list temp/wireframes/main.wireframe.html".to_owned(),
         ),
         "rename" => (
             json!({"TITLE":{"positional":true,"required":true,"type":"this task's new title; inspect read first and preserve its unique purpose"}}),

@@ -988,7 +988,7 @@ pub fn surface_instruction(command: &str, scope: &AgentSurfaceScope) -> String {
         "\n- `computer js` / `computer reset` — when Computer Use is enabled for this task, execute JavaScript or reset its persistent kernel using `{command} computer js --text 'jsRepl.write(1 + 1)'` (or `--file script.js`; `--file -` reads stdin). Read the bundled Computer Use skill before the first call; open returned image paths with your image-reading tool."
     ));
     instruction.push_str(&format!(
-        "\n- `wireframe PATH.wireframe.json` — validate a wireframe file relative to this task's workspace and open its right-panel preview in a connected desktop client. Write the file first; requires Settings → Experiments → Wireframes. `{command} wireframe --help` describes the JSON format. Available to normal tasks as well as planning sessions."
+        "\n- `wireframe PATH` — validate a workspace-relative .wireframe.html or .wireframe.json file and open its right-panel preview. Save task wireframes under `temp/wireframes/` by default. Only commit them if the user explicitly asks to version them. Requires Settings → Experiments → Wireframes. See `{command} wireframe --help` for formats and planning companions."
     ));
     if !scope.boss {
         instruction.push_str(&format!(
