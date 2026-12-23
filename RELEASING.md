@@ -13,8 +13,8 @@ what is published. `dev` is a rough checkpoint branch and may be broken or
 unfinished. Published release tags identify exactly what shipped.
 
 Fast CI on `dev` prepares one draft release PR. Mark it ready to freeze the
-candidate and run the release checks. Merging that PR builds a draft GitHub
-release for human inspection. Publication remains a human action.
+candidate and run the release checks. Merging that PR builds packages for
+human inspection. A maintainer publishes each platform independently.
 `bun run release` only builds local artifacts.
 
 - Updater code: [`src/updater.rs`](src/updater.rs) — loads the embedded
@@ -33,8 +33,9 @@ release for human inspection. Publication remains a human action.
   [`scripts/changelog.ts`](scripts/changelog.ts).
 - GitHub Actions: [`.github/workflows/release.yml`](.github/workflows/release.yml)
   builds Linux (x86_64, arm64), Windows (x86_64, arm64), and macOS archives on
-  merging the release PR, a `v*` tag, or a manual **Run workflow**, and opens
-  a draft GitHub release;
+  merging the release PR, pushing a `v*` tag, or manually running **Release**.
+  [**Publish release platform**](.github/workflows/publish-release.yml) publishes
+  the selected platform's packages from a build run.
   [`.github/workflows/sync-release.yml`](.github/workflows/sync-release.yml)
   is run manually once to publish the final R2 compatibility bridge.
 
@@ -123,28 +124,25 @@ secrets; no local rclone configuration is required.
    version from `dev`), updates `Cargo.lock`, and folds desktop and mobile
    changelog fragments. Inspect the version, notes, and complete diff. Until
    1.0, patch releases are reserved for deliberate hotfix version bumps.
-3. **Mark ready for review.** Automatic updates stop. Linux runs the full Rust
-   workspace suite. macOS and Windows link the shipped Rust binaries and run
-   focused native tests. For cross-platform diagnosis, manually run the
-   **Tests** workflow with **Run the full Rust workspace suite on macOS and
-   Windows** enabled. New `dev` checkpoints do not change
-   this candidate. Deliberate fixes pushed to `release/next` rerun checks;
-   check both the code and release notes again before merging. Making the PR
-   a draft again permits automatic updates only while its head is still an
-   automation-generated commit. Manual commits are never overwritten.
+3. **Mark ready for review.** Automatic updates stop and release metadata
+   checks run. Review any deliberate fixes pushed to `release/next` and confirm
+   the checks pass again. Making the PR a draft resumes automatic updates only
+   for an automation-generated head.
 4. **Merge after checks and human review.** Use **Create a merge commit**;
    do not squash or rebase the release PR. This preserves checkpoint ancestry
    and QA notes tied to original commit SHAs. `Fast checks` and `Release checks`
    must pass against current `main`. Direct pushes to `main` are blocked;
    Goddard's older direct QA promotion path cannot bypass this PR gate.
-5. **Inspect the draft GitHub release.** The Release workflow builds and signs
-   the exact merged revision for every supported platform. Check the attached
-   packages, release notes, and download filenames, and test the packaged
-   application. Draft download links become public after publication.
-6. **Publish manually.** Publishing identifies the shipped version and lets
-   automation prepare the next candidate from the latest passing checkpoint.
-   No second candidate is prepared while a GitHub release remains a draft.
-   Run the final R2 compatibility bridge only for the transition release.
+5. **Review the platform packages.** Open the **Release** run for the merge
+   commit. Download the artifacts for the platform you want to ship and test
+   the packaged app. Each platform runs its own tests before making packages
+   available for publication. For broader diagnosis, run **Tests** manually
+   with **Run the full Rust workspace suite on macOS and Windows** enabled.
+6. **Publish the platform.** From **Actions → Publish release platform → Run
+   workflow**, select `main`, enter the Release run ID (the number at the end
+   of its URL), and choose macOS, Linux, or Windows. Repeat for each platform
+   when its packages are ready. A failed build or a pending publication can
+   be retried after the next release candidate is prepared.
 
 If candidate preparation conflicts with `main`, the workflow fails without
 changing the existing candidate. Reconcile `main` into `dev` without rewriting
@@ -200,13 +198,17 @@ Test by keeping an older build around, launching it, and choosing
 The Release workflow runs on merging `release/next` into `main`, building the
 exact merge commit. Two recovery paths remain available:
 
-- **Push a `v*` tag** — the tag must match the `version` in `Cargo.toml`, or the
-  run fails before anything builds. A prerelease tag like `v0.2.0-beta.1`
-  drafts a GitHub **prerelease**; publishing it does not change the stable
-  `/releases/latest/download/` appcast URLs.
-- **Actions → Release → Run workflow** — no tag needed. The run releases
-  whatever `Cargo.toml` says and drafts it as `v<version>`; that tag is created
-  at the built commit when you publish the draft.
+- **Push a `v*` tag.** The tag must match `Cargo.toml` at a commit on `main`.
+  Publishing a prerelease leaves the stable update URLs on the current version.
+- **Run Release manually on `main`.** Select a platform and optionally enter
+  the original merge SHA. This rebuilds that platform from the selected commit.
+  If uploading failed, rerun publication with the original build run ID so
+  the publisher can reuse any packages it already uploaded.
+
+The first platform publish creates the GitHub release and its version tag.
+Later platforms attach their packages to the same release. Keep GitHub release
+assets mutable so the publisher can add packages and refresh compatibility
+feeds. Once a package is uploaded, publication retries reuse its exact bytes.
 
 macOS CI runs `bun run release --local`, which signs, notarizes, and writes:
 
@@ -260,7 +262,7 @@ rolls back if the replacement cannot open its main window.
   drift onto different keys.
 - [`scripts/appcast-windows.ts`](scripts/appcast-windows.ts) and
   [`scripts/appcast-linux.ts`](scripts/appcast-linux.ts) sign the feeds in the
-  draft-release job — the only one holding all native artifacts. They sign
+  platform publish job. They sign
   with Node's Ed25519 over the same `SPARKLE_PRIVATE_KEY`, and refuse to run
   when the key does not derive `SUPublicEDKey` (signing with the wrong key
   ships a feed the app rejects).
@@ -274,16 +276,19 @@ distribution Goddard can start on (2.35 — Ubuntu 22.04, Debian 12, Fedora 36).
 Moving those jobs to a newer runner silently drops support for everything
 older.
 
-The workflow opens (or updates) a **draft** GitHub release with those files and
-the matching `CHANGELOG.md` section, plus the `CHANGELOG.mobile.md` section
-under a `### Mobile` heading when the release has one. GitHub serves the
-versioned files and the stable feeds from
-`https://github.com/goddard-ai/goddard/releases/latest/download/`.
+The publisher stages a new release as a draft while uploading the first
+platform and copying the other platforms' live feeds. It publishes once those
+assets are ready. The single **Downloads** section links to a working package
+for each available platform. When the latest GitHub release carries an older
+platform, its link and updater feed point to that platform's versioned assets.
+A late publish can advance that platform independently. The live version can
+only move forward.
 
 The final transition release also needs to reach clients built before this
 change. Those clients still request appcasts from `releases.goddardai.org`, and
 older Linux updaters reject GitHub enclosure URLs. After publishing that one
-release, run **Actions → Sync final R2 compatibility bridge** with its tag. The
+release for all three platforms, run **Actions → Sync final R2 compatibility
+bridge** with its tag. The
 workflow copies the release assets to R2 and rewrites its appcasts to R2 URLs.
 The new build then checks GitHub for all later updates. Do not run the bridge
 for subsequent releases.
@@ -293,18 +298,8 @@ for subsequent releases.
 | Before the transition release | R2 bridge | R2-hosted transition assets |
 | Transition release and later | GitHub `/releases/latest/download/` | Tag-specific GitHub release assets |
 
-Every GitHub release's notes open with a **### Downloads** section — direct
-links to the macOS DMG, the Windows installers and portable zips, and the Linux
-tarballs plus the `install.sh` one-liner — above the changelog. The
-`draft-release` job writes it; keep it when editing a draft's notes. The links
-point at versioned GitHub assets and become public when the release is
-published — verify their filenames against the attached assets during review.
-The one-liner
-pins the release's own tag so it always fetches a published script:
-`curl -fsSL https://raw.githubusercontent.com/goddard-ai/goddard/<tag>/install.sh | sh`.
-When cutting a release by hand, add the section yourself — but only on
-releases whose tag contains `install.sh` at the repo root; older tags 404 and
-must not recommend it.
+Keep the generated download entries when editing release notes. Each Linux
+install command pins both the script tag and the package version.
 
 `appcast.xml`, the architecture-specific Linux/Windows appcasts,
 `latest-linux.txt`, and `latest-windows.txt` are GitHub release assets; the

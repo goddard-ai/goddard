@@ -20,7 +20,11 @@ concurrency:
 
 jobs:
   test:
-    if: github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+       (github.ref != 'refs/heads/release/next' || inputs.full_native_suite)) ||
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+       github.head_ref != 'release/next')
     name: Rust (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -158,13 +162,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require Rust test jobs and release metadata
+      - name: Verify required checks
         env:
           RESULT: ${{ needs.test.result }}
           METADATA: ${{ needs.release-metadata.result }}
           IS_RELEASE: ${{ github.event.pull_request.head.ref == 'release/next' || github.ref == 'refs/heads/release/next' }}
         run: |
-          test "$RESULT" = success
           if [ "$IS_RELEASE" = true ]; then
             test "$METADATA" = success
+          else
+            test "$RESULT" = success
           fi

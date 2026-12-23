@@ -1,0 +1,41 @@
+name: Publish release platform
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Release build run ID
+        required: true
+        type: string
+      platform:
+        description: Platform whose packages you reviewed
+        required: true
+        type: choice
+        options: [macos, linux, windows]
+
+permissions:
+  actions: read
+  contents: write
+
+# One writer for the shared GitHub latest release and its compatibility feeds.
+concurrency:
+  group: publish-release-platform
+  queue: max
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+      - name: Download and publish reviewed artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          BUILD_RUN_ID: ${{ inputs.run_id }}
+          PLATFORM: ${{ inputs.platform }}
+        run: bun .github/scripts/publish-release.ts "$BUILD_RUN_ID" "$PLATFORM"

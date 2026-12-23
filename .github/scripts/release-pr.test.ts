@@ -162,15 +162,14 @@ describe("release candidate lifecycle", () => {
     expect(git("--git-dir", f.remote, "rev-parse", "refs/heads/release/next")).toBe(manual);
   });
 
-  test("rejects untrusted and unsuccessful runs and waits for unpublished releases", async () => {
+  test("rejects untrusted and unsuccessful runs and allows candidates while a draft awaits publication", async () => {
     const f = fixture();
     await expect(f.update({ conclusion: "failure" })).rejects.toThrow("No successful");
     await expect(f.update({ event: "pull_request" })).rejects.toThrow("No successful");
     await expect(f.update({ head_repository: { full_name: "fork/project" } })).rejects.toThrow("No successful");
     f.setReleases([{ draft: true }]);
     await f.update();
-    expect(f.pr).toBeUndefined();
-    expect(f.notices.at(-1)).toContain("existing draft release");
+    expect(f.pr.title).toBe("Release v0.19.0");
   });
 
   test("merge conflicts leave main and the candidate untouched", async () => {
