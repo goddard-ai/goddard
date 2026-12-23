@@ -447,6 +447,7 @@ pub fn run() {
         crate::app::init_skills_keys(cx);
         crate::app::init_drafts_keys(cx);
         crate::app::init_shortcuts_dialog_keys(cx);
+        crate::app::weekly::init(cx);
         crate::terminal::init_command_bar_keys(cx);
         // Platform appearance/material primitives stay in the host; the
         // foundation crate reaches them through this installed hook set.

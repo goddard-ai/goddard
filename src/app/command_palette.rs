@@ -311,6 +311,7 @@ enum PaletteAction {
     CheckForUpdates,
     CollapseSidebarGroups,
     GoToNextUnreadCompletion,
+    WeeklyInsights,
     MarkAllSessionsRead,
     UndoArchive,
     OpenUnarchive,
@@ -3853,6 +3854,15 @@ impl Waku {
                 next(),
             ));
         }
+        commands.push(CommandPaletteItem::command(
+            PaletteSection::Commands,
+            "Weekly insights".to_owned(),
+            "icons/chart-column.svg",
+            None,
+            PaletteAction::WeeklyInsights,
+            "weekly recap activity time statistics insights",
+            next(),
+        ));
         if !self.state.unseen_completions.is_empty() {
             commands.push(CommandPaletteItem::command(
                 PaletteSection::Commands,
@@ -6979,6 +6989,7 @@ impl Waku {
             PaletteAction::GoToNextUnreadCompletion => {
                 self.go_to_next_unread_completion_action(&GoToNextUnreadCompletion, window, cx)
             }
+            PaletteAction::WeeklyInsights => self.open_weekly(window, cx),
             PaletteAction::MarkAllSessionsRead => self.mark_all_sessions_read(cx),
             PaletteAction::UndoArchive => self.undo_last_archive(cx),
             PaletteAction::UnarchiveTask(id) => self.unarchive_session(id, true, cx),

@@ -3187,6 +3187,7 @@ pub struct Waku {
     /// Sessions mid-switch: the compaction eval is in flight. Submissions
     /// queue behind it like they would behind a busy turn.
     provider_switch_in_flight: HashSet<Uuid>,
+    weekly: weekly::Weekly,
     /// The keyboard-shortcut cheatsheet opened from the sidebar footer.
     shortcuts_dialog: Option<shortcuts_dialog::ShortcutsDialogState>,
     chat_intro_focus: Option<(Uuid, FocusHandle)>,
@@ -4739,6 +4740,7 @@ mod usage_meter;
 mod usage_page;
 mod voice_briefing;
 mod voice_scratchpad;
+pub(crate) mod weekly;
 mod window_chrome;
 mod wireframe;
 mod worktrees;
@@ -6680,6 +6682,7 @@ impl Waku {
             .detach();
 
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+                this.maybe_weekly(window, cx);
                 this.sync_task_read_visits(window, cx);
                 if window.is_window_active() {
                     this.reload_clean_right_panel_file_editors(cx);
@@ -7640,6 +7643,7 @@ impl Waku {
                 unread_sweep_at: None,
                 unread_when_selected: None,
                 attention_when_selected: None,
+                weekly: weekly::Weekly::load(&store),
                 task_read_visits: [None, None],
                 turn_settled_while_visible: None,
                 analytics,
@@ -8541,6 +8545,7 @@ impl Waku {
             // Reconcile project paths with the filesystem: bookmark backfill,
             // rename auto-heal, and missing-folder marking.
             this.refresh_project_locations(cx);
+            this.maybe_weekly(window, cx);
         });
         entity
     }

@@ -4868,7 +4868,25 @@ impl Waku {
         {
             self.analytics.track(event);
         }
+        if result.is_some() {
+            self.weekly.answered(session_id);
+        }
         if result.is_some() && status != TurnStatus::Interrupted {
+            if !self.session_incognito(session_id)
+                && let Some(turn) = self.state.session_mut(session_id)?.turns.last()
+            {
+                let visible = self
+                    .task_read_visits
+                    .iter()
+                    .flatten()
+                    .any(|(id, _, _)| *id == session_id);
+                self.weekly.finish(
+                    session_id,
+                    turn.started_at,
+                    status == TurnStatus::Completed,
+                    visible,
+                );
+            }
             self.mark_unseen_turn_settled(session_id);
         }
         result

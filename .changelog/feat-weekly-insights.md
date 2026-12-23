@@ -1,0 +1,1 @@
+- See your average time to first view, completed tasks, agent time, and input waits in a private weekly recap. Open Weekly insights from the command palette to review it or turn off automatic recaps.

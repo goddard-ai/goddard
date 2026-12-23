@@ -240,7 +240,10 @@ impl Waku {
     /// question — gated by its own setting and the same "app in the
     /// background" rule as the finished-turn banner. The per-session tag
     /// replaces any earlier banner for the same task.
-    fn notify_waiting_input(&self, session_id: Uuid, body: String, cx: &mut Context<Self>) {
+    fn notify_waiting_input(&mut self, session_id: Uuid, body: String, cx: &mut Context<Self>) {
+        if !self.session_incognito(session_id) {
+            self.weekly.wait(session_id);
+        }
         if !self.state.notify_waiting_input || cx.active_window().is_some() {
             return;
         }
@@ -913,6 +916,9 @@ impl Waku {
                 {
                     runtime.pending_user_input = None;
                     settled = true;
+                }
+                if settled {
+                    self.weekly.answered(session_id);
                 }
                 // A `Waiting` session with no running turn was held only by
                 // the settled request — provider asks can't arrive there —

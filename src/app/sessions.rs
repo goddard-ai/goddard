@@ -1673,7 +1673,7 @@ impl Waku {
     }
 
     fn visible_task_read_sessions(&self, window: &Window) -> [Option<Uuid>; 2] {
-        if !window.is_window_active() || self.settings_page.is_some() {
+        if !window.is_window_active() || self.settings_page.is_some() || self.weekly.dialog.is_some() {
             return [None, None];
         }
         if let Some(id) = self.big_picture.rush_session_id() {
@@ -1721,6 +1721,7 @@ impl Waku {
                                     session.id == id && session.detail_loaded
                                 })
                             {
+                                waku.weekly.view(id);
                                 waku.clear_task_unread(id, cx);
                             }
                         });
@@ -5756,6 +5757,7 @@ impl Waku {
             || self.full_access_dialog.is_some()
             || self.incognito_dialog.is_some()
             || self.provider_switch_dialog.is_some()
+            || self.weekly.dialog.is_some()
             || self.shortcuts_dialog.is_some()
             || self.goal_dialog.is_some()
             || self.image_preview.is_some()
@@ -5804,6 +5806,7 @@ impl Waku {
             || self.full_access_dialog.is_some()
             || self.incognito_dialog.is_some()
             || self.provider_switch_dialog.is_some()
+            || self.weekly.dialog.is_some()
             || self.shortcuts_dialog.is_some()
             || self.goal_dialog.is_some()
             || self.image_preview.is_some()
@@ -8152,6 +8155,7 @@ impl Waku {
             self.save();
         }
         if let Some(session) = self.state.session_mut(session_id) {
+            self.weekly.answered(session_id);
             session.status = SessionStatus::Working;
         }
         cx.notify();
@@ -8407,6 +8411,7 @@ impl Waku {
                 .driver
                 .respond_user_input(pending.request_id, answers);
             if let Some(session) = self.state.session_mut(session_id) {
+                self.weekly.answered(session_id);
                 session.status = SessionStatus::Working;
             }
             self.clear_user_input_answer(session_id, cx);
@@ -8450,6 +8455,7 @@ impl Waku {
             .driver
             .clarify_user_input(pending.request_id, content);
         if let Some(session) = self.state.session_mut(session_id) {
+            self.weekly.answered(session_id);
             session.status = SessionStatus::Working;
         }
         self.clear_user_input_answer(session_id, cx);
@@ -8476,6 +8482,7 @@ impl Waku {
         };
         runtime.driver.cancel_user_input(pending.request_id);
         if let Some(session) = self.state.session_mut(session_id) {
+            self.weekly.answered(session_id);
             session.status = SessionStatus::Working;
         }
         self.clear_user_input_answer(session_id, cx);
@@ -8532,6 +8539,7 @@ impl Waku {
             runtime.driver.run_computer_tool(pending.request);
         }
         if let Some(session) = self.state.session_mut(session_id) {
+            self.weekly.answered(session_id);
             session.status = SessionStatus::Working;
         }
         self.analytics

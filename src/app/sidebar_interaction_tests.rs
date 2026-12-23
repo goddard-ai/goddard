@@ -200,6 +200,7 @@ fn install_test_app(cx: &mut App) {
     crate::app::init_composer_autocomplete(cx);
     crate::app::init_sidebar_keys(cx);
     crate::app::init_command_palette(cx);
+    crate::app::weekly::init(cx);
     // The real platform hooks call `HasWindowHandle::window_handle`, which
     // test windows `unimplemented!` rather than fail — theme application
     // reaches them on every frame. No-ops keep the contract installed.
@@ -1614,4 +1615,17 @@ fn dormant_older_tasks_refold_after_revealing_a_selected_task(cx: &mut gpui::Tes
     assert!(rows.contains(&SidebarRow::Session(recent)));
     assert!(!rows.contains(&SidebarRow::Session(older)));
     assert!(rows.contains(&SidebarRow::ShowOlderTasks(group, 1)));
+}
+
+#[gpui::test]
+fn weekly_recap_dismisses_with_escape_and_done(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let view = fixture.view.clone();
+    for key in ["escape", "enter"] {
+        cx.update(|window, cx| view.update(cx, |this, cx| this.open_weekly(window, cx)));
+        cx.run_until_parked();
+        assert!(cx.read(|app| view.read(app).weekly.dialog.is_some()));
+        cx.simulate_keystrokes(key);
+        assert!(cx.read(|app| view.read(app).weekly.dialog.is_none()), "{key}");
+    }
 }

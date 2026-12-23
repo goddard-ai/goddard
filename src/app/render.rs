@@ -727,6 +727,7 @@ impl Render for Waku {
             let provider_switch_dialog = self.render_provider_switch_dialog(cx);
             let push_base_dialog = self.render_push_base_dialog(window, cx);
             let reset_credit_dialog = self.render_reset_credit_dialog(cx);
+            let weekly_dialog = self.render_weekly(cx);
             let shortcuts_dialog = self.render_shortcuts_dialog(cx);
             let goal_dialog = self.render_goal_dialog(window, cx);
             let send_file_dialog = self.render_send_file_dialog(cx);
@@ -834,6 +835,7 @@ impl Render for Waku {
                 .children(push_base_dialog)
                 .children(reset_credit_dialog)
                 .children(shortcuts_dialog)
+                .children(weekly_dialog)
                 .children(goal_dialog)
                 .children(send_file_dialog)
                 .children(ssh_prompt)
@@ -898,6 +900,7 @@ impl Render for Waku {
         let provider_switch_dialog = self.render_provider_switch_dialog(cx);
         let push_base_dialog = self.render_push_base_dialog(window, cx);
         let reset_credit_dialog = self.render_reset_credit_dialog(cx);
+        let weekly_dialog = self.render_weekly(cx);
         let shortcuts_dialog = self.render_shortcuts_dialog(cx);
         let goal_dialog = self.render_goal_dialog(window, cx);
         let send_file_dialog = self.render_send_file_dialog(cx);
@@ -1428,6 +1431,7 @@ impl Render for Waku {
             .children(push_base_dialog)
             .children(reset_credit_dialog)
             .children(shortcuts_dialog)
+            .children(weekly_dialog)
             .children(goal_dialog)
             .children(send_file_dialog)
             .children(automation_editor)
