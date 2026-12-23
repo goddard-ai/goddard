@@ -485,6 +485,76 @@ fn memory_record_exact_time(at: u64) -> String {
         .unwrap_or_default()
 }
 
+// Build once per Boss document update, outside transcript rendering.
+fn employee_check_text(ticket: &waku_protocol::boss::SummonTicket) -> (SharedString, bool) {
+    let mut lines = Vec::new();
+    if ticket
+        .checks
+        .last()
+        .is_none_or(|check| check.generation != ticket.generation)
+    {
+        lines.push(format!(
+            "Requested {} · {} · {} · Auto unverified",
+            ticket.provider.display_name(),
+            ticket.model,
+            ticket
+                .reasoning_effort
+                .as_deref()
+                .unwrap_or("default effort")
+        ));
+    }
+    for check in ticket.checks.iter().rev() {
+        let time = memory_record_exact_time(check.checked_at);
+        lines.push(format!(
+            "{} · Requested {} · {} · {}",
+            time,
+            check.provider.display_name(),
+            check.model,
+            check.effort.as_deref().unwrap_or("default effort")
+        ));
+        if let Some(runtime) = &check.verified {
+            let limits = if check.read_only {
+                "Read only"
+            } else {
+                "Workspace writes"
+            };
+            lines.push(format!(
+                "Auto verified by {} · {} · {} · {} · {}",
+                runtime.source,
+                runtime.provider.display_name(),
+                runtime.model,
+                runtime.effort,
+                limits
+            ));
+            lines.push(format!(
+                "{} · {} @ {}",
+                check.project,
+                check.base.as_deref().unwrap_or("HEAD"),
+                runtime.revision
+            ));
+            lines.push(format!("{} · {}", runtime.managed_id, runtime.workspace));
+            if !check.read_only {
+                let evidence =
+                    |sha: &Option<String>| sha.clone().unwrap_or_else(|| "unconfirmed".into());
+                lines.push(format!(
+                    "Committed {} · Submitted {} · Landed {}",
+                    evidence(&runtime.committed),
+                    evidence(&runtime.submitted),
+                    evidence(&runtime.landed)
+                ));
+            }
+        }
+        if let Some(reason) = &check.blocked {
+            lines.push(format!("Blocked · {reason}"));
+        }
+    }
+    let blocked = ticket
+        .checks
+        .last()
+        .is_some_and(|check| check.generation == ticket.generation && check.blocked.is_some());
+    (lines.join("\n").into(), blocked)
+}
+
 /// The Employees section's roster views — active work is running and
 /// queued together; history is the finished roster plus retired records.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -681,6 +751,7 @@ pub(super) struct BossUi {
     pub(super) memory_files: HashMap<DaemonKey, Rc<Vec<BossFile>>>,
     /// Daemons a memory-tree pull is already in flight for.
     pub(super) memory_files_requested: RefCell<HashSet<DaemonKey>>,
+    pub(super) employee_checks: HashMap<Uuid, (SharedString, bool)>,
     pub(super) job_titles: HashMap<Uuid, String>,
     pub(super) employee_icons: HashMap<Uuid, Option<CustomCommandIcon>>,
     pub active: HashMap<DaemonKey, Vec<Uuid>>,
@@ -893,6 +964,7 @@ impl Default for BossUi {
             buckets_requested: RefCell::new(HashSet::new()),
             memory_files: HashMap::new(),
             memory_files_requested: RefCell::new(HashSet::new()),
+            employee_checks: HashMap::new(),
             job_titles: HashMap::new(),
             employee_icons: HashMap::new(),
             active: HashMap::new(),
@@ -1876,6 +1948,7 @@ impl Waku {
             });
             self.boss_ui.managed.clear();
             self.boss_ui.identities.clear();
+            self.boss_ui.employee_checks.clear();
             self.boss_ui.job_titles.clear();
             self.boss_ui.employee_icons.clear();
             self.boss_ui.working.clear();
@@ -1895,6 +1968,15 @@ impl Waku {
             for (key, state) in &self.boss_ui.states {
                 if let Some(id) = state.session_id {
                     self.boss_ui.managed.insert(id);
+                }
+                for employee in state.employees.iter().chain(state.retired_employees.iter()) {
+                    if let Some(ticket) = &employee.ticket
+                        && (ticket.require_verification || !ticket.checks.is_empty())
+                    {
+                        self.boss_ui
+                            .employee_checks
+                            .insert(employee.session_id, employee_check_text(ticket));
+                    }
                 }
                 let queue_rank = boss_queue_ranks(state);
                 let mut employees = state.employees.iter().collect::<Vec<_>>();
@@ -13044,6 +13126,7 @@ mod tests {
     fn deliverable_state(updated_at: u64, viewed_at: Option<u64>) -> BossState {
         BossState {
             counsel: Default::default(),
+            require_verified_employees: true,
             employee_prompt_controls: Default::default(),
             identity: BossIdentity {
                 id: Uuid::new_v4(),
@@ -13719,6 +13802,8 @@ mod tests {
         blocked_by: Vec<waku_protocol::boss::AdmissionBlocker>,
     ) -> waku_protocol::boss::SummonTicket {
         waku_protocol::boss::SummonTicket {
+            require_verification: false,
+            checks: Vec::new(),
             sequence,
             generation: 1,
             provider: ProviderKind::Codex,
@@ -14864,6 +14949,7 @@ mod tests {
     fn boss_state_for_queue_test() -> BossState {
         BossState {
             counsel: Default::default(),
+            require_verified_employees: true,
             employee_prompt_controls: Default::default(),
             identity: BossIdentity {
                 id: Uuid::from_u128(u128::MAX - 2),

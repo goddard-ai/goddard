@@ -162,6 +162,46 @@ pub fn is_worktree_of(project: &Path, path: &Path) -> bool {
     )
 }
 
+/// Check the daemon allocation, including the registered checkout root and
+/// the project-relative subdirectory. A linked checkout alone is insufficient.
+pub fn verify_employee_checkout(project: &Path, cwd: &Path, name: &str) -> anyhow::Result<String> {
+    let (_, repository, relative) = resolve_repository(project)?;
+    let (root, leaf) = worktree_root(&repository)?;
+    let expected = root.join(name).join(leaf);
+    let actual = dunce::canonicalize(cwd)?;
+    anyhow::ensure!(
+        sanitize_name(name).as_deref() == Some(name)
+            && actual == expected.join(relative)
+            && registered_worktree_paths(&repository)?.contains(&expected)
+            && is_worktree_of(project, cwd),
+        "Cannot verify employee isolation. Allocate a new managed worktree"
+    );
+    git_stdout(cwd, &["rev-parse", "--verify", "HEAD^{commit}"]).map(|head| head.trim().to_owned())
+}
+
+/// Resolve the exact object before allocating an employee checkout. Passing
+/// the object to Git prevents a moving branch from changing the selected base.
+pub fn employee_base(project: &Path, requested: Option<&str>) -> anyhow::Result<(String, String)> {
+    let base = match requested.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(value) => value.to_owned(),
+        None => default_base_ref(project)?,
+    };
+    let revision = git_stdout(
+        project,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{base}^{{commit}}"),
+        ],
+    )?;
+    Ok((base, revision.trim().to_owned()))
+}
+
+pub fn employee_head_advanced(cwd: &Path, from: &str, head: &str) -> bool {
+    from != head && git_stdout(cwd, &["merge-base", "--is-ancestor", from, head]).is_ok()
+}
+
 /// Create a detached linked worktree named `name` — or given a generated
 /// name when `name` is `None` — based on `base_ref` or the repository's
 /// default branch. When `sync_default_branch` is set and the base resolves

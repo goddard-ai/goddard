@@ -8118,6 +8118,35 @@ impl Waku {
                     .collect()
             },
         );
+        let require_verification = self
+            .boss_ui
+            .states
+            .get(&key)
+            .is_none_or(|state| state.require_verified_employees);
+        cards.extend(setting_card(
+            "icons/folder.svg",
+            tr!("boss.employee_defaults"),
+            tr!("boss.employee_requirements"),
+            toggle_switch(
+                "boss-require-verified-employees",
+                require_verification,
+                !self.boss_ui.states.contains_key(&key),
+                theme,
+                cx,
+                move |this, _, cx| {
+                    this.boss_request(
+                        key,
+                        waku_protocol::boss::BossOperation::SetEmployeeDefaults {
+                            require_verification: !require_verification,
+                        },
+                        super::boss::BossReply::List,
+                        cx,
+                    );
+                },
+            ),
+            theme,
+            search,
+        ));
         let project_context_shortcut = self.state.boss_project_context_shortcut;
         cards.extend(setting_card(
             "icons/folder.svg",

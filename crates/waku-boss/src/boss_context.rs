@@ -696,6 +696,7 @@ mod tests {
     fn boss_state() -> BossState {
         BossState {
             counsel: Default::default(),
+            require_verified_employees: true,
             employee_prompt_controls: Default::default(),
             identity: BossIdentity {
                 id: Uuid::new_v4(),

@@ -731,6 +731,7 @@ mod chain_handoff;
 mod checkout_history;
 mod counsel;
 mod driver_commands;
+mod employee_admission;
 mod events;
 mod idle;
 mod instruction_pins;

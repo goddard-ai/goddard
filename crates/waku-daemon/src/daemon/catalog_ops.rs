@@ -328,6 +328,27 @@ impl WakuBackend {
         let settings = self.settings.clone();
         let backups = self.merge_submit_backups.clone();
         let submitted_branch = branch.clone();
+        let boss = self.boss.clone();
+        if let Some(employee) = boss.employee(owner) {
+            anyhow::ensure!(
+                employee.work_goal != waku_protocol::boss::EmployeeGoal::Assistant
+                    && employee.assignment_kind
+                        != waku_protocol::boss::PlanAssignmentKind::Research,
+                "Read-only employees cannot submit changes"
+            );
+            if self.employee_requires_verification(owner) {
+                let ticket = employee
+                    .ticket
+                    .as_ref()
+                    .context("No verified employee ticket")?;
+                let (cwd, _, _) = self.check_employee_workspace(owner, ticket)?;
+                anyhow::ensure!(
+                    cwd == worktree,
+                    "Employee worktree changed during submission"
+                );
+            }
+            self.record_employee_commit(&employee);
+        }
         let (sha, backup) = crate::agent_merge::submit_for_owner(
             &project.path,
             &worktree,
@@ -335,6 +356,24 @@ impl WakuBackend {
             &branch,
             Some(owner),
             move |sha, landed| {
+                if employee_submission
+                    && landed
+                    && boss
+                        .update_employee_ticket(owner, |ticket| {
+                            if let Some(entry) = ticket
+                                .checks
+                                .iter_mut()
+                                .rev()
+                                .find_map(|check| check.verified.as_mut())
+                            {
+                                entry.submitted = Some(sha.to_owned());
+                                entry.landed = Some(sha.to_owned());
+                            }
+                        })
+                        .is_err()
+                {
+                    eprintln!("QA landed but the employee admission record could not be updated");
+                }
                 if landed
                     && record_task_landing_activity(
                         &task_state,

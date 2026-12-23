@@ -455,6 +455,8 @@ impl WakuBackend {
             // adopt for a verified committed workspace, a fresh worktree
             // at the landed or reconciled revision, else the step's own.
             let ticket = SummonTicket {
+                require_verification: self.boss.require_verified_employees(),
+                checks: Vec::new(),
                 sequence: 0,
                 generation: 1,
                 provider: resolved.provider,

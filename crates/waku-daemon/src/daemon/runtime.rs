@@ -174,11 +174,18 @@ impl WakuBackend {
             .find(|session| session.id == session_id)
             .map(|session| session.environment())
             .unwrap_or_default();
-        if employee_snapshot.as_ref().is_some_and(|employee| {
-            employee.work_goal == waku_protocol::boss::EmployeeGoal::Assistant
-        }) {
-            anyhow::ensure!(provider == ProviderKind::Codex, "Assistants require Codex");
-            options.mode = crate::model::RuntimeMode::Ask;
+        if employee_snapshot.is_some() && self.employee_requires_verification(session_id) {
+            anyhow::ensure!(
+                provider == ProviderKind::Codex
+                    && !environment.is_cloud()
+                    && !environment.is_sandbox(),
+                "Cannot verify Auto. Select a compatible local Codex provider"
+            );
+            anyhow::ensure!(
+                options.mode == crate::model::RuntimeMode::Auto,
+                "Employee access must be Auto. Resume through Boss"
+            );
+            options.allow_model_fallback = false;
         }
         if managed {
             self.boss
@@ -461,6 +468,7 @@ impl WakuBackend {
             options,
             event_sender,
             cloud_launch,
+            employee_snapshot.as_ref(),
         )?;
         if prepared_plan.is_some()
             && handle.agent_surface_delivery() == driver::AgentSurfaceDelivery::Absent
@@ -544,6 +552,7 @@ impl WakuBackend {
         options: DriverStartOptions,
         sender: driver::DriverEventSender,
         cloud: bool,
+        employee: Option<&waku_protocol::boss::BossEmployee>,
     ) -> anyhow::Result<(DriverHandle, Option<crate::stable_runtime::StableLink>)> {
         #[cfg(test)]
         if let Some(start) = &self.runtime_test_start {
@@ -571,6 +580,17 @@ impl WakuBackend {
         } else {
             None
         };
+        if let Some(employee) = employee
+            && self.employee_requires_verification(session_id)
+        {
+            anyhow::ensure!(
+                owner.is_none() && root.is_none(),
+                "Cannot verify employee Auto on the stable host. Use local Codex without a stable attachment"
+            );
+            return self
+                .verified_employee_driver(employee, runtime_id, options, sender)
+                .map(|handle| (handle, None));
+        }
         if let Some(root) = root {
             #[cfg(not(unix))]
             anyhow::bail!(

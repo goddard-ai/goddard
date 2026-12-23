@@ -888,9 +888,8 @@ impl WakuBackend {
                             !matches!(action,
                                 EmployeeControl::SetPlan { .. }
                                 | EmployeeControl::SetWorkspace { .. }
-                                | EmployeeControl::SetPermissions { .. }
-                                | EmployeeControl::SetModel { .. }),
-                            "an Assistant's workspace, permissions, provider, and plan are fixed"
+                                | EmployeeControl::SetPermissions { .. }),
+                            "an Assistant's workspace, permissions and plan are fixed"
                         );
                     }
                     if let EmployeeControl::SetPlan { plan, item } = &action {
@@ -991,6 +990,8 @@ impl WakuBackend {
                             previous.permissions.integration_ids != current.permissions.integration_ids
                                 || previous.permissions.computer_use != current.permissions.computer_use);
                         if capabilities_changed { self.integrations.revoke_task(session_id); }
+                        let grants_changed = self.employee_requires_verification(session_id)
+                            && previous.as_ref().is_some_and(|previous| previous.permissions != current.permissions);
                         if let Some(previous) = previous
                             && previous.assignment_kind
                                 == waku_protocol::boss::PlanAssignmentKind::Implementation
@@ -1000,7 +1001,7 @@ impl WakuBackend {
                                     .ok_or_else(|| anyhow!("employee disappeared after grant update"))?.permissions)?
                         {
                             self.retire_plan_runtime(session_id, events)?;
-                        } else if capabilities_changed && !current.expired() {
+                        } else if (capabilities_changed || grants_changed) && !current.expired() {
                             let interrupted = self.agent.has_open_turn(session_id);
                             self.retire_employee_runtime(session_id, "Employee permissions changed; existing work is retained.", events)?;
                             if interrupted {
@@ -1936,6 +1937,7 @@ impl WakuBackend {
             sink.end_session_runtime();
         }
         drop_detached(removed);
+        self.record_employee_commit(employee);
         let (body, failed, parked_prompts, final_message) = {
             let mut state = self.task_state.lock();
             let mut body = String::new();
@@ -2618,6 +2620,10 @@ impl WakuBackend {
     ) -> anyhow::Result<waku_protocol::boss::BossResult> {
         use waku_protocol::boss::BossResult;
         self.boss.require_active(session_id)?;
+        anyhow::ensure!(
+            workspace != AgentWorkspace::Local || !self.employee_requires_verification(session_id),
+            "Employees require a managed Git worktree"
+        );
         if self.boss.employee(session_id).is_none() {
             bail!("a retired employee's workspace changes when it is revived");
         }
@@ -2744,6 +2750,11 @@ impl WakuBackend {
             restored?;
             return Err(error);
         }
+        self.boss.update_employee_ticket(session_id, |ticket| {
+            ticket.workspace = Some(workspace);
+            ticket.base_branch = base_branch;
+            ticket.adopt_worktree = None;
+        })?;
         self.boss.set_workspace_transition(session_id, false)?;
         self.queue_agent_prompt_hidden(
             session_id,

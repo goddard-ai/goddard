@@ -5688,7 +5688,14 @@ impl Waku {
         // lines or whitespace-only paragraphs must not spend the card's two
         // preview lines on them.
         let commentary = commentary.trim();
-        let status_label = if self.boss_ui.expired.contains(&employee_id) {
+        let checks = self.boss_ui.employee_checks.get(&employee_id);
+        let status_label = if self.boss_ui.expired.contains(&employee_id)
+            && checks.is_some_and(|(_, blocked)| *blocked)
+        {
+            tr!("boss.employee_blocked")
+        } else if self.boss_ui.dispatching.contains(&employee_id) {
+            tr!("boss.employee_checking")
+        } else if self.boss_ui.expired.contains(&employee_id) {
             tr!("boss.employee_finished")
         } else if self.boss_ui.queued.contains_key(&employee_id) {
             tr!("boss.goals_status_queued")
@@ -5834,6 +5841,17 @@ impl Waku {
                         .line_height(sp(16.0))
                         .truncate()
                         .child(job_title),
+                )
+            })
+            .when_some(checks, |row, (text, _)| {
+                row.child(
+                    div()
+                        .w_full()
+                        .pl(px(36.0))
+                        .text_size(sp(12.0))
+                        .line_height(sp(16.0))
+                        .text_color(theme.text_secondary)
+                        .child(text.clone()),
                 )
             })
             .when(!commentary.is_empty() || !typed_role, |row| {

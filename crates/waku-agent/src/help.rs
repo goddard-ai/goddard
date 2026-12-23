@@ -43,10 +43,10 @@ Host replies exceeding 64 KiB aggregate string bytes, 32768 JSON nodes or 32 nes
 Bindings with direct-command counterparts:
   view(), roster(), context(), resume(sessionId), transcript(sessionId[, turn])
   summon(#{jobTitle,prompt,project,personaId?,icon?,provider?,model?,reasoningEffort?,workspace?,baseBranch?,adoptWorktree?,workGoal?,permissions?,resources?,allowBurst?,groupId?,priority?,outcomeId?,newOutcome?,afterSuccess?,finishesOutcome?,prerequisites?,plan?,item?,requestId?})
-    workspace defaults local; worktree requires baseBranch; adopt requires adoptWorktree. outcomeId or newOutcome assigns an outcome; finishesOutcome requires success criteria. prerequisites are sibling employee UUIDs; groupId groups a completion wave. permissions overrides per-field inherited grants (bucketIds, integrationIds, summonEmployees, computerUse); supervisor grants clamp delegation. resources declares host needs, allowBurst requests capacity within hard caps; priority is recorded; FIFO admission does not reorder on it. afterSuccess is durable follow-up intent.
+    By default employees require verified Auto on local Codex and a managed worktree. Omit baseBranch for the repository default. Actors can adopt a finished employee’s managed worktree with adoptWorktree. outcomeId or newOutcome assigns an outcome; finishesOutcome requires success criteria. prerequisites are sibling employee UUIDs; groupId groups a completion wave. permissions overrides per-field inherited grants (bucketIds, integrationIds, summonEmployees, computerUse); supervisor grants clamp delegation. resources declares host needs, allowBurst requests capacity within hard caps; priority is recorded; FIFO admission does not reorder on it. afterSuccess is durable follow-up intent.
   setResourcePolicy(#{expectedRevision,modelLimits,host?}) — update against the current revision; modelLimits contains provider/model/liveLimit/hardCap, and host contains capacity counts.
   control(sessionId, "stop" | #{type:ACTION,...})
-    ACTION: prompt (prompt, delivery?=interrupt; Boss queue also delivers immediately), steer (prompt, jobTitle?), stop, setModel (provider, model, reasoningEffort?), setPermissions (permissions), setPersona (personaId or ()), setWorkspace (workspace: local|worktree, baseBranch?), setResources (resources), setPlan (plan?, item?; omitted keeps, () clears), setPurpose (purpose: building|helping).
+    ACTION: prompt (prompt, delivery?=interrupt; Boss queue also delivers immediately), steer (prompt, jobTitle?), stop, setModel (provider, model, reasoningEffort?), setPermissions (permissions), setPersona (personaId or ()), setWorkspace (workspace: worktree, baseBranch), setResources (resources), setPlan (plan?, item?; omitted keeps, () clears), setPurpose (purpose: building|helping).
   readFile(path), writeFile(path, content), listFiles([path]), createFolder(path)
   publishDeliverable(path[, name]), dismissDeliverable(id)
   speak(parts | "utterance"), browse(url[, title]), terminal(title,cwd[,command])
@@ -496,6 +496,7 @@ fn operation_purpose(name: &str) -> &str {
         "setProjectQaBranch" => {
             "Override the checked-out QA branch for submissions and review; null restores the global default."
         }
+        "setEmployeeDefaults" => "Only a human can change employee verification in Settings > Boss > Employee defaults.",
         "setAvatarStyle" => "Human-only: choose one avatar generator for Boss and all employees.",
         "pinDeliverable" => "Pin or unpin a deliverable in the sidebar.",
         "sweepDeliverable" => "Move a deliverable into or out of the dormant sidebar fold.",

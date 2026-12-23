@@ -3031,6 +3031,21 @@ impl Backend for WakuBackend {
             }
             Command::AgentLand { strategy } => {
                 let task = agent.context("land requires a scoped task credential")?;
+                if let Some(employee) = self.boss.employee(task) {
+                    anyhow::ensure!(
+                        employee.work_goal != waku_protocol::boss::EmployeeGoal::Assistant
+                            && employee.assignment_kind
+                                != waku_protocol::boss::PlanAssignmentKind::Research,
+                        "Read-only employees cannot land changes"
+                    );
+                    if self.employee_requires_verification(task) {
+                        let ticket = employee
+                            .ticket
+                            .as_ref()
+                            .context("No verified employee ticket")?;
+                        self.check_employee_workspace(task, ticket)?;
+                    }
+                }
                 anyhow::ensure!(
                     !self.boss.is_boss_principal(task),
                     "land requires a worktree task"

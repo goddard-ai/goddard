@@ -48,7 +48,7 @@ pub struct BossIdentity {
     pub avatar_style: AvatarStyle,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, TS)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, TS, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PersonaPermissions {
     /// Explicit grants to Boss-created memory buckets.
@@ -1132,12 +1132,57 @@ pub struct EmployeeComposerReceipt {
     pub accepted: bool,
 }
 
+/// Provider confirmation belongs to exactly one runtime. Historic records
+/// survive requeue and retirement but cannot authorize a subsequent launch.
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EmployeeCheck {
+    pub generation: u64,
+    pub checked_at: u64,
+    pub provider: ProviderKind,
+    pub model: String,
+    pub effort: Option<String>,
+    pub read_only: bool,
+    pub project: String,
+    pub base: Option<String>,
+    pub verified: Option<VerifiedEmployeeRuntime>,
+    pub blocked: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifiedEmployeeRuntime {
+    pub runtime_id: Uuid,
+    pub source: String,
+    pub provider: ProviderKind,
+    pub model: String,
+    pub effort: String,
+    pub auto: bool,
+    pub workspace: String,
+    pub managed_id: String,
+    pub revision: String,
+    #[serde(default)]
+    pub committed: Option<String>,
+    #[serde(default)]
+    pub submitted: Option<String>,
+    #[serde(default)]
+    pub landed: Option<String>,
+    pub integrations: u32,
+    pub memory_buckets: u32,
+    pub computer_use: bool,
+    pub delegation: bool,
+}
+
 /// The durable admission ticket a summon persists before it returns.
 /// Everything the deferred launch needs lives here so a restart re-creates
 /// the pending admission idempotently rather than re-asking the boss.
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SummonTicket {
+    #[serde(default)]
+    pub require_verification: bool,
+    #[serde(default)]
+    pub checks: Vec<EmployeeCheck>,
     /// Queue order across the daemon — monotonic, never reused. The boss's
     /// oldest queued sequence is the only entry that may dispatch.
     pub sequence: u64,
@@ -1303,6 +1348,10 @@ pub enum AdmissionBlocker {
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SummonAdmission {
+    #[serde(default)]
+    pub require_verification: bool,
+    #[serde(default)]
+    pub checks: Vec<EmployeeCheck>,
     pub provider: ProviderKind,
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2240,6 +2289,9 @@ pub struct BossRotationStatus {
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct BossState {
+    /// Only a human can change the minimum for future employee admissions.
+    #[serde(default = "default_true")]
+    pub require_verified_employees: bool,
     /// Independent advisory conversation and human-approved Boss handoffs.
     #[serde(default)]
     pub counsel: crate::counsel::CounselState,
@@ -3873,6 +3925,10 @@ pub enum BossOperation {
     /// `None` — or the boss's own session id — targets the boss.
     RegenerateAvatar {
         session_id: Option<Uuid>,
+    },
+    /// Human-only. Cannot relax a ticket that already requires verification.
+    SetEmployeeDefaults {
+        require_verification: bool,
     },
     /// Change the avatar generator without re-rolling seeds. The style is
     /// global — it applies to the boss and every employee at once, so

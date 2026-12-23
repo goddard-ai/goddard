@@ -6,6 +6,35 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "resourceStatus"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "clearResourceLock"
+            },
+            "reservationId": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "type",
+            "reservationId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "counsel"
             },
             "action": {
@@ -995,6 +1024,22 @@
           },
           "required": [
             "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "setEmployeeDefaults"
+            },
+            "requireVerification": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "requireVerification"
           ],
           "additionalProperties": false
         },
@@ -4402,6 +4447,22 @@
     },
     "BossResult": {
       "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "resources"
+            },
+            "status": {
+              "protocolType": "ResourceStatus"
+            }
+          },
+          "required": [
+            "type",
+            "status"
+          ],
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "properties": {

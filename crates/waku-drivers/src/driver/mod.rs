@@ -709,6 +709,18 @@ pub fn start_cloud(
     )))
 }
 
+/// Only a verified local Codex thread can carry an employee assignment.
+pub fn start_employee(
+    options: DriverStartOptions,
+    events: DriverEventSender,
+    read_only: bool,
+    still_authorized: Box<dyn Fn() -> bool + Send>,
+) -> anyhow::Result<(DriverHandle, String)> {
+    let (driver, effort) =
+        codex::CodexDriver::start_employee(options, events, read_only, still_authorized)?;
+    Ok((DriverHandle::from_control(Arc::new(driver)), effort))
+}
+
 pub fn start_local(
     provider: ProviderKind,
     options: DriverStartOptions,

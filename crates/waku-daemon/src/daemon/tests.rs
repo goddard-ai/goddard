@@ -1,5 +1,7 @@
 #[cfg(unix)]
 mod codex_history;
+#[cfg(unix)]
+mod employee_admission;
 
 mod cancellation;
 #[cfg(unix)]
@@ -6447,6 +6449,8 @@ fn employee_finish_fixture(
 ) {
     let (backend, supervisor) = surface_test_backend(root);
     backend.boss.set_session_id(supervisor).unwrap();
+    // This legacy, pre-ticket employee has only a local checkout.
+    set_test_employee_defaults(&backend, false);
     let persona = backend.boss.document().personas[0].id;
     let employee = backend
         .boss
@@ -8248,6 +8252,8 @@ fn a_supervisor_prompt_resurrects_an_expired_employee() {
     let root = std::env::temp_dir().join(format!("boss-revive-{}", Uuid::new_v4()));
     let (backend, supervisor) = surface_test_backend(&root);
     backend.boss.set_session_id(supervisor).unwrap();
+    // This legacy, pre-ticket employee has only a local checkout.
+    set_test_employee_defaults(&backend, false);
     let persona = backend.boss.document().personas[0].id;
     let employee = backend
         .boss
@@ -8825,6 +8831,7 @@ fn boss_summon_runs_the_employee_in_a_managed_worktree() {
 
     let (backend, boss) = surface_test_backend(&root);
     backend.boss.set_session_id(boss).unwrap();
+    set_test_employee_defaults(&backend, false);
     let mut daemon_settings = backend.settings.get();
     daemon_settings.provider_binary_overrides.insert(
         ProviderKind::Codex,
@@ -8911,6 +8918,7 @@ fn boss_summon_marker_freezes_the_card_identity() {
     std::fs::create_dir_all(&project).unwrap();
     let (backend, boss) = surface_test_backend(&root);
     backend.boss.set_session_id(boss).unwrap();
+    set_test_employee_defaults(&backend, false);
     let mut daemon_settings = backend.settings.get();
     daemon_settings.provider_binary_overrides.insert(
         ProviderKind::Codex,
@@ -9141,6 +9149,7 @@ impl AdoptFixture {
 
         let (backend, boss) = surface_test_backend(&root);
         backend.boss.set_session_id(boss).unwrap();
+        set_test_employee_defaults(&backend, false);
         let mut daemon_settings = backend.settings.get();
         daemon_settings.provider_binary_overrides.insert(
             ProviderKind::Codex,
@@ -9577,7 +9586,7 @@ fn boss_summon_validates_the_requested_reasoning_effort() {
         "a rejected summon persists no employee task"
     );
 
-    assert!(summon(Some(valid_effort.as_str())).is_err());
+    assert_blocked_launch(summon(Some(valid_effort.as_str())).unwrap());
     let session = backend
         .task_state
         .lock()
@@ -9621,13 +9630,14 @@ fn managed_access_mode_survives_skeleton_saves_and_explicit_changes() {
 }
 
 #[test]
-fn summoned_employee_inherits_saved_supervisor_access_before_hydration() {
+fn summoned_employee_requires_auto_regardless_of_saved_supervisor_access() {
     for mode in [
         crate::model::RuntimeMode::FullAccess,
         crate::model::RuntimeMode::Ask,
     ] {
         let root = std::env::temp_dir().join(format!("summon-access-{}", Uuid::new_v4()));
         let (backend, boss) = summon_test_backend(&root);
+        set_test_employee_defaults(&backend, true);
         {
             let mut state = backend.task_state.lock();
             let session = state.session_mut(boss).unwrap();
@@ -9671,11 +9681,42 @@ fn summoned_employee_inherits_saved_supervisor_access_before_hydration() {
                 .find(|s| s.id == session_id)
                 .unwrap()
                 .runtime_mode,
-            mode
+            crate::model::RuntimeMode::Auto
         );
         drop(backend);
         let _ = std::fs::remove_dir_all(root);
     }
+}
+
+fn assert_blocked_launch(result: BossResult) {
+    let BossResult::Summoned {
+        state: waku_protocol::boss::EmployeeLifecycle::Expired,
+        admission: Some(admission),
+        ..
+    } = result
+    else {
+        panic!("expected a blocked employee admission");
+    };
+    let check = admission.checks.last().expect("persisted failure");
+    assert!(check.verified.is_none());
+    assert!(
+        check
+            .blocked
+            .as_deref()
+            .is_some_and(|message| message.contains("Auto"))
+    );
+}
+
+fn set_test_employee_defaults(backend: &WakuBackend, require_verification: bool) {
+    backend
+        .boss
+        .handle(
+            None,
+            BossOperation::SetEmployeeDefaults {
+                require_verification,
+            },
+        )
+        .unwrap();
 }
 
 /// A backend wired for summon-queue tests: the boss session id set,
@@ -9685,6 +9726,9 @@ fn summoned_employee_inherits_saved_supervisor_access_before_hydration() {
 fn summon_test_backend(root: &Path) -> (WakuBackend, Uuid) {
     let (backend, boss) = surface_test_backend(root);
     backend.boss.set_session_id(boss).unwrap();
+    // These queue fixtures exercise the human-selected inherited mode with
+    // synthetic drivers and non-Git projects. Admission tests use real Git.
+    set_test_employee_defaults(&backend, false);
     *backend.broker_root.lock() = Some(root.join("broker"));
     let mut daemon_settings = backend.settings.get();
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
@@ -16232,6 +16276,7 @@ fn boss_set_workspace_moves_an_employee_between_workspaces() {
     let (backend, supervisor) = surface_test_backend(&root);
     let backend = Arc::new(backend);
     backend.boss.set_session_id(supervisor).unwrap();
+    set_test_employee_defaults(&backend, false);
     let persona = backend.boss.document().personas[0].id;
     let employee = backend
         .boss
@@ -18308,7 +18353,7 @@ fn boss_summon_plan_tag_persists_and_validates_references() {
         summon_with_tag(persona, &project, Some("auth.md".into()), Some(item), None),
         &events,
     );
-    assert!(result.is_err(), "the launch fails; admission tagged first");
+    assert_blocked_launch(result.unwrap());
     let employee = &backend.boss.document().employees[0];
     assert_eq!(employee.plan_id, Some(plan_id));
     assert_eq!(employee.item_id, Some(item));
@@ -18363,7 +18408,7 @@ fn boss_summon_plan_tag_persists_and_validates_references() {
         summon_with_tag(persona, &project, Some("auth.md".into()), None, None),
         &events,
     );
-    assert!(result.is_err(), "the launch fails; the tag still landed");
+    assert_blocked_launch(result.unwrap());
     let employee = &backend.boss.document().employees[1];
     assert_eq!(employee.plan_id, Some(plan_id));
     assert_eq!(employee.item_id, None);
@@ -18426,7 +18471,7 @@ fn boss_summon_request_id_fingerprint_covers_the_plan_tag() {
         ),
         &events,
     );
-    assert!(first.is_err(), "the launch fails; the record stands");
+    assert_blocked_launch(first.unwrap());
     // The identical retry returns the original, tag and all.
     let retry = backend.handle_boss_operation(
         Some(boss),

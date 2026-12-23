@@ -201,6 +201,7 @@ pub struct CodexDriver {
     binary: PathBuf,
     cwd: PathBuf,
     mode: RuntimeMode,
+    employee: bool,
     computer_use: Option<computer_use_runtime::ComputerUseRuntime>,
     announced_agent_surface: bool,
     ephemeral: bool,
@@ -341,8 +342,67 @@ fn configure_computer_use_command(
     }
 }
 
+struct EmployeeAdmission {
+    read_only: bool,
+    reply: Sender<anyhow::Result<String>>,
+    still_authorized: Box<dyn Fn() -> bool + Send>,
+}
+
 impl CodexDriver {
     pub fn start(options: DriverStartOptions, events: DriverEventSender) -> anyhow::Result<Self> {
+        Self::open(options, events, None)
+    }
+
+    // Employee admission owns this handle until the *response* to thread/start
+    // or thread/resume confirms the policy. A thread id notification alone
+    // does not release any prompt, including a recovered plan delivery.
+    pub(super) fn start_employee(
+        options: DriverStartOptions,
+        events: DriverEventSender,
+        read_only: bool,
+        still_authorized: Box<dyn Fn() -> bool + Send>,
+    ) -> anyhow::Result<(Self, String)> {
+        anyhow::ensure!(
+            options.mode == RuntimeMode::Auto && options.sandbox.is_none(),
+            "Employee requires local Auto"
+        );
+        let (tx, rx) = bounded(1);
+        let driver = Self::open(
+            options,
+            events,
+            Some(EmployeeAdmission {
+                read_only,
+                reply: tx,
+                still_authorized,
+            }),
+        )?;
+        let effort = rx
+            .recv_timeout(Duration::from_secs(15))
+            .context("Cannot verify Auto. Reconnect Codex and retry. No employee prompt sent")??;
+        Ok((driver, effort))
+    }
+
+    fn open(
+        options: DriverStartOptions,
+        events: DriverEventSender,
+        admission: Option<EmployeeAdmission>,
+    ) -> anyhow::Result<Self> {
+        let employee = admission.is_some();
+        let read_only = admission
+            .as_ref()
+            .is_some_and(|admission| admission.read_only);
+        let (mut check, still_authorized) = match admission {
+            Some(admission) => (
+                Some((
+                    admission.reply,
+                    options.cwd.clone(),
+                    options.model.clone(),
+                    options.reasoning_effort.clone(),
+                )),
+                Some(admission.still_authorized),
+            ),
+            None => (None, None),
+        };
         let DriverStartOptions {
             binary,
             cwd,
@@ -402,6 +462,14 @@ impl CodexDriver {
         let title_sandbox = sandbox.clone();
         let mut command = crate::command_env::command(&binary);
         command.args(["app-server", "--listen", "stdio://"]);
+        if employee {
+            command.args([
+                "-c",
+                "features.multi_agent=false",
+                "-c",
+                "sandbox_workspace_write.writable_roots=[]",
+            ]);
+        }
         configure_computer_use_command(command.command_mut(), announce_computer_use, &mcp_servers);
         if let Some(agent) = &agent {
             crate::command_env::apply_agent_environment(command.command_mut(), agent);
@@ -459,7 +527,7 @@ impl CodexDriver {
         let title_generation = Arc::new(Mutex::new(CodexTitleGeneration {
             // An ephemeral thread has no transcript row a title could label,
             // and naming one is a persisted-thread operation anyway.
-            enabled: provider_session_id.is_none() && !ephemeral,
+            enabled: provider_session_id.is_none() && !ephemeral && !employee,
             launched: false,
             pending: None,
         }));
@@ -477,6 +545,7 @@ impl CodexDriver {
         let writer_goal_rpcs = goal_rpcs.clone();
         let writer_title_generation = title_generation.clone();
         let writer_events = events.clone();
+        let writer_shutdown = process_shutdown.clone();
         let cwd_string = cwd.display().to_string();
         thread::Builder::new()
             .name("waku-codex-writer".into())
@@ -539,7 +608,10 @@ impl CodexDriver {
                 // one of those is a new value here rather than a new process.
                 // The permission policy is deliberately not in that set — see
                 // `apply_options`.
-                let (approval_policy, sandbox, approvals_reviewer) = codex_permissions(mode);
+                let (approval_policy, sandbox, approvals_reviewer) = if read_only {
+                    // Auto chooses the reviewer. Never allow a sandbox escape.
+                    ("never","read-only","auto_review")
+                } else { codex_permissions(mode) };
                 let mut model = model;
                 let mut reasoning_effort = reasoning_effort;
                 let mut service_tier = service_tier;
@@ -561,7 +633,7 @@ impl CodexDriver {
                         developer_instructions.push(hint);
                     }
                 }
-                let open_thread = if let Some(thread_id) = provider_session_id {
+                let mut open_thread = if let Some(thread_id) = provider_session_id {
                     let mut params = json!({
                         "threadId": thread_id,
                         "cwd": cwd_string,
@@ -609,6 +681,9 @@ impl CodexDriver {
                         "params": params
                     })
                 };
+                if employee && let Some(effort) = reasoning_effort.as_deref() {
+                    open_thread["params"]["config"] = json!({"model_reasoning_effort": effort});
+                }
                 let _ = write_json_line(&mut stdin, &open_thread);
 
                 let mut next_request_id = 10_u64;
@@ -1102,6 +1177,12 @@ impl CodexDriver {
                         }
                         CommandMessage::Shutdown => break,
                     };
+                    if matches!(message["method"].as_str(), Some("turn/start" | "turn/steer"))
+                        && still_authorized.as_ref().is_some_and(|check| !check()) {
+                        let _ = writer_shutdown.try_send(());
+                        let _ = writer_events.send(DriverEvent::Error("Employee access or workspace changed. Work stopped. Retry admission.".into()));
+                        break;
+                    }
                     if let Err(error) = write_json_line(&mut stdin, &message) {
                         let _ = writer_events.send(DriverEvent::localized_error(localized!(
                             "errors.provider_transport_write",
@@ -1157,6 +1238,22 @@ impl CodexDriver {
                                         let _ = reader_commands.send(CommandMessage::Shutdown);
                                         let _ = reader_process_shutdown.try_send(());
                                         continue;
+                                    }
+                                    if value.get("method").is_none()
+                                        && value.get("id").and_then(Value::as_u64) == Some(1)
+                                        && let Some((tx, cwd, model, effort)) = check.take()
+                                    {
+                                        let result = verify_employee_thread(&value["result"], &cwd, model.as_deref(), effort.as_deref(), read_only);
+                                        let failed = result.is_err();
+                                        if tx.send(result).is_err() || failed {
+                                            let _ = reader_process_shutdown.try_send(());
+                                            break;
+                                        }
+                                    }
+                                    if employee && value["method"] == "model/rerouted" {
+                                        let _ = reader_process_shutdown.try_send(());
+                                        let _ = reader_events.send(DriverEvent::Error("Codex changed the verified employee model. Work stopped. Restore the requested model and retry.".into()));
+                                        break;
                                     }
                                     // A thread-removal response settles the
                                     // headless teardown waiter; nothing else
@@ -1343,6 +1440,7 @@ impl CodexDriver {
             commands,
             process_shutdown,
             thread_lease,
+            employee,
             binary,
             cwd,
             mode,
@@ -1351,6 +1449,48 @@ impl CodexDriver {
             ephemeral,
         })
     }
+}
+
+fn verify_employee_thread(
+    result: &Value,
+    cwd: &Path,
+    model: Option<&str>,
+    effort: Option<&str>,
+    read_only: bool,
+) -> anyhow::Result<String> {
+    let sandbox = &result["sandbox"];
+    let actual_effort = result["reasoningEffort"].as_str();
+    anyhow::ensure!(
+        result
+            .pointer("/thread/id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.is_empty())
+            && result["approvalsReviewer"] == "auto_review"
+            && result["approvalPolicy"] == if read_only { "never" } else { "on-request" }
+            && sandbox["type"]
+                == if read_only {
+                    "readOnly"
+                } else {
+                    "workspaceWrite"
+                }
+            && sandbox
+                .get("writableRoots")
+                .is_none_or(|roots| roots.as_array().is_some_and(Vec::is_empty))
+            && (!read_only || sandbox.get("networkAccess").is_none_or(|v| v == false)),
+        "Cannot verify Auto and employee sandbox limits. Connect a compatible Codex runtime. No employee prompt sent"
+    );
+    anyhow::ensure!(
+        result["cwd"].as_str().map(Path::new) == Some(cwd),
+        "Codex opened a different directory. Allocate a managed worktree. No employee prompt sent"
+    );
+    anyhow::ensure!(
+        model.is_some()
+            && result["model"].as_str() == model
+            && actual_effort.is_some_and(|value| !value.is_empty())
+            && effort.is_none_or(|requested| Some(requested) == actual_effort),
+        "Codex did not confirm the requested model and effort. Select a supported configuration. No employee prompt sent"
+    );
+    Ok(actual_effort.context("Missing Codex effort")?.to_owned())
 }
 
 fn codex_permissions(mode: RuntimeMode) -> (&'static str, &'static str, &'static str) {
@@ -1568,7 +1708,7 @@ impl DriverControl for CodexDriver {
         // same way even though they are also per-turn fields: loosening or
         // tightening what an already-running agent may touch deserves a fresh
         // thread, so a mode change asks to be restarted instead.
-        if options.mode != self.mode {
+        if self.employee || options.mode != self.mode {
             return false;
         }
         self.commands.send(CommandMessage::Options(options)).is_ok()
@@ -3514,6 +3654,43 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn employee_admission_requires_effective_auto_and_independent_read_only_limits() {
+        let mut result = json!({
+            "thread":{"id":"t"},"model":"m","reasoningEffort":"high","cwd":"/work",
+            "approvalPolicy":"never","approvalsReviewer":"auto_review","sandbox":{"type":"readOnly"}
+        });
+        let check = |reply: &Value, read_only| {
+            verify_employee_thread(
+                reply,
+                Path::new("/work"),
+                Some("m"),
+                Some("high"),
+                read_only,
+            )
+        };
+        assert!(check(&result, true).is_ok());
+        assert!(check(&result, false).is_err());
+        for (key, value) in [
+            ("approvalsReviewer", json!("user")),
+            ("approvalsReviewer", Value::Null),
+            ("cwd", json!("/project")),
+            ("model", json!("other")),
+            ("reasoningEffort", json!("low")),
+            ("approvalPolicy", json!("on-request")),
+            ("sandbox", json!({"type":"workspaceWrite"})),
+        ] {
+            let mut bad = result.clone();
+            bad[key] = value;
+            assert!(check(&bad, true).is_err(), "{key}");
+        }
+        result["sandbox"]["type"] = json!("workspaceWrite");
+        result["approvalPolicy"] = json!("on-request");
+        assert!(check(&result, false).is_ok());
+        result["sandbox"]["writableRoots"] = json!(["/project"]);
+        assert!(check(&result, false).is_err());
+    }
+
+    #[test]
     fn codex_thread_lease_waits_for_the_previous_process_and_rejects_live_duplicates() {
         let thread_id = format!("test-thread-{}", Uuid::new_v4());
         let first = CodexThreadLease::new();
@@ -4236,6 +4413,7 @@ mod tests {
             commands,
             process_shutdown,
             thread_lease: CodexThreadLease::new(),
+            employee: false,
             binary: PathBuf::from("codex"),
             cwd: std::env::temp_dir(),
             mode: RuntimeMode::FullAccess,

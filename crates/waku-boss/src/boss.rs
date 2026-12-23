@@ -631,6 +631,10 @@ impl BossService {
         Ok(service)
     }
 
+    pub fn require_verified_employees(&self) -> bool {
+        self.state.lock().require_verified_employees
+    }
+
     pub fn document(&self) -> BossState {
         let mut state = self.state.lock().clone();
         state.refresh_employee_prompt_controls();
@@ -682,6 +686,7 @@ impl BossService {
             "employeePersonaId": state.employee_persona_id,
             "specialistPersonaIds": state.specialist_persona_ids,
             "personaDefaults": state.persona_defaults,
+            "requireVerifiedEmployees": state.require_verified_employees,
             "resourcePolicy": state.resource_policy,
             "planningScopes": state.planning,
         });
@@ -3710,6 +3715,8 @@ impl BossService {
         if let Some(group) = ticket.group_id.clone() {
             join_wave(state, &group, employee);
         }
+        ticket.require_verification |=
+            state.require_verified_employees || employee.work_goal == EmployeeGoal::Assistant;
         employee.ticket = Some(ticket);
         state.employees.push(employee.clone());
         record_assignment_admission(state, employee, now);
@@ -4079,6 +4086,7 @@ impl BossService {
             state.next_sequence = state.next_sequence.saturating_add(1);
             ticket.sequence = state.next_sequence;
             ticket.generation = generation;
+            ticket.require_verification |= state.require_verified_employees;
             let employee = if let Some(index) = state
                 .employees
                 .iter()
@@ -4859,6 +4867,30 @@ impl BossService {
                             .find(|entry| Some(entry.session_id) == session_id)
                             .ok_or_else(|| anyhow!("not a Boss employee"))?;
                         employee.identity.avatar_seed = seed;
+                    }
+                    Ok(())
+                })?;
+                Ok(BossResult::State {
+                    state: self.document(),
+                })
+            }
+            BossOperation::SetEmployeeDefaults {
+                require_verification,
+            } => {
+                anyhow::ensure!(
+                    caller.is_none(),
+                    "Only a human can change employee defaults"
+                );
+                self.update(|state| {
+                    state.require_verified_employees = require_verification;
+                    if require_verification {
+                        for employee in &mut state.employees {
+                            if !employee.expired()
+                                && let Some(ticket) = &mut employee.ticket
+                            {
+                                ticket.require_verification = true;
+                            }
+                        }
                     }
                     Ok(())
                 })?;
@@ -8179,6 +8211,7 @@ fn fresh_state() -> BossState {
     }
     BossState {
         counsel: Default::default(),
+        require_verified_employees: true,
         employee_prompt_controls: Default::default(),
         identity: BossIdentity {
             id,
@@ -8217,6 +8250,7 @@ fn fresh_state() -> BossState {
 fn disabled_state() -> BossState {
     BossState {
         counsel: Default::default(),
+        require_verified_employees: true,
         employee_prompt_controls: Default::default(),
         identity: BossIdentity {
             id: Uuid::nil(),
@@ -12533,6 +12567,8 @@ mod memory_op_tests {
             .unwrap();
         let persona = service.document().personas[0].id;
         let ticket = || SummonTicket {
+            require_verification: false,
+            checks: Vec::new(),
             sequence: 0,
             generation: 1,
             provider: ProviderKind::Codex,
@@ -12652,6 +12688,8 @@ mod memory_op_tests {
             .unwrap();
         let persona = service.document().personas[0].id;
         let ticket = || SummonTicket {
+            require_verification: false,
+            checks: Vec::new(),
             sequence: 0,
             generation: 1,
             provider: ProviderKind::Codex,
@@ -12921,6 +12959,8 @@ mod memory_op_tests {
             .unwrap();
         let persona = service.document().personas[0].id;
         let ticket = || SummonTicket {
+            require_verification: false,
+            checks: Vec::new(),
             sequence: 0,
             generation: 1,
             provider: ProviderKind::Codex,
@@ -14444,6 +14484,8 @@ mod memory_op_tests {
     /// ticket like the daemon's dispatch does.
     pub(crate) fn test_ticket(outcome_id: Option<Uuid>) -> SummonTicket {
         SummonTicket {
+            require_verification: false,
+            checks: Vec::new(),
             sequence: 0,
             generation: 1,
             provider: ProviderKind::Codex,
@@ -15589,6 +15631,8 @@ mod memory_op_tests {
         assert!(prompt.contains("custom role"));
         assert!(prompt.contains("is unavailable"));
         let ticket = || SummonTicket {
+            require_verification: false,
+            checks: Vec::new(),
             sequence: 0,
             generation: 0,
             provider: ProviderKind::Codex,

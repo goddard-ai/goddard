@@ -21,6 +21,10 @@ import type { WaveNotification } from "./WaveNotification";
 
 export type BossState = {
 /**
+ * Only a human can change the minimum for future employee admissions.
+ */
+requireVerifiedEmployees: boolean,
+/**
  * Independent advisory conversation and human-approved Boss handoffs.
  */
 counsel: CounselState,

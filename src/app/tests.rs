@@ -2614,6 +2614,7 @@ fn boss_state(
 ) -> waku_client::boss::BossState {
     waku_client::boss::BossState {
         counsel: Default::default(),
+        require_verified_employees: true,
         employee_prompt_controls: Default::default(),
         identity: waku_client::boss::BossIdentity {
             id: Uuid::new_v4(),
