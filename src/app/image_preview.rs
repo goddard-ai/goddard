@@ -7,6 +7,8 @@
 use gpui::{KeyBinding, actions};
 
 use super::*;
+mod crop;
+pub(super) use crop::Crop;
 
 actions!(waku_image_preview, [DismissImagePreview]);
 
@@ -22,6 +24,7 @@ pub fn init(cx: &mut App) {
 }
 
 pub(super) struct ImagePreviewState {
+    editor: Option<crop::Editor>,
     image: Arc<gpui::Image>,
     name: SharedString,
     /// The attachment's on-disk path — the caption opens it in the default
@@ -346,6 +349,7 @@ impl Waku {
         let generation = self.image_preview_generation;
         let focus = cx.focus_handle();
         self.image_preview = Some(ImagePreviewState {
+            editor: None,
             image,
             name,
             path,
@@ -393,6 +397,11 @@ impl Waku {
 
     pub(super) fn render_image_preview(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let preview = self.image_preview.as_ref()?;
+        if let Some(editor) = &preview.editor
+            && editor.active
+        {
+            return Some(self.render_crop(preview, editor, cx));
+        }
         let theme = Theme::current(cx);
         let image_source = preview.image.clone();
         let name = preview.name.clone();
@@ -486,6 +495,12 @@ impl Waku {
                 "file-link-menu-image-preview",
                 cx,
             ))
+            .children(preview.editor.as_ref().map(|_| {
+                crop::button(crop::Action::Crop, cx)
+                    .absolute()
+                    .top(px(14.))
+                    .right(px(56.))
+            }))
             .child(close);
 
         let layer = div()

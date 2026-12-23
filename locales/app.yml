@@ -5141,6 +5141,16 @@ common.dismiss_notification:
 common.reveal_in_finder:
   en: Show in File Manager
 
+attachments.crop:
+  en: Crop
+attachments.apply_crop:
+  en: Apply
+attachments.crop_failed:
+  en: Could not crop image
+attachments.crop_keys:
+  en: Arrows move · Shift + arrows resize · Hold Shift while dragging to lock ratio
+attachments.saving_crop:
+  en: Saving…
 attachments.close_preview:
   en: Close image preview
 attachments.open_preview:

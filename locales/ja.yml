@@ -1812,6 +1812,11 @@ go_to_line.range: "1–%{total} 行目"
 common.dismiss_notification: 通知を閉じる
 common.reveal_in_finder: ファイルマネージャーで表示
 
+attachments.crop: 切り抜き
+attachments.apply_crop: 適用
+attachments.crop_failed: 画像を切り抜けませんでした
+attachments.crop_keys: 矢印で移動 · Shift + 矢印でサイズ変更 · Shift + ドラッグで比率を固定
+attachments.saving_crop: 保存中…
 attachments.close_preview: 画像プレビューを閉じる
 attachments.open_preview: "%{name} を開く"
 attachments.preview_unavailable: 画像を表示できません

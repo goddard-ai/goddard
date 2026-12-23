@@ -24,6 +24,7 @@ impl From<crate::persistence::ComposerDraftAttachment> for ComposerAttachment {
         Self {
             path: attachment.path,
             client_preview_image: None,
+            crop: None,
             mention: attachment.mention,
             name: SharedString::from(attachment.name),
             is_dir: attachment.is_dir,
@@ -55,6 +56,7 @@ impl From<MessageAttachment> for ComposerAttachment {
         Self {
             path: attachment.path,
             client_preview_image: None,
+            crop: None,
             mention: attachment.mention,
             name: SharedString::from(attachment.name),
             is_dir: attachment.is_dir,

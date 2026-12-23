@@ -1770,6 +1770,11 @@ go_to_line.count: "共 %{total} 行"
 go_to_line.range: "第 1–%{total} 行"
 common.dismiss_notification: 关闭通知
 common.reveal_in_finder: 在文件管理器中显示
+attachments.crop: 裁剪
+attachments.apply_crop: 应用
+attachments.crop_failed: 无法裁剪图片
+attachments.crop_keys: 方向键移动 · Shift + 方向键调整大小 · 按住 Shift 拖动以锁定比例
+attachments.saving_crop: 正在保存…
 attachments.close_preview: 关闭图片预览
 attachments.open_preview: 打开%{name}
 attachments.preview_unavailable: 无法显示图片

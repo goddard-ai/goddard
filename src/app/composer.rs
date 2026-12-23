@@ -3607,7 +3607,7 @@ impl Waku {
         )
     }
 
-    fn composer_attachments_mut(
+    pub(super) fn composer_attachments_mut(
         &mut self,
         surface: &ComposerCard,
     ) -> Option<&mut Vec<ComposerAttachment>> {
@@ -3624,7 +3624,11 @@ impl Waku {
         }
     }
 
-    fn composer_attachments_edited(&mut self, surface: &ComposerCard, cx: &mut Context<Self>) {
+    pub(super) fn composer_attachments_edited(
+        &mut self,
+        surface: &ComposerCard,
+        cx: &mut Context<Self>,
+    ) {
         if matches!(surface, ComposerCard::Main) {
             self.schedule_composer_draft_save(cx);
         }
@@ -3736,6 +3740,7 @@ impl Waku {
         attachments.push(ComposerAttachment {
             path,
             client_preview_image,
+            crop: None,
             mention,
             name: SharedString::from(name),
             is_dir,
@@ -4429,7 +4434,10 @@ impl Waku {
                 boss::BossReply::CounselOpen(Some(session_id)),
             )
         } else {
-            (waku_client::boss::BossOperation::Clear, boss::BossReply::Clear)
+            (
+                waku_client::boss::BossOperation::Clear,
+                boss::BossReply::Clear,
+            )
         };
         self.composer.update(cx, |input, cx| input.clear(cx));
         self.boss_request(key, operation, reply, cx);
@@ -5592,19 +5600,21 @@ impl Waku {
             if attachment.is_image {
                 if let Some(attachment_image) = attachment_image.as_ref() {
                     let preview_image = attachment_image.clone();
-                    let preview_name = attachment.name.clone();
                     let preview_path = attachment.path.clone();
+                    let preview_surface = surface.clone();
                     tile = tile.child(
                         div()
                             .id(SharedString::from(format!(
                                 "composer-attachment-{index}-preview"
                             )))
+                            .debug_selector(|| format!("composer-image-{index}"))
                             .size_full()
                             .cursor_default()
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_image_preview(
+                                this.open_attachment_preview(
+                                    preview_surface.clone(),
+                                    index,
                                     preview_image.clone(),
-                                    preview_name.clone(),
                                     preview_path.clone(),
                                     window,
                                     cx,
@@ -5657,7 +5667,7 @@ impl Waku {
             }
             let key_menu = menu.clone();
             let key_image = attachment_image.clone();
-            let key_name = attachment.name.clone();
+            let preview_surface = surface.clone();
             let key_path = attachment.path.clone();
             let is_image = attachment.is_image;
             tile = tile.on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
@@ -5665,9 +5675,10 @@ impl Waku {
                 if matches!(key, "enter" | "space") {
                     if is_image {
                         if let Some(key_image) = key_image.as_ref() {
-                            this.open_image_preview(
+                            this.open_attachment_preview(
+                                preview_surface.clone(),
+                                index,
                                 key_image.clone(),
-                                key_name.clone(),
                                 key_path.clone(),
                                 window,
                                 cx,

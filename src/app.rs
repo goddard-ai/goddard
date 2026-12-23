@@ -525,6 +525,8 @@ struct ComposerAttachment {
     /// Ephemeral decoded client image used only for an immediate preview after
     /// upload. It is never persisted or sent to the daemon.
     client_preview_image: Option<Arc<gpui::Image>>,
+    // Only the applied blob travels with saved drafts and messages.
+    crop: Option<image_preview::Crop>,
     /// What the submission sends: relative to the project root when the file
     /// is inside it, absolute otherwise, directories with a trailing slash.
     mention: String,

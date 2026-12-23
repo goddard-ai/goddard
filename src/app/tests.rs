@@ -10328,6 +10328,82 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn image_preview_crop_replaces_the_provider_attachment(cx: &mut gpui::TestAppContext) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.detail_loaded = true;
+        let daemon = FakeDaemon::start(
+            dir.clone(),
+            project.clone(),
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+        );
+        let cropped = dir.join("3.png");
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| match command {
+            Command::StoreBlob { bytes, .. } => {
+                let width = image::load_from_memory(bytes).unwrap().width();
+                Some(ResponseOutcome::Ok {
+                    payload: ResponsePayload::BlobStored {
+                        reference: format!("blob://{width}"),
+                        path: dir.join(format!("{width}.png")),
+                    },
+                })
+            }
+            _ => None,
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(4, 4)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        update_app(vcx, &view, |waku, _, cx| {
+            cx.set_reduce_motion(true);
+            super::super::init_image_preview_keys(cx);
+            waku.state.selected_project = Some(project.id);
+            waku.state.selected_session = Some(session.id);
+            waku.state.projects = vec![project];
+            waku.state.sessions = vec![session];
+            waku.stage_pasted_attachments(
+                &super::super::composer::ComposerCard::Main,
+                vec![gpui::ClipboardEntry::Image(gpui::Image::from_bytes(
+                    gpui::ImageFormat::PNG,
+                    bytes.into_inner(),
+                ))],
+                cx,
+            );
+        });
+        wait_for(vcx, &view, |waku| !waku.composer_attachments.is_empty());
+        click(vcx, "composer-image-0");
+        click(vcx, "image-crop-start");
+        let stage = vcx.debug_bounds("image-crop-stage").unwrap();
+        let center = stage.center();
+        let right = point(center.x + stage.size.height / 2., center.y);
+        let left = gpui::MouseButton::Left;
+        vcx.simulate_mouse_down(right, left, gpui::Modifiers::none());
+        vcx.simulate_mouse_move(center, Some(left), gpui::Modifiers::none());
+        vcx.simulate_mouse_up(center, left, gpui::Modifiers::none());
+        vcx.simulate_keystrokes("shift-right");
+        click(vcx, "image-crop-apply");
+        wait_for(vcx, &view, |waku| waku.image_preview.is_none());
+        click(vcx, "composer-image-0");
+        click(vcx, "image-crop-start");
+        click(vcx, "image-crop-reset");
+        vcx.simulate_keystrokes("escape escape");
+        update_app(vcx, &view, |waku, _, cx| {
+            assert!(waku.image_preview.is_none());
+            let submission = waku.submission_with_attachments("", cx).unwrap();
+            assert_eq!(submission.prompt, format!("@{}", cropped.display()));
+            assert_eq!(submission.attachments[0].path, cropped);
+            assert_eq!(
+                submission.attachments[0].blob_reference.as_deref(),
+                Some("blob://3")
+            );
+        });
+    }
+
+    #[gpui::test]
     fn file_drop_stages_and_restores_an_attachment_in_the_side_chat(cx: &mut gpui::TestAppContext) {
         let (_env, dir) = isolated_env();
         let project = Project::from_path(dir.clone());

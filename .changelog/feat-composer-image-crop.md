@@ -1,0 +1,1 @@
+- Crop an attached image before sending by opening its thumbnail in the desktop composer and choosing Crop.
