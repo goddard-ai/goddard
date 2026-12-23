@@ -299,6 +299,22 @@ describe('queuedMessagesChanged', () => {
   })
 })
 
+test('search links follow the matching call even when the next turn reuses a source ID', () => {
+  const call = {
+    id: 'first', source_id: 'same', kind: 'search', title: 'Search',
+    detail: null, failed: false, complete: false,
+  }
+  const started = apply(runningSession(), 'richActivity', call)
+  const sources = [{ url: 'https://example.org/', host: 'example.org', title: null }]
+  const done = apply(started, 'richActivity', { ...call, complete: true, sources })
+  const old = done.transcript_blocks[0]!
+  old.turn_id = 'earlier'
+  const next = apply(done, 'richActivity', { ...call, id: 'second' })
+  expect(next.transcript_blocks.length).toBe(2)
+  expect(activitiesForBlock(next.transcript_blocks[0]!)[0]?.sources).toEqual(sources)
+  expect(activitiesForBlock(next.transcript_blocks[1]!)[0]?.sources).toBeUndefined()
+})
+
 test('MCP tool identity survives partial updates and stays separate in expanded details', () => {
   const call = {
     id: 'tool-1', source_id: 'call-1', kind: 'tool' as const,

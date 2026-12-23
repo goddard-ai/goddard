@@ -577,6 +577,13 @@ impl Waku {
             return;
         };
         self.expanded_activity_items.insert(entry_id, true);
+        // Search reveal must also lift an explicit group collapse.
+        if let Some(block) = self.selected_transcript_blocks().get(block_index) {
+            let member = block.activities.first().map(|item| item.id);
+            if let Some(id) = member {
+                self.activities_expanded.insert(id, true);
+            }
+        }
         if let Some(turn_id) = self
             .state
             .sessions
@@ -669,7 +676,9 @@ impl Waku {
             let folded_away = {
                 let kinds = self.transcript_row_kinds.borrow();
                 !kinds.contains(&TranscriptRowKind::Message(message_index))
-                    && kinds.contains(&TranscriptRowKind::TurnFold(turn_id))
+                    && kinds.iter().any(
+                        |kind| matches!(kind, TranscriptRowKind::TurnFold(id, _) if *id == turn_id),
+                    )
             };
             if folded_away {
                 self.expanded_turns.insert(turn_id);
@@ -693,7 +702,7 @@ impl Waku {
                     turn_id.and_then(|turn_id| {
                         kinds
                             .iter()
-                            .position(|kind| *kind == TranscriptRowKind::TurnFold(turn_id))
+                            .position(|kind| matches!(kind, TranscriptRowKind::TurnFold(id, _) if *id == turn_id))
                     })
                 })
                 .or_else(|| {

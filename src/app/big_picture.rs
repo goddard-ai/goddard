@@ -178,7 +178,7 @@ struct ParkedTranscript {
     anchor: Option<TranscriptAnchor>,
     following: bool,
     landing: Option<(Uuid, TranscriptLanding)>,
-    activities_expanded: HashMap<usize, bool>,
+    activities_expanded: HashMap<Uuid, bool>,
     expanded_activity_items: HashMap<Uuid, bool>,
     expanded_turns: HashSet<Uuid>,
     expanded_trigger_groups: HashSet<Uuid>,
@@ -1830,8 +1830,8 @@ impl Waku {
             TranscriptRowKind::TurnBlock(block_index) => {
                 self.render_card_activities_row(session, block_index, &theme)
             }
-            TranscriptRowKind::TurnFold(turn_id) => {
-                self.render_card_turn_fold_row(session, turn_id, &theme)
+            TranscriptRowKind::TurnFold(turn_id, failures) => {
+                self.render_card_turn_fold_row(session, turn_id, failures, &theme)
             }
             TranscriptRowKind::BossHistory(..)
             | TranscriptRowKind::BossHistoryBoundary(_)
@@ -1995,10 +1995,11 @@ impl Waku {
         &self,
         session: &AgentSession,
         turn_id: Uuid,
+        failures: usize,
         theme: &Theme,
     ) -> AnyElement {
         let expanded = self.expanded_turns.contains(&turn_id);
-        let label = turn_fold_label(session, turn_id);
+        let label = turn_fold_label(session, turn_id, failures);
         div()
             .w_full()
             .h(px(24.0))

@@ -3205,7 +3205,19 @@ pub(super) fn activity_header_title(
     {
         return activity_display_title(activity);
     }
-    if live_group && let Some(activity) = activities.last() {
+    if live_group
+        && let Some(activity) = activities
+            .iter()
+            .rev()
+            .find(|a| {
+                if a.reasoning.is_some() {
+                    live_reasoning_id == Some(a.id)
+                } else {
+                    !a.complete && !a.failed
+                }
+            })
+            .or_else(|| activities.last())
+    {
         return activity.reasoning.as_ref().map_or_else(
             || activity_display_title(activity),
             |reasoning| reasoning_activity_title(reasoning, live_reasoning_id == Some(activity.id)),
@@ -4064,6 +4076,14 @@ mod message_time_tests {
             "Running git log --oneline -15"
         );
         assert!(activity_group_is_live(true, true, 1, 1));
+        let mut later = activities[1].clone();
+        later.complete = true;
+        activities.push(later);
+        assert_eq!(
+            activity_header_title(&activities, true, None),
+            "Running git log --oneline -15"
+        );
+        activities.pop();
         activities[1].complete = true;
         assert_eq!(
             activity_header_title(&activities, true, None),

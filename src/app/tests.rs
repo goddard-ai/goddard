@@ -4925,6 +4925,38 @@ fn stream_parts_keep_targeting_the_running_session_after_selection_changes() {
 }
 
 #[test]
+fn search_results_follow_the_call_across_parallel_completions_and_turns() {
+    let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+    let turn = session.begin_turn("Search");
+    let search =
+        |id: &str| ActivityItem::new(Some(id.into()), ActivityKind::Search, "Search", None, false);
+    push_transcript_activity(&mut session, search("a"), false);
+    push_transcript_activity(&mut session, search("b"), true);
+    let mut finished = search("b");
+    finished.complete = true;
+    finished.sources.push(waku_protocol::model::ActivitySource {
+        host: "example.com".into(),
+        url: "https://example.com/".into(),
+        title: None,
+    });
+    assert!(update_transcript_activity(&mut session, finished).is_ok());
+    let mut failed = search("a");
+    failed.failed = true;
+    failed.complete = true;
+    assert!(update_transcript_activity(&mut session, failed).is_ok());
+    let items = &session.transcript_blocks[0].activities;
+    assert!(items[0].sources.is_empty());
+    assert_eq!(items[1].sources.len(), 1);
+    session.finish_active_turn(TurnStatus::Completed);
+    assert!(
+        folded_transcript_row_kinds(&session, &HashSet::new(), None)
+            .contains(&super::transcript::TranscriptRowKind::TurnFold(turn, 1))
+    );
+    session.begin_turn("Search again");
+    assert!(update_transcript_activity(&mut session, search("b")).is_err());
+}
+
+#[test]
 fn an_activity_update_rewrites_its_row_without_opening_a_new_one() {
     let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Devin);
     session.begin_turn("Rebase");
@@ -5357,7 +5389,7 @@ fn row_kinds_and_row_count_describe_the_same_rows() {
         folded_transcript_row_kinds(&session, &HashSet::new(), None),
         vec![
             Message(0),
-            TurnFold(turn_id),
+            TurnFold(turn_id, 0),
             Message(1),
             ResponseFooter(turn_id, 1),
         ]
@@ -5477,7 +5509,7 @@ fn response_hover_owns_every_response_row_but_not_the_prompt() {
     assert_eq!(response_row_turn_id(&session, Message(0)), None);
     for row in [
         TurnBlock(0),
-        TurnFold(turn_id),
+        TurnFold(turn_id, 0),
         Message(1),
         ResponseFooter(turn_id, 1),
         ChangedFiles(turn_id),
@@ -5515,13 +5547,13 @@ fn changed_files_remain_visible_when_an_interrupted_turn_has_no_answer() {
 
     assert_eq!(
         folded_transcript_row_kinds(&session, &HashSet::new(), None),
-        vec![Message(0), TurnFold(turn_id), ChangedFiles(turn_id)]
+        vec![Message(0), TurnFold(turn_id, 0), ChangedFiles(turn_id)]
     );
     assert_eq!(
         folded_transcript_row_kinds(&session, &HashSet::from([turn_id]), None),
         vec![
             Message(0),
-            TurnFold(turn_id),
+            TurnFold(turn_id, 0),
             TurnBlock(0),
             Message(1),
             ChangedFiles(turn_id),
@@ -5809,7 +5841,7 @@ fn a_settled_turn_folds_all_of_its_work_above_the_answer() {
         folded_transcript_row_kinds(&session, &HashSet::new(), None),
         vec![
             Message(0),
-            TurnFold(turn_id),
+            TurnFold(turn_id, 0),
             Message(2),
             ResponseFooter(turn_id, 2),
         ]
@@ -5819,7 +5851,7 @@ fn a_settled_turn_folds_all_of_its_work_above_the_answer() {
         folded_transcript_row_kinds(&session, &HashSet::from([turn_id]), None),
         vec![
             Message(0),
-            TurnFold(turn_id),
+            TurnFold(turn_id, 0),
             TurnBlock(0),
             Message(1),
             TurnBlock(1),
@@ -6125,7 +6157,7 @@ fn consecutive_trailing_text_parts_all_stay_out_of_the_fold() {
         folded_transcript_row_kinds(&session, &HashSet::new(), None),
         vec![
             Message(0),
-            TurnFold(turn_id),
+            TurnFold(turn_id, 0),
             Message(1),
             Message(2),
             ResponseFooter(turn_id, 2),
@@ -6156,11 +6188,11 @@ fn a_turn_without_an_answer_folds_completely() {
 
     assert_eq!(
         folded_transcript_row_kinds(&session, &HashSet::new(), None),
-        vec![Message(0), TurnFold(turn_id)]
+        vec![Message(0), TurnFold(turn_id, 0)]
     );
     assert_eq!(
         folded_transcript_row_kinds(&session, &HashSet::from([turn_id]), None),
-        vec![Message(0), TurnFold(turn_id), TurnBlock(0), Message(1)]
+        vec![Message(0), TurnFold(turn_id, 0), TurnBlock(0), Message(1)]
     );
 }
 
@@ -6261,7 +6293,7 @@ fn assistant_response_footer_treats_a_blank_part_as_work() {
         folded_transcript_row_kinds(&session, &HashSet::new(), None),
         vec![
             Message(0),
-            TurnFold(turn_id),
+            TurnFold(turn_id, 0),
             Message(3),
             ResponseFooter(turn_id, 3),
         ]
@@ -6305,13 +6337,13 @@ fn turn_fold_visibility_splice_preserves_surrounding_message_rows() {
     let turn_id = Uuid::new_v4();
     let collapsed = vec![
         Message(0),
-        TurnFold(turn_id),
+        TurnFold(turn_id, 0),
         Message(2),
         ResponseFooter(turn_id, 2),
     ];
     let expanded = vec![
         Message(0),
-        TurnFold(turn_id),
+        TurnFold(turn_id, 0),
         TurnBlock(0),
         Message(1),
         TurnBlock(1),
@@ -6556,7 +6588,7 @@ fn working_indicator_waits_for_acceptance_and_preserves_preparation() {
         )
     );
     assert_eq!(
-        super::transcript::turn_fold_label(&session, session.turns.last().unwrap().id),
+        super::transcript::turn_fold_label(&session, session.turns.last().unwrap().id, 0),
         tr!(
             "transcript.worked_for",
             duration = format_worked_duration(5)
@@ -6720,11 +6752,11 @@ fn a_pending_checkpoint_shows_a_pending_card_after_the_settled_turn() {
 
     assert_eq!(
         folded_transcript_row_kinds(&session, &HashSet::new(), None),
-        vec![Message(0), TurnFold(turn_id)]
+        vec![Message(0), TurnFold(turn_id, 0)]
     );
     assert_eq!(
         folded_transcript_row_kinds(&session, &HashSet::new(), Some(turn_id)),
-        vec![Message(0), TurnFold(turn_id), ChangedFiles(turn_id)]
+        vec![Message(0), TurnFold(turn_id, 0), ChangedFiles(turn_id)]
     );
 }
 

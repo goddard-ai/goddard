@@ -4,6 +4,7 @@ export type { ActivityFileChange } from "./ActivityFileChange";
 export type { ActivityFileChangeStatus } from "./ActivityFileChangeStatus";
 export type { ActivityItem } from "./ActivityItem";
 export type { ActivityKind } from "./ActivityKind";
+export type { ActivitySource } from "./ActivitySource";
 export type { AdmissionBlocker } from "./AdmissionBlocker";
 export type { AdmissionClaim } from "./AdmissionClaim";
 export type { AgentAskOutcome } from "./AgentAskOutcome";

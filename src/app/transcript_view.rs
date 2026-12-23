@@ -1759,18 +1759,40 @@ impl Waku {
         cx.notify();
     }
 
+    fn keep_activity_visible(&mut self, session_id: Uuid, block_index: usize) {
+        let Some(turn) = self
+            .state
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .and_then(|s| s.transcript_blocks.get(block_index))
+            .and_then(|block| block.turn_id)
+        else {
+            return;
+        };
+        if self.transcript_session_id() == Some(session_id) {
+            self.expanded_turns.insert(turn);
+        } else if let Some(view) = self.side_chat_views.get_mut(&session_id) {
+            view.expanded_turns.insert(turn);
+        }
+    }
+
     pub(super) fn toggle_activities(
         &mut self,
         session_id: Uuid,
         block_index: usize,
+        member: Uuid,
         current: bool,
         cx: &mut Context<Self>,
     ) {
+        if !current {
+            self.keep_activity_visible(session_id, block_index);
+        }
         if self.boss_history_session(session_id).is_some() {
             self.pin_transcript_for_disclosure();
             for history in self.boss_ui.chat_history.values_mut() {
                 if let Some(entry) = history.sessions.get_mut(&session_id) {
-                    entry.expanded_blocks.insert(block_index, !current);
+                    entry.expanded_blocks.insert(member, !current);
                 }
             }
             if let Some(row) = self.transcript_row_kinds.borrow().iter().position(|row| {
@@ -1788,7 +1810,7 @@ impl Waku {
             let Some(view) = self.side_chat_views.get_mut(&session_id) else {
                 return;
             };
-            view.expanded_activity_blocks.insert(block_index, !current);
+            view.expanded_activity_blocks.insert(member, !current);
             let row_index = view
                 .kinds
                 .1
@@ -1803,7 +1825,7 @@ impl Waku {
             return;
         }
         self.toggle_block_disclosure(block_index, cx, |this| {
-            this.activities_expanded.insert(block_index, !current);
+            this.activities_expanded.insert(member, !current);
         });
     }
 
@@ -1839,6 +1861,9 @@ impl Waku {
         let Some(block_index) = block_index else {
             return;
         };
+        if !current {
+            self.keep_activity_visible(session_id, block_index);
+        }
         if self.boss_history_session(session_id).is_some() {
             self.pin_transcript_for_disclosure();
             self.expanded_activity_items.insert(id, !current);
@@ -1991,9 +2016,9 @@ impl Waku {
         let anchored_target =
             anchor_kind.and_then(|kind| next_kinds.iter().position(|candidate| *candidate == kind));
         let target = anchored_target.or_else(|| {
-            next_kinds
-                .iter()
-                .position(|kind| *kind == TranscriptRowKind::TurnFold(turn_id))
+            next_kinds.iter().position(
+                |kind| matches!(kind, TranscriptRowKind::TurnFold(id, _) if *id == turn_id),
+            )
         });
         drop(next_kinds);
         if let Some(item_ix) = target {
@@ -2806,7 +2831,9 @@ impl Waku {
                     })
                 })
                 .unwrap_or_else(|| div().into_any_element()),
-            TranscriptRowKind::TurnFold(turn_id) => self.render_turn_fold_row(turn_id, &theme, cx),
+            TranscriptRowKind::TurnFold(turn_id, failures) => {
+                self.render_turn_fold_row(turn_id, failures, &theme, cx)
+            }
             TranscriptRowKind::ResponseFooter(turn_id, message_index) => {
                 self.render_response_footer_row(turn_id, message_index, &theme, window, cx)
             }
@@ -3949,13 +3976,15 @@ impl Waku {
     pub(super) fn render_turn_fold_row(
         &self,
         turn_id: Uuid,
+        failures: usize,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let expanded = self.expanded_turns.contains(&turn_id);
+        let focus = self.transcript_control_focus(format!("turn-fold-{turn_id}"), cx);
         let label = self
             .transcript_display_session()
-            .map(|session| turn_fold_label(session, turn_id))
+            .map(|session| turn_fold_label(session, turn_id, failures))
             .unwrap_or_else(|| tr!("transcript.worked"));
         div()
             .w_full()
@@ -3967,6 +3996,9 @@ impl Waku {
             .child(
                 div()
                     .id(SharedString::from(format!("turn-fold-{turn_id}")))
+                    .track_focus(&focus)
+                    .tab_index(0)
+                    .focus_visible(|style| style.bg(theme.focus_highlight()))
                     .h(px(24.0))
                     .px(px(2.0))
                     .flex_none()
@@ -3988,9 +4020,9 @@ impl Waku {
                         11.5,
                         theme.affordance_icon(),
                     ))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_activation(cx, move |this, _, cx| {
                         this.toggle_turn_fold(turn_id, expanded, cx);
-                    })),
+                    }),
             )
             .child(div().h(hairline()).flex_1().bg(theme.separator))
             .into_any_element()
@@ -4713,20 +4745,56 @@ impl Waku {
                     )
                 })
         });
-        let expanded = if let Some(entry) = self.boss_history_session(session_id) {
-            entry.expanded_blocks.get(&block_index).copied()
+        let Some(member) = activities.first().map(|item| item.id) else {
+            return div().into_any_element();
+        };
+        let history = self.boss_history_session(session_id);
+        let turn = history
+            .map(|entry| &entry.session)
+            .or(session)
+            .and_then(|s| s.transcript_blocks.get(block_index))
+            .and_then(|block| block.turn_id);
+        let active = turn.is_some()
+            && session.and_then(AgentSession::active_turn_id) == turn
+            && session.is_some_and(|s| s.status.is_busy());
+        let running = active
+            && activities
+                .iter()
+                .any(|a| a.reasoning.is_none() && !a.complete && !a.failed);
+        // A history page can prepend steps to an existing block. Resolve a
+        // previous choice by membership, never by its old vector offset.
+        let choice = |choices: &HashMap<Uuid, bool>| {
+            activities.iter().find_map(|a| choices.get(&a.id).copied())
+        };
+        let (override_open, parent_open) = if let Some(entry) = history {
+            (
+                choice(&entry.expanded_blocks),
+                turn.is_some_and(|id| self.expanded_turns.contains(&id)),
+            )
         } else if self.transcript_session_id() == Some(session_id) {
-            self.activities_expanded.get(&block_index).copied()
+            (
+                choice(&self.activities_expanded),
+                turn.is_some_and(|id| self.expanded_turns.contains(&id)),
+            )
+        } else if let Some(view) = self.side_chat_views.get(&session_id) {
+            (
+                choice(&view.expanded_activity_blocks),
+                turn.is_some_and(|id| view.expanded_turns.contains(&id)),
+            )
         } else {
-            self.side_chat_views
-                .get(&session_id)
-                .and_then(|view| view.expanded_activity_blocks.get(&block_index).copied())
-        }
-        .unwrap_or_else(|| {
-            live_group
+            (None, false)
+        };
+        let held = self
+            .timeline_holds
+            .get(&session_id)
+            .is_some_and(|h| Some(h.turn) == turn && activities.iter().any(|a| a.id == h.member));
+        let expanded = override_open.unwrap_or_else(|| {
+            held || live_group
+                || running
+                || parent_open
                 || activities
                     .iter()
-                    .any(|activity| activity.tool_name.as_deref() == Some("image_gen"))
+                    .any(|a| a.tool_name.as_deref() == Some("image_gen"))
         });
         let live_reasoning_id = (self
             .runtimes
@@ -4742,8 +4810,13 @@ impl Waku {
                 .map(|activity| activity.id)
         })
         .flatten();
-        let header_title = activity_header_title(activities, live_group, live_reasoning_id);
-        let header_id = format!("activity-toggle-{session_id}-{block_index}");
+        let mut header_title =
+            activity_header_title(activities, live_group || running, live_reasoning_id);
+        let failed = activities.iter().filter(|a| a.failed).count();
+        if failed > 0 && !expanded {
+            header_title.push_str(&format!(" · {} {failed}", tr!("status_markers.failed")));
+        }
+        let header_id = format!("activity-toggle-{session_id}-{member}");
         let header_focus = self.transcript_control_focus(header_id.clone(), cx);
         let cluster = div()
             .w_full()
@@ -4785,11 +4858,11 @@ impl Waku {
                         theme.affordance_icon(),
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_activities(session_id, block_index, expanded, cx);
+                        this.toggle_activities(session_id, block_index, member, expanded, cx);
                     }))
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                         if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            this.toggle_activities(session_id, block_index, expanded, cx);
+                            this.toggle_activities(session_id, block_index, member, expanded, cx);
                             cx.stop_propagation();
                         }
                     })),
@@ -4812,18 +4885,8 @@ impl Waku {
         let activity_surface = theme.surface.blend(theme.overlay.opacity(0.7));
         let activity_hover_surface = theme.surface.blend(theme.overlay);
         let activity_active_surface = theme.surface.blend(theme.overlay_strong.opacity(0.72));
-        let mut items = div()
-            .w_full()
-            .min_w_0()
-            .ml(px(6.0))
-            .pl(px(12.0))
-            .pb(px(2.0))
-            .border_l(hairline())
-            .border_color(theme.separator)
-            .flex()
-            .flex_col()
-            .gap(px(8.0));
-        for activity in activities {
+        let mut items = div().w_full().min_w_0().flex().flex_col();
+        for (index, activity) in activities.iter().enumerate() {
             let id = activity.id;
             let background_work = activity
                 .source_id
@@ -4917,8 +4980,8 @@ impl Waku {
             let detail_focus = self.transcript_control_focus(format!("activity-detail-{id}"), cx);
             let weak = cx.entity().downgrade();
             let shows_diff = reasoning.is_none() && activity_shows_diff(activity);
-            let has_detail = reasoning
-                .is_some_and(|reasoning| !reasoning.content.trim().is_empty())
+            let has_detail = activity.sources.len() > 3
+                || reasoning.is_some_and(|reasoning| !reasoning.content.trim().is_empty())
                 || !sections.is_empty()
                 || shows_diff;
             let item_expanded = has_detail
@@ -4928,21 +4991,19 @@ impl Waku {
                             && !activity.image_urls.is_empty()),
                 );
             let item_focus = self.transcript_control_focus(format!("activity-item-{id}"), cx);
+            let live = reasoning_live
+                || (active && reasoning.is_none() && !activity.complete && !activity.failed);
             let mut item = div()
                 .w_full()
                 .min_w_0()
                 .overflow_hidden()
                 .rounded(px(11.0))
-                .border(hairline())
-                .border_color(theme.border_subtle)
-                .bg(activity_surface)
+                .when(item_expanded, |el| el.bg(activity_surface))
                 .flex()
                 .flex_col()
                 .child(
                     div()
                         .id(SharedString::from(format!("activity-item-{id}")))
-                        // The parent owns a hairline border on each edge, so a
-                        // 28px row makes the visible activity header 29px.
                         .h(px(28.0))
                         .px(px(8.0))
                         .flex()
@@ -4964,7 +5025,9 @@ impl Waku {
                                 .hover(|element| element.bg(activity_hover_surface))
                                 .active(|element| element.bg(activity_active_surface))
                         })
-                        .child(icon(activity_row_icon(activity), 12.0, theme.text_tertiary))
+                        .when(activity.failed, |el| {
+                            el.child(icon("icons/x-bold.svg", 10.0, theme.danger))
+                        })
                         .child(
                             div()
                                 .flex_none()
@@ -5061,6 +5124,15 @@ impl Waku {
                             }
                             element
                         })
+                        .when(live, |el| {
+                            el.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(sp(11.0))
+                                    .text_color(theme.text_secondary)
+                                    .child(tr!("background.status.running")),
+                            )
+                        })
                         .children(open_file_button)
                         .when(has_detail, |element| {
                             element.child(icon(
@@ -5072,18 +5144,6 @@ impl Waku {
                                 10.0,
                                 theme.affordance_icon(),
                             ))
-                        })
-                        .when(!has_detail && reasoning.is_none(), |element| {
-                            element
-                                .when(activity.failed, |element| {
-                                    element.child(
-                                        icon("icons/x-bold.svg", 10.0, theme.danger)
-                                            .into_any_element(),
-                                    )
-                                })
-                                .when(!activity.complete && !activity.failed, |element| {
-                                    element.child(pulse_dot(5.0, theme.accent))
-                                })
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if has_detail {
@@ -5099,6 +5159,81 @@ impl Waku {
                             }
                         })),
                 );
+            if activity.complete && !activity.sources.is_empty() {
+                let mut links = div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(5.0))
+                    .px(px(8.0))
+                    .pb(px(6.0))
+                    .min_w_0();
+                let count = if item_expanded {
+                    activity.sources.len()
+                } else {
+                    3
+                };
+                for (n, source) in activity.sources.iter().take(count).enumerate() {
+                    let key = format!("activity-source-{id}-{n}");
+                    let focus = self.transcript_control_focus(key.clone(), cx);
+                    let url = source.url.clone();
+                    let label = match source.title.as_deref() {
+                        Some(title) => format!("{} · {title}", source.host),
+                        None => source.host.clone(),
+                    };
+                    links = links.child(
+                        div()
+                            .id(SharedString::from(key))
+                            .track_focus(&focus)
+                            .tab_index(0)
+                            .max_w_full()
+                            .truncate()
+                            .rounded(px(11.0))
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .text_size(sp(11.5))
+                            .text_color(theme.text_secondary)
+                            .bg(theme.overlay)
+                            .cursor_pointer()
+                            .hover(|el| el.bg(theme.overlay_strong))
+                            .focus_visible(|el| el.bg(theme.focus_highlight()))
+                            .child(label)
+                            .on_activation(cx, move |_, _, cx| {
+                                cx.stop_propagation();
+                                if url.starts_with("https://") || url.starts_with("http://") {
+                                    cx.open_url(&url);
+                                }
+                            }),
+                    );
+                }
+                if !item_expanded && activity.sources.len() > count {
+                    let key = format!("activity-sources-more-{id}");
+                    let focus = self.transcript_control_focus(key.clone(), cx);
+                    links = links.child(
+                        div()
+                            .id(SharedString::from(key))
+                            .track_focus(&focus)
+                            .tab_index(0)
+                            .rounded(px(10.0))
+                            .px(px(6.0))
+                            .py(px(3.0))
+                            .text_size(sp(11.5))
+                            .text_color(theme.text_secondary)
+                            .cursor_pointer()
+                            .hover(|el| el.bg(theme.overlay_strong))
+                            .focus_visible(|el| el.bg(theme.focus_highlight()))
+                            .child(format!(
+                                "{} (+{})",
+                                tr!("transcript.show_more"),
+                                activity.sources.len() - count
+                            ))
+                            .on_activation(cx, move |this, window, cx| {
+                                item_focus.focus(window, cx);
+                                this.toggle_activity_item(session_id, id, false, cx);
+                            }),
+                    );
+                }
+                item = item.child(links);
+            }
             if item_expanded && let Some(reasoning) = reasoning {
                 // Reasoning remains model prose even though it now shares the
                 // activity stream, so keep selectable markdown rather than
@@ -5431,7 +5566,81 @@ impl Waku {
                 }
                 item = item.child(detail_card);
             }
-            items = items.child(item);
+            let mut rail = div()
+                .w(px(20.0))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .items_center()
+                .pt(px(5.0));
+            let node = if live && !cx.reduce_motion() {
+                motion::spin_slow(icon("icons/loader-circle.svg", 15.0, theme.accent))
+                    .into_any_element()
+            } else {
+                icon(
+                    activity_row_icon(activity),
+                    13.0,
+                    if live {
+                        theme.accent
+                    } else {
+                        theme.text_tertiary
+                    },
+                )
+                .into_any_element()
+            };
+            rail = rail.child(
+                div()
+                    .h(px(18.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(node),
+            );
+            if index + 1 < activities.len() {
+                let line = div().mt(px(3.0)).w(hairline()).flex_1().relative();
+                rail = if live_group
+                    && !cx.reduce_motion()
+                    && index + 2 == activities.len()
+                    && !activities[index + 1].complete
+                {
+                    // Animate inside the measured rail so the transcript height
+                    // stays constant as the connector draws toward the new node.
+                    rail.child(
+                        line.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .w_full()
+                                .bg(theme.separator)
+                                .with_animation(
+                                    SharedString::from(format!("activity-thread-{id}")),
+                                    Animation::new(Duration::from_millis(350))
+                                        .with_easing(ease_out_quint()),
+                                    |el, progress| el.h(gpui::relative(progress)),
+                                ),
+                        ),
+                    )
+                } else {
+                    rail.child(line.bg(theme.separator))
+                };
+            }
+            items = items.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_stretch()
+                    .child(rail)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .pb(px(5.0))
+                            .child(item),
+                    ),
+            );
         }
         cluster
             .child(items)

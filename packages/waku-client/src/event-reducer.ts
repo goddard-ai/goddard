@@ -636,6 +636,7 @@ function upsertActivity(
   _clock: ReducerClock,
 ) {
   for (const block of [...session.transcript_blocks].reverse()) {
+    if (incoming.kind === 'search' && block.turn_id !== (activeTurn(session)?.id ?? null)) continue
     const activities = ensureActivities(block)
     const matching = [...activities].reverse().find((activity) =>
       incoming.source_id

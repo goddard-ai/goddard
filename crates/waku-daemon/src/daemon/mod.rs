@@ -311,6 +311,16 @@ fn resident_bytes(session: &AgentSession) -> u64 {
                 + opt_string(&activity.display_description)
                 + strings(activity.image_urls.iter())
                 + activity
+                    .sources
+                    .iter()
+                    .map(|source| {
+                        (source.url.capacity()
+                            + source.host.capacity()
+                            + std::mem::size_of_val(source)) as u64
+                            + opt_string(&source.title)
+                    })
+                    .sum::<u64>()
+                + activity
                     .reasoning
                     .as_ref()
                     .map_or(0, |block| block.content.capacity() as u64)

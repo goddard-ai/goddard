@@ -14,7 +14,7 @@ pub(super) struct BossChatHistory {
 
 pub(super) struct BossHistorySession {
     pub session: AgentSession,
-    pub expanded_blocks: HashMap<usize, bool>,
+    pub expanded_blocks: HashMap<Uuid, bool>,
     predecessor: Option<Uuid>,
     pub reference_contexts: HashMap<Uuid, crate::model::ReferenceContext>,
     rows: RefCell<Option<BossHistoryRows>>,

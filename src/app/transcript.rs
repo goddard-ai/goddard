@@ -177,7 +177,11 @@ impl Waku {
                 windowed,
             ),
             mix(
-                counsel,
+                mix_turn_id(
+                    counsel,
+                    self.transcript_session_id()
+                        .and_then(|id| self.timeline_holds.get(&id).map(|h| h.turn)),
+                ),
                 self.transcript_session_id()
                     .map_or(0, |id| self.pending_prompt_fingerprint(id)),
             ),
@@ -265,6 +269,17 @@ impl Waku {
         let Some(session) = self.transcript_session() else {
             return Vec::new();
         };
+        // Keep the previous tail mounted through a fast settlement without
+        // turning a temporary hold into a user expansion.
+        let held = self
+            .timeline_holds
+            .get(&session.id)
+            .filter(|h| !self.expanded_turns.contains(&h.turn));
+        let mut expanded = std::borrow::Cow::Borrowed(&self.expanded_turns);
+        if let Some(hold) = held {
+            expanded.to_mut().insert(hold.turn);
+        }
+        let visible = |row: &TranscriptRowKind| !matches!(row, TranscriptRowKind::TurnFold(id, _) if held.is_some_and(|h| h.turn == *id));
         let pending = self.blocked_checkpoint_turn(session.id);
         // A bounded window's top edge earns a sentinel row — the trigger
         // scrolling reaches for the previous page.
@@ -273,14 +288,10 @@ impl Waku {
         if let Some(key) = self.transcript_boss_chat_key() {
             let mut rows = self.boss_ui.chat_history.get(&key).map_or_else(
                 || {
-                    super::boss_history::BossChatHistory::default().transcript_rows(
-                        session,
-                        &self.expanded_turns,
-                        pending,
-                        windowed,
-                    )
+                    super::boss_history::BossChatHistory::default()
+                        .transcript_rows(session, &expanded, pending, windowed)
                 },
-                |history| history.transcript_rows(session, &self.expanded_turns, pending, windowed),
+                |history| history.transcript_rows(session, &expanded, pending, windowed),
             );
             if self
                 .transcript_views
@@ -289,9 +300,15 @@ impl Waku {
             {
                 rows.push(TranscriptRowKind::FutureBoundary);
             }
+            if held.is_some() {
+                rows.retain(visible);
+            }
             return rows;
         }
-        let mut rows = folded_transcript_row_kinds(session, &self.expanded_turns, pending);
+        let mut rows = folded_transcript_row_kinds(session, &expanded, pending);
+        if held.is_some() {
+            rows.retain(visible);
+        }
         // Counsel's recommendations splice into the folded flow at their
         // originating positions — content and status stay live reads.
         if let Some((_, state)) = self.counsel_state_for_session(session.id) {
@@ -1131,7 +1148,7 @@ pub(super) enum TranscriptRowKind {
     Message(usize),
     PendingPrompt(Uuid),
     TurnBlock(usize),
-    TurnFold(Uuid),
+    TurnFold(Uuid, usize),
     /// Actions and completion time for one settled response. This is a turn
     /// row rather than part of an assistant message so tool activity that
     /// follows the last text segment can never strand the footer mid-response.
@@ -1264,7 +1281,7 @@ pub(super) fn transcript_row_after_refresh(
 pub(super) enum BossHistoryRow {
     Message(usize),
     TurnBlock(usize),
-    TurnFold(Uuid),
+    TurnFold(Uuid, usize),
     ResponseFooter(Uuid, usize),
     ChangedFiles(Uuid),
     WorkingIndicator,
@@ -1276,7 +1293,7 @@ impl BossHistoryRow {
         Some(match row {
             TranscriptRowKind::Message(a) => Self::Message(a),
             TranscriptRowKind::TurnBlock(a) => Self::TurnBlock(a),
-            TranscriptRowKind::TurnFold(a) => Self::TurnFold(a),
+            TranscriptRowKind::TurnFold(a, failed) => Self::TurnFold(a, failed),
             TranscriptRowKind::ResponseFooter(a, b) => Self::ResponseFooter(a, b),
             TranscriptRowKind::ChangedFiles(a) => Self::ChangedFiles(a),
             TranscriptRowKind::WorkingIndicator => Self::WorkingIndicator,
@@ -1297,7 +1314,7 @@ impl BossHistoryRow {
         match self {
             Self::Message(a) => TranscriptRowKind::Message(a),
             Self::TurnBlock(a) => TranscriptRowKind::TurnBlock(a),
-            Self::TurnFold(a) => TranscriptRowKind::TurnFold(a),
+            Self::TurnFold(a, failed) => TranscriptRowKind::TurnFold(a, failed),
             Self::ResponseFooter(a, b) => TranscriptRowKind::ResponseFooter(a, b),
             Self::ChangedFiles(a) => TranscriptRowKind::ChangedFiles(a),
             Self::WorkingIndicator => TranscriptRowKind::WorkingIndicator,
@@ -1312,7 +1329,7 @@ fn transcript_row_matches_target(kind: TranscriptRowKind, target: TranscriptRowK
     kind == target
         || matches!(
             target,
-            TranscriptRowKind::TurnFold(_)
+            TranscriptRowKind::TurnFold(..)
                 | TranscriptRowKind::ResponseFooter(..)
                 | TranscriptRowKind::ChangedFiles(_)
                 | TranscriptRowKind::BossTrigger(_)
@@ -2181,7 +2198,16 @@ pub(super) fn folded_transcript_row_kinds(
         let Some(anchor) = hidden.first().copied() else {
             continue;
         };
-        fold_anchors.insert(anchor, turn.id);
+        let failures = hidden
+            .iter()
+            .filter_map(|row| match row {
+                TranscriptRowKind::TurnBlock(index) => session.transcript_blocks.get(*index),
+                _ => None,
+            })
+            .flat_map(|block| &block.activities)
+            .filter(|item| item.failed)
+            .count();
+        fold_anchors.insert(anchor, (turn.id, failures));
         hidden_rows.extend(hidden);
     }
 
@@ -2258,8 +2284,8 @@ pub(super) fn folded_transcript_row_kinds(
             pending_steer_rows.push(row);
             continue;
         }
-        if let Some(turn_id) = fold_anchors.get(&row).copied() {
-            rows.push(TranscriptRowKind::TurnFold(turn_id));
+        if let Some((turn_id, failures)) = fold_anchors.get(&row).copied() {
+            rows.push(TranscriptRowKind::TurnFold(turn_id, failures));
         }
         let expanded =
             row_turn_id(session, row).is_some_and(|turn_id| expanded_turns.contains(&turn_id));
@@ -2409,7 +2435,7 @@ fn response_footer_message_index_from_rows(
     let message_index = turn_rows.iter().rev().find_map(|row| match *row {
         TranscriptRowKind::Message(message_index) => Some(message_index),
         TranscriptRowKind::TurnBlock(_)
-        | TranscriptRowKind::TurnFold(_)
+        | TranscriptRowKind::TurnFold(..)
         | TranscriptRowKind::ResponseFooter(_, _)
         | TranscriptRowKind::ChangedFiles(_)
         | TranscriptRowKind::WorkingIndicator
@@ -2431,7 +2457,7 @@ fn response_footer_message_index_from_rows(
         .filter_map(|row| match *row {
             TranscriptRowKind::Message(message_index) => session.messages.get(message_index),
             TranscriptRowKind::TurnBlock(_)
-            | TranscriptRowKind::TurnFold(_)
+            | TranscriptRowKind::TurnFold(..)
             | TranscriptRowKind::ResponseFooter(_, _)
             | TranscriptRowKind::ChangedFiles(_)
             | TranscriptRowKind::WorkingIndicator
@@ -2462,7 +2488,7 @@ fn turn_answer_start(session: &AgentSession, turn_rows: &[TranscriptRowKind]) ->
             .get(message_index)
             .is_some_and(|message| !message.content.trim().is_empty()),
         TranscriptRowKind::TurnBlock(_)
-        | TranscriptRowKind::TurnFold(_)
+        | TranscriptRowKind::TurnFold(..)
         | TranscriptRowKind::ResponseFooter(_, _)
         | TranscriptRowKind::ChangedFiles(_)
         | TranscriptRowKind::WorkingIndicator
@@ -2530,7 +2556,7 @@ pub(super) fn row_turn_id(session: &AgentSession, row: TranscriptRowKind) -> Opt
     match row {
         TranscriptRowKind::Message(index) => session.messages.get(index)?.turn_id,
         TranscriptRowKind::TurnBlock(index) => session.transcript_blocks.get(index)?.turn_id,
-        TranscriptRowKind::TurnFold(turn_id) => Some(turn_id),
+        TranscriptRowKind::TurnFold(turn_id, _) => Some(turn_id),
         TranscriptRowKind::ResponseFooter(turn_id, _) => Some(turn_id),
         TranscriptRowKind::ChangedFiles(turn_id) => Some(turn_id),
         TranscriptRowKind::BossTrigger(message_id) => {
@@ -2575,13 +2601,22 @@ pub(super) fn response_row_turn_id(session: &AgentSession, row: TranscriptRowKin
         // stands in for, it is not part of the response's hover group.
         TranscriptRowKind::BossTrigger(_) => None,
         TranscriptRowKind::TurnBlock(_)
-        | TranscriptRowKind::TurnFold(_)
+        | TranscriptRowKind::TurnFold(..)
         | TranscriptRowKind::ResponseFooter(_, _)
         | TranscriptRowKind::ChangedFiles(_) => row_turn_id(session, row),
     }
 }
 
-pub(super) fn turn_fold_label(session: &AgentSession, turn_id: Uuid) -> String {
+pub(super) fn turn_fold_label(session: &AgentSession, turn_id: Uuid, failures: usize) -> String {
+    let summary = turn_duration_label(session, turn_id);
+    if failures == 0 {
+        summary
+    } else {
+        format!("{summary} · {} {failures}", tr!("status_markers.failed"))
+    }
+}
+
+fn turn_duration_label(session: &AgentSession, turn_id: Uuid) -> String {
     let Some(turn) = session.turns.iter().find(|turn| turn.id == turn_id) else {
         return tr!("transcript.worked");
     };
@@ -3084,12 +3119,12 @@ mod history_row_target_tests {
         ));
         let turn = Uuid::new_v4();
         assert!(transcript_row_matches_target(
-            TranscriptRowKind::BossHistory(session, BossHistoryRow::TurnFold(turn)),
-            TranscriptRowKind::TurnFold(turn),
+            TranscriptRowKind::BossHistory(session, BossHistoryRow::TurnFold(turn, 0)),
+            TranscriptRowKind::TurnFold(turn, 0),
         ));
         assert!(!transcript_row_matches_target(
-            TranscriptRowKind::BossHistory(session, BossHistoryRow::TurnFold(turn)),
-            TranscriptRowKind::TurnFold(Uuid::new_v4()),
+            TranscriptRowKind::BossHistory(session, BossHistoryRow::TurnFold(turn, 0)),
+            TranscriptRowKind::TurnFold(Uuid::new_v4(), 0),
         ));
     }
 }

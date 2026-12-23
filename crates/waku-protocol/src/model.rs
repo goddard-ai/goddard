@@ -2345,6 +2345,7 @@ impl AgentSession {
                 activity.output = None;
                 activity.output_truncated = false;
                 activity.image_urls.clear();
+                activity.sources.clear();
                 activity.reasoning = None;
                 for change in &mut activity.file_changes {
                     change.diff = None;
@@ -5553,7 +5554,16 @@ impl ActivityFileChange {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
+pub struct ActivitySource {
+    pub url: String,
+    pub title: Option<String>,
+    pub host: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
 pub struct ActivityItem {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<ActivitySource>,
     pub id: Uuid,
     #[serde(default)]
     pub source_id: Option<String>,
@@ -5635,6 +5645,7 @@ impl ActivityItem {
             arguments: None,
             output: None,
             output_truncated: false,
+            sources: Vec::new(),
             image_urls: Vec::new(),
             failed: false,
             complete,
@@ -7028,6 +7039,9 @@ pub fn detail_prefix_signature(messages: &[Message], transcript_blocks: &[Transc
             hash.boolean(activity.failed);
             hash.boolean(activity.complete);
             hash.json(&activity.file_changes);
+            if !activity.sources.is_empty() {
+                hash.json(&activity.sources);
+            }
             hash.option_text(activity.display_target.as_deref());
             hash.option_text(activity.display_description.as_deref());
             if let Some(reasoning) = &activity.reasoning {

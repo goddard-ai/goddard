@@ -7783,12 +7783,25 @@ impl Waku {
         {
             view.expanded_turns.insert(turn_id);
         }
-        let expanded_turns = view.expanded_turns.clone();
+        let mut expanded_turns = view.expanded_turns.clone();
+        let held = self
+            .timeline_holds
+            .get(&session_id)
+            .filter(|h| !expanded_turns.contains(&h.turn));
+        if let Some(hold) = held {
+            expanded_turns.insert(hold.turn);
+        }
         let fingerprint = transcript_rows_fingerprint(&session, &expanded_turns, pending_turn)
-            ^ pending_fingerprint.rotate_left(1);
+            ^ pending_fingerprint.rotate_left(1)
+            ^ u64::from(held.is_some());
         let previous_kinds = view.kinds.1.clone();
         let (kinds, refolded) = if view.kinds.0 != fingerprint {
             let mut folded = folded_transcript_row_kinds(&session, &expanded_turns, pending_turn);
+            if let Some(hold) = held {
+                folded.retain(
+                    |row| !matches!(row, TranscriptRowKind::TurnFold(id, _) if *id == hold.turn),
+                );
+            }
             view.response_footers = folded
                 .iter()
                 .filter_map(|kind| {
@@ -8282,6 +8295,7 @@ impl Waku {
         session_id: Uuid,
         session: &AgentSession,
         turn_id: Uuid,
+        failures: usize,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -8289,7 +8303,7 @@ impl Waku {
             .side_chat_views
             .get(&session_id)
             .is_some_and(|view| view.expanded_turns.contains(&turn_id));
-        let label = turn_fold_label(session, turn_id);
+        let label = turn_fold_label(session, turn_id, failures);
         let control_id = format!("side-chat-turn-fold-{session_id}-{turn_id}");
         let focus = self.transcript_control_focus(control_id.clone(), cx);
         div()
@@ -8535,8 +8549,8 @@ impl Waku {
                     )
                 })
                 .unwrap_or_else(|| div().into_any_element()),
-            TranscriptRowKind::TurnFold(turn_id) => {
-                self.render_side_chat_turn_fold_row(session_id, session, turn_id, &theme, cx)
+            TranscriptRowKind::TurnFold(turn_id, failures) => {
+                self.render_side_chat_turn_fold_row(session_id, session, turn_id, failures, &theme, cx)
             }
             TranscriptRowKind::BossHistory(..)
             | TranscriptRowKind::BossHistoryBoundary(_)

@@ -1041,7 +1041,7 @@ struct SideChatView {
     kinds: (u64, Rc<Vec<TranscriptRowKind>>),
     response_footers: HashMap<usize, (SharedString, u64)>,
     expanded_turns: HashSet<Uuid>,
-    expanded_activity_blocks: HashMap<usize, bool>,
+    expanded_activity_blocks: HashMap<Uuid, bool>,
     expanded_changed_files: HashSet<Uuid>,
     hovered_response_turn: Option<Uuid>,
     selection: TranscriptSelection,
@@ -3511,8 +3511,10 @@ pub struct Waku {
     archive_cleanup_wake_scheduled: bool,
     stream_state_dirty: bool,
     last_stream_save: Instant,
-    /// User expansion overrides keyed by persisted transcript block index.
-    activities_expanded: HashMap<usize, bool>,
+    /// Temporary visibility during the transition from live work to an answer.
+    timeline_holds: HashMap<Uuid, streaming::TimelineHold>,
+    /// Group overrides follow a member through transcript paging.
+    activities_expanded: HashMap<Uuid, bool>,
     /// Per-item disclosure overrides. Reasoning starts open while live; tool
     /// details start closed, so the stored bool must preserve either choice.
     expanded_activity_items: HashMap<Uuid, bool>,
@@ -7989,6 +7991,7 @@ impl Waku {
                 archive_cleanup_wake_scheduled: false,
                 stream_state_dirty: false,
                 last_stream_save: Instant::now(),
+                timeline_holds: HashMap::new(),
                 activities_expanded: HashMap::new(),
                 expanded_activity_items: HashMap::new(),
                 expanded_turns: HashSet::new(),

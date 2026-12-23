@@ -1,0 +1,1 @@
+- Open links returned by Codex web searches directly from the search step.

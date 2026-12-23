@@ -240,6 +240,7 @@ fn compact_activity(activity: &ActivityItem) -> ActivityItem {
     };
     ActivityItem {
         id: activity.id,
+        sources: activity.sources.clone(),
         source_id: activity.source_id.clone(),
         kind: activity.kind,
         title: activity.title.clone(),
@@ -2575,6 +2576,50 @@ mod tests {
             "ordinary pages reuse the existing index"
         );
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn completed_search_links_survive_a_compact_history_reload() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::fresh(PathBuf::from("/tmp/project"));
+        let session = &mut state.sessions[0];
+        let session_id = session.id;
+        let turn_id = session.begin_turn("Search");
+        let mut search = activity(ActivityKind::Search, "Search", Some("large output"));
+        search.sources.push(waku_protocol::model::ActivitySource {
+            host: "example.org".into(),
+            url: "https://example.org/".into(),
+            title: Some("Example".into()),
+        });
+        session.transcript_blocks.push(TranscriptBlock {
+            after_message: 1,
+            turn_id: Some(turn_id),
+            activities: vec![search],
+        });
+        session.finish_active_turn(TurnStatus::Completed);
+        store.save(&mut state).unwrap();
+        let window = store
+            .read_transcript_window(
+                session_id,
+                &TranscriptWindowTarget::Latest,
+                64,
+                u32::MAX,
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        let restored = window
+            .entries
+            .iter()
+            .find_map(|entry| match &entry.data {
+                TranscriptEntryData::Activity { activity, .. } => Some(activity),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(restored.sources[0].url, "https://example.org/");
+        assert!(restored.output.is_none());
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

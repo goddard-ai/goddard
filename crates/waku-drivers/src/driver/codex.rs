@@ -2908,6 +2908,9 @@ fn handle_codex_message(
                     .with_output(output)
                     .with_image_urls(image_urls)
                     .with_failed(codex_item_failed(item));
+                    if complete && !activity.failed && activity.source_id.is_some() {
+                        activity.sources = codex_search_sources(item);
+                    }
                     activity.title_i18n = title_i18n;
                     let _ = events.send(DriverEvent::RichActivity(activity));
                 }
@@ -3277,6 +3280,47 @@ fn codex_item_title(item: &Value) -> (String, Option<waku_protocol::WireTranslat
             (pair.0, Some(pair.1))
         }
     }
+}
+
+fn codex_search_sources(item: &Value) -> Vec<crate::model::ActivitySource> {
+    if item["type"] != "webSearch" || item["action"]["type"] != "search" {
+        return Vec::new();
+    }
+    let mut sources = Vec::<crate::model::ActivitySource>::new();
+    let mut budget = 8192;
+    for result in item["results"].as_array().into_iter().flatten() {
+        let Some(raw) = result["url"].as_str().filter(|s| s.len() <= 2048) else {
+            continue;
+        };
+        let Ok(url) = url::Url::parse(raw) else {
+            continue;
+        };
+        let Some(host) = url.host_str() else { continue };
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || sources.iter().any(|s| s.url == url.as_str())
+        {
+            continue;
+        }
+        let title = non_empty_string(result.get("title"))
+            .filter(|t| t.len() <= 256)
+            .map(str::to_owned);
+        let bytes = url.as_str().len() + host.len() + title.as_ref().map_or(0, String::len);
+        if bytes > budget {
+            continue;
+        }
+        budget -= bytes;
+        sources.push(crate::model::ActivitySource {
+            host: host.to_owned(),
+            url: url.into(),
+            title,
+        });
+        if sources.len() == 16 {
+            break;
+        }
+    }
+    sources
 }
 
 fn codex_web_search_title(item: &Value) -> (String, Option<waku_protocol::WireTranslation>) {
@@ -5131,6 +5175,28 @@ mod tests {
         assert_eq!(items[0].key.provider_id, "agent-thread");
         assert_eq!(items[0].origin_activity_id.as_deref(), Some("collab-1"));
         assert_eq!(items[0].status, BackgroundWorkStatus::Running);
+    }
+
+    #[test]
+    fn web_search_sources_are_ordered_bounded_and_only_for_searches() {
+        let mut item = json!({"type":"webSearch","action":{"type":"search"},"results":[
+            {"url":"https://example.org/a","title":"A"}, {"url":"https://example.org/a"},
+            {"url":"file:///tmp/a"}, {"url":"https://user@example.org/"},
+            {"url":"https://example.org/b"}
+        ]});
+        let sources = codex_search_sources(&item);
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[0].title.as_deref(), Some("A"));
+        assert_eq!(sources[1].url, "https://example.org/b");
+        item["action"]["type"] = json!("openPage");
+        assert!(codex_search_sources(&item).is_empty());
+        item["action"]["type"] = json!("search");
+        item["results"] = json!(
+            (0..50)
+                .map(|i| json!({"url":format!("https://example.org/{i}")}))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(codex_search_sources(&item).len(), 16);
     }
 
     #[test]
