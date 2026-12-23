@@ -4176,6 +4176,7 @@ impl Waku {
                 self.jev_in_use(),
                 self.state.integrations_enabled,
                 self.state.git_worktree_management_enabled,
+                self.state.boss_experiment_enabled,
             ) {
                 continue;
             }
@@ -4197,6 +4198,7 @@ impl Waku {
                     self.jev_in_use(),
                     self.state.integrations_enabled,
                     self.state.git_worktree_management_enabled,
+                    self.state.boss_experiment_enabled,
                 ) {
                     continue;
                 }

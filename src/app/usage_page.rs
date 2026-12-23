@@ -60,8 +60,8 @@ impl Waku {
     }
 
     /// `open_settings_page` without the navigation-only gates — a deep link
-    /// can reach a page even while the sidebar doesn't list it. Git worktree
-    /// management still requires its experiment opt-in. Fix paths for
+    /// can reach a page even while the sidebar doesn't list it. Boss and Git
+    /// worktree management still require their experiment opt-ins. Fix paths for
     /// shipped features use this: the provider-switch dialog's "Open Jev
     /// settings" must reach the backend configuration even when no eval
     /// experiment happens to be on.
@@ -92,7 +92,9 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if page == SettingsPage::Git && !self.state.git_worktree_management_enabled {
+        if (page == SettingsPage::Git && !self.state.git_worktree_management_enabled)
+            || (page == SettingsPage::Boss && !self.state.boss_experiment_enabled)
+        {
             return;
         }
         if self
@@ -129,7 +131,9 @@ impl Waku {
         cx: &mut Context<Self>,
     ) {
         // A stale history entry must not remount a disabled experiment.
-        let page = if page == SettingsPage::Git && !self.state.git_worktree_management_enabled {
+        let page = if (page == SettingsPage::Git && !self.state.git_worktree_management_enabled)
+            || (page == SettingsPage::Boss && !self.state.boss_experiment_enabled)
+        {
             SettingsPage::General
         } else {
             page

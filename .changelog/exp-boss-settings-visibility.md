@@ -1,0 +1,1 @@
+- Enable Boss in Settings → Experiments to reveal its settings pane and open it directly.

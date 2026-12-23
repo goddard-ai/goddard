@@ -322,7 +322,7 @@ enum SettingsPage {
 }
 
 impl SettingsPage {
-    /// Git, Computer Use, Friends, and Integrations each sit behind a single
+    /// Boss, Git, Computer Use, Friends, and Integrations each sit behind a single
     /// Experiments opt-in; Jev's page configures the eval backend that
     /// several experiments share, so it stays while any of them is on.
     /// Keeping this decision on the page itself makes the Settings sidebar
@@ -334,6 +334,7 @@ impl SettingsPage {
         jev_in_use: bool,
         integrations_enabled: bool,
         git_worktree_management_enabled: bool,
+        boss_experiment_enabled: bool,
     ) -> bool {
         match self {
             Self::ComputerUse => computer_use_experiment_enabled,
@@ -341,6 +342,7 @@ impl SettingsPage {
             Self::Jev => jev_in_use,
             Self::Integrations => integrations_enabled,
             Self::Git => git_worktree_management_enabled,
+            Self::Boss => boss_experiment_enabled,
             _ => true,
         }
     }

@@ -319,6 +319,7 @@ pub(super) fn visible_settings_pages(
     jev_in_use: bool,
     integrations_enabled: bool,
     git_worktree_management_enabled: bool,
+    boss_experiment_enabled: bool,
 ) -> impl Iterator<Item = (SettingsPage, String, &'static str)> + '_ {
     SETTINGS_PAGES
         .into_iter()
@@ -329,6 +330,7 @@ pub(super) fn visible_settings_pages(
                 jev_in_use,
                 integrations_enabled,
                 git_worktree_management_enabled,
+                boss_experiment_enabled,
             )
         })
         .filter_map(move |(page, label_key, icon, keywords_key)| {
@@ -387,7 +389,6 @@ pub(super) const SETTINGS_SEARCH_TITLES: &[(SettingsPage, &[&str])] = &[
     (
         SettingsPage::Boss,
         &[
-            "experiments.boss_title",
             "boss.avatar_style",
             "boss.employee_groups",
             "experiments.employee_search_window",
@@ -1231,6 +1232,7 @@ impl Waku {
                 self.jev_in_use(),
                 self.state.integrations_enabled,
                 self.state.git_worktree_management_enabled,
+                self.state.boss_experiment_enabled,
             )
             .enumerate()
             .map(|(index, (page, label, icon))| (page, label, icon, index))
@@ -1463,6 +1465,7 @@ impl Waku {
             self.jev_in_use(),
             self.state.integrations_enabled,
             self.state.git_worktree_management_enabled,
+            self.state.boss_experiment_enabled,
         )
         .map(|(page, ..)| page)
         .collect::<Vec<_>>();
@@ -1796,6 +1799,7 @@ impl Waku {
                     self.jev_in_use(),
                     self.state.integrations_enabled,
                     self.state.git_worktree_management_enabled,
+                    self.state.boss_experiment_enabled,
                 ) {
                     continue;
                 }
@@ -8053,166 +8057,140 @@ impl Waku {
 
     fn render_boss_settings(&self, search: &SettingSearch, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::current(cx);
-        if !self.state.experiments_warning_acknowledged {
-            return if search.active() {
-                div().into_any_element()
-            } else {
-                self.render_experiments_gate(theme, cx)
-            };
-        }
-        let enabled = self.state.boss_experiment_enabled;
-        let mut cards: Vec<AnyElement> = setting_card(
-            "icons/brain.svg",
-            tr!("experiments.boss_title"),
-            tr!("experiments.boss_description"),
-            toggle_switch(
-                "boss-settings-toggle",
-                enabled,
-                false,
-                theme,
+        let mut cards = Vec::new();
+        let key = self
+            .selected_surface_boss_key()
+            .unwrap_or(waku_client::DaemonKey::Local);
+        let selected_style = self
+            .boss_ui
+            .states
+            .get(&key)
+            .map(|state| state.identity.avatar_style)
+            .unwrap_or_default();
+        let avatar_style_row = settings_row(
+            "icons/user-round.svg",
+            tr!("boss.avatar_style"),
+            tr!("boss.avatar_style_description"),
+            self.setting_selector(
+                "boss-avatar-style-selector",
+                vec![
+                    (AvatarStyle::Gaze, tr!("boss.avatar_style_gaze")),
+                    (AvatarStyle::DiceBear, tr!("boss.avatar_style_dicebear")),
+                    (AvatarStyle::LineFace, tr!("boss.avatar_style_line_face")),
+                    (AvatarStyle::AgentAvatars, tr!("boss.avatar_style_agent")),
+                    (AvatarStyle::Avvvatars, tr!("boss.avatar_style_avvvatars")),
+                    (AvatarStyle::Mascots, tr!("boss.avatar_style_mascots")),
+                ],
+                selected_style,
+                160.0,
                 cx,
-                move |this, _, cx| this.set_boss_experiment_enabled(!enabled, cx),
+                move |this, style, _, cx| this.set_boss_avatar_style(key, style, cx),
             ),
             theme,
             search,
-        )
-        .into_iter()
-        .collect();
-        if enabled {
-            let key = self
-                .selected_surface_boss_key()
-                .unwrap_or(waku_client::DaemonKey::Local);
-            let selected_style = self
-                .boss_ui
-                .states
-                .get(&key)
-                .map(|state| state.identity.avatar_style)
-                .unwrap_or_default();
-            let avatar_style_row = settings_row(
-                "icons/user-round.svg",
-                tr!("boss.avatar_style"),
-                tr!("boss.avatar_style_description"),
-                self.setting_selector(
-                    "boss-avatar-style-selector",
-                    vec![
-                        (AvatarStyle::Gaze, tr!("boss.avatar_style_gaze")),
-                        (AvatarStyle::DiceBear, tr!("boss.avatar_style_dicebear")),
-                        (AvatarStyle::LineFace, tr!("boss.avatar_style_line_face")),
-                        (AvatarStyle::AgentAvatars, tr!("boss.avatar_style_agent")),
-                        (AvatarStyle::Avvvatars, tr!("boss.avatar_style_avvvatars")),
-                        (AvatarStyle::Mascots, tr!("boss.avatar_style_mascots")),
-                    ],
-                    selected_style,
-                    160.0,
-                    cx,
-                    move |this, style, _, cx| this.set_boss_avatar_style(key, style, cx),
-                ),
-                theme,
-                search,
-            );
+        );
 
-            let days = self.state.employee_chat_search_days;
-            let handle = self.menu_handle("employee-chat-search-days".to_owned(), cx);
-            let weak = cx.entity().downgrade();
-            let selector = dropdown_menu(
-                MenuChip::new("employee-chat-search-days")
-                    .label(employee_chat_search_days_label(days))
-                    .outlined()
-                    .selected(handle.is_open())
-                    .w(px(140.0))
-                    .justify_between(),
-                "employee-chat-search-days-menu",
-                &handle,
-                MenuAlign::BelowRight,
-                move |_| {
-                    crate::persistence::EMPLOYEE_CHAT_SEARCH_DAYS_OPTIONS
-                        .into_iter()
-                        .map(|option| {
-                            let weak = weak.clone();
-                            MenuItem::new(employee_chat_search_days_label(option), move |_, cx| {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.set_employee_chat_search_days(option, cx)
-                                });
-                            })
-                            .selected(option == days)
+        let days = self.state.employee_chat_search_days;
+        let handle = self.menu_handle("employee-chat-search-days".to_owned(), cx);
+        let weak = cx.entity().downgrade();
+        let selector = dropdown_menu(
+            MenuChip::new("employee-chat-search-days")
+                .label(employee_chat_search_days_label(days))
+                .outlined()
+                .selected(handle.is_open())
+                .w(px(140.0))
+                .justify_between(),
+            "employee-chat-search-days-menu",
+            &handle,
+            MenuAlign::BelowRight,
+            move |_| {
+                crate::persistence::EMPLOYEE_CHAT_SEARCH_DAYS_OPTIONS
+                    .into_iter()
+                    .map(|option| {
+                        let weak = weak.clone();
+                        MenuItem::new(employee_chat_search_days_label(option), move |_, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.set_employee_chat_search_days(option, cx)
+                            });
                         })
-                        .collect()
+                        .selected(option == days)
+                    })
+                    .collect()
+            },
+        );
+        let project_context_shortcut = self.state.boss_project_context_shortcut;
+        cards.extend(setting_card(
+            "icons/folder.svg",
+            tr!("boss.project_context_shortcut"),
+            tr!("boss.project_context_shortcut_description"),
+            toggle_switch(
+                "boss-project-context-shortcut",
+                project_context_shortcut,
+                false,
+                theme,
+                cx,
+                move |this, _, cx| {
+                    this.state.boss_project_context_shortcut = !project_context_shortcut;
+                    this.save();
+                    cx.notify();
                 },
-            );
-            let project_context_shortcut = self.state.boss_project_context_shortcut;
-            cards.extend(setting_card(
-                "icons/folder.svg",
-                tr!("boss.project_context_shortcut"),
-                tr!("boss.project_context_shortcut_description"),
-                toggle_switch(
-                    "boss-project-context-shortcut",
-                    project_context_shortcut,
-                    false,
-                    theme,
-                    cx,
-                    move |this, _, cx| {
-                        this.state.boss_project_context_shortcut = !project_context_shortcut;
-                        this.save();
-                        cx.notify();
-                    },
-                ),
-                theme,
-                search,
-            ));
+            ),
+            theme,
+            search,
+        ));
 
-            let in_panel = self.state.employee_chats_in_boss_panel;
-            cards.extend(setting_card(
-                "icons/chat.svg",
-                tr!("boss.employee_chats_in_panel"),
-                tr!("boss.employee_chats_in_panel_description"),
-                toggle_switch(
-                    "employee-chats-in-boss-panel-toggle",
-                    in_panel,
-                    false,
-                    theme,
-                    cx,
-                    move |this, _, cx| {
-                        this.state.employee_chats_in_boss_panel = !in_panel;
-                        this.save();
-                        cx.notify();
-                    },
-                ),
+        let in_panel = self.state.employee_chats_in_boss_panel;
+        cards.extend(setting_card(
+            "icons/chat.svg",
+            tr!("boss.employee_chats_in_panel"),
+            tr!("boss.employee_chats_in_panel_description"),
+            toggle_switch(
+                "employee-chats-in-boss-panel-toggle",
+                in_panel,
+                false,
                 theme,
-                search,
-            ));
+                cx,
+                move |this, _, cx| {
+                    this.state.employee_chats_in_boss_panel = !in_panel;
+                    this.save();
+                    cx.notify();
+                },
+            ),
+            theme,
+            search,
+        ));
 
-            let grouped = self.state.sidebar_employee_groups;
-            cards.extend(setting_card(
-                "icons/panel-left.svg",
-                tr!("boss.employee_groups"),
-                tr!("boss.employee_groups_description"),
-                toggle_switch(
-                    "sidebar-employee-groups-toggle",
-                    grouped,
-                    false,
-                    theme,
-                    cx,
-                    move |this, _, cx| {
-                        this.state.sidebar_employee_groups = !grouped;
-                        this.save();
-                        cx.notify();
-                    },
-                ),
+        let grouped = self.state.sidebar_employee_groups;
+        cards.extend(setting_card(
+            "icons/panel-left.svg",
+            tr!("boss.employee_groups"),
+            tr!("boss.employee_groups_description"),
+            toggle_switch(
+                "sidebar-employee-groups-toggle",
+                grouped,
+                false,
                 theme,
-                search,
-            ));
-            if let Some(card) = settings_row_card(vec![avatar_style_row], theme) {
-                cards.push(card.into_any_element());
-            }
-            cards.extend(setting_card(
-                "icons/search.svg",
-                tr!("experiments.employee_search_window"),
-                tr!("boss.employee_search_description"),
-                selector,
-                theme,
-                search,
-            ));
+                cx,
+                move |this, _, cx| {
+                    this.state.sidebar_employee_groups = !grouped;
+                    this.save();
+                    cx.notify();
+                },
+            ),
+            theme,
+            search,
+        ));
+        if let Some(card) = settings_row_card(vec![avatar_style_row], theme) {
+            cards.push(card.into_any_element());
         }
+        cards.extend(setting_card(
+            "icons/search.svg",
+            tr!("experiments.employee_search_window"),
+            tr!("boss.employee_search_description"),
+            selector,
+            theme,
+            search,
+        ));
         div()
             .mt(px(15.0))
             .flex()
@@ -8519,6 +8497,9 @@ impl Waku {
     fn set_boss_experiment_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.state.boss_experiment_enabled = enabled;
         if !enabled {
+            if self.settings_page == Some(SettingsPage::Boss) {
+                self.settings_page = Some(SettingsPage::General);
+            }
             self.boss_ui.page = None;
             self.boss_ui.command_deliverable = None;
             self.boss_ui.pending_deliverable = None;
