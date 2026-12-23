@@ -1,1 +1,0 @@
-- SSH hosts detect unresponsive connections and preserve working tunnels during recovery. Prompts waiting for a remote are saved locally and recover to Drafts after an app restart; authentication failures restore the composer.

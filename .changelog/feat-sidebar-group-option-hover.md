@@ -1,1 +1,0 @@
-- Click a sidebar group’s eye icon to toggle extra details until you leave the group; hovering alone no longer activates it. Keyboard activation keeps details visible until released.

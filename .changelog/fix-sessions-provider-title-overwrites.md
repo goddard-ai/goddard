@@ -1,1 +1,0 @@
-- Provider-generated titles can replace the initial prompt-based placeholder once, then preserve the generated title and any title chosen by you.

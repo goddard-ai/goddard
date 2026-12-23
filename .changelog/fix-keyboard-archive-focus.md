@@ -1,1 +1,0 @@
-- When you archive a task with the keyboard shortcut, Goddard stays on the task if it needs your confirmation, and only moves to the next task once the archive actually happens.

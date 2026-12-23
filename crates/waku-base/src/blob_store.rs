@@ -75,6 +75,31 @@ fn resolve_path(root: &Path, reference: &str) -> Option<PathBuf> {
     Some(root.join(shard).join(name))
 }
 
+fn refresh_existing_blob(path: &Path, size: usize) -> bool {
+    fs::metadata(path).is_ok_and(|metadata| metadata.len() as usize == size)
+        && fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(SystemTime::now()))
+            .is_ok()
+}
+
+fn recover_failed_blob_rename(
+    temporary: &Path,
+    path: &Path,
+    size: usize,
+    error: io::Error,
+) -> io::Result<()> {
+    let _ = fs::remove_file(temporary);
+    // Windows can refuse to replace a file published by another writer.
+    // Accept it only if it is complete and its lease renews.
+    if refresh_existing_blob(path, size) {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
+
 pub struct BlobStore {
     root: PathBuf,
     /// Bytes written since launch, for the storage figure in settings.
@@ -131,19 +156,11 @@ impl BlobStore {
         let path = directory.join(name);
         // Content-addressed: an existing file with this name already holds
         // these exact bytes, so identical screenshots cost nothing.
-        if fs::metadata(&path).is_ok_and(|metadata| metadata.len() as usize == bytes.len()) {
-            // A newly-issued reference is a lease even when the content was
-            // already present from an abandoned upload. Refresh its timestamp
-            // so the grace-period sweep below cannot reclaim it before the
-            // client commits the reference to a draft or session row.
-            if fs::File::options()
-                .write(true)
-                .open(&path)
-                .and_then(|file| file.set_modified(SystemTime::now()))
-                .is_ok()
-            {
-                return Ok(());
-            }
+        // A newly-issued reference is a lease even when the content was
+        // already present from an abandoned upload. Refresh its timestamp
+        // so the grace-period sweep cannot reclaim it before it is committed.
+        if refresh_existing_blob(&path, bytes.len()) {
+            return Ok(());
         }
         fs::create_dir_all(&directory)?;
         // Separate tasks may emit identical screenshots concurrently. Each
@@ -151,8 +168,7 @@ impl BlobStore {
         let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
         fs::write(&temporary, bytes)?;
         if let Err(error) = fs::rename(&temporary, &path) {
-            let _ = fs::remove_file(&temporary);
-            return Err(error);
+            return recover_failed_blob_rename(&temporary, &path, bytes.len(), error);
         }
         self.written_bytes
             .fetch_add(bytes.len() as u64, Ordering::Relaxed);
@@ -237,6 +253,28 @@ mod tests {
             "data:{mime_type};base64,{}",
             base64::engine::general_purpose::STANDARD.encode(bytes)
         )
+    }
+
+    #[test]
+    fn failed_rename_accepts_only_a_complete_existing_blob() {
+        let root = temporary_root();
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("blob.png");
+        let temporary = root.join("blob.tmp");
+        fs::write(&path, b"complete").unwrap();
+        fs::write(&temporary, b"complete").unwrap();
+        let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
+
+        recover_failed_blob_rename(&temporary, &path, 8, denied()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"complete");
+        assert!(!temporary.exists());
+
+        fs::write(&temporary, b"longer content").unwrap();
+        let error = recover_failed_blob_rename(&temporary, &path, 14, denied()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!temporary.exists());
+        assert_eq!(fs::read(&path).unwrap(), b"complete");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

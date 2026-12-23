@@ -6,6 +6,7 @@ import http.server
 import json
 import os
 import pathlib
+import socketserver
 import sys
 
 if "--help" in sys.argv:
@@ -80,7 +81,13 @@ class Peer(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Peer)
+class LoopbackServer(socketserver.ThreadingTCPServer):
+    # HTTPServer resolves its own hostname before serving. The fixture only
+    # needs the numeric loopback address, including on hosted CI runners.
+    daemon_threads = True
+
+
+server = LoopbackServer(("127.0.0.1", 0), Peer)
 (root / "pid").write_text(str(os.getpid()))
-print("dsh web: http://127.0.0.1:%d" % server.server_port, flush=True)
+print("dsh web: http://127.0.0.1:%d" % server.server_address[1], flush=True)
 server.serve_forever()

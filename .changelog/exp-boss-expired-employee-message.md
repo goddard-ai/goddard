@@ -1,1 +1,0 @@
-- **Boss:** Direct messages resume expired employees, including the latest employee in a chain and assignments whose outcome already closed. When an employee cannot resume, the composer disables direct input and Send, explains why, and offers the current employee when available.

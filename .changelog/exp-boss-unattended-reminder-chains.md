@@ -1,1 +1,0 @@
-- **Boss:** unattended-task reminders now leave deliberately held work alone: a chain parked by its Pause control counts as a recorded wait, while a chain paused by a failed handoff still surfaces with its pause reason. The first reminder also waits an hour of quiet instead of 15 minutes.

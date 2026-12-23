@@ -1,1 +1,0 @@
-- Prompts recover after another client rewinds the task and replaces its runtime, and ask you to retry if history or selected options change while preparing a prompt.

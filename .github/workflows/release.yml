@@ -242,6 +242,7 @@ jobs:
       # rust-lld is a drop-in link.exe bundled in the toolchain — a large
       # single-codegen-unit binary takes link.exe minutes it doesn't take lld.
       RUSTFLAGS: "-C linker=rust-lld"
+      _CL_: '/FI"${{ github.workspace }}/scripts/msvc-espeak-compat.h"'
     steps:
       - uses: actions/checkout@v6
         with:
@@ -302,6 +303,7 @@ jobs:
     timeout-minutes: 90
     env:
       RUSTFLAGS: "-C linker=rust-lld"
+      _CL_: '/FI"${{ github.workspace }}/scripts/msvc-espeak-compat.h"'
     steps:
       - uses: actions/checkout@v6
         with:

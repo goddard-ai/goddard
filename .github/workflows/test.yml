@@ -37,9 +37,11 @@ jobs:
           - os: windows-latest
             rustflags: -C linker=rust-lld
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    # A cold macOS build ran through the 90-minute limit before tests began.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 150 || 90 }}
     env:
       RUSTC_WRAPPER: sccache
+      _CL_: ${{ matrix.os == 'windows-latest' && format('/FI"{0}/scripts/msvc-espeak-compat.h"', github.workspace) || '' }}
       RUSTFLAGS: ${{ matrix.rustflags }}
       # CI runners have no incremental state to reuse. Disabling incremental
       # compilation lets sccache cache workspace libraries as well as dependencies.
@@ -101,6 +103,11 @@ jobs:
           key: ${{ matrix.os }}-rust-1.96.0-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             ${{ matrix.os }}-rust-1.96.0-cargo-
+
+      - name: Limit Windows test concurrency
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: '"RUST_TEST_THREADS=2" >> $env:GITHUB_ENV'
 
       - name: Run Rust workspace suite
         if: runner.os == 'Linux' || inputs.full_native_suite
