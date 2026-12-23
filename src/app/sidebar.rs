@@ -1063,6 +1063,7 @@ fn sidebar_older_task_rows(
     now: u64,
     expanded: bool,
     min_visible: usize,
+    keep_visible: impl Fn(Uuid) -> bool,
 ) -> (Vec<Uuid>, Option<SidebarFold>) {
     // Pinned tasks are displayed in activity order even when the age cutoff
     // uses creation time, so tasks that always show may be interspersed.
@@ -1086,7 +1087,8 @@ fn sidebar_older_task_rows(
             }
             let include = older_slots > 0;
             older_slots = older_slots.saturating_sub(1);
-            include
+            // Preserve the usual preview before adding older attention rows.
+            include || keep_visible(session.id)
         })
         .map(|session| session.id)
         .collect::<Vec<_>>();
@@ -4786,6 +4788,7 @@ impl Waku {
             fingerprint,
             self.state.dormant_after_days.unwrap_or(0) as u64,
         );
+        let selected = self.sidebar_preview_selection();
         for session in &self.state.sessions {
             if !session.has_started()
                 || session.archived_at.is_some()
@@ -4805,10 +4808,14 @@ impl Waku {
             if self.state.sidebar_ordering == SidebarOrdering::LastCreated {
                 fingerprint = mix(fingerprint, session.created_at);
             }
+            let landed_recency = if self.state.sidebar_show_landed {
+                sidebar_landed_recency(session)
+            } else {
+                None
+            };
             if self.state.sidebar_show_landed {
-                let recency = sidebar_landed_recency(session);
-                fingerprint = mix(fingerprint, recency.unwrap_or(0));
-                if landed_folded && let Some(recency) = recency {
+                fingerprint = mix(fingerprint, landed_recency.unwrap_or(0));
+                if landed_folded && let Some(recency) = landed_recency {
                     fingerprint = mix(
                         fingerprint,
                         u64::from(sidebar_landed_older_task_boundary(recency) > now),
@@ -4817,7 +4824,21 @@ impl Waku {
             }
             let pinned = session.pinned_at.is_some();
             let busy = session.is_busy();
-            if self.state.sidebar_grouping == SidebarGrouping::Date || (pinned && pinned_folded) {
+            let dormant = session_dormant(session, now, dormant_threshold);
+            let older_tasks_folded = if pinned {
+                pinned_folded
+            } else if landed_recency.is_some() {
+                landed_folded
+            } else {
+                dormant && dormant_folded
+            };
+            if older_tasks_folded {
+                fingerprint = mix(
+                    fingerprint,
+                    u64::from(self.keep_sidebar_preview_task(session.id, selected)),
+                );
+            }
+            if self.state.sidebar_grouping == SidebarGrouping::Date || older_tasks_folded {
                 fingerprint = mix(fingerprint, u64::from(busy));
             }
             if self.state.sidebar_grouping == SidebarGrouping::Date {
@@ -4828,7 +4849,6 @@ impl Waku {
                     (now.saturating_sub(sidebar_session_timestamp(session)) / 86_400).min(30),
                 );
             }
-            let dormant = session_dormant(session, now, dormant_threshold);
             fingerprint = mix(fingerprint, u64::from(pinned));
             if !busy && ((pinned && pinned_folded) || (!pinned && dormant && dormant_folded)) {
                 fingerprint = mix(
@@ -6993,6 +7013,7 @@ impl Waku {
             SidebarGroup::Pinned | SidebarGroup::Landed => SIDEBAR_PINNED_MIN_VISIBLE,
             _ => 0,
         };
+        let selected = self.sidebar_preview_selection();
         let (mut visible, fold) = sidebar_older_task_rows(
             sessions,
             |session| {
@@ -7006,6 +7027,7 @@ impl Waku {
             now,
             collapsed || expanded,
             min_visible,
+            |id| self.keep_sidebar_preview_task(id, selected),
         );
         if group != SidebarGroup::Landed {
             order_sidebar_task_groups(&mut visible, roots);
@@ -7014,6 +7036,16 @@ impl Waku {
         if collapsed && !visible.is_empty() {
             collapsed_members.insert(group, visible);
         }
+    }
+
+    fn sidebar_preview_selection(&self) -> Option<Uuid> {
+        self.pending_session_activation
+            .map(|pending| pending.session_id)
+            .or(self.state.selected_session)
+    }
+
+    fn keep_sidebar_preview_task(&self, id: Uuid, selected: Option<Uuid>) -> bool {
+        selected == Some(id) || self.state.unseen_completions.contains_key(&id)
     }
 
     fn sidebar_older_tasks_folded(&self, group: SidebarGroup) -> bool {
@@ -9443,6 +9475,26 @@ pub(super) fn sidebar_session_selected(
 mod tests {
     use super::*;
     use waku_client::boss::{BossDeliverable, BossIdentity, BossResourcePolicy, BossState};
+
+    #[test]
+    fn older_task_preview_keeps_unread_and_selected_rows_in_order() {
+        let make_task = || AgentSession::new(Uuid::nil(), ProviderKind::Codex);
+        let usual = make_task();
+        let hidden = make_task();
+        let unread = make_task();
+        let selected = make_task();
+        let (visible, fold) = sidebar_older_task_rows(
+            &[&usual, &hidden, &unread, &selected],
+            |_| 0,
+            1,
+            false,
+            1,
+            |id| id == unread.id || id == selected.id,
+        );
+
+        assert_eq!(visible, vec![usual.id, unread.id, selected.id]);
+        assert!(matches!(fold, Some(SidebarFold::OlderTasks(1))));
+    }
 
     #[test]
     fn employee_avatar_gate_reveals_on_raster_deadline_and_never_rehides() {
