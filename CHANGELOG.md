@@ -53,6 +53,52 @@ Changes specific to the mobile app are in
 - Filter tasks in Command K by title, project, branch, or worktree, with pinned tasks first. Press Command Enter to search conversation history, or see history automatically when no tasks match.
 - See your average time to first view, completed tasks, agent time, and input waits in a private weekly recap. Open Weekly insights from the command palette to review it or turn off automatic recaps.
 
+- **Sessions**
+  - Tasks running out of view use less desktop work while retaining permissions and completion notifications. Transcripts retry loading automatically. Follow-ups keep their worktree, with recovery offering an existing checkout or saved snapshot when needed.
+  - Active task goals pause automatically when Jev marks the latest turn as “Awaiting decision”.
+  - Devin failures now leave a local diagnostic timeline of runtime startup, submissions, and outcomes without message content. Logs rotate within 20 MB and expire after seven days while Goddard is running.
+  - **Task scratch:** `goddard-agent scratch NAME` gives a task's agent a daemon-owned folder for reproducible files (downloads, fixtures, caches) that survives machine restarts and lives on the host the task runs on. It is deleted when the task is archived or removed, and Reclaim Disk Space can clear an idle task's scratch.
+  - Restore archived chats with “Unarchive...” in the command palette; browse the 20 most recently archived chats or search older chats.
+- **Sidebar**
+  - Cmd-click in the sidebar selects tasks without adding the current task; use Cmd-Shift-click to include it in a range.
+  - Click a sidebar group’s eye icon to toggle extra details until you leave the group; hovering alone no longer activates it. Keyboard activation keeps details visible until released.
+  - Hover over a task in the sidebar for 200 ms to preload its latest transcript window before opening it.
+- **Composer**
+  - Continue unfinished work with a suggested prompt when a turn is marked Partial.
+  - Copy or cut reference and pasted-text chips between tasks without losing their chip form; pasted-text chips copied from transcript messages also stay collapsed when pasted into the composer.
+  - When an agent offers one clear recommendation, Jev can suggest “Do that” to ask the agent to carry it out.
+  - Mention skills with `@` in the desktop composer, alongside files and tasks, and insert them as inline chips.
+- **Providers**
+  - New Antigravity tasks use Goddard’s chat and tool approvals with a current Antigravity CLI. Existing Antigravity tasks still open in the terminal.
+  - Auto (Jev) stays visible in the model picker and joins the end of favorites when configured and enabled. Favorite shortcuts now follow the first nine favorites in order, with no slot reserved for Auto.
+  - Long waits near a full context window now show that the provider may be compacting; the context usage panel reports likely compaction when a large usage drop follows. These hints never interrupt or restart a task.
+- **Git**
+  - The dirty-worktree archive dialog now lets you discard uncommitted changes or ask the agent to clean up and request archiving.
+  - Run Git commit, push, pull, and pull with rebase from the command palette using the active terminal, task workspace, or project; each command shows its target directory.
+- **Transcript**
+  - New file and folder attachments retain their originals in the transcript even when an agent edits or deletes its working copies.
+  - Summary paragraphs starting with “Put simply: ” appear bold and larger, making the takeaway easier to spot.
+  - Task transcripts show “Sending prompt…” until the provider accepts the prompt, with working time starting at acceptance and preparation progress still shown.
+  - **Transcript:** Find-in-transcript searches the full retained history, including tool output that has not been downloaded. Tasks open with their full session so saved permissions and provider settings stay accurate. Paged history shows a muted loading spinner and preserves your position. Turn navigation represents all retained visible prompts and jumps directly to unloaded turns. Paging retains messages at page boundaries, including final responses. Task navigation keeps the current screen visible for up to 100 ms while the destination loads, then switches immediately when ready or shows loading feedback.
+- **Panels**
+  - Background processes now show active processes first and at most five exited processes in the dropdown and tab, with an “Exited processes” heading in the tab.
+  - When reading a Markdown file in the right panel, click a link to another Markdown file to open it in a new tab there.
+- **Terminals**
+  - Use the command palette from a focused terminal to go to its primary `.git` checkout root, return to the previous checkout visited through these commands, or go to an existing checkout of the default branch.
+  - Copy the focused terminal’s retained history and current screen as plain text with “Terminal: Copy scrollback” in the command palette.
+  - Use each terminal’s actions menu to split panes, move a pane out, or unsplit the whole group while keeping shells and running commands alive.
+  - Press Cmd+Shift+Enter while a right-panel terminal has focus to maximize the panel or restore its previous size.
+  - Press Cmd+F (Ctrl+F on Windows and Linux) in a terminal to search its scrollback and jump between matches.
+- **Navigation**
+  - Use “Search worktrees…” in the desktop command palette to find a project's worktree, open a recent task, or create a task in that worktree.
+  - Choose whether Go to next unread completion prefers starred projects after unread work is exhausted with “Prefer starred projects when nothing is unread” in General settings, enabled by default.
+  - Switch focused projects directly with “Focus project…” in the command palette while “Unfocus project” remains available.
+- **Settings**
+  - Edit suggested prompts directly beneath their row in Jev → Prompts, with separate Label, Prompt, and Condition fields for composer text, agent instructions, and Jev’s suggestion criteria.
+  - Choose how many recent task transcripts stay in memory under General → Sessions, defaulting to three. Retained tasks receive background transcript updates; older tasks reload when reopened without stopping their agents.
+- Your most-used `@` suggestions now rank first within each project, ahead of suggestion type, with usage remembered across restarts.
+- **Project sync actions:** Use “Sync to remote host...” in the command palette to push committed changes to origin and pull them in a matching project, or “Sync to friend...” to request a Friends sync pairing. Both use the current project or ask you to choose; uncommitted changes are never committed automatically.
+
 ### Experiments
 
 - **Boss**
@@ -96,6 +142,52 @@ Changes specific to the mobile app are in
 - Saving a wireframe comment attaches it to your draft as a context chip. Use **Add thread to message** to attach the full discussion.
 - With turn status markers enabled, use **Fix the bug** to follow up when a turn identifies a bug that still needs fixing.
 - Wireframe previews keep your selected screen and open comments when an agent updates the file.
+
+- **Boss**
+  - Boss and employee chats now retain access-mode changes before their first message; newly summoned employees inherit the supervisor’s saved access mode, including Full access after a restart.
+  - **Boss:** employee chains paused on approval gates are now resolvable — the Boss view's new Chains section lists every chain, records an explicit approve or reject per required gate, and offers pause, resume, retry, accept handoff, and cancel for the current state. Retries of committed-workspace chains retain the original checkout, including uncommitted work, once its previous employee has released it. Clean descendant repairs by released prerequisite owners can also be retried after the daemon verifies their managed adoption lineage and outcome; ownership or source changes before dispatch still stop the retry.
+  - **Boss:** retrying a paused dependency chain after released prerequisite repairs no longer rejects repairs the Boss admitted under a rotated chat generation or a planning session — the recovery check compares the supervising principal, not the stranded session id, and now names which ownership fact blocked the retry.
+  - **Concurrent writer reload:** Boss no longer wedges on "Boss database changed in another host" when a second daemon shares its data directory: the extra daemon now refuses to start on an already-owned directory, and a conflicted write reloads the committed state so the next operation succeeds.
+  - Boss context now focuses on current work and pending decisions, leaving project catalogs, finished employees, and automation details available on demand.
+  - Ask Counsel to relay instructions to Boss or message an existing task directly. Recommendation cards stay inline in Counsel history, and automatic reviews wait while a recommendation is open or saved for later.
+  - **Counsel flag:** Counsel now has its own opt-in under Settings → Experiments, off by default. It works only while Boss is also enabled; turning Counsel off leaves Boss running on its own, and your Counsel chat and recommendations are still there when you turn it back on.
+  - **Counsel recommendations:** Counsel shows each recommendation as a card at the point in the chat where it was proposed, with the exact Boss message behind a collapsed "Message to Boss" section. After Counsel finishes answering, it may add a fresh recommendation on its own, and an approved instruction is delivered to Boss by Counsel with visible pending/failed/sent status that can be retried.
+  - Opening Counsel leaves the chat idle. Press Enter on an empty composer to ask Counsel to continue.
+  - Counsel has its own chat after the Boss section. Open it with `/counsel` to discuss next steps grounded in recent sessions, revise or defer recommendations, and send an approved instruction to Boss with linked conversation history.
+  - **Boss:** `goddard-agent boss deliverable publish` now returns the stored deliverable record and its `deliverable:<id>` reference, so employees can cite published artifacts in chain results and handoffs.
+  - Cmd+Shift-clicking a sidebar item starts a range from the selected deliverable or task, including both endpoints and the items between them.
+  - Selecting sidebar deliverables with Cmd-click now moves keyboard focus to the selection so archive shortcuts work after using a browser preview.
+  - Boss chat no longer captures Git checkpoints or delays follow-up messages with “Checking for changes”.
+  - Boss, Counsel, and employees keep distinct names so you can tell who is speaking.
+  - **Employee approvals:** The Boss chat now pins an employee's unanswered request — a tool permission, a structured question, or a computer-use approval — to the top of its transcript with the same controls the employee's task shows, so you can answer it inline instead of navigating to the employee's task.
+  - **Boss:** Direct messages resume expired employees, including the latest employee in a chain and assignments whose outcome already closed. When an employee cannot resume, the composer disables direct input and Send, explains why, and offers the current employee when available.
+  - Boss employee groups automatically collapse when all their employees have expired, and reopen when a live employee joins unless you collapsed the group yourself.
+  - **Boss:** retry failed artifact handoffs in the existing local checkout at its current committed source, preserving unrelated work and the original completion gates.
+  - Agents now receive a reminder of the memory guidelines and must explicitly confirm proposed notes before they enter shared memory. Unconfirmed proposals expire.
+  - The Boss's work digest no longer reports an outcome as needing attention when the wait recorded after the evidence explains the pause, matching the Tasks panel — newer evidence and owed reviews still surface.
+  - **Boss:** reopening a completed outcome now stays open — a finished employee chain no longer re-marks it completed on the next pass, and a reopened outcome accepts a new finishing chain.
+  - Boss Tasks now groups resumed outcomes and counts those needing attention based on their current status, even if an earlier attempt was blocked.
+  - Boss Tasks no longer lists an outcome in Blocked when the wait the boss recorded afterward explains the pause, and it surfaces paused chains that stalled on an unhandled error.
+  - Prevent archiving the Boss chat, including with the archive keyboard shortcut. Use `/clear` to reset its conversation.
+  - The Recently viewed tasks modal now omits Boss, Counsel, and employee chats.
+  - **Sidebar archiving:** Tasks and deliverables disappear immediately when archived, retain pending changes across restarts, and offer grouped Undo. Routine saves stay quiet; slow saves and failures appear above the sidebar footer without shifting rows, with Retry and expandable recovery details. Archive confirmations retain the task or deliverable wording and count.
+  - Boss reminders now omit tasks that gained an assignment, waiting reason, or completion while the alert was queued.
+  - **Boss:** "Start now" on a queued employee now continues a task paused by host memory protection instead of hanging on "Starting," and a queued ticket that cannot dispatch yet reports the real wait reason.
+  - Boss Tasks aligns Show more with outcome status indicators, removes trailing attempt-history and follow-up rows, and marks employees awaiting follow-up with a yellow bell.
+  - Boss now saves new chats and queued employees together with their session records in the task database, retaining existing JSON files as migration backups and avoiding full-file rewrites for small coordination updates.
+  - **Boss:** unattended-task reminders now leave deliberately held work alone: a chain parked by its Pause control counts as a recorded wait, while a chain paused by a failed handoff still surfaces with its pause reason. The first reminder also waits an hour of quiet instead of 15 minutes.
+  - Cmd+K task search excludes Boss and employee tasks, including retired employees.
+  - Improve Stop response during native Codex and Claude operations while preserving the stopped turn's history. Stops during Boss or required-plan preparation no longer appear as prompt failures.
+- **Sessions**
+  - **Qa layout:** QA sessions keep chat beside the commit diff, show permission requests, and offer a Commit button to reopen the reviewed changes. Chat, Review, and Terminal state now survive provider startup. QA conversations stay out of the main window's sidebar, including after a review ends. Project QA settings use the shared model picker and initially select your last-used provider and model. QA settings can also use the primary local checkout, restore its original branch afterward, reuse dependency installs, and attach to an existing server URL.
+  - Jev title rewrites are now opt-in in Settings → Jev. When enabled, rewrites use broader task context and keep titles focused on the product goal. Provider updates continue to preserve custom titles.
+- **Git**
+  - **Land progress card:** `/land` progress in the transcript now shares the “Landed” card's look, and a landing that stops on conflicts reports a single line — the conflicted files stay in the conflict dialog and the working tree instead of listing in the transcript.
+  - The Git panel now shows a single base lane after landing, without leaving HEAD orange or offset from the rest of the shared history.
+  - **Landing queue:** See `/land` queue position in desktop, web, and mobile, and cancel a landing before it starts. `/land` and `merge submit` share each repository’s queue; duplicate requests attach to existing jobs, and reconnecting checks status without submitting again. Desktop `/land` uses one transcript element for progress and results, retaining conflict details when resolution continues in chat. You can keep the desktop Git panel open while a landing is in progress.
+  - Open Git as a right-panel tab from the Git button in the top bar.
+- Dependency chains can retry from verified committed repairs in their original workspace while preserving ownership and recovery checks.
+- **Rush this:** Turn on “Rush this” from a sidebar task’s right-click menu or choose “Rush current task” in the command palette to enable fast service where available, briefly interrupting and resuming active work. Rushed tasks appear in a dedicated sidebar group above Pinned. Input requests and finished tasks open the task’s usual conversation and controls in a modal when another task is selected. Queued prompts and active goals continue without opening the modal. Click outside or press Escape to dismiss without responding. The modal keeps its width when the right panel is open behind it.
 
 ### Fixed
 
@@ -197,106 +289,6 @@ Changes specific to the mobile app are in
 - Reduced desktop slowdowns and connection drops caused by repeating archived worktree cleanup.
 - Keep new prompts and checkout status responsive while completed turns save checkpoints.
 - When workspace setup prevents a message from sending, Goddard shows the cause and confirms that it kept your message.
-
-## [0.19.0]
-
-### Features
-
-- **Sessions**
-  - Tasks running out of view use less desktop work while retaining permissions and completion notifications. Transcripts retry loading automatically. Follow-ups keep their worktree, with recovery offering an existing checkout or saved snapshot when needed.
-  - Active task goals pause automatically when Jev marks the latest turn as “Awaiting decision”.
-  - Devin failures now leave a local diagnostic timeline of runtime startup, submissions, and outcomes without message content. Logs rotate within 20 MB and expire after seven days while Goddard is running.
-  - **Task scratch:** `goddard-agent scratch NAME` gives a task's agent a daemon-owned folder for reproducible files (downloads, fixtures, caches) that survives machine restarts and lives on the host the task runs on. It is deleted when the task is archived or removed, and Reclaim Disk Space can clear an idle task's scratch.
-  - Restore archived chats with “Unarchive...” in the command palette; browse the 20 most recently archived chats or search older chats.
-- **Sidebar**
-  - Cmd-click in the sidebar selects tasks without adding the current task; use Cmd-Shift-click to include it in a range.
-  - Click a sidebar group’s eye icon to toggle extra details until you leave the group; hovering alone no longer activates it. Keyboard activation keeps details visible until released.
-  - Hover over a task in the sidebar for 200 ms to preload its latest transcript window before opening it.
-- **Composer**
-  - Continue unfinished work with a suggested prompt when a turn is marked Partial.
-  - Copy or cut reference and pasted-text chips between tasks without losing their chip form; pasted-text chips copied from transcript messages also stay collapsed when pasted into the composer.
-  - When an agent offers one clear recommendation, Jev can suggest “Do that” to ask the agent to carry it out.
-  - Mention skills with `@` in the desktop composer, alongside files and tasks, and insert them as inline chips.
-- **Providers**
-  - New Antigravity tasks use Goddard’s chat and tool approvals with a current Antigravity CLI. Existing Antigravity tasks still open in the terminal.
-  - Auto (Jev) stays visible in the model picker and joins the end of favorites when configured and enabled. Favorite shortcuts now follow the first nine favorites in order, with no slot reserved for Auto.
-  - Long waits near a full context window now show that the provider may be compacting; the context usage panel reports likely compaction when a large usage drop follows. These hints never interrupt or restart a task.
-- **Git**
-  - The dirty-worktree archive dialog now lets you discard uncommitted changes or ask the agent to clean up and request archiving.
-  - Run Git commit, push, pull, and pull with rebase from the command palette using the active terminal, task workspace, or project; each command shows its target directory.
-- **Transcript**
-  - New file and folder attachments retain their originals in the transcript even when an agent edits or deletes its working copies.
-  - Summary paragraphs starting with “Put simply: ” appear bold and larger, making the takeaway easier to spot.
-  - Task transcripts show “Sending prompt…” until the provider accepts the prompt, with working time starting at acceptance and preparation progress still shown.
-  - **Transcript:** Find-in-transcript searches the full retained history, including tool output that has not been downloaded. Tasks open with their full session so saved permissions and provider settings stay accurate. Paged history shows a muted loading spinner and preserves your position. Turn navigation represents all retained visible prompts and jumps directly to unloaded turns. Paging retains messages at page boundaries, including final responses. Task navigation keeps the current screen visible for up to 100 ms while the destination loads, then switches immediately when ready or shows loading feedback.
-- **Panels**
-  - Background processes now show active processes first and at most five exited processes in the dropdown and tab, with an “Exited processes” heading in the tab.
-  - When reading a Markdown file in the right panel, click a link to another Markdown file to open it in a new tab there.
-- **Terminals**
-  - Use the command palette from a focused terminal to go to its primary `.git` checkout root, return to the previous checkout visited through these commands, or go to an existing checkout of the default branch.
-  - Copy the focused terminal’s retained history and current screen as plain text with “Terminal: Copy scrollback” in the command palette.
-  - Use each terminal’s actions menu to split panes, move a pane out, or unsplit the whole group while keeping shells and running commands alive.
-  - Press Cmd+Shift+Enter while a right-panel terminal has focus to maximize the panel or restore its previous size.
-  - Press Cmd+F (Ctrl+F on Windows and Linux) in a terminal to search its scrollback and jump between matches.
-- **Navigation**
-  - Use “Search worktrees…” in the desktop command palette to find a project's worktree, open a recent task, or create a task in that worktree.
-  - Choose whether Go to next unread completion prefers starred projects after unread work is exhausted with “Prefer starred projects when nothing is unread” in General settings, enabled by default.
-  - Switch focused projects directly with “Focus project…” in the command palette while “Unfocus project” remains available.
-- **Settings**
-  - Edit suggested prompts directly beneath their row in Jev → Prompts, with separate Label, Prompt, and Condition fields for composer text, agent instructions, and Jev’s suggestion criteria.
-  - Choose how many recent task transcripts stay in memory under General → Sessions, defaulting to three. Retained tasks receive background transcript updates; older tasks reload when reopened without stopping their agents.
-- Your most-used `@` suggestions now rank first within each project, ahead of suggestion type, with usage remembered across restarts.
-- **Project sync actions:** Use “Sync to remote host...” in the command palette to push committed changes to origin and pull them in a matching project, or “Sync to friend...” to request a Friends sync pairing. Both use the current project or ask you to choose; uncommitted changes are never committed automatically.
-
-### Experiments
-
-- **Boss**
-  - Boss and employee chats now retain access-mode changes before their first message; newly summoned employees inherit the supervisor’s saved access mode, including Full access after a restart.
-  - **Boss:** employee chains paused on approval gates are now resolvable — the Boss view's new Chains section lists every chain, records an explicit approve or reject per required gate, and offers pause, resume, retry, accept handoff, and cancel for the current state. Retries of committed-workspace chains retain the original checkout, including uncommitted work, once its previous employee has released it. Clean descendant repairs by released prerequisite owners can also be retried after the daemon verifies their managed adoption lineage and outcome; ownership or source changes before dispatch still stop the retry.
-  - **Boss:** retrying a paused dependency chain after released prerequisite repairs no longer rejects repairs the Boss admitted under a rotated chat generation or a planning session — the recovery check compares the supervising principal, not the stranded session id, and now names which ownership fact blocked the retry.
-  - **Concurrent writer reload:** Boss no longer wedges on "Boss database changed in another host" when a second daemon shares its data directory: the extra daemon now refuses to start on an already-owned directory, and a conflicted write reloads the committed state so the next operation succeeds.
-  - Boss context now focuses on current work and pending decisions, leaving project catalogs, finished employees, and automation details available on demand.
-  - Ask Counsel to relay instructions to Boss or message an existing task directly. Recommendation cards stay inline in Counsel history, and automatic reviews wait while a recommendation is open or saved for later.
-  - **Counsel flag:** Counsel now has its own opt-in under Settings → Experiments, off by default. It works only while Boss is also enabled; turning Counsel off leaves Boss running on its own, and your Counsel chat and recommendations are still there when you turn it back on.
-  - **Counsel recommendations:** Counsel shows each recommendation as a card at the point in the chat where it was proposed, with the exact Boss message behind a collapsed "Message to Boss" section. After Counsel finishes answering, it may add a fresh recommendation on its own, and an approved instruction is delivered to Boss by Counsel with visible pending/failed/sent status that can be retried.
-  - Opening Counsel leaves the chat idle. Press Enter on an empty composer to ask Counsel to continue.
-  - Counsel has its own chat after the Boss section. Open it with `/counsel` to discuss next steps grounded in recent sessions, revise or defer recommendations, and send an approved instruction to Boss with linked conversation history.
-  - **Boss:** `goddard-agent boss deliverable publish` now returns the stored deliverable record and its `deliverable:<id>` reference, so employees can cite published artifacts in chain results and handoffs.
-  - Cmd+Shift-clicking a sidebar item starts a range from the selected deliverable or task, including both endpoints and the items between them.
-  - Selecting sidebar deliverables with Cmd-click now moves keyboard focus to the selection so archive shortcuts work after using a browser preview.
-  - Boss chat no longer captures Git checkpoints or delays follow-up messages with “Checking for changes”.
-  - Boss, Counsel, and employees keep distinct names so you can tell who is speaking.
-  - **Employee approvals:** The Boss chat now pins an employee's unanswered request — a tool permission, a structured question, or a computer-use approval — to the top of its transcript with the same controls the employee's task shows, so you can answer it inline instead of navigating to the employee's task.
-  - **Boss:** Direct messages resume expired employees, including the latest employee in a chain and assignments whose outcome already closed. When an employee cannot resume, the composer disables direct input and Send, explains why, and offers the current employee when available.
-  - Boss employee groups automatically collapse when all their employees have expired, and reopen when a live employee joins unless you collapsed the group yourself.
-  - **Boss:** retry failed artifact handoffs in the existing local checkout at its current committed source, preserving unrelated work and the original completion gates.
-  - Agents now receive a reminder of the memory guidelines and must explicitly confirm proposed notes before they enter shared memory. Unconfirmed proposals expire.
-  - The Boss's work digest no longer reports an outcome as needing attention when the wait recorded after the evidence explains the pause, matching the Tasks panel — newer evidence and owed reviews still surface.
-  - **Boss:** reopening a completed outcome now stays open — a finished employee chain no longer re-marks it completed on the next pass, and a reopened outcome accepts a new finishing chain.
-  - Boss Tasks now groups resumed outcomes and counts those needing attention based on their current status, even if an earlier attempt was blocked.
-  - Boss Tasks no longer lists an outcome in Blocked when the wait the boss recorded afterward explains the pause, and it surfaces paused chains that stalled on an unhandled error.
-  - Prevent archiving the Boss chat, including with the archive keyboard shortcut. Use `/clear` to reset its conversation.
-  - The Recently viewed tasks modal now omits Boss, Counsel, and employee chats.
-  - **Sidebar archiving:** Tasks and deliverables disappear immediately when archived, retain pending changes across restarts, and offer grouped Undo. Routine saves stay quiet; slow saves and failures appear above the sidebar footer without shifting rows, with Retry and expandable recovery details. Archive confirmations retain the task or deliverable wording and count.
-  - Boss reminders now omit tasks that gained an assignment, waiting reason, or completion while the alert was queued.
-  - **Boss:** "Start now" on a queued employee now continues a task paused by host memory protection instead of hanging on "Starting," and a queued ticket that cannot dispatch yet reports the real wait reason.
-  - Boss Tasks aligns Show more with outcome status indicators, removes trailing attempt-history and follow-up rows, and marks employees awaiting follow-up with a yellow bell.
-  - Boss now saves new chats and queued employees together with their session records in the task database, retaining existing JSON files as migration backups and avoiding full-file rewrites for small coordination updates.
-  - **Boss:** unattended-task reminders now leave deliberately held work alone: a chain parked by its Pause control counts as a recorded wait, while a chain paused by a failed handoff still surfaces with its pause reason. The first reminder also waits an hour of quiet instead of 15 minutes.
-  - Cmd+K task search excludes Boss and employee tasks, including retired employees.
-  - Improve Stop response during native Codex and Claude operations while preserving the stopped turn's history. Stops during Boss or required-plan preparation no longer appear as prompt failures.
-- **Sessions**
-  - **Qa layout:** QA sessions keep chat beside the commit diff, show permission requests, and offer a Commit button to reopen the reviewed changes. Chat, Review, and Terminal state now survive provider startup. QA conversations stay out of the main window's sidebar, including after a review ends. Project QA settings use the shared model picker and initially select your last-used provider and model. QA settings can also use the primary local checkout, restore its original branch afterward, reuse dependency installs, and attach to an existing server URL.
-  - Jev title rewrites are now opt-in in Settings → Jev. When enabled, rewrites use broader task context and keep titles focused on the product goal. Provider updates continue to preserve custom titles.
-- **Git**
-  - **Land progress card:** `/land` progress in the transcript now shares the “Landed” card's look, and a landing that stops on conflicts reports a single line — the conflicted files stay in the conflict dialog and the working tree instead of listing in the transcript.
-  - The Git panel now shows a single base lane after landing, without leaving HEAD orange or offset from the rest of the shared history.
-  - **Landing queue:** See `/land` queue position in desktop, web, and mobile, and cancel a landing before it starts. `/land` and `merge submit` share each repository’s queue; duplicate requests attach to existing jobs, and reconnecting checks status without submitting again. Desktop `/land` uses one transcript element for progress and results, retaining conflict details when resolution continues in chat. You can keep the desktop Git panel open while a landing is in progress.
-  - Open Git as a right-panel tab from the Git button in the top bar.
-- Dependency chains can retry from verified committed repairs in their original workspace while preserving ownership and recovery checks.
-- **Rush this:** Turn on “Rush this” from a sidebar task’s right-click menu or choose “Rush current task” in the command palette to enable fast service where available, briefly interrupting and resuming active work. Rushed tasks appear in a dedicated sidebar group above Pinned. Input requests and finished tasks open the task’s usual conversation and controls in a modal when another task is selected. Queued prompts and active goals continue without opening the modal. Click outside or press Escape to dismiss without responding. The modal keeps its width when the right panel is open behind it.
-
-### Fixed
 
 - **Sessions**
   - Rewinding a task cancels older background change checks and prevents their late results from attaching to replacement turns.
