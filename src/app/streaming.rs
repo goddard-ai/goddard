@@ -651,8 +651,27 @@ impl Waku {
                     return true;
                 }
                 runtime.last_driver_error = None;
+                let mut first_workspace_use = None;
                 if let Some(session) = self.state.session_mut(session_id) {
                     if session.active_turn_id().is_some() {
+                        if !session.incognito
+                            && !session.is_side_chat()
+                            && session.turns.last().is_some_and(|turn| {
+                                turn.turn_count == 1 && !turn.provider_turn_started
+                            })
+                        {
+                            let workspace = match &session.workspace {
+                                SessionWorkspace::Worktree {
+                                    base_branch,
+                                    borrowed: false,
+                                    ..
+                                } => SessionWorkspace::NewWorktree {
+                                    base_branch: base_branch.clone(),
+                                },
+                                workspace => workspace.clone(),
+                            };
+                            first_workspace_use = Some((session.project_id, workspace));
+                        }
                         // Covers submissions and the optimistic pursuit turn
                         // a `/goal` began: the provider's start confirms it.
                         session.mark_active_turn_provider_started();
@@ -680,6 +699,9 @@ impl Waku {
                         session.status = SessionStatus::Working;
                         self.state.mark_session_dirty(session_id);
                     }
+                }
+                if let Some((project_id, workspace)) = first_workspace_use {
+                    self.state.remember_workspace(project_id, &workspace);
                 }
             }
             DriverEvent::TurnCancelled => {

@@ -398,6 +398,7 @@ impl Waku {
             self.request_session_project_switch(session_id, project_id, cx);
             return;
         }
+        let project_changed = self.workspace_subject().1 != Some(project_id);
         let source = self.composer_draft_key();
         // The composing draft follows the pick — retargeted outright, or
         // collapsed into the draft the destination already holds once the
@@ -436,6 +437,16 @@ impl Waku {
             // control: the untargeted draft follows the choice.
             self.big_picture.new_task_project = Some(project_id);
             self.sync_big_picture_draft(cx);
+        }
+        if project_changed && let Some(destination_id) = self.retargetable_draft() {
+            let workspace = self.workspace_for_project_draft(project_id);
+            if self.state.sessions.iter().any(|session| {
+                session.id == destination_id
+                    && session.project_id == project_id
+                    && session.workspace != workspace
+            }) {
+                self.select_workspace_for(destination_id, workspace, cx);
+            }
         }
         self.move_composer_draft_after_project_change(source, cx);
         if let Some(draft_id) = collapse_draft {

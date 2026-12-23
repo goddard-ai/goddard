@@ -1,0 +1,1 @@
+- The New Task workspace selector now restores the selected project’s last-used workspace when you switch projects.

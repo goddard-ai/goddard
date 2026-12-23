@@ -321,15 +321,6 @@ impl Waku {
             let Some(session_id) = self.ensure_workspace_subject_session(cx) else {
                 return false;
             };
-            let Some(project_id) = self
-                .state
-                .sessions
-                .iter()
-                .find(|session| session.id == session_id)
-                .map(|session| session.project_id)
-            else {
-                return false;
-            };
             let changed = self.state.session_mut(session_id).is_some_and(|session| {
                 let SessionWorkspace::NewWorktree { base_branch } = &mut session.workspace else {
                     return false;
@@ -341,12 +332,6 @@ impl Waku {
                 true
             });
             if changed {
-                self.state.remember_workspace(
-                    project_id,
-                    &SessionWorkspace::NewWorktree {
-                        base_branch: Some(branch),
-                    },
-                );
                 self.save();
                 if self.state.selected_session == Some(session_id) {
                     self.sync_git_panel_workspace(cx);
@@ -632,7 +617,6 @@ impl Waku {
                         // branch the worktree had been switched onto.
                         if let Some(base) = reset_base {
                             let mut base_changed = false;
-                            let mut project_id = None;
                             for session_id in [waku.state.selected_session, subject_session_id]
                                 .into_iter()
                                 .flatten()
@@ -646,21 +630,12 @@ impl Waku {
                                     } = &mut session.workspace
                                     && worktree_path == &path
                                 {
-                                    project_id = Some(session.project_id);
                                     *branch = None;
                                     *base_branch = Some(base.clone());
                                     base_changed = true;
                                 }
                             }
                             if base_changed {
-                                if let Some(project_id) = project_id {
-                                    waku.state.remember_workspace(
-                                        project_id,
-                                        &SessionWorkspace::NewWorktree {
-                                            base_branch: Some(base),
-                                        },
-                                    );
-                                }
                                 waku.save();
                             }
                         }

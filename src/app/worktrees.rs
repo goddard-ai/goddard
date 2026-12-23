@@ -404,7 +404,7 @@ impl Waku {
                         // binds the worktree, and anything else leaves it for
                         // removal.
                         let applied = waku.state.session_mut(session_id).is_some_and(|session| {
-                            if session.has_started() {
+                            if session.has_started() || session.project_id != project_id {
                                 return false;
                             }
                             session.workspace = SessionWorkspace::Worktree {
@@ -420,10 +420,6 @@ impl Waku {
                         if !applied {
                             waku.remove_draft_worktree(created.path, cx);
                         } else {
-                            waku.state.remember_workspace(
-                                project_id,
-                                &SessionWorkspace::NewWorktree { base_branch: None },
-                            );
                             if let Some(path) = replaced {
                                 waku.remove_draft_worktree(path, cx);
                             }

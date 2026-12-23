@@ -3427,7 +3427,7 @@ impl PersistedState {
         true
     }
 
-    /// Records the workspace mode chosen for a draft in `project_id`; the
+    /// Records the workspace mode used to start a task in `project_id`; the
     /// project's next fresh task reopens with it. A materialized `Worktree`
     /// is the result of a choice, not a choice, so it is never stored. A
     /// picked base branch lands in `project_worktree_bases`, where choosing

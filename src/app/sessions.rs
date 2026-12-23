@@ -363,21 +363,6 @@ fn new_task_environment(
     }
 }
 
-/// The workspace a planned worktree keeps when its draft retargets to
-/// another project: the mode choice rides along, but the picked base
-/// branch belongs to the old repository — it reopens at the destination's
-/// remembered default, and a project with no repository of its own falls
-/// back to the ordinary checkout.
-fn retargeted_workspace(has_repository: bool, remembered_base: Option<String>) -> SessionWorkspace {
-    if has_repository {
-        SessionWorkspace::NewWorktree {
-            base_branch: remembered_base,
-        }
-    } else {
-        SessionWorkspace::Local
-    }
-}
-
 /// Whether picking `mode` must pause on the one-time Full access
 /// confirmation. A no-op re-pick of the already-active mode skips it — the
 /// gate is on the change, not the menu item.
@@ -2708,33 +2693,21 @@ impl Waku {
         });
     }
 
+    pub(super) fn workspace_for_project_draft(&self, project_id: Uuid) -> SessionWorkspace {
+        if self.project_workspace_confirmed_non_git(project_id) {
+            SessionWorkspace::Local
+        } else {
+            self.state.workspace_for_new_session(project_id)
+        }
+    }
+
     /// Moves an unstarted session to another project — the composer project
     /// picker's retarget, where the draft the user was typing into follows
     /// the pick instead of leaving a second "New task" row behind. The
     /// claim points it at the destination's daemon ahead of the first
     /// prompt.
     pub(super) fn retarget_draft_session(&mut self, session_id: Uuid, project_id: Uuid) {
-        // A destination the probe proved holds no repository cannot host
-        // the worktree a draft was planning.
-        let project_gitless = self.project_workspace_confirmed_non_git(project_id);
-        let workspace = match self
-            .state
-            .sessions
-            .iter()
-            .find(|session| session.id == session_id)
-            .map(|session| &session.workspace)
-        {
-            Some(SessionWorkspace::NewWorktree { .. }) => Some(retargeted_workspace(
-                !project_gitless
-                    && self
-                        .state
-                        .projects
-                        .iter()
-                        .any(|project| project.id == project_id && !project.is_projectless()),
-                self.state.remembered_base_branch(project_id),
-            )),
-            _ => None,
-        };
+        let workspace = self.workspace_for_project_draft(project_id);
         // A pick that carries a temporary chat's draft elsewhere retires
         // its incognito flag with the chat's destination — the draft
         // arrives as an ordinary one.
@@ -2744,9 +2717,7 @@ impl Waku {
                 session.incognito = false;
             }
             session.project_id = project_id;
-            if let Some(workspace) = workspace {
-                session.workspace = workspace;
-            }
+            session.workspace = workspace;
         }
         self.daemons
             .claim_session(session_id, self.daemons.project_owner(project_id));
@@ -2915,7 +2886,6 @@ impl Waku {
             _ => None,
         };
         let changed = session.workspace != workspace;
-        self.state.remember_workspace(project_id, &workspace);
         if changed && let Some(session) = self.state.session_mut(session_id) {
             session.workspace = workspace;
         }
@@ -8987,21 +8957,6 @@ mod tests {
             navigation.remembered_new_task(&[draft], current_project_id, |_| false),
             None
         );
-    }
-
-    #[test]
-    fn retargeted_workspace_reopens_the_base_branch_pick_in_the_new_project() {
-        assert_eq!(
-            retargeted_workspace(true, Some("main".to_owned())),
-            SessionWorkspace::NewWorktree {
-                base_branch: Some("main".to_owned())
-            }
-        );
-        assert_eq!(
-            retargeted_workspace(true, None),
-            SessionWorkspace::NewWorktree { base_branch: None }
-        );
-        assert_eq!(retargeted_workspace(false, None), SessionWorkspace::Local);
     }
 
     #[test]

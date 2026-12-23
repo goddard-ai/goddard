@@ -9640,6 +9640,54 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn new_task_project_switch_restores_each_projects_last_workspace(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_env, dir) = isolated_env();
+        let local = Project::from_path(dir.join("local"));
+        let isolated = Project::from_path(dir.join("isolated"));
+        let draft = AgentSession::new(local.id, ProviderKind::Codex);
+        let daemon = FakeDaemon::start(
+            dir,
+            local.clone(),
+            vec![draft.clone()],
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.state.projects = vec![local.clone(), isolated.clone()];
+            waku.state.sessions = vec![draft.clone()];
+            waku.state.selected_session = Some(draft.id);
+            waku.state.selected_project = Some(local.id);
+            waku.state.default_workspace = waku_client::persistence::DefaultWorkspace::LastUsed;
+            let worktree = SessionWorkspace::NewWorktree {
+                base_branch: Some("develop".into()),
+            };
+            waku.state
+                .remember_workspace(local.id, &SessionWorkspace::Local);
+            waku.state.remember_workspace(isolated.id, &worktree);
+
+            waku.select_project_from_composer(isolated.id, window, cx);
+            assert_eq!(waku.workspace_subject(), (Some(draft.id), Some(isolated.id)));
+            assert_eq!(waku.workspace_subject_workspace(), Some(worktree.clone()));
+            waku.select_project_from_composer(local.id, window, cx);
+            assert_eq!(
+                waku.workspace_subject_workspace(),
+                Some(SessionWorkspace::Local)
+            );
+            waku.select_project_from_composer(isolated.id, window, cx);
+
+            // Exploring a different option without starting the task leaves
+            // the project's last-used workspace intact.
+            waku.select_workspace_for(draft.id, SessionWorkspace::Local, cx);
+            waku.select_project_from_composer(local.id, window, cx);
+            waku.select_project_from_composer(isolated.id, window, cx);
+            assert_eq!(waku.workspace_subject_workspace(), Some(worktree));
+        });
+    }
+
+    #[gpui::test]
     fn cold_task_open_uses_a_page_with_saved_settings(cx: &mut gpui::TestAppContext) {
         let (_env, dir) = isolated_env();
         let project = Project::from_path(dir.clone());
