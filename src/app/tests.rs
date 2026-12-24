@@ -14396,7 +14396,7 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
-    fn boss_chat_and_sidebar_open_the_same_deliverable(cx: &mut gpui::TestAppContext) {
+    fn boss_chat_keyboard_reply_and_deliverable_navigation(cx: &mut gpui::TestAppContext) {
         use waku_client::DaemonKey;
         use waku_protocol::boss_chat::{Appearance, Event, EventContent};
         let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
@@ -14411,6 +14411,17 @@ mod live_employee_approvals {
                             result: waku_client::boss::BossResult::Session {
                                 session: Box::new(session.clone()),
                                 project: Box::new(project.clone()),
+                            },
+                        },
+                    })
+                }
+                Command::Boss { operation: waku_client::boss::BossOperation::SubmitChatPrompt { .. } } => {
+                    Some(ResponseOutcome::Ok {
+                        payload: ResponsePayload::Boss {
+                            result: waku_client::boss::BossResult::ChatRouting {
+                                routing: waku_protocol::boss_chat::Routing::Routed {
+                                    request_id: Uuid::new_v4(),
+                                },
                             },
                         },
                     })
@@ -14471,6 +14482,57 @@ mod live_employee_approvals {
         });
         vcx.simulate_keystrokes("enter");
         wait_for(vcx, &view, |waku| waku.live_deliverable_page() == Some((DaemonKey::Local, id)));
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.navigate_back_action(&super::super::NavigateBack, window, cx);
+        });
+        wait_for(vcx, &view, |waku| {
+            waku.live_deliverable_page().is_none() && waku.state.selected_session == Some(ids.boss)
+        });
+
+        update_app(vcx, &view, |waku, _, cx| {
+            crate::input::init(cx);
+            crate::input::install_composer_enter_swap(true, cx);
+            waku.state.selected_project = Some(ids.project.id);
+            assert!(waku.composer_mounted());
+            cx.notify();
+        });
+        for dismiss in [true, false] {
+            update_app(vcx, &view, |waku, window, cx| {
+                let focus = waku.transcript_control_focus(format!("boss-reply-{event_id}"), cx);
+                window.focus(&focus, cx);
+            });
+            vcx.simulate_keystrokes("enter");
+            wait_for(vcx, &view, |waku| {
+                waku.boss_ui.reply_drafts.get(&DaemonKey::Local).is_some_and(|(target, _)| {
+                    target.event_id == event_id && target.appearance_id == event_id
+                })
+            });
+            if dismiss {
+                vcx.run_until_parked();
+                update_app(vcx, &view, |waku, window, cx| {
+                    let focus = waku.transcript_control_focus("dismiss-boss-reply", cx);
+                    window.focus(&focus, cx);
+                });
+                vcx.simulate_keystrokes("enter");
+                wait_for(vcx, &view, |waku| !waku.boss_ui.reply_drafts.contains_key(&DaemonKey::Local));
+            }
+        }
+        vcx.simulate_input("Status?");
+        vcx.simulate_keystrokes("enter");
+        wait_for(vcx, &view, |_| {
+            daemon.commands_for(Uuid::nil()).iter().any(|command| matches!(
+                command,
+                Command::Boss {
+                    operation: waku_client::boss::BossOperation::SubmitChatPrompt { prompt, presentation: Some(presentation), .. }
+                } if prompt.text == "Status?" && prompt.reply_to == Some(event_id)
+                    && prompt.reply_appearance == Some(event_id)
+                    && presentation.boss_reply == Some(waku_protocol::boss_chat::ReplyTarget {
+                        event_id,
+                        appearance_id: event_id,
+                    })
+            ))
+        });
+
         std::fs::remove_dir_all(root).unwrap();
     }
 

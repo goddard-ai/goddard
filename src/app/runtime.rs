@@ -7773,6 +7773,14 @@ impl Waku {
         mut submission: ComposerSubmission,
         cx: &mut Context<Self>,
     ) {
+        if !submission.hidden
+            && let Some(key) = self.state.sessions.iter()
+                .find(|session| session.id == session_id)
+                .and_then(|session| self.boss_chat_key_for(session))
+        {
+            self.submit_routed_boss_chat(key, session_id, submission, cx);
+            return;
+        }
         let session_id = self.resolve_boss_chat_session(session_id);
         if submission.boss_reply.is_some() {
             self.enqueue_follow_up_submission(session_id, submission, cx);
