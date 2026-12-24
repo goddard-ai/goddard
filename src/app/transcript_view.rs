@@ -6001,7 +6001,8 @@ impl Waku {
         let id = format!("boss-chat-deliverable-{appearance}");
         let focus = self.transcript_control_focus(id.clone(), cx);
         let card = div()
-            .id(SharedString::from(id))
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id.clone())
             .track_focus(&focus)
             .tab_index(0)
             .w_full()

@@ -6691,6 +6691,7 @@ impl Waku {
             .id(SharedString::from(format!(
                 "deliverable-{key:?}-{deliverable_id}"
             )))
+            .debug_selector(move || format!("deliverable-{key:?}-{deliverable_id}"))
             .group(group_name.clone())
             .w_full()
             .min_w_0()
