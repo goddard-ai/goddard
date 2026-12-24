@@ -1,5 +1,61 @@
 use super::*;
 
+/// Give projectless research the same verified worktree base as research in a
+/// user project. Only an empty tree is committed in the daemon's Boss workspace.
+fn ensure_projectless_assistant_base(workspace: &Path) -> anyhow::Result<String> {
+    const BASE: &str = "refs/heads/assistant-base";
+    let repo = match git2::Repository::open_ext(
+        workspace,
+        git2::RepositoryOpenFlags::NO_SEARCH,
+        std::iter::empty::<&Path>(),
+    ) {
+        Ok(repo) => repo,
+        Err(error) if error.code() == git2::ErrorCode::NotFound => {
+            let mut options = git2::RepositoryInitOptions::new();
+            options.no_reinit(true).external_template(false).initial_head("assistant-base");
+            git2::Repository::init_opts(workspace, &options)?
+        }
+        Err(error) => return Err(error.into()),
+    };
+    anyhow::ensure!(
+        !repo.is_bare() && !repo.is_worktree()
+            && repo.workdir().is_some_and(|workdir| workdir == workspace),
+        "Boss Assistant base must be in the daemon workspace"
+    );
+    let revision = match repo.find_reference(BASE) {
+        Ok(reference) => reference.peel_to_commit()?.id(),
+        Err(error) if error.code() == git2::ErrorCode::NotFound
+            && repo.find_reference("HEAD")?.symbolic_target()? == Some(BASE) =>
+        {
+            let signature = git2::Signature::now("Goddard", "workspace@goddard.invalid")?;
+            let tree = repo.find_tree(repo.treebuilder(None)?.write()?)?;
+            repo.commit(Some(BASE), &signature, &signature, "Initialize Assistant workspace", &tree, &[])?
+        }
+        Err(error) => return Err(error.into()),
+    };
+    anyhow::ensure!(
+        repo.find_commit(revision)?.tree()?.is_empty(),
+        "Boss Assistant base must be empty"
+    );
+    Ok(revision.to_string())
+}
+
+#[cfg(test)]
+#[test]
+fn projectless_assistant_base_is_empty_and_reused() {
+    let root = std::env::temp_dir().join(format!("boss-assistant-base-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let root = dunce::canonicalize(root).unwrap();
+    std::fs::write(root.join("private-note"), "do not include in employee workspace").unwrap();
+
+    let revision = ensure_projectless_assistant_base(&root).unwrap();
+    assert_eq!(ensure_projectless_assistant_base(&root).unwrap(), revision);
+    let checkout = crate::worktree::create(&root, None, Some(&revision), false, &[]).unwrap();
+    assert_eq!(crate::worktree::verify_employee_checkout(&root, &checkout.path, &checkout.name).unwrap(), revision);
+    assert!(!checkout.path.join("private-note").exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 impl WakuBackend {
     // ---- Summon queue: admission, dispatch, recovery ----
 
@@ -1780,6 +1836,17 @@ impl WakuBackend {
         } else {
             None
         };
+        let mut base_branch = base_branch;
+        if assistant && base_branch.is_none()
+            && self.boss.document().chat_requests.iter().any(|request| {
+                request.coordinator_session == Some(supervisor) && request.project_id.is_none()
+            })
+        {
+            let owned = dunce::canonicalize(self.boss.owned_workspace()?)?;
+            if dunce::canonicalize(&project).is_ok_and(|requested| owned == requested) {
+                base_branch = Some(ensure_projectless_assistant_base(&owned)?);
+            }
+        }
         let ticket = waku_protocol::boss::SummonTicket {
             require_verification: required,
             checks: Vec::new(),
