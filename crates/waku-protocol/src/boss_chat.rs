@@ -129,6 +129,9 @@ pub struct Appearance {
     pub group_id: Uuid,
     pub repeated_context: bool,
     pub priority_after: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub priority_before: Option<Uuid>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -139,6 +142,13 @@ pub struct ReplyTarget {
     pub appearance_id: Uuid,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "BossChatReadPosition")]
+pub struct ChatReadPosition {
+    pub first_unread: Option<Uuid>,
+}
+
 /// The first and last conversation appearances at least partly in view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -146,4 +156,7 @@ pub struct ReplyTarget {
 pub struct ChatViewport {
     pub first: Uuid,
     pub last: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub read_position: Option<ChatReadPosition>,
 }

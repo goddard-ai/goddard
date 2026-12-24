@@ -2619,6 +2619,7 @@ fn boss_state(
         chat_requests: Vec::new(),
         chat_events: Vec::new(),
         chat_appearances: Vec::new(),
+        chat_read_position: None,
         counsel: Default::default(),
         require_verified_employees: true,
         employee_prompt_controls: Default::default(),

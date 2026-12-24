@@ -563,7 +563,13 @@ impl Waku {
             });
             appearances.next().map(|first| {
                 let last = appearances.next_back().unwrap_or(first);
-                waku_protocol::boss_chat::ChatViewport { first, last }
+                waku_protocol::boss_chat::ChatViewport {
+                    first,
+                    last,
+                    read_position: Some(waku_protocol::boss_chat::ChatReadPosition {
+                        first_unread: reader.desired,
+                    }),
+                }
             })
         };
         let reading_changed = opening || moved || reader.revision != Some(revision);
@@ -646,7 +652,13 @@ impl Waku {
         let previous_rows = (update_marker && old_marker != desired).then(|| rows.clone());
         let anchor = rows.get(logical.item_ix).copied();
         drop(rows);
-        self.send_boss_chat_viewport(visible.map(|viewport| (key, viewport)), cx);
+        let visible = visible.map(|mut viewport| {
+            viewport.read_position = Some(waku_protocol::boss_chat::ChatReadPosition {
+                first_unread: desired,
+            });
+            (key, viewport)
+        });
+        self.send_boss_chat_viewport(visible, cx);
         self.boss_ui.chat_reading.session = Some(session_id);
         self.boss_ui.chat_reading.revision = Some(revision);
         self.boss_ui.chat_reading.top = top;
@@ -755,10 +767,16 @@ impl Waku {
                 rows.push(TranscriptRowKind::BossChatContext(appearance.id));
             }
         }
+        let repeated_anchors: HashSet<_> = state.chat_appearances.iter()
+            .filter(|row| row.repeated_context && positions.contains_key(&row.group_id))
+            .map(|row| row.id)
+            .collect();
         for appearance in &state.chat_appearances {
             if appearance.repeated_context
                 && positions.contains_key(&appearance.group_id)
-                && appearance.priority_after.is_some_and(|anchor| positions.contains_key(&anchor))
+                && appearance.priority_after.or(appearance.priority_before).is_some_and(|anchor| {
+                    positions.contains_key(&anchor) || repeated_anchors.contains(&anchor)
+                })
             {
                 positions.insert(appearance.id, rows.len());
                 rows.push(TranscriptRowKind::BossChatContext(appearance.id));
@@ -785,15 +803,20 @@ impl Waku {
                 parents.insert(row.id, anchor);
             }
         }
-        let mut children = HashMap::<Uuid, Vec<TranscriptRowKind>>::new();
+        let mut after = HashMap::<Uuid, Vec<TranscriptRowKind>>::new();
+        let mut before = HashMap::<Uuid, Vec<TranscriptRowKind>>::new();
         let mut moved = HashSet::new();
         for appearance in &state.chat_appearances {
-            let Some(parent) = parents.get(&appearance.id).filter(|id| positions.contains_key(id)) else {
+            let edge = appearance.priority_before
+                .filter(|_| !replies.contains(&appearance.id))
+                .map(|parent| (parent, &mut before))
+                .or_else(|| parents.get(&appearance.id).copied().map(|parent| (parent, &mut after)));
+            let Some((parent, children)) = edge.filter(|(parent, _)| positions.contains_key(parent)) else {
                 continue;
             };
             if let Some(index) = positions.get(&appearance.id) {
                 moved.insert(appearance.id);
-                children.entry(*parent).or_default().push(rows[*index]);
+                children.entry(parent).or_default().push(rows[*index]);
             }
         }
         if moved.is_empty() {
@@ -808,8 +831,14 @@ impl Waku {
             }
             pending.push(row);
             while let Some(row) = pending.pop() {
+                let id = row_id(row);
+                if let Some(priorities) = id.and_then(|id| before.remove(&id)) {
+                    pending.push(row);
+                    pending.extend(priorities.into_iter().rev());
+                    continue;
+                }
                 rows.push(row);
-                if let Some(replies) = row_id(row).and_then(|id| children.remove(&id)) {
+                if let Some(replies) = id.and_then(|id| after.remove(&id)) {
                     pending.extend(replies.into_iter().rev());
                 }
             }

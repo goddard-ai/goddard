@@ -50,6 +50,7 @@ export type { BossChatEvent } from "./BossChatEvent";
 export type { BossChatEventContent } from "./BossChatEventContent";
 export type { BossChatIntent } from "./BossChatIntent";
 export type { BossChatPrompt } from "./BossChatPrompt";
+export type { BossChatReadPosition } from "./BossChatReadPosition";
 export type { BossChatReplyTarget } from "./BossChatReplyTarget";
 export type { BossChatRequest } from "./BossChatRequest";
 export type { BossChatRequestStatus } from "./BossChatRequestStatus";

@@ -2297,6 +2297,9 @@ pub struct BossState {
     pub chat_events: Vec<crate::boss_chat::Event>,
     #[serde(default)]
     pub chat_appearances: Vec<crate::boss_chat::Appearance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub chat_read_position: Option<crate::boss_chat::ChatReadPosition>,
     /// Only a human can change the minimum for future employee admissions.
     #[serde(default = "default_true")]
     pub require_verified_employees: bool,
