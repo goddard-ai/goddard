@@ -2385,6 +2385,35 @@ impl WakuBackend {
         let expiry = employee.expiry.as_ref();
         let interrupted = expiry.is_some_and(|expiry| expiry.reports());
         let blocked = employee.blocker.is_some() || failed || interrupted;
+        let launch_failed = matches!(settle, waku_protocol::boss::EmployeeSettle::LaunchFailed);
+        let failed_without_blocker = (failed
+            || expiry.is_some_and(|expiry| expiry.cause == waku_protocol::boss::ExpiryCause::Failed))
+            && employee.blocker.is_none()
+            && expiry.is_none_or(|expiry| expiry.pending_question.is_none());
+        if !employee.cancelled
+            && (launch_failed || failed_without_blocker)
+            && matches!(assignment_finish, crate::boss::AssignmentFinish::Quiet)
+        {
+            let text = if launch_failed {
+                employee.blocker.as_ref().map_or_else(
+                    || format!("{} could not start.", employee.job_title),
+                    |reason| format!("{} could not start. {reason}", employee.job_title),
+                )
+            } else {
+                format!("{} ended before it could finish.", employee.job_title)
+            };
+            if let Some(post_message) = self.boss.record_chat_employee_failure(
+                session_id,
+                id,
+                employee.expired_at,
+                text.clone(),
+            )? {
+                if post_message {
+                    self.post_boss_chat_message(actor_events_target, id, MessageRole::Assistant, text, None)?;
+                }
+                return self.boss.completion_report_delivered(id);
+            }
+        }
         if !employee.cancelled && employee.work_goal == EmployeeGoal::Assistant && !blocked {
             if let Some(prompt) = employee
                 .ticket
