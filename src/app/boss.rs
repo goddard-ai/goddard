@@ -694,6 +694,7 @@ pub(super) struct BossChatReading {
     pub opening_landing: Option<Uuid>,
     pub top: usize,
     pub wheel: Option<Instant>,
+    pub scrollbar_input_revision: u64,
     pub source_rows: RefCell<HashMap<Uuid, TranscriptRowKind>>,
     pub indexed_state: Option<(DaemonKey, u64)>,
     pub appearances: HashMap<Uuid, usize>,

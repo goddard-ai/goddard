@@ -14537,6 +14537,96 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_chat_scrollbar_reviews_events_but_automatic_positioning_does_not(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use waku_client::DaemonKey;
+        use waku_protocol::boss_chat::{Appearance, Event, EventContent, Request, RequestStatus};
+
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let request_id = Uuid::new_v4();
+        let other_project = Uuid::new_v4();
+        let events: Vec<_> = (0..30)
+            .map(|index| Event {
+                id: Uuid::new_v4(),
+                request_id,
+                created_at: index,
+                project_id: Some(if index % 2 == 0 { ids.project.id } else { other_project }),
+                task_id: Some(ids.first),
+                outcome_id: None,
+                parent_id: None,
+                content: match index % 3 {
+                    0 => EventContent::Outcome { text: format!("Outcome {index}") },
+                    1 => EventContent::Answer { text: format!("Answer {index}") },
+                    _ => EventContent::Blocker { text: format!("Decision {index}"), urgent: true },
+                },
+            })
+            .collect();
+        let first = events[0].id;
+        {
+            let mut state = daemon.boss.lock();
+            state.chat_requests.push(Request {
+                id: request_id,
+                project_id: Some(ids.project.id),
+                version: 1,
+                status: RequestStatus::Active,
+                boss_sessions: vec![ids.first],
+                coordinator_session: Some(ids.first),
+                coordinator_turns: Default::default(),
+                delegated_prompts: Default::default(),
+                unconfirmed_turns: Default::default(),
+                current_employees_from: 0,
+                employees: Vec::new(),
+            });
+            state.chat_appearances = events.iter().map(|event| Appearance {
+                id: event.id,
+                event_id: event.id,
+                group_id: event.id,
+                repeated_context: false,
+                priority_after: None,
+                priority_before: None,
+            }).collect();
+            state.chat_events = events;
+            state.revision += 1;
+        }
+        update_app(vcx, &view, |waku, _, cx| waku.refresh_boss_states(cx));
+        wait_for(vcx, &view, |waku| {
+            waku.boss_ui.states.get(&DaemonKey::Local)
+                .is_some_and(|state| state.chat_events.len() == 30)
+        });
+        vcx.run_until_parked();
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.update_boss_chat_reading(cx);
+            assert_eq!(waku.boss_ui.chat_reading.marker, Some(first));
+            waku.pin_transcript_for_disclosure();
+            waku.active_transcript_rows().scroll_to(ListOffset {
+                item_ix: 6,
+                offset_in_item: Pixels::ZERO,
+            });
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.update_boss_chat_reading(cx);
+            assert_eq!(waku.boss_ui.chat_reading.desired, Some(first));
+            assert!(waku.state.boss_chat_seen_events.is_empty());
+        });
+
+        let viewport = read_app(vcx, &view, |waku| waku.active_transcript_rows().viewport_bounds());
+        vcx.simulate_click(
+            point(viewport.right() - px(4.0), viewport.top() + viewport.size.height * 0.75),
+            gpui::Modifiers::none(),
+        );
+        vcx.run_until_parked();
+        update_app(vcx, &view, |waku, _, cx| {
+            assert_ne!(waku.transcript_scrollbar.input_revision(), 0);
+            waku.update_boss_chat_reading(cx);
+            assert!(waku.state.boss_chat_seen_events.iter().any(|event| *event != first));
+            assert_eq!(waku.boss_ui.chat_reading.desired, Some(first));
+        });
+    }
+
+    #[gpui::test]
     fn boss_chat_surfaces_coordinator_and_employee_approvals(cx: &mut gpui::TestAppContext) {
         use waku_protocol::boss_chat::{Request, RequestStatus};
         let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);

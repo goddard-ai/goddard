@@ -546,7 +546,11 @@ impl Waku {
         let wheel_range = self.transcript_wheel_top.get()
             .filter(|(stamp, _, _)| Some(*stamp) == wheel)
             .map(|(_, first, last)| first..last);
-        let moved = !opening && wheel != reader.wheel && wheel_range.is_some();
+        let scrollbar_input_revision = self.transcript_scrollbar.input_revision();
+        let wheel_moved = wheel != reader.wheel && wheel_range.is_some();
+        let scrollbar_moved = scrollbar_input_revision != reader.scrollbar_input_revision
+            && logical.item_ix < list.item_count();
+        let moved = !opening && (wheel_moved || scrollbar_moved);
         let top = if logical.item_ix >= list.item_count() {
             wheel_range.as_ref().map_or(logical.item_ix, |range| range.start)
         } else {
@@ -581,6 +585,7 @@ impl Waku {
         let old_marker = reader.marker;
         if !reading_changed && reader.desired == old_marker && reader.opening_landing.is_none() {
             self.boss_ui.chat_reading.top = top;
+            self.boss_ui.chat_reading.scrollbar_input_revision = scrollbar_input_revision;
             self.send_boss_chat_viewport(visible.map(|viewport| (key, viewport)), cx);
             return;
         }
@@ -668,6 +673,7 @@ impl Waku {
         self.boss_ui.chat_reading.revision = Some(revision);
         self.boss_ui.chat_reading.top = top;
         self.boss_ui.chat_reading.wheel = wheel;
+        self.boss_ui.chat_reading.scrollbar_input_revision = scrollbar_input_revision;
         self.boss_ui.chat_reading.desired = desired;
         self.boss_ui.chat_reading.opening_landing = opening_landing;
         let mut changed = false;

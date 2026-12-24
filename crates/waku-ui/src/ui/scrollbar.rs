@@ -39,6 +39,7 @@ pub struct ScrollbarState {
     /// While dragging: the pointer's offset inside the thumb, in pixels.
     grab_offset: Cell<Option<f32>>,
     hovered: Cell<bool>,
+    input_revision: Cell<u64>,
     /// When the content last moved, which starts the hold-then-fade timer.
     last_scroll: Cell<Option<Instant>>,
     /// Offset at the previous paint, to notice movement.
@@ -57,6 +58,19 @@ impl ScrollbarState {
     /// tracks its own scroll intent has no other way to hear about a drag.
     pub fn is_grabbed(&self) -> bool {
         self.grab_offset.get().is_some()
+    }
+
+    /// Changes when the user moves the content using the vertical track or thumb.
+    pub fn input_revision(&self) -> u64 {
+        self.input_revision.get()
+    }
+
+    fn scroll_from_input(&self, list: &impl Scrollable, offset: Pixels, maximum: Pixels) {
+        let offset = offset.clamp(Pixels::ZERO, maximum);
+        if offset != list.scrolled() {
+            self.input_revision.set(self.input_revision.get().wrapping_add(1));
+        }
+        list.scroll_to(offset);
     }
 
     /// True while the pointer is over the track or a drag is in progress.
@@ -240,10 +254,6 @@ impl Scrollable for Box<dyn Scrollable> {
     fn scroll_to(&self, offset: Pixels) {
         (**self).scroll_to(offset);
     }
-}
-
-fn scroll_to(surface: &impl Scrollable, offset: Pixels, max_offset: Pixels) {
-    surface.scroll_to(offset.clamp(Pixels::ZERO, max_offset));
 }
 
 /// One in-flight wake for the end of the reveal hold. If the content keeps
@@ -459,7 +469,7 @@ where
                         // begins dragging from its middle.
                         let half = geometry.thumb.size.height / 2.0;
                         state.grab_offset.set(Some(f32::from(half)));
-                        scroll_to(
+                        state.scroll_from_input(
                             &list,
                             offset_for_thumb_top(track.top(), event.position.y - half, &geometry),
                             geometry.max_offset,
@@ -479,7 +489,7 @@ where
                     let Some(grab) = state.grab_offset.get() else {
                         return;
                     };
-                    scroll_to(
+                    state.scroll_from_input(
                         &list,
                         offset_for_thumb_top(track.top(), event.position.y - px(grab), &geometry),
                         geometry.max_offset,
