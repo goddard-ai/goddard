@@ -14396,6 +14396,85 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_chat_and_sidebar_open_the_same_deliverable(cx: &mut gpui::TestAppContext) {
+        use waku_client::DaemonKey;
+        use waku_protocol::boss_chat::{Appearance, Event, EventContent};
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let session = daemon.sessions.lock().iter().find(|session| session.id == ids.boss)
+            .unwrap().clone();
+        let project = ids.project.clone();
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            match command {
+                Command::Boss { operation: waku_client::boss::BossOperation::Open { .. } } => {
+                    Some(ResponseOutcome::Ok {
+                        payload: ResponsePayload::Boss {
+                            result: waku_client::boss::BossResult::Session {
+                                session: Box::new(session.clone()),
+                                project: Box::new(project.clone()),
+                            },
+                        },
+                    })
+                }
+                _ => None,
+            }
+        }));
+        let id = Uuid::new_v4();
+        let event_id = Uuid::new_v4();
+        let root = std::env::temp_dir().join(format!("boss-chat-deliverable-{id}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("report.md");
+        std::fs::write(&path, "Boss Chat delivery fixture").unwrap();
+        {
+            let mut state = daemon.boss.lock();
+            let mut deliverable = boss_deliverable(id, unix_time(), None);
+            deliverable.path = path.to_string_lossy().into_owned();
+            state.deliverables.push(deliverable);
+            state.chat_events.push(Event {
+                id: event_id,
+                request_id: Uuid::new_v4(),
+                created_at: unix_time().saturating_mul(1000),
+                project_id: Some(ids.project.id),
+                task_id: None,
+                outcome_id: None,
+                parent_id: None,
+                content: EventContent::Deliverable { deliverable_id: id },
+            });
+            state.chat_appearances.push(Appearance {
+                id: event_id,
+                event_id,
+                group_id: event_id,
+                repeated_context: false,
+                priority_after: None,
+                priority_before: None,
+            });
+            state.revision += 1;
+        }
+        update_app(vcx, &view, |waku, _, cx| waku.refresh_boss_states(cx));
+        wait_for(vcx, &view, |waku| {
+            waku.boss_ui.states.get(&DaemonKey::Local)
+                .is_some_and(|state| state.chat_events.iter().any(|event| event.id == event_id))
+        });
+
+        click(vcx, selector(format!("boss-chat-deliverable-{event_id}")));
+        wait_for(vcx, &view, |waku| waku.live_deliverable_page() == Some((DaemonKey::Local, id)));
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.navigate_back_action(&super::super::NavigateBack, window, cx);
+        });
+        wait_for(vcx, &view, |waku| {
+            waku.live_deliverable_page().is_none() && waku.state.selected_session == Some(ids.boss)
+        });
+
+        assert!(card_painted(vcx, selector(format!("deliverable-Local-{id}"))));
+        update_app(vcx, &view, |waku, window, cx| {
+            let menu = waku.menu_handle(format!("deliverable-Local-{id}"), cx);
+            window.focus(menu.trigger_focus_handle(), cx);
+        });
+        vcx.simulate_keystrokes("enter");
+        wait_for(vcx, &view, |waku| waku.live_deliverable_page() == Some((DaemonKey::Local, id)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[gpui::test]
     fn boss_chat_surfaces_coordinator_and_employee_approvals(cx: &mut gpui::TestAppContext) {
         use waku_protocol::boss_chat::{Request, RequestStatus};
         let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
