@@ -2289,6 +2289,12 @@ pub struct BossRotationStatus {
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct BossState {
+    #[serde(default)]
+    pub chat_prompts: Vec<crate::boss_chat::Prompt>,
+    #[serde(default)]
+    pub chat_requests: Vec<crate::boss_chat::Request>,
+    #[serde(default)]
+    pub chat_events: Vec<crate::boss_chat::Event>,
     /// Only a human can change the minimum for future employee admissions.
     #[serde(default = "default_true")]
     pub require_verified_employees: bool,

@@ -1,0 +1,85 @@
+//! Conversation records independent of the provider sessions that handle them.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+use uuid::Uuid;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "BossChatPrompt")]
+pub struct Prompt {
+    pub id: Uuid,
+    pub text: String,
+    pub submitted_at: u64,
+    pub project_id: Option<Uuid>,
+    pub reply_to: Option<Uuid>,
+    pub reply_appearance: Option<Uuid>,
+    pub routing: Routing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(rename = "BossChatRouting")]
+pub enum Routing {
+    Pending,
+    Retry { message: String },
+    Routed { request_id: Uuid },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "BossChatRequest")]
+pub struct Request {
+    // The originating prompt ID also names the provisional request.
+    pub id: Uuid,
+    pub project_id: Option<Uuid>,
+    pub version: u64,
+    pub status: RequestStatus,
+    pub boss_sessions: Vec<Uuid>,
+    pub employees: Vec<Uuid>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "BossChatRequestStatus")]
+pub enum RequestStatus {
+    Received,
+    Active,
+    Blocked,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "BossChatEvent")]
+pub struct Event {
+    /// Stable ID supplied by the producer and reused on retry.
+    pub id: Uuid,
+    pub created_at: u64,
+    pub request_id: Uuid,
+    pub parent_id: Option<Uuid>,
+    pub project_id: Option<Uuid>,
+    pub task_id: Option<Uuid>,
+    pub outcome_id: Option<Uuid>,
+    pub content: EventContent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(rename = "BossChatEventContent")]
+pub enum EventContent {
+    Answer { text: String },
+    Blocker { text: String, urgent: bool },
+    Outcome { text: String },
+    Deliverable { deliverable_id: Uuid },
+}

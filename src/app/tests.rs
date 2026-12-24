@@ -2614,6 +2614,9 @@ fn boss_state(
     deliverables: Vec<waku_client::boss::BossDeliverable>,
 ) -> waku_client::boss::BossState {
     waku_client::boss::BossState {
+        chat_prompts: Vec::new(),
+        chat_requests: Vec::new(),
+        chat_events: Vec::new(),
         counsel: Default::default(),
         require_verified_employees: true,
         employee_prompt_controls: Default::default(),

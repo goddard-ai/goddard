@@ -13112,6 +13112,9 @@ mod tests {
 
     fn deliverable_state(updated_at: u64, viewed_at: Option<u64>) -> BossState {
         BossState {
+            chat_prompts: Vec::new(),
+            chat_requests: Vec::new(),
+            chat_events: Vec::new(),
             counsel: Default::default(),
             require_verified_employees: true,
             employee_prompt_controls: Default::default(),
@@ -14935,6 +14938,9 @@ mod tests {
 
     fn boss_state_for_queue_test() -> BossState {
         BossState {
+            chat_prompts: Vec::new(),
+            chat_requests: Vec::new(),
+            chat_events: Vec::new(),
             counsel: Default::default(),
             require_verified_employees: true,
             employee_prompt_controls: Default::default(),
