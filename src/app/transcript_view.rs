@@ -2496,7 +2496,7 @@ impl Waku {
                 .child(div().flex_1().h(hairline()).bg(theme.border_subtle))
                 .into_any_element(),
             TranscriptRowKind::BossChatDeliverable(index) => {
-                self.render_chat_deliverable(index, &theme, cx)
+                self.render_chat_deliverable(index, None, &theme, cx)
             }
             TranscriptRowKind::BossHistory(..)
             | TranscriptRowKind::BossHistoryBoundary(_)
@@ -5830,6 +5830,11 @@ impl Waku {
             .and_then(|&index| state.chat_events.get(index))
             .filter(|event| event.id == id)
         {
+            if matches!(kind, TranscriptRowKind::BossChatContext(_))
+                && matches!(event.content, waku_protocol::boss_chat::EventContent::Deliverable { .. })
+            {
+                return None;
+            }
             return self.boss_chat_context_label(state, event.project_id, event.outcome_id, event.task_id);
         }
         let prompt = state.chat_prompts.get(*reader.prompts.get(&id)?)?;
@@ -5882,23 +5887,42 @@ impl Waku {
         else {
             return div().into_any_element();
         };
-        let text = state.chat_prompts.iter().find(|prompt| prompt.id == row.event_id)
-            .map(|prompt| prompt.text.as_str())
-            .or_else(|| {
-                let event = state.chat_events.iter().find(|event| event.id == row.event_id)?;
-                match &event.content {
-                    EventContent::Answer { text } | EventContent::Outcome { text }
-                    | EventContent::Blocker { text, .. } => Some(text.as_str()),
-                    EventContent::Deliverable { deliverable_id } => state.deliverables.iter()
-                        .find(|item| item.id == *deliverable_id).map(|item| item.name.as_str()),
-                }
-            });
-        let Some(text) = text else { return div().into_any_element(); };
-        let reply = self.boss_reply_button_for(row.event_id, row.id, text, theme, cx);
+        let reader = &self.boss_ui.chat_reading;
+        let event = reader.events.get(&row.event_id)
+            .and_then(|&index| state.chat_events.get(index).map(|event| (index, event)));
+        if let Some((index, event)) = event
+            && matches!(event.content, EventContent::Deliverable { .. })
+        {
+            return self.render_chat_deliverable(index, Some(id), theme, cx);
+        }
+        let prompt = reader.prompts.get(&row.event_id)
+            .and_then(|&index| state.chat_prompts.get(index));
+        let (role, text, created_at) = if let Some(prompt) = prompt {
+            (MessageRole::User, prompt.text.as_str(), prompt.submitted_at / 1000)
+        } else if let Some((_, event)) = event {
+            let text = match &event.content {
+                EventContent::Answer { text } | EventContent::Outcome { text }
+                | EventContent::Blocker { text, .. } => text,
+                EventContent::Deliverable { .. } => unreachable!(),
+            };
+            (MessageRole::Assistant, text.as_str(), event.created_at)
+        } else {
+            return div().into_any_element();
+        };
+        let mut message = Message::new(role, text);
+        message.id = id;
+        message.created_at = created_at;
+        let reply = self.boss_reply_button_for(row.event_id, id, text, theme, cx);
+        let footer = render_message_footer(
+            theme, &message, created_at, text.to_owned().into(),
+            self.copied_message_feedback.contains_key(&id), false,
+            format!("boss-context-{id}").into(), true, false,
+            None, None, None, reply, cx.entity().downgrade(),
+        );
         div()
             .w_full().min_w_0().py(px(4.0)).flex().flex_col()
             .child(div().text_color(theme.text_secondary).whitespace_normal().child(text.to_owned()))
-            .children(reply)
+            .child(footer)
             .into_any_element()
     }
 
@@ -5906,6 +5930,7 @@ impl Waku {
     fn render_chat_deliverable(
         &self,
         index: usize,
+        appearance: Option<Uuid>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -5931,7 +5956,8 @@ impl Waku {
             right_panel::file_icon_for_path(&deliverable.path)
         };
         let context = self.boss_chat_context_label(state, event.project_id, event.outcome_id, event.task_id);
-        let id = format!("boss-chat-deliverable-{}", event.id);
+        let appearance = appearance.unwrap_or(event.id);
+        let id = format!("boss-chat-deliverable-{appearance}");
         let focus = self.transcript_control_focus(id.clone(), cx);
         let card = div()
             .id(SharedString::from(id))
@@ -5962,9 +5988,9 @@ impl Waku {
                     }),
             )
             .into_any_element();
-        let reply = self.boss_reply_button(event.id, &deliverable.name, theme, cx);
+        let reply = self.boss_reply_button_for(event.id, appearance, &deliverable.name, theme, cx);
         let copy_text = deliverable.name.clone();
-        let copy_id = format!("boss-chat-copy-deliverable-{}", event.id);
+        let copy_id = format!("boss-chat-copy-deliverable-{appearance}");
         let copy_focus = self.transcript_control_focus(copy_id.clone(), cx);
         let copy = div()
             .id(SharedString::from(copy_id))
