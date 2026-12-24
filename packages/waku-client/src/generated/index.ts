@@ -48,6 +48,7 @@ export type { BasePushState } from "./BasePushState";
 export type { BossChatAppearance } from "./BossChatAppearance";
 export type { BossChatEvent } from "./BossChatEvent";
 export type { BossChatEventContent } from "./BossChatEventContent";
+export type { BossChatIntent } from "./BossChatIntent";
 export type { BossChatPrompt } from "./BossChatPrompt";
 export type { BossChatReplyTarget } from "./BossChatReplyTarget";
 export type { BossChatRequest } from "./BossChatRequest";

@@ -3461,6 +3461,9 @@ pub struct BossFile {
     deny_unknown_fields
 )]
 pub enum BossOperation {
+    RouteChatPrompt {
+        prompt: crate::boss_chat::Prompt,
+    },
     ChatViewport {
         viewport: Option<crate::boss_chat::ChatViewport>,
     },
@@ -4223,6 +4226,7 @@ pub struct BossTaskHandoff {
     rename_all_fields = "camelCase"
 )]
 pub enum BossResult {
+    ChatRouting { routing: crate::boss_chat::Routing },
     DuoDelegated {
         request_id: Uuid,
         boss_session_id: Uuid,

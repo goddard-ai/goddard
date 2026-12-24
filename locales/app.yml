@@ -1104,6 +1104,8 @@ experiments.integrations_description:
   en: A Settings → Integrations page for connecting official remote MCP servers — Linear, GitHub, Notion, Stripe, and more — once, and delivering them to every enabled agent through Goddard's local proxy.
 experiments.needs_eval_backend:
   en: Runs on an eval-capable inference provider — none is configured.
+experiments.boss_needs_jev:
+  en: Configure Jev before enabling Boss Chat.
 experiments.open_jev_settings:
   en: Open Decision models settings
 experiments.phase_routing_title:

@@ -8020,24 +8020,22 @@ impl Waku {
         let description = tr!(experiment.description_key);
         let matched = search.matched(&title, &description)?;
         let enabled = experiment.enabled;
+        let backend_missing = self.state.eval.as_ref()
+            .is_none_or(|eval| !eval.ready(&self.state.inference));
+        let boss_requires_eval = experiment.id == "boss-experiment-toggle";
+        let requires_setup = boss_requires_eval && backend_missing;
         let set = experiment.set;
         let toggle = toggle_switch(
             experiment.id,
             enabled,
-            false,
+            !enabled && requires_setup,
             theme,
             cx,
             move |this, _, cx| set(this, !enabled, cx),
         );
         // The hint reads the local daemon's eval document — the one the Jev
         // page edits — so its fix button repairs exactly the state it shows.
-        let eval_hint = experiment.eval_backed
-            && enabled
-            && self
-                .state
-                .eval
-                .as_ref()
-                .is_none_or(|eval| !eval.ready(&self.state.inference));
+        let eval_hint = requires_setup || (experiment.eval_backed && enabled && backend_missing);
         Some(
             div()
                 .min_h(px(66.0))
@@ -8075,7 +8073,11 @@ impl Waku {
                                     .text_size(sp(12.0))
                                     .line_height(sp(16.0))
                                     .text_color(theme.text_secondary)
-                                    .child(tr!("experiments.needs_eval_backend")),
+                                    .child(if requires_setup {
+                                        tr!("experiments.boss_needs_jev")
+                                    } else {
+                                        tr!("experiments.needs_eval_backend")
+                                    }),
                             )
                             .child(settings_button(
                                 format!("{}-open-jev-settings", experiment.id),
@@ -8567,6 +8569,9 @@ impl Waku {
     }
 
     fn set_boss_experiment_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if enabled && self.state.eval.as_ref().is_none_or(|eval| !eval.ready(&self.state.inference)) {
+            return;
+        }
         self.state.boss_experiment_enabled = enabled;
         self.sync_duo_enabled(cx);
         if !enabled {

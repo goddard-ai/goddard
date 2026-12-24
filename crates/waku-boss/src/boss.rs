@@ -4735,6 +4735,7 @@ impl BossService {
                 Ok(BossResult::Saved)
             }
             BossOperation::Duo { .. }
+            | BossOperation::RouteChatPrompt { .. }
             | BossOperation::ResourceStatus
             | BossOperation::ClearResourceLock { .. }
             | BossOperation::Counsel { .. }
