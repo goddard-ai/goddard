@@ -8554,6 +8554,7 @@ impl Waku {
             TranscriptRowKind::BossHistory(..)
             | TranscriptRowKind::BossHistoryBoundary(_)
             | TranscriptRowKind::BossChatDeliverable(_)
+            | TranscriptRowKind::BossUnreadDivider(_)
             | TranscriptRowKind::HistoryBoundary
             | TranscriptRowKind::FutureBoundary
             // The queued card lives only on the selected employee's own

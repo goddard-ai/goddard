@@ -1,6 +1,29 @@
 use super::*;
 use waku_client::persistence::ToolCallVisibility;
 
+const BOSS_DIVIDER_BUFFER: f32 = 24.0;
+pub(super) const BOSS_DIVIDER_HEIGHT: f32 = 24.0;
+
+fn boss_divider_offscreen(
+    (top, bottom): (Pixels, Pixels),
+    viewport_top: Pixels,
+    viewport_bottom: Pixels,
+) -> bool {
+    let buffer = px(BOSS_DIVIDER_BUFFER);
+    bottom <= viewport_top - buffer || top >= viewport_bottom + buffer
+}
+
+#[cfg(test)]
+#[test]
+fn boss_divider_stays_put_near_either_viewport_edge() {
+    let offscreen = |top, bottom| boss_divider_offscreen((px(top), px(bottom)), px(100.0), px(500.0));
+    assert!(!offscreen(53.0, 77.0));
+    assert!(offscreen(52.0, 76.0));
+    assert!(!offscreen(523.0, 547.0));
+    assert!(offscreen(524.0, 548.0));
+    assert!(!offscreen(110.0, 134.0));
+}
+
 pub(super) fn display_message_content(message: &Message) -> String {
     const OPEN: &str = "<boss-session-rotation>";
     const CLOSE: &str = "</boss-session-rotation>";
@@ -157,7 +180,7 @@ impl Waku {
         let boss_revision = self.transcript_boss_chat_key()
             .and_then(|key| self.boss_ui.states.get(&key))
             .map_or(0, |state| state.revision);
-        let revision = mix(revision, boss_revision);
+        let revision = mix_turn_id(mix(revision, boss_revision), self.boss_ui.chat_reading.marker);
         // The queued card's presence lives in `boss_ui`, not the session —
         // a ticket entering or leaving `Queued` must move the fingerprint
         // or the tail row would appear and drop without a refold.
@@ -336,6 +359,14 @@ impl Waku {
             {
                 self.splice_boss_chat_deliverables(&mut rows, session, state);
                 self.place_boss_chat_replies(&mut rows, session, state);
+                if self.boss_ui.chat_reading.session == Some(session.id)
+                    && let Some(marker) = self.boss_ui.chat_reading.marker
+                    && let Some(index) = rows.iter().position(|row| {
+                        self.boss_transcript_event_id(session, *row, state) == Some(marker)
+                    })
+                {
+                    rows.insert(index, TranscriptRowKind::BossUnreadDivider(marker));
+                }
             }
             return rows;
         }
@@ -430,6 +461,152 @@ impl Waku {
             rows.push(row);
         }
         rows.extend(additions.map(|(_, row)| row));
+    }
+
+    fn boss_transcript_event_id(
+        &self,
+        session: &AgentSession,
+        row: TranscriptRowKind,
+        state: &waku_protocol::boss::BossState,
+    ) -> Option<Uuid> {
+        match row {
+            TranscriptRowKind::Message(index) => session.messages.get(index).map(|message| message.id),
+            TranscriptRowKind::BossHistory(id, BossHistoryRow::Message(index)) => self
+                .boss_history_session(id)
+                .and_then(|history| history.session.messages.get(index))
+                .map(|message| message.id),
+            TranscriptRowKind::BossChatDeliverable(index) => state.chat_events.get(index).map(|event| event.id),
+            _ => None,
+        }
+    }
+
+    pub(super) fn update_boss_chat_reading(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.transcript_boss_chat_key() else {
+            self.boss_ui.chat_reading = Default::default();
+            return;
+        };
+        let Some(session) = self.transcript_session() else { return; };
+        let Some(state) = self.boss_ui.states.get(&key) else { return; };
+        let session_id = session.id;
+        let revision = state.revision;
+        let list = self.active_transcript_rows().clone();
+        let viewport = list.viewport_bounds();
+        if viewport.size.height <= Pixels::ZERO {
+            return;
+        }
+        let logical = list.logical_scroll_top();
+        let wheel = self.transcript_last_wheel_scroll.get();
+        let reader = &self.boss_ui.chat_reading;
+        let opening = reader.session != Some(session_id);
+        let wheel_top = self.transcript_wheel_top.get()
+            .filter(|(stamp, _)| Some(*stamp) == wheel)
+            .map(|(_, top)| top);
+        let moved = !opening && wheel != reader.wheel && wheel_top.is_some();
+        let top = if logical.item_ix >= list.item_count() {
+            wheel_top.unwrap_or(logical.item_ix)
+        } else {
+            logical.item_ix
+        };
+        let reading_changed = opening || moved || reader.revision != Some(revision);
+        let old_marker = reader.marker;
+        if !reading_changed && reader.desired == old_marker {
+            self.boss_ui.chat_reading.top = top;
+            return;
+        }
+        let rows = self.transcript_row_kinds.borrow();
+        let incoming: HashSet<_> = if reading_changed {
+            state.chat_events.iter().map(|event| event.id).collect()
+        } else {
+            HashSet::new()
+        };
+        let crossed: Vec<_> = if moved && top > reader.top {
+            (reader.top.min(rows.len())..top.min(rows.len()))
+                .filter_map(|index| self.boss_transcript_event_id(session, rows[index], state))
+                .filter(|id| incoming.contains(id))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let desired = if reading_changed {
+            let replied: HashSet<_> = state.chat_prompts.iter().filter_map(|prompt| prompt.reply_to).collect();
+            let crossed: HashSet<_> = crossed.iter().copied().collect();
+            state.chat_appearances.iter()
+                .find(|row| !row.repeated_context
+                    && !self.state.boss_chat_seen_events.contains(&row.event_id)
+                    && !crossed.contains(&row.event_id)
+                    && !replied.contains(&row.event_id)
+                    && incoming.contains(&row.event_id))
+                .map(|row| row.event_id)
+        } else {
+            reader.desired
+        };
+        let locate = |id| rows.iter().position(|row| {
+            self.boss_transcript_event_id(session, *row, state) == Some(id)
+        });
+        let desired_index = desired.and_then(locate);
+        let marker_index = old_marker.and_then(|id| {
+            rows.iter().position(|row| *row == TranscriptRowKind::BossUnreadDivider(id))
+        });
+        let offscreen = |index: Option<usize>, proposed: bool| {
+            let Some(index) = index else { return true; };
+            if let Some(bounds) = list.bounds_for_item(index) {
+                let range = if proposed {
+                    (bounds.top() - px(BOSS_DIVIDER_HEIGHT), bounds.top())
+                } else {
+                    (bounds.top(), bounds.bottom())
+                };
+                return boss_divider_offscreen(range, viewport.top(), viewport.bottom());
+            }
+            // A virtual row beyond the measured range could still enter the
+            // viewport during this layout. Above the first visible row, its
+            // lower edge is bounded by the visible row's scrolled-off part.
+            index < logical.item_ix
+                && logical.item_ix < list.item_count()
+                && logical.offset_in_item >= px(BOSS_DIVIDER_BUFFER)
+        };
+        let update_marker = opening
+            || (desired != old_marker
+                && offscreen(marker_index, false)
+                && offscreen(desired_index, true));
+        let previous_rows = (update_marker && old_marker != desired).then(|| rows.clone());
+        let anchor = rows.get(logical.item_ix).copied();
+        drop(rows);
+        self.boss_ui.chat_reading.session = Some(session_id);
+        self.boss_ui.chat_reading.revision = Some(revision);
+        self.boss_ui.chat_reading.top = top;
+        self.boss_ui.chat_reading.wheel = wheel;
+        self.boss_ui.chat_reading.desired = desired;
+        let mut changed = false;
+        for event in crossed {
+            changed |= self.state.boss_chat_seen_events.insert(event);
+        }
+        if changed {
+            let _ = self.store.defer_app_state(&self.state);
+        }
+        if let Some(previous_rows) = previous_rows {
+            self.boss_ui.chat_reading.marker = desired;
+            self.splice_transcript_rows_after_visibility_change(&previous_rows);
+            if opening
+                && !self.transcript_landing.as_ref().is_some_and(|(_, landing)| {
+                    matches!(landing, TranscriptLanding::MatchReveal(_))
+                })
+                && let Some(index) = desired_index
+            {
+                self.pin_transcript_for_disclosure();
+                self.active_transcript_rows().scroll_to(ListOffset {
+                    item_ix: index.saturating_sub(1),
+                    offset_in_item: Pixels::ZERO,
+                });
+            } else if let Some(anchor) = anchor
+                && let Some(index) = self.transcript_row_kinds.borrow().iter().position(|row| *row == anchor)
+            {
+                self.active_transcript_rows().scroll_to(ListOffset {
+                    item_ix: index,
+                    offset_in_item: logical.offset_in_item,
+                });
+            }
+            cx.notify();
+        }
     }
 
     fn place_boss_chat_replies(
@@ -921,6 +1098,7 @@ impl Waku {
     /// which is the only reason to override the position the reader left it
     /// at.
     pub(super) fn apply_transcript_landing(&mut self, attention: bool, cx: &mut Context<Self>) {
+        self.boss_ui.chat_reading = Default::default();
         let Some(session_id) = self.transcript_session_id() else {
             return;
         };
@@ -1306,6 +1484,7 @@ pub(super) enum TranscriptRowKind {
     BossHistory(Uuid, BossHistoryRow),
     BossHistoryBoundary(Uuid),
     BossChatDeliverable(usize),
+    BossUnreadDivider(Uuid),
     /// The top edge of a bounded transcript window: older entries exist on
     /// the daemon but have not been paged in. Renders as a quiet load row;
     /// scrolling to it fetches the previous window.
@@ -1469,6 +1648,7 @@ impl BossHistoryRow {
             TranscriptRowKind::BossHistory(..)
             | TranscriptRowKind::BossHistoryBoundary(_)
             | TranscriptRowKind::BossChatDeliverable(_)
+            | TranscriptRowKind::BossUnreadDivider(_)
             | TranscriptRowKind::HistoryBoundary
             | TranscriptRowKind::FutureBoundary
             | TranscriptRowKind::PendingPrompt(_)
@@ -2787,6 +2967,7 @@ fn response_footer_message_index_from_rows(
         | TranscriptRowKind::BossHistory(..)
         | TranscriptRowKind::BossHistoryBoundary(_)
         | TranscriptRowKind::BossChatDeliverable(_)
+        | TranscriptRowKind::BossUnreadDivider(_)
         | TranscriptRowKind::HistoryBoundary
         | TranscriptRowKind::FutureBoundary
         | TranscriptRowKind::PendingPrompt(_)
@@ -2810,6 +2991,7 @@ fn response_footer_message_index_from_rows(
             | TranscriptRowKind::BossHistory(..)
             | TranscriptRowKind::BossHistoryBoundary(_)
             | TranscriptRowKind::BossChatDeliverable(_)
+            | TranscriptRowKind::BossUnreadDivider(_)
             | TranscriptRowKind::HistoryBoundary
             | TranscriptRowKind::FutureBoundary
             | TranscriptRowKind::PendingPrompt(_)
@@ -2842,6 +3024,7 @@ fn turn_answer_start(session: &AgentSession, turn_rows: &[TranscriptRowKind]) ->
         | TranscriptRowKind::BossHistory(..)
         | TranscriptRowKind::BossHistoryBoundary(_)
         | TranscriptRowKind::BossChatDeliverable(_)
+        | TranscriptRowKind::BossUnreadDivider(_)
         | TranscriptRowKind::HistoryBoundary
         | TranscriptRowKind::FutureBoundary
         | TranscriptRowKind::PendingPrompt(_)
@@ -2917,6 +3100,7 @@ pub(super) fn row_turn_id(session: &AgentSession, row: TranscriptRowKind) -> Opt
         | TranscriptRowKind::BossHistory(..)
         | TranscriptRowKind::BossHistoryBoundary(_)
         | TranscriptRowKind::BossChatDeliverable(_)
+        | TranscriptRowKind::BossUnreadDivider(_)
         | TranscriptRowKind::HistoryBoundary
         | TranscriptRowKind::FutureBoundary
         | TranscriptRowKind::PendingPrompt(_)
@@ -2941,6 +3125,7 @@ pub(super) fn response_row_turn_id(session: &AgentSession, row: TranscriptRowKin
         | TranscriptRowKind::BossHistory(..)
         | TranscriptRowKind::BossHistoryBoundary(_)
         | TranscriptRowKind::BossChatDeliverable(_)
+        | TranscriptRowKind::BossUnreadDivider(_)
         | TranscriptRowKind::HistoryBoundary
         | TranscriptRowKind::FutureBoundary
         | TranscriptRowKind::PendingPrompt(_)
