@@ -4,7 +4,7 @@ use anyhow::{Context, ensure};
 use uuid::Uuid;
 use waku_protocol::boss::{BossEmployee, BossState};
 use waku_protocol::boss_chat::{
-    Appearance, Event, EventContent, Prompt, Request, RequestStatus, Routing,
+    Appearance, ChatViewport, Event, EventContent, Prompt, Request, RequestStatus, Routing,
 };
 
 use crate::BossService;
@@ -208,6 +208,7 @@ impl BossService {
                 report_id,
                 finished_at.unwrap_or_default().saturating_mul(1000),
                 EventContent::Outcome { text },
+                None,
             )
             .map(|_| ())
         })
@@ -235,6 +236,7 @@ impl BossService {
         finished_at: Option<u64>,
         text: String,
     ) -> anyhow::Result<()> {
+        let viewport = *self.chat_viewport.lock();
         self.update(|state| {
             let Some(prompt) = state
                 .chat_prompts
@@ -258,7 +260,7 @@ impl BossService {
                 outcome_id: None,
                 content: EventContent::Answer { text },
             };
-            insert_event(state, event, None)?;
+            insert_event(state, event, viewport)?;
             let request = state
                 .chat_requests
                 .iter_mut()
@@ -303,6 +305,7 @@ pub(crate) fn record_employee_event(
     event_id: Uuid,
     created_at: u64,
     content: EventContent,
+    viewport: Option<ChatViewport>,
 ) -> anyhow::Result<bool> {
     let Some(request) = state
         .chat_requests
@@ -328,7 +331,7 @@ pub(crate) fn record_employee_event(
         outcome_id,
         content,
     };
-    insert_event(state, event, None)?;
+    insert_event(state, event, viewport)?;
     Ok(true)
 }
 
@@ -365,13 +368,6 @@ fn insert_event(
     place_event(state, &event, viewport);
     state.chat_events.push(event);
     Ok(())
-}
-
-/// IDs of the first and last rows at least partially visible to the reader.
-#[derive(Clone, Copy, Debug)]
-pub struct ChatViewport {
-    pub first: Uuid,
-    pub last: Uuid,
 }
 
 fn original_appearance(event_id: Uuid) -> Appearance {
@@ -515,6 +511,32 @@ mod tests {
                 session,
             )
             .unwrap();
+        let visible = Uuid::new_v4();
+        service
+            .record_live_chat_prompt(
+                Prompt {
+                    id: visible,
+                    text: "Another request".into(),
+                    submitted_at: 100,
+                    project_id: None,
+                    reply_to: None,
+                    reply_appearance: None,
+                    routing: Routing::Pending,
+                },
+                session,
+            )
+            .unwrap();
+        service
+            .handle(
+                None,
+                waku_protocol::boss::BossOperation::ChatViewport {
+                    viewport: Some(ChatViewport {
+                        first: visible,
+                        last: visible,
+                    }),
+                },
+            )
+            .unwrap();
         let record = |service: &BossService| {
             service
                 .record_chat_answer(report, prompt_id, employee, Some(2), "In RELEASE.md".into())
@@ -546,8 +568,12 @@ mod tests {
             )
             .unwrap();
         let state = service.document();
-        assert_eq!(state.chat_requests.len(), 1);
-        assert_eq!(state.chat_appearances[2].event_id, reply);
+        assert_eq!(state.chat_requests.len(), 2);
+        assert_eq!(state.chat_appearances[1].event_id, visible);
+        assert_eq!(state.chat_appearances[2].event_id, prompt_id);
+        assert!(state.chat_appearances[2].repeated_context);
+        assert_eq!(state.chat_appearances[3].priority_after, Some(visible));
+        assert_eq!(state.chat_appearances[4].event_id, reply);
         assert_eq!(state.chat_requests[0].employees, [employee]);
         assert_eq!(state.chat_events.len(), 1);
         let answer = &state.chat_events[0];
@@ -555,7 +581,7 @@ mod tests {
         assert_eq!(answer.parent_id, Some(prompt_id));
         assert_eq!(answer.project_id, Some(project));
         assert_eq!(answer.task_id, Some(employee));
-        assert_eq!(state.chat_appearances[1].event_id, report);
+        assert_eq!(state.chat_appearances[3].event_id, report);
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
     }

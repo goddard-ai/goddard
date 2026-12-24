@@ -53,6 +53,7 @@ export type { BossChatReplyTarget } from "./BossChatReplyTarget";
 export type { BossChatRequest } from "./BossChatRequest";
 export type { BossChatRequestStatus } from "./BossChatRequestStatus";
 export type { BossChatRouting } from "./BossChatRouting";
+export type { BossChatViewport } from "./BossChatViewport";
 export type { BossDeliverable } from "./BossDeliverable";
 export type { BossEmployee } from "./BossEmployee";
 export type { BossFile } from "./BossFile";

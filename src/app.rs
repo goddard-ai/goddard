@@ -4446,7 +4446,7 @@ pub struct Waku {
     /// so the changed-files diff preview waits for scroll quiet before opening
     /// or retargeting.
     transcript_last_wheel_scroll: Rc<Cell<Option<Instant>>>,
-    transcript_wheel_top: Rc<Cell<Option<(Instant, usize)>>>,
+    transcript_wheel_top: Rc<Cell<Option<(Instant, usize, usize)>>>,
     /// The scroll position each session held when the reader left it, so
     /// back/forward history can restore where the transcript was instead of
     /// picking a fresh landing.
@@ -6577,7 +6577,7 @@ impl Waku {
                 transcript_tail_recheck.set(true);
                 let now = Instant::now();
                 transcript_last_wheel_scroll.set(Some(now));
-                transcript_wheel_top.set(Some((now, event.visible_range.start)));
+                transcript_wheel_top.set(Some((now, event.visible_range.start, event.visible_range.end)));
                 window.refresh();
             }
         });
@@ -6593,7 +6593,7 @@ impl Waku {
                 transcript_tail_recheck.set(true);
                 let now = Instant::now();
                 transcript_last_wheel_scroll.set(Some(now));
-                transcript_wheel_top.set(Some((now, event.visible_range.start)));
+                transcript_wheel_top.set(Some((now, event.visible_range.start, event.visible_range.end)));
                 window.refresh();
             }
         });

@@ -693,11 +693,14 @@ pub(super) struct BossChatReading {
     pub desired: Option<Uuid>,
     pub top: usize,
     pub wheel: Option<Instant>,
+    pub appearances: HashMap<Uuid, usize>,
 }
 
 pub(super) struct BossUi {
     pub states: HashMap<DaemonKey, BossState>,
     pub(super) chat_reading: BossChatReading,
+    pub(super) chat_viewport_sent: Option<(DaemonKey, waku_protocol::boss_chat::ChatViewport)>,
+    pub(super) chat_viewport_in_flight: bool,
     pub(super) reply_drafts: HashMap<DaemonKey, (waku_protocol::boss_chat::ReplyTarget, String)>,
     /// Recommendation ids whose "Message to Boss" disclosure is expanded —
     /// view state only, the cards live inline in transcript rows.
@@ -946,6 +949,8 @@ impl Default for BossUi {
         Self {
             states: HashMap::new(),
             chat_reading: BossChatReading::default(),
+            chat_viewport_sent: None,
+            chat_viewport_in_flight: false,
             reply_drafts: HashMap::new(),
             counsel_review_expanded: HashMap::new(),
             pin_rows: HashMap::new(),
@@ -2634,6 +2639,39 @@ impl Waku {
             self.save();
             cx.notify();
         }
+    }
+
+    pub(super) fn send_boss_chat_viewport(
+        &mut self,
+        next: Option<(DaemonKey, waku_protocol::boss_chat::ChatViewport)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.boss_ui.chat_viewport_in_flight || self.boss_ui.chat_viewport_sent == next {
+            return;
+        }
+        let previous = self.boss_ui.chat_viewport_sent;
+        let Some((key, _)) = previous.or(next) else { return; };
+        let send = next.filter(|(next_key, _)| *next_key == key);
+        let Some(client) = self.daemons.supervisor(key).map(|daemon| daemon.client()) else {
+            self.boss_ui.chat_viewport_sent = None;
+            return;
+        };
+        self.boss_ui.chat_viewport_sent = send;
+        self.boss_ui.chat_viewport_in_flight = true;
+        cx.spawn(async move |this, cx| {
+            let _ = cx.background_executor().spawn(async move {
+                client.request(
+                    Uuid::nil(), Uuid::nil(),
+                    waku_client::Command::Boss { operation: BossOperation::ChatViewport {
+                        viewport: send.map(|(_, viewport)| viewport),
+                    }},
+                )
+            }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.boss_ui.chat_viewport_in_flight = false;
+                cx.notify();
+            });
+        }).detach();
     }
 
     pub(super) fn boss_request(
