@@ -14431,6 +14431,8 @@ mod live_employee_approvals {
         }));
         let id = Uuid::new_v4();
         let event_id = Uuid::new_v4();
+        let completion = Uuid::new_v4();
+        let request_id = Uuid::new_v4();
         let root = std::env::temp_dir().join(format!("boss-chat-deliverable-{id}"));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("report.md");
@@ -14442,13 +14444,23 @@ mod live_employee_approvals {
             state.deliverables.push(deliverable);
             state.chat_events.push(Event {
                 id: event_id,
-                request_id: Uuid::new_v4(),
+                request_id,
                 created_at: unix_time().saturating_mul(1000),
                 project_id: Some(ids.project.id),
                 task_id: None,
                 outcome_id: None,
                 parent_id: None,
                 content: EventContent::Deliverable { deliverable_id: id },
+            });
+            state.chat_events.push(Event {
+                id: completion,
+                request_id,
+                created_at: unix_time().saturating_mul(1000),
+                project_id: Some(ids.project.id),
+                task_id: None,
+                outcome_id: None,
+                parent_id: Some(event_id),
+                content: EventContent::Outcome { text: "Report ready".into() },
             });
             state.chat_appearances.push(Appearance {
                 id: event_id,
@@ -14466,6 +14478,10 @@ mod live_employee_approvals {
                 .is_some_and(|state| state.chat_events.iter().any(|event| event.id == event_id))
         });
 
+        wait_for(vcx, &view, |waku| waku.boss_ui.chat_reading.deliverable_completions.contains(&event_id));
+        assert!(read_app(vcx, &view, |waku| {
+            !waku.transcript_row_kinds.borrow().contains(&TranscriptRowKind::BossChatContext(completion))
+        }));
         click(vcx, selector(format!("boss-chat-deliverable-{event_id}")));
         wait_for(vcx, &view, |waku| waku.live_deliverable_page() == Some((DaemonKey::Local, id)));
         update_app(vcx, &view, |waku, window, cx| {

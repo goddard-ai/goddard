@@ -356,24 +356,56 @@ impl BossService {
         result.context("Boss Chat control result is unavailable")
     }
 
+    /// Returns whether the completion also needs a transcript message.
     pub fn record_chat_outcome(
         &self,
         employee_id: Uuid,
         report_id: Uuid,
         finished_at: Option<u64>,
         text: String,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
+        let viewport = self.live_chat_viewport();
+        let mut post_message = true;
         self.update(|state| {
+            if let Some(saved) = state.chat_events.iter().find(|event| event.id == report_id) {
+                ensure!(
+                    saved.task_id == Some(employee_id)
+                        && matches!(&saved.content, EventContent::Outcome { text: saved } if saved == &text),
+                    "Boss Chat event ID already used"
+                );
+                post_message = state.chat_appearances.iter().any(|row| row.id == report_id);
+                return Ok(());
+            }
+            ensure!(
+                !state.chat_prompts.iter().any(|prompt| prompt.id == report_id),
+                "Boss Chat event ID already used"
+            );
+            let created_at = finished_at.unwrap_or_default().saturating_mul(1000);
+            if let Some(artifact) = unread_outcome_deliverable(state, employee_id, &text, viewport) {
+                state.chat_events.push(Event {
+                    id: report_id,
+                    request_id: artifact.request_id,
+                    created_at,
+                    project_id: artifact.project_id,
+                    task_id: artifact.task_id,
+                    outcome_id: artifact.outcome_id,
+                    parent_id: Some(artifact.id),
+                    content: EventContent::Outcome { text },
+                });
+                post_message = false;
+                return Ok(());
+            }
             record_employee_event(
                 state,
                 employee_id,
                 report_id,
-                finished_at.unwrap_or_default().saturating_mul(1000),
+                created_at,
                 EventContent::Outcome { text },
                 None,
-            )
-            .map(|_| ())
-        })
+            )?;
+            Ok(())
+        })?;
+        Ok(post_message)
     }
 
     pub fn record_chat_event(&self, event: Event) -> anyhow::Result<()> {
@@ -794,6 +826,39 @@ pub(crate) fn record_employee_event(
     };
     insert_event(state, event, viewport)?;
     Ok(true)
+}
+
+fn unread_outcome_deliverable<'a>(
+    state: &'a BossState,
+    employee: Uuid,
+    title: &str,
+    viewport: Option<ChatViewport>,
+) -> Option<&'a Event> {
+    let outcome = state.outcomes.iter().find(|outcome| {
+        outcome.finishing_assignment == Some(employee)
+            && outcome.state == waku_protocol::boss::OutcomeState::Completed
+            && outcome.outcome == title
+    })?;
+    let rows = &state.chat_appearances;
+    let first_unread = match state.chat_read_position {
+        Some(position) => {
+            let unread = position.first_unread?;
+            rows.iter().position(|row| row.event_id == unread)?
+        }
+        None => 0,
+    };
+    let below_fold = viewport.and_then(|viewport| {
+        rows.iter().position(|row| row.id == viewport.last).map(|index| index + 1)
+    }).unwrap_or_default();
+    rows[first_unread.max(below_fold)..].iter()
+        .filter(|row| !row.repeated_context)
+        .filter_map(|row| state.chat_events.iter().find(|event| event.id == row.event_id))
+        .find(|event| {
+            event.task_id == Some(employee)
+                && event.outcome_id == Some(outcome.id)
+                && matches!(event.content, EventContent::Deliverable { deliverable_id }
+                    if state.deliverables.iter().any(|artifact| artifact.id == deliverable_id))
+        })
 }
 
 fn insert_event(
