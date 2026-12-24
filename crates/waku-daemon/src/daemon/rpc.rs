@@ -1479,6 +1479,11 @@ impl Backend for WakuBackend {
                 // its Boss row selects. Other unstarted rows are client drafts:
                 // cataloguing one would project a phantom "New task"
                 // skeleton to every client.
+                let coordinators: std::collections::HashSet<_> = boss
+                    .chat_requests
+                    .iter()
+                    .filter_map(|request| request.coordinator_session)
+                    .collect();
                 let managed = |session_id: Uuid| {
                     boss.session_id == Some(session_id)
                         || boss
@@ -1503,7 +1508,8 @@ impl Backend for WakuBackend {
                         .sessions
                         .iter()
                         .filter(|session| {
-                            session.has_started() || session.boss_managed || managed(session.id)
+                            !coordinators.contains(&session.id)
+                                && (session.has_started() || session.boss_managed || managed(session.id))
                         })
                         .map(|session| {
                             let mut projection = session.list_projection();

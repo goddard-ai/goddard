@@ -1747,7 +1747,7 @@ impl WakuBackend {
         if !resource_set_empty(&resources) {
             self.resource_broker()?.validate_set(&resources)?;
         }
-        let chat_prompt = if assistant || self.boss.is_boss(supervisor) {
+        let chat_prompt = if assistant || self.boss.is_boss(supervisor) || self.boss.is_chat_coordinator(supervisor) {
             let mut state = self.task_state.lock();
             let supervisor = state
                 .session_mut(supervisor)

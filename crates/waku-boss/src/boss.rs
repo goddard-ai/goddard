@@ -442,6 +442,7 @@ pub struct BossService {
     active: std::sync::atomic::AtomicBool,
     state: Mutex<BossState>,
     pub(crate) chat_viewport: Mutex<Option<waku_protocol::boss_chat::ChatViewport>>,
+    chat_delivery_lock: Mutex<()>,
     storage: state_storage::StateStorage,
     notifier: Mutex<Option<crate::TaskNotifier>>,
     operation_lock: Mutex<()>,
@@ -482,6 +483,7 @@ impl BossService {
             state: Mutex::new(disabled_state()),
             storage,
             chat_viewport: Mutex::new(None),
+            chat_delivery_lock: Mutex::new(()),
             notifier: Mutex::new(None),
             operation_lock: Mutex::new(()),
             finish_employee: Mutex::new(None),
@@ -613,6 +615,7 @@ impl BossService {
             state: Mutex::new(state),
             storage,
             chat_viewport: Mutex::new(None),
+            chat_delivery_lock: Mutex::new(()),
             notifier: Mutex::new(None),
             operation_lock: Mutex::new(()),
             finish_employee: Mutex::new(None),
@@ -1060,6 +1063,29 @@ impl BossService {
         self.state.lock().session_id == Some(session)
     }
 
+    pub fn chat_delivery_guard(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.chat_delivery_lock.lock()
+    }
+
+    pub fn chat_prompt_status(&self, id: Uuid) -> Option<waku_protocol::boss_chat::RequestStatus> {
+        let state = self.state.lock();
+        let request = state.chat_prompts.iter().find(|prompt| prompt.id == id)?.routing.request_id()?;
+        state.chat_requests.iter().find(|row| row.id == request).map(|row| row.status)
+    }
+
+    pub fn chat_coordinator_status(&self, session: Uuid) -> Option<waku_protocol::boss_chat::RequestStatus> {
+        self.state.lock().chat_requests.iter()
+            .find(|request| request.coordinator_session == Some(session))
+            .map(|request| request.status)
+    }
+
+    pub fn is_chat_coordinator(&self, session: Uuid) -> bool {
+        matches!(
+            self.chat_coordinator_status(session),
+            Some(waku_protocol::boss_chat::RequestStatus::Active | waku_protocol::boss_chat::RequestStatus::Blocked)
+        )
+    }
+
     pub fn is_counsel(&self, session: Uuid) -> bool {
         self.state.lock().counsel.session_id == Some(session)
     }
@@ -1068,7 +1094,7 @@ impl BossService {
     /// working in a dedicated session, so owner-level operations and the
     /// boss persona apply to both.
     pub fn is_boss_principal(&self, session: Uuid) -> bool {
-        self.is_boss(session) || self.is_planning(session)
+        self.is_boss(session) || self.is_planning(session) || self.is_chat_coordinator(session)
     }
 
     /// Whether `session` carries Boss-level operation authority: the boss
@@ -1140,6 +1166,7 @@ impl BossService {
 
     pub fn is_managed(&self, session: Uuid) -> bool {
         self.is_boss(session)
+            || self.is_chat_coordinator(session)
             || self.is_counsel(session)
             || self.is_employee(session)
             || self.is_planning(session)
@@ -3747,6 +3774,14 @@ impl BossService {
         host: Option<&mut dyn crate::SessionCommit>,
     ) -> anyhow::Result<BossEmployee> {
         let change = |state: &mut BossState| {
+            anyhow::ensure!(
+                !state.chat_requests.iter().any(|request| {
+                    request.status == waku_protocol::boss_chat::RequestStatus::Cancelled
+                        && (request.coordinator_session == Some(employee.supervisor_id)
+                            || request.employees.contains(&employee.supervisor_id))
+                }),
+                "Boss Chat request was cancelled"
+            );
             employee.assignment = Self::resolve_assignment(
                 state,
                 ticket.outcome_id,
@@ -4736,6 +4771,7 @@ impl BossService {
             }
             BossOperation::Duo { .. }
             | BossOperation::RouteChatPrompt { .. }
+            | BossOperation::SubmitChatPrompt { .. }
             | BossOperation::ResourceStatus
             | BossOperation::ClearResourceLock { .. }
             | BossOperation::Counsel { .. }

@@ -63,6 +63,9 @@ pub struct Request {
     pub version: u64,
     pub status: RequestStatus,
     pub boss_sessions: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub coordinator_session: Option<Uuid>,
     pub employees: Vec<Uuid>,
 }
 

@@ -3461,6 +3461,11 @@ pub struct BossFile {
     deny_unknown_fields
 )]
 pub enum BossOperation {
+    SubmitChatPrompt {
+        prompt: crate::boss_chat::Prompt,
+        presentation: Option<crate::protocol::PromptPresentation>,
+        attachments: Vec<crate::model::MessageAttachment>,
+    },
     RouteChatPrompt {
         prompt: crate::boss_chat::Prompt,
     },

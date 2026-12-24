@@ -4,7 +4,7 @@ use anyhow::{Context, ensure};
 use uuid::Uuid;
 use waku_protocol::boss::{BossEmployee, BossState};
 use waku_protocol::boss_chat::{
-    Appearance, ChatViewport, Event, EventContent, Prompt, Request, RequestStatus, Routing,
+    Appearance, ChatViewport, Event, EventContent, Intent, Prompt, Request, RequestStatus, Routing,
 };
 
 use crate::BossService;
@@ -108,6 +108,7 @@ impl BossService {
                         RequestStatus::Received
                     },
                     boss_sessions: session.into_iter().collect(),
+                    coordinator_session: None,
                     employees: Vec::new(),
                 });
             }
@@ -163,6 +164,46 @@ impl BossService {
         })
     }
 
+    /// Atomically publish a coordinator with its request and task shell.
+    pub fn bind_chat_coordinator(
+        &self,
+        request_id: Uuid,
+        session: Uuid,
+        host: Option<&mut dyn crate::SessionCommit>,
+    ) -> anyhow::Result<()> {
+        let change = |state: &mut BossState| {
+            let request = state
+                .chat_requests
+                .iter_mut()
+                .find(|row| row.id == request_id)
+                .context("unknown Boss Chat request")?;
+            ensure!(
+                request.coordinator_session.is_none(),
+                "Boss Chat request already has a coordinator"
+            );
+            ensure!(
+                matches!(
+                    request.status,
+                    RequestStatus::Received | RequestStatus::Active | RequestStatus::Blocked
+                ),
+                "Boss Chat request has already ended"
+            );
+            request.version = request
+                .version
+                .checked_add(1)
+                .context("request version exhausted")?;
+            request.status = RequestStatus::Active;
+            request.coordinator_session = Some(session);
+            request.boss_sessions.push(session);
+            Ok(())
+        };
+        if let Some(host) = host {
+            self.update_with_session(change, host)
+        } else {
+            self.update(change)
+        }
+    }
+
     pub fn transition_chat_request(
         &self,
         id: Uuid,
@@ -193,6 +234,65 @@ impl BossService {
             request.status = status;
             Ok(())
         })
+    }
+
+    pub fn record_chat_control(
+        &self,
+        prompt_id: Uuid,
+        request_id: Uuid,
+        intent: Intent,
+    ) -> anyhow::Result<Event> {
+        let mut result = None;
+        self.update(|state| {
+            let event_id = Uuid::from_u128(prompt_id.as_u128() ^ 1);
+            if let Some(event) = state.chat_events.iter().find(|event| event.id == event_id) {
+                result = Some(event.clone());
+                return Ok(());
+            }
+            let request = state
+                .chat_requests
+                .iter_mut()
+                .find(|request| request.id == request_id)
+                .context("unknown Boss Chat request")?;
+            let text = match intent {
+                Intent::Status => match request.status {
+                    RequestStatus::Received => "This request is waiting to start.",
+                    RequestStatus::Active => "This request is in progress.",
+                    RequestStatus::Blocked => "This request is waiting for a decision.",
+                    RequestStatus::Completed => "This request is complete.",
+                    RequestStatus::Failed => "This request failed.",
+                    RequestStatus::Cancelled => "This request was cancelled.",
+                },
+                Intent::Cancel => match request.status {
+                    RequestStatus::Completed => "This request already completed.",
+                    RequestStatus::Failed => "This request already failed.",
+                    RequestStatus::Cancelled => "This request was already cancelled.",
+                    _ => {
+                        request.version = request
+                            .version
+                            .checked_add(1)
+                            .context("request version exhausted")?;
+                        request.status = RequestStatus::Cancelled;
+                        "Cancelled this request."
+                    }
+                },
+                _ => anyhow::bail!("this intent is not a direct Boss Chat control"),
+            };
+            let event = Event {
+                id: event_id,
+                request_id,
+                parent_id: Some(prompt_id),
+                created_at: waku_protocol::model::unix_time_millis(),
+                project_id: request.project_id,
+                task_id: None,
+                outcome_id: None,
+                content: EventContent::Outcome { text: text.into() },
+            };
+            insert_event(state, event.clone(), None)?;
+            result = Some(event);
+            Ok(())
+        })?;
+        result.context("Boss Chat control result is unavailable")
     }
 
     pub fn record_chat_outcome(
@@ -229,6 +329,41 @@ impl BossService {
 
     /// Save the answer from the completion outbox under its existing report ID.
     /// Historical prompts without a conversation record still use the task transcript.
+    pub fn record_chat_coordinator_answer(
+        &self,
+        coordinator: Uuid,
+        turn_id: Uuid,
+        prompt_id: Uuid,
+        completed_at: u64,
+        text: String,
+    ) -> anyhow::Result<()> {
+        let viewport = *self.chat_viewport.lock();
+        self.update(|state| {
+            let Some(prompt) = state.chat_prompts.iter().find(|row| row.id == prompt_id) else {
+                return Ok(());
+            };
+            let Some(request_id) = prompt.routing.request_id() else {
+                return Ok(());
+            };
+            if !state.chat_requests.iter().any(|request| {
+                request.id == request_id && request.coordinator_session == Some(coordinator)
+            }) {
+                return Ok(());
+            }
+            let event = Event {
+                id: turn_id,
+                request_id,
+                parent_id: Some(prompt_id),
+                task_id: Some(coordinator),
+                project_id: prompt.project_id,
+                outcome_id: None,
+                created_at: completed_at.saturating_mul(1000),
+                content: EventContent::Answer { text },
+            };
+            insert_event(state, event, viewport)
+        })
+    }
+
     pub fn record_chat_answer(
         &self,
         report_id: Uuid,
