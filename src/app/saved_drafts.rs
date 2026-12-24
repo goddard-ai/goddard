@@ -776,13 +776,16 @@ impl Waku {
         let selected = picker.selected == row;
         let draft = &saved.draft;
         let preview = if !draft.text.trim().is_empty() {
-            // Leave wrapping and the two-line ellipsis to the text element.
-            draft
-                .text
-                .trim_start()
-                .chars()
+            let mut chars = draft.text.trim().chars();
+            let mut preview: String = chars
+                .by_ref()
                 .take(512)
-                .collect::<String>()
+                .map(|ch| if ch.is_whitespace() { ' ' } else { ch })
+                .collect();
+            if chars.next().is_some() {
+                preview.push('…');
+            }
+            preview
         } else if draft.attachments.is_empty() {
             if draft.annotations.len() == 1 {
                 tr!("annotations.count_one")
@@ -792,6 +795,20 @@ impl Waku {
         } else {
             super::recent_prompts::recent_prompt_label(draft)
         };
+        let project = self
+            .state
+            .projects
+            .iter()
+            .find(|project| project.id == saved.project_id)
+            .filter(|project| !project.is_projectless());
+        let project_name = project
+            .map(Project::display_name)
+            .unwrap_or_else(|| tr!("project.no_project_name"));
+        let project_icon = if self.is_remote_project(saved.project_id) {
+            "icons/server.svg"
+        } else {
+            "icons/folder.svg"
+        };
         div()
             .id(("draft-picker-row", row))
             .w_full()
@@ -799,29 +816,46 @@ impl Waku {
             .px(px(10.))
             .rounded(px(9.))
             .flex()
-            .items_center()
-            .gap(px(12.))
+            .flex_col()
+            .justify_center()
+            .gap(sp(2.))
             .when(selected, |row| row.bg(theme.focus_highlight()))
             .when(!selected, |row| row.hover(|s| s.bg(theme.overlay)))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
+                    .w_full()
+                    .truncate()
                     .text_size(sp(14.))
                     .line_height(sp(19.))
                     .text_color(theme.text)
-                    .line_clamp(2)
                     .child(preview),
             )
             .child(
                 div()
-                    .flex_none()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
                     .text_size(sp(12.))
+                    .line_height(sp(16.))
                     .text_color(theme.text_secondary)
-                    .child(format_time_ago(
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .child(div().flex_none().child(icon(
+                                project_icon,
+                                12.,
+                                theme.text_secondary,
+                            )))
+                            .child(div().min_w_0().truncate().child(project_name)),
+                    )
+                    .child(div().flex_none().whitespace_nowrap().child(format_time_ago(
                         unix_time().saturating_sub(saved.created_at),
-                    )),
+                    ))),
             )
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(
