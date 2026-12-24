@@ -53,6 +53,8 @@ pub(super) struct DuoUi {
     manager: Option<GlobalHotKeyManager>,
     registered: Option<HotKey>,
     popup: Option<WindowHandle<DuoPopup>>,
+    popup_opening: bool,
+    popup_cancelled: bool,
     draft: Rc<RefCell<DuoDraft>>,
     error: Option<String>,
     pending: bool,
@@ -105,6 +107,8 @@ impl DuoUi {
             manager: None,
             registered: None,
             popup: None,
+            popup_opening: false,
+            popup_cancelled: false,
             draft: Rc::default(),
             error: None,
             pending: false,
@@ -193,6 +197,7 @@ impl DuoPopup {
     fn dismiss(&mut self, restore: bool, window: &mut Window, cx: &mut Context<Self>) {
         let _ = self.waku.update(cx, |waku, _| {
             waku.duo.popup = None;
+            waku.duo.popup_cancelled = true;
             if let Some(speech) = &waku.duo.speech {
                 speech.send(serde_json::json!({"type":"resume"}));
             }
@@ -484,6 +489,7 @@ impl Waku {
         self.sync_duo_speech(cx);
         self.register_duo_shortcut(cx);
         if !self.state.boss_experiment_enabled || !self.duo.settings.enabled {
+            self.duo.popup_cancelled = true;
             if let Some(popup) = self.duo.popup.take() {
                 let _ = popup.update(cx, |popup, window, _| {
                     window.remove_window();
@@ -1172,6 +1178,9 @@ impl Waku {
     }
 
     fn toggle_duo_popup(&mut self, cx: &mut Context<Self>) {
+        if self.duo.popup_opening {
+            return;
+        }
         if let Some(popup) = self.duo.popup.take() {
             let _ = popup.update(cx, |popup, window, cx| {
                 window.remove_window();
@@ -1216,7 +1225,9 @@ impl Waku {
                 path: project.path.clone(),
             })
             .collect();
-        match cx.open_window(
+        self.duo.popup_opening = true;
+        self.duo.popup_cancelled = false;
+        let opening = cx.open_window(
             gpui::WindowOptions {
                 kind: gpui::WindowKind::PopUp,
                 titlebar: None,
@@ -1303,15 +1314,38 @@ impl Waku {
                     popup
                 })
             },
-        ) {
-            Ok(popup) => self.duo.popup = Some(popup),
-            Err(error) => {
-                if let Some(speech) = &self.duo.speech {
-                    speech.send(serde_json::json!({"type":"resume"}));
+        );
+        cx.spawn(async move |this, cx| {
+            let result = opening.await;
+            let _ = this.update(cx, |this, cx| {
+                this.duo.popup_opening = false;
+                let wanted = !this.duo.popup_cancelled
+                    && this.duo.settings.enabled
+                    && this.state.boss_experiment_enabled;
+                match result {
+                    Ok(popup) if wanted => this.duo.popup = Some(popup),
+                    Ok(popup) => {
+                        let _ = popup.update(cx, |popup, window, _| {
+                            window.remove_window();
+                            popup.previous.restore();
+                        });
+                    }
+                    Err(error) if wanted => {
+                        if let Some(speech) = &this.duo.speech {
+                            speech.send(serde_json::json!({"type":"resume"}));
+                        }
+                        this.record_duo_notice(format!("Could not open Duo input: {error}"), cx);
+                    }
+                    Err(_) => {}
                 }
-                self.record_duo_notice(format!("Could not open Duo input: {error}"), cx);
-            }
-        }
+                if !wanted {
+                    if let Some(speech) = &this.duo.speech {
+                        speech.send(serde_json::json!({"type":"resume"}));
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn send_duo_popup(
