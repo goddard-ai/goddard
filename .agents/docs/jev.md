@@ -26,13 +26,16 @@ carry the information the judgment actually needs.
   `EvalQuestion` (`Noul` yes/no → probability; `Choice` named options →
   argmax + per-option `probabilities` + `confidence`; `Score` ordered
   rubric → score + `confidence`), `EvalAnswer`, `Evaluation`,
-  `EvalSettings`, `EvalBackend`.
-- Three backends answer the same question/answer contract and differ only
-  in envelope and credentials: TypeSafe (`api.typesafe.ai/v1/systemone`,
-  model alias `jev-latest`), Vercel AI Gateway (`typesafe-ai/jev`; `noul`
-  is renamed to `boolean` on the wire and back), Cloudflare Workers AI
-  (output wrapped in `result`).
-- Client: `crates/waku-core/src/eval.rs` — `evaluate` /
+  `EvalSettings`, `InferenceProvider`.
+- `InferenceProvider::decision_models` in `crates/waku-protocol/src/eval.rs`
+  lists allowed wire IDs in default-first order. TypeSafe defaults to Jev 1.16,
+  Vercel AI Gateway and OpenRouter to Gemini Decision 2, and Cloudflare to
+  Clef 2. Missing or unrecognized selections use the provider default.
+  OpenRouter uses the Decisions endpoint. Vercel maps Noul to boolean,
+  and Cloudflare wraps output in `result`.
+- Permission review stays on the original Jev endpoints independently of
+  the selected model. OpenRouter always escalates to the user.
+- Client: `crates/waku-sessions/src/eval.rs` — `evaluate` /
   `evaluate_with_timeout` block on system curl and the network; callers
   must already be off any latency budget. Credentials travel in a 0600
   curl config file, never argv. `EVAL_TIMEOUT_SECS` (5s) is the default
@@ -46,7 +49,7 @@ carry the information the judgment actually needs.
   eval feature, so always set a distinct `feature` tag and add its label
   and description to `eval_feature_label` / `eval_feature_description`
   in settings.rs (unknown tags render raw).
-- `DaemonSettings.eval` is per-daemon and BYOK; the Jev settings page
+- `DaemonSettings.eval` is per-daemon and BYOK; the Decision models settings page
   edits the local daemon only, so remote sessions evaluate on their own
   daemon's backend. Check `daemon.settings().eval` and
   `EvalSettings::credential_missing()` before sending — an unusable

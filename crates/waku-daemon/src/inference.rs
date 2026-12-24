@@ -48,6 +48,10 @@ pub fn absorb(settings: &mut DaemonSettings, secrets: &SecretStore) -> bool {
     if let Some(eval) = settings.eval.as_mut() {
         for (provider, key) in [
             (InferenceProvider::TypeSafe, eval.typesafe_api_key.take()),
+            (
+                InferenceProvider::OpenRouter,
+                eval.openrouter_api_key.take(),
+            ),
             (InferenceProvider::VercelGateway, eval.vercel_api_key.take()),
             (
                 InferenceProvider::Cloudflare,
@@ -154,9 +158,7 @@ pub fn hydrate_eval(eval: &mut EvalSettings, settings: &DaemonSettings, secrets:
                     .filter(|value| !value.trim().is_empty());
             }
         }
-        // No eval endpoint exists here; the arm exists so a staged probe
-        // reports the provider's real failure rather than a missing field.
-        InferenceProvider::OpenRouter => {}
+        InferenceProvider::OpenRouter => staged(&mut eval.openrouter_api_key),
     }
 }
 

@@ -1,4 +1,4 @@
-//! Hosted evaluation-model client (TypeSafe's Jev): one `evaluate` call posts
+//! Hosted evaluation-model client: one `evaluate` call posts
 //! a shared `state` plus typed questions to the configured backend and returns
 //! calibrated answers — choices, scores, and boolean probabilities rather than
 //! generated text. TypeSafe's own API, the Vercel AI Gateway, and Cloudflare
@@ -33,8 +33,6 @@ use waku_protocol::routing::TaskClass;
 const TYPESAFE_URL: &str = "https://api.typesafe.ai/v1/systemone";
 const VERCEL_EVALUATION_URL: &str = "https://ai-gateway.vercel.sh/v4/ai/evaluation-model";
 const CLOUDFLARE_RUN_URL: &str = "https://api.cloudflare.com/client/v4/accounts";
-const GATEWAY_MODEL_ID: &str = "typesafe-ai/jev";
-const JEV_MODEL_ALIAS: &str = "jev-latest";
 
 /// The eval call's share of a user action's latency budget; callers degrade to
 /// their default route when it elapses.
@@ -306,7 +304,41 @@ pub fn evaluate_with_timeout(
     questions: &BTreeMap<String, EvalQuestion>,
     timeout_secs: u64,
 ) -> anyhow::Result<Evaluation> {
-    let (url, headers, body) = backend_request(settings, state, questions)?;
+    evaluate_model(
+        settings,
+        settings.decision_model().0,
+        state,
+        questions,
+        timeout_secs,
+    )
+}
+
+/// Permission policies were evaluated against the original Jev endpoints.
+/// Keep them independent of general decision model selection.
+pub fn evaluate_permission(
+    settings: &EvalSettings,
+    state: &Value,
+    questions: &BTreeMap<String, EvalQuestion>,
+) -> anyhow::Result<Evaluation> {
+    let model = match settings.provider {
+        InferenceProvider::TypeSafe => "jev-latest",
+        InferenceProvider::VercelGateway => "typesafe-ai/jev",
+        InferenceProvider::Cloudflare => "typesafe/jev",
+        InferenceProvider::OpenRouter => {
+            bail!("OpenRouter permission review requires user approval")
+        }
+    };
+    evaluate_model(settings, model, state, questions, EVAL_TIMEOUT_SECS)
+}
+
+fn evaluate_model(
+    settings: &EvalSettings,
+    model: &str,
+    state: &Value,
+    questions: &BTreeMap<String, EvalQuestion>,
+    timeout_secs: u64,
+) -> anyhow::Result<Evaluation> {
+    let (url, headers, body) = backend_request(settings, model, state, questions)?;
     let started = Instant::now();
     let (status, raw) = curl_post_json(&url, &headers, &body, timeout_secs)?;
     let latency_ms = started.elapsed().as_millis() as u64;
@@ -324,7 +356,7 @@ pub fn evaluate_with_timeout(
     // the envelope directly.
     let mut envelope = parsed.get("result").unwrap_or(&parsed).clone();
     if settings.provider == InferenceProvider::VercelGateway {
-        translate_vercel_envelope(&mut envelope);
+        translate_vercel_envelope(&mut envelope, model);
     }
     let mut evaluation: Evaluation =
         serde_json::from_value(envelope).context("invalid evaluation answer envelope")?;
@@ -395,19 +427,30 @@ pub fn probe(settings: &EvalSettings) -> anyhow::Result<Evaluation> {
 
 fn backend_request(
     settings: &EvalSettings,
+    model: &str,
     state: &Value,
     questions: &BTreeMap<String, EvalQuestion>,
 ) -> anyhow::Result<(String, Vec<String>, Vec<u8>)> {
     match settings.provider {
-        InferenceProvider::TypeSafe => {
-            let key = required(&settings.typesafe_api_key, "TypeSafe API key")?;
+        InferenceProvider::TypeSafe | InferenceProvider::OpenRouter => {
+            let (url, key) = if settings.provider == InferenceProvider::OpenRouter {
+                (
+                    "https://openrouter.ai/api/v1/decisions",
+                    required(&settings.openrouter_api_key, "OpenRouter API key")?,
+                )
+            } else {
+                (
+                    TYPESAFE_URL,
+                    required(&settings.typesafe_api_key, "TypeSafe API key")?,
+                )
+            };
             let body = json!({
-                "model": JEV_MODEL_ALIAS,
+                "model": model,
                 "state": state,
                 "questions": questions,
             });
             Ok((
-                TYPESAFE_URL.to_owned(),
+                url.to_owned(),
                 bearer_headers(key),
                 serde_json::to_vec(&body)?,
             ))
@@ -420,7 +463,7 @@ fn backend_request(
             // headers for evaluation models.
             headers.push("ai-gateway-protocol-version: 0.0.1".to_owned());
             headers.push("ai-evaluation-model-specification-version: 4".to_owned());
-            headers.push(format!("ai-model-id: {GATEWAY_MODEL_ID}"));
+            headers.push(format!("ai-model-id: {model}"));
             if let Some(team) = settings
                 .vercel_team_id
                 .as_deref()
@@ -452,24 +495,21 @@ fn backend_request(
         InferenceProvider::Cloudflare => {
             let account = required(&settings.cloudflare_account_id, "Cloudflare account id")?;
             let token = required(&settings.cloudflare_api_token, "Cloudflare API token")?;
-            let body = json!({
-                "model": GATEWAY_MODEL_ID.replace("-ai/", "/"),
-                "input": {
-                    "state": state,
-                    "questions": questions,
-                },
-            });
-            Ok((
-                format!("{CLOUDFLARE_RUN_URL}/{account}/ai/run"),
-                bearer_headers(token),
-                serde_json::to_vec(&body)?,
-            ))
-        }
-        InferenceProvider::OpenRouter => {
-            // OpenRouter serves text and speech contexts but has no
-            // evaluation endpoint — the pickers filter it out, so reaching
-            // this arm means a stale or hand-edited settings document.
-            bail!("OpenRouter does not answer evaluation calls")
+            let endpoint = format!("{CLOUDFLARE_RUN_URL}/{account}/ai/run");
+            // Native Workers AI models use a model-specific path. Gateway models
+            // take the full ID and nested input on the universal endpoint.
+            let (url, body) = if let Some(name) = model.strip_prefix("@cf/cloudflare/") {
+                (
+                    format!("{endpoint}/{model}"),
+                    json!({"model":name,"state":state,"questions":questions}),
+                )
+            } else {
+                (
+                    endpoint,
+                    json!({"model":model,"input":{"state":state,"questions":questions}}),
+                )
+            };
+            Ok((url, bearer_headers(token), serde_json::to_vec(&body)?))
         }
     }
 }
@@ -478,7 +518,7 @@ fn backend_request(
 /// boolean answers carry `probability` instead of `noul`, and the answering
 /// model id lives under `providerMetadata.gateway.routing.canonicalSlug`
 /// rather than a top-level `model` field.
-fn translate_vercel_envelope(envelope: &mut Value) {
+fn translate_vercel_envelope(envelope: &mut Value, fallback: &str) {
     if let Some(answers) = envelope.get_mut("answers").and_then(Value::as_object_mut) {
         for answer in answers.values_mut() {
             if answer.get("type").and_then(Value::as_str) == Some("boolean") {
@@ -491,7 +531,7 @@ fn translate_vercel_envelope(envelope: &mut Value) {
         let model = envelope
             .pointer("/providerMetadata/gateway/routing/canonicalSlug")
             .and_then(Value::as_str)
-            .unwrap_or(GATEWAY_MODEL_ID)
+            .unwrap_or(fallback)
             .to_owned();
         if let Some(map) = envelope.as_object_mut() {
             map.insert("model".to_owned(), json!(model));
@@ -739,9 +779,14 @@ mod tests {
             provider: InferenceProvider::TypeSafe,
             ..Default::default()
         };
-        let error = backend_request(&settings, &json!({"task": "x"}), &BTreeMap::new())
-            .unwrap_err()
-            .to_string();
+        let error = backend_request(
+            &settings,
+            settings.decision_model().0,
+            &json!({"task": "x"}),
+            &BTreeMap::new(),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("TypeSafe API key"));
     }
 
@@ -761,9 +806,19 @@ mod tests {
                 criteria: None,
             },
         );
-        let (url, headers, body) =
-            backend_request(&settings, &json!({"task": "x"}), &questions).unwrap();
+        let (url, headers, body) = backend_request(
+            &settings,
+            settings.decision_model().0,
+            &json!({"task": "x"}),
+            &questions,
+        )
+        .unwrap();
         assert_eq!(url, VERCEL_EVALUATION_URL);
+        assert!(
+            headers
+                .iter()
+                .any(|h| h == "ai-model-id: google/gemini-decision-2")
+        );
         assert!(
             headers
                 .iter()
@@ -793,7 +848,7 @@ mod tests {
                 "gateway": { "routing": { "canonicalSlug": "typesafe-ai/jev" } }
             }
         });
-        translate_vercel_envelope(&mut envelope);
+        translate_vercel_envelope(&mut envelope, "google/gemini-decision-2");
         let evaluation: Evaluation = serde_json::from_value(envelope).unwrap();
         assert_eq!(evaluation.model, "typesafe-ai/jev");
         assert_eq!(
@@ -809,8 +864,8 @@ mod tests {
     #[test]
     fn vercel_envelope_falls_back_to_gateway_model_id() {
         let mut envelope = json!({ "answers": {} });
-        translate_vercel_envelope(&mut envelope);
-        assert_eq!(envelope["model"], GATEWAY_MODEL_ID);
+        translate_vercel_envelope(&mut envelope, "google/gemini-decision-2");
+        assert_eq!(envelope["model"], "google/gemini-decision-2");
     }
 
     #[test]
@@ -919,18 +974,61 @@ mod tests {
     }
 
     #[test]
-    fn cloudflare_request_scopes_the_url_and_wraps_input() {
+    fn openrouter_uses_native_decisions_and_never_reviews_permissions() {
+        let settings = EvalSettings {
+            provider: InferenceProvider::OpenRouter,
+            openrouter_api_key: Some("fixture".into()),
+            model: Some("typesafe/jev-1.16".into()),
+            ..Default::default()
+        };
+        let state = json!({"task":"check"});
+        let questions = BTreeMap::from([(
+            "ok".into(),
+            EvalQuestion::Noul {
+                instructions: "Done?".into(),
+                criteria: None,
+            },
+        )]);
+        let (url, _, body) =
+            backend_request(&settings, settings.decision_model().0, &state, &questions).unwrap();
+        assert_eq!(url, "https://openrouter.ai/api/v1/decisions");
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body,
+            json!({"model":"typesafe/jev-1.16", "state":state,"questions":questions})
+        );
+        assert!(evaluate_permission(&settings, &state, &questions).is_err());
+    }
+
+    #[test]
+    fn cloudflare_distinguishes_workers_ai_from_gateway_requests() {
         let settings = EvalSettings {
             provider: InferenceProvider::Cloudflare,
             cloudflare_account_id: Some("acct".into()),
             cloudflare_api_token: Some("tok".into()),
             ..Default::default()
         };
-        let (url, _, body) =
-            backend_request(&settings, &json!({"task": "x"}), &BTreeMap::new()).unwrap();
+        let (url, _, body) = backend_request(
+            &settings,
+            settings.decision_model().0,
+            &json!({"task": "x"}),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert!(url.ends_with("/accounts/acct/ai/run/@cf/cloudflare/clef-2"));
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["model"], "clef-2");
+        assert!(body["questions"].is_object());
+        let (url, _, body) = backend_request(
+            &settings,
+            "typesafe/jev-1.14.0",
+            &json!({}),
+            &BTreeMap::new(),
+        )
+        .unwrap();
         assert!(url.ends_with("/accounts/acct/ai/run"));
         let body: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["model"], "typesafe/jev");
+        assert_eq!(body["model"], "typesafe/jev-1.14.0");
         assert!(body["input"]["questions"].is_object());
     }
 }

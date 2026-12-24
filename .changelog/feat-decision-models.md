@@ -1,0 +1,1 @@
+- Choose a decision model for routing and suggestions, including Gemini Decision 2 through Vercel or OpenRouter, Clef 2 through Cloudflare, and Jev 1.16 through TypeSafe.

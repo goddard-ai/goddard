@@ -37,8 +37,7 @@ pub enum InferenceProvider {
 #[serde(rename_all = "camelCase")]
 pub enum InferenceContext {
     /// Structured evaluation calls — the Jev contract (`state` plus typed
-    /// `questions` returning calibrated probabilities). Served by a fixed
-    /// model per provider, so this context never offers model rows.
+    /// `questions` returning calibrated probabilities). Each provider has a default decision model.
     Eval,
     /// Chat-style text generation.
     Text,
@@ -120,7 +119,11 @@ impl InferenceProvider {
                 InferenceContext::Speech,
             ],
             Self::Cloudflare => &[InferenceContext::Eval, InferenceContext::Text],
-            Self::OpenRouter => &[InferenceContext::Text, InferenceContext::Speech],
+            Self::OpenRouter => &[
+                InferenceContext::Eval,
+                InferenceContext::Text,
+                InferenceContext::Speech,
+            ],
         }
     }
 

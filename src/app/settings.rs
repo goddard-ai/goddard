@@ -9743,11 +9743,16 @@ impl Waku {
         }
     }
 
-    fn set_eval_provider(&mut self, provider: InferenceProvider, cx: &mut Context<Self>) {
-        self.state
-            .eval
-            .get_or_insert_with(Default::default)
-            .provider = provider;
+    fn set_eval_provider(
+        &mut self,
+        provider: InferenceProvider,
+        model: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let eval = self.state.eval.get_or_insert_with(Default::default);
+        eval.provider = provider;
+        eval.model = Some(model.to_owned());
+        self.eval_probe_result = None;
         self.save();
         cx.notify();
     }
@@ -9879,9 +9884,12 @@ impl Waku {
             let content = input.read(cx).content().trim().to_owned();
             (!content.is_empty()).then_some(content)
         };
-        let provider = self.state.eval.clone().unwrap_or_default().provider;
+        let eval = self.state.eval.clone().unwrap_or_default();
+        let target = (eval.provider, eval.decision_model());
         let settings = waku_protocol::eval::EvalSettings {
-            provider,
+            provider: eval.provider,
+            model: eval.model,
+            openrouter_api_key: staged(&self.inference_openrouter_key_input),
             typesafe_api_key: staged(&self.inference_typesafe_key_input),
             vercel_api_key: staged(&self.inference_vercel_key_input),
             vercel_team_id: staged(&self.inference_vercel_team_input),
@@ -9910,7 +9918,10 @@ impl Waku {
             let result = probe.await;
             let _ = this.update(cx, |this, cx| {
                 this.eval_probe_pending = false;
-                this.eval_probe_result = Some(result);
+                let current = this.state.eval.clone().unwrap_or_default();
+                if target == (current.provider, current.decision_model()) {
+                    this.eval_probe_result = Some(result);
+                }
                 cx.notify();
             });
         })
@@ -9959,15 +9970,16 @@ impl Waku {
         let weak = cx.entity().downgrade();
         let eval = self.state.eval.clone().unwrap_or_default();
         let backend = eval.provider;
+        let (model, name) = eval.decision_model();
         let backend_ready = eval.ready(&self.state.inference);
 
         let backend_handle = self.menu_handle("eval-backend-selector", cx);
         let backend_selector = dropdown_menu(
             MenuChip::new("eval-backend-selector")
-                .label(backend.display_name())
+                .label(format!("{} · {name}", backend.display_name()))
                 .outlined()
                 .selected(backend_handle.is_open())
-                .w(px(200.0))
+                .w(px(300.0))
                 .justify_between(),
             "eval-backend-selector-menu",
             &backend_handle,
@@ -9976,12 +9988,22 @@ impl Waku {
                 InferenceProvider::ALL
                     .into_iter()
                     .filter(|option| option.supports(InferenceContext::Eval))
-                    .map(|option| {
+                    .flat_map(|option| {
+                        option
+                            .decision_models()
+                            .iter()
+                            .map(move |&(id, label)| (option, id, label))
+                    })
+                    .map(|(option, id, label)| {
                         let weak = weak.clone();
-                        MenuItem::new(option.display_name(), move |_, cx| {
-                            let _ = weak.update(cx, |this, cx| this.set_eval_provider(option, cx));
-                        })
-                        .selected(option == backend)
+                        MenuItem::new(
+                            format!("{} · {label}", option.display_name()),
+                            move |_, cx| {
+                                let _ = weak
+                                    .update(cx, |this, cx| this.set_eval_provider(option, id, cx));
+                            },
+                        )
+                        .selected(option == backend && id == model)
                     })
                     .collect()
             },

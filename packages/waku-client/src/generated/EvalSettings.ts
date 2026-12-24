@@ -15,7 +15,7 @@ import type { InferenceProvider } from "./InferenceProvider";
  * document persists or broadcasts, so a received document always reads
  * `None`. Internally the daemon hydrates them back from the store.
  */
-export type EvalSettings = { provider: InferenceProvider, typesafeApiKey: string | null,
+export type EvalSettings = { provider: InferenceProvider, model: string | null, openrouterApiKey: string | null, typesafeApiKey: string | null,
 /**
  * AI Gateway API key or a Vercel OIDC token; both take the same Bearer slot.
  */

@@ -29,6 +29,10 @@ pub struct EvalSettings {
     #[serde(alias = "backend")]
     pub provider: InferenceProvider,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub openrouter_api_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub typesafe_api_key: Option<String>,
     /// AI Gateway API key or a Vercel OIDC token; both take the same Bearer slot.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -42,7 +46,39 @@ pub struct EvalSettings {
     pub cloudflare_api_token: Option<String>,
 }
 
+impl InferenceProvider {
+    /// Wire IDs and display names, default first. Only these constants may reach HTTP headers.
+    pub fn decision_models(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::TypeSafe => &[("jev-1.16.0", "Jev 1.16")],
+            Self::Cloudflare => &[
+                ("@cf/cloudflare/clef-2", "Clef 2"),
+                ("typesafe/jev-1.14.0", "Jev 1.14"),
+            ],
+            Self::VercelGateway => &[
+                ("google/gemini-decision-2", "Gemini Decision 2"),
+                ("typesafe-ai/jev-1.16.0", "Jev 1.16"),
+                ("perplexity/pplx-decider-v1.3", "Decider 1.3"),
+            ],
+            Self::OpenRouter => &[
+                ("google/gemini-decision-2", "Gemini Decision 2"),
+                ("typesafe/jev-1.16", "Jev 1.16"),
+                ("perplexity/pplx-decider-v1.3:free", "Decider 1.3 (free)"),
+            ],
+        }
+    }
+}
+
 impl EvalSettings {
+    pub fn decision_model(&self) -> (&'static str, &'static str) {
+        let models = self.provider.decision_models();
+        models
+            .iter()
+            .copied()
+            .find(|(id, _)| Some(*id) == self.model.as_deref())
+            .unwrap_or(models[0])
+    }
+
     /// Whether a hydrated settings object still lacks a field its provider's
     /// requests require. Only meaningful after the daemon has hydrated the
     /// staging slots from the secret store — a settings document as received
@@ -61,7 +97,7 @@ impl EvalSettings {
             InferenceProvider::Cloudflare => {
                 missing(&self.cloudflare_account_id) || missing(&self.cloudflare_api_token)
             }
-            InferenceProvider::OpenRouter => true,
+            InferenceProvider::OpenRouter => missing(&self.openrouter_api_key),
         }
     }
 
@@ -324,7 +360,7 @@ mod tests {
         settings.cloudflare_api_token = Some("   ".to_owned());
         assert!(settings.credential_missing());
 
-        // OpenRouter cannot serve evaluations at all.
+        // OpenRouter requires its own credential.
         settings.provider = InferenceProvider::OpenRouter;
         assert!(settings.credential_missing());
     }
@@ -383,7 +419,7 @@ mod tests {
         );
         assert!(settings.ready(&inference));
 
-        // A provider that cannot serve eval is never ready.
+        // OpenRouter only requires its key.
         let settings = EvalSettings {
             provider: InferenceProvider::OpenRouter,
             ..Default::default()
@@ -395,6 +431,6 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(!settings.ready(&inference));
+        assert!(settings.ready(&inference));
     }
 }

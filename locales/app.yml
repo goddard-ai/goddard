@@ -643,9 +643,9 @@ settings.computer_use_keywords:
 settings.commands_keywords:
   en: commands custom command terminal shell script shortcut palette run
 settings.jev:
-  en: Jev
+  en: Decision models
 settings.jev_keywords:
-  en: jev typesafe eval evaluation model auto routing router backend api key credential vercel gateway cloudflare policy prompts questions triggers status markers suggested actions
+  en: decision models gemini clef decider openrouter jev typesafe eval evaluation model auto routing router backend api key credential vercel gateway cloudflare policy prompts questions triggers status markers suggested actions
 settings.experiments:
   en: Experiments
 settings.experiments_keywords:
@@ -1105,7 +1105,7 @@ experiments.integrations_description:
 experiments.needs_eval_backend:
   en: Runs on an eval-capable inference provider — none is configured.
 experiments.open_jev_settings:
-  en: Open Jev settings
+  en: Open Decision models settings
 experiments.phase_routing_title:
   en: Adaptive model handoffs
 experiments.phase_routing_description:
@@ -1165,7 +1165,7 @@ experiments.voice_briefing_sleep_range:
 experiments.voice_briefing_dnd_caption:
   en: Local time, in 15-minute steps. Automatic briefings wait until the window ends; manual playback is available. Equal endpoints disable the window.
 experiments.voice_briefing_gate:
-  en: Jev gate
+  en: Decision model gate
 experiments.voice_briefing_gate_instructions:
   en: Gate criteria
 experiments.voice_briefing_gate_placeholder:
@@ -1181,7 +1181,7 @@ experiments.voice_briefing_gate_example_risks:
 experiments.voice_briefing_time_remaining:
   en: "%{time} remaining"
 experiments.voice_briefing_gate_needs_eval:
-  en: No eval backend is configured — the gate never runs, so every briefing generates. Set one up on the Jev page.
+  en: No eval backend is configured — the gate never runs, so every briefing generates. Set one up on the Decision models page.
 experiments.voice_scratchpad_title:
   en: VoicePad
 experiments.voice_scratchpad_description:
@@ -1211,7 +1211,7 @@ experiments.memory_model_default:
 providers.title_model:
   en: Title cleanup model
 providers.title_model_description:
-  en: When Jev is configured, it checks finished tasks for confusing titles; this model rewrites them. Claude and Codex have inexpensive defaults. Choose a model for other supported providers.
+  en: When the decision model is configured, it checks finished tasks for confusing titles; this model rewrites them. Claude and Codex have inexpensive defaults. Choose a model for other supported providers.
 providers.title_model_default:
   en: Use inexpensive default
 providers.title_model_disabled:
@@ -1297,9 +1297,9 @@ status_markers.assumed:
 phase.planning:
   en: Planning
 routing.backend:
-  en: Evaluation provider
+  en: Decision model
 routing.backend_description:
-  en: The inference provider that classifies each task's first prompt. Each one answers the same typed evaluation questions; credentials come from Inference providers.
+  en: Choose a provider and model for routing and other evaluations. Permission review uses Jev on the same provider. With OpenRouter, permission requests go to you.
 routing.credential:
   en: Credential
 routing.credential_configured:
@@ -1373,7 +1373,7 @@ routing.provider_default:
 routing.no_override:
   en: No override
 routing.no_override_description:
-  en: Keep my usual provider/model — Jev still classifies the task
+  en: Keep my usual provider/model — the decision model still classifies the task
 routing.suggest_defaults:
   en: Suggest from recent usage
 routing.suggesting:
@@ -1383,7 +1383,7 @@ routing.suggest_done:
 routing.suggest_no_history:
   en: Not enough recent model usage to suggest from
 routing.suggest_empty:
-  en: Jev returned no usable suggestions
+  en: The decision model returned no usable suggestions
 routing.checkpoint:
   en: Capturing checkpoint…
 routing.in_progress:
@@ -1473,7 +1473,7 @@ routing.feature_boss_context_router:
 routing.feature_boss_context_router_description:
   en: Decides whether a boss message should carry the projects-and-tasks snapshot and tracks the conversation's focus
 routing.feature_computer_use:
-  en: Jev computer use
+  en: Decision model computer use
 routing.feature_computer_use_description:
   en: Selects bounded actions in a task's isolated browser from semantic page state
 jev.tab_suggestions:
@@ -1495,11 +1495,11 @@ jev.auto_routing_disabled:
 jev.title_rewrites_title:
   en: Automatic title rewrites
 jev.title_rewrites_description:
-  en: Let Jev review automatic task titles after completed turns and request clearer titles when needed. Custom titles are preserved. Provider title updates work independently of this setting.
+  en: Let the decision model review automatic task titles after completed turns and request clearer titles when needed. Custom titles are preserved. Provider title updates work independently of this setting.
 jev.status_markers_title:
   en: Turn status markers
 jev.status_markers_description:
-  en: When an assistant turn ends, Jev evaluates the outcome. Status badges below the response can show whether work is complete, needs your help, or has unresolved errors.
+  en: When an assistant turn ends, the decision model evaluates the outcome. Status badges below the response can show whether work is complete, needs your help, or has unresolved errors.
 jev.suggested_actions_title:
   en: Suggested actions
 jev.suggested_actions_description:
@@ -1511,11 +1511,11 @@ jev.group_actions:
 jev.group_suggested_actions:
   en: Suggested actions
 jev.no_enabled_actions:
-  en: Every suggested action is off. Enable actions in the Suggestions tab to let Jev run them automatically.
+  en: Every suggested action is off. Enable actions in the Suggestions tab to let the decision model run them automatically.
 auto_prompts.title:
   en: Auto prompts
 auto_prompts.description:
-  en: Send a follow-up when Jev finds enough evidence in a completed task turn.
+  en: Send a follow-up when the decision model finds enough evidence in a completed task turn.
 auto_prompts.add:
   en: Add auto prompt
 auto_prompts.edit:
@@ -1557,7 +1557,7 @@ auto_prompts.threshold_description:
 auto_prompts.sensitivity:
   en: Sensitivity
 auto_prompts.sensitivity_description:
-  en: Set how likely Jev must think a follow-up is needed before it sends.
+  en: Set how likely the decision model must think a follow-up is needed before it sends.
 auto_prompts.more_often:
   en: More often
 auto_prompts.less_often:
@@ -1595,7 +1595,7 @@ auto_prompts.values_complete:
 auto_prompts.changed_during_suggestion:
   en: The rule changed. Suggest values again.
 auto_prompts.suggest_incomplete:
-  en: Jev did not return a confident suggestion for every value.
+  en: The decision model did not return a confident suggestion for every value.
 auto_prompts.suggested:
   en: Suggested starting values are ready to review.
 auto_prompts.need_values:
@@ -1605,7 +1605,7 @@ auto_prompts.need_task:
 auto_prompts.need_completed_turn:
   en: This task has no completed turn to try.
 auto_prompts.preview_incomplete:
-  en: Jev did not answer every question.
+  en: The decision model did not answer every question.
 daemon.not_configured:
   en: Not configured
 daemon.status:
@@ -3355,7 +3355,7 @@ provider_switch.title:
 provider_switch.description_new:
   en: A new %{provider} session receives your messages plus a compact per-turn index of the transcript, and pulls any turn's full text on demand — much cheaper than ingesting it whole. The %{from} session stays resumable; switching back restores it.
 provider_switch.description_return:
-  en: Jev will compact the work %{provider} missed and resume your earlier %{provider} session with it — one ingestion at %{provider}'s input rates, which can be expensive on a long task.
+  en: The decision model will compact the work %{provider} missed and resume your earlier %{provider} session with it — one ingestion at %{provider}'s input rates, which can be expensive on a long task.
 provider_switch.estimate:
   en: About %{turns} turns of transcript.
 provider_switch.confirm:
@@ -3365,9 +3365,9 @@ provider_switch.working:
 provider_switch.failed:
   en: "Provider switch failed — %{error}"
 provider_switch.needs_eval_backend:
-  en: No Jev provider is configured — %{provider} will start with a bare transcript pointer instead of a reviewed index. Configure one under Inference providers in Settings → Providers.
+  en: No evaluation provider is configured — %{provider} will start with a bare transcript pointer instead of a reviewed index. Configure one under Inference providers in Settings → Providers.
 provider_switch.needs_eval_backend_remote:
-  en: No Jev provider is configured on the remote host — %{provider} will start with a bare transcript pointer instead of a reviewed index.
+  en: No evaluation provider is configured on the remote host — %{provider} will start with a bare transcript pointer instead of a reviewed index.
 sandbox.environment:
   en: Environment
 sandbox.this_mac:
@@ -3504,13 +3504,13 @@ models.auto:
 models.auto_hint:
   en: select the best provider
 models.auto_routed:
-  en: "Auto (Jev) · %{model}"
+  en: "Auto · %{model}"
 models.auto_fallback:
   en: "%{model} · Fallback"
 models.auto_unavailable:
-  en: Auto routing is unavailable. Open Jev settings using the gear to configure it.
+  en: Auto routing is unavailable. Open Decision models settings using the gear to configure it.
 models.auto_missing_credential:
-  en: The selected Jev evaluation provider has no credential — routing falls back to the last used provider. Add one under Inference providers.
+  en: The selected evaluation provider has no credential — routing falls back to the last used provider. Add one under Inference providers.
 models.favorite_hint:
   en: Star a model to keep it here
 models.loading:
@@ -3949,9 +3949,9 @@ suggestions.settings_title:
 suggestions.automatic_actions_title:
   en: Automatic suggested actions
 suggestions.automatic_action_description:
-  en: Opt in to run this suggestion automatically when Jev reaches the required probability (80% minimum).
+  en: Opt in to run this suggestion automatically when the decision model reaches the required probability (80% minimum).
 suggestions.actions_description:
-  en: "Choose which next steps appear above the composer. Jev uses turn results and recent actions; Pull changes uses Git state. Suggestions wait for your click unless enabled under Automation. These switches also control status-based prompts."
+  en: "Choose which next steps appear above the composer. The decision model uses turn results and recent actions; Pull changes uses Git state. Suggestions wait for your click unless enabled under Automation. These switches also control status-based prompts."
 suggestions.actions_enabled_count:
   en: "%{enabled} of %{total} actions enabled"
 suggestions.action_on:
@@ -3961,39 +3961,39 @@ suggestions.action_off:
 suggestions.action_disabled:
   en: "Off — not suggested. When enabled: %{description}"
 suggestions.action_run_tests:
-  en: "After files change, Jev considers whether to suggest tests. Also offered when a turn names a relevant check the assistant can run."
+  en: "After files change, the decision model considers whether to suggest tests. Also offered when a turn names a relevant check the assistant can run."
 suggestions.action_fix_errors:
-  en: "After a command or tool fails, Jev considers whether to suggest a fix. Also offered when the assistant can work on an unresolved error."
+  en: "After a command or tool fails, the decision model considers whether to suggest a fix. Also offered when the assistant can work on an unresolved error."
 suggestions.action_fix_bug:
   en: "When an enabled turn status marker identifies an unfixed bug, ask the assistant to fix it."
 suggestions.action_commit_changes:
-  en: "After files change, Jev considers whether to ask the agent to commit the work."
+  en: "After files change, the decision model considers whether to ask the agent to commit the work."
 suggestions.action_add_tests:
-  en: "After files change, Jev considers whether the next step is to ask the agent for tests."
+  en: "After files change, the decision model considers whether the next step is to ask the agent for tests."
 suggestions.action_review_changes:
-  en: "After files change, Jev considers whether to ask the agent to review the work."
+  en: "After files change, the decision model considers whether to ask the agent to review the work."
 suggestions.action_open_pr:
-  en: "After files change and a PR can be opened, Jev considers whether to ask the agent to push and open one."
+  en: "After files change and a PR can be opened, the decision model considers whether to ask the agent to push and open one."
 suggestions.action_you_decide:
-  en: "Shown when Jev’s status verdict indicates a decision or input is needed. Asks the agent to choose how to proceed. Requires status markers to be enabled."
+  en: "Shown when the decision model’s status verdict indicates a decision or input is needed. Asks the agent to choose how to proceed. Requires status markers to be enabled."
 suggestions.action_implement_plan:
-  en: "In a planning phase, Jev considers whether the plan is ready for the agent to implement."
+  en: "In a planning phase, the decision model considers whether the plan is ready for the agent to implement."
 suggestions.action_diagnose:
-  en: "Shown when Jev’s status verdict indicates failure or a blocker. Asks the agent to investigate the cause. Requires status markers to be enabled."
+  en: "Shown when the decision model’s status verdict indicates failure or a blocker. Asks the agent to investigate the cause. Requires status markers to be enabled."
 suggestions.action_whats_next:
-  en: "After a turn ends, Jev considers whether to ask the agent what to do next."
+  en: "After a turn ends, the decision model considers whether to ask the agent what to do next."
 suggestions.action_address_review:
-  en: "When a PR notification arrives, Jev weighs the review state and your recent actions before suggesting a follow-up."
+  en: "When a PR notification arrives, the decision model weighs the review state and your recent actions before suggesting a follow-up."
 suggestions.action_fix_ci:
-  en: "When a PR check notification arrives, Jev weighs the check status and your recent actions before suggesting a fix."
+  en: "When a PR check notification arrives, the decision model weighs the check status and your recent actions before suggesting a fix."
 suggestions.action_commit:
-  en: "After files change, Jev considers whether opening the Git commit dialog is the likely next step."
+  en: "After files change, the decision model considers whether opening the Git commit dialog is the likely next step."
 suggestions.action_push:
-  en: "After files change, Jev considers whether pushing the work to its remote is the likely next step."
+  en: "After files change, the decision model considers whether pushing the work to its remote is the likely next step."
 suggestions.action_sync:
   en: "Offered for a clean branch strictly behind its last fetched upstream, with no Git operation running. Pulls with fast-forward only after you click; never runs automatically."
 suggestions.action_land:
-  en: "In a worktree task, Jev considers whether landing its commits onto the base branch is the likely next step."
+  en: "In a worktree task, the decision model considers whether landing its commits onto the base branch is the likely next step."
 suggestions.edit_prompt:
   en: Edit
 suggestions.reset_prompt:
@@ -4011,9 +4011,9 @@ suggestions.prompt_help:
 suggestions.condition:
   en: Condition
 suggestions.condition_help:
-  en: Instructions Jev uses to judge whether suggesting this prompt is appropriate.
+  en: Instructions the decision model uses to judge whether suggesting this prompt is appropriate.
 suggestions.workflow_condition_help:
-  en: This suggestion is controlled by its workflow. Its condition is informational and is not evaluated by Jev.
+  en: This suggestion is controlled by its workflow. Its condition is informational and is not evaluated by the decision model.
 suggestions.fields_invalid:
   en: Enter a label of 1–96 characters and a condition of 1–2,000 characters.
 suggestions.prompt_invalid:
@@ -4095,7 +4095,7 @@ suggestions.fix_ci:
 suggestions.move_fast_title:
   en: Move fast, break things
 suggestions.move_fast_description:
-  en: Jev leans toward momentum — land, push, commit, fix — and suggests those next steps more readily.
+  en: The decision model leans toward momentum — land, push, commit, fix — and suggests those next steps more readily.
 sync.behind_one:
   en: 1 commit behind %{upstream}
 sync.behind_many:

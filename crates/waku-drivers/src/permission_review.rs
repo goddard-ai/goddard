@@ -126,7 +126,7 @@ pub fn review_action(eval: &EvalSettings, action: &PendingAction) -> ReviewVerdi
         },
     )]);
 
-    let result = crate::eval::evaluate(eval, &state, &questions);
+    let result = crate::eval::evaluate_permission(eval, &state, &questions);
     let mut record = crate::eval::EvalDecisionRecord::empty("permission-review");
     record.backend = Some(eval.provider);
     record.state = Some(state);
