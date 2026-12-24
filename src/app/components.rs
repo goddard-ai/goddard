@@ -3158,9 +3158,13 @@ pub(super) fn fenced_code(content: &str) -> Option<String> {
     (!code_blocks.is_empty()).then(|| code_blocks.join("\n\n"))
 }
 
-pub(super) fn activity_summary(activities: &[ActivityItem]) -> String {
-    let mut counts: Vec<(crate::model::ActivityKind, usize)> = Vec::new();
+pub(super) fn activity_summary<'a>(
+    activities: impl IntoIterator<Item = &'a ActivityItem>,
+) -> String {
+    let mut running = false;
+    let mut counts: Vec<(ActivityKind, usize)> = Vec::new();
     for activity in activities {
+        running |= !activity.complete && !activity.failed;
         if let Some(entry) = counts.iter_mut().find(|(kind, _)| *kind == activity.kind) {
             entry.1 += 1;
         } else {
@@ -3171,18 +3175,30 @@ pub(super) fn activity_summary(activities: &[ActivityItem]) -> String {
         .into_iter()
         .map(|(kind, count)| {
             let (singular, plural) = activity_noun(kind);
-            tr!(
-                "activity.count",
-                count = count,
-                activity = if count == 1 { singular } else { plural }
-            )
+            let noun = if count == 1 { singular } else { plural };
+            let amount = tr!("activity.count", count = count, activity = noun);
+            if running {
+                return amount;
+            }
+            match kind {
+                ActivityKind::FileRead if count == 1 => tr!("activity.group_read_one"),
+                ActivityKind::FileRead => tr!("activity.group_read", count = count),
+                ActivityKind::FileChange if count == 1 => tr!("activity.group_edited_one"),
+                ActivityKind::FileChange => tr!("activity.group_edited", count = count),
+                ActivityKind::Command
+                | ActivityKind::Tool
+                | ActivityKind::FileSearch
+                | ActivityKind::Search => {
+                    tr!("activity.ran", activities = amount)
+                }
+                _ => amount,
+            }
         })
         .collect::<Vec<_>>();
-    let running = activities.iter().any(|activity| !activity.complete);
     if running {
         tr!("activity.running", activities = parts.join(" · "))
     } else {
-        tr!("activity.ran", activities = parts.join(" · "))
+        parts.join(" · ")
     }
 }
 
@@ -3195,36 +3211,130 @@ pub(super) fn activity_group_is_live(
     live_turn && latest_block && after_message == message_count
 }
 
+pub(super) fn live_activity_item<'a>(
+    activities: impl DoubleEndedIterator<Item = &'a ActivityItem> + Clone,
+    live_reasoning_id: Option<Uuid>,
+) -> Option<&'a ActivityItem> {
+    activities
+        .clone()
+        .rev()
+        .find(|item| item.reasoning.is_none() && !item.complete && !item.failed)
+        .or_else(|| {
+            activities
+                .clone()
+                .rev()
+                .find(|item| Some(item.id) == live_reasoning_id)
+        })
+        .or_else(|| activities.rev().next())
+}
+
+#[cfg(test)]
 pub(super) fn activity_header_title(
     activities: &[ActivityItem],
     live_group: bool,
     live_reasoning_id: Option<Uuid>,
 ) -> String {
-    if let [activity] = activities
-        && activity.title == "Spoken aloud"
+    if live_group && let Some(activity) = live_activity_item(activities.iter(), live_reasoning_id) {
+        return compact_live_activity_title(activity);
+    }
+    activity_summary(activities)
+}
+
+/// A deliberately conservative program preview. Quoted commands, shell
+/// wrappers and compound expressions use the generic label and keep their
+/// exact command in the detail row.
+pub(super) fn live_command_program(command: &str) -> Option<&str> {
+    let command = command.trim();
+    let mut leading = command.splitn(2, char::is_whitespace);
+    let executable = leading.next()?;
+    let program = executable.rsplit('/').next()?;
+    if matches!(program, "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh") {
+        let mut args = leading.next()?.trim_start().splitn(2, char::is_whitespace);
+        if !matches!(args.next()?, "-c" | "-lc" | "-ic" | "-ilc") {
+            return None;
+        }
+        let script = args.next()?.trim();
+        let script = script.strip_prefix('\'')?.strip_suffix('\'')?;
+        if script.contains('\'') {
+            return None;
+        }
+        return simple_command_program(script);
+    }
+    simple_command_program(command)
+}
+
+fn simple_command_program(command: &str) -> Option<&str> {
+    if command.contains(['|', '&', ';', '<', '>', '\n', '\r', '`']) {
+        return None;
+    }
+    let executable = command.split_whitespace().next()?;
+    let program = executable.rsplit('/').next()?;
+    if !executable
+        .bytes()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'/' | b'.' | b'_' | b'-' | b'+'))
+        || program.is_empty()
+        || matches!(
+            program,
+            "sh" | "bash"
+                | "zsh"
+                | "fish"
+                | "dash"
+                | "ksh"
+                | "env"
+                | "sudo"
+                | "command"
+                | "exec"
+                | "time"
+                | "nohup"
+        )
     {
+        return None;
+    }
+    Some(program)
+}
+
+pub(super) fn compact_live_activity_title(activity: &ActivityItem) -> String {
+    if let Some(reasoning) = activity.reasoning.as_ref() {
+        let preview: String = reasoning
+            .content
+            .trim_start()
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(160)
+            .collect();
+        if !preview.trim().is_empty() {
+            return preview;
+        }
+        return reasoning_activity_title(reasoning, !activity.complete && !activity.failed);
+    }
+    if activity.kind != ActivityKind::Command || activity.failed {
         return activity_display_title(activity);
     }
-    if live_group
-        && let Some(activity) = activities
-            .iter()
-            .rev()
-            .find(|a| {
-                if a.reasoning.is_some() {
-                    live_reasoning_id == Some(a.id)
-                } else {
-                    !a.complete && !a.failed
-                }
-            })
-            .or_else(|| activities.last())
+    if let Some(description) = activity
+        .display_description
+        .as_deref()
+        .filter(|label| !label.trim().is_empty())
     {
-        return activity.reasoning.as_ref().map_or_else(
-            || activity_display_title(activity),
-            |reasoning| reasoning_activity_title(reasoning, live_reasoning_id == Some(activity.id)),
-        );
+        return if activity.complete {
+            description.to_owned()
+        } else {
+            tr!(
+                "activity.running_command_description",
+                description = description
+            )
+        };
     }
-
-    activity_summary(activities)
+    let Some(command) = activity.display_target.as_deref() else {
+        return activity_display_title(activity);
+    };
+    match (activity.complete, live_command_program(command)) {
+        (false, Some(program)) => tr!("activity.running_named_command", command = program),
+        (true, Some(program)) => tr!("activity.ran_named_command", command = program),
+        (false, None) => tr!("activity.running_command"),
+        (true, None) => tr!("activity.ran_command"),
+    }
 }
 
 fn tool_name_leaf(name: &str) -> &str {
@@ -3233,14 +3343,24 @@ fn tool_name_leaf(name: &str) -> &str {
     leaf.rsplit([':', '.', '/']).next().unwrap_or(leaf)
 }
 
-fn is_ask_user_question(activity: &ActivityItem) -> bool {
-    activity.kind == crate::model::ActivityKind::Tool
-        && tool_name_leaf(&activity.title)
-            .chars()
-            .filter(|character| !matches!(*character, '_' | '-' | ' '))
-            .flat_map(char::to_lowercase)
-            .collect::<String>()
-            == "askuserquestion"
+pub(super) fn is_ask_user_question(activity: &ActivityItem) -> bool {
+    activity.kind == ActivityKind::Tool
+        && [activity.tool_name.as_deref(), Some(activity.title.as_str())]
+            .into_iter()
+            .flatten()
+            .map(tool_name_leaf)
+            .any(|name| {
+                [
+                    "AskUserQuestion",
+                    "ask_user_question",
+                    "ask-user-question",
+                    "ask user question",
+                    "request_user_input",
+                    "request_user_input_async",
+                ]
+                .iter()
+                .any(|known| name.eq_ignore_ascii_case(known))
+            })
 }
 
 fn humanize_tool_name(name: &str) -> String {
@@ -4050,6 +4170,29 @@ mod message_time_tests {
     }
 
     #[test]
+    fn live_command_program_uses_a_plain_program_and_leaves_shell_expressions_for_details() {
+        assert_eq!(
+            live_command_program("/usr/bin/git status --short"),
+            Some("git")
+        );
+        assert_eq!(live_command_program("rg 'two words' src"), Some("rg"));
+        assert_eq!(
+            live_command_program("/bin/zsh -lc 'git status'"),
+            Some("git")
+        );
+        for command in [
+            "bash -lc 'git status | head'",
+            "cd repo && git status",
+            "GIT_DIR=.git git status",
+            "'/path with spaces/git' status",
+            "git status | head",
+            "",
+        ] {
+            assert_eq!(live_command_program(command), None, "{command}");
+        }
+    }
+
+    #[test]
     fn activity_header_summarizes_only_after_the_group_leaves_the_live_tail() {
         let reasoning = ActivityItem::from_reasoning(
             ReasoningBlock {
@@ -4073,26 +4216,24 @@ mod message_time_tests {
 
         assert_eq!(
             activity_header_title(&activities, true, None),
-            "Running git log --oneline -15"
+            "Running git"
         );
         assert!(activity_group_is_live(true, true, 1, 1));
         let mut later = activities[1].clone();
         later.complete = true;
+        later.display_target = Some("cargo check".into());
         activities.push(later);
         assert_eq!(
             activity_header_title(&activities, true, None),
-            "Running git log --oneline -15"
+            "Running git"
         );
         activities.pop();
         activities[1].complete = true;
-        assert_eq!(
-            activity_header_title(&activities, true, None),
-            "Ran git log --oneline -15"
-        );
+        assert_eq!(activity_header_title(&activities, true, None), "Ran git");
         assert!(!activity_group_is_live(true, true, 1, 2));
         assert_eq!(
             activity_header_title(&activities, false, None),
-            "Ran 1 thought · 1 command"
+            "1 thought · Ran 1 command"
         );
         assert!(!activity_group_is_live(true, false, 1, 1));
         assert!(!activity_group_is_live(false, true, 1, 1));

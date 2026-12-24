@@ -1,61 +1,5 @@
 use super::*;
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) struct TimelineHold {
-    pub turn: Uuid,
-    pub member: Uuid,
-    started: Instant,
-}
-
-impl Waku {
-    fn hold_activity_tail(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
-        if cx.reduce_motion()
-            || (self.transcript_session_id() != Some(session_id)
-                && !self.side_chat_views.contains_key(&session_id))
-        {
-            return;
-        }
-        let Some(session) = self.state.sessions.iter().find(|s| s.id == session_id) else {
-            return;
-        };
-        let Some(turn) = session.active_turn_id() else {
-            return;
-        };
-        let Some(block) = session.transcript_blocks.last().filter(|block| {
-            block.turn_id == Some(turn) && block.after_message == session.messages.len()
-        }) else {
-            return;
-        };
-        let Some(member) = block.activities.last().map(|a| a.id) else {
-            return;
-        };
-        let hold = TimelineHold {
-            turn,
-            member,
-            started: Instant::now(),
-        };
-        self.timeline_holds.insert(session_id, hold);
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(900))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.timeline_holds.get(&session_id) != Some(&hold) {
-                    return;
-                }
-                let previous = this.snapshot_selected_transcript_rows(session_id);
-                this.timeline_holds.remove(&session_id);
-                if let Some(previous) = previous {
-                    this.splice_active_transcript_rows_after_visibility_change(&previous);
-                    this.remeasure_transcript_tail();
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-}
-
 /// Shared by completed turns and approvals that need the user's attention.
 fn attention_sound(
     state: &PersistedState,
@@ -226,14 +170,13 @@ impl Waku {
                     {
                         if self.transcript_session_id() == Some(session_id) {
                             self.remeasure_transcript_block(index);
-                        } else if let Some(view) = self.side_chat_views.get_mut(&session_id)
-                            && let Some(row) = view
-                                .kinds
-                                .1
-                                .iter()
-                                .position(|kind| *kind == TranscriptRowKind::TurnBlock(index))
-                        {
-                            view.rows.remeasure_items(row..row + 1);
+                        } else {
+                            let kind = self.activity_disclosure_row_kind(session_id, index);
+                            if let Some(view) = self.side_chat_views.get_mut(&session_id)
+                                && let Some(row) = view.kinds.1.iter().position(|row| *row == kind)
+                            {
+                                view.rows.remeasure_items(row..row + 1);
+                            }
                         }
                     }
                     if replaces_changes {
@@ -412,19 +355,6 @@ impl Waku {
             )
         {
             self.observe_duo_event(session_id, &event, cx);
-        }
-        if matches!(
-            event,
-            DriverEvent::Activity { .. }
-                | DriverEvent::RichActivity(_)
-                | DriverEvent::ReasoningDelta(_)
-                | DriverEvent::TurnParked
-                | DriverEvent::TurnFinished { success: false, .. }
-                | DriverEvent::Error(_)
-                | DriverEvent::ProcessExited
-                | DriverEvent::RuntimeLost
-        ) {
-            self.timeline_holds.remove(&session_id);
         }
         let runtime_lost = matches!(event, DriverEvent::RuntimeLost);
         match event {
@@ -854,12 +784,6 @@ impl Waku {
                         if !text.is_empty() {
                             self.observe_duo_text(session_id, text, cx);
                         }
-                    }
-                    if matches!(
-                        runtime.stream_phase,
-                        Some(StreamPhase::Activity | StreamPhase::Reasoning)
-                    ) {
-                        self.hold_activity_tail(session_id, cx);
                     }
                     self.append_text_delta(session_id, runtime, &event);
                 }
@@ -1481,14 +1405,6 @@ impl Waku {
                     })
                 })
                 .flatten();
-                if success
-                    && matches!(
-                        runtime.stream_phase,
-                        Some(StreamPhase::Activity | StreamPhase::Reasoning)
-                    )
-                {
-                    self.hold_activity_tail(session_id, cx);
-                }
                 self.finish_streaming_assistant(session_id);
                 self.complete_turn_blocks(session_id);
                 runtime.stream_phase = None;

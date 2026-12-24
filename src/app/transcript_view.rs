@@ -1807,15 +1807,12 @@ impl Waku {
             return;
         }
         if self.transcript_session_id() != Some(session_id) {
+            let row_kind = self.activity_disclosure_row_kind(session_id, block_index);
             let Some(view) = self.side_chat_views.get_mut(&session_id) else {
                 return;
             };
             view.expanded_activity_blocks.insert(member, !current);
-            let row_index = view
-                .kinds
-                .1
-                .iter()
-                .position(|kind| *kind == TranscriptRowKind::TurnBlock(block_index));
+            let row_index = view.kinds.1.iter().position(|kind| *kind == row_kind);
             if let Some(row_index) = row_index {
                 let scroll_top = view.rows.logical_scroll_top();
                 view.rows.remeasure_items(row_index..row_index + 1);
@@ -1827,6 +1824,29 @@ impl Waku {
         self.toggle_block_disclosure(block_index, cx, |this| {
             this.activities_expanded.insert(member, !current);
         });
+    }
+
+    pub(super) fn activity_disclosure_row_kind(
+        &self,
+        session_id: Uuid,
+        block_index: usize,
+    ) -> TranscriptRowKind {
+        let live = self
+            .state
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .and_then(|session| {
+                live_activity_row_block(session, self.transcript_tool_call_visibility())
+            });
+        if live == Some(block_index)
+            && (self.transcript_session_id() != Some(session_id)
+                || !self.transcript_prompt_is_sending(session_id))
+        {
+            TranscriptRowKind::WorkingIndicator
+        } else {
+            TranscriptRowKind::TurnBlock(block_index)
+        }
     }
 
     pub(super) fn toggle_activity_item(
@@ -1883,17 +1903,14 @@ impl Waku {
             return;
         }
         if self.transcript_session_id() != Some(session_id) {
+            let row_kind = self.activity_disclosure_row_kind(session_id, block_index);
             self.expanded_activity_items.insert(id, !current);
             if current {
                 self.activity_diffs.borrow_mut().remove(&id);
                 self.activity_diff_viewports.borrow_mut().remove(&id);
             }
             if let Some(view) = self.side_chat_views.get_mut(&session_id) {
-                let row_index = view
-                    .kinds
-                    .1
-                    .iter()
-                    .position(|kind| *kind == TranscriptRowKind::TurnBlock(block_index));
+                let row_index = view.kinds.1.iter().position(|kind| *kind == row_kind);
                 if let Some(row_index) = row_index {
                     let scroll_top = view.rows.logical_scroll_top();
                     view.rows.remeasure_items(row_index..row_index + 1);
@@ -2840,7 +2857,11 @@ impl Waku {
             TranscriptRowKind::ChangedFiles(turn_id) => self
                 .render_changed_files_row(turn_id, &theme, window, cx)
                 .unwrap_or_else(|| div().into_any_element()),
-            TranscriptRowKind::WorkingIndicator => self.render_working_indicator_row(&theme),
+            TranscriptRowKind::WorkingIndicator => self
+                .transcript_session()
+                .filter(|session| !self.transcript_prompt_is_sending(session.id))
+                .and_then(|session| self.render_live_activity_row(session, &theme, window, cx))
+                .unwrap_or_else(|| self.render_working_indicator_row(&theme)),
             TranscriptRowKind::QueuedEmployee => self.render_queued_employee_row(&theme, cx),
             TranscriptRowKind::BossTrigger(anchor) => {
                 self.render_boss_trigger_row(anchor, &theme, cx)
@@ -4296,6 +4317,17 @@ impl Waku {
                 ),
                 crate::model::SandboxSetupStatus::Ready => unreachable!("cleared on store"),
             }
+        } else if fade.is_none()
+            && session.is_some_and(|session| {
+                session.status == SessionStatus::Working
+                    && session
+                        .turns
+                        .last()
+                        .is_some_and(|turn| turn.provider_turn_started)
+                    && session.compaction_hint(Instant::now()).is_none()
+            })
+        {
+            tr!("transcript.thinking")
         } else {
             working_indicator_label(
                 session,
@@ -4654,6 +4686,24 @@ impl Waku {
         .detach();
     }
 
+    pub(super) fn render_live_activity_row(
+        &self,
+        session: &AgentSession,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let block_index = live_activity_row_block(session, self.transcript_tool_call_visibility())?;
+        Some(self.render_activities_row(
+            session.id,
+            &session.transcript_blocks[block_index].activities,
+            block_index,
+            theme,
+            window,
+            cx,
+        ))
+    }
+
     pub(super) fn render_activities_row(
         &self,
         session_id: Uuid,
@@ -4663,73 +4713,59 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let visible: Vec<ActivityItem>;
-        let activities = if activities.iter().any(crate::model::is_context_compaction) {
-            visible = activities
-                .iter()
-                .filter(|activity| !crate::model::is_context_compaction(activity))
-                .cloned()
-                .collect();
-            visible.as_slice()
-        } else {
-            activities
-        };
-        if activities.is_empty() {
+        let Some(member) = activities.first().map(|item| item.id) else {
             return div().into_any_element();
-        }
-        // `boss_summon` and `memory_record` markers land in the transcript
-        // as daemon-recorded cards — a summon renders the live employee
-        // card, a recorded memory its compact card — and both are lifted
-        // out of the activity fold entirely.
-        let summons: Vec<waku_protocol::model::BossSummonCard> =
-            activities.iter().filter_map(boss_summon_card).collect();
-        let memories: Vec<waku_protocol::model::MemoryRecordCard> =
-            activities.iter().filter_map(memory_record_card).collect();
-        if !activities.is_empty()
-            && activities.iter().all(|activity| {
-                boss_summon_session_id(activity).is_some() || memory_record_card(activity).is_some()
-            })
-        {
-            return div()
-                .w_full()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .children(activities.iter().filter_map(|activity| {
-                    if let Some(card) = boss_summon_card(activity) {
-                        Some(self.render_summon_card(session_id, &card, theme, cx))
-                    } else {
-                        memory_record_card(activity).map(|card| {
-                            self.render_memory_card(session_id, block_index, &card, theme, cx)
-                        })
-                    }
-                }))
-                .into_any_element();
-        }
-        let plain: Vec<ActivityItem>;
-        let activities: &[ActivityItem] = if summons.is_empty() && memories.is_empty() {
-            activities
-        } else {
-            plain = activities
-                .iter()
-                .filter(|activity| {
-                    boss_summon_session_id(activity).is_none()
-                        && memory_record_card(activity).is_none()
-                })
-                .cloned()
-                .collect();
-            &plain
         };
-        // A completed child is not a group boundary: providers commonly emit
-        // the next tool after the previous result. The group leaves the live
-        // tail only when answer text is appended (so `after_message` falls
-        // behind) or when the turn itself settles.
         let session = self
             .state
             .sessions
             .iter()
-            .find(|session| session.id == session_id);
+            .find(|item| item.id == session_id);
+        let running_turn = session.is_some_and(|session| {
+            session.active_turn_id().is_some_and(|turn_id| {
+                session
+                    .transcript_blocks
+                    .get(block_index)
+                    .is_some_and(|block| block.turn_id == Some(turn_id))
+            })
+        });
+        let visibility = self.transcript_tool_call_visibility();
+        let standalone = activities
+            .iter()
+            .filter_map(|activity| {
+                if crate::model::is_context_compaction(activity) {
+                    Some(render_compaction_activity(activity, theme))
+                } else if let Some(card) = boss_summon_card(activity) {
+                    Some(self.render_summon_card(session_id, &card, theme, cx))
+                } else {
+                    memory_record_card(activity).map(|card| {
+                        self.render_memory_card(session_id, block_index, &card, theme, cx)
+                    })
+                }
+            })
+            .collect::<Vec<_>>();
+        let original = activities;
+        let activities: Vec<&ActivityItem> = original
+            .iter()
+            .filter(|item| {
+                activity_visible(item, visibility, running_turn)
+                    && !crate::model::is_context_compaction(item)
+                    && boss_summon_session_id(item).is_none()
+                    && memory_record_card(item).is_none()
+            })
+            .collect();
+        if activities.is_empty() {
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .children(standalone)
+                .into_any_element();
+        }
+        // A completed child is not a group boundary: providers commonly emit
+        // the next tool after the previous result. The group leaves the live
+        // tail only when answer text is appended (so `after_message` falls
+        // behind) or when the turn itself settles.
         let live_group = session.is_some_and(|session| {
             session
                 .transcript_blocks
@@ -4745,57 +4781,31 @@ impl Waku {
                     )
                 })
         });
-        let Some(member) = activities.first().map(|item| item.id) else {
-            return div().into_any_element();
-        };
         let history = self.boss_history_session(session_id);
-        let turn = history
-            .map(|entry| &entry.session)
-            .or(session)
-            .and_then(|s| s.transcript_blocks.get(block_index))
-            .and_then(|block| block.turn_id);
-        let active = turn.is_some()
-            && session.and_then(AgentSession::active_turn_id) == turn
-            && session.is_some_and(|s| s.status.is_busy());
-        let running = active
-            && activities
-                .iter()
-                .any(|a| a.reasoning.is_none() && !a.complete && !a.failed);
-        // A history page can prepend steps to an existing block. Resolve a
-        // previous choice by membership, never by its old vector offset.
+        let active = running_turn && session.is_some_and(|s| s.status.is_busy());
         let choice = |choices: &HashMap<Uuid, bool>| {
-            activities.iter().find_map(|a| choices.get(&a.id).copied())
+            choices
+                .get(&member)
+                .copied()
+                .or_else(|| original.iter().find_map(|a| choices.get(&a.id).copied()))
         };
-        let (override_open, parent_open) = if let Some(entry) = history {
-            (
-                choice(&entry.expanded_blocks),
-                turn.is_some_and(|id| self.expanded_turns.contains(&id)),
-            )
+        let override_open = if let Some(entry) = history {
+            choice(&entry.expanded_blocks)
         } else if self.transcript_session_id() == Some(session_id) {
-            (
-                choice(&self.activities_expanded),
-                turn.is_some_and(|id| self.expanded_turns.contains(&id)),
-            )
-        } else if let Some(view) = self.side_chat_views.get(&session_id) {
-            (
-                choice(&view.expanded_activity_blocks),
-                turn.is_some_and(|id| view.expanded_turns.contains(&id)),
-            )
+            choice(&self.activities_expanded)
         } else {
-            (None, false)
+            self.side_chat_views
+                .get(&session_id)
+                .and_then(|view| choice(&view.expanded_activity_blocks))
         };
-        let held = self
-            .timeline_holds
-            .get(&session_id)
-            .is_some_and(|h| Some(h.turn) == turn && activities.iter().any(|a| a.id == h.member));
-        let expanded = override_open.unwrap_or_else(|| {
-            held || live_group
-                || running
-                || parent_open
-                || activities
-                    .iter()
-                    .any(|a| a.tool_name.as_deref() == Some("image_gen"))
-        });
+        let single_settled = !live_group && activities.len() == 1;
+        let expanded = single_settled
+            || override_open.unwrap_or_else(|| {
+                !live_group
+                    && activities
+                        .iter()
+                        .any(|a| a.tool_name.as_deref() == Some("image_gen"))
+            });
         let live_reasoning_id = (self
             .runtimes
             .get(&session_id)
@@ -4810,12 +4820,44 @@ impl Waku {
                 .map(|activity| activity.id)
         })
         .flatten();
-        let mut header_title =
-            activity_header_title(activities, live_group || running, live_reasoning_id);
+        let highlighted = (live_group && active)
+            .then(|| live_activity_item(activities.iter().copied(), live_reasoning_id))
+            .flatten();
+        let mut header_title = if let Some(activity) = highlighted {
+            compact_live_activity_title(activity)
+        } else if let [activity] = activities.as_slice() {
+            activity_display_title(activity)
+        } else {
+            activity_summary(activities.iter().copied())
+        };
         let failed = activities.iter().filter(|a| a.failed).count();
         if failed > 0 && !expanded {
             header_title.push_str(&format!(" · {} {failed}", tr!("status_markers.failed")));
         }
+        let lead_icon = highlighted
+            .or_else(|| (activities.len() == 1).then(|| activities[0]))
+            .map_or("icons/list.svg", activity_row_icon);
+        let header_label = move |color: Hsla| {
+            div()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(color)
+                .child(SharedString::from(header_title))
+                .into_any_element()
+        };
+        let label = if highlighted.is_some_and(|activity| !activity.complete && !activity.failed)
+            && !cx.reduce_motion()
+        {
+            let text = theme.text_secondary;
+            motion::pulse(Duration::from_millis(2200), move |phase| {
+                header_label(text.opacity(pulsating_between(0.72, 1.0)(phase)))
+            })
+            .every(2)
+            .into_any_element()
+        } else {
+            header_label(theme.text_secondary)
+        };
         let header_id = format!("activity-toggle-{session_id}-{member}");
         let header_focus = self.transcript_control_focus(header_id.clone(), cx);
         let cluster = div()
@@ -4840,14 +4882,8 @@ impl Waku {
                     .cursor_default()
                     .focus_visible(|style| style.bg(theme.focus_highlight()))
                     .hover(|style| style.text_color(theme.text))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_secondary)
-                            .child(SharedString::from(header_title)),
-                    )
+                    .child(icon(lead_icon, 14.0, theme.text_tertiary))
+                    .child(label)
                     .child(icon(
                         if expanded {
                             "icons/chevron-down.svg"
@@ -4868,25 +4904,14 @@ impl Waku {
                     })),
             );
         if !expanded {
-            return cluster
-                .children(
-                    summons
-                        .iter()
-                        .map(|card| self.render_summon_card(session_id, card, theme, cx)),
-                )
-                .children(
-                    memories.iter().map(|card| {
-                        self.render_memory_card(session_id, block_index, card, theme, cx)
-                    }),
-                )
-                .into_any_element();
+            return cluster.children(standalone).into_any_element();
         }
         // `Theme::overlay` is 5% alpha and GPUI's `opacity` multiplies it.
         let activity_surface = theme.surface.blend(theme.overlay.opacity(0.7));
         let activity_hover_surface = theme.surface.blend(theme.overlay);
         let activity_active_surface = theme.surface.blend(theme.overlay_strong.opacity(0.72));
         let mut items = div().w_full().min_w_0().flex().flex_col();
-        for (index, activity) in activities.iter().enumerate() {
+        for (index, activity) in activities.iter().copied().enumerate() {
             let id = activity.id;
             let background_work = activity
                 .source_id
@@ -5573,21 +5598,15 @@ impl Waku {
                 .flex_col()
                 .items_center()
                 .pt(px(5.0));
-            let node = if live && !cx.reduce_motion() {
-                motion::spin_slow(icon("icons/loader-circle.svg", 15.0, theme.accent))
-                    .into_any_element()
-            } else {
-                icon(
-                    activity_row_icon(activity),
-                    13.0,
-                    if live {
-                        theme.accent
-                    } else {
-                        theme.text_tertiary
-                    },
-                )
-                .into_any_element()
-            };
+            let node = icon(
+                activity_row_icon(activity),
+                13.0,
+                if live {
+                    theme.accent
+                } else {
+                    theme.text_tertiary
+                },
+            );
             rail = rail.child(
                 div()
                     .h(px(18.0))
@@ -5642,19 +5661,11 @@ impl Waku {
                     ),
             );
         }
-        cluster
-            .child(items)
-            .children(
-                summons
-                    .iter()
-                    .map(|card| self.render_summon_card(session_id, card, theme, cx)),
-            )
-            .children(
-                memories
-                    .iter()
-                    .map(|card| self.render_memory_card(session_id, block_index, card, theme, cx)),
-            )
-            .into_any_element()
+        if single_settled {
+            div().child(items).children(standalone).into_any_element()
+        } else {
+            cluster.child(items).children(standalone).into_any_element()
+        }
     }
 
     /// The live card a `boss_summon` transcript marker becomes: avatar,
@@ -6450,6 +6461,19 @@ pub(super) fn changed_files_diff_message(label: String, theme: &Theme) -> AnyEle
 }
 
 /// The separator between two hunks of the same file.
+pub(super) fn render_compaction_activity(activity: &ActivityItem, theme: &Theme) -> AnyElement {
+    div()
+        .h(px(24.0))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .text_size(sp(12.5))
+        .text_color(theme.text_secondary)
+        .child(icon("icons/minimize.svg", 14.0, theme.text_tertiary))
+        .child(activity_display_title(activity))
+        .into_any_element()
+}
+
 pub(super) fn activity_diff_break_row(
     label: Option<String>,
     code_family: SharedString,

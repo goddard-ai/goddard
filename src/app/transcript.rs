@@ -1,4 +1,5 @@
 use super::*;
+use waku_client::persistence::ToolCallVisibility;
 
 pub(super) fn display_message_content(message: &Message) -> String {
     const OPEN: &str = "<boss-session-rotation>";
@@ -129,6 +130,25 @@ impl Waku {
             .set(self.transcript_frame_epoch.get().wrapping_add(1));
     }
 
+    pub(super) fn transcript_tool_call_visibility(&self) -> ToolCallVisibility {
+        if self.transcript_search_open() {
+            ToolCallVisibility::ShowAll
+        } else {
+            self.state.tool_call_visibility
+        }
+    }
+
+    pub(super) fn refresh_transcript_activity_visibility(
+        &self,
+        previous_rows: Option<Vec<TranscriptRowKind>>,
+    ) {
+        if let Some(previous_rows) = previous_rows {
+            self.splice_active_transcript_rows_after_visibility_change(&previous_rows);
+            let count = self.active_transcript_rows().item_count();
+            self.remeasure_transcript_rows(0..count);
+        }
+    }
+
     fn scan_transcript_rows_fingerprint(&self) -> u64 {
         let revision = self
             .transcript_boss_chat_key()
@@ -168,6 +188,9 @@ impl Waku {
                                     session,
                                     &self.expanded_turns,
                                     self.blocked_checkpoint_turn(session.id),
+                                ) ^ transcript_activity_visibility_fingerprint(
+                                    session,
+                                    self.transcript_tool_call_visibility(),
                                 )
                             }),
                         revision,
@@ -177,11 +200,7 @@ impl Waku {
                 windowed,
             ),
             mix(
-                mix_turn_id(
-                    counsel,
-                    self.transcript_session_id()
-                        .and_then(|id| self.timeline_holds.get(&id).map(|h| h.turn)),
-                ),
+                counsel,
                 self.transcript_session_id()
                     .map_or(0, |id| self.pending_prompt_fingerprint(id)),
             ),
@@ -269,29 +288,32 @@ impl Waku {
         let Some(session) = self.transcript_session() else {
             return Vec::new();
         };
-        // Keep the previous tail mounted through a fast settlement without
-        // turning a temporary hold into a user expansion.
-        let held = self
-            .timeline_holds
-            .get(&session.id)
-            .filter(|h| !self.expanded_turns.contains(&h.turn));
-        let mut expanded = std::borrow::Cow::Borrowed(&self.expanded_turns);
-        if let Some(hold) = held {
-            expanded.to_mut().insert(hold.turn);
-        }
-        let visible = |row: &TranscriptRowKind| !matches!(row, TranscriptRowKind::TurnFold(id, _) if held.is_some_and(|h| h.turn == *id));
         let pending = self.blocked_checkpoint_turn(session.id);
         // A bounded window's top edge earns a sentinel row — the trigger
         // scrolling reaches for the previous page.
         let view = self.transcript_views.get(&session.id);
         let windowed = view.is_some_and(|view| view.has_more_before);
+        let visibility = self.transcript_tool_call_visibility();
         if let Some(key) = self.transcript_boss_chat_key() {
             let mut rows = self.boss_ui.chat_history.get(&key).map_or_else(
                 || {
-                    super::boss_history::BossChatHistory::default()
-                        .transcript_rows(session, &expanded, pending, windowed)
+                    super::boss_history::BossChatHistory::default().transcript_rows_with_visibility(
+                        session,
+                        &self.expanded_turns,
+                        pending,
+                        windowed,
+                        visibility,
+                    )
                 },
-                |history| history.transcript_rows(session, &expanded, pending, windowed),
+                |history| {
+                    history.transcript_rows_with_visibility(
+                        session,
+                        &self.expanded_turns,
+                        pending,
+                        windowed,
+                        visibility,
+                    )
+                },
             );
             if self
                 .transcript_views
@@ -300,14 +322,23 @@ impl Waku {
             {
                 rows.push(TranscriptRowKind::FutureBoundary);
             }
-            if held.is_some() {
-                rows.retain(visible);
+            if let Some(index) = live_activity_row_block(session, visibility)
+                .filter(|_| !self.transcript_prompt_is_sending(session.id))
+            {
+                rows.retain(|row| *row != TranscriptRowKind::TurnBlock(index));
             }
             return rows;
         }
-        let mut rows = folded_transcript_row_kinds(session, &expanded, pending);
-        if held.is_some() {
-            rows.retain(visible);
+        let mut rows = folded_transcript_rows_with_visibility(
+            session,
+            &self.expanded_turns,
+            pending,
+            visibility,
+        );
+        if let Some(index) = live_activity_row_block(session, visibility)
+            .filter(|_| !self.transcript_prompt_is_sending(session.id))
+        {
+            rows.retain(|row| *row != TranscriptRowKind::TurnBlock(index));
         }
         // Counsel's recommendations splice into the folded flow at their
         // originating positions — content and status stay live reads.
@@ -857,7 +888,13 @@ impl Waku {
                     let kinds = self.transcript_row_kinds.borrow();
                     kinds.iter().position(|&kind| {
                         transcript_row_entry(session, kind) == Some(entry_id)
-                            || matches!(kind, TranscriptRowKind::TurnBlock(index)
+                            || matches!(if kind == TranscriptRowKind::WorkingIndicator {
+                                live_activity_row_block(session, self.transcript_tool_call_visibility())
+                                    .map(TranscriptRowKind::TurnBlock)
+                                    .unwrap_or(kind)
+                            } else {
+                                kind
+                            }, TranscriptRowKind::TurnBlock(index)
                                 if session.transcript_blocks.get(index).is_some_and(|block|
                                     block.activities.iter().any(|activity| activity.id == entry_id)))
                     })
@@ -1050,7 +1087,15 @@ impl Waku {
     }
 
     pub(super) fn remeasure_transcript_block(&self, block_index: usize) {
-        self.remeasure_transcript_row(TranscriptRowKind::TurnBlock(block_index));
+        let live = self.transcript_session().and_then(|session| {
+            live_activity_row_block(session, self.transcript_tool_call_visibility())
+                .filter(|_| !self.transcript_prompt_is_sending(session.id))
+        });
+        self.remeasure_transcript_row(if live == Some(block_index) {
+            TranscriptRowKind::WorkingIndicator
+        } else {
+            TranscriptRowKind::TurnBlock(block_index)
+        });
     }
 
     pub(super) fn remeasure_transcript_message(&self, message_index: usize) {
@@ -2014,7 +2059,7 @@ pub(super) fn transcript_row_kinds(
     rows
 }
 
-/// Fingerprint of every field [`folded_transcript_row_kinds`] reads, so a frame
+/// Fingerprint of structural fields in [`folded_transcript_rows_with_visibility`], so a frame
 /// can tell a settled transcript from a changed one without refolding it.
 ///
 /// Keep this in step with that function and with [`row_turn_id`]. A field they
@@ -2044,6 +2089,7 @@ pub(super) fn transcript_rows_fingerprint(
     for message in &session.messages {
         hash = mix(hash, message.role as u64);
         hash = mix(hash, message.hidden as u64);
+        hash = mix(hash, message.notice.is_some() as u64);
         // A report trigger arriving moves rows: the marker appears where the
         // hidden prompt sat.
         hash = mix(hash, message.report_trigger.is_some() as u64);
@@ -2139,6 +2185,92 @@ fn response_rows_by_turn(
     rows_by_turn
 }
 
+pub(super) fn activity_visible(
+    activity: &ActivityItem,
+    visibility: ToolCallVisibility,
+    running_turn: bool,
+) -> bool {
+    if activity.failed
+        || activity.kind == ActivityKind::Plan
+        || is_standalone_transcript_activity(activity)
+    {
+        return true;
+    }
+    match visibility {
+        ToolCallVisibility::ShowAll => true,
+        ToolCallVisibility::HideSuccessful => !activity.complete || activity.reasoning.is_some(),
+        ToolCallVisibility::HideAll => activity.reasoning.is_some() && !running_turn,
+        ToolCallVisibility::Zen => false,
+    }
+}
+
+/// The compact lane keeps the WorkingIndicator row identity as ordinary
+/// activity starts and completes. Mixed blocks retain their own row for the
+/// standalone cards embedded in them.
+pub(super) fn live_activity_row_block(
+    session: &AgentSession,
+    visibility: ToolCallVisibility,
+) -> Option<usize> {
+    if !session.status.is_busy()
+        || matches!(visibility, ToolCallVisibility::HideAll | ToolCallVisibility::Zen)
+    {
+        return None;
+    }
+    let active = session.active_turn_id()?;
+    let index = session.transcript_blocks.len().checked_sub(1)?;
+    let block = &session.transcript_blocks[index];
+    (block.turn_id == Some(active)
+        && block.after_message == session.messages.len()
+        && block
+            .activities
+            .iter()
+            .any(|item| activity_visible(item, visibility, true))
+        && !block
+            .activities
+            .iter()
+            .any(is_standalone_transcript_activity))
+    .then_some(index)
+}
+
+pub(super) fn transcript_activity_visibility_fingerprint(
+    session: &AgentSession,
+    visibility: ToolCallVisibility,
+) -> u64 {
+    let active = session.active_turn_id();
+    session
+        .transcript_blocks
+        .iter()
+        .fold(visibility as u64, |hash, block| {
+            let running = active.is_some() && block.turn_id == active;
+            let mut visible = false;
+            let mut standalone = false;
+            let mut failures = 0;
+            for item in &block.activities {
+                visible |= !visible && activity_visible(item, visibility, running);
+                standalone |= !standalone && is_standalone_transcript_activity(item);
+                failures += u64::from(item.failed);
+            }
+            mix(
+                hash,
+                (failures << 2) | (u64::from(standalone) << 1) | u64::from(visible),
+            )
+        })
+}
+
+#[cfg(test)]
+pub(super) fn folded_transcript_row_kinds(
+    session: &AgentSession,
+    expanded_turns: &HashSet<Uuid>,
+    pending_turn: Option<Uuid>,
+) -> Vec<TranscriptRowKind> {
+    folded_transcript_rows_with_visibility(
+        session,
+        expanded_turns,
+        pending_turn,
+        ToolCallVisibility::ShowAll,
+    )
+}
+
 /// A settled turn presents its answer — the trailing run of assistant text —
 /// under a single work summary row standing in for everything that came
 /// before it: reasoning, tool activity and interim commentary alike.
@@ -2149,25 +2281,18 @@ fn response_rows_by_turn(
 /// 19 seconds" with more work listed below it, as if the response had been cut
 /// in half. Expanding it restores the turn's full order in place.
 ///
-/// Every field this reads is fingerprinted by [`transcript_rows_fingerprint`]
+/// Every field this reads is fingerprinted by [`transcript_rows_fingerprint`] and [`transcript_activity_visibility_fingerprint`]
 /// so frames can skip the fold; consult a new one and that must learn it too.
-pub(super) fn folded_transcript_row_kinds(
+pub(super) fn folded_transcript_rows_with_visibility(
     session: &AgentSession,
     expanded_turns: &HashSet<Uuid>,
     pending_turn: Option<Uuid>,
+    visibility: ToolCallVisibility,
 ) -> Vec<TranscriptRowKind> {
-    // Compaction is provider bookkeeping, not transcript content.
-    let mut raw_rows = raw_transcript_row_kinds(session);
-    raw_rows.retain(|row| match row {
-        TranscriptRowKind::TurnBlock(index) => {
-            let activities = &session.transcript_blocks[*index].activities;
-            activities.is_empty()
-                || activities
-                    .iter()
-                    .any(|activity| !crate::model::is_context_compaction(activity))
-        }
-        _ => true,
-    });
+    let raw_rows = raw_transcript_row_kinds(session);
+    let active = session.active_turn_id();
+    let zen_messages =
+        (visibility == ToolCallVisibility::Zen).then(|| zen_answer_messages(session, &raw_rows));
     let rows_by_turn = response_rows_by_turn(session, raw_rows.iter().copied());
     let mut hidden_rows = HashSet::new();
     let mut fold_anchors = HashMap::new();
@@ -2181,18 +2306,30 @@ pub(super) fn folded_transcript_row_kinds(
         if let Some(message_index) = response_footer_message_index_from_rows(session, turn_rows) {
             response_footers.insert(turn.id, message_index);
         }
+        if visibility == ToolCallVisibility::Zen {
+            continue;
+        }
         let hidden: Vec<TranscriptRowKind> = turn_rows[..turn_answer_start(session, turn_rows)]
             .iter()
             .copied()
             .filter(|row| {
+                if let TranscriptRowKind::Message(index) = *row {
+                    return session.messages[index].notice.is_none();
+                }
                 let TranscriptRowKind::TurnBlock(index) = row else {
                     return true;
                 };
                 let Some(block) = session.transcript_blocks.get(*index) else {
                     return true;
                 };
-                let durable_card = block.activities.iter().any(is_boss_transcript_card);
-                !durable_card
+                block
+                    .activities
+                    .iter()
+                    .any(|item| activity_visible(item, visibility, false))
+                    && !block
+                        .activities
+                        .iter()
+                        .any(is_standalone_transcript_activity)
             })
             .collect();
         let Some(anchor) = hidden.first().copied() else {
@@ -2290,7 +2427,28 @@ pub(super) fn folded_transcript_row_kinds(
         let expanded =
             row_turn_id(session, row).is_some_and(|turn_id| expanded_turns.contains(&turn_id));
         if expanded || !hidden_rows.contains(&row) {
-            rows.push(row);
+            let visible = match row {
+                TranscriptRowKind::TurnBlock(index) => {
+                    let block = &session.transcript_blocks[index];
+                    block.activities.iter().any(|item| {
+                        activity_visible(
+                            item,
+                            visibility,
+                            active.is_some() && active == block.turn_id,
+                        )
+                    })
+                }
+                TranscriptRowKind::Message(index) => zen_messages.as_ref().is_none_or(|answers| {
+                    let message = &session.messages[index];
+                    message.role != MessageRole::Assistant
+                        || message.notice.is_some()
+                        || answers.contains(&index)
+                }),
+                _ => true,
+            };
+            if visible {
+                rows.push(row);
+            }
         }
     }
     // A busy session with a live turn closes with the working indicator. The
@@ -2383,6 +2541,64 @@ pub(super) fn folded_transcript_row_kinds(
     }
 
     rows
+}
+
+/// Keep the final text burst of each settled segment. Accepted user messages
+/// end a segment even when both segments share the same provider turn ID.
+fn zen_answer_messages(session: &AgentSession, rows: &[TranscriptRowKind]) -> HashSet<usize> {
+    let queued: HashSet<_> = session
+        .queued_messages
+        .iter()
+        .map(|message| message.id)
+        .collect();
+    let mut answers = HashSet::new();
+    let mut segment = Vec::new();
+    let mut current_turn = None;
+    let active = session.active_turn_id();
+    let mut flush = |segment: &mut Vec<TranscriptRowKind>| {
+        let start = turn_answer_start(session, segment);
+        answers.extend(segment.drain(start..).filter_map(|row| match row {
+            TranscriptRowKind::Message(index) => Some(index),
+            _ => None,
+        }));
+        segment.clear();
+    };
+
+    for &row in rows {
+        let turn = row_turn_id(session, row);
+        if current_turn != turn {
+            if current_turn.is_some() && current_turn == active {
+                segment.clear();
+            } else {
+                flush(&mut segment);
+            }
+            current_turn = turn;
+        }
+        if let TranscriptRowKind::Message(index) = row {
+            let message = &session.messages[index];
+            if message.hidden || queued.contains(&message.id) {
+                continue;
+            }
+            if message.role == MessageRole::User {
+                flush(&mut segment);
+                continue;
+            }
+            if message.role != MessageRole::Assistant || message.notice.is_some() {
+                continue;
+            }
+        }
+        segment.push(row);
+    }
+    if active.is_none() || current_turn != active {
+        flush(&mut segment);
+    }
+    answers
+}
+
+fn is_standalone_transcript_activity(activity: &ActivityItem) -> bool {
+    is_boss_transcript_card(activity)
+        || crate::model::is_context_compaction(activity)
+        || is_ask_user_question(activity)
 }
 
 fn is_boss_transcript_card(activity: &crate::model::ActivityItem) -> bool {

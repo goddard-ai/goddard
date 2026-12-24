@@ -460,6 +460,9 @@ pub fn activity_row_icon(activity: &waku_client::model::ActivityItem) -> &'stati
     {
         return "icons/bot.svg";
     }
+    if activity.kind == ActivityKind::Tool && activity.mcp_server.is_some() {
+        return "icons/server.svg";
+    }
     activity_icon(activity.kind)
 }
 

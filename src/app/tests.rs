@@ -39,7 +39,8 @@ use super::{
     assistant_response_footer_time, boss_trigger_burst_label, boss_trigger_entry_label,
     boss_trigger_entry_tooltip, boss_trigger_group, compact_driver_error, disclosure_leading_space,
     fenced_code, fitted_file_tree_width, fitted_panel_widths, folded_transcript_row_kinds,
-    format_worked_duration, format_working_elapsed, maintain_transcript_anchor, message_opens_turn,
+    folded_transcript_rows_with_visibility, format_worked_duration, format_working_elapsed,
+    live_activity_row_block, maintain_transcript_anchor, message_opens_turn,
     message_starts_followup_turn, navigation_preview_snippet, navigation_rail_fade_visibility,
     navigation_rail_height, navigation_rail_scale, next_navigation_turn_index,
     paused_toast_duration, pop_stream_batch, previous_navigation_turn_index, prompt_answer_index,
@@ -4654,7 +4655,7 @@ fn an_accepted_steer_settles_the_stream_segment_its_message_cuts_off() {
     ));
     assert_eq!(
         activity_header_title(&block.activities, false, None),
-        "Ran 1 thought · 1 command"
+        "1 thought · Ran 1 command"
     );
 }
 
@@ -5397,7 +5398,7 @@ fn row_kinds_and_row_count_describe_the_same_rows() {
 }
 
 #[test]
-fn compaction_never_appears_in_the_transcript() {
+fn compaction_stays_visible_as_a_status_row_without_a_work_fold() {
     let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
     let first_turn = session.begin_turn("Summarize this");
     session.push_message(MessageRole::Assistant, "Done.");
@@ -5425,8 +5426,12 @@ fn compaction_never_appears_in_the_transcript() {
     });
     assert_eq!(
         folded_transcript_row_kinds(&session, &HashSet::from([compact_turn]), None),
-        vec![Message(0), Message(1), ResponseFooter(first_turn, 1)],
-        "live compaction renders no transcript row",
+        vec![
+            Message(0),
+            Message(1),
+            ResponseFooter(first_turn, 1),
+            TurnBlock(block_index)
+        ],
     );
     // `item/completed` flips the same card to its settled label — the keyed
     // title must move with it or the row would read "Compacting" forever.
@@ -5451,9 +5456,92 @@ fn compaction_never_appears_in_the_transcript() {
     );
     assert_eq!(
         folded_transcript_row_kinds(&session, &HashSet::new(), None),
-        vec![Message(0), Message(1), ResponseFooter(first_turn, 1),],
-        "compaction bookkeeping renders no transcript row"
+        vec![
+            Message(0),
+            Message(1),
+            ResponseFooter(first_turn, 1),
+            TurnBlock(block_index)
+        ],
     );
+}
+
+#[test]
+fn tool_call_visibility_keeps_failures_and_show_all_restores_work() {
+    use waku_client::persistence::ToolCallVisibility as Visibility;
+
+    let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+    let turn = session.begin_turn("Check both commands");
+    session.status = SessionStatus::Working;
+    for (source, complete, failed) in [
+        ("success", true, false),
+        ("failure", true, true),
+        ("live", false, false),
+    ] {
+        let mut command = ActivityItem::new(
+            Some(source.into()),
+            ActivityKind::Command,
+            source,
+            None,
+            complete,
+        );
+        command.failed = failed;
+        session.transcript_blocks.push(TranscriptBlock {
+            after_message: session.messages.len(),
+            turn_id: Some(turn),
+            activities: vec![command],
+        });
+    }
+    let current = HashSet::from([turn]);
+    let blocks = |visibility| {
+        folded_transcript_rows_with_visibility(&session, &current, None, visibility)
+            .into_iter()
+            .filter_map(|row| match row {
+                TurnBlock(index) => Some(index),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(blocks(Visibility::HideSuccessful), vec![1, 2]);
+    assert_eq!(blocks(Visibility::HideAll), vec![1]);
+    assert_eq!(blocks(Visibility::Zen), vec![1]);
+    assert_eq!(blocks(Visibility::ShowAll), vec![0, 1, 2]);
+    assert_eq!(
+        live_activity_row_block(&session, Visibility::HideSuccessful),
+        Some(2)
+    );
+    assert_eq!(live_activity_row_block(&session, Visibility::HideAll), None);
+}
+
+#[test]
+fn zen_keeps_replies_completed_before_a_steer_and_the_final_answer() {
+    use waku_client::persistence::ToolCallVisibility::Zen;
+
+    let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+    let turn = session.begin_turn("Make a change");
+    session.status = SessionStatus::Working;
+    session.push_message(MessageRole::Assistant, "Investigating");
+    push_transcript_activity(
+        &mut session,
+        ActivityItem::new(None, ActivityKind::Command, "Check status", None, true),
+        true,
+    );
+    session.push_message(MessageRole::Assistant, "First part done");
+    session.push_user_message_with_presentation("Also do this", None, Vec::new(), Vec::new());
+    session.push_message(MessageRole::Assistant, "Final answer");
+
+    let expanded = HashSet::from([turn]);
+    let rows = folded_transcript_rows_with_visibility(&session, &expanded, None, Zen);
+    assert!(rows.contains(&Message(2)));
+    assert!(rows.contains(&Message(3)));
+    assert!(!rows.contains(&Message(1)));
+    assert!(!rows.contains(&Message(4)));
+
+    session.finish_active_turn(TurnStatus::Completed);
+    let rows = folded_transcript_rows_with_visibility(&session, &expanded, None, Zen);
+    assert!(rows.contains(&Message(2)));
+    assert!(rows.contains(&Message(4)));
+    assert!(!rows.contains(&Message(1)));
 }
 
 #[test]
@@ -9182,6 +9270,7 @@ fn pending_approval_is_a_bell_target_without_an_unread_completion() {
     let mut session = started_session(id);
     session.status = SessionStatus::Waiting;
     let sessions = vec![session];
+    use crate::app::TranscriptRowKind;
     let rows = vec![SidebarRow::Session(id)];
     for selected in [None, Some(id)] {
         assert_eq!(
@@ -9270,7 +9359,6 @@ fn compact_task_view_snapshot_cannot_restore_a_retired_history() {
 /// WebSocket, so the evidence covers the whole path — roster, painted
 /// card, click, and the session-bound command that reaches the daemon.
 mod live_employee_approvals {
-    use crate::app::TranscriptRowKind;
     use super::super::{SessionRuntime, Waku};
     use super::*;
     use crate::model::{PendingPermission, PermissionOption, UserInputAnswer};
@@ -12939,11 +13027,7 @@ mod live_employee_approvals {
         let (view, vcx) = test_app(cx, supervisor);
         wait_for(vcx, &view, |waku| {
             !waku.boss_ui.states.is_empty()
-                && waku
-                    .state
-                    .sessions
-                    .iter()
-                    .any(|session| session.id == employee_id)
+                && waku.state.sessions.iter().any(|session| session.id == employee_id)
         });
         update_app(vcx, &view, |waku, _, cx| {
             waku.state.employee_chats_in_boss_panel = true;
@@ -13077,7 +13161,11 @@ mod live_employee_approvals {
                 .values()
                 .flat_map(|rows| rows.iter())
                 .any(|row| row.outcome.id == outcome_id && row.attention)
-                && waku.state.sessions.iter().any(|session| session.id == employee_id)
+                && waku
+                    .state
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == employee_id)
         });
         update_app(vcx, &view, |waku, _, cx| {
             waku.state.employee_chats_in_boss_panel = true;
@@ -13349,14 +13437,7 @@ mod live_employee_approvals {
         let (_env, daemon, _supervisor, view, vcx, session_id, _) = model_selection_app(cx, true);
         update_app(vcx, &view, |waku, window, cx| {
             let began = Instant::now();
-            waku.choose_model(
-                ProviderKind::Claude,
-                "selected-model".into(),
-                None,
-                false,
-                window,
-                cx,
-            );
+            waku.choose_model(ProviderKind::Claude, "selected-model".into(), None, false, window, cx);
             waku.submit_submission_for_session(
                 session_id,
                 ComposerSubmission::plain("use my selected model".into()),
@@ -13426,7 +13507,14 @@ mod live_employee_approvals {
         }));
         let preview_id = update_app(vcx, &view, |waku, window, cx| {
             waku.state.session_mut(session_id).unwrap().incognito = false;
-            waku.choose_model(ProviderKind::Claude, "selected-model".into(), None, false, window, cx);
+            waku.choose_model(
+                ProviderKind::Claude,
+                "selected-model".into(),
+                None,
+                false,
+                window,
+                cx,
+            );
             waku.submit_submission_for_session(
                 session_id,
                 ComposerSubmission::plain("validate the owner and my chosen model".into()),
@@ -14638,8 +14726,7 @@ mod live_employee_approvals {
                     command,
                     Command::Respond { request_id, option_id }
                         if request_id == "agent-rename-req" && option_id == "allow"
-                )
-            })
+                ))
         });
         // Reconnect: a fresh runtime attach starts empty, and the daemon's
         // replayed asks repopulate it. A settle naming a different request
@@ -14712,7 +14799,8 @@ mod live_employee_approvals {
             ),
         );
         wait_for(vcx, &view, |waku| {
-            waku.runtimes
+            waku
+                .runtimes
                 .get(&ids.first)
                 .is_some_and(|runtime| runtime.pending_permission.is_none())
         });
@@ -14735,8 +14823,7 @@ mod live_employee_approvals {
     fn computer_approval_card_answers_the_employee_it_names(cx: &mut gpui::TestAppContext) {
         let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
         update_app(vcx, &view, |waku, _, cx| {
-            waku
-                .runtimes
+            waku.runtimes
                 .get_mut(&ids.first)
                 .unwrap()
                 .pending_computer_approval = Some(crate::computer_use::PendingComputerApproval {
@@ -14773,7 +14860,8 @@ mod live_employee_approvals {
                 .any(|command| matches!(
                     command,
                     Command::RunComputerTool { request } if request.call_id == "call-1"
-                ))
+                )
+            })
         });
         read_app(vcx, &view, |waku| {
             assert!(waku.runtimes[&ids.first]

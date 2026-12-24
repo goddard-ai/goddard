@@ -7757,6 +7757,8 @@ impl Waku {
         let mut pending_rows = Vec::new();
         self.append_pending_prompt_rows(session_id, &mut pending_rows);
         let pending_fingerprint = self.pending_prompt_fingerprint(session_id);
+        let visibility = self.transcript_tool_call_visibility();
+        let live_block = live_activity_row_block(&session, visibility);
         let view = self
             .side_chat_views
             .entry(session_id)
@@ -7784,24 +7786,19 @@ impl Waku {
         {
             view.expanded_turns.insert(turn_id);
         }
-        let mut expanded_turns = view.expanded_turns.clone();
-        let held = self
-            .timeline_holds
-            .get(&session_id)
-            .filter(|h| !expanded_turns.contains(&h.turn));
-        if let Some(hold) = held {
-            expanded_turns.insert(hold.turn);
-        }
-        let fingerprint = transcript_rows_fingerprint(&session, &expanded_turns, pending_turn)
-            ^ pending_fingerprint.rotate_left(1)
-            ^ u64::from(held.is_some());
+        let fingerprint = transcript_rows_fingerprint(&session, &view.expanded_turns, pending_turn)
+            ^ transcript_activity_visibility_fingerprint(&session, visibility).rotate_left(3)
+            ^ pending_fingerprint.rotate_left(1);
         let previous_kinds = view.kinds.1.clone();
         let (kinds, refolded) = if view.kinds.0 != fingerprint {
-            let mut folded = folded_transcript_row_kinds(&session, &expanded_turns, pending_turn);
-            if let Some(hold) = held {
-                folded.retain(
-                    |row| !matches!(row, TranscriptRowKind::TurnFold(id, _) if *id == hold.turn),
-                );
+            let mut folded = folded_transcript_rows_with_visibility(
+                &session,
+                &view.expanded_turns,
+                pending_turn,
+                visibility,
+            );
+            if let Some(block) = live_block {
+                folded.retain(|row| *row != TranscriptRowKind::TurnBlock(block));
             }
             view.response_footers = folded
                 .iter()
@@ -7826,7 +7823,9 @@ impl Waku {
                 folded.push(TranscriptRowKind::ChangedFiles(turn_id));
             }
             if !pending_rows.is_empty() {
-                folded.retain(|kind| *kind != TranscriptRowKind::WorkingIndicator);
+                if live_block.is_none() {
+                    folded.retain(|kind| *kind != TranscriptRowKind::WorkingIndicator);
+                }
                 folded.extend(pending_rows);
             }
             let kinds = Rc::new(folded);
@@ -8566,9 +8565,9 @@ impl Waku {
             | TranscriptRowKind::QueuedEmployee => {
                 div().into_any_element()
             }
-            TranscriptRowKind::WorkingIndicator => {
-                self.render_card_working_indicator_row(session, &theme)
-            }
+            TranscriptRowKind::WorkingIndicator => self
+                .render_live_activity_row(session, &theme, window, cx)
+                .unwrap_or_else(|| self.render_card_working_indicator_row(session, &theme)),
             // The side chat keeps the wake marker to one quiet line.
             TranscriptRowKind::BossTrigger(anchor) => {
                 let line = boss_trigger_group(session, anchor)

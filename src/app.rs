@@ -3514,8 +3514,6 @@ pub struct Waku {
     archive_cleanup_wake_scheduled: bool,
     stream_state_dirty: bool,
     last_stream_save: Instant,
-    /// Temporary visibility during the transition from live work to an answer.
-    timeline_holds: HashMap<Uuid, streaming::TimelineHold>,
     /// Group overrides follow a member through transcript paging.
     activities_expanded: HashMap<Uuid, bool>,
     /// Per-item disclosure overrides. Reasoning starts open while live; tool
@@ -7999,7 +7997,6 @@ impl Waku {
                 archive_cleanup_wake_scheduled: false,
                 stream_state_dirty: false,
                 last_stream_save: Instant::now(),
-                timeline_holds: HashMap::new(),
                 activities_expanded: HashMap::new(),
                 expanded_activity_items: HashMap::new(),
                 expanded_turns: HashSet::new(),

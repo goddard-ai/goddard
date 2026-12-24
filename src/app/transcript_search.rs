@@ -165,6 +165,10 @@ impl Waku {
             cx.propagate();
             return;
         }
+        let previous_visibility = self.transcript_tool_call_visibility();
+        let previous_rows = self
+            .transcript_session_id()
+            .and_then(|session_id| self.snapshot_selected_transcript_rows(session_id));
         let previous_focus = window.focused(cx);
         let seed = self
             .transcript_selection
@@ -183,6 +187,10 @@ impl Waku {
         }
         search.open = true;
         let query = search.query.clone();
+        if self.transcript_tool_call_visibility() != previous_visibility {
+            self.refresh_transcript_activity_visibility(previous_rows);
+        }
+
         if let Some(seed) = seed {
             query.update(cx, |query, cx| query.set_content(seed, cx));
         }
@@ -198,6 +206,10 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let previous_visibility = self.transcript_tool_call_visibility();
+        let previous_rows = self
+            .transcript_session_id()
+            .and_then(|session_id| self.snapshot_selected_transcript_rows(session_id));
         let Some(search) = self.transcript_search.as_mut().filter(|search| search.open) else {
             return;
         };
@@ -214,6 +226,10 @@ impl Waku {
         search.remote_complete = true;
         search.generation = search.generation.wrapping_add(1);
         let previous_focus = search.previous_focus.take();
+        if self.transcript_tool_call_visibility() != previous_visibility {
+            self.refresh_transcript_activity_visibility(previous_rows);
+        }
+
         if restore_focus && let Some(focus) = previous_focus {
             window.focus(&focus, cx);
         }
@@ -595,11 +611,12 @@ impl Waku {
             self.expanded_turns.insert(turn_id);
         }
         self.sync_transcript_rows();
+        let row_kind = self.activity_disclosure_row_kind(session_id, block_index);
         let row = self
             .transcript_row_kinds
             .borrow()
             .iter()
-            .position(|kind| *kind == TranscriptRowKind::TurnBlock(block_index));
+            .position(|kind| *kind == row_kind);
         if let Some(item_ix) = row {
             self.transcript_is_scrolled.set(true);
             self.active_transcript_rows().scroll_to(ListOffset {

@@ -1531,7 +1531,9 @@ impl Waku {
         let counsel = self
             .counsel_state_for_session(session_id)
             .map(|(_, state)| state);
+        let visibility = self.transcript_tool_call_visibility();
         let fingerprint = transcript_rows_fingerprint(session, &self.expanded_turns, pending_turn)
+            ^ transcript_activity_visibility_fingerprint(session, visibility).rotate_left(3)
             ^ self.pending_prompt_fingerprint(session_id).rotate_left(1)
             ^ counsel.map_or(0, |state| state.revision.rotate_left(2));
         let (kinds, refolded) = {
@@ -1540,8 +1542,15 @@ impl Waku {
                 .entry(session_id)
                 .or_insert_with(|| (0, Rc::new(Vec::new())));
             if entry.0 != fingerprint {
-                let mut folded =
-                    folded_transcript_row_kinds(session, &self.expanded_turns, pending_turn);
+                let mut folded = folded_transcript_rows_with_visibility(
+                    session,
+                    &self.expanded_turns,
+                    pending_turn,
+                    visibility,
+                );
+                if let Some(block) = live_activity_row_block(session, visibility) {
+                    folded.retain(|row| *row != TranscriptRowKind::TurnBlock(block));
+                }
                 if let Some(counsel) = counsel {
                     super::transcript::splice_counsel_rows(
                         &mut folded,
@@ -1843,7 +1852,9 @@ impl Waku {
                 div().into_any_element()
             }
             TranscriptRowKind::WorkingIndicator => {
-                self.render_card_working_indicator_row(session, &theme)
+                live_activity_row_block(session, self.transcript_tool_call_visibility())
+                    .map(|index| self.render_card_activities_row(session, index, &theme))
+                    .unwrap_or_else(|| self.render_card_working_indicator_row(session, &theme))
             }
             // The wake marker reads as one quiet line in the overview.
             TranscriptRowKind::BossTrigger(anchor) => {
@@ -1943,38 +1954,54 @@ impl Waku {
                     .map(|activity| activity.id)
             })
             .flatten();
-        let visible: Vec<ActivityItem>;
-        let activities = if block
-            .activities
-            .iter()
-            .any(crate::model::is_context_compaction)
-        {
-            visible = block
+        let visibility = self.transcript_tool_call_visibility();
+        let running = session
+            .active_turn_id()
+            .is_some_and(|turn| block.turn_id == Some(turn));
+        let notices = || {
+            block
                 .activities
                 .iter()
-                .filter(|activity| !crate::model::is_context_compaction(activity))
-                .cloned()
-                .collect();
-            visible.as_slice()
-        } else {
-            block.activities.as_slice()
+                .filter(|item| crate::model::is_context_compaction(item))
+                .map(|item| super::transcript_view::render_compaction_activity(item, theme))
         };
-        if activities.is_empty() {
-            return div().into_any_element();
+        let activities: Vec<_> = block
+            .activities
+            .iter()
+            .filter(|item| {
+                !crate::model::is_context_compaction(item)
+                    && activity_visible(item, visibility, running)
+            })
+            .collect();
+        let Some(last) = activities.last().copied() else {
+            return div()
+                .flex()
+                .flex_col()
+                .children(notices())
+                .into_any_element();
+        };
+        let leading = if live_group {
+            live_activity_item(activities.iter().copied(), live_reasoning_id).unwrap_or(last)
+        } else {
+            last
+        };
+        let mut title = if live_group {
+            compact_live_activity_title(leading)
+        } else if activities.len() == 1 {
+            activity_display_title(leading)
+        } else {
+            activity_summary(activities.iter().copied())
+        };
+        let failed = activities.iter().filter(|item| item.failed).count();
+        if failed != 0 {
+            title.push_str(&format!(" · {} {failed}", tr!("status_markers.failed")));
         }
-        let title = activity_header_title(activities, live_group, live_reasoning_id);
-        div()
+        let line = div()
             .h(px(22.0))
             .flex()
             .items_center()
             .gap(px(6.0))
-            .when(live_group, |element| {
-                element.child(motion::spin_slow(icon(
-                    "icons/loader-circle.svg",
-                    10.0,
-                    status_color(theme, session.status),
-                )))
-            })
+            .child(icon(activity_row_icon(leading), 14.0, theme.text_tertiary))
             .child(
                 div()
                     .flex_1()
@@ -1986,6 +2013,12 @@ impl Waku {
                     .text_color(theme.text_secondary)
                     .child(SharedString::from(title)),
             )
+            .into_any_element();
+        div()
+            .flex()
+            .flex_col()
+            .child(line)
+            .children(notices())
             .into_any_element()
     }
 
@@ -2043,6 +2076,14 @@ impl Waku {
     ) -> AnyElement {
         let label = if self.transcript_prompt_is_sending(session.id) {
             tr!("transcript.sending_prompt")
+        } else if session.status == SessionStatus::Working
+            && session
+                .turns
+                .last()
+                .is_some_and(|turn| turn.provider_turn_started)
+            && session.compaction_hint(Instant::now()).is_none()
+        {
+            tr!("transcript.thinking")
         } else {
             working_indicator_label(
                 Some(session),

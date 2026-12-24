@@ -3,6 +3,7 @@ use super::transcript::archived_response_footers;
 use super::*;
 use crate::ui::ActivationExt;
 use waku_client::DaemonKey;
+use waku_client::persistence::ToolCallVisibility;
 
 #[derive(Default)]
 pub(super) struct BossChatHistory {
@@ -61,18 +62,27 @@ impl BossHistorySession {
         }
     }
 
-    pub fn rows(&self, expanded: &HashSet<Uuid>) -> Arc<Vec<TranscriptRowKind>> {
+    fn rows(
+        &self,
+        expanded: &HashSet<Uuid>,
+        visibility: ToolCallVisibility,
+    ) -> Arc<Vec<TranscriptRowKind>> {
         // Archived content is immutable. Only disclosures can change its rows;
         // streaming the live session must not rescan all historical messages.
-        let signature = expanded
-            .iter()
-            .fold(0u64, |hash, id| hash.wrapping_add(mix_uuid(0, *id)));
+        let signature = expanded.iter().fold(visibility as u64, |hash, id| {
+            hash.wrapping_add(mix_uuid(0, *id))
+        });
         let mut cached = self.rows.borrow_mut();
         if cached
             .as_ref()
             .is_none_or(|rows| rows.signature != signature)
         {
-            let kinds = Arc::new(folded_transcript_row_kinds(&self.session, expanded, None));
+            let kinds = Arc::new(super::transcript::folded_transcript_rows_with_visibility(
+                &self.session,
+                expanded,
+                None,
+                visibility,
+            ));
             let indexes = kinds
                 .iter()
                 .copied()
@@ -267,12 +277,30 @@ impl BossChatHistory {
         }
     }
 
-    pub(super) fn transcript_rows(
+    #[cfg(test)]
+    fn transcript_rows(
         &self,
         live: &AgentSession,
         expanded: &HashSet<Uuid>,
         pending: Option<Uuid>,
         live_windowed: bool,
+    ) -> Vec<TranscriptRowKind> {
+        self.transcript_rows_with_visibility(
+            live,
+            expanded,
+            pending,
+            live_windowed,
+            ToolCallVisibility::ShowAll,
+        )
+    }
+
+    pub(super) fn transcript_rows_with_visibility(
+        &self,
+        live: &AgentSession,
+        expanded: &HashSet<Uuid>,
+        pending: Option<Uuid>,
+        live_windowed: bool,
+        visibility: ToolCallVisibility,
     ) -> Vec<TranscriptRowKind> {
         let (history, boundary) = self.chain(live);
         let mut rows = Vec::new();
@@ -281,7 +309,7 @@ impl BossChatHistory {
         }
         for id in history.into_iter().rev() {
             let entry = &self.sessions[&id];
-            rows.extend(entry.rows(expanded).iter().filter_map(|row| {
+            rows.extend(entry.rows(expanded, visibility).iter().filter_map(|row| {
                 Some(TranscriptRowKind::BossHistory(
                     id,
                     BossHistoryRow::from_content(*row)?,
@@ -291,7 +319,9 @@ impl BossChatHistory {
         if live_windowed {
             rows.push(TranscriptRowKind::HistoryBoundary);
         }
-        rows.extend(folded_transcript_row_kinds(live, expanded, pending));
+        rows.extend(super::transcript::folded_transcript_rows_with_visibility(
+            live, expanded, pending, visibility,
+        ));
         rows
     }
 

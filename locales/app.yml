@@ -3085,6 +3085,14 @@ time.sunday:
 
 activity.count:
   en: "%{count} %{activity}"
+activity.group_read_one:
+  en: Read 1 file
+activity.group_read:
+  en: Read %{count} files
+activity.group_edited_one:
+  en: Edited 1 file
+activity.group_edited:
+  en: Edited %{count} files
 activity.running:
   en: Running %{activities}
 activity.detail:
@@ -3157,6 +3165,8 @@ activity.ran_named_command:
   en: Ran %{command}
 activity.named_command_failed:
   en: "Command failed: %{command}"
+activity.running_command_description:
+  en: Running · %{description}
 activity.running_described_command:
   en: "Running command: %{description}"
 activity.ran_described_command:
@@ -8212,3 +8222,16 @@ friends.review_status:
   en: A status update is ready for review in Settings → Friends.
 friends.preparing_status:
   en: Preparing status update…
+
+settings.tool_calls_in_chat:
+  en: Tool calls in chat
+settings.tool_calls_in_chat_description:
+  en: Choose how much tool activity to show on this device
+settings.tool_calls_show_all:
+  en: Show all
+settings.tool_calls_hide_successful:
+  en: Hide successful
+settings.tool_calls_hide_all:
+  en: Hide all
+settings.tool_calls_zen:
+  en: Zen

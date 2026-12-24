@@ -1423,6 +1423,17 @@ fn deserialize_task_read_delay<'de, D: serde::Deserializer<'de>>(
     })
 }
 
+/// Local presentation preference for desktop transcripts.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCallVisibility {
+    #[default]
+    ShowAll,
+    HideSuccessful,
+    HideAll,
+    Zen,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -1563,6 +1574,8 @@ pub struct AppSettings {
     /// Sending a prompt leaves a scrolled-up transcript where the reader left
     /// it instead of jumping to the new message.
     pub transcript_keep_scroll_on_send: bool,
+    #[serde(default)]
+    pub tool_call_visibility: ToolCallVisibility,
     /// Place sent prompts at the transcript tail without reserving a viewport.
     #[serde(default)]
     pub transcript_compact_on_send: bool,
@@ -1853,6 +1866,7 @@ impl Default for AppSettings {
             composer_paste_submit_enabled: false,
             composer_paste_submit_word: default_composer_paste_submit_word(),
             transcript_keep_scroll_on_send: false,
+            tool_call_visibility: ToolCallVisibility::default(),
             transcript_compact_on_send: false,
             composer_dictation_enabled: default_dictation_enabled(),
             composer_dictation_experiment_enabled: false,
@@ -2530,6 +2544,8 @@ pub struct PersistedState {
     /// reader left it instead of jumping to the new message.
     #[serde(default)]
     pub transcript_keep_scroll_on_send: bool,
+    #[serde(default)]
+    pub tool_call_visibility: ToolCallVisibility,
     /// Place sent prompts at the transcript tail without reserving a viewport.
     #[serde(default)]
     pub transcript_compact_on_send: bool,
@@ -3147,6 +3163,7 @@ impl PersistedState {
             composer_paste_submit_enabled: false,
             composer_paste_submit_word: default_composer_paste_submit_word(),
             transcript_keep_scroll_on_send: false,
+            tool_call_visibility: ToolCallVisibility::default(),
             transcript_compact_on_send: false,
             composer_dictation_enabled: default_dictation_enabled(),
             composer_dictation_experiment_enabled: false,
@@ -3769,6 +3786,7 @@ impl PersistedState {
             composer_paste_submit_enabled: self.composer_paste_submit_enabled,
             composer_paste_submit_word: self.composer_paste_submit_word.clone(),
             transcript_keep_scroll_on_send: self.transcript_keep_scroll_on_send,
+            tool_call_visibility: self.tool_call_visibility,
             transcript_compact_on_send: self.transcript_compact_on_send,
             composer_dictation_enabled: self.composer_dictation_enabled,
             composer_dictation_experiment_enabled: self.composer_dictation_experiment_enabled,
@@ -3983,6 +4001,7 @@ impl PersistedState {
         self.composer_paste_submit_enabled = settings.composer_paste_submit_enabled;
         self.composer_paste_submit_word = settings.composer_paste_submit_word;
         self.transcript_keep_scroll_on_send = settings.transcript_keep_scroll_on_send;
+        self.tool_call_visibility = settings.tool_call_visibility;
         self.transcript_compact_on_send = settings.transcript_compact_on_send;
         self.composer_dictation_enabled = settings.composer_dictation_enabled;
         self.composer_dictation_experiment_enabled = settings.composer_dictation_experiment_enabled;
@@ -6311,6 +6330,19 @@ mod tests {
         let mut restored = PersistedState::empty();
         restored.apply_app_settings(serde_json::from_value(settings).unwrap());
         assert!(restored.composer_enter_steers);
+    }
+
+    #[test]
+    fn tool_call_visibility_is_a_local_preference_with_a_show_all_default() {
+        let settings: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.tool_call_visibility, ToolCallVisibility::ShowAll);
+        let mut state = PersistedState::empty();
+        state.tool_call_visibility = ToolCallVisibility::Zen;
+        let encoded = serde_json::to_value(state.app_settings()).unwrap();
+        assert_eq!(encoded["tool_call_visibility"], "zen");
+        let mut restored = PersistedState::empty();
+        restored.apply_app_settings(serde_json::from_value(encoded).unwrap());
+        assert_eq!(restored.tool_call_visibility, ToolCallVisibility::Zen);
     }
 
     #[test]

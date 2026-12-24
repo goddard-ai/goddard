@@ -13,6 +13,7 @@ use crate::theme::{ThemeName, ThemeSettings};
 use crate::ui::ActivationExt;
 use crate::ui::shortcut::ShortcutHint;
 use gpui::{ElementId, HighlightStyle, KeyBinding, StyledText, Svg, actions};
+use waku_client::persistence::ToolCallVisibility;
 use waku_protocol::auto_prompts::{AutoPromptQuestion, AutoPromptRule};
 use waku_protocol::boss::AvatarStyle;
 use waku_protocol::inference::{InferenceContext, InferenceProvider};
@@ -364,6 +365,7 @@ pub(super) const SETTINGS_SEARCH_TITLES: &[(SettingsPage, &[&str])] = &[
             "settings.composer_enter_steers",
             "settings.composer_paste_submit",
             "settings.composer_paste_submit_word",
+            "settings.tool_calls_in_chat",
             "settings.transcript_keep_scroll_on_send",
             "settings.composer_dictation",
             "settings.three_finger_swipe_navigation",
@@ -2506,6 +2508,37 @@ impl Waku {
                     "composer-paste-submit-word",
                     self.composer_paste_submit_word_input.clone(),
                 )),
+                theme,
+                search,
+            ),
+            setting_card(
+                "icons/terminal.svg",
+                tr!("settings.tool_calls_in_chat"),
+                tr!("settings.tool_calls_in_chat_description"),
+                self.setting_selector(
+                    "tool-calls-in-chat",
+                    vec![
+                        (
+                            ToolCallVisibility::ShowAll,
+                            tr!("settings.tool_calls_show_all"),
+                        ),
+                        (
+                            ToolCallVisibility::HideSuccessful,
+                            tr!("settings.tool_calls_hide_successful"),
+                        ),
+                        (
+                            ToolCallVisibility::HideAll,
+                            tr!("settings.tool_calls_hide_all"),
+                        ),
+                        (ToolCallVisibility::Zen, tr!("settings.tool_calls_zen")),
+                    ],
+                    self.state.tool_call_visibility,
+                    160.0,
+                    cx,
+                    |this, mode, _, cx| {
+                        this.set_tool_call_visibility(mode, cx);
+                    },
+                ),
                 theme,
                 search,
             ),
@@ -13235,6 +13268,21 @@ impl Waku {
         if let Err(error) = self.store.save_app_settings(&self.state) {
             eprintln!("could not save the composer paste shortcut: {error}");
         }
+        cx.notify();
+    }
+
+    fn set_tool_call_visibility(&mut self, mode: ToolCallVisibility, cx: &mut Context<Self>) {
+        if self.state.tool_call_visibility == mode {
+            return;
+        }
+        let previous_rows = self
+            .transcript_session_id()
+            .and_then(|session_id| self.snapshot_selected_transcript_rows(session_id));
+        self.state.tool_call_visibility = mode;
+        if let Err(error) = self.store.save_app_settings(&self.state) {
+            eprintln!("could not save tool call visibility: {error}");
+        }
+        self.refresh_transcript_activity_visibility(previous_rows);
         cx.notify();
     }
 

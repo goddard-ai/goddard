@@ -1,0 +1,1 @@
+- See the current tool call in one compact line, open it for details, or choose how much activity to show in Settings.
