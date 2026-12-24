@@ -794,6 +794,7 @@ impl Waku {
         };
         div()
             .id(("draft-picker-row", row))
+            .w_full()
             .h(sp(56.))
             .px(px(10.))
             .rounded(px(9.))
@@ -809,6 +810,7 @@ impl Waku {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .overflow_hidden()
                     .text_size(sp(14.))
                     .line_height(sp(19.))
                     .text_color(theme.text)
