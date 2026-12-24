@@ -7,6 +7,10 @@ export type BossChatRequest = { id: string, projectId: string | null, version: n
  */
 coordinatorTurns: { [key in string]: boolean | null },
 /**
+ * Prompts for which the coordinator admitted work to report directly.
+ */
+delegatedPrompts: Array<string>,
+/**
  * Input was durably submitted, but no reliable settlement survived shutdown.
  */
 unconfirmedTurns: Array<string>,

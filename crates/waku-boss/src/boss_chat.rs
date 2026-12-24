@@ -110,6 +110,7 @@ impl BossService {
                     boss_sessions: session.into_iter().collect(),
                     coordinator_session: None,
                     coordinator_turns: Default::default(),
+                    delegated_prompts: Default::default(),
                     unconfirmed_turns: Default::default(),
                     current_employees_from: 0,
                     employees: Vec::new(),
@@ -476,7 +477,14 @@ impl BossService {
             {
                 set_request_status(request, RequestStatus::Active)?;
             }
-            if let Some(text) = text {
+            let delegated = request.delegated_prompts.contains(&prompt_id)
+                || state.employees.iter().chain(state.retired_employees.iter()).any(|employee| {
+                    employee.supervisor_id == coordinator
+                        && employee.ticket.as_ref().is_some_and(|ticket| {
+                            ticket.assistant_prompt == Some(prompt_id)
+                        })
+                });
+            if let Some(text) = text.filter(|_| !success || !delegated) {
                 let event = Event {
                     id: turn_id,
                     request_id,
@@ -485,7 +493,11 @@ impl BossService {
                     project_id: prompt.project_id,
                     outcome_id: None,
                     created_at: completed_at.saturating_mul(1000),
-                    content: EventContent::Answer { text },
+                    content: if success {
+                        EventContent::Answer { text }
+                    } else {
+                        EventContent::Outcome { text }
+                    },
                 };
                 insert_event(state, event, viewport)?;
             }
@@ -703,6 +715,9 @@ pub(crate) fn attach_employee(
         request.filter(|request| !request.employees.contains(&employee.session_id))
     {
         request.employees.push(employee.session_id);
+        if let Some(prompt_id) = prompt_id {
+            request.delegated_prompts.insert(prompt_id);
+        }
     }
 }
 
@@ -945,12 +960,17 @@ mod tests {
             })
             .unwrap();
         service
-            .settle_chat_coordinator_turn(coordinator, Uuid::new_v4(), request, 2, true, None)
+            .settle_chat_coordinator_turn(
+                coordinator, Uuid::new_v4(), request, 2, true, Some("I assigned a reviewer.".into()),
+            )
             .unwrap();
         assert_eq!(
             service.chat_coordinator_status(coordinator),
             Some(RequestStatus::Active)
         );
+
+        assert!(service.document().chat_events.is_empty());
+        assert!(service.document().chat_requests[0].delegated_prompts.contains(&request));
 
         let id = employee.session_id;
         service
@@ -965,6 +985,19 @@ mod tests {
             service.chat_coordinator_status(coordinator),
             Some(RequestStatus::Active)
         );
+        let answer = Uuid::new_v4();
+        for _ in 0..2 {
+            service.record_chat_answer(
+                answer, request, id, Some(3), "The guide is ready.".into(),
+            ).unwrap();
+        }
+        let saved = service.document();
+        let answers: Vec<_> = saved.chat_events.iter().filter(|event| {
+            matches!(event.content, EventContent::Answer { .. })
+        }).collect();
+        assert_eq!(answers.len(), 1);
+        assert_eq!(answers[0].id, answer);
+        assert_eq!(answers[0].task_id, Some(id));
         service
             .complete_expiry(id, Some(EmployeeExpiry::settle(ExpiryCause::Finished)))
             .unwrap();
@@ -1010,6 +1043,12 @@ mod tests {
             reopened.chat_coordinator_status(coordinator),
             Some(RequestStatus::Failed)
         );
+        let saved = reopened.document();
+        assert!(saved.chat_requests[0].delegated_prompts.contains(&request));
+        assert!(saved.chat_events.iter().any(|event| {
+            event.parent_id == Some(follow_up)
+                && matches!(&event.content, EventContent::Outcome { text } if text == "Could not finish")
+        }));
         drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
     }
