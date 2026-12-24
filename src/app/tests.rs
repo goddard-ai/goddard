@@ -14626,11 +14626,57 @@ mod live_employee_approvals {
             gpui::Modifiers::none(),
         );
         vcx.run_until_parked();
-        update_app(vcx, &view, |waku, _, cx| {
+        let (visible_tail, anchor, offset) = update_app(vcx, &view, |waku, _, cx| {
             assert_ne!(waku.transcript_scrollbar.input_revision(), 0);
             waku.update_boss_chat_reading(cx);
             assert!(waku.state.boss_chat_seen_events.iter().any(|event| *event != first));
             assert_eq!(waku.boss_ui.chat_reading.desired, Some(first));
+            let position = waku.active_transcript_rows().logical_scroll_top();
+            let anchor = waku.transcript_row_kinds.borrow()[position.item_ix];
+            let (_, visible) = waku.boss_ui.chat_viewport_sent.unwrap();
+            waku.composer.update(cx, |input, cx| input.set_content("Draft reply", cx));
+            (visible.last, anchor, position.offset_in_item)
+        });
+
+        let blockers = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        {
+            let mut state = daemon.boss.lock();
+            let boundary = state.chat_appearances.iter().position(|row| row.id == visible_tail).unwrap() + 1;
+            for (index, id) in blockers.into_iter().enumerate() {
+                state.chat_events.push(Event {
+                    id,
+                    request_id,
+                    created_at: (30 + index) as u64,
+                    project_id: Some(ids.project.id),
+                    task_id: Some(ids.first),
+                    outcome_id: None,
+                    parent_id: None,
+                    content: EventContent::Blocker { text: format!("Urgent decision {index}"), urgent: true },
+                });
+                state.chat_appearances.insert(boundary + index, Appearance {
+                    id,
+                    event_id: id,
+                    group_id: id,
+                    repeated_context: false,
+                    priority_after: Some(visible_tail),
+                    priority_before: None,
+                });
+            }
+            state.revision += 1;
+        }
+        update_app(vcx, &view, |waku, _, cx| waku.refresh_boss_states(cx));
+        wait_for(vcx, &view, |waku| {
+            let rows = waku.transcript_row_kinds.borrow();
+            rows.iter().any(|row| *row == TranscriptRowKind::BossChatContext(blockers[2]))
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            let rows = waku.transcript_row_kinds.borrow();
+            let boundary = rows.iter().position(|row| *row == TranscriptRowKind::BossChatContext(visible_tail)).unwrap();
+            assert_eq!(&rows[boundary + 1..boundary + 4], &blockers.map(TranscriptRowKind::BossChatContext));
+            let position = waku.active_transcript_rows().logical_scroll_top();
+            assert_eq!(rows[position.item_ix], anchor);
+            assert_eq!(position.offset_in_item, offset);
+            assert_eq!(waku.composer.read(cx).content(cx), "Draft reply");
         });
     }
 
