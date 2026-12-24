@@ -2219,6 +2219,8 @@ struct AppState {
     /// Reading position each task's transcript held when last on screen.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     transcript_scroll_positions: HashMap<Uuid, PersistedTranscriptScrollPosition>,
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    boss_chat_seen_events: HashSet<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sidebar_scroll: Option<PersistedListOffset>,
     /// The Projects page claiming the main column, if it was on screen.
@@ -2813,6 +2815,7 @@ pub struct PersistedState {
     /// Reading position each task's transcript held when last on screen.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub transcript_scroll_positions: HashMap<Uuid, PersistedTranscriptScrollPosition>,
+    pub boss_chat_seen_events: HashSet<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_scroll: Option<PersistedListOffset>,
     /// The Projects page claiming the main column, if it was on screen.
@@ -3256,6 +3259,7 @@ impl PersistedState {
             navigation_back: Vec::new(),
             navigation_forward: Vec::new(),
             transcript_scroll_positions: HashMap::new(),
+            boss_chat_seen_events: HashSet::new(),
             sidebar_scroll: None,
             projects_page: None,
             settings_page: None,
@@ -3922,6 +3926,7 @@ impl PersistedState {
             navigation_back: self.navigation_back.clone(),
             navigation_forward: self.navigation_forward.clone(),
             transcript_scroll_positions: self.transcript_scroll_positions.clone(),
+            boss_chat_seen_events: self.boss_chat_seen_events.clone(),
             sidebar_scroll: self.sidebar_scroll,
             projects_page: self.projects_page,
             settings_page: self.settings_page,
@@ -4164,6 +4169,7 @@ impl PersistedState {
         self.navigation_back = app_state.navigation_back;
         self.navigation_forward = app_state.navigation_forward;
         self.transcript_scroll_positions = app_state.transcript_scroll_positions;
+        self.boss_chat_seen_events = app_state.boss_chat_seen_events;
         self.sidebar_scroll = app_state.sidebar_scroll;
         self.projects_page = app_state.projects_page;
         self.settings_page = app_state.settings_page;
@@ -5167,6 +5173,11 @@ impl StateStore {
     /// must be on local disk before the app accepts them into its waiting queue.
     pub fn save_app_state(&self, state: &PersistedState) -> io::Result<()> {
         self.write_app_state(&state.app_state())
+    }
+
+    /// Queue a local reading-state checkpoint without waiting on disk or touching a daemon.
+    pub fn defer_app_state(&self, state: &PersistedState) -> io::Result<()> {
+        self.save_app_files(AppFileSnapshot { settings: None, state: Some(state.app_state()) }, false)
     }
 
     /// Partition the merged catalog back to its owning daemons: each receives

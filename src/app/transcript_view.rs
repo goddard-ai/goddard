@@ -314,6 +314,7 @@ impl Waku {
             let _ = entity.update(cx, |this, cx| {
                 this.load_transcript_history_at_top(cx);
                 this.load_transcript_navigation(cx);
+                this.update_boss_chat_reading(cx);
             });
         });
         self.retire_fading_working_indicator(cx);
@@ -2468,6 +2469,17 @@ impl Waku {
             .transcript_display_session()
             .and_then(|session| response_row_turn_id(session, kind));
         let inner = match kind {
+            TranscriptRowKind::BossUnreadDivider(_) => div()
+                .h(px(super::transcript::BOSS_DIVIDER_HEIGHT))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .text_size(sp(12.0))
+                .text_color(theme.text_secondary)
+                .child(div().flex_1().h(hairline()).bg(theme.border_subtle))
+                .child(tr!("boss.chat_new_divider"))
+                .child(div().flex_1().h(hairline()).bg(theme.border_subtle))
+                .into_any_element(),
             TranscriptRowKind::BossChatDeliverable(index) => {
                 self.render_chat_deliverable(index, &theme, cx)
             }
@@ -2892,7 +2904,7 @@ impl Waku {
         let new_content_dot = self
             .transcript_new_content_dot
             .filter(|dot| {
-                navigation_rail_fits && {
+                self.transcript_boss_chat_key().is_none() && navigation_rail_fits && {
                     matches!(kind, TranscriptRowKind::Message(message_index)
                     if self
                         .transcript_display_session()

@@ -4446,6 +4446,7 @@ pub struct Waku {
     /// so the changed-files diff preview waits for scroll quiet before opening
     /// or retargeting.
     transcript_last_wheel_scroll: Rc<Cell<Option<Instant>>>,
+    transcript_wheel_top: Rc<Cell<Option<(Instant, usize)>>>,
     /// The scroll position each session held when the reader left it, so
     /// back/forward history can restore where the transcript was instead of
     /// picking a fresh landing.
@@ -6558,6 +6559,7 @@ impl Waku {
         let transcript_anchor_following = Rc::new(Cell::new(false));
         let transcript_tail_recheck = Rc::new(Cell::new(false));
         let transcript_last_wheel_scroll = Rc::new(Cell::new(None));
+        let transcript_wheel_top = Rc::new(Cell::new(None));
         // A wheel scroll drops tail following and asks the next measured frame
         // whether it landed back on the tail. GPUI re-engages its own tail pin
         // when a bottom-aligned list reaches the end — it represents that end as
@@ -6568,11 +6570,14 @@ impl Waku {
             let transcript_anchor_following = transcript_anchor_following.clone();
             let transcript_tail_recheck = transcript_tail_recheck.clone();
             let transcript_last_wheel_scroll = transcript_last_wheel_scroll.clone();
+            let transcript_wheel_top = transcript_wheel_top.clone();
             move |event, window, _| {
                 transcript_is_scrolled.set(event.is_scrolled);
                 transcript_anchor_following.set(false);
                 transcript_tail_recheck.set(true);
-                transcript_last_wheel_scroll.set(Some(Instant::now()));
+                let now = Instant::now();
+                transcript_last_wheel_scroll.set(Some(now));
+                transcript_wheel_top.set(Some((now, event.visible_range.start)));
                 window.refresh();
             }
         });
@@ -6581,11 +6586,14 @@ impl Waku {
             let transcript_anchor_following = transcript_anchor_following.clone();
             let transcript_tail_recheck = transcript_tail_recheck.clone();
             let transcript_last_wheel_scroll = transcript_last_wheel_scroll.clone();
+            let transcript_wheel_top = transcript_wheel_top.clone();
             move |event, window, _| {
                 transcript_is_scrolled.set(event.is_scrolled);
                 transcript_anchor_following.set(false);
                 transcript_tail_recheck.set(true);
-                transcript_last_wheel_scroll.set(Some(Instant::now()));
+                let now = Instant::now();
+                transcript_last_wheel_scroll.set(Some(now));
+                transcript_wheel_top.set(Some((now, event.visible_range.start)));
                 window.refresh();
             }
         });
@@ -8434,6 +8442,7 @@ impl Waku {
                 transcript_tail_recheck,
                 transcript_is_scrolled,
                 transcript_last_wheel_scroll,
+                transcript_wheel_top,
                 transcript_scroll_positions: HashMap::new(),
                 viewed_transcripts: VecDeque::new(),
                 transcript_landing: None,

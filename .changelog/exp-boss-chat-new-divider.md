@@ -1,0 +1,1 @@
+- Boss Chat shows a New divider before the first unread event as you catch up.

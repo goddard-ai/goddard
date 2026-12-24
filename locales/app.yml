@@ -8239,3 +8239,6 @@ boss.reply_to_event:
   en: Reply
 boss.dismiss_reply:
   en: Dismiss reply
+
+boss.chat_new_divider:
+  en: New

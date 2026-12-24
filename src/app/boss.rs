@@ -685,8 +685,19 @@ enum BossDeliverablesFilter {
     Archived,
 }
 
+#[derive(Default)]
+pub(super) struct BossChatReading {
+    pub session: Option<Uuid>,
+    pub revision: Option<u64>,
+    pub marker: Option<Uuid>,
+    pub desired: Option<Uuid>,
+    pub top: usize,
+    pub wheel: Option<Instant>,
+}
+
 pub(super) struct BossUi {
     pub states: HashMap<DaemonKey, BossState>,
+    pub(super) chat_reading: BossChatReading,
     pub(super) reply_drafts: HashMap<DaemonKey, (waku_protocol::boss_chat::ReplyTarget, String)>,
     /// Recommendation ids whose "Message to Boss" disclosure is expanded —
     /// view state only, the cards live inline in transcript rows.
@@ -934,6 +945,7 @@ impl Default for BossUi {
     fn default() -> Self {
         Self {
             states: HashMap::new(),
+            chat_reading: BossChatReading::default(),
             reply_drafts: HashMap::new(),
             counsel_review_expanded: HashMap::new(),
             pin_rows: HashMap::new(),
