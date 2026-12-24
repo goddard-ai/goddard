@@ -445,6 +445,7 @@ enum ToastActionKind {
     /// The archive confirmation's Undo — restores every task the toast
     /// covered; a multi-selection archives as one undoable group.
     Unarchive(Vec<Uuid>),
+    RestoreBossTasks(Vec<Uuid>),
     /// Open the detected localhost URL — externally, or in a browser tab
     /// when shift is held.
     LocalhostUrl,

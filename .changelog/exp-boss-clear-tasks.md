@@ -1,0 +1,1 @@
+- Run **Boss: Clear Tasks** from the command palette in Boss chat to hide finished tasks. Undo restores them, and Tasks search still finds them.

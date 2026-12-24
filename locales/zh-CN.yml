@@ -222,6 +222,10 @@ command_palette.agent_cli_thread_id_copied: 已复制智能体 CLI 线程 ID
 command_palette.collapse_sidebar_groups: 折叠所有侧边栏分组
 command_palette.go_to_next_unread_completion: 前往下一个未读完成的任务
 command_palette.mark_all_tasks_read: 将所有任务标记为已读
+command_palette.clear_boss_tasks: "Boss: 清除任务"
+boss.tasks_cleared: "已清除 %{count} 个已结束的任务"
+boss.tasks_save_failed: 无法保存任务视图。重启后更改可能丢失。
+boss.nothing_to_clear: "没有可清除的已结束任务"
 command_palette.undo_archive: 撤销上次归档
 command_palette.undo_archive_count: "%{count} 个任务"
 command_palette.enable_automatic_voice_briefings: 启用自动语音简报
