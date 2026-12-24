@@ -14615,6 +14615,42 @@ mod live_employee_approvals {
             ))
         });
 
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.state.boss_project_context_shortcut = true;
+            waku.state.projects = vec![Project::from_path(root.join("keyboard-project"))];
+            waku.state.selected_project = Some(waku.state.projects[0].id);
+            crate::bind_keys(cx);
+            crate::input::install_composer_enter_swap(true, cx);
+            let focus = waku.composer_focus(cx);
+            window.focus(&focus, cx);
+            cx.notify();
+        });
+        vcx.simulate_input("Summarize this repository");
+        vcx.simulate_keystrokes("secondary-n");
+        wait_for(vcx, &view, |waku| waku.project_switcher.is_open());
+        // The picker focuses its search after two platform frames.
+        for _ in 0..2 {
+            vcx.update(|window, app| window.simulate_next_frame(app));
+            vcx.run_until_parked();
+        }
+        vcx.simulate_keystrokes("enter");
+        assert!(read_app(vcx, &view, |waku| !waku.project_switcher.is_open()));
+        assert!(read_app(vcx, &view, |waku| !waku.composer_inline_atoms.is_empty()));
+        vcx.simulate_keystrokes("enter");
+        wait_for(vcx, &view, |_| {
+            daemon.commands_for(Uuid::nil()).iter().any(|command| matches!(
+                command,
+                Command::Boss {
+                    operation: waku_client::boss::BossOperation::SubmitChatPrompt { prompt, presentation: Some(presentation), .. }
+                } if prompt.text.starts_with("Summarize this repository")
+                    && presentation.atoms.iter().any(|atom| atom.payload == format!(
+                        "[project \"keyboard-project\" (path: {})]",
+                        root.join("keyboard-project").display(),
+                    ))
+                    && prompt.reply_to.is_none()
+            ))
+        });
+
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -14966,7 +15002,13 @@ mod live_employee_approvals {
             waku.state.sessions.iter().any(|session| session.id == session_id)
                 && waku.boss_ui.states.values().any(|state| state.session_id == Some(session_id))
         });
-        update_app(vcx, &view, |waku, _, cx| waku.select_session(session_id, cx));
+        let delay = waku_client::persistence::TaskReadDelay::TwoSeconds;
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.state.task_read_delay = delay;
+            waku.state.unseen_completions.insert(session_id, unix_time());
+            window.activate_window();
+            waku.select_session(session_id, cx);
+        });
         wait_for(vcx, &view, |waku| {
             waku.boss_ui.chat_reading.marker == Some(unread)
                 && waku.boss_ui.chat_reading.opening_landing.is_none()
@@ -14979,7 +15021,15 @@ mod live_employee_approvals {
                     && matches!(request.target, TranscriptWindowTarget::Before { cursor }
                     if cursor.entry_id == latest_entry)
         )));
-        assert!(read_app(vcx, &view, |waku| waku.state.boss_chat_seen_events.is_empty()));
+        assert!(read_app(vcx, &view, |waku| {
+            waku.state.unseen_completions.contains_key(&session_id)
+        }));
+        cx.executor().advance_clock(delay.duration());
+        wait_for(vcx, &view, |waku| !waku.state.unseen_completions.contains_key(&session_id));
+        assert!(read_app(vcx, &view, |waku| {
+            waku.boss_ui.chat_reading.marker == Some(unread)
+                && waku.state.boss_chat_seen_events.is_empty()
+        }));
     }
 
     #[gpui::test]
