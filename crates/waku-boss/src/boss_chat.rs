@@ -178,6 +178,7 @@ impl BossService {
                 finished_at.unwrap_or_default().saturating_mul(1000),
                 EventContent::Outcome { text },
             )
+            .map(|_| ())
         })
     }
 
@@ -271,13 +272,13 @@ pub(crate) fn record_employee_event(
     event_id: Uuid,
     created_at: u64,
     content: EventContent,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let Some(request) = state
         .chat_requests
         .iter()
         .find(|request| request.employees.contains(&employee_id))
     else {
-        return Ok(());
+        return Ok(false);
     };
     let outcome_id = state
         .employees
@@ -296,7 +297,8 @@ pub(crate) fn record_employee_event(
         outcome_id,
         content,
     };
-    insert_event(state, event, None)
+    insert_event(state, event, None)?;
+    Ok(true)
 }
 
 fn insert_event(

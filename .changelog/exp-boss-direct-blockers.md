@@ -1,0 +1,1 @@
+- Employee blockers tied to a Boss Chat request appear directly in the conversation without waiting for a Boss response.

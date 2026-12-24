@@ -3114,6 +3114,16 @@ impl BossService {
     /// back when the employee expires — and it also interrupts a live
     /// supervisor immediately. Only a live employee may flag its own job.
     pub fn report_blocker(&self, caller: Uuid, message: String) -> anyhow::Result<BossEmployee> {
+        self.report_blocker_with_chat(caller, message, false)
+            .map(|(employee, _)| employee)
+    }
+
+    pub fn report_blocker_with_chat(
+        &self,
+        caller: Uuid,
+        message: String,
+        publish_in_chat: bool,
+    ) -> anyhow::Result<(BossEmployee, Option<Uuid>)> {
         self.require_active(caller)?;
         let message = message.trim().to_owned();
         if message.is_empty() {
@@ -3123,17 +3133,51 @@ impl BossService {
             bail!("a blocker report exceeds {MAX_BLOCKER_CHARS} characters");
         }
         let mut flagged = None;
+        let mut chat_event = None;
         self.update(|state| {
             let employee = state
                 .employees
                 .iter_mut()
                 .find(|entry| entry.session_id == caller)
                 .ok_or_else(|| anyhow!("only a Boss employee can report a blocker"))?;
-            employee.blocker = Some(message);
+            let repeated = employee.blocker.as_deref() == Some(message.as_str());
+            employee.blocker = Some(message.clone());
             flagged = Some(employee.clone());
+            if publish_in_chat {
+                use waku_protocol::boss_chat::EventContent;
+                let content = EventContent::Blocker {
+                    text: message,
+                    urgent: true,
+                };
+                if let Some(previous) = state.chat_events.iter().rev().find(|event| {
+                    repeated && event.task_id == Some(caller) && event.content == content
+                }) {
+                    chat_event = Some(previous.id);
+                } else {
+                    let id = Uuid::now_v7();
+                    if crate::boss_chat::record_employee_event(
+                        state,
+                        caller,
+                        id,
+                        waku_protocol::model::unix_time_millis(),
+                        content,
+                    )? {
+                        chat_event = Some(id);
+                    }
+                }
+            }
             Ok(())
         })?;
-        Ok(flagged.unwrap())
+        Ok((flagged.unwrap(), chat_event))
+    }
+
+    pub fn direct_chat_blocker(&self, employee: Uuid, text: &str) -> Option<Uuid> {
+        use waku_protocol::boss_chat::EventContent;
+        self.state.lock().chat_events.iter().rev().find_map(|event| {
+            (event.task_id == Some(employee)
+                && matches!(&event.content, EventContent::Blocker { text: body, .. } if body == text))
+                .then_some(event.id)
+        })
     }
 
     /// A durable execution snapshot for a plan completion wake. The ordered
@@ -8942,11 +8986,31 @@ mod tests {
         let session_id = employee.session_id;
         service
             .update(|state| {
-                state.employees.push(employee);
+                state.employees.push(employee.clone());
                 Ok(())
             })
             .unwrap();
         // Only a live employee flags its own job, with a bounded message.
+        let prompt_id = Uuid::new_v4();
+        service.record_live_chat_prompt(waku_protocol::boss_chat::Prompt {
+            id: prompt_id,
+            text: "Review the change".into(),
+            submitted_at: 1,
+            project_id: None,
+            reply_to: None,
+            reply_appearance: None,
+            routing: waku_protocol::boss_chat::Routing::Pending,
+        }, boss).unwrap();
+        service.update(|state| {
+            crate::boss_chat::attach_employee(state, Some(prompt_id), &employee);
+            Ok(())
+        }).unwrap();
+        let (_, first) = service.report_blocker_with_chat(session_id, "Need a decision".into(), true).unwrap();
+        let (_, duplicate) = service.report_blocker_with_chat(session_id, "Need a decision".into(), true).unwrap();
+        assert!(first.is_some());
+        assert_eq!(first, duplicate);
+        assert_eq!(service.direct_chat_blocker(session_id, "Need a decision"), first);
+        assert_eq!(service.document().chat_events.len(), 1);
         assert!(service.report_blocker(boss, "self".into()).is_err());
         assert!(service.report_blocker(session_id, "   ".into()).is_err());
         assert!(

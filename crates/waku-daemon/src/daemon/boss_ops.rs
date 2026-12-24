@@ -1248,10 +1248,28 @@ impl WakuBackend {
             BossOperation::ReportBlocker { message } => {
                 let caller =
                     caller.ok_or_else(|| anyhow!("only a Boss employee can report a blocker"))?;
-                let employee = self.boss.report_blocker(caller, message)?;
+                let chain_bound = self.chain_binding(caller).is_some();
+                let (employee, chat_event) =
+                    self.boss.report_blocker_with_chat(caller, message, !chain_bound)?;
+                if let Some(id) = chat_event {
+                    let target = self.boss.identity_and_session().1
+                        .context("Boss transcript is unavailable")?;
+                    self.post_boss_chat_message(
+                        target,
+                        id,
+                        crate::model::MessageRole::Assistant,
+                        format!(
+                            "{}\n\n{}",
+                            employee.job_title,
+                            employee.blocker.as_deref().unwrap_or_default()
+                        ),
+                        None,
+                    )?;
+                    return Ok(BossResult::Saved);
+                }
                 // A chain-bound blocker stays quiet — the attempt's sealed
                 // disposition carries it as one incident's exception.
-                if self.chain_binding(employee.session_id).is_none()
+                if !chain_bound
                     && let Some(supervisor) = self.boss.report_target(&employee)
                 {
                     let prompt = format!(
@@ -2215,13 +2233,24 @@ impl WakuBackend {
         content: String,
         notice: crate::model::TranscriptNotice,
     ) -> anyhow::Result<()> {
+        self.post_boss_chat_message(target, id, role, content, Some(notice))
+    }
+
+    fn post_boss_chat_message(
+        &self,
+        target: Uuid,
+        id: Uuid,
+        role: crate::model::MessageRole,
+        content: String,
+        notice: Option<crate::model::TranscriptNotice>,
+    ) -> anyhow::Result<()> {
         let target = self.boss_active_alias(target);
         if self.try_boss_lineage_message_landed(target, id)? {
             return Ok(());
         }
         let mut message = crate::model::Message::new(role, content);
         message.id = id;
-        message.notice = Some(notice);
+        message.notice = notice;
         {
             let mut state = self.task_state.lock();
             let session = state
@@ -2422,6 +2451,14 @@ impl WakuBackend {
         // already visible on the record, and not a failure. It never wakes
         // the supervisor: whoever stopped it already knows.
         let continuation = self.boss.plan_continuation_context(&employee);
+        let blocker_needs_report = if let Some(blocker) = employee.blocker.as_deref() {
+            match self.boss.direct_chat_blocker(session_id, blocker) {
+                Some(id) => !self.try_boss_lineage_message_landed(actor_events_target, id)?,
+                None => true,
+            }
+        } else {
+            false
+        };
         // A linked assignment's success semantics sit above the work-kind
         // switch: an ordinary success always hands off with its intent, a
         // completion conflict always reports, and an accepted finish is
@@ -2434,7 +2471,7 @@ impl WakuBackend {
                     | crate::boss::AssignmentFinish::Conflict { .. }
             ) || employee.work_goal == waku_protocol::boss::EmployeeGoal::Errand
                 || continuation.is_some()
-                || employee.blocker.is_some()
+                || blocker_needs_report
                 || failed
                 || interrupted);
         if reports {
