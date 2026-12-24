@@ -198,6 +198,7 @@ pub(super) fn employee_report_interrupts(entry: &crate::agent::AgentPrompt) -> b
 /// the prompt folds into the waiting turn; anything else begins a normal
 /// new turn whose `promptSubmitted` broadcast carries the sender's
 /// provenance.
+/// Returns false when the same input stays parked at the head of the queue.
 pub(super) fn deliver_agent_prompt(
     session_id: Uuid,
     driver: &DriverHandle,
@@ -210,7 +211,7 @@ pub(super) fn deliver_agent_prompt(
     boss: &crate::boss::BossService,
     automations: &AutomationService,
     lineage: &[Uuid],
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let automatic_counsel =
         super::counsel::is_automatic_counsel_prompt(&entry) && boss.is_counsel(session_id);
     // Serialize the last check and dispatch against recommendation writes.
@@ -224,7 +225,7 @@ pub(super) fn deliver_agent_prompt(
             return Err(error);
         }
         send_agent_queue_changed(task_state, sink, session_id);
-        return Ok(());
+        return Ok(true);
     }
     let chat_status = || {
         entry.queued_id.and_then(|id| boss.chat_prompt_status(id))
@@ -237,14 +238,14 @@ pub(super) fn deliver_agent_prompt(
         if let Some(id) = entry.queued_id {
             unmirror_agent_queued_prompt(task_state, task_store, session_id, id)?;
         }
-        return Ok(());
+        return Ok(true);
     }
     boss.require_active(session_id)?;
     // An incident-fenced Boss chat holds its queued work: delivering now
     // would record a turn the fence-denied provider can never confirm.
     if boss_incident_fenced(boss, session_id) {
         agent.requeue_front(session_id, entry);
-        return Ok(());
+        return Ok(false);
     }
     let automation_prompt = entry
         .queued_id
@@ -257,10 +258,10 @@ pub(super) fn deliver_agent_prompt(
             && !driver.supports_steer())
     {
         agent.requeue_front(session_id, entry);
-        return Ok(());
+        return Ok(false);
     }
     if !refresh_outcome_reminder(session_id, &mut entry, sink, task_state, task_store, boss)? {
-        return Ok(());
+        return Ok(true);
     }
     if !automation_prompt
         && !automatic_counsel
@@ -284,10 +285,10 @@ pub(super) fn deliver_agent_prompt(
         if !agent.record_pending_steer(session_id, entry) {
             // A concurrent drain already steered this parked chip — its
             // echo completes the delivery and unmirrors the chip.
-            return Ok(());
+            return Ok(true);
         }
         driver.steer(prompt);
-        return Ok(());
+        return Ok(true);
     }
     let turn_id = Uuid::new_v4();
     auto_prompts.note_nonhuman_turn(session_id, turn_id);
@@ -338,11 +339,11 @@ pub(super) fn deliver_agent_prompt(
         PromptPersistence::Submitted { attachments } => attachments,
         PromptPersistence::Waiting => {
             agent.requeue_front(session_id, entry);
-            return Ok(());
+            return Ok(false);
         }
         PromptPersistence::Duplicate => {
             send_agent_queue_changed(task_state, sink, session_id);
-            return Ok(());
+            return Ok(true);
         }
     };
     automations.note_prompt_delivered(session_id, message_id, turn_id)?;
@@ -406,7 +407,7 @@ pub(super) fn deliver_agent_prompt(
     } else {
         driver.prompt_with_attachments(prompt, attachments);
     }
-    Ok(())
+    Ok(true)
 }
 
 pub(super) fn latest_provider_switch(session: &AgentSession) -> Option<(Uuid, ProviderKind)> {

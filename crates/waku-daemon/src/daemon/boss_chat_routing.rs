@@ -907,6 +907,22 @@ mod tests {
         assert_eq!(first_driver.prompt_attachments.lock().as_slice(), &[attachment]);
         assert!(first_driver.prompts.lock()[0].contains(&first.text));
 
+        // The provider can appear idle before the persisted active turn
+        // settles. The queue must park once and leave the scheduler free
+        // to admit other work, even when the in-memory precheck lets it pass.
+        backend.agent.note_driver_event(first_id, &crate::model::DriverEvent::TurnFinished {
+            success: true, summary: None, summary_i18n: None,
+        });
+        send(Prompt {
+            id: Uuid::new_v4(),
+            text: "Also check the examples".into(),
+            reply_to: Some(first.id),
+            reply_appearance: Some(first.id),
+            ..first.clone()
+        });
+        assert!(backend.agent.has_queued(first_id));
+        assert_eq!(first_driver.prompts.lock().len(), 1);
+
         let cancel = Prompt {
             id: Uuid::new_v4(),
             text: "Stop the test review".into(),
