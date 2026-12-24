@@ -9883,7 +9883,7 @@ fn stub_binary(root: impl AsRef<Path>, name: &str) -> String {
     path.display().to_string()
 }
 
-fn summon_op(
+pub(super) fn summon_op(
     backend: &WakuBackend,
     root: &Path,
     job: &str,

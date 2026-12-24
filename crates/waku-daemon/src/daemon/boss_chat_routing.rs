@@ -846,6 +846,19 @@ mod tests {
         let (first, first_id, first_driver) = prepare("Review the tests", Intent::Question);
         let (second, second_id, second_driver) = prepare("Update the guide", Intent::Request);
         assert_ne!(first_id, second_id);
+        let mut assistant = super::super::tests::summon_op(
+            &backend, &root, "Read the guide", crate::model::ProviderKind::Codex, None,
+        );
+        if let waku_protocol::boss::BossOperation::Summon {
+            work_goal, outcome_id, ..
+        } = &mut assistant {
+            *work_goal = waku_protocol::boss::EmployeeGoal::Assistant;
+            *outcome_id = Some(Uuid::new_v4());
+        }
+        let rejected = backend.handle_boss_operation(
+            Some(first_id), assistant, &EventSink::detached(),
+        ).unwrap_err();
+        assert!(rejected.to_string().contains("an Assistant cannot join an outcome"));
         let send = |prompt| {
             backend
                 .submit_chat_prompt(prompt, None, Vec::new(), &EventSink::detached())
