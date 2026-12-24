@@ -1294,6 +1294,9 @@ pub struct ProviderSwitchRequest {
 #[serde(rename_all = "camelCase")]
 pub struct PromptPresentation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub boss_reply: Option<crate::boss_chat::ReplyTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_content: Option<String>,

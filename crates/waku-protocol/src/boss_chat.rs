@@ -95,3 +95,11 @@ pub struct Appearance {
     pub repeated_context: bool,
     pub priority_after: Option<Uuid>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "BossChatReplyTarget")]
+pub struct ReplyTarget {
+    pub event_id: Uuid,
+    pub appearance_id: Uuid,
+}

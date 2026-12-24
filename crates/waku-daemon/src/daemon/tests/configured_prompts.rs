@@ -371,6 +371,7 @@ fn configured_prompt_presentation_survives_reload_without_a_desktop_save() {
     *message_id = Some(message);
     *prompt = "expanded provider input".into();
     *presentation = Some(waku_protocol::PromptPresentation {
+        boss_reply: None,
         from_durable_queue: false,
         content: Some("typed transcript text".into()),
         display_content: Some("displayed text".into()),
@@ -479,6 +480,7 @@ fn durable_desktop_follow_ups_survive_stale_saves_and_runtime_replacement() {
         prompt.clone_from(&first.content);
         *message_id = Some(first.id);
         *presentation = Some(waku_protocol::PromptPresentation {
+            boss_reply: None,
             content: None,
             display_content: None,
             atoms: Vec::new(),

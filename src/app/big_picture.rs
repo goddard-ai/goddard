@@ -1788,6 +1788,7 @@ impl Waku {
                         });
                     let rendered = render_message(
                         MessageRender {
+                            reply_button: None,
                             theme: &theme,
                             message: &message,
                             provider: session.provider,

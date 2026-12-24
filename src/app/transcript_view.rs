@@ -2499,7 +2499,17 @@ impl Waku {
                         return self.render_landing_status(message.id, &message.content, cx);
                     }
                     if let Some(card) = self.render_boss_event_card(&message, &theme, cx) {
-                        return card;
+                        let reply = self.boss_reply_button(message.id, &message.content, &theme, cx);
+                        if reply.is_none() {
+                            return card;
+                        }
+                        let footer = render_message_footer(
+                            &theme, &message, message.created_at, message.content.clone().into(),
+                            self.copied_message_feedback.contains_key(&message.id), false,
+                            format!("boss-event-{}", message.id).into(), true, false,
+                            None, None, None, reply, cx.entity().downgrade(),
+                        );
+                        return div().w_full().flex().flex_col().child(card).child(footer).into_any_element();
                     }
                     let display_content = super::transcript::display_message_content(&message);
                     let copied = self.copied_message_feedback.contains_key(&message.id);
@@ -2726,6 +2736,7 @@ impl Waku {
                             assistant_message_action,
                             user_message_action,
                             voice_briefing: self.message_voice_briefing_footer(message.id),
+                            reply_button: self.boss_reply_button(message.id, &display_content, &theme, cx),
                             user_message_viewport: user_message_viewport.as_ref(),
                             user_message_expanded,
                             user_message_expand_focus,
@@ -3063,6 +3074,7 @@ impl Waku {
             action,
             None,
             self.message_voice_briefing_footer(message.id),
+            self.boss_reply_button(message.id, message.visible_content(), theme, cx),
             cx.entity().downgrade(),
         );
         column
@@ -5674,6 +5686,43 @@ impl Waku {
     }
 
     #[track_caller]
+    fn boss_reply_button(
+        &self,
+        event_id: Uuid,
+        content: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let key = self.transcript_boss_chat_key()?;
+        let appearance = self.boss_ui.states.get(&key)?.chat_appearances
+            .iter().find(|row| row.id == event_id && row.event_id == event_id)?;
+        let target = waku_protocol::boss_chat::ReplyTarget { event_id, appearance_id: appearance.id };
+        let excerpt = content.split_whitespace().collect::<Vec<_>>().join(" ");
+        let excerpt = crate::model::truncate_chars(&excerpt, 140);
+        let id = format!("boss-reply-{event_id}");
+        let focus = self.transcript_control_focus(id.clone(), cx);
+        Some(div()
+            .id(SharedString::from(id))
+            .track_focus(&focus)
+            .tab_index(0)
+            .size(px(27.0))
+            .rounded(px(8.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .hover(|style| style.bg(theme.overlay_strong))
+            .focus_visible(|style| style.bg(theme.focus_highlight()))
+            .tooltip(Tooltip::text(tr!("boss.reply_to_event")))
+            .on_activation(cx, move |this, window, cx| {
+                this.boss_ui.reply_drafts.insert(key, (target, excerpt.clone()));
+                window.focus(&this.composer.read(cx).focus(), cx);
+                cx.notify();
+            })
+            .child(icon("icons/undo.svg", 14.0, theme.text_ghost))
+            .into_any_element())
+    }
+
+    #[track_caller]
     fn render_chat_deliverable(
         &self,
         index: usize,
@@ -5719,7 +5768,7 @@ impl Waku {
         };
         let id = format!("boss-chat-deliverable-{}", event.id);
         let focus = self.transcript_control_focus(id.clone(), cx);
-        div()
+        let card = div()
             .id(SharedString::from(id))
             .track_focus(&focus)
             .tab_index(0)
@@ -5747,6 +5796,29 @@ impl Waku {
                         row.child(div().text_size(sp(12.0)).text_color(theme.text_secondary).child(context))
                     }),
             )
+            .into_any_element();
+        let reply = self.boss_reply_button(event.id, &deliverable.name, theme, cx);
+        let copy_text = deliverable.name.clone();
+        let copy_id = format!("boss-chat-copy-deliverable-{}", event.id);
+        let copy_focus = self.transcript_control_focus(copy_id.clone(), cx);
+        let copy = div()
+            .id(SharedString::from(copy_id))
+            .track_focus(&copy_focus)
+            .tab_index(0)
+            .size(px(27.0))
+            .rounded(px(8.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .focus_visible(|style| style.bg(theme.focus_highlight()))
+            .hover(|style| style.bg(theme.overlay_strong))
+            .tooltip(Tooltip::text(tr!("common.copy_message")))
+            .on_activation(cx, move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+            })
+            .child(icon("icons/copy.svg", 14.0, theme.text_ghost));
+        div().w_full().flex().flex_col().child(card)
+            .child(div().flex().items_center().children(reply).child(copy))
             .into_any_element()
     }
 

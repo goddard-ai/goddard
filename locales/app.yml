@@ -8235,3 +8235,7 @@ settings.tool_calls_hide_all:
   en: Hide all
 settings.tool_calls_zen:
   en: Zen
+boss.reply_to_event:
+  en: Reply
+boss.dismiss_reply:
+  en: Dismiss reply

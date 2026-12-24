@@ -635,6 +635,35 @@ impl BossService {
         self.state.lock().require_verified_employees
     }
 
+    pub fn chat_reply_context(
+        &self,
+        target: waku_protocol::boss_chat::ReplyTarget,
+    ) -> anyhow::Result<String> {
+        use waku_protocol::boss_chat::EventContent;
+        let state = self.state.lock();
+        anyhow::ensure!(
+            state.chat_appearances.iter().any(|row| {
+                row.id == target.appearance_id && row.event_id == target.event_id
+            }),
+            "Boss Chat reply target is unavailable"
+        );
+        let text = if let Some(prompt) = state.chat_prompts.iter().find(|p| p.id == target.event_id) {
+            &prompt.text
+        } else {
+            let event = state.chat_events.iter().find(|event| event.id == target.event_id)
+                .context("Boss Chat reply event is unavailable")?;
+            match &event.content {
+                EventContent::Answer { text }
+                | EventContent::Blocker { text, .. }
+                | EventContent::Outcome { text } => text,
+                EventContent::Deliverable { deliverable_id } => &state.deliverables.iter()
+                    .find(|item| item.id == *deliverable_id)
+                    .context("Boss Chat deliverable is unavailable")?.name,
+            }
+        };
+        Ok(waku_protocol::model::truncate_chars(text, 4_000))
+    }
+
     pub fn document(&self) -> BossState {
         let mut state = self.state.lock().clone();
         state.refresh_employee_prompt_controls();

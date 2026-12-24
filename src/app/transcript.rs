@@ -335,6 +335,7 @@ impl Waku {
                 && let Some(state) = self.boss_ui.states.get(&key)
             {
                 self.splice_boss_chat_deliverables(&mut rows, session, state);
+                self.place_boss_chat_replies(&mut rows, session, state);
             }
             return rows;
         }
@@ -429,6 +430,61 @@ impl Waku {
             rows.push(row);
         }
         rows.extend(additions.map(|(_, row)| row));
+    }
+
+    fn place_boss_chat_replies(
+        &self,
+        rows: &mut Vec<TranscriptRowKind>,
+        session: &AgentSession,
+        state: &waku_protocol::boss::BossState,
+    ) {
+        if !state.chat_prompts.iter().any(|prompt| prompt.reply_appearance.is_some()) {
+            return;
+        }
+        let row_id = |row: TranscriptRowKind| match row {
+            TranscriptRowKind::Message(index) => session.messages.get(index).map(|message| message.id),
+            TranscriptRowKind::BossHistory(id, BossHistoryRow::Message(index)) => self
+                .boss_history_session(id)
+                .and_then(|history| history.session.messages.get(index))
+                .map(|message| message.id),
+            TranscriptRowKind::BossChatDeliverable(index) => state.chat_events.get(index).map(|event| event.id),
+            _ => None,
+        };
+        let positions: HashMap<_, _> = rows.iter().copied().enumerate()
+            .filter_map(|(index, row)| Some((row_id(row)?, index)))
+            .collect();
+        let parents: HashMap<_, _> = state.chat_prompts.iter().filter_map(|prompt| {
+            Some((prompt.id, prompt.reply_appearance?))
+        }).collect();
+        let mut children = HashMap::<Uuid, Vec<TranscriptRowKind>>::new();
+        let mut moved = HashSet::new();
+        for appearance in &state.chat_appearances {
+            let Some(parent) = parents.get(&appearance.id).filter(|id| positions.contains_key(id)) else {
+                continue;
+            };
+            if let Some(index) = positions.get(&appearance.id) {
+                moved.insert(appearance.id);
+                children.entry(*parent).or_default().push(rows[*index]);
+            }
+        }
+        if moved.is_empty() {
+            return;
+        }
+        let original = std::mem::take(rows);
+        rows.reserve(original.len());
+        let mut pending = Vec::new();
+        for row in original {
+            if row_id(row).is_some_and(|id| moved.contains(&id)) {
+                continue;
+            }
+            pending.push(row);
+            while let Some(row) = pending.pop() {
+                rows.push(row);
+                if let Some(replies) = row_id(row).and_then(|id| children.remove(&id)) {
+                    pending.extend(replies.into_iter().rev());
+                }
+            }
+        }
     }
 
     pub(super) fn append_pending_prompt_rows(

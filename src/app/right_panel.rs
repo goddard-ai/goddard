@@ -8485,6 +8485,7 @@ impl Waku {
                         });
                     let rendered = render_message(
                         MessageRender {
+                            reply_button: None,
                             theme: &theme,
                             message: &message,
                             provider: session.provider,
@@ -8630,6 +8631,7 @@ impl Waku {
                         group_name,
                         force_visible,
                         false,
+                        None,
                         None,
                         None,
                         None,

@@ -563,6 +563,7 @@ enum RemoteImageState {
 /// mentions out of the user bubble.
 #[derive(Clone, Debug)]
 struct ComposerSubmission {
+    boss_reply: Option<waku_protocol::boss_chat::ReplyTarget>,
     /// The provider/options selected when this prompt was admitted.
     configuration: Option<waku_client::PromptConfiguration>,
     prompt: String,
@@ -630,6 +631,7 @@ impl ComposerSubmission {
     fn plain(prompt: String) -> Self {
         Self {
             configuration: None,
+            boss_reply: None,
             prompt,
             display_content: None,
             human_content: None,
@@ -662,6 +664,7 @@ impl ComposerSubmission {
         message.atoms = self.message_atoms;
         message.hidden = self.hidden;
         message.configuration = self.configuration;
+        message.boss_reply = self.boss_reply;
         message.durable = self.from_durable_queue;
         // A re-parked submission keeps the chip it came from: the stored
         // queue entry stays the same row delivery will later consume.
@@ -677,6 +680,7 @@ impl ComposerSubmission {
         let queued_id = (!message.is_agent_owned()).then_some(message.id);
         Self {
             configuration: message.configuration,
+            boss_reply: message.boss_reply,
             prompt: message.content,
             display_content: message.display_content,
             human_content: None,
