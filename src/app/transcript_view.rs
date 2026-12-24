@@ -1618,6 +1618,7 @@ impl ConversationNavigationRail {
 
 impl Waku {
     pub(super) fn scroll_to_navigation_turn(&mut self, message_id: Uuid, cx: &mut Context<Self>) {
+        self.boss_ui.chat_reading.opening_landing = None;
         let target = self
             .navigation_turns()
             .iter()
