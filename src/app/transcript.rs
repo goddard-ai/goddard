@@ -513,6 +513,11 @@ impl Waku {
         for row in state.chat_appearances.iter().filter(|row| row.repeated_context) {
             reader.repeated_groups.entry(row.group_id).or_default().push(row.id);
         }
+        use waku_protocol::boss_chat::RequestStatus;
+        reader.coordinators = state.chat_requests.iter().enumerate()
+            .filter(|(_, request)| matches!(request.status, RequestStatus::Active | RequestStatus::Blocked))
+            .filter_map(|(index, request)| Some((request.coordinator_session?, index)))
+            .collect();
         reader.events = state.chat_events
             .iter().enumerate().map(|(index, event)| (event.id, index)).collect();
         reader.prompts = state.chat_prompts
