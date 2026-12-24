@@ -11,6 +11,7 @@ mod state_storage;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Weak;
 
 use anyhow::{Context as _, anyhow, bail};
 use parking_lot::Mutex;
@@ -437,11 +438,16 @@ struct PendingMemory {
     recorded: Option<serde_json::Value>,
 }
 
+struct LiveChatViewport {
+    viewport: waku_protocol::boss_chat::ChatViewport,
+    subscription: Option<Weak<()>>,
+}
+
 pub struct BossService {
     root: PathBuf,
     active: std::sync::atomic::AtomicBool,
     state: Mutex<BossState>,
-    pub(crate) chat_viewport: Mutex<Option<waku_protocol::boss_chat::ChatViewport>>,
+    chat_viewport: Mutex<Option<LiveChatViewport>>,
     chat_delivery_lock: Mutex<()>,
     storage: state_storage::StateStorage,
     notifier: Mutex<Option<crate::TaskNotifier>>,
@@ -3199,7 +3205,7 @@ impl BossService {
         if message.chars().count() > MAX_BLOCKER_CHARS {
             bail!("a blocker report exceeds {MAX_BLOCKER_CHARS} characters");
         }
-        let viewport = *self.chat_viewport.lock();
+        let viewport = self.live_chat_viewport();
         let mut flagged = None;
         let mut chat_event = None;
         self.update(|state| {
@@ -4794,6 +4800,44 @@ impl BossService {
         }
     }
 
+    pub(crate) fn live_chat_viewport(&self) -> Option<waku_protocol::boss_chat::ChatViewport> {
+        let live = self.chat_viewport.lock();
+        let current = live.as_ref()?;
+        current.subscription.as_ref().is_none_or(|source| source.strong_count() != 0)
+            .then_some(current.viewport)
+    }
+
+    pub fn set_chat_viewport(
+        &self,
+        caller: Option<Uuid>,
+        viewport: Option<waku_protocol::boss_chat::ChatViewport>,
+        subscription: Option<Weak<()>>,
+    ) -> anyhow::Result<BossResult> {
+        anyhow::ensure!(caller.is_none(), "only a human client can set the Boss Chat viewport");
+        let mut live = self.chat_viewport.lock();
+        if subscription.as_ref().is_some_and(|source| source.strong_count() == 0) {
+            return Ok(BossResult::Saved);
+        }
+        if let Some(viewport) = viewport {
+            if let Some(position) = viewport.read_position {
+                let changed = self.state.lock().chat_read_position != Some(position);
+                if changed {
+                    self.update(|state| {
+                        state.chat_read_position = Some(position);
+                        Ok(())
+                    })?;
+                }
+            }
+            *live = Some(LiveChatViewport { viewport, subscription });
+        } else if subscription.as_ref().is_none_or(|source| {
+            live.as_ref().and_then(|current| current.subscription.as_ref())
+                .is_some_and(|owner| owner.ptr_eq(source))
+        }) {
+            *live = None;
+        }
+        Ok(BossResult::Saved)
+    }
+
     pub fn handle(
         &self,
         caller: Option<Uuid>,
@@ -4801,18 +4845,7 @@ impl BossService {
     ) -> anyhow::Result<BossResult> {
         match operation {
             BossOperation::ChatViewport { viewport } => {
-                anyhow::ensure!(caller.is_none(), "only a human client can set the Boss Chat viewport");
-                *self.chat_viewport.lock() = viewport;
-                if let Some(position) = viewport.and_then(|viewport| viewport.read_position) {
-                    let changed = self.state.lock().chat_read_position != Some(position);
-                    if changed {
-                        self.update(|state| {
-                            state.chat_read_position = Some(position);
-                            Ok(())
-                        })?;
-                    }
-                }
-                Ok(BossResult::Saved)
+                self.set_chat_viewport(caller, viewport, None)
             }
             BossOperation::Duo { .. }
             | BossOperation::RouteChatPrompt { .. }

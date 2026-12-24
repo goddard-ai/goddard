@@ -372,7 +372,9 @@ impl WakuBackend {
             self.drive_chains();
         }
         match operation {
-            operation @ BossOperation::ChatViewport { .. } => self.boss.handle(caller, operation),
+            BossOperation::ChatViewport { viewport } => {
+                self.boss.set_chat_viewport(caller, viewport, events.source_subscription())
+            }
             BossOperation::SubmitChatPrompt { prompt, presentation, attachments } => {
                 anyhow::ensure!(caller.is_none(), "only a human client can submit Boss Chat prompts");
                 Ok(BossResult::ChatRouting {

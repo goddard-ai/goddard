@@ -1483,6 +1483,16 @@ impl EventSink {
         self.source_subscriber_id
     }
 
+    /// A weak reference whose lifetime follows the request's subscription.
+    /// Detached requests have no subscription. A disconnected source returns
+    /// an expired reference so late work cannot take ownership again.
+    pub fn source_subscription(&self) -> Option<Weak<()>> {
+        (self.source_subscriber_id != u64::MAX).then(|| {
+            self.hub.state.lock().subscribers.get(&self.source_subscriber_id)
+                .map_or_else(Weak::new, |subscriber| Arc::downgrade(&subscriber.lifetime))
+        })
+    }
+
     /// Restrict this sink's channel to the requesting connection and replay
     /// `tail` — the PTY's retained output bytes — to it first. A terminal
     /// command arriving from a different connection reclaims the channel,
@@ -1550,6 +1560,7 @@ impl EventSink {
 
 /// One connected client's delivery state.
 struct Subscriber {
+    lifetime: Arc<()>,
     messages: Sender<ServerMessage>,
     /// Signalled when an event or reply queue overflows. The connection
     /// closes so the client can reconnect and resume from its replay cursor.
@@ -1577,6 +1588,7 @@ impl Subscriber {
         let (kicked, kicked_rx) = bounded(1);
         (
             Self {
+                lifetime: Arc::new(()),
                 messages,
                 kicked,
                 session_filter: None,
