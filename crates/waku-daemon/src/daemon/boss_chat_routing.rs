@@ -837,10 +837,10 @@ mod tests {
                 .unwrap();
             let coordinator = backend.chat_request_coordinator(id, source).unwrap();
             let capture = Arc::new(CaptureDriver::default());
-            backend.sessions.lock().insert(
-                coordinator,
-                runtime_generation_entry(Uuid::new_v4(), capture.clone(), &root),
-            );
+            let runtime_id = Uuid::new_v4();
+            let mut runtime = runtime_generation_entry(runtime_id, capture.clone(), &root);
+            runtime.driver = backend.boss_driver_boundary(coordinator, runtime_id, runtime.driver);
+            backend.sessions.lock().insert(coordinator, runtime);
             (prompt, coordinator, capture)
         };
         let (first, first_id, first_driver) = prepare("Review the tests", Intent::Question);
@@ -888,6 +888,8 @@ mod tests {
             backend.boss.chat_coordinator_status(second_id),
             Some(RequestStatus::Active)
         );
+        let fenced = backend.sessions.lock().get(&first_id).unwrap().driver.clone();
+        fenced.prompt("A cancelled coordinator cannot dispatch".into());
         assert_eq!(first_driver.prompts.lock().len(), 1);
         assert_eq!(backend.boss.document().chat_events.len(), 1);
         drop(backend);
