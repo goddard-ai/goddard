@@ -2480,10 +2480,16 @@ impl Waku {
             TranscriptRowKind::Message(index) => self.boss_chat_routing_notice(index, &theme, cx),
             _ => None,
         };
-        let inner = match kind {
-            TranscriptRowKind::BossChatContext(index) => {
-                self.render_boss_chat_context(index, &theme, cx)
+        let repeated_deliverable = match kind {
+            TranscriptRowKind::BossChatContext(id) => {
+                self.boss_chat_repeated_deliverable(id).map(|index| (id, index))
             }
+            _ => None,
+        };
+        let render_kind = repeated_deliverable.map_or(kind, |(_, index)| {
+            TranscriptRowKind::BossChatDeliverable(index)
+        });
+        let inner = match render_kind {
             TranscriptRowKind::BossUnreadDivider(_) => div()
                 .h(px(super::transcript::BOSS_DIVIDER_HEIGHT))
                 .flex()
@@ -2496,23 +2502,28 @@ impl Waku {
                 .child(div().flex_1().h(hairline()).bg(theme.border_subtle))
                 .into_any_element(),
             TranscriptRowKind::BossChatDeliverable(index) => {
-                self.render_chat_deliverable(index, None, &theme, cx)
+                self.render_chat_deliverable(index, repeated_deliverable.map(|(id, _)| id), &theme, cx)
             }
             TranscriptRowKind::BossHistory(..)
             | TranscriptRowKind::BossHistoryBoundary(_)
             | TranscriptRowKind::HistoryBoundary
             | TranscriptRowKind::FutureBoundary => div().into_any_element(),
-            TranscriptRowKind::Message(_) | TranscriptRowKind::PendingPrompt(_) => self
+            TranscriptRowKind::Message(_) | TranscriptRowKind::PendingPrompt(_)
+            | TranscriptRowKind::BossChatContext(_) => self
                 .transcript_display_session()
                 .and_then(|session| {
+                    if let TranscriptRowKind::BossChatContext(id) = kind {
+                        let (message, event_id) = self.boss_chat_repeated_message(id)?;
+                        return Some((message, None, session.provider, Some(event_id)));
+                    }
                     let message_index = match kind {
                         TranscriptRowKind::Message(index) => Some(index),
                         _ => None,
                     };
                     let message = self.transcript_prompt_message(session, kind)?;
-                    Some((message.clone(), message_index, session.provider))
+                    Some((message.clone(), message_index, session.provider, None))
                 })
-                .map(|(message, message_index, provider)| {
+                .map(|(message, message_index, provider, repeated_event)| {
                     if self
                         .landing_operations
                         .get(&message.id)
@@ -2526,7 +2537,9 @@ impl Waku {
                         return self.render_landing_status(message.id, &message.content, cx);
                     }
                     if let Some(card) = self.render_boss_event_card(&message, &theme, cx) {
-                        let reply = self.boss_reply_button(message.id, &message.content, &theme, cx);
+                        let reply = self.boss_reply_button_for(
+                            repeated_event.unwrap_or(message.id), message.id, &message.content, &theme, cx,
+                        );
                         if reply.is_none() {
                             return card;
                         }
@@ -2540,10 +2553,14 @@ impl Waku {
                     }
                     let display_content = super::transcript::display_message_content(&message);
                     let copied = self.copied_message_feedback.contains_key(&message.id);
-                    let (assistant_footer_copy_content, assistant_footer_time) = message_index
+                    let (mut assistant_footer_copy_content, mut assistant_footer_time) = message_index
                         .map_or((None, None), |index| {
                             self.assistant_response_footer_cached(index)
                         });
+                    if repeated_event.is_some() && message.role == MessageRole::Assistant {
+                        assistant_footer_copy_content = Some(display_content.clone().into());
+                        assistant_footer_time = Some(message.created_at);
+                    }
                     let assistant_message_action = message_index
                         .and_then(|index| self.assistant_message_action_for_message(index));
                     let user_message_action =
@@ -2763,7 +2780,9 @@ impl Waku {
                             assistant_message_action,
                             user_message_action,
                             voice_briefing: self.message_voice_briefing_footer(message.id),
-                            reply_button: self.boss_reply_button(message.id, &display_content, &theme, cx),
+                            reply_button: self.boss_reply_button_for(
+                                repeated_event.unwrap_or(message.id), message.id, &display_content, &theme, cx,
+                            ),
                             user_message_viewport: user_message_viewport.as_ref(),
                             user_message_expanded,
                             user_message_expand_focus,
@@ -5869,61 +5888,52 @@ impl Waku {
         }
     }
 
-    #[track_caller]
-    fn render_boss_chat_context(
-        &self,
-        id: Uuid,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn boss_chat_repeated_deliverable(&self, id: Uuid) -> Option<usize> {
         use waku_protocol::boss_chat::EventContent;
-        let Some(state) = self.transcript_boss_chat_key().and_then(|key| self.boss_ui.states.get(&key)) else {
-            return div().into_any_element();
-        };
-        let Some(row) = self.boss_ui.chat_reading.appearances.get(&id)
-            .and_then(|&index| state.chat_appearances.get(index))
-            .filter(|row| row.id == id)
-            .or_else(|| state.chat_appearances.iter().find(|row| row.id == id))
-        else {
-            return div().into_any_element();
-        };
+        let state = self.boss_ui.states.get(&self.transcript_boss_chat_key()?)?;
         let reader = &self.boss_ui.chat_reading;
-        let event = reader.events.get(&row.event_id)
-            .and_then(|&index| state.chat_events.get(index).map(|event| (index, event)));
-        if let Some((index, event)) = event
-            && matches!(event.content, EventContent::Deliverable { .. })
-        {
-            return self.render_chat_deliverable(index, Some(id), theme, cx);
+        let row = state.chat_appearances.get(*reader.appearances.get(&id)?)?;
+        let index = *reader.events.get(&row.event_id)?;
+        let event = state.chat_events.get(index)?;
+        matches!(event.content, EventContent::Deliverable { .. }).then_some(index)
+    }
+
+    fn boss_chat_repeated_message(&self, id: Uuid) -> Option<(Message, Uuid)> {
+        use waku_protocol::boss_chat::EventContent;
+        let state = self.boss_ui.states.get(&self.transcript_boss_chat_key()?)?;
+        let reader = &self.boss_ui.chat_reading;
+        let row = state.chat_appearances.get(*reader.appearances.get(&id)?)?;
+        let original = match reader.source_rows.borrow().get(&row.event_id).copied() {
+            Some(TranscriptRowKind::Message(index)) => self.transcript_session()?.messages.get(index),
+            Some(TranscriptRowKind::BossHistory(session_id, BossHistoryRow::Message(index))) => {
+                self.boss_history_session(session_id)?.session.messages.get(index)
+            }
+            _ => None,
+        };
+        if let Some(original) = original.filter(|message| message.id == row.event_id) {
+            let mut message = original.clone();
+            message.id = id;
+            message.turn_id = None;
+            message.streaming = false;
+            return Some((message, row.event_id));
         }
         let prompt = reader.prompts.get(&row.event_id)
             .and_then(|&index| state.chat_prompts.get(index));
         let (role, text, created_at) = if let Some(prompt) = prompt {
             (MessageRole::User, prompt.text.as_str(), prompt.submitted_at / 1000)
-        } else if let Some((_, event)) = event {
+        } else {
+            let event = state.chat_events.get(*reader.events.get(&row.event_id)?)?;
             let text = match &event.content {
                 EventContent::Answer { text } | EventContent::Outcome { text }
                 | EventContent::Blocker { text, .. } => text,
-                EventContent::Deliverable { .. } => unreachable!(),
+                EventContent::Deliverable { .. } => return None,
             };
             (MessageRole::Assistant, text.as_str(), event.created_at)
-        } else {
-            return div().into_any_element();
         };
         let mut message = Message::new(role, text);
         message.id = id;
         message.created_at = created_at;
-        let reply = self.boss_reply_button_for(row.event_id, id, text, theme, cx);
-        let footer = render_message_footer(
-            theme, &message, created_at, text.to_owned().into(),
-            self.copied_message_feedback.contains_key(&id), false,
-            format!("boss-context-{id}").into(), true, false,
-            None, None, None, reply, cx.entity().downgrade(),
-        );
-        div()
-            .w_full().min_w_0().py(px(4.0)).flex().flex_col()
-            .child(div().text_color(theme.text_secondary).whitespace_normal().child(text.to_owned()))
-            .child(footer)
-            .into_any_element()
+        Some((message, row.event_id))
     }
 
     #[track_caller]

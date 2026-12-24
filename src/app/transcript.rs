@@ -719,6 +719,15 @@ impl Waku {
         let mut positions: HashMap<_, _> = rows.iter().copied().enumerate()
             .filter_map(|(index, row)| Some((row_id(row)?, index)))
             .collect();
+        {
+            let mut sources = self.boss_ui.chat_reading.source_rows.borrow_mut();
+            sources.clear();
+            for appearance in state.chat_appearances.iter().filter(|row| row.repeated_context) {
+                if let Some(&index) = positions.get(&appearance.event_id) {
+                    sources.insert(appearance.event_id, rows[index]);
+                }
+            }
+        }
         let coordinators: HashSet<_> = state.chat_requests.iter().filter_map(|request| request.coordinator_session).collect();
         let coordinator_results: HashSet<_> = state.chat_events.iter()
             .filter(|event| event.task_id.is_some_and(|task| coordinators.contains(&task)))
