@@ -176,13 +176,14 @@ fn distinct_verified_roles_preserve_evidence_and_recheck_effort_and_resume() {
     let saved = Path::new(&write.workspace).join("partial");
     std::fs::write(&saved, "retain").unwrap();
     std::fs::write(root.join("refuse"), "").unwrap();
+    let (model, effort) = catalog_model_and_non_default_effort(ProviderKind::Codex);
     backend
         .control_employee_model(
             Some(boss),
             actor,
             ProviderKind::Codex,
-            "gpt-5.5",
-            Some("medium".into()),
+            &model,
+            Some(effort),
             &EventSink::detached(),
         )
         .unwrap();

@@ -2576,7 +2576,8 @@ mod tests {
                     MenuItem::custom(|_, _| {
                         div()
                             .debug_selector(|| "drag-item".into())
-                            .size_full()
+                            .w_full()
+                            .h(px(26.0))
                             .into_any_element()
                     })
                     .on_click(move |_, _| activated.set(true)),
@@ -2943,7 +2944,8 @@ mod tests {
                         MenuItem::custom(|_, _| {
                             div()
                                 .debug_selector(|| "above-row".into())
-                                .size_full()
+                                .w_full()
+                                .h(px(26.0))
                                 .into_any_element()
                         })
                         .on_click(|_, _| {}),
@@ -2956,7 +2958,8 @@ mod tests {
                                     MenuItem::custom(|_, _| {
                                         div()
                                             .debug_selector(|| "friend-row".into())
-                                            .size_full()
+                                            .w_full()
+                                            .h(px(26.0))
                                             .into_any_element()
                                     })
                                     .on_click(move |_, _| activated.set(true)),
