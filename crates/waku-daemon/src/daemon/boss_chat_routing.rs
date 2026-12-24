@@ -687,10 +687,24 @@ fn read_route(evaluation: &Evaluation, routes: &BTreeMap<String, (Uuid, Intent)>
     {
         return retry();
     }
-    if winner >= MIN_PROBABILITY
+    // Both standalone intents admit the same independent coordinator.
+    // Judge independence using their combined evidence, then retain Jev's
+    // chosen intent. Related actions such as cancelling and checking status
+    // have different effects and must each clear the threshold on their own.
+    let same_action = |label: &str| {
+        label == choice || (matches!(intent, Intent::Request | Intent::Question)
+            && matches!(routes.get(label), Some((target, Intent::Request | Intent::Question))
+                if *target == request_id))
+    };
+    let confidence = probabilities.iter().filter(|(label, _)| same_action(label))
+        .map(|(_, probability)| probability).sum::<f64>();
+    if !(0.0..=1.0 + f64::EPSILON).contains(&confidence) {
+        return retry();
+    }
+    if confidence >= MIN_PROBABILITY
         && probabilities
             .iter()
-            .all(|(label, probability)| label == choice || winner - probability >= MIN_MARGIN)
+            .all(|(label, probability)| same_action(label) || confidence - probability >= MIN_MARGIN)
     {
         Routing::Classified { request_id, intent }
     } else {
@@ -1111,7 +1125,12 @@ mod tests {
     #[test]
     fn boss_chat_jev_routes_only_to_a_confident_offered_choice() {
         let target = Uuid::new_v4();
-        let routes = BTreeMap::from([("r0_cancel".into(), (target, Intent::Cancel))]);
+        let independent = Uuid::new_v4();
+        let routes = BTreeMap::from([
+            ("r0_cancel".into(), (target, Intent::Cancel)),
+            ("new_request".into(), (independent, Intent::Request)),
+            ("new_question".into(), (independent, Intent::Question)),
+        ]);
         let evaluate = |choice: &str, winner: f64, runner_up: f64| Evaluation {
             model: "fixture".into(),
             answers: BTreeMap::from([(
@@ -1129,6 +1148,14 @@ mod tests {
             latency_ms: 0,
             provider_metadata: None,
         };
+        let mut split = evaluate("new_question", 0.64, 0.15);
+        if let Some(EvalAnswer::Choice { probabilities, .. }) = split.answers.get_mut("route") {
+            probabilities.insert("new_request".into(), 0.21);
+        }
+        assert_eq!(
+            read_route(&split, &routes),
+            Routing::Classified { request_id: independent, intent: Intent::Question },
+        );
         assert_eq!(
             read_route(&evaluate("r0_cancel", 0.91, 0.09), &routes),
             Routing::Classified {
