@@ -28,6 +28,42 @@ pub struct UpstreamStatus {
     pub behind: u64,
 }
 
+/// Branch names and checkout identity, without history traversal or worktree
+/// change counts. Suitable for branch pickers and background labels.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+pub struct BranchMetadata {
+    #[ts(type = "string")]
+    pub repository: PathBuf,
+    pub current: Option<String>,
+    pub detached_head: Option<String>,
+    /// The remote's default when it names a local branch, else the current branch.
+    pub default_branch: Option<String>,
+    /// `origin/HEAD`'s target, without falling back to the checked-out branch.
+    pub remote_default: Option<String>,
+    pub origin_url: Option<String>,
+    pub branches: Vec<BranchEntry>,
+}
+
+impl BranchMetadata {
+    pub fn display_branch(&self) -> Option<&str> {
+        self.current.as_deref().or(self.detached_head.as_deref())
+    }
+}
+
+/// Checkout identity and upstream divergence, without worktree change counts.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+pub struct BranchUpstreamSnapshot {
+    pub current: Option<String>,
+    pub detached_head: Option<String>,
+    pub upstream: Option<UpstreamStatus>,
+}
+
+impl BranchUpstreamSnapshot {
+    pub fn display_branch(&self) -> Option<&str> {
+        self.current.as_deref().or(self.detached_head.as_deref())
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 pub struct BranchSnapshot {
     #[ts(type = "string")]
@@ -51,6 +87,10 @@ pub struct BranchSnapshot {
     pub branches: Vec<BranchEntry>,
     pub additions: u64,
     pub deletions: u64,
+    /// A clean, attached checkout strictly behind its known upstream, with
+    /// no integration or Git lock in progress, as of this inspection.
+    #[serde(default)]
+    pub can_pull: bool,
 }
 
 impl BranchSnapshot {
@@ -417,4 +457,36 @@ pub struct CreatedWorktree {
     /// real content.
     #[serde(default)]
     pub lfs_skipped: bool,
+}
+
+/// `https://github.com/<owner>/<repo>` for a GitHub remote URL, `None` for any
+/// other host or a value that does not parse. Handles the `scheme://` forms
+/// (https, ssh, git) and the scp-style `git@github.com:owner/repo` shorthand.
+pub fn github_remote_base(remote_url: &str) -> Option<String> {
+    let remote_url = remote_url.trim();
+    let (host, path) = if let Some((_, rest)) = remote_url.split_once("://") {
+        let (authority, path) = rest.split_once('/')?;
+        let host = authority
+            .rsplit('@')
+            .next()
+            .unwrap_or(authority)
+            .split(':')
+            .next()
+            .unwrap_or_default();
+        (host, path)
+    } else {
+        let (authority, path) = remote_url.split_once(':')?;
+        (authority.rsplit('@').next().unwrap_or(authority), path)
+    };
+    if !host.eq_ignore_ascii_case("github.com") {
+        return None;
+    }
+    let mut segments = path.split('/').filter(|segment| !segment.is_empty());
+    let owner = segments.next()?;
+    let repo = segments.next()?;
+    let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    if owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    Some(format!("https://github.com/{owner}/{repo}"))
 }

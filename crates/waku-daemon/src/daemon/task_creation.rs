@@ -20,7 +20,7 @@ impl WakuBackend {
             sender != Some(self.duo_session_id()),
             "Duo delegates work through Boss, not agent create"
         );
-        if sender.is_some_and(|id| self.boss.is_managed(id)) {
+        if sender.is_some_and(|id| self.boss.is_managed(id) && !self.boss.is_boss(id)) {
             bail!("Boss roles summon employees through `goddard-agent boss`, not `create`");
         }
         let session_id = self.create_agent_task(
@@ -102,6 +102,7 @@ impl WakuBackend {
         planning: Option<waku_protocol::boss::BossPlan>,
         automation_run: Option<Uuid>,
     ) -> anyhow::Result<Uuid> {
+        let _admission = self.idle_shutdown.enter()?;
         if prompt.trim().is_empty() {
             bail!("agent sessions require a prompt");
         }
@@ -125,8 +126,9 @@ impl WakuBackend {
         {
             bail!("worktree sessions require a base branch");
         }
-        let project = dunce::canonicalize(&project)
-            .with_context(|| format!("project path {} does not exist", project.display()))?;
+        let requested = project;
+        let project = dunce::canonicalize(&requested)
+            .with_context(|| format!("project path {} does not exist", requested.display()))?;
         let resolved = self.resolve_agent_task_selection(
             sender,
             &selection,
@@ -134,7 +136,7 @@ impl WakuBackend {
             &prompt,
             employee.is_some(),
         )?;
-        let (project_id, project_path) = self.register_agent_project(&project)?;
+        let (project_id, project_path) = self.register_agent_project(&requested, &project)?;
         let mut session = AgentSession::new(project_id, resolved.provider);
         if let Some(title) = selection.title.as_deref() {
             session.set_title(title);
@@ -199,6 +201,16 @@ impl WakuBackend {
         session.adopt_submitted_prompt(&prompt, turn_id, message_id, sender, false, None);
         {
             let mut state = self.task_state.lock();
+            if employee.is_none() && planning.is_none() {
+                session.spawn_group_root = sender.map(|sender| {
+                    state
+                        .sessions
+                        .iter()
+                        .find(|task| task.id == sender)
+                        .and_then(|task| task.spawn_group_root)
+                        .unwrap_or(sender)
+                });
+            }
             state.push_session(session);
             self.task_store.save(&mut state)?;
         }
@@ -278,18 +290,17 @@ impl WakuBackend {
         Ok(())
     }
 
-    /// The project row an agent task runs in — an existing project resolves
-    /// by its canonical path; an unknown path registers only as a primary
-    /// checkout (linked worktrees can never be projects).
-    pub(super) fn register_agent_project(&self, project: &Path) -> anyhow::Result<(Uuid, PathBuf)> {
+    /// Keep the requested spelling so a registered symlink can be selected explicitly.
+    pub(super) fn register_agent_project(
+        &self,
+        requested: &Path,
+        project: &Path,
+    ) -> anyhow::Result<(Uuid, PathBuf)> {
         let mut state = self.task_state.lock();
-        match state
-            .projects
-            .iter()
-            .find(|existing| dunce::canonicalize(&existing.path).is_ok_and(|path| path == project))
-            .map(|existing| (existing.id, existing.path.clone()))
-        {
-            Some(found) => Ok(found),
+        match agent_project_match(&state.projects, requested, project, |path| {
+            dunce::canonicalize(path).is_ok_and(|resolved| resolved == project)
+        })? {
+            Some(found) => Ok((found.id, found.path.clone())),
             None => {
                 if crate::worktree::is_linked_worktree(project) {
                     bail!(
@@ -323,23 +334,26 @@ impl WakuBackend {
         // Fields the payload omits inherit the sending task's configuration,
         // but only while it runs the resolved provider — a different
         // provider's model and trait vocabularies may not carry over.
-        let sender_config = sender.and_then(|id| {
-            self.task_state
-                .lock()
-                .sessions
-                .iter()
-                .find(|session| session.id == id)
-                .map(|session| {
-                    (
-                        session.provider,
-                        session.model.clone(),
-                        session.reasoning_effort.clone(),
-                        session.service_tier.clone(),
-                        session.context_window.clone(),
-                        (session.runtime_mode, session.environment()),
-                    )
-                })
-        });
+        let sender_config = if let Some(id) = sender {
+            let mut state = self.task_state.lock();
+            if let Some(session) = state.sessions.iter_mut().find(|session| session.id == id) {
+                // Access mode and environment live in detail, not list columns.
+                // A restored supervisor must inherit its saved posture.
+                self.task_store.hydrate(session)?;
+                Some((
+                    session.provider,
+                    session.model.clone(),
+                    session.reasoning_effort.clone(),
+                    session.service_tier.clone(),
+                    session.context_window.clone(),
+                    (session.runtime_mode, session.environment()),
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         // `"auto"` hands provider and model selection to the same routing
         // pass `RouteTask` serves an Auto draft; when the eval backend
         // cannot answer it lands on the last-used target instead of
@@ -515,8 +529,17 @@ impl WakuBackend {
         driver: &DriverHandle,
         _sink: &EventSink,
     ) {
+        let _ = self.steer_first_prompt_context_with_cancellation(session_id, driver, None);
+    }
+
+    pub(super) fn steer_first_prompt_context_with_cancellation(
+        &self,
+        session_id: Uuid,
+        driver: &DriverHandle,
+        cancellation: Option<&crate::server::RuntimeCancellation>,
+    ) -> anyhow::Result<()> {
         if self.agent.context_steer_pending(session_id) {
-            return;
+            return Ok(());
         }
         let parent_index = self.side_chat_parent_block(session_id);
         let memory = self.session_memory_block(session_id, driver);
@@ -543,41 +566,55 @@ impl WakuBackend {
         .collect::<Vec<_>>()
         .join("\n\n");
         if block.is_empty() {
-            return;
-        }
-        // The index rides this steer — an accept settles it, a rejection
-        // leaves the flag so the next prompt retries.
-        if parent_index.is_some() {
-            self.agent.note_index_steer(session_id);
-        }
-        // Same for the project-memory block.
-        if memory.is_some() {
-            self.agent.note_memory_steer(session_id);
+            return Ok(());
         }
         // The steer lands as a user message mid-turn — frame the blocks as
         // context so the provider does not read them as a new instruction.
         let steer = format!(
             "Session context — background information only, not a new \
-             instruction. Continue the task you are already working on.\n\n{block}"
+         instruction. Continue the task you are already working on.\n\n{block}"
         );
-        self.agent.record_pending_steer(
-            session_id,
-            crate::agent::AgentPrompt {
-                prompt: steer.clone(),
-                transport: None,
-                sender: None,
-                queued_id: None,
-                submission_id: None,
-                context: Some(if memory.is_some() {
-                    crate::agent::ContextSteer::Memory
-                } else {
-                    crate::agent::ContextSteer::Blocks
-                }),
-                hidden: false,
-                report_trigger: None,
-            },
-        );
-        driver.steer(steer);
+        let pending = std::cell::RefCell::new(Some(crate::agent::AgentPrompt {
+            prompt: steer.clone(),
+            transport: None,
+            sender: None,
+            queued_id: None,
+            submission_id: None,
+            context: Some(if memory.is_some() {
+                crate::agent::ContextSteer::Memory
+            } else {
+                crate::agent::ContextSteer::Blocks
+            }),
+            hidden: false,
+            report_trigger: None,
+        }));
+        let enqueue = |send: &mut dyn FnMut()| {
+            // Bookkeeping and the native send cross the same Stop boundary.
+            if parent_index.is_some() {
+                self.agent.note_index_steer(session_id);
+            }
+            if memory.is_some() {
+                self.agent.note_memory_steer(session_id);
+            }
+            self.agent.record_pending_steer(
+                session_id,
+                pending
+                    .borrow_mut()
+                    .take()
+                    .expect("one context steer enqueue"),
+            );
+            send();
+            Ok(())
+        };
+        match cancellation {
+            Some(cancellation) => {
+                driver.steer_with_gate(steer, &|send| cancellation.deliver(|| enqueue(send)))
+            }
+            None => {
+                let mut steer = Some(steer);
+                enqueue(&mut || driver.steer(steer.take().expect("one context steer enqueue")))
+            }
+        }
     }
 
     /// The daemon-owned memory store: session transcript indexes and
@@ -691,11 +728,12 @@ fn project_memory_block(digest: Option<&str>, granted_buckets: usize) -> String 
          survive across sessions. Reach it through `goddard-agent memory`: \
          `overview` returns a bucket's compacted view, `scan QUERY` matches \
          note text, `zoom START END` expands a note range, `record \
-         --json|--json-file` appends a note, `summary` answers a pending \
+         --json|--json-file` proposes a note, `confirm PROPOSAL_ID` saves it \
+         only after reconsideration, `summary` answers a pending \
          compression request, and `buckets` lists every bucket you can use. \
          Memory is append-only — corrections are new notes and a repeated \
-         retry key never duplicates one; bucket creation and legacy import \
-         are Boss-only. {access} {} A rejected operation reports its reason and persists \
+         retry key never duplicates one; bucket creation and legacy inspection \
+         are Boss-only and direct import is human-only. {access} {} A rejected operation reports its reason and persists \
          nothing; a failed `record` is not saved anywhere else.",
         waku_protocol::boss::MEMORY_RECORDING_GUIDANCE,
     );
@@ -708,4 +746,72 @@ fn project_memory_block(digest: Option<&str>, granted_buckets: usize) -> String 
     }
     block.push_str("\n</project-memory>");
     block
+}
+
+/// A chat workspace can symlink to a checkout. Following that link must
+/// never give an ordinary project request the chat's search scope.
+fn agent_project_match<'a>(
+    projects: &'a [Project],
+    requested: &Path,
+    canonical: &Path,
+    resolves_to_checkout: impl Fn(&Path) -> bool,
+) -> anyhow::Result<Option<&'a Project>> {
+    if let Some(exact) = projects.iter().find(|p| p.path == requested) {
+        return Ok(Some(exact));
+    }
+    if let Some(checkout) = projects.iter().find(|p| p.path == canonical) {
+        return Ok(Some(checkout));
+    }
+    let mut aliases = projects
+        .iter()
+        .filter(|p| !p.is_projectless() && resolves_to_checkout(&p.path));
+    let first = aliases.next();
+    if aliases.next().is_some() {
+        bail!(
+            "multiple projects resolve to {}; specify a registered project path",
+            canonical.display()
+        );
+    }
+    Ok(first)
+}
+
+#[test]
+fn agent_project_match_keeps_chat_aliases_out_of_checkout_scope() {
+    let chat = waku_protocol::projectless::workspace_root()
+        .unwrap()
+        .join("new-chat");
+    let checkout = Path::new("/dev/listcoral");
+    let alias = Path::new("/dev/atomlist");
+    let mut rows = [chat.clone(), alias.to_owned(), checkout.to_owned()].map(Project::from_path);
+    // All three catalog paths resolve to the same checkout.
+    for _ in 0..rows.len() {
+        for requested in [checkout, alias, chat.as_path()] {
+            let found = agent_project_match(&rows, requested, checkout, |_| true)
+                .unwrap()
+                .unwrap();
+            assert_eq!(found.path, requested);
+        }
+        rows.rotate_left(1);
+    }
+    assert!(
+        agent_project_match(&rows[..1], checkout, checkout, |_| true)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        agent_project_match(&rows[..2], checkout, checkout, |_| true)
+            .unwrap()
+            .unwrap()
+            .path,
+        alias
+    );
+    let other = Path::new("/dev/other");
+    assert_eq!(
+        agent_project_match(&rows, other, checkout, |_| true)
+            .unwrap()
+            .unwrap()
+            .path,
+        checkout
+    );
+    assert!(agent_project_match(&rows, other, other, |_| true).is_err());
 }

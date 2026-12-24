@@ -1,0 +1,1 @@
+- Clicking a task’s terminal in the sidebar opens its task and puts keyboard focus in that terminal in the right panel.

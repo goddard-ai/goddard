@@ -1,0 +1,17 @@
+[package]
+name = "goddard-hot"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[[bin]]
+name = "goddard-hot"
+path = "src/main.rs"
+required-features = ["hot-reload"]
+
+[features]
+hot-reload = ["waku/hot-reload"]
+
+[dependencies]
+log = "0.4"
+waku = { path = "../.." }

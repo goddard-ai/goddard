@@ -1,0 +1,1 @@
+- Goddard bounds the request backlog for stalled tasks and keeps room for Stop and Close.

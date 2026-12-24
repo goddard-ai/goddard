@@ -1,0 +1,1 @@
+- Keep checkout status responsive when a prompt-start checkpoint is capturing a worktree under background load.

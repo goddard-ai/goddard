@@ -83,6 +83,8 @@ pub struct FriendStore {
     /// The name friends see on our requests and offers.
     #[serde(default)]
     pub display_name: String,
+    #[serde(default)]
+    pub status_policies: BTreeMap<EndpointId, waku_protocol::friends::StatusPolicy>,
     pub friends: BTreeMap<EndpointId, Friend>,
     pub requests: Vec<PendingRequest>,
     #[serde(skip)]
@@ -196,6 +198,9 @@ pub enum FriendsMessage {
     Ack,
     /// Liveness probe — presence is lazy (dial on demand), never heartbeated.
     Ping,
+    /// The authenticated peer can request only our locally selected scope.
+    RequestStatus,
+    StatusUnavailable,
     /// A chat message — the receiver materializes it as a session in the
     /// sender's friend project, same as a delivered transfer's note.
     Chat {
@@ -378,6 +383,7 @@ pub struct FriendsProtocol {
     on_offer: OfferHandler,
     on_done: DoneHandler,
     on_chat: Option<ChatHandler>,
+    on_status: Option<Arc<dyn Fn(EndpointId) -> bool + Send + Sync>>,
     on_share: Option<ShareListHandler>,
     on_sync_state: Option<SyncStateHandler>,
     on_push: Option<PushHandler>,
@@ -409,6 +415,7 @@ impl FriendsProtocol {
             on_offer,
             on_done,
             on_chat: None,
+            on_status: None,
             on_share: None,
             on_sync_state: None,
             on_push: None,
@@ -445,6 +452,14 @@ impl FriendsProtocol {
     ) -> Self {
         self.on_session_list = Some(on_session_list);
         self.on_session_subscribe = Some(on_session_subscribe);
+        self
+    }
+
+    pub fn with_status_handler(
+        mut self,
+        handler: impl Fn(EndpointId) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.on_status = Some(Arc::new(handler));
         self
     }
 
@@ -548,6 +563,22 @@ impl ProtocolHandler for FriendsProtocol {
                 }
                 send.finish()?;
             }
+            FriendsMessage::RequestStatus => {
+                let known = self.store.lock().is_friend(&remote);
+                let accepted = known
+                    && self
+                        .on_status
+                        .as_ref()
+                        .is_some_and(|handler| handler(remote));
+                let reply = if accepted {
+                    FriendsMessage::Ack
+                } else {
+                    FriendsMessage::StatusUnavailable
+                };
+                write_message(&mut send, &reply).await.map_err(accept_err)?;
+                send.finish()?;
+            }
+            FriendsMessage::StatusUnavailable => send.finish()?,
             FriendsMessage::Ping => {
                 write_message(&mut send, &FriendsMessage::Ack)
                     .await
@@ -862,8 +893,20 @@ pub async fn send_chat(
     name: &str,
     text: &str,
 ) -> anyhow::Result<()> {
+    send_chat_if(endpoint, addr, name, text, || true).await
+}
+
+/// Dialing can take a minute. Recheck revocable permission right before writing.
+pub async fn send_chat_if(
+    endpoint: &Endpoint,
+    addr: impl Into<EndpointAddr>,
+    name: &str,
+    text: &str,
+    authorized: impl FnOnce() -> bool,
+) -> anyhow::Result<()> {
     let conn = endpoint.connect(addr.into(), ALPN_FRIENDS).await?;
     let (mut send, mut recv) = conn.open_bi().await?;
+    anyhow::ensure!(authorized(), "chat permission revoked");
     write_frame(
         &mut send,
         &FriendsMessage::Chat {
@@ -883,6 +926,13 @@ pub async fn send_chat(
     }
 }
 
+pub async fn request_status(
+    endpoint: &Endpoint,
+    peer: impl Into<EndpointAddr>,
+) -> anyhow::Result<()> {
+    send_acked(endpoint, peer, &FriendsMessage::RequestStatus).await
+}
+
 /// Send a one-way message that expects an `Ack` back.
 async fn send_acked(
     endpoint: &Endpoint,
@@ -897,6 +947,9 @@ async fn send_acked(
     conn.close(0u32.into(), b"done");
     match reply? {
         FriendsMessage::Ack => Ok(()),
+        FriendsMessage::StatusUnavailable => bail!(
+            "Status updates are off, pending review, or temporarily unavailable. Try again in 15 minutes."
+        ),
         _ => bail!("unexpected reply to share message"),
     }
 }

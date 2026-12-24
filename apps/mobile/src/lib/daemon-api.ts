@@ -1,7 +1,8 @@
+import { landingStore } from '@waku/client';
 import type {
   AgentInvocation,
   AgentSession,
-  BranchSnapshot,
+  BranchMetadata,
   ComposerDraftChange,
   DaemonSettings,
   FileEntry,
@@ -27,6 +28,7 @@ import type {
   WorkspaceOperation,
   WorkspaceResult,
 } from '@waku/client';
+import { reconcileSavedSession } from '@waku/client/session-state';
 
 export type TaskState = Extract<ResponsePayload, { type: 'taskState' }>;
 export type DaemonDirectory = Extract<WorkspaceResult, { type: 'directory' }>;
@@ -314,12 +316,19 @@ export async function landWorkspace(
   client: WakuClient,
   cwd: string,
   base: string | null,
+  taskId?: string,
 ): Promise<LandOutcome> {
+  if (client.landingQueueAvailable && taskId) return landingStore(client).land(taskId, cwd, base);
   const response = expectResponse(
-    await client.request({
-      type: 'workspace',
-      operation: { type: 'land', cwd, base, strategy: 'rebase' },
-    }),
+    await client.request(
+      {
+        type: 'workspace',
+        operation: { type: 'land', cwd, base, strategy: 'rebase' },
+      },
+      undefined,
+      undefined,
+      { timeoutMs: null },
+    ),
     'workspace',
   );
   if (response.result.type !== 'land') {
@@ -382,15 +391,15 @@ export async function applyComposerDraftChanges(
   );
 }
 
-export async function inspectBranches(
+export async function inspectBranchMetadata(
   client: WakuClient,
   cwd: string,
-): Promise<BranchSnapshot | null> {
+): Promise<BranchMetadata | null> {
   const response = expectResponse(
-    await client.request({ type: 'workspace', operation: { type: 'inspectBranches', cwd } }),
+    await client.request({ type: 'workspace', operation: { type: 'inspectBranchMetadata', cwd } }),
     'workspace',
   );
-  if (response.result.type !== 'branches') {
+  if (response.result.type !== 'branchMetadata') {
     throw new Error('The daemon returned an unexpected branches response');
   }
   return response.result.snapshot;
@@ -728,12 +737,7 @@ export async function persistSession(
     }),
     'taskStateSaved',
   );
-  // A skeleton save is echoed as a skeleton — never let it replace the
-  // loaded session this client is holding.
-  return (
-    response.sessions.find((item) => item.id === session.id && item.detail_loaded !== false)
-    ?? session
-  );
+  return reconcileSavedSession(session, response.sessions.find((item) => item.id === session.id));
 }
 
 function expectResponse<T extends ResponsePayload['type']>(

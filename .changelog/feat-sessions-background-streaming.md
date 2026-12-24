@@ -1,0 +1,1 @@
+- **Background streaming:** Tasks running out of view use less desktop work while retaining permissions and completion notifications. Transcripts retry loading automatically. Queued follow-ups send when a turn finishes out of view. Follow-ups keep their worktree, with recovery offering an existing checkout or saved snapshot when needed.

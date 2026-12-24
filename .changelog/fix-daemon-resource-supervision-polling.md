@@ -1,0 +1,1 @@
+- Supervised workloads can check their reservations without waiting for a simulator inventory refresh.

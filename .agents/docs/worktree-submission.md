@@ -25,7 +25,22 @@ boss can retarget a single project with
 `branch` or set it to `()` to clear it. The named branch must be checked out
 somewhere in the project's repository for submissions to land on it.
 
-The daemon queues submissions in arrival order, checks that the employee's
+The daemon queues submissions in arrival order per repository, sharing the
+queue with `/land` from every client and worktree. Separate repositories can
+land independently. A conflict or failure releases the queue; resolve the
+affected worktree before retrying. Desktop, web, and mobile show queue position
+and allow canceling unstarted landings; a job that has begun cannot be canceled
+through the queue. Status and cancellation stay responsive while Git workers
+are busy. Duplicate `/land` requests for the same source and target attach to the
+existing job. Source HEAD/branch changes while waiting cause a failure before
+integration, so a queued request cannot silently include later commits.
+
+Job state is in memory, with up to 128 terminal results retained for 30 minutes.
+After a disconnect, clients reconcile status without resubmitting. A restart
+or expired result reports that the prior outcome is unknown; inspect Git state
+before retrying. The CLI still waits for its final submitted SHA.
+
+The daemon checks that the employee's
 recorded worktree is clean, rebases it onto the configured QA branch (normally
 `dev`), skips patch-equivalent commits, and squashes the submitted changes
 into one reviewable commit per employee unit. It runs `git diff --check` and
@@ -41,6 +56,20 @@ checkout failures also leave the QA branch unchanged. Report conflicts and
 failures to the boss with `goddard-agent boss report-blocker --text 'BLOCKER'`, or include
 the outcome in the task finish. Never claim a unit landed until the command
 returns its SHA.
+
+The desktop command **Configure Merge Submit Backup** lets the user confirm a
+dedicated Git remote branch for a registered project. The daemon pushes the
+landed SHA and its history to that one ref, including any earlier local
+commits missing from the backup. Git creates the destination branch on the
+first push if needed. A different QA branch or effective push URL requires
+confirmation again.
+
+When enabled, the CLI result includes a `backup` object with a `pushed` or
+`failed` status alongside the local landing SHA. A failed push leaves the
+landing and the submission record in place. Reopen **Configure Merge Submit
+Backup** for the project to retry that commit after resolving the remote
+problem. A subsequent successful backup includes earlier landings in its
+history.
 
 Bosses should include “agent-merge per rules” in assignments that use a
 daemon-managed worktree. The assigned employee commits, submits, and reports

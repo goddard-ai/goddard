@@ -1,0 +1,1 @@
+- Filter tasks in Command K by title, project, branch, or worktree, with pinned tasks first. Press Command Enter to search conversation history, or see history automatically when no tasks match.

@@ -1,0 +1,1 @@
+- Git status and rewind stay responsive while Goddard checks dormant worktrees for archiving.

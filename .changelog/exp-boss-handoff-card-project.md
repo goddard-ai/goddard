@@ -1,0 +1,1 @@
+- Boss handoff cards show the project and its local or remote icon beside the title.

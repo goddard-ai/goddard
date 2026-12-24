@@ -1,0 +1,1 @@
+- The task catalog stays responsive while hosted evaluations wait for their provider.

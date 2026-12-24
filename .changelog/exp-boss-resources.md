@@ -1,0 +1,1 @@
+- Open Resources next to Tasks in Boss chat to see host capacity, pending reservations, and clear locks held by attached workloads.

@@ -51,6 +51,23 @@ Windows needs the MSVC toolchain (Visual Studio Build Tools with the C++
 workload and the Windows SDK) so Cargo can link and so the resource compiler
 is available for the executable's icon and version block.
 
+### Live style edits on Apple Silicon
+
+Start the watcher with `bun run dev --hot-reload`. The first launch builds
+the normal debug app, downloads a checksum-verified Dioxus CLI 0.7.10 into
+`temp/hot-reload/`, then builds a separate signed app. This requires a
+macOS development signing identity. The first build can take several minutes.
+
+Wait for `GPUI hot reload connected`, then change an existing style literal
+in one Rust file under `src/`, for example `.gap(px(8.0))` to
+`.gap(px(12.0))`. Look for `GPUI hot reload applied` and check the open
+window. The patcher accepts selected pixel and color literals. Other edits,
+including changes to types, and failed patches use the normal build workflow.
+Press `a` after that build to resume live edits, or `b` when the watcher
+reports a protocol change. Each patch loads a large library, so the
+watcher also requests a full rebuild after 12 patches. Run `bun run dev`
+without the flag for the normal workflow.
+
 ## Linux bundle
 
 To produce a distro-compatible release archive with the desktop and daemon
@@ -108,6 +125,11 @@ without those the script packages unsigned binaries and says so.
 [RELEASING.md](RELEASING.md) the signed update feed.
 
 ## Making changes
+
+Use `main` as the base for contributions. It contains validated code, while
+`dev` is a rough checkpoint branch that may contain broken or unfinished work.
+Published release tags identify exactly what shipped. Maintainers promote
+release candidates through the [release PR process](RELEASING.md#cutting-a-release).
 
 - Before starting work on anything larger than a bug fix, open an issue and
   discuss the proposal first.

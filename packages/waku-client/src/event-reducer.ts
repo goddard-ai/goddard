@@ -190,8 +190,14 @@ export function reduceRuntimeEvent(
       session.agent_preset = typeof payload === 'string' ? payload : null
       break
     case 'autoTitleUpdated': {
+      // Match AgentSession::set_provider_title: only the initial prompt
+      // placeholder may be replaced; generated and explicit names are final.
+      if (session.title.trim() && session.title !== 'New task') break
+      if (session.auto_title?.trim() && session.auto_title !== 'New task' && !session.auto_title_is_prompt) break
       const title = typeof payload === 'string' ? stripInjectedPromptBlocks(payload) : ''
-      session.auto_title = title || null
+      if (!title || title === 'New task') break
+      session.auto_title = title
+      session.auto_title_is_prompt = false
       break
     }
     case 'availableCommands':
@@ -236,6 +242,7 @@ export function reduceRuntimeEvent(
       break
     }
     case 'turnStarted': {
+      if (session.turns.at(-1)?.interruption === 'you') break
       const turn = activeTurn(session)
       if (turn) {
         turn.provider_turn_started = true
@@ -271,6 +278,13 @@ export function reduceRuntimeEvent(
       finishStreamingMessages(session)
       completeActivities(session)
       session.status = 'background'
+      break
+    }
+    case 'textItem': {
+      const item = asRecord(payload)
+      if (item && typeof item.id === 'string' && typeof item.text === 'string' && acceptsTurnOutput(session)) {
+        appendText(session, item.text, clock, item.id, item.complete === true)
+      }
       break
     }
     case 'textDelta':
@@ -393,6 +407,25 @@ export function reduceRuntimeEvent(
         setTitleFromPrompt(session, goal.objective)
       }
       session.thread_goal = goal
+      break
+    }
+    case 'turnCancelled': {
+      const turn = activeTurn(session)
+      if (!turn) break
+      const needsNotice = !session.messages.some(
+        (message) => message.turn_id === turn.id && message.role === 'assistant',
+      )
+      // The settled signal starts queued follow-ups in clients. A user
+      // Stop closes this turn without draining that queue.
+      settleTurn(session, 'interrupted', 'Stopped', clock)
+      turn.interruption = 'you'
+      session.status = 'idle'
+      const notice = session.messages.at(-1)
+      if (needsNotice && notice) {
+        notice.notice = { type: 'status', kind: 'stopped' }
+      }
+      result.permission = null
+      result.userInput = null
       break
     }
     case 'turnFinished': {
@@ -541,20 +574,30 @@ function adoptSubmittedPrompt(
   session.last_reply_at = now
 }
 
-function appendText(session: AgentSession, delta: string, clock: ReducerClock) {
-  if (!delta) return
+function appendText(session: AgentSession, delta: string, clock: ReducerClock, itemId?: string, complete = false) {
+  if (!delta && !complete) return
   completeReasoning(session)
+  const turnId = activeTurn(session)?.id ?? null
   const previous = session.messages.at(-1)
-  if (previous?.role === 'assistant' && previous.streaming) {
-    previous.content += delta
-  } else {
+  const existing = itemId
+    ? session.messages.find((message) =>
+        message.turn_id === turnId && message.role === 'assistant' && message.provider_item_id === itemId)
+    : previous?.role === 'assistant' && previous.streaming && !previous.provider_item_id && previous.turn_id === turnId
+      ? previous
+      : undefined
+  if (existing) {
+    if (delta) existing.content = complete ? delta : existing.content + delta
+    existing.streaming = !complete
+  } else if (delta) {
+    if (previous?.role === 'assistant') previous.streaming = false
     session.messages.push({
       id: clock.randomUUID(),
-      turn_id: activeTurn(session)?.id ?? null,
+      turn_id: turnId,
+      provider_item_id: itemId,
       role: 'assistant',
       content: delta,
       created_at: clock.nowSeconds(),
-      streaming: true,
+      streaming: !complete,
     })
   }
 }
@@ -592,8 +635,6 @@ function upsertActivity(
   incoming: ActivityItem,
   _clock: ReducerClock,
 ) {
-  finishStreamingMessages(session)
-  completeReasoning(session)
   for (const block of [...session.transcript_blocks].reverse()) {
     const activities = ensureActivities(block)
     const matching = [...activities].reverse().find((activity) =>
@@ -620,6 +661,8 @@ function upsertActivity(
     })
     return
   }
+  finishStreamingMessages(session)
+  completeReasoning(session)
   pushActivity(session, incoming)
 }
 
@@ -769,6 +812,7 @@ function setTitleFromPrompt(session: AgentSession, prompt: string) {
   if (!title) return
   if ([...title].length > 54) title = `${[...title].slice(0, 53).join('')}…`
   session.auto_title = title
+  session.auto_title_is_prompt = true
 }
 
 function activeTurn(session: AgentSession) {

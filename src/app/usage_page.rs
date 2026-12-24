@@ -59,8 +59,9 @@ impl Waku {
         self.visit_settings_page(page, window, cx);
     }
 
-    /// `open_settings_page` without the opt-in gates — a deep link lands on
-    /// the page even while the sidebar doesn't list it. Fix paths for
+    /// `open_settings_page` without the navigation-only gates — a deep link
+    /// can reach a page even while the sidebar doesn't list it. Boss and Git
+    /// worktree management still require their experiment opt-ins. Fix paths for
     /// shipped features use this: the provider-switch dialog's "Open Jev
     /// settings" must reach the backend configuration even when no eval
     /// experiment happens to be on.
@@ -91,6 +92,17 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if (page == SettingsPage::Git && !self.state.git_worktree_management_enabled)
+            || (page == SettingsPage::Boss && !self.state.boss_experiment_enabled)
+        {
+            return;
+        }
+        if self
+            .pending_session_activation
+            .is_some_and(|pending| pending.deferred.is_some())
+        {
+            self.pending_session_activation = None;
+        }
         // Reaching a page while settings was closed is a fresh visit —
         // whichever entry point landed here, the last visit's stack is dead.
         if self.settings_page.is_none() {
@@ -118,6 +130,14 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A stale history entry must not remount a disabled experiment.
+        let page = if (page == SettingsPage::Git && !self.state.git_worktree_management_enabled)
+            || (page == SettingsPage::Boss && !self.state.boss_experiment_enabled)
+        {
+            SettingsPage::General
+        } else {
+            page
+        };
         if page != SettingsPage::Integrations {
             self.integration_editor = None;
         }

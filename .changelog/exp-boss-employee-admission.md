@@ -1,0 +1,1 @@
+- Boss now checks Auto access and a separate managed Git worktree before employees start or resume. Job cards show the result, and Assistants keep read-only project access.

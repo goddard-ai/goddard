@@ -133,6 +133,11 @@ command_palette.resume_provider_placeholder: プロバイダーを選択…
 command_palette.best_match: 最適な一致
 command_palette.suggested: おすすめ
 command_palette.tasks: タスク
+command_palette.search_history: 履歴全体を検索
+command_palette.history: 会話履歴
+command_palette.history_fallback: 一致するタスクがないため、会話履歴を表示しています。
+command_palette.searching_history: 会話履歴を検索中…
+command_palette.no_history: 一致するメッセージはありません
 command_palette.sessions: ターミナルセッション
 command_palette.providers: プロバイダー
 command_palette.commands: コマンド
@@ -220,6 +225,8 @@ command_palette.go_to_next_unread_completion: 次の未読の完了タスクへ�
 command_palette.mark_all_tasks_read: すべてのタスクを既読にする
 command_palette.undo_archive: 直前のアーカイブを元に戻す
 command_palette.undo_archive_count: "%{count} 件のタスク"
+command_palette.enable_automatic_voice_briefings: 音声ブリーフィングの自動再生を有効にする
+command_palette.disable_automatic_voice_briefings: 音声ブリーフィングの自動再生を無効にする
 command_palette.generate_voice_briefing: 前のターンの音声ブリーフィングを生成
 command_palette.cancel_voice_briefing: 音声ブリーフィングの生成をキャンセル
 command_palette.show_sidebar: サイドバーを表示
@@ -699,9 +706,14 @@ dormant.confirm_description_busy_worktree: 進行中のターンがあり、チ�
 recent_prompts.action: 最近のプロンプトを復元…
 recent_prompts.menu_header: 最近送信したプロンプト
 reclaim.title: ディスク容量を解放
-reclaim.description: 使っていないタスクは依存関係やビルド成果物をそれぞれ保持しています。削除しても次回のインストールやビルドで再生成されます。ソースの変更やタスク自体はそのまま残ります。
-reclaim.scanning: ワークツリーをスキャン中…
-reclaim.empty: 解放できる再生成可能な出力を持つワークツリーはありません。
+reclaim.description: アイドル状態のタスクには依存関係、ビルド成果物、スクラッチファイルが残っていることがあります。削除するとディスク容量を解放できます。ソースの変更とタスク自体はそのまま残ります。
+reclaim.scanning: タスクをスキャン中…
+reclaim.scan_progress: "スキャン済み: %{done} / %{total} タスク"
+reclaim.scan_current: "%{title} をスキャン中…"
+reclaim.scan_failures: "%{count} 件のタスクを完全にスキャンできませんでした。結果が不完全な可能性があります。"
+reclaim.incomplete: "完了したスキャンの結果はありません。"
+reclaim.retry: "タスクを再スキャン"
+reclaim.empty: 解放できる成果物やスクラッチ領域を持つアイドルタスクはありません。
 reclaim.confirm: "%{size} を解放"
 reclaim.confirm_generic: 解放
 reclaim.completed: "%{size} を解放しました"
@@ -727,15 +739,18 @@ sidebar.ordering: 並び順
 sidebar.ordering_last_updated: 最終更新
 sidebar.ordering_last_created: 作成日
 sidebar.show_more: もっと見る
+sidebar.show_one_older_task: 以前のタスクを1件表示
+sidebar.show_older_tasks: "以前のタスクを%{count}件表示"
 sidebar.show_dormant: 休眠タスクを表示
 sidebar.pinned: ピン留め
+sidebar.rushed: 急ぎ
 sidebar.terminals: ターミナル
 sidebar.dormant: 休眠
 sidebar.chats: チャット
 sidebar.recent_deliverables: 最近の成果物
 sidebar.yesterday: 昨日
-sidebar.this_week: 今週
-sidebar.this_month: 今月
+sidebar.last_7_days: 過去7日間
+sidebar.last_30_days: 過去30日間
 sidebar.this_year: 今年
 sidebar.more: さらに前
 sidebar.just_now: たった今
@@ -1355,7 +1370,7 @@ jev.auto_routing_picker: モデルピッカーに表示
 jev.auto_routing_default: デフォルトモデルとして強制
 jev.auto_routing_disabled: 無効
 jev.status_markers_title: ターンステータスマーカー
-jev.status_markers_description: アシスタントのターンが終わると、評価モデルが固定のマーカーセット（完了、入力待ち、未検証、一部完了、ブロック中、失敗、脱線）で採点し、しきい値を超えたマーカーが応答の下にチップとして表示されます。
+jev.status_markers_description: アシスタントのターンが終わると、Jev が結果を評価します。応答の下に、完了、ユーザーの対応が必要、未解決のエラーなどの状態が表示されます。
 jev.suggested_actions_title: 提案アクション
 jev.suggested_actions_description: アシスタントのターンが終わると、評価モデルが次の行動（フォローアッププロンプト、Git 操作、セッション管理）を予測し、チップとして提案します。自動実行はアクションごとのオプトインのままです。
 jev.group_prompts: プロンプト
@@ -1365,21 +1380,24 @@ jev.no_enabled_actions: すべての提案アクションがオフになって�
 suggestions.settings_title: 提案するプロンプト
 suggestions.automatic_actions_title: 自動で実行する提案
 suggestions.automatic_action_description: 有効にすると、Jev の確率が設定値（最低 80%）に達したときに自動で実行します。
-suggestions.action_description: ターン終了後の次のステップとして Jev が提案できます。
 suggestions.edit_prompt: 編集
 suggestions.reset_prompt: リセット
 suggestions.prompt_text: 提案するプロンプトの本文
 suggestions.prompt_editor_description: 提案をクリックすると、この文が送信されます。
 suggestions.prompt_invalid: 2,000文字以内のプロンプトを入力してください。
 suggestions.prompt_duplicate: 別の提案アクションが同じプロンプトを送信します。
+suggestions.do_that: それを実行して
 suggestions.proceed: はい、進めてください。
 suggestions.make_it_happen: 作業を始めて
 suggestions.add_details: 詳細を入力
 suggestions.choose_manually: 選択を入力
 suggestions.keep_going: 続ける
 suggestions.done: 完了しました — 続けてください。
+suggestions.run_named_check: "%{check} を実行"
+suggestions.named_check_to_run: "次の確認を実行してください：`%{check}`"
 suggestions.run_tests: テストを実行
 suggestions.fix_errors: 残りのエラーを修正
+suggestions.fix_bug: バグを修正
 suggestions.commit_changes: 変更をコミット
 suggestions.add_tests: テストを追加
 suggestions.review_changes: 変更をレビュー
@@ -1441,6 +1459,7 @@ session.agent_declined_turn: エージェントはこのターンを辞退しま
 session.agent_stopped_reason: "エージェントが停止しました：%{reason}"
 session.daemon_restarted_resuming: Goddard デーモンが再起動しました — 中断されたターンを再開しています
 
+session.refreshing_codex_history: "Codex の履歴を更新しています…"
 errors.open_session: "そのタスクを開けませんでした：%{error}"
 errors.create_projectless_task: "~/.goddard/projects 内にタスクを作成できませんでした：%{error}"
 errors.save_projectless_migration: "プロジェクトなしタスクの移行を保存できませんでした：%{error}"
@@ -1449,7 +1468,6 @@ errors.remote_host_path: このパスはデーモンホスト上にあるため�
 errors.change_branch: "ブランチを変更できませんでした：%{error}"
 errors.capture_pre_turn_checkpoint: "ターン開始前のチェックポイントを取得できませんでした：%{error}"
 errors.capture_turn_checkpoint: "ターンのチェックポイントを取得できませんでした：%{error}"
-errors.save_local_state: "ローカルの状態を保存できませんでした：%{error}"
 errors.task_project_not_found: タスクのプロジェクトが見つかりませんでした
 errors.task_link_unknown: そのタスクが見つかりませんでした
 errors.provider_native_session_unavailable: "%{provider} のネイティブセッションは利用できません"
@@ -1475,6 +1493,7 @@ errors.session_not_found: タスクが見つかりません
 errors.task_not_found: タスクが見つかりません
 errors.task_not_loaded: このタスクは読み込まれていません
 errors.task_already_forking: このタスクはすでにフォーク中です
+errors.task_changed_during_prompt: プロンプトの準備中にタスクが変更されました。現在の変更が完了してから再試行してください。
 errors.task_already_rewinding: このタスクはすでに巻き戻し中です
 errors.no_live_runtime: このタスクには実行中のエージェントがありません
 errors.unexpected_daemon_response: "デーモンから %{expected} が返るはずでしたが、%{actual} を受信しました"
@@ -1793,6 +1812,11 @@ go_to_line.range: "1–%{total} 行目"
 common.dismiss_notification: 通知を閉じる
 common.reveal_in_finder: ファイルマネージャーで表示
 
+attachments.crop: 切り抜き
+attachments.apply_crop: 適用
+attachments.crop_failed: 画像を切り抜けませんでした
+attachments.crop_keys: 矢印で移動 · Shift + 矢印でサイズ変更 · Shift + ドラッグで比率を固定
+attachments.saving_crop: 保存中…
 attachments.close_preview: 画像プレビューを閉じる
 attachments.open_preview: "%{name} を開く"
 attachments.preview_unavailable: 画像を表示できません
@@ -1800,6 +1824,7 @@ attachments.preview_unavailable: 画像を表示できません
 common.copy_named: "%{name} をコピー"
 
 transcript.worked: 完了
+transcript.rewind_completed: 巻き戻しが完了しました。
 transcript.worked_for: 作業時間 %{duration}
 transcript.you_stopped_after: "%{duration} 後にタスクを停止しました"
 transcript.working_for: 作業中 · %{duration}
@@ -2023,6 +2048,17 @@ git_panel.staged: ステージ済み
 git_panel.stage: ステージ
 git_panel.unstage: ステージ解除
 git_panel.commits: コミット
+git_panel.clean: "作業ツリーに変更はありません"
+git_panel.resize_history: "ダブルクリックまたは Enter で履歴を最大化・復元"
+git_panel.file_history: "ファイルの履歴を表示"
+git_panel.search_commits: コミットを検索
+git_panel.clear_search: コミット検索をクリア
+git_panel.search_default_base: デフォルトのベース
+git_panel.search_all_refs: すべてのブランチとタグ
+git_panel.searching_commits: コミットを検索中…
+git_panel.search_failed: コミットの検索に失敗しました
+git_panel.no_matching_commits: 一致するコミットがありません
+git_panel.search_more: さらに表示
 git_panel.no_commits: コミットはまだありません
 git_panel.unpushed: 上流にプッシュされていません
 git_panel.no_commit_body: コミットの説明なし
@@ -2056,8 +2092,8 @@ git_panel.land_local_checkout: このタスクはプロジェクトのチェッ�
 git_panel.already_landed: "%{base} にはすでにすべてのコミットが含まれています"
 git_panel.already_landed_commit_prompt: まだコミットしていない場合は、変更をコミットしてください
 git_panel.land_conflict_description: "%{base} への取り込みが途中で停止しました — 競合は作業ツリーに残っています。"
-git_panel.resolve_land_rebase_prompt: "このワークツリーの `%{base}` へのリベースが競合で停止しました。作業ツリーの競合を解決し、リベースが完了するまで `git rebase --continue` を実行してください。その後、`%{base}` をこの HEAD に fast-forward して取り込みを完了させてください：`git worktree list` で `%{base}` がチェックアウトされている場所を探し、そこで `git -C <path> merge --ff-only HEAD` を実行します。どこにもチェックアウトされていない場合は `git branch -f %{base} HEAD` を実行してください。その他のチェックアウトでブランチを切り替えないでください。"
-git_panel.resolve_land_merge_prompt: "`%{base}` のこのワークツリーへのマージが競合で停止しました。作業ツリーの競合を解決してマージを完了させてください。その後、`%{base}` をこの HEAD に fast-forward して取り込みを完了させてください：`git worktree list` で `%{base}` がチェックアウトされている場所を探し、そこで `git -C <path> merge --ff-only HEAD` を実行します。どこにもチェックアウトされていない場合は `git branch -f %{base} HEAD` を実行してください。その他のチェックアウトでブランチを切り替えないでください。"
+git_panel.resolve_land_rebase_prompt: "このワークツリーの `%{base}` へのリベースが競合で停止しました。作業ツリーの競合を解決し、リベースが完了するまで `git rebase --continue` を実行してください。その後、`goddard-agent land` を実行して `%{base}` への取り込みを完了してください。今回の取り込みが再度競合で停止した場合は、このワークツリーで解決して同じコマンドを再実行してください。コマンドを利用できない場合は、ユーザーに /land の再実行を依頼してください。この指示は今回の取り込みにのみ適用されます。今後の競合解消やコミットを自動で取り込むのは、ユーザーから明示的に依頼された場合に限ります。"
+git_panel.resolve_land_merge_prompt: "`%{base}` のこのワークツリーへのマージが競合で停止しました。作業ツリーの競合を解決してマージを完了させてください。その後、`goddard-agent land --merge` を実行して `%{base}` への取り込みを完了してください。今回の取り込みが再度競合で停止した場合は、このワークツリーで解決して同じコマンドを再実行してください。コマンドを利用できない場合は、ユーザーに /land の再実行を依頼してください。この指示は今回の取り込みにのみ適用されます。今後の競合解消やコミットを自動で取り込むのは、ユーザーから明示的に依頼された場合に限ります。"
 git_panel.auto_resolving_in_chat: "%{base} への取り込みが競合で停止しました — タスクのチャットで解決します"
 a11y.composer: 入力欄
 a11y.address_bar: アドレスバー
@@ -2082,7 +2118,6 @@ keybind.reason.modal_nav: 組み込みのリスト操作 — このバージョ�
 keybind.reason.hand_rolled: ターミナルが直接処理 — 変更できません
 shortcuts.projects_page: プロジェクト
 
-a11y.draft_edit: 下書きテキスト
 a11y.sync_branch: ブランチを同期
 automations.advanced: 詳細設定
 automations.cancel: キャンセル
@@ -2222,6 +2257,7 @@ command_palette.resume_not_installed_hint: "ターミナルセッションを再
 command_palette.resume_unsupported: このプロバイダーはセッションを一覧できません
 command_palette.resume_unsupported_hint: "%{provider} は再開できるターミナルセッションを公開していません。"
 command_palette.sync_branch: ブランチを同期…
+command_palette.hidden_drafts: 非表示の下書きを表示
 command_palette.view_drafts: 下書きを表示
 common.save: 保存
 composer.pasted_block: ペーストしたテキスト
@@ -2263,33 +2299,14 @@ daemon.remote_unreachable: そのホストには接続されていません
 daemon.ssh_password_label: パスワードまたはパスフレーズ
 daemon.ssh_password_submit: 接続
 daemon.ssh_password_title: SSH 認証
-drafts.attachments: "添付ファイル %{count} 件"
-drafts.edit_cancel: キャンセル
-drafts.edit_placeholder: 下書きを編集
-drafts.edit_save: 保存
-drafts.empty_hidden: 非表示の下書きはありません
-drafts.empty_hidden_hint: 非表示の下書きは、再表示または削除するまでここに保持されます
-drafts.empty_hint: 「下書きを作成」で入力欄の内容をここに保存できます
-drafts.empty_title: 下書きはありません
-drafts.menu.delete: 削除
-drafts.menu.edit: 編集
-drafts.menu.hide: 隠す
-drafts.menu.unhide: 再表示
 drafts.menu.use: 使う
-drafts.missing_project: 削除されたプロジェクト
-drafts.missing_target: この下書きが書かれたタスクはもう存在しません
-drafts.missing_task: 削除されたタスク
-drafts.new_task_in: "%{project} で新しいタスク"
+drafts.delete_selected: 選択した下書きを削除
+drafts.undo_deletion: 下書きの削除を元に戻す
 drafts.no_composer: 下書きを保存できる入力欄がありません
-drafts.no_match: 一致する下書きはありません
-drafts.no_match_hint: 別の検索語を試してください
 drafts.nothing_to_save: 入力欄が空です — 保存するものがありません
 drafts.save_action: 下書きを保存
 drafts.saved_toast: 下書きに保存しました
-drafts.search: 下書きを検索
 drafts.title: 下書き
-drafts.view_drafts: 下書き
-drafts.view_hidden: 非表示
 drafts.view_tooltip: 下書きを表示
 errors.provider_terminal_sessions_local_only: "%{provider} のセッションにはローカルデーモンが必要です — このワークスペースはリモートホストにあります"
 errors.remote_connect: "%{name} に接続できませんでした：%{error}"
@@ -2311,8 +2328,6 @@ experiments.gate_confirm: リスクを理解しました — 実験的機能を�
 experiments.gate_title: 実験的機能は不具合を起こす可能性があります
 experiments.git_panel_description: セッションの横に ⌘⌥G で開くパネルです。コミットグラフ、展開できる差分、upstream の追跡、ワークツリーをベースに取り込む /land コマンドを備えます。
 experiments.git_panel_title: Git パネル
-experiments.github_description: プロジェクトの GitHub Issue とプルリクエストを閲覧し、そこからタスクを開始し、チェックとレビューの状態をサイドバーの行と右パネルで確認できます。
-experiments.github_title: GitHub 連携
 experiments.group_git: Git とレビュー
 experiments.group_sessions: セッションとエージェント
 experiments.group_surfaces: アプリの画面
@@ -2540,6 +2555,7 @@ models.auto: 自動
 models.auto_hint: 最適なプロバイダーを選択
 models.auto_missing_credential: 選択した Jev 評価バックエンドに認証情報がありません — ルーティングは最後に使ったプロバイダーにフォールバックします。Jev 設定で追加してください。
 models.auto_routed: "自動（Jev）· %{model}"
+models.auto_fallback: "%{model} · 代替"
 notifications.confirm_done: "%{title} を完了にしますか？"
 notifications.confirm_done_detail: 完了にすると GitHub 上のスレッドが削除されます — 元に戻せません。
 notifications.empty: 受信トレイは空です — 未読なし
@@ -2690,7 +2706,7 @@ routing.feature_route_effort_description: ルーティングがセッション�
 routing.feature_route_phase: フェーズ判定
 routing.feature_route_phase_description: フェーズ分けされたセッションがまだ計画中か停滞しているかを判定します
 routing.feature_turn_status: ターン状態マーカー
-routing.feature_turn_status_description: 確定した各ターンの終了状態を採点し、未検証や逸脱などの問題にフラグを立てます
+routing.feature_turn_status_description: 各ターンの終了状態を評価し、未解決のエラーや脱線などを検出します
 routing.checkpoint: チェックポイントを保存中…
 routing.in_progress: タスクを振り分け中…
 routing.workspace: ワークスペースを準備中…
@@ -2858,6 +2874,8 @@ shortcuts.move_up: 上に移動
 shortcuts.navigate_back: 戻る
 shortcuts.navigate_forward: 進む
 shortcuts.newline: 改行を挿入
+shortcuts.indent_bullet: 箇条書きをインデント
+shortcuts.outdent_bullet: 箇条書きのインデントを解除
 shortcuts.next_field: 次のフィールド
 shortcuts.next_turn: 次のターン
 shortcuts.next_unread_completion: 次の未読の完了へ移動
@@ -2949,17 +2967,18 @@ status_markers.aligned: 認識一致
 status_markers.blocked: ブロック中
 status_markers.complete: 完了
 status_markers.answered: 回答済み
+status_markers.proposed: 提案済み
 status_markers.nothing_to_do: 対応不要
 status_markers.pushed_back: 異議あり
 status_markers.drifted: 脱線
 status_markers.failed: 失敗
 status_markers.errors_remain: エラーが残っています
+status_markers.bug_identified: バグを特定
 status_markers.not_tested: 未テスト
 status_markers.needs_review: 要レビュー
 status_markers.partial: 一部完了
 status_markers.needs_continuation: 続行が必要
 status_markers.thrash: 空回り
-status_markers.unverified: 未検証
 phase.planning: 計画中
 sync_branch.busy: 別の Git 操作がまだ実行中です
 sync_branch.current: 現在のブランチ
@@ -3104,13 +3123,14 @@ boss.new_face: 新しい顔
 errors.agent_surface_unavailable: "goddard-agent のコマンドサーフェスを起動できませんでした。セッションはそれなしで続行します。詳細: %{error}"
 command_palette.no_sync_projects_hint: ブランチを同期するにはプロジェクトを開いてください
 command_palette.sync_branch_project_placeholder: ブランチを同期するプロジェクトを選択…
+file_finder.project_placeholder: ファイルを検索するプロジェクトを選択…
+file_finder.project_unavailable: このプロジェクトのフォルダーをホストに一意に関連付けられません。
+file_finder.no_projects: ファイルを検索するにはプロジェクトを追加してください
 project_switcher.terminal_placeholder: ターミナルを開くプロジェクトを検索…
 experiments.boss_title: ボスと従業員
 experiments.boss_description: ボスアシスタント、従業員タスク、ペルソナ、計画を有効にします。
-experiments.voice_briefing_piper_voice: Piper の声
-experiments.voice_briefing_piper_speaker: 話者
-experiments.voice_briefing_piper_speaker_number: "話者 {number}"
-experiments.voice_briefing_piper_caption: Piper はオフラインで動作します——音声モデルは初回のみダウンロードされ、ボスの音声には認証情報は不要です。
+experiments.voice_briefing_phonon_voice: Phonon の声
+experiments.voice_briefing_phonon_caption: Phonon は初回利用時に英語モデルと選択した音声をダウンロードします。その後、読み上げはオフラインで動作します。ボスの読み上げにプロバイダーの認証情報は不要です。
 experiments.voice_briefing_volume: 音量
 experiments.voice_briefing_dnd: おやすみモード
 experiments.voice_briefing_sleep_window: 停止時間帯
@@ -3118,11 +3138,14 @@ experiments.voice_briefing_sleep_range: "開始 {start} · 終了 {end}"
 experiments.voice_briefing_dnd_caption: 現地時刻で15分刻み。自動ブリーフィングは時間帯が終わるまで待機し、手動再生は可能です。開始と終了が同じ場合は無効になります。
 experiments.voice_scratchpad_title: VoicePad
 experiments.voice_scratchpad_description: 送信ボタンの横にある VP ボタンで音声メモ帳を開き、マイクの音声をメッセージに文字起こしします——Enter で送信、Esc で破棄します。「推論プロバイダー」にある Vercel AI Gateway の認証情報を使用します。
+experiments.stable_runtime_title: デーモンの再起動中も Codex を実行
+experiments.stable_runtime_description: 新しいローカルの Codex タスクを別のプロセスで起動します。Computer Use、MCP、仮想マシン、または未対応の設定を使うタスクは従来どおり動作します。オフにしても既存のタスクは停止しません。
 experiments.wireframes_title: ワイヤーフレーム
 experiments.wireframes_description: タスクのエージェントや計画セッションが作成した低忠実度の画面ワイヤーフレームを、右パネルでテーマ付き UI としてプレビューします。オフにするとプレビューは非表示になりますが、ファイルは削除されません。
 daemon.restart: デーモンを再起動
 daemon.restart_pending: 再起動中…
-daemon.degraded_banner: デーモンは稼働していますが応答していません——Goddard は接続を試行し続けるため、実行中のタスクはそのまま保持されます。
+daemon.unreachable_notice: デーモンに接続できません。再試行中…
+daemon.degraded_notice: デーモンが応答しません。再試行中…
 daemon.restart_confirm_title: デーモンを再起動しますか？
 daemon.restart_confirm_body: 再起動すると、このマシンで実行中のすべてのタスクとターミナルが停止します。再開可能なターンはデーモンの復帰後に続行されます。
 daemon.restart_confirm_action: デーモンを再起動
@@ -3130,7 +3153,7 @@ daemon.phase_degraded: 応答なし
 settings.composer_enter_steers: Enter で実行中のターンに送信
 settings.composer_enter_steers_description: "コンポーザーで Enter を押すと下書きが実行中のターンに送られ、%{modifier}Enter でキューに追加されます。Shift+Enter は従来どおり改行を挿入します"
 settings.transcript_keep_scroll_on_send: 送信時にスクロール位置を保持
-settings.transcript_keep_scroll_on_send_description: プロンプトを送信しても、スクロールした位置が維持され、新しいメッセージへジャンプしません。一番下まで戻ると返信を追従します
+settings.transcript_keep_scroll_on_send_description: 過去のターンを読んでいる間は、プロンプトを送信してもスクロール位置を維持します。最新のターンを表示している場合は、新しいメッセージに移動します
 session.archived_chip: アーカイブ済み
 terminal.boss_directory_fallback: "ターミナルのディレクトリ %{requested} は利用できません。代わりに %{fallback} を使用します。"
 terminal.boss_directory_unavailable: 要求されたディレクトリ、プロジェクトルート、ホームディレクトリはいずれも利用できません。
@@ -3237,6 +3260,8 @@ boss.command_placeholder_deliverable: ボス経由でこの成果物を編集…
 boss.command_placeholder_memory: ボスにこのメモリの修正を依頼…
 boss.command_hint: "メッセージは %{name} に送信されます"
 boss.history_loading: 以前の会話を読み込み中…
+boss.answer_in_reply_to: 返信先
+boss.answer_original_prompt: 元の質問を表示
 boss.history_load: 以前の会話を読み込む
 boss.history_retry: 以前の会話の読み込みを再試行
 boss.planning_label: 計画中
@@ -3450,6 +3475,7 @@ experiments.voice_briefing_eager_caption: 戻る前に要約と音声を準備�
 experiments.voice_scratchpad_margin_double_click_title: チャットの余白をダブルクリックで VoicePad を切り替え
 experiments.voice_scratchpad_margin_double_click_description: チャットコンテンツの横の空白をダブルクリックすると、開いている VoicePad の表示・非表示を切り替えられます。デフォルトはオフです。
 sidebar.deliverables_view_all: すべての成果物を表示
+sidebar.group_option_peek: このグループの Option を長押し — ホバーで有効化、クリックまたは Enter で固定
 annotations.earlier_chat: 過去のボスチャット
 memory.add_note: メモを追加
 memory.save_note: メモを保存
@@ -3617,6 +3643,7 @@ sidebar.collapsed_group_members: "他 %{count} 件"
 project.new_chat: "新しいチャット"
 project.temporary_chat: "一時チャット"
 commands.clear_description: "新しい Boss チャットを開始し、終了済みのセッションを削除します"
+commands.clear_counsel_description: "新しい Counsel チャットを開始し、以前の会話を削除します"
 terminal.expand: "全画面に拡大"
 terminal.minimize: "フローティングターミナルに縮小"
 boss.pinned_instructions: "固定した指示"
@@ -3686,3 +3713,264 @@ workspace.loading_worktrees: "ワークツリーを読み込み中…"
 workspace.load_worktrees_failed: "ワークツリーを読み込めませんでした。戻って再試行してください。"
 workspace.no_existing_worktrees: "既存のワークツリーはありません。"
 workspace.no_matching_worktrees: "一致するワークツリーはありません。"
+
+experiments.git_worktree_management_title: Git ワークツリー管理
+experiments.git_worktree_management_description: 設定に Git ページを追加し、ワークツリーやブランチの閲覧、そこからのタスク開始、リポジトリのチェックアウト管理を行えます。
+experiments.qa_sessions_title: QA セッション
+experiments.qa_sessions_description: コマンドパレットに QA の設定操作を追加し、分離されたワークツリーでプロジェクトをテストします。
+experiments.github_references_title: GitHub の参照
+experiments.github_references_description: "# で Issue とプルリクエスト番号を補完し、チャットに関連する参照を表示して、そのコンテキストをエージェントのプロンプトに含めます。"
+experiments.github_task_pull_requests_title: タスクのプルリクエスト
+experiments.github_task_pull_requests_description: タスクに関連するプルリクエストを表示し、チェックやレビューコメントを確認して、PR パネルから修正を準備できます。
+experiments.github_browser_title: Issue とプルリクエスト
+experiments.github_browser_description: Projects ページで GitHub の Issue とプルリクエストを閲覧・検索・コメントし、そこからタスクを開始できます。
+experiments.github_inbox_title: GitHub の受信トレイ
+experiments.github_inbox_description: GitHub 通知を受け取り、未読・完了済みのスレッドを管理して、プルリクエストを担当するタスクに戻れます。
+experiments.github_activity_title: リポジトリのアクティビティ
+experiments.github_activity_description: Projects ページで、実行の詳細やログを含むリリースとワークフロー実行を確認できます。
+projects.no_enabled_tabs: 設定 → 実験で「Issue とプルリクエスト」「リポジトリのアクティビティ」「開発レビュー」のいずれかを有効にしてください。
+settings.transcript_prompt_position: 送信したプロンプトの表示位置
+settings.transcript_prompt_position_description: 「上部から開始」では新しいターンごとに1画面分の余白を確保します。「コンパクト」ではプロンプトを入力欄の上に置き、新しいアクティビティをすぐに追います。次回プロンプト送信時から適用されます。
+settings.transcript_prompt_position_top: 上部から開始
+settings.transcript_prompt_position_compact: コンパクト
+terminal.split_right: ターミナルを右に分割
+terminal.split_down: ターミナルを下に分割
+qa.start_action: QA セッションを開始…
+qa.edit_action: QA 設定を編集…
+qa.choose_project: QA 用のプロジェクトを選択…
+qa.dev_command: 開発サーバーのコマンド
+qa.install_command: インストールコマンド
+qa.install_optional: インストールコマンド（任意）
+qa.branch: QA ブランチ
+qa.required: 開発サーバーのコマンドと QA ブランチを入力してください。
+qa.preparing: QA を準備中…
+qa.window_title: Goddard — QA
+qa.server: QA 開発サーバー
+qa.setup: QA 設定
+qa.start: QA を開始
+qa.wait_agent: この QA チェックアウトを破棄する前に、エージェントの作業完了を待ってください。
+qa.discarded: QA レビューは終了しました。会話は保持されています。
+qa.next: 次のコミットをレビュー
+qa.pushing: 処理中…
+qa.approve: 承認して %{branch} にプッシュ
+qa.restart_server: サーバーを再起動
+qa.discard: 破棄
+qa.promoted: 承認して %{branch} にプッシュしました。
+qa.command_running: インストール／サーバーコマンドを実行中
+qa.command_exited: 終了しました（%{code}）
+qa.command_stopped: サーバーを停止しました
+qa.actions: その他
+command_palette.transcript_search_failed: 会話ログの検索に失敗しました。クエリを編集して再試行してください。
+command_palette.transcript_search_incomplete: 一部のホストを検索できませんでした。クエリを編集して再試行してください。
+settings.sidebar_day_start: "1日の開始時刻"
+settings.sidebar_day_start_description: "サイドバーの「今日」と「昨日」が切り替わる現地時刻です。遅い時刻にすると、深夜の作業を同じ日にまとめられます。"
+settings.sidebar_day_start_midnight: "午前0時"
+settings.sidebar_day_start_am: "午前%{hour}時"
+settings.sidebar_group_related_tasks: "関連タスクをまとめる"
+settings.sidebar_group_related_tasks_description: "エージェントが別のタスクを作成すると、サイドバーで関連するタスクをまとめて表示します。"
+suggestions.actions_description: "コンポーザーの上に表示する次のアクションを選びます。Jev はターンの結果と最近の操作を使い、「変更を取得」は Git の状態を使います。「自動化」で有効にしない限り、提案はクリックするまで実行されません。これらのスイッチはステータスに基づくプロンプトにも適用されます。"
+suggestions.actions_enabled_count: "%{total}件中%{enabled}件のアクションが有効"
+suggestions.action_on: "オン"
+suggestions.action_off: "オフ"
+suggestions.action_disabled: "オフ — 提案されません。有効にした場合：%{description}"
+suggestions.action_run_tests: "ファイルの変更後、Jev がテストを提案するか判断します。実行できる確認項目がターンで具体的に示された場合にも提案されます。"
+suggestions.action_fix_errors: "コマンドやツールの失敗後、Jev が修正を提案するか判断します。アシスタントが未解決のエラーに対応できる場合にも提案されます。"
+suggestions.action_fix_bug: "ターンのステータスマーカーが有効で、未修正のバグが特定されたときに、アシスタントに修正を依頼します。"
+suggestions.action_commit_changes: "ファイルの変更後、Jev が作業のコミットをエージェントに依頼するか判断します。"
+suggestions.action_add_tests: "ファイルの変更後、Jev が次のステップとしてテストの追加をエージェントに依頼するか判断します。"
+suggestions.action_review_changes: "ファイルの変更後、Jev が作業のレビューをエージェントに依頼するか判断します。"
+suggestions.action_open_pr: "ファイルが変更され PR を作成できる場合、Jev がプッシュと PR の作成をエージェントに依頼するか判断します。"
+suggestions.action_you_decide: "Jev のステータス判定が判断や入力の必要を示す場合に表示されます。進め方をエージェントに任せます。ステータスマーカーを有効にする必要があります。"
+suggestions.action_implement_plan: "計画段階で、Jev がエージェントによる実装を開始できる状態か判断します。"
+suggestions.action_diagnose: "Jev のステータス判定が失敗や障害を示す場合に表示されます。エージェントに原因の調査を依頼します。ステータスマーカーを有効にする必要があります。"
+suggestions.action_whats_next: "ターン終了後、Jev が次にすべきことをエージェントに尋ねるか判断します。"
+suggestions.action_address_review: "PR の通知が届くと、Jev がレビューの状態と最近の操作を考慮し、フォローアップを提案するか判断します。"
+suggestions.action_fix_ci: "PR のチェック通知が届くと、Jev がチェックの状態と最近の操作を考慮し、修正を提案するか判断します。"
+suggestions.action_commit: "ファイルの変更後、Jev が Git のコミットダイアログを開くことが次の操作として適切か判断します。"
+suggestions.action_push: "ファイルの変更後、Jev がリモートへのプッシュが次の操作として適切か判断します。"
+suggestions.action_sync: "作業ツリーがクリーンで、最後に取得した上流より遅れているだけのブランチに、Git 操作が進行中でなければ表示されます。クリック後に fast-forward のみで取得し、自動実行はしません。"
+suggestions.action_land: "ワークツリーのタスクで、Jev がコミットをベースブランチに取り込むことが次の操作として適切か判断します。"
+errors.task_changes_retrying: "タスクの変更を保存できませんでした。再試行しています。"
+git_panel.pulling: "変更を取得中…"
+git_panel.pulled: "変更を取得しました"
+settings.boss: "Boss"
+settings.boss_keywords: "Boss 従業員 ペルソナ 計画セッション アバタースタイル サイドバー グループ グループ化 成果 用事 待機 検索 履歴"
+boss.employee_chats_in_panel: "従業員チャットを右パネルで開く"
+boss.employee_chats_in_panel_description: "従業員チャットを Boss の隣に表示します。オフにすると、チャットは個別に開き、移動履歴に追加されます。"
+boss.employee_groups: "サイドバーで従業員をグループ化"
+boss.employee_groups_description: "目的とキューの状態で従業員をグループ化します。オフにすると見出しのない1つのリストになり、計画セッションが先頭に表示されます。"
+boss.employee_search_description: "「従業員のチャットを検索」で、アーカイブ済みを含めて遡る期間です。オフにするとコマンドが非表示になります。"
+boss.chains: "チェーン"
+boss.chains_empty: "従業員チェーンはまだありません"
+boss.chain_select: "チェーンを選択すると詳細が表示されます"
+boss.chain_untitled: "従業員チェーン"
+boss.chain_gates: "承認ゲート"
+boss.chain_steps: "ステップ"
+boss.chain_current: "現在"
+boss.chain_revision: "リビジョン %{revision}"
+boss.chain_gate_pending: "判断待ち"
+boss.chain_gate_approved: "承認済み"
+boss.chain_gate_rejected: "却下済み"
+boss.chain_approve: "承認"
+boss.chain_reject: "却下"
+boss.chain_resume: "再開"
+boss.chain_pause: "一時停止"
+boss.chain_retry: "再試行"
+boss.chain_cancel: "チェーンをキャンセル"
+boss.chain_accept: "引き継ぎを承認"
+boss.chain_status_active: "実行中"
+boss.chain_status_paused: "一時停止中"
+boss.chain_status_pausing: "一時停止処理中"
+boss.chain_status_cancelling: "キャンセル処理中"
+boss.chain_status_cancelled: "キャンセル済み"
+boss.chain_status_completed: "完了"
+boss.chain_step_pending: "未開始"
+boss.chain_step_active: "実行中"
+boss.chain_step_succeeded: "成功"
+boss.chain_step_failed: "失敗"
+boss.chain_step_cancelled: "キャンセル済み"
+
+archive.agent_clean_and_archive: "エージェントにクリーンアップとアーカイブを依頼"
+archive.clean_and_archive: "ワークツリーをクリーンアップしてアーカイブ"
+archive.clean_failed: "アーカイブしたワークツリーをクリーンアップできませんでした。ファイルはディスク上に残っています。"
+archive.clean_warning: "ワークツリーをクリーンアップしてアーカイブすると、未コミットの変更は破棄されます。アーカイブを解除しても、復元されるのはコミット済みの作業だけです。"
+background.exited_processes: "終了したプロセス"
+boss.message_current_employee: "現在の従業員にメッセージを送信"
+command_palette.archived_task: "アーカイブ済み"
+command_palette.search_commits: "Git：コミットを検索…"
+command_palette.copy_branch_name: "Git：ブランチ名をコピー"
+command_palette.copy_commit_link: "Git：コミットのリンクをコピー"
+command_palette.file_history: "Git：ファイルの履歴を表示"
+command_palette.git_commit: "Git：コミット…"
+command_palette.git_pull: "Git：プル"
+command_palette.git_pull_rebase: "Git：リベースしてプル"
+command_palette.git_push: "Git：プッシュ"
+command_palette.hide_archived_tasks: "アーカイブ済みのタスクを非表示"
+command_palette.idle_task: "待機中"
+command_palette.main_checkout: "メインチェックアウト"
+command_palette.new_task_in_worktree: "このワークツリーで新しいタスク…"
+command_palette.rush_current_task: "現在のタスクを優先する"
+command_palette.search_worktrees: "ワークツリーを検索…"
+command_palette.show_archived_tasks: "アーカイブ済みのタスクを表示"
+command_palette.stop_rushing_current_task: "現在のタスクの優先モードを解除"
+command_palette.sync_complete: "プロジェクトをリモートホストに同期しました。"
+command_palette.sync_failed: "プロジェクトを同期できませんでした：%{error}"
+command_palette.sync_friend_pending: "同期のペアリングを申請しました。友達は「友達 → あなたと共有中」で有効にできます。"
+command_palette.sync_host_offline: "リモートホストがオフラインです。"
+command_palette.sync_host_placeholder: "リモートホストを選択…"
+command_palette.sync_running: "origin にプッシュしてからリモートホストでプルしています…"
+command_palette.sync_source_offline: "同期元のプロジェクトのホストがオフラインです。"
+command_palette.sync_to_friend: "友達に同期…"
+command_palette.sync_to_host: "リモートホストに同期…"
+command_palette.unarchive: "アーカイブを解除…"
+command_palette.unarchive_placeholder: "復元するアーカイブ済みチャットを検索…"
+command_palette.worktree_change_project: "プロジェクトを変更…"
+command_palette.worktree_task_count: "%{count} 件のタスク"
+command_palette.worktree_task_placeholder: "タスクを選択…"
+counsel.approval_saved: "このメッセージの承認は保存されています。"
+counsel.approve: "承認して Boss へ"
+counsel.approved: "承認済み · 送信待ち"
+counsel.awaiting_delivery: "Counsel が承認済みのメッセージを Boss に送信します。"
+counsel.collapse: "折りたたむ"
+counsel.command_description: "Counsel を開いて次に何をするか相談する"
+counsel.completed: "完了"
+counsel.delivery_failed: "送信に失敗しました"
+counsel.delivery_pending: "Boss に送信中"
+counsel.dismiss: "却下"
+counsel.dismissed: "却下済み"
+counsel.later: "あとで見る"
+counsel.message_to_boss: "Boss へのメッセージ"
+counsel.more: "その他"
+counsel.open_boss: "Boss を開く"
+counsel.recommendation: "提案"
+counsel.retry: "Counsel に再送を依頼"
+counsel.retry_prompt: "`goddard-agent boss counsel send %{id} --revision %{revision}` で承認済みの提案を Boss に再送してください。この指示に保存された承認を使用してください。"
+counsel.review: "確認する"
+counsel.revise: "変更を依頼"
+counsel.revise_prompt: "提案「%{title}」（ID：%{id}）を修正してください。修正版を提案するときは、元の ID を replaces に指定してください。変更点："
+counsel.saved_later: "あとで確認するために保存済み"
+counsel.sent: "Boss に送信済み"
+counsel.show_details: "詳細を表示"
+counsel.source: "元のセッション"
+counsel.sources: "参照元"
+counsel.subtitle: "Counsel"
+counsel.title: "Counsel"
+deliverable.archived: "成果物をアーカイブしました。"
+deliverable.archived_many: "%{count} 件の成果物をアーカイブしました。"
+errors.send_workspace_preparation: "メッセージは送信されず、保存されました。ワークスペースの準備に失敗しました（%{error}）。"
+experiments.counsel_description: "最近の作業を確認し、承認または却下できる提案を出す、継続的な相談用チャットです。承認した指示は Boss に送信します。Boss の実験機能が必要です。"
+experiments.counsel_title: "Counsel"
+find.searching: "検索中…"
+friends.actions: "友達の操作"
+friends.copy_code: "自分のコードをコピー"
+friends.edit_profile: "名前を編集"
+git_panel.land_cancel_queued: "待機中の取り込みをキャンセル"
+git_panel.land_canceled: "取り込みをキャンセルしました"
+git_panel.land_canceling: "待機中の取り込みをキャンセルしています…"
+git_panel.land_queue: "取り込みキュー"
+git_panel.land_queue_more: "ほかに %{count} 件が待機中"
+git_panel.land_queue_submit: "従業員の提出"
+git_panel.land_queued_next: "待機中 · 次の順番"
+git_panel.land_queued_position: "待機中 · #%{position}"
+git_panel.land_refresh_status: "状態を更新"
+git_panel.land_requesting: "取り込みを申請中…"
+git_panel.land_result_unknown: "取り込み結果の有効期限が切れたか、デーモンが再起動しました。再試行する前にワークツリーを確認してください。"
+git_panel.land_status_unavailable: "取り込みの状態を取得できません"
+jev.title_rewrites_description: "ターンが完了すると、Jev が自動生成されたタスク名を確認し、必要に応じてわかりやすい名前への変更を依頼します。自分で付けた名前は変更されません。プロバイダーによる名前の更新は、この設定に関係なく行われます。"
+jev.title_rewrites_title: "タイトルの自動書き換え"
+models.auto_unavailable: "自動ルーティングを利用できません。歯車から Jev の設定を開いて構成してください。"
+rush.dismiss: "閉じる"
+rush.enabled: "優先モードが有効です"
+rush.toggle: "優先する"
+rush.tooltip: "利用できる場合は高速サービスを有効にします。切り替え時に進行中の作業が一時停止します。操作が必要になったときやターンが完了したときは、このタスクを前面に表示します。優先モードは無効にするか、このウィンドウを閉じるまで続きます。無効にしてもサービスティアは維持されます。"
+session.locate_worktree: "既存のワークツリーを選択…"
+session.more_recovery_worktrees: "ほかのワークツリー…"
+session.recover_workspace: "ワークスペースを復旧…"
+session.restore_task_workspace: "保存済みのワークスペースを復元"
+session.workspace_recovered: "ワークスペースを復旧しました。プロンプトを再送信できます。"
+session.workspace_recovery_detail: "すべてのファイルを保持するには既存のチェックアウトを選択してください。または、このタスクの最新の保存済みスナップショットからワークスペースを復元できます。スナップショットの作成後に行った変更は復元されません。送信待ちのプロンプトは、続行するまで保持されます。"
+session.workspace_recovery_failed: "ワークスペースを復旧できませんでした：%{error}"
+session.workspace_recovery_needed: "このタスクのワークスペースを復旧する必要があります。プロンプトは保持されています。"
+settings.prefer_starred_when_nothing_unread: "未読がないときはスター付きプロジェクトを優先"
+settings.prefer_starred_when_nothing_unread_description: "未読の完了通知がなくなると、%{action} はスター付きプロジェクトの待機中タスクを先に表示します。オフにすると、すべてのプロジェクトをサイドバーの順番で表示します。"
+settings.recent_transcript_limit: "最近のタスクの会話履歴をメモリに保持"
+settings.recent_transcript_limit_description: "最近のタスクをすばやく開き、進行中の会話履歴を最新の状態に保ちます。現在のタスクも含まれます。0 にすると最近のタスクを保持しません。値を大きくするとメモリ使用量が増えます。"
+sidebar.archive_inspection_failed: "アーカイブ前の安全確認に失敗しました。サイドバーの変更から再試行してください。"
+sidebar.archive_inspection_offline: "アーカイブ前にワークスペースを確認するには接続が必要です。"
+sidebar.archive_undo_detail: "元に戻すと、アーカイブした項目が復元されます。停止したターンや削除したサイドチャットは復元されません。"
+sidebar.changes_adopt: "デーモンの状態を使用"
+sidebar.changes_blocked: "%{count} 件のサイドバーの変更に対応が必要です"
+sidebar.changes_detail: "選択はすぐに表示され、バックグラウンドで同期されます。"
+sidebar.changes_hide_details: "詳細を非表示"
+sidebar.changes_local_host: "このコンピューター"
+sidebar.changes_not_saved: "サイドバーの変更が保存されていません"
+sidebar.changes_removed_host: "削除されたホスト"
+sidebar.changes_retry: "自分の変更を適用"
+sidebar.changes_show_details: "詳細"
+sidebar.changes_still_saving: "まだ保存中です…"
+sidebar.changes_syncing: "サイドバーの変更を %{count} 件同期中"
+sidebar.changes_undo: "アーカイブを元に戻す"
+suggestions.condition: "条件"
+suggestions.condition_help: "このプロンプトを提案するかどうかを Jev が判断するための指示です。"
+suggestions.fields_invalid: "ラベルは 1〜96 文字、条件は 1〜2,000 文字で入力してください。"
+suggestions.label: "ラベル"
+suggestions.label_help: "このプロンプトが提案されたとき、コンポーザーの上に表示されるテキストです。"
+suggestions.prompt_help: "この提案を選んだときにエージェントに送信されるテキストです。"
+suggestions.workflow_condition_help: "この提案はワークフローによって制御されます。条件は参考情報で、Jev による評価は行われません。"
+terminal.actions: "ターミナルの操作"
+terminal.copy_scrollback: "ターミナル：スクロール履歴をコピー"
+terminal.go_to_default_checkout: "ターミナル：デフォルトブランチのチェックアウトへ移動"
+terminal.go_to_previous_worktree: "ターミナル：前のワークツリーへ移動"
+terminal.go_to_primary_checkout: "ターミナル：主チェックアウトのルート（.git）へ移動"
+terminal.move_pane_out: "ペインをグループの外へ移動"
+terminal.unsplit_group: "グループの分割を解除"
+transcript.employee_prompt_unconfirmed: "送信を確認できませんでした。再送信する前に会話履歴を確認してください。"
+transcript.future_loading: "新しいメッセージを読み込み中…"
+transcript.history_loading: "以前のメッセージを読み込み中…"
+transcript.history_retry: "以前のメッセージの読み込みを再試行"
+transcript.navigation_load_failed: "そのターンを読み込めませんでした。選択して再試行してください。"
+transcript.jump_to_end_failed: "最新のメッセージを読み込めませんでした。末尾に移動するボタンを押して再試行してください。"
+transcript.possible_compaction: "待機中 · プロバイダーがコンテキストを圧縮している可能性があります"
+transcript.sending_prompt: "プロンプトを送信中…"
+usage.likely_compaction: "通常より長い待ち時間のあと、コンテキスト使用量が大きく減ったため、圧縮された可能性があります。"
+usage.possible_compaction: "コンテキストの使用量が上限に近く、プロバイダーの応答にも通常より時間がかかっています。圧縮中の可能性があります。"

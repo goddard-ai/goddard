@@ -1,0 +1,1 @@
+- Keep end-of-turn checkpoints moving in other worktrees when several captures wait on the same worktree.

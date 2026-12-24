@@ -24,6 +24,7 @@ impl From<crate::persistence::ComposerDraftAttachment> for ComposerAttachment {
         Self {
             path: attachment.path,
             client_preview_image: None,
+            crop: None,
             mention: attachment.mention,
             name: SharedString::from(attachment.name),
             is_dir: attachment.is_dir,
@@ -55,6 +56,7 @@ impl From<MessageAttachment> for ComposerAttachment {
         Self {
             path: attachment.path,
             client_preview_image: None,
+            crop: None,
             mention: attachment.mention,
             name: SharedString::from(attachment.name),
             is_dir: attachment.is_dir,
@@ -168,6 +170,14 @@ impl Waku {
         annotations.iter().map(Into::into).collect()
     }
 
+    fn rush_composer_draft_key(&self) -> Option<crate::persistence::ComposerDraftKey> {
+        let id = self.big_picture.rush_session_id()?;
+        let session = self
+            .transcript_session()
+            .filter(|session| session.id == id)?;
+        Some(self.rotated_draft_key(crate::persistence::ComposerDraftKey::for_session(session)))
+    }
+
     /// Build the live composer's draft for `key`. Annotations belong to the
     /// session on screen, so a foreign slot — a Big Picture card or the
     /// overlay's new-task draft — keeps whatever its draft already holds
@@ -177,13 +187,36 @@ impl Waku {
         key: Option<crate::persistence::ComposerDraftKey>,
         cx: &App,
     ) -> crate::persistence::ComposerDraft {
-        let annotations = if key == self.selected_composer_draft_key() {
-            self.composer_draft_annotations()
-        } else {
-            key.and_then(|key| self.composer_drafts.get(key))
-                .map(|draft| draft.annotations.clone())
-                .unwrap_or_default()
-        };
+        let annotations =
+            if let Some(key) = key.filter(|key| Some(*key) == self.rush_composer_draft_key()) {
+                // The covered workspace still owns its file editors. Keep the
+                // rushed task's file and plan notes in its draft while it is here.
+                self.composer_drafts
+                    .get(key)
+                    .into_iter()
+                    .flat_map(|draft| {
+                        draft
+                            .annotations
+                            .iter()
+                            .filter(|item| item.file.is_some())
+                            .cloned()
+                    })
+                    .chain(
+                        self.transcript_selection
+                            .annotations
+                            .borrow()
+                            .items
+                            .iter()
+                            .map(Into::into),
+                    )
+                    .collect()
+            } else if key == self.selected_composer_draft_key() {
+                self.composer_draft_annotations()
+            } else {
+                key.and_then(|key| self.composer_drafts.get(key))
+                    .map(|draft| draft.annotations.clone())
+                    .unwrap_or_default()
+            };
         let (text, inline_atoms) = super::composer::composer_draft_content(
             self.composer.read(cx).content(cx),
             &self.composer_inline_atoms,
@@ -367,6 +400,7 @@ impl Waku {
             self.request_session_project_switch(session_id, project_id, cx);
             return;
         }
+        let project_changed = self.workspace_subject().1 != Some(project_id);
         let source = self.composer_draft_key();
         // The composing draft follows the pick — retargeted outright, or
         // collapsed into the draft the destination already holds once the
@@ -405,6 +439,16 @@ impl Waku {
             // control: the untargeted draft follows the choice.
             self.big_picture.new_task_project = Some(project_id);
             self.sync_big_picture_draft(cx);
+        }
+        if project_changed && let Some(destination_id) = self.retargetable_draft() {
+            let workspace = self.workspace_for_project_draft(project_id);
+            if self.state.sessions.iter().any(|session| {
+                session.id == destination_id
+                    && session.project_id == project_id
+                    && session.workspace != workspace
+            }) {
+                self.select_workspace_for(destination_id, workspace, cx);
+            }
         }
         self.move_composer_draft_after_project_change(source, cx);
         if let Some(draft_id) = collapse_draft {
@@ -447,102 +491,6 @@ impl Waku {
         if let Some(draft_id) = collapse_draft {
             self.remove_session_inner(draft_id, None, false, cx);
         }
-    }
-
-    /// Mirror of [`Self::sync_branch_picker_rows`] for the project picker:
-    /// refresh the cached row order and the uniform-height list metrics.
-    ///
-    /// [`Self::sync_branch_picker_rows`]: Self::sync_branch_picker_rows
-    pub(super) fn sync_project_picker_rows(&self, rows: &[Uuid]) {
-        let mut cached = self.project_picker_row_cache.borrow_mut();
-        if cached.as_slice() == rows {
-            return;
-        }
-        *cached = rows.to_vec();
-        self.project_picker_list_state
-            .reset_with_uniform_height(rows.len(), px(PICKER_ROW_HEIGHT));
-    }
-
-    /// Arrow-key step over the project picker's actions, wrapping like the
-    /// branch picker's. Landing on a project scrolls the list to it; the
-    /// pinned footer entries sit below the scrollable area already.
-    pub(super) fn move_project_picker_highlight(
-        &mut self,
-        key: &str,
-        actions: &[ProjectPickerAction],
-        cx: &mut Context<Self>,
-    ) {
-        if actions.is_empty() {
-            return;
-        }
-        let current = self
-            .project_picker_highlight
-            .filter(|index| *index < actions.len());
-        let next = match (key, current) {
-            ("up", Some(0)) => actions.len() - 1,
-            ("up", Some(index)) => index - 1,
-            ("up", None) => actions.len() - 1,
-            (_, Some(index)) => (index + 1) % actions.len(),
-            (_, None) => 0,
-        };
-        self.project_picker_highlight = Some(next);
-        if let Some(ProjectPickerAction::Project(project_id)) = actions.get(next)
-            && let Some(row) = self
-                .project_picker_row_cache
-                .borrow()
-                .iter()
-                .position(|candidate| *candidate == *project_id)
-        {
-            self.project_picker_list_state.scroll_to_reveal_item(row);
-        }
-        cx.notify();
-    }
-
-    /// Apply the keyboard-selected project picker action, returning whether
-    /// the caller should dismiss the popover after releasing its `Waku`
-    /// update lease — the same contract as
-    /// [`confirm_branch_picker_action`].
-    ///
-    /// [`confirm_branch_picker_action`]: Self::confirm_branch_picker_action
-    pub(super) fn confirm_project_picker_action(
-        &mut self,
-        actions: &[ProjectPickerAction],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(action) = actions.get(self.project_picker_highlight.unwrap_or(0)) else {
-            return false;
-        };
-        match action {
-            ProjectPickerAction::Project(project_id) => {
-                let project_id = *project_id;
-                let (_, subject_project_id) = self.workspace_subject();
-                if Some(project_id) != subject_project_id {
-                    self.select_project_from_composer(project_id, window, cx);
-                }
-            }
-            ProjectPickerAction::NewProject => self.add_project(cx),
-            ProjectPickerAction::NoProject => {
-                let subject_projectless = {
-                    let (_, project_id) = self.workspace_subject();
-                    project_id.is_some_and(|project_id| {
-                        self.state
-                            .projects
-                            .iter()
-                            .any(|project| project.id == project_id && project.is_projectless())
-                    })
-                };
-                if subject_projectless {
-                    // Already the plain destination — unless the subject is
-                    // a temporary chat, where the pick retires incognito
-                    // and keeps the workspace.
-                    self.disable_composer_incognito(cx);
-                } else {
-                    self.create_projectless_session_from_composer(cx);
-                }
-            }
-        }
-        true
     }
 
     /// Submission consumes the active draft before a blank session gains a
@@ -601,7 +549,19 @@ impl Waku {
         // content — the atoms it edited are gone.
         self.pasted_text_editor = None;
         self.sync_inline_atoms(cx);
-        if key == self.selected_composer_draft_key() {
+        if key.is_some() && key == self.rush_composer_draft_key() {
+            let mut annotations = self.transcript_selection.annotations.borrow_mut();
+            for note in draft
+                .annotations
+                .into_iter()
+                .filter(|note| note.file.is_none())
+            {
+                self.annotation_next_id = self.annotation_next_id.max(note.id.saturating_add(1));
+                if !annotations.items.iter().any(|item| item.id == note.id) {
+                    annotations.items.push(TranscriptAnnotation::from(note));
+                }
+            }
+        } else if key == self.selected_composer_draft_key() {
             self.restore_draft_annotations(draft.annotations);
         }
         self.composer
@@ -702,10 +662,7 @@ impl Waku {
                 .spawn(async move { store.save(drafts, generation) })
                 .await;
             if let Err(error) = result {
-                let _ = waku.update(cx, |waku, cx| {
-                    waku.show_toast(tr!("errors.save_local_state", error = error));
-                    cx.notify();
-                });
+                eprintln!("could not save composer drafts: {error}");
             }
         })
         .detach();

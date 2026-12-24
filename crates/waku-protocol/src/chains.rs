@@ -51,12 +51,37 @@ chain_enum!(ResultDisposition {
     Failed
 });
 chain_enum!(CheckStatus { Pass, Fail, NotRun });
+// Accept — owner verdict: accept the current step's sealed but unaccepted
+// handoff despite the gate. Explicit resume still advances.
 chain_enum!(ChainControl {
     Pause,
     Resume,
     Retry,
-    Cancel
+    Cancel,
+    Accept
 });
+
+/// A base resolved from chain state at admission rather than pinned in
+/// the definition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ChainBaseKind {
+    /// The previous step's accepted landed revision.
+    PreviousStepLanded,
+}
+
+/// Where a worktree step's fresh checkout starts. A bare string is a full
+/// commit id — pinned at intake — or a ref (branch, tag, remote-tracking)
+/// resolved to a commit when the step admits, so a chain can name a moving
+/// branch. The kinded form resolves from chain state at admission.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(untagged)]
+pub enum ChainBaseSource {
+    /// An explicit commit id, or a ref resolved when the step admits.
+    Bare(String),
+    /// A base resolved from chain state at admission.
+    Kinded(ChainBaseKind),
+}
 
 /// Explicit chain selector: names and registered roots never overload projectId.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, TS)]
@@ -108,16 +133,24 @@ pub struct ChainStepDefinition {
     /// Concrete selection, never inherited or auto-routed at dispatch.
     pub model: String,
     pub reasoning_effort: Option<String>,
+    /// Provider tier ID. Omit to inherit when compatible, or use "default" to override it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub service_tier: Option<String>,
     pub permissions: PersonaPermissions,
     pub resources: ResourceSet,
     pub workspace: AgentWorkspace,
-    pub base_revision: Option<String>,
+    /// Fresh-worktree base: a full commit id, a ref resolved at step
+    /// admission, or `{"type":"previousStepLanded"}` for the previous
+    /// step's accepted landing.
+    pub base_revision: Option<ChainBaseSource>,
     pub boundary: HandoffBoundary,
     pub required_checks: Vec<String>,
     pub required_artifacts: Vec<String>,
     /// An explicit decision is required for each name; elapsed time is not approval.
     pub required_approvals: Vec<String>,
-    /// Manual retry budget; capacity waiting consumes none of it.
+    /// Manual retry budget; capacity waiting and attempts that produced no
+    /// structured result (launch failures, mid-work deaths) consume none of it.
     pub max_retries: u32,
     pub plan_id: Option<Uuid>,
     pub item_id: Option<Uuid>,
@@ -247,7 +280,17 @@ pub struct ChainAttempt {
     pub sealed: Option<ChainHandoff>,
     pub handoff_accepted: bool,
     pub reconciled_retry_revision: Option<String>,
+    /// Host-verified repair adoption lineage captured when this retry was accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub retry_workspace_lineage: Option<RetryWorkspaceLineage>,
     pub created_at: u64,
+}
+/// Ordered managed adoption owners, from a released step attempt through prerequisite repairs.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RetryWorkspaceLineage {
+    pub owners: Vec<Uuid>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -339,6 +382,11 @@ pub struct EmployeeChain {
 pub struct ChainAttention {
     pub id: Uuid,
     pub reason: String,
+    /// When the exception was raised — `None` on records that predate
+    /// the stamp, which are always older than any wait stamped since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub raised_at: Option<u64>,
     pub handled_at: Option<u64>,
 }
 
@@ -361,8 +409,10 @@ pub enum ChainOperation {
         chain_id: Uuid,
         expected_revision: u64,
         control: ChainControl,
+        /// Retry base — the same grammar as a step's `baseRevision`; the
+        /// daemon resolves symbolic values to a commit id at control time.
         #[serde(default)]
-        source_revision: Option<String>,
+        source_revision: Option<ChainBaseSource>,
     },
     Revise {
         chain_id: Uuid,

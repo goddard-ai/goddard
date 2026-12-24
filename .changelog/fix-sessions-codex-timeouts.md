@@ -1,0 +1,1 @@
+- Opening a Codex chat now gives slow sessions more time to load and retries a temporary startup failure once.

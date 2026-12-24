@@ -5,7 +5,7 @@ use std::io::Write as _;
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, bail};
 use base64::Engine as _;
@@ -16,24 +16,40 @@ use tungstenite::handshake::server::{
     ErrorResponse, Request as HandshakeRequest, Response as HandshakeResponse,
 };
 use tungstenite::http::{StatusCode, header::ORIGIN};
-use tungstenite::protocol::WebSocketConfig;
+use tungstenite::protocol::{CloseFrame, WebSocketConfig, frame::coding::CloseCode};
 use tungstenite::{Message, WebSocket, accept_hdr_with_config};
 use uuid::Uuid;
+use waku_base::request_timing::PhaseCapture;
 
 use waku_protocol::event_to_wire;
+use waku_protocol::resources::ResourceOperation;
 use waku_protocol::workspace::WorkspaceOperation;
 
 use waku_protocol::MAX_WIRE_MESSAGE_BYTES;
 use waku_protocol::model::{AgentSession, DriverEvent, Project, ProviderKind, SessionStatus};
 use waku_protocol::{
     ClientMessage, Command, DaemonExposure, PROTOCOL_VERSION, ReplayCursor, Request,
-    ResponseOutcome, ResponsePayload, RpcError, SequencedEvent, ServerMessage, WireDriverEvent,
+    RequestTimingOutcome, RequestTimingSample, ResponseOutcome, ResponsePayload, RpcError,
+    SequencedEvent, ServerMessage, WireDriverEvent,
 };
 
+#[path = "checkpoint_admission.rs"]
+mod checkpoint_admission;
+use checkpoint_admission::CheckpointQueue;
+pub use checkpoint_admission::{CheckpointAction, CheckpointWait};
+
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(25);
+static PARKED_LANDINGS: AtomicUsize = AtomicUsize::new(0);
+struct ParkedLanding;
+impl Drop for ParkedLanding {
+    fn drop(&mut self) {
+        PARKED_LANDINGS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 const SOCKET_POLL_INTERVAL: Duration = Duration::from_millis(25);
 // Yield to inbound clicks even when producers keep the outbound FIFO full.
 const BUSY_SOCKET_POLL_INTERVAL: Duration = Duration::from_millis(1);
+const QUICK_REPLY_POLL_WINDOW: Duration = Duration::from_millis(5);
 const SOCKET_WRITE_BATCH: usize = 32;
 const SOCKET_WRITE_BUDGET: Duration = Duration::from_millis(2);
 const NAVIGATION_REPLY_BURST: usize = 8;
@@ -49,25 +65,95 @@ const MAX_HANDSHAKE_MESSAGE_BYTES: usize = 64 * 1024;
 /// WebSocket handshake to reject.
 const MAX_REQUEST_LINE_BYTES: usize = 1024;
 const MAX_CONNECTIONS: usize = 64;
-const HEAVY_REQUEST_WORKERS: usize = 4;
-const HEAVY_REQUEST_QUEUE: usize = 32;
-/// A dispatch waits this long for pool capacity before the request is
-/// turned away — long enough that a burst of slow subprocesses queues
-/// instead of erroring, short enough that a saturated daemon still fails
-/// fast. The wait stalls only the submitting connection's read loop.
+// Reserve one of the four heavy workers for file-tree reads. Expanded trees
+// can be slow in their own right, so they do not share task-opening capacity.
+const HEAVY_REQUEST_WORKERS: usize = 3;
+const HEAVY_REQUEST_QUEUE: usize = 24;
+const FILE_TREE_REQUEST_WORKERS: usize = 1;
+const FILE_TREE_REQUEST_QUEUE: usize = 8;
+const PROJECT_FILE_INDEX_WORKERS: usize = 2;
+const PROJECT_FILE_INDEX_QUEUE: usize = 16;
+const ARCHIVE_SNAPSHOT_WORKERS: usize = 2;
+const ARCHIVE_SNAPSHOT_QUEUE: usize = 24;
+const ARCHIVE_PREVIEW_WORKERS: usize = 2;
+const ARCHIVE_PREVIEW_QUEUE: usize = 8;
+const USAGE_HISTORY_WORKERS: usize = 2;
+const USAGE_HISTORY_QUEUE: usize = 8;
+const WORKTREE_REMOVAL_WORKERS: usize = 2;
+const WORKTREE_REMOVAL_QUEUE: usize = 16;
+const TURN_CHECKPOINT_WORKERS: usize = 2;
+const NOTIFICATION_POLL_WORKERS: usize = 2;
+const NOTIFICATION_POLL_QUEUE: usize = 8;
+const PULL_REQUEST_LOOKUP_WORKERS: usize = 2;
+const PULL_REQUEST_LOOKUP_QUEUE: usize = 16;
+const UPSTREAM_FETCH_WORKERS: usize = 2;
+const UPSTREAM_FETCH_QUEUE: usize = 16;
+const PROVIDER_USAGE_WORKERS: usize = 2;
+const PROVIDER_USAGE_QUEUE: usize = 12;
+const PROVIDER_PROBE_WORKERS: usize = 2;
+const PROVIDER_PROBE_QUEUE: usize = 12;
+const PROVIDER_VERSION_WORKERS: usize = 2;
+const PROVIDER_VERSION_QUEUE: usize = 12;
+const PROVIDER_HISTORY_WORKERS: usize = 2;
+const PROVIDER_HISTORY_QUEUE: usize = 16;
+const SLASH_CATALOG_WORKERS: usize = 2;
+const SLASH_CATALOG_QUEUE: usize = 12;
+const EVALUATION_WORKERS: usize = 2;
+const EVALUATION_QUEUE: usize = 16;
+const RESOURCE_REQUEST_WORKERS: usize = 2;
+const RESOURCE_REQUEST_QUEUE: usize = 24;
+const RESOURCE_INVENTORY_QUEUE: usize = 24;
+const RESOURCE_CLEANUP_REQUEST_QUEUE: usize = 24;
+/// A request may wait this long for bounded pool capacity before receiving a
+/// busy response. While it waits, its connection keeps reading other requests.
 const POOL_SUBMIT_WAIT: Duration = Duration::from_secs(5);
-const CONTROL_REQUEST_WORKERS: usize = 4;
+// Shared per-pool budget sized to the connection limit. One connection may
+// use the budget, preserving bursts without unbounded deferred requests.
+const POOL_DEFERRED_ADMISSIONS_PER_POOL: usize = MAX_CONNECTIONS;
+const POOL_DEFERRED_BYTES_PER_POOL: usize = MAX_WIRE_MESSAGE_BYTES;
+const MAX_PENDING_ADMISSION_ERRORS: usize = 80;
+const CONTROL_REQUEST_WORKERS: usize = 3;
 const CONTROL_REQUEST_QUEUE: usize = 64;
+const TASK_SAVE_REQUEST_QUEUE: usize = 64;
+const LONG_CONTROL_REQUEST_WORKERS: usize = 4;
+const LONG_CONTROL_REQUEST_QUEUE: usize = 64;
 const HEALTH_REQUEST_WORKERS: usize = 2;
 const HEALTH_REQUEST_QUEUE: usize = 16;
+const WHISTLE_STATUS_QUEUE: usize = 16;
 const NAVIGATION_REQUEST_WORKERS: usize = 2;
 const NAVIGATION_REQUEST_QUEUE: usize = 64;
+const LANDING_CONTROL_WORKERS: usize = 2;
+const LANDING_CONTROL_QUEUE: usize = 64;
+const RUNTIME_REQUEST_QUEUE: usize = 256;
+// Keep room for Stop and end-of-lifecycle commands on the same FIFO.
+const RUNTIME_CONTROL_RESERVE: usize = 32;
+const RUNTIME_MAILBOX_BYTES: usize = MAX_WIRE_MESSAGE_BYTES;
+const RUNTIME_TOTAL_QUEUED_BYTES: usize = 4 * MAX_WIRE_MESSAGE_BYTES;
+const RUNTIME_ADMISSION_FULL: &str = "The runtime request queue is full. Try again shortly.";
 /// A pooled request job. The label is the command's wire `type` tag —
-/// `workspace` jobs add their operation tag (`workspace:listTree`) — so a
+/// Workspace and resource jobs add their operation tag — so a
 /// full or slow pool names what it holds instead of just counting it.
 struct PoolJob {
     label: String,
-    run: Box<dyn FnOnce() + Send + 'static>,
+    run: Box<dyn FnOnce() -> RequestTimingOutcome + Send + 'static>,
+    submission: Option<PoolSubmission>,
+    admitted: Option<Instant>,
+}
+
+#[derive(Clone, Copy)]
+struct PoolSubmission {
+    sequence: u64,
+    started: Instant,
+}
+
+const SLOW_REQUEST: Duration = Duration::from_millis(250);
+const RECENT_SLOW_LIMIT: usize = 16;
+
+fn timestamp_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 /// A job holding a worker this long earns a stderr line — the subprocess
@@ -82,6 +168,8 @@ struct CommandStats {
     submits: u64,
     queued: u32,
     completed: u64,
+    queue_ms: u64,
+    max_queue_ms: u64,
     run_ms: u64,
     max_run_ms: u64,
     rejected: u64,
@@ -94,17 +182,25 @@ struct RunningJob {
     worker: String,
     label: String,
     started: Instant,
+    sequence: u64,
+    admission_ms: u64,
+    queue_ms: u64,
+    phases: PhaseCapture,
     outlier_logged: bool,
 }
 
 #[derive(Default)]
 struct RequestPoolStats {
+    workers: u32,
     submits: u64,
     waited: u64,
     wait_ms: u64,
     max_wait_ms: u64,
     rejected: u64,
+    deferred: usize,
     commands: HashMap<String, CommandStats>,
+    waiting: BTreeMap<u64, Instant>,
+    recent_slow: VecDeque<RequestTimingSample>,
     /// One row per worker's current job — a queue pinned at capacity is
     /// only diagnosable if the busy workers are named too.
     running: Vec<RunningJob>,
@@ -114,14 +210,27 @@ impl RequestPoolStats {
     fn command(&mut self, label: &str) -> &mut CommandStats {
         self.commands.entry(label.to_owned()).or_default()
     }
+
+    fn record_slow(&mut self, sample: RequestTimingSample) {
+        if self.recent_slow.len() == RECENT_SLOW_LIMIT {
+            self.recent_slow.pop_front();
+        }
+        self.recent_slow.push_back(sample);
+    }
 }
 
-/// Per-pool counters for the `daemon-stats.jsonl` sample — the entry holds
-/// the jobs channel so a snapshot can read live queue depth.
-static REQUEST_POOLS: OnceLock<Mutex<HashMap<String, (RequestPoolStats, Sender<PoolJob>)>>> =
-    OnceLock::new();
+/// Retain the most recent statistics for each lane without keeping its queue
+/// open after the dispatcher shuts down.
+#[derive(Clone)]
+struct RequestPoolTelemetry {
+    stats: Arc<Mutex<RequestPoolStats>>,
+    jobs: Weak<Sender<PoolJob>>,
+    queue_capacity: u32,
+}
 
-fn request_pools() -> &'static Mutex<HashMap<String, (RequestPoolStats, Sender<PoolJob>)>> {
+static REQUEST_POOLS: OnceLock<Mutex<HashMap<&'static str, RequestPoolTelemetry>>> = OnceLock::new();
+
+fn request_pools() -> &'static Mutex<HashMap<&'static str, RequestPoolTelemetry>> {
     REQUEST_POOLS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -129,10 +238,19 @@ fn request_pools() -> &'static Mutex<HashMap<String, (RequestPoolStats, Sender<P
 /// `queued` and each command's `running`/`running_ms` read live at call
 /// time — the fields that name a pinned queue's jobs.
 pub fn request_pool_snapshot() -> BTreeMap<String, waku_protocol::RequestPoolSample> {
-    let mut pools = request_pools().lock();
-    pools
-        .iter_mut()
-        .map(|(name, (stats, jobs))| {
+    let pools = request_pools().lock().clone();
+    let at_ms = timestamp_ms();
+    let mut warnings = Vec::new();
+    let snapshot = pools
+        .into_iter()
+        .map(|(name, telemetry)| {
+            let mut stats = telemetry.stats.lock();
+            let queued = telemetry.jobs.upgrade().map_or_else(
+                // After the last sender drops, workers may still be draining
+                // accepted jobs. No new submissions can enter this pool.
+                || stats.waiting.len().saturating_sub(stats.deferred),
+                |jobs| jobs.len(),
+            );
             let mut commands: BTreeMap<String, waku_protocol::RequestCommandSample> = stats
                 .commands
                 .iter()
@@ -145,6 +263,8 @@ pub fn request_pool_snapshot() -> BTreeMap<String, waku_protocol::RequestPoolSam
                             running: 0,
                             running_ms: 0,
                             completed: command.completed,
+                            queue_ms: command.queue_ms,
+                            max_queue_ms: command.max_queue_ms,
                             run_ms: command.run_ms,
                             max_run_ms: command.max_run_ms,
                             rejected: command.rejected,
@@ -152,93 +272,192 @@ pub fn request_pool_snapshot() -> BTreeMap<String, waku_protocol::RequestPoolSam
                     )
                 })
                 .collect();
+            let mut active = Vec::with_capacity(stats.running.len());
             for running in &mut stats.running {
                 let running_ms = running.started.elapsed().as_millis() as u64;
                 if running_ms >= OUTLIER_JOB_RUN.as_millis() as u64 && !running.outlier_logged {
-                    eprintln!(
-                        "goddard-daemon: {name} request `{}` has held a worker for {running_ms}ms",
-                        running.label
-                    );
+                    warnings.push((name, running.label.clone(), running_ms));
                     running.outlier_logged = true;
                 }
                 let command = commands.entry(running.label.clone()).or_default();
                 command.running += 1;
                 command.running_ms = command.running_ms.max(running_ms);
+                let phase = running.phases.active();
+                active.push(RequestTimingSample {
+                    sequence: running.sequence,
+                    operation: running.label.clone(),
+                    at_ms,
+                    admission_ms: running.admission_ms,
+                    queue_ms: running.queue_ms,
+                    worker_ms: running_ms,
+                    phase: phase.map(|(name, _)| name.to_owned()),
+                    phase_ms: phase.map(|(_, ms)| ms),
+                    completed_phases_ms: BTreeMap::new(),
+                    outcome: None,
+                });
             }
             (
-                name.clone(),
+                name.to_owned(),
                 waku_protocol::RequestPoolSample {
+                    workers: stats.workers,
+                    queue_capacity: telemetry.queue_capacity,
+                    oldest_waiting_ms: stats
+                        .waiting
+                        .first_key_value()
+                        .map_or(0, |(_, started)| started.elapsed().as_millis() as u64),
                     submits: stats.submits,
-                    queued: jobs.len() as u32,
+                    queued: queued.saturating_add(stats.deferred) as u32,
                     waited: stats.waited,
                     wait_ms: stats.wait_ms,
                     max_wait_ms: stats.max_wait_ms,
                     rejected: stats.rejected,
                     commands,
+                    active,
+                    recent_slow: stats.recent_slow.iter().cloned().collect(),
                 },
             )
         })
-        .collect()
+        .collect();
+    for (pool, label, running_ms) in warnings {
+        eprintln!("goddard-daemon: {pool} request `{label}` has held a worker for {running_ms}ms");
+    }
+    snapshot
 }
 
-/// Fixed execution and queue bounds for independent daemon requests.
+/// Fixed execution, queue, and deferred-admission bounds for daemon requests.
 struct IndependentRequestPool {
-    name: String,
-    jobs: Sender<PoolJob>,
+    name: &'static str,
+    jobs: Arc<Sender<PoolJob>>,
+    stats: Arc<Mutex<RequestPoolStats>>,
+    lazy_workers: Option<LazyRequestWorkers>,
+    deferred_count: Arc<AtomicUsize>,
+    deferred_bytes: Arc<AtomicUsize>,
+}
+
+struct LazyRequestWorkers {
+    receiver: Mutex<Option<Receiver<PoolJob>>>,
+    count: usize,
+    started: OnceLock<()>,
 }
 
 impl IndependentRequestPool {
-    fn new(name: &str, workers: usize, queue_capacity: usize) -> Self {
+    fn new(name: &'static str, workers: usize, queue_capacity: usize) -> Self {
+        let (pool, receiver) = Self::register(name, queue_capacity);
+        pool.start_workers(receiver, workers);
+        pool
+    }
+
+    fn lazy(name: &'static str, workers: usize, queue_capacity: usize) -> Self {
+        let (mut pool, receiver) = Self::register(name, queue_capacity);
+        pool.lazy_workers = Some(LazyRequestWorkers {
+            receiver: Mutex::new(Some(receiver)),
+            count: workers,
+            started: OnceLock::new(),
+        });
+        pool
+    }
+
+    fn register(name: &'static str, queue_capacity: usize) -> (Self, Receiver<PoolJob>) {
         let (jobs, receiver) = bounded::<PoolJob>(queue_capacity);
+        let jobs = Arc::new(jobs);
+        let stats = Arc::new(Mutex::new(RequestPoolStats::default()));
+        request_pools().lock().insert(
+            name,
+            RequestPoolTelemetry {
+                stats: Arc::clone(&stats),
+                jobs: Arc::downgrade(&jobs),
+                queue_capacity: queue_capacity as u32,
+            },
+        );
+        (
+            Self {
+                name,
+                jobs,
+                stats,
+                lazy_workers: None,
+                deferred_count: Arc::new(AtomicUsize::new(0)),
+                deferred_bytes: Arc::new(AtomicUsize::new(0)),
+            },
+            receiver,
+        )
+    }
+
+    fn start_workers(&self, receiver: Receiver<PoolJob>, workers: usize) {
+        let mut started_workers = 0;
+        let name = self.name;
         for index in 0..workers {
             let receiver = receiver.clone();
-            let pool_name = name.to_owned();
+            let pool_stats = Arc::clone(&self.stats);
             let worker_name = format!("goddard-daemon-{name}-{index}");
             if let Err(error) = std::thread::Builder::new()
                 .name(worker_name.clone())
                 .spawn(move || {
+                    let phases = PhaseCapture::default();
                     while let Ok(job) = receiver.recv() {
+                        let started = Instant::now();
+                        let submission = job.submission.expect("submitted jobs have timing");
+                        let admitted = job.admitted.expect("queued jobs have admission time");
+                        let admission = admitted.duration_since(submission.started);
+                        let queuing = started.duration_since(admitted);
+                        let admission_ms = admission.as_millis() as u64;
+                        let queue_ms = queuing.as_millis() as u64;
                         {
-                            let mut pools = request_pools().lock();
-                            let stats = &mut pools
-                                .get_mut(&pool_name)
-                                .expect("a pool registers itself at construction")
-                                .0;
+                            let mut stats = pool_stats.lock();
+                            stats.waiting.remove(&submission.sequence);
                             let command = stats.command(&job.label);
                             command.queued = command.queued.saturating_sub(1);
+                            command.queue_ms += queue_ms;
+                            command.max_queue_ms = command.max_queue_ms.max(queue_ms);
                             stats.running.push(RunningJob {
                                 worker: worker_name.clone(),
                                 label: job.label.clone(),
-                                started: Instant::now(),
+                                started,
+                                sequence: submission.sequence,
+                                admission_ms,
+                                queue_ms,
+                                phases: phases.clone(),
                                 outlier_logged: false,
                             });
                         }
-                        let started = Instant::now();
-                        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                            job.run,
-                        ))
-                        .is_err();
-                        let run_ms = started.elapsed().as_millis() as u64;
+                        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            phases.run(job.run)
+                        }))
+                        .unwrap_or(RequestTimingOutcome::Panicked);
+                        let run = started.elapsed();
+                        let run_ms = run.as_millis() as u64;
+                        let slow = (admission + queuing + run >= SLOW_REQUEST
+                            || outcome == RequestTimingOutcome::Panicked)
+                            .then(|| RequestTimingSample {
+                                sequence: submission.sequence,
+                                operation: job.label.clone(),
+                                at_ms: timestamp_ms(),
+                                admission_ms,
+                                queue_ms,
+                                worker_ms: run_ms,
+                                phase: None,
+                                phase_ms: None,
+                                completed_phases_ms: phases.take_completed(),
+                                outcome: Some(outcome),
+                            });
                         {
-                            let mut pools = request_pools().lock();
-                            let stats = &mut pools
-                                .get_mut(&pool_name)
-                                .expect("a pool registers itself at construction")
-                                .0;
+                            let mut stats = pool_stats.lock();
                             stats.running.retain(|job| job.worker != worker_name);
                             let command = stats.command(&job.label);
                             command.completed += 1;
                             command.run_ms += run_ms;
                             command.max_run_ms = command.max_run_ms.max(run_ms);
+                            if let Some(slow) = slow {
+                                stats.record_slow(slow);
+                            }
                         }
-                        if panicked {
+                        if outcome == RequestTimingOutcome::Panicked {
                             eprintln!(
                                 "daemon {worker_name} request worker recovered from a panic"
                             );
                         }
                         if run_ms >= OUTLIER_JOB_RUN.as_millis() as u64 {
                             eprintln!(
-                                "goddard-daemon: {pool_name} request `{}` held a worker for {run_ms}ms",
+                                "goddard-daemon: {name} request `{}` held a worker for {run_ms}ms",
                                 job.label
                             );
                         }
@@ -246,59 +465,495 @@ impl IndependentRequestPool {
                 })
             {
                 eprintln!("could not start daemon request worker: {error}");
+            } else {
+                started_workers += 1;
             }
         }
-        request_pools()
-            .lock()
-            .insert(name.to_owned(), (RequestPoolStats::default(), jobs.clone()));
-        Self {
-            name: name.to_owned(),
-            jobs,
+        self.stats.lock().workers = started_workers;
+    }
+
+    fn start_lazy_workers(&self) {
+        if let Some(lazy) = &self.lazy_workers {
+            lazy.started.get_or_init(|| {
+                let receiver = lazy.receiver.lock().take().expect("new pool has a receiver");
+                self.start_workers(receiver, lazy.count);
+            });
         }
     }
 
-    fn submit(&self, job: PoolJob) -> Result<(), crossbeam_channel::SendTimeoutError<PoolJob>> {
+    fn submit(&self, mut job: PoolJob) -> Result<(), crossbeam_channel::SendTimeoutError<PoolJob>> {
         let label = job.label.clone();
-        {
-            let mut pools = request_pools().lock();
-            let stats = &mut pools
-                .get_mut(&self.name)
-                .expect("a pool registers itself at construction")
-                .0;
-            stats.submits += 1;
-            let command = stats.command(&label);
-            command.submits += 1;
-            // Counted before the send so a worker that drains the job in
-            // the meantime still balances the pickup decrement.
-            command.queued += 1;
-        }
-        let started = Instant::now();
-        let result = self.jobs.send_timeout(job, POOL_SUBMIT_WAIT);
-        let wait_ms = started.elapsed().as_millis() as u64;
-        let mut pools = request_pools().lock();
-        let stats = &mut pools
-            .get_mut(&self.name)
-            .expect("a pool registers itself at construction")
-            .0;
-        // A sub-millisecond send found queue room without blocking; only
-        // longer waits reflect real contention.
+        let submission = self.record_submission_start(&mut job);
+        // Reserve a send slot before stamping admission. A blocking send
+        // would otherwise count capacity wait as execution-queue time.
+        let mut select = crossbeam_channel::Select::new();
+        select.send(&self.jobs);
+        let result = match select.select_deadline(submission.started + POOL_SUBMIT_WAIT) {
+            Ok(slot) => {
+                job.admitted = Some(Instant::now());
+                slot.send(&self.jobs, job)
+                    .map_err(|error| crossbeam_channel::SendTimeoutError::Disconnected(error.0))
+            }
+            Err(_) => Err(crossbeam_channel::SendTimeoutError::Timeout(job)),
+        };
+        let outcome = match &result {
+            Ok(()) => None,
+            Err(crossbeam_channel::SendTimeoutError::Timeout(_)) => {
+                Some(RequestTimingOutcome::AdmissionBusy)
+            }
+            Err(crossbeam_channel::SendTimeoutError::Disconnected(_)) => {
+                Some(RequestTimingOutcome::WorkersUnavailable)
+            }
+        };
+        self.record_submission_result(&label, submission, outcome);
+        result
+    }
+
+    #[cfg(test)]
+    fn try_submit(&self, mut job: PoolJob) -> Result<(), crossbeam_channel::TrySendError<PoolJob>> {
+        let label = job.label.clone();
+        let submission = self.record_submission_start(&mut job);
+        let result = self.try_admit(job);
+        let outcome = match &result {
+            Ok(()) => None,
+            Err(crossbeam_channel::TrySendError::Full(_)) => {
+                Some(RequestTimingOutcome::AdmissionBusy)
+            }
+            Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
+                Some(RequestTimingOutcome::WorkersUnavailable)
+            }
+        };
+        self.record_submission_result(&label, submission, outcome);
+        result
+    }
+
+    fn try_admit(&self, mut job: PoolJob) -> Result<(), crossbeam_channel::TrySendError<PoolJob>> {
+        job.admitted = Some(Instant::now());
+        self.jobs.try_send(job)
+    }
+
+    fn record_submission_start(&self, job: &mut PoolJob) -> PoolSubmission {
+        let mut stats = self.stats.lock();
+        stats.submits += 1;
+        let submission = PoolSubmission {
+            sequence: stats.submits,
+            started: Instant::now(),
+        };
+        let command = stats.command(&job.label);
+        command.submits += 1;
+        // Count before sending so a worker that receives immediately can
+        // balance the pickup decrement.
+        command.queued += 1;
+        stats
+            .waiting
+            .insert(submission.sequence, submission.started);
+        job.submission = Some(submission);
+        drop(stats);
+        // Start optional workers inside the first submission's admission time.
+        // Every submitting connection waits for the same one-time startup.
+        self.start_lazy_workers();
+        submission
+    }
+
+    fn record_submission_result(
+        &self,
+        label: &str,
+        submission: PoolSubmission,
+        outcome: Option<RequestTimingOutcome>,
+    ) {
+        let wait_ms = submission.started.elapsed().as_millis() as u64;
+        let mut stats = self.stats.lock();
+        // Sub-millisecond admission found queue capacity without observable
+        // waiting; longer admission time is accumulated for the sample.
         if wait_ms >= 1 {
             stats.waited += 1;
             stats.wait_ms += wait_ms;
             stats.max_wait_ms = stats.max_wait_ms.max(wait_ms);
         }
-        if result.is_err() {
+        if let Some(outcome) = outcome {
             stats.rejected += 1;
-            let command = stats.command(&label);
+            stats.waiting.remove(&submission.sequence);
+            let command = stats.command(label);
             command.queued = command.queued.saturating_sub(1);
             command.rejected += 1;
+            stats.record_slow(RequestTimingSample {
+                sequence: submission.sequence,
+                operation: label.to_owned(),
+                at_ms: timestamp_ms(),
+                admission_ms: wait_ms,
+                queue_ms: 0,
+                worker_ms: 0,
+                phase: None,
+                phase_ms: None,
+                completed_phases_ms: BTreeMap::new(),
+                outcome: Some(outcome),
+            });
         }
-        result
     }
 
-    #[cfg(test)]
-    fn try_submit(&self, job: PoolJob) -> Result<(), crossbeam_channel::TrySendError<PoolJob>> {
-        self.jobs.try_send(job)
+    fn reserve_deferred(&self, encoded_bytes: usize) -> Option<DeferredAdmissionSlot> {
+        self.deferred_count
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < POOL_DEFERRED_ADMISSIONS_PER_POOL).then_some(count + 1)
+            })
+            .ok()?;
+
+        let bytes_reserved = encoded_bytes <= POOL_DEFERRED_BYTES_PER_POOL
+            && self
+                .deferred_bytes
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |bytes| {
+                    bytes
+                        .checked_add(encoded_bytes)
+                        .filter(|next| *next <= POOL_DEFERRED_BYTES_PER_POOL)
+                })
+                .is_ok();
+        if !bytes_reserved {
+            self.deferred_count.fetch_sub(1, Ordering::AcqRel);
+            return None;
+        }
+
+        self.stats.lock().deferred += 1;
+        Some(DeferredAdmissionSlot {
+            stats: Arc::clone(&self.stats),
+            count: self.deferred_count.clone(),
+            bytes: self.deferred_bytes.clone(),
+            encoded_bytes,
+        })
+    }
+}
+
+struct DeferredAdmissionSlot {
+    stats: Arc<Mutex<RequestPoolStats>>,
+    count: Arc<AtomicUsize>,
+    bytes: Arc<AtomicUsize>,
+    encoded_bytes: usize,
+}
+
+impl Drop for DeferredAdmissionSlot {
+    fn drop(&mut self) {
+        self.count.fetch_sub(1, Ordering::AcqRel);
+        self.bytes.fetch_sub(self.encoded_bytes, Ordering::AcqRel);
+        let mut stats = self.stats.lock();
+        stats.deferred = stats.deferred.saturating_sub(1);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum RequestPoolKind {
+    Heavy = 0,
+    Control,
+    LongControl,
+    Health,
+    Navigation,
+    FileTree,
+    TaskSave,
+    Resource,
+    ResourceCleanup,
+    ArchiveSnapshot,
+    PullRequestLookup,
+    ProviderUsage,
+    ProviderProbe,
+    ResourceInventory,
+    WhistleStatus,
+    ProviderVersion,
+    UpstreamFetch,
+    ProjectFileIndex,
+    ProviderHistory,
+    SlashCatalog,
+    Evaluation,
+    WorktreeRemoval,
+    NotificationPoll,
+    ArchivePreview,
+    UsageHistory,
+    LandingControl,
+}
+
+impl RequestPoolKind {
+    const COUNT: usize = Self::LandingControl as usize + 1;
+
+    fn pool(self, dispatcher: &RequestDispatcher) -> &IndependentRequestPool {
+        match self {
+            Self::Heavy => &dispatcher.heavy_requests,
+            Self::Control => &dispatcher.control_requests,
+            Self::LongControl => &dispatcher.long_control_requests,
+            Self::Health => &dispatcher.health_requests,
+            Self::WhistleStatus => &dispatcher.whistle_status_requests,
+            Self::Navigation => &dispatcher.navigation_requests,
+            Self::LandingControl => &dispatcher.landing_controls,
+            Self::FileTree => &dispatcher.file_tree_requests,
+            Self::ProjectFileIndex => &dispatcher.project_file_indexes,
+            Self::TaskSave => &dispatcher.task_save_requests,
+            Self::Resource => &dispatcher.resource_requests,
+            Self::ResourceCleanup => &dispatcher.resource_cleanup_requests,
+            Self::ResourceInventory => &dispatcher.resource_inventory_requests,
+            Self::ArchiveSnapshot => &dispatcher.archive_snapshot_requests,
+            Self::ArchivePreview => &dispatcher.archive_previews,
+            Self::WorktreeRemoval => &dispatcher.worktree_removals,
+            Self::NotificationPoll => &dispatcher.notification_polls,
+            Self::PullRequestLookup => &dispatcher.pull_request_lookups,
+            Self::UpstreamFetch => &dispatcher.upstream_fetches,
+            Self::ProviderUsage => &dispatcher.provider_usage,
+            Self::UsageHistory => &dispatcher.usage_history,
+            Self::ProviderProbe => &dispatcher.provider_probes,
+            Self::ProviderVersion => &dispatcher.provider_versions,
+            Self::ProviderHistory => &dispatcher.provider_history_refreshes,
+            Self::SlashCatalog => &dispatcher.slash_catalogs,
+            Self::Evaluation => &dispatcher.evaluations,
+        }
+    }
+
+    const fn index(self) -> usize {
+        self as usize
+    }
+
+    fn busy_message(self) -> &'static str {
+        match self {
+            Self::Heavy => "daemon is busy with subprocess-heavy work; retry shortly",
+            Self::Resource => "daemon is busy processing resource reservations; retry shortly",
+            Self::ResourceCleanup => {
+                "daemon is busy releasing resource reservations; retry shortly"
+            }
+            _ => "daemon is busy processing requests; retry shortly",
+        }
+    }
+
+    fn unavailable_message(self) -> &'static str {
+        match self {
+            Self::Heavy => "daemon subprocess request workers are unavailable",
+            _ => "daemon request workers are unavailable",
+        }
+    }
+}
+
+struct PendingPoolAdmission {
+    pool: RequestPoolKind,
+    job: Option<PoolJob>,
+    request_id: Uuid,
+    session_id: Uuid,
+    deadline: Instant,
+    slot: DeferredAdmissionSlot,
+}
+
+#[derive(Default)]
+struct ConnectionDispatchState {
+    pending: VecDeque<PendingPoolAdmission>,
+    responses: VecDeque<ServerMessage>,
+}
+
+impl ConnectionDispatchState {
+    fn has_pending_pool(&self, pool: RequestPoolKind) -> bool {
+        self.pending.iter().any(|pending| pending.pool == pool)
+    }
+
+    fn submit_or_defer(
+        &mut self,
+        kind: RequestPoolKind,
+        pool: &IndependentRequestPool,
+        mut job: PoolJob,
+        request_id: Uuid,
+        session_id: Uuid,
+        encoded_bytes: usize,
+    ) -> Result<(), RpcError> {
+        let label = job.label.clone();
+        let submission = pool.record_submission_start(&mut job);
+
+        if self.has_pending_pool(kind) {
+            return self.defer(
+                kind,
+                pool,
+                job,
+                request_id,
+                session_id,
+                encoded_bytes,
+                submission,
+            );
+        }
+
+        match pool.try_admit(job) {
+            Ok(()) => {
+                pool.record_submission_result(&label, submission, None);
+                Ok(())
+            }
+            Err(crossbeam_channel::TrySendError::Full(job)) => self.defer(
+                kind,
+                pool,
+                job,
+                request_id,
+                session_id,
+                encoded_bytes,
+                submission,
+            ),
+            Err(crossbeam_channel::TrySendError::Disconnected(_job)) => {
+                pool.record_submission_result(
+                    &label,
+                    submission,
+                    Some(RequestTimingOutcome::WorkersUnavailable),
+                );
+                Err(RpcError::from(anyhow::anyhow!(kind.unavailable_message())))
+            }
+        }
+    }
+
+    fn defer(
+        &mut self,
+        kind: RequestPoolKind,
+        pool: &IndependentRequestPool,
+        job: PoolJob,
+        request_id: Uuid,
+        session_id: Uuid,
+        encoded_bytes: usize,
+        submission: PoolSubmission,
+    ) -> Result<(), RpcError> {
+        let label = job.label.clone();
+        let Some(slot) = pool.reserve_deferred(encoded_bytes) else {
+            pool.record_submission_result(
+                &label,
+                submission,
+                Some(RequestTimingOutcome::AdmissionBusy),
+            );
+            return Err(RpcError::admission_busy(kind.busy_message()));
+        };
+        self.pending.push_back(PendingPoolAdmission {
+            pool: kind,
+            job: Some(job),
+            request_id,
+            session_id,
+            deadline: submission.started + POOL_SUBMIT_WAIT,
+            slot,
+        });
+        Ok(())
+    }
+
+    fn queue_error(
+        &mut self,
+        request_id: Uuid,
+        session_id: Uuid,
+        hub: &Arc<Hub>,
+        error: RpcError,
+    ) -> bool {
+        let response = dispatch_error_message(request_id, session_id, hub, error);
+        let Some(response) = response else {
+            return true;
+        };
+        if self.responses.len() >= MAX_PENDING_ADMISSION_ERRORS {
+            return false;
+        }
+        self.responses.push_back(response);
+        true
+    }
+
+    fn retry_pending(
+        &mut self,
+        dispatcher: &RequestDispatcher,
+        hub: &Arc<Hub>,
+        deliver_errors: bool,
+    ) -> bool {
+        let attempts = self.pending.len();
+        let mut blocked = [false; RequestPoolKind::COUNT];
+        let mut can_continue = true;
+
+        for remaining in (1..=attempts).rev() {
+            if deliver_errors && self.responses.len() >= MAX_PENDING_ADMISSION_ERRORS {
+                // The unvisited entries precede the blocked entries we already
+                // moved to the back. Restore their order before yielding.
+                self.pending.rotate_left(remaining);
+                break;
+            }
+            let Some(mut pending) = self.pending.pop_front() else {
+                break;
+            };
+            if !can_continue {
+                self.pending.push_back(pending);
+                continue;
+            }
+
+            let pool = pending.pool.pool(dispatcher);
+            let job = pending
+                .job
+                .as_ref()
+                .expect("pending admission owns a job until accepted");
+            let label = job.label.clone();
+            let submission = job.submission.expect("pending jobs have a submission time");
+            if Instant::now() >= pending.deadline {
+                pool.record_submission_result(
+                    &label,
+                    submission,
+                    Some(RequestTimingOutcome::AdmissionBusy),
+                );
+                drop(pending.slot);
+                if deliver_errors {
+                    can_continue = self.queue_error(
+                        pending.request_id,
+                        pending.session_id,
+                        hub,
+                        RpcError::admission_busy(pending.pool.busy_message()),
+                    );
+                } else {
+                    let _ = dispatch_error_message(
+                        pending.request_id,
+                        pending.session_id,
+                        hub,
+                        RpcError::admission_busy(pending.pool.busy_message()),
+                    );
+                }
+                continue;
+            }
+
+            if blocked[pending.pool.index()] {
+                self.pending.push_back(pending);
+                continue;
+            }
+
+            let job = pending
+                .job
+                .take()
+                .expect("pending admission owns a job until accepted");
+            match pool.try_admit(job) {
+                Ok(()) => {
+                    pool.record_submission_result(&label, submission, None);
+                    drop(pending.slot);
+                }
+                Err(crossbeam_channel::TrySendError::Full(job)) => {
+                    pending.job = Some(job);
+                    blocked[pending.pool.index()] = true;
+                    self.pending.push_back(pending);
+                }
+                Err(crossbeam_channel::TrySendError::Disconnected(_job)) => {
+                    pool.record_submission_result(
+                        &label,
+                        submission,
+                        Some(RequestTimingOutcome::WorkersUnavailable),
+                    );
+                    drop(pending.slot);
+                    if deliver_errors {
+                        can_continue = self.queue_error(
+                            pending.request_id,
+                            pending.session_id,
+                            hub,
+                            RpcError::from(anyhow::anyhow!(pending.pool.unavailable_message())),
+                        );
+                    } else {
+                        let _ = dispatch_error_message(
+                            pending.request_id,
+                            pending.session_id,
+                            hub,
+                            RpcError::from(anyhow::anyhow!(pending.pool.unavailable_message())),
+                        );
+                    }
+                }
+            }
+        }
+
+        can_continue
+    }
+
+    fn finish_after_disconnect(&mut self, dispatcher: &RequestDispatcher, hub: &Arc<Hub>) {
+        while !self.pending.is_empty() {
+            self.retry_pending(dispatcher, hub, false);
+            if !self.pending.is_empty() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
     }
 }
 const MAX_REPLAY_EVENTS_PER_SESSION: usize = 2048;
@@ -341,7 +996,93 @@ impl Drop for ConnectionPermit {
     }
 }
 
+/// Cancellation of one executing mailbox request. The binding captures the
+/// validated driver owner; it must only enqueue a signal, never wait for I/O or
+/// mutate lifecycle state. Cleanup and replies still run in mailbox order.
+#[derive(Default)]
+pub struct RuntimeCancellation {
+    cancelled: AtomicBool,
+    interrupt: Mutex<Option<RuntimeInterrupt>>,
+    operation_settled: AtomicBool,
+    signalled_operation: Option<Arc<RuntimeCancellation>>,
+}
+
+struct RuntimeInterrupt {
+    runtime_id: Uuid,
+    signal: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl RuntimeCancellation {
+    pub fn bind_runtime(&self, runtime_id: Uuid, signal: impl Fn() + Send + Sync + 'static) {
+        let mut interrupt = self.interrupt.lock();
+        debug_assert!(interrupt.is_none(), "one request binds one driver owner");
+        *interrupt = Some(RuntimeInterrupt {
+            runtime_id,
+            signal: Arc::new(signal),
+        });
+    }
+
+    /// Serialize only the final nonblocking provider enqueue with Stop.
+    /// Preparation and synchronous provider waits must stay outside this gate.
+    pub fn deliver<T>(&self, enqueue: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let _interrupt = self.interrupt.lock();
+        self.check()?;
+        enqueue()
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    /// Called only after this operation has reconciled its result and cleanup.
+    /// The queued Stop may then succeed even if that exact runtime retired.
+    pub fn settle_operation(&self) {
+        // Record completion even when Stop arrives in the final interval
+        // before the mailbox releases this active request.
+        self.operation_settled.store(true, Ordering::Release);
+    }
+
+    pub fn signalled_operation_settled(&self) -> bool {
+        self.signalled_operation
+            .as_ref()
+            .is_some_and(|operation| operation.operation_settled.load(Ordering::Acquire))
+    }
+
+    fn check(&self) -> anyhow::Result<()> {
+        if self.is_cancelled() {
+            Err(waku_drivers::driver::EnqueueStopped.into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn signal(&self, runtime_id: Uuid) -> bool {
+        let signal = {
+            let interrupt = self.interrupt.lock();
+            let Some(interrupt) = interrupt.as_ref() else {
+                return false;
+            };
+            if interrupt.runtime_id != runtime_id {
+                return false;
+            }
+            self.cancelled.store(true, Ordering::Release);
+            interrupt.signal.clone()
+        };
+        signal();
+        true
+    }
+}
+
 pub trait Backend: Send + Sync + 'static {
+    /// Prepare a worktree claim on the checkpoint admission thread before
+    /// handing the capture to a worker.
+    fn prepare_checkpoint(
+        self: Arc<Self>,
+        _request: &Request,
+    ) -> Option<anyhow::Result<CheckpointWait>> {
+        None
+    }
+
     /// Resolve a scoped agent credential to the Waku task that owns it. The
     /// default answers for backends without an agent surface.
     fn authenticate_agent(&self, token: &str) -> Option<Uuid> {
@@ -399,6 +1140,26 @@ pub trait Backend: Send + Sync + 'static {
         events: EventSink,
         agent: Option<Uuid>,
     ) -> anyhow::Result<ResponsePayload>;
+
+    fn handle_with_cancellation(
+        &self,
+        request: Request,
+        events: EventSink,
+        agent: Option<Uuid>,
+        _cancellation: &RuntimeCancellation,
+    ) -> anyhow::Result<ResponsePayload> {
+        self.handle(request, events, agent)
+    }
+
+    /// Unsupported backends refuse owner-requested idle shutdown by default.
+    fn prepare_idle_shutdown(&self, _owner: Uuid, _request: Uuid) -> Option<Uuid> {
+        None
+    }
+    fn commit_idle_shutdown(&self, _owner: Uuid, _fence: Uuid, _signal: &dyn Fn()) -> bool {
+        false
+    }
+    fn release_idle_shutdown(&self, _owner: Uuid, _fence: Uuid) {}
+    fn disconnect_idle_shutdown(&self, _owner: Uuid) {}
 
     fn shutdown(&self) {}
 
@@ -470,6 +1231,122 @@ impl waku_exec::terminal::TerminalEventSink for EventSink {
 }
 
 impl EventSink {
+    /// Queue invalidations are private to the connection that inspected it.
+    pub fn landing_queue_changed(&self, queue_id: Uuid, revision: u64) -> bool {
+        let mut state = self.hub.state.lock();
+        let Some(subscriber) = state.subscribers.get(&self.source_subscriber_id) else {
+            return false;
+        };
+        if subscriber.session_filter.is_some() {
+            return false;
+        }
+        if subscriber
+            .messages
+            .try_send(ServerMessage::LandingQueueChanged { queue_id, revision })
+            .is_ok()
+        {
+            return true;
+        }
+        let _ = subscriber.kicked.try_send(());
+        state.subscribers.remove(&self.source_subscriber_id);
+        false
+    }
+    /// Change only the requesting connection's observation, never the runtime.
+    pub fn set_task_view(
+        &self,
+        detail: bool,
+        generation: u64,
+        payloads: waku_protocol::transcript::TaskViewPayloadInterest,
+    ) -> bool {
+        let mut state = self.hub.state.lock();
+        if let Some(subscriber) = state.subscribers.get_mut(&self.source_subscriber_id) {
+            let views = subscriber.task_views.get_or_insert_with(Default::default);
+            if !self.session_id.is_nil() {
+                if views
+                    .get(&self.session_id)
+                    .is_some_and(|(current, ..)| *current >= generation)
+                {
+                    return false;
+                }
+                views.insert(self.session_id, (generation, detail, payloads));
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Existing desktop completion orchestration needs one coherent final
+    /// projection. Only explicit control attachments need that one-shot copy.
+    pub fn needs_settlement_snapshot(&self) -> bool {
+        self.hub
+            .state
+            .lock()
+            .subscribers
+            .values()
+            .any(|subscriber| {
+                subscriber
+                    .task_views
+                    .as_ref()
+                    .and_then(|views| views.get(&self.session_id))
+                    .is_some_and(|(_, detail, _)| !detail)
+            })
+    }
+
+    pub fn restore_task_attention(&self) {
+        let events = self
+            .hub
+            .state
+            .lock()
+            .task_attention
+            .get(&self.session_id)
+            .map(|attention| attention.snapshot())
+            .unwrap_or_default();
+        for event in events {
+            self.send_to(self.source_subscriber_id, event);
+        }
+    }
+
+    pub fn restore_task_output(&self) -> anyhow::Result<()> {
+        let items = self
+            .hub
+            .state
+            .lock()
+            .task_output
+            .get(&self.session_id)
+            .map(|output| output.snapshot())
+            .unwrap_or_default();
+        for item in items {
+            self.send_to(
+                self.source_subscriber_id,
+                waku_protocol::event_to_wire(waku_protocol::model::DriverEvent::BackgroundWork(
+                    waku_protocol::model::BackgroundWorkEvent::Upsert(item),
+                ))?,
+            );
+        }
+        Ok(())
+    }
+
+    /// Only the requesting connection can withdraw its interest in a refresh.
+    pub fn observes_task_detail(&self) -> bool {
+        self.hub
+            .state
+            .lock()
+            .subscribers
+            .get(&self.source_subscriber_id)
+            .and_then(|subscriber| subscriber.task_views.as_ref())
+            .and_then(|views| views.get(&self.session_id))
+            .is_some_and(|(_, detail, _)| *detail)
+    }
+
+    pub fn task_views_enabled(&self) -> bool {
+        self.hub
+            .state
+            .lock()
+            .subscribers
+            .get(&self.source_subscriber_id)
+            .is_some_and(|subscriber| subscriber.task_views.is_some())
+    }
+
     pub fn send(&self, event: WireDriverEvent) -> anyhow::Result<()> {
         self.hub.emit(self.session_id, self.runtime_id, event, true);
         Ok(())
@@ -498,12 +1375,34 @@ impl EventSink {
             .broadcast_speech(request_id, parts, Some(self.source_subscriber_id))
     }
 
+    /// Ask connected desktop clients to open a task's terminal tab.
+    pub fn task_terminal_requested(&self, session_id: Uuid) {
+        let mut state = self.hub.state.lock();
+        Hub::broadcast(
+            &mut state,
+            &ServerMessage::TaskTerminalRequested { session_id },
+            Some(self.source_subscriber_id),
+        );
+    }
+
     /// Ask connected desktop clients to preview a validated task wireframe.
     pub fn wireframe_preview_requested(&self, session_id: Uuid, path: String) {
         let mut state = self.hub.state.lock();
         Hub::broadcast(
             &mut state,
             &ServerMessage::WireframePreviewRequested { session_id, path },
+            None,
+        );
+    }
+
+    pub fn wireframe_comments_changed(&self, session_id: Uuid, document: String) {
+        let mut state = self.hub.state.lock();
+        Hub::broadcast(
+            &mut state,
+            &ServerMessage::WireframeCommentsChanged {
+                session_id,
+                document,
+            },
             None,
         );
     }
@@ -623,9 +1522,15 @@ impl EventSink {
     /// does, so a teardown path can assert what it broadcast.
     #[cfg(any(test, feature = "test-support"))]
     pub fn tapped_events(&self) -> Receiver<ServerMessage> {
+        self.tapped_connection().1
+    }
+
+    /// An authenticated client attribution for transport-boundary tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn tapped_connection(&self) -> (Self, Receiver<ServerMessage>) {
         let (messages, events) = unbounded();
-        self.hub.subscribe(&[], Subscriber::new(messages).0);
-        events
+        let id = self.hub.subscribe(&[], Subscriber::new(messages).0);
+        (self.clone().with_source_subscriber(id), events)
     }
 
     /// Replay depth retained for `session_id` — tests assert a dead
@@ -646,23 +1551,36 @@ impl EventSink {
 /// One connected client's delivery state.
 struct Subscriber {
     messages: Sender<ServerMessage>,
-    /// Signalled when the subscriber falls too far behind and is dropped from
-    /// the hub. The connection polls it and closes, letting the client
-    /// reconnect and resume from its last replayed cursor.
+    /// Signalled when an event or reply queue overflows. The connection
+    /// closes so the client can reconnect and resume from its replay cursor.
     kicked: Sender<()>,
     /// When set, only `Event`s for this session reach the subscriber —
     /// friend session feeds subscribe to one session, not the journal.
     session_filter: Option<Uuid>,
+    /// None preserves legacy broadcast delivery. Some opts this connection
+    /// into explicit transcript interests; control events remain global.
+    /// Each entry is (interest generation, detail, payload interest).
+    task_views: Option<
+        HashMap<
+            Uuid,
+            (
+                u64,
+                bool,
+                waku_protocol::transcript::TaskViewPayloadInterest,
+            ),
+        >,
+    >,
 }
 
 impl Subscriber {
     fn new(messages: Sender<ServerMessage>) -> (Self, Receiver<()>) {
-        let (kicked, kicked_rx) = unbounded();
+        let (kicked, kicked_rx) = bounded(1);
         (
             Self {
                 messages,
                 kicked,
                 session_filter: None,
+                task_views: None,
             },
             kicked_rx,
         )
@@ -680,13 +1598,26 @@ impl Subscriber {
             Some(session_id) => {
                 matches!(message, ServerMessage::Event(event) if event.session_id == session_id)
             }
-            None => true,
+            None => match message {
+                ServerMessage::Event(event) if event.event.is_task_detail() => {
+                    self.task_views.as_ref().is_none_or(|views| {
+                        views
+                            .get(&event.session_id)
+                            .is_some_and(|(_, detail, _)| *detail)
+                    })
+                }
+                _ => true,
+            },
         }
     }
 }
 
 #[derive(Default)]
 struct HubState {
+    /// Borrowed friend feeds have their own watch lifecycle and snapshots.
+    external_sessions: std::collections::HashSet<Uuid>,
+    task_attention: HashMap<Uuid, crate::task_views::TaskAttention>,
+    task_output: HashMap<Uuid, crate::task_views::TaskOutput>,
     next_subscriber_id: u64,
     task_state_revision: u64,
     subscribers: HashMap<u64, Subscriber>,
@@ -721,6 +1652,10 @@ impl From<&Project> for ProjectCatalogEntry {
     }
 }
 
+/// The save-time diff key for the task catalog: the fields another
+/// client's task list renders. Sidebar grouping stamps — archived, pinned,
+/// dormant — must stay here: a save that only flips one still has to bump
+/// the revision or the other client never reloads.
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct SessionCatalogEntry {
     title: String,
@@ -732,6 +1667,10 @@ struct SessionCatalogEntry {
     status: SessionStatus,
     created_at: u64,
     last_reply_at: Option<u64>,
+    archived_at: Option<u64>,
+    pinned_at: Option<u64>,
+    dormant_at: Option<u64>,
+    dormant_exempt_until: Option<u64>,
 }
 
 impl From<&AgentSession> for SessionCatalogEntry {
@@ -746,6 +1685,10 @@ impl From<&AgentSession> for SessionCatalogEntry {
             status: session.status,
             created_at: session.created_at,
             last_reply_at: session.last_reply_at,
+            archived_at: session.archived_at,
+            pinned_at: session.pinned_at,
+            dormant_at: session.dormant_at,
+            dormant_exempt_until: session.dormant_exempt_until,
         }
     }
 }
@@ -784,18 +1727,89 @@ impl Drop for SessionStream {
     }
 }
 
+/// Sends completed RPCs to one connection without holding a daemon worker
+/// behind its socket writer. The handler caches each response before delivery.
+#[derive(Clone)]
+struct RequestReplies {
+    messages: Sender<ServerMessage>,
+    kicked: Sender<()>,
+}
+
+impl RequestReplies {
+    fn send(&self, message: ServerMessage) {
+        if matches!(
+            self.messages.try_send(message),
+            Err(crossbeam_channel::TrySendError::Full(_))
+        ) {
+            let _ = self.kicked.try_send(());
+        }
+    }
+
+    #[cfg(test)]
+    fn detached(messages: Sender<ServerMessage>) -> Self {
+        Self {
+            messages,
+            kicked: bounded(1).0,
+        }
+    }
+}
+
 struct DispatchedRequest {
     request: Request,
-    outgoing: Sender<ServerMessage>,
+    outgoing: RequestReplies,
     source_subscriber_id: u64,
     /// `Some` when the sending connection authenticated with a scoped agent
     /// credential; the id names the Waku task that credential belongs to.
     agent: Option<Uuid>,
+    signalled_operation: Option<Arc<RuntimeCancellation>>,
+    queued_bytes: Option<RuntimeQueueBytes>,
 }
 
 struct RuntimeMailbox {
     id: Uuid,
     sender: Sender<DispatchedRequest>,
+    runtime: Option<RuntimeMailboxState>,
+}
+
+struct RuntimeMailboxState {
+    active: Arc<Mutex<Option<Arc<RuntimeCancellation>>>>,
+    queued_bytes: Arc<AtomicUsize>,
+}
+
+struct RuntimeQueueBytes {
+    mailbox: Arc<AtomicUsize>,
+    total: Arc<AtomicUsize>,
+    bytes: usize,
+}
+
+impl RuntimeQueueBytes {
+    // All producers reserve under the runtime mailbox registry lock. Workers
+    // can only decrease these counters while a producer holds that lock.
+    fn reserve(
+        mailbox: &Arc<AtomicUsize>,
+        total: &Arc<AtomicUsize>,
+        bytes: usize,
+    ) -> Option<Self> {
+        if bytes > RUNTIME_MAILBOX_BYTES.saturating_sub(mailbox.load(Ordering::Acquire))
+            || bytes > RUNTIME_TOTAL_QUEUED_BYTES.saturating_sub(total.load(Ordering::Acquire))
+        {
+            return None;
+        }
+        mailbox.fetch_add(bytes, Ordering::AcqRel);
+        total.fetch_add(bytes, Ordering::AcqRel);
+        Some(Self {
+            mailbox: mailbox.clone(),
+            total: total.clone(),
+            bytes,
+        })
+    }
+}
+
+impl Drop for RuntimeQueueBytes {
+    fn drop(&mut self) {
+        self.mailbox.fetch_sub(self.bytes, Ordering::AcqRel);
+        self.total.fetch_sub(self.bytes, Ordering::AcqRel);
+    }
 }
 
 struct RequestDispatcher {
@@ -806,11 +1820,36 @@ struct RequestDispatcher {
     /// lifecycle order across desktop and web clients without serializing
     /// unrelated sessions or read-only requests.
     runtime_mailboxes: Arc<Mutex<HashMap<Uuid, RuntimeMailbox>>>,
+    runtime_queued_bytes: Arc<AtomicUsize>,
     computer_use_mailboxes: Arc<Mutex<HashMap<Uuid, RuntimeMailbox>>>,
     heavy_requests: IndependentRequestPool,
+    checkpoint_starts: CheckpointQueue,
     control_requests: IndependentRequestPool,
+    long_control_requests: IndependentRequestPool,
     health_requests: IndependentRequestPool,
+    whistle_status_requests: IndependentRequestPool,
     navigation_requests: IndependentRequestPool,
+    landing_controls: IndependentRequestPool,
+    file_tree_requests: IndependentRequestPool,
+    project_file_indexes: IndependentRequestPool,
+    task_save_requests: IndependentRequestPool,
+    resource_requests: IndependentRequestPool,
+    resource_cleanup_requests: IndependentRequestPool,
+    resource_inventory_requests: IndependentRequestPool,
+    archive_snapshot_requests: IndependentRequestPool,
+    archive_previews: IndependentRequestPool,
+    worktree_removals: IndependentRequestPool,
+    turn_checkpoints: CheckpointQueue,
+    notification_polls: IndependentRequestPool,
+    pull_request_lookups: IndependentRequestPool,
+    upstream_fetches: IndependentRequestPool,
+    provider_usage: IndependentRequestPool,
+    usage_history: IndependentRequestPool,
+    provider_probes: IndependentRequestPool,
+    provider_versions: IndependentRequestPool,
+    provider_history_refreshes: IndependentRequestPool,
+    slash_catalogs: IndependentRequestPool,
+    evaluations: IndependentRequestPool,
     /// The runtime-controlled non-loopback listener, installed by `serve`
     /// once this dispatcher is shared so an exposure request arriving on
     /// any listener can rebind it.
@@ -849,7 +1888,25 @@ impl Hub {
 
     fn begin_runtime(&self, session_id: Uuid, runtime_id: Uuid) {
         let mut state = self.state.lock();
+        if let Some(previous) = state.active_runtimes.get(&session_id).copied() {
+            if previous == runtime_id {
+                return;
+            }
+            // Start can race the old runtime's CloseSession. Tell its
+            // clients to release their handles before switching routing;
+            // an exit emitted by the old forwarder afterwards is stale.
+            self.emit_locked(
+                &mut state,
+                session_id,
+                previous,
+                WireDriverEvent::new("processExited", serde_json::Value::Null),
+                false,
+            );
+        }
         state.active_runtimes.insert(session_id, runtime_id);
+        state.external_sessions.remove(&session_id);
+        state.task_output.remove(&session_id);
+        state.task_attention.remove(&session_id);
         state
             .next_sequences
             .retain(|(candidate, _), _| *candidate != session_id);
@@ -866,6 +1923,14 @@ impl Hub {
             return;
         }
         state.active_runtimes.remove(&session_id);
+        for subscriber in state.subscribers.values_mut() {
+            if let Some(views) = &mut subscriber.task_views {
+                views.remove(&session_id);
+            }
+        }
+        state.external_sessions.remove(&session_id);
+        state.task_output.remove(&session_id);
+        state.task_attention.remove(&session_id);
         state
             .next_sequences
             .retain(|(candidate, _), _| *candidate != session_id);
@@ -876,8 +1941,31 @@ impl Hub {
 
     fn emit(&self, session_id: Uuid, runtime_id: Uuid, event: WireDriverEvent, replayable: bool) {
         let mut state = self.state.lock();
+        self.emit_locked(&mut state, session_id, runtime_id, event, replayable);
+    }
+
+    fn emit_locked(
+        &self,
+        state: &mut HubState,
+        session_id: Uuid,
+        runtime_id: Uuid,
+        event: WireDriverEvent,
+        replayable: bool,
+    ) {
         if state.active_runtimes.get(&session_id) != Some(&runtime_id) {
             return;
+        }
+        state
+            .task_attention
+            .entry(session_id)
+            .or_default()
+            .apply(&event);
+        if event.kind == "backgroundWork" {
+            state
+                .task_output
+                .entry(session_id)
+                .or_default()
+                .apply(&event);
         }
         let sequence = state
             .next_sequences
@@ -893,16 +1981,22 @@ impl Hub {
         };
         if replayable {
             let journal = state.journal.entry((session_id, runtime_id)).or_default();
-            journal.push_back(event.clone());
+            journal.push_back(SequencedEvent {
+                session_id: event.session_id,
+                runtime_id: event.runtime_id,
+                epoch: event.epoch,
+                sequence: event.sequence,
+                event: crate::task_views::without_settlement_snapshot(&event.event),
+            });
             while journal.len() > MAX_REPLAY_EVENTS_PER_SESSION {
                 journal.pop_front();
             }
         }
         let message = ServerMessage::Event(event);
         if let Some(&owner) = state.terminal_owners.get(&session_id) {
-            Self::deliver(&mut state, owner, &message);
+            Self::deliver(state, owner, &message);
         } else {
-            Self::broadcast(&mut state, &message, None);
+            Self::broadcast(state, &message, None);
         }
     }
 
@@ -957,7 +2051,7 @@ impl Hub {
             state
                 .terminal_owners
                 .retain(|_, owner| *owner != subscriber_id);
-            let _ = kicked.send(());
+            let _ = kicked.try_send(());
         }
     }
 
@@ -1059,12 +2153,67 @@ impl Hub {
     /// replay cursors, so no event stream is lost permanently.
     fn broadcast(state: &mut HubState, message: &ServerMessage, skip: Option<u64>) {
         let mut overwhelmed = Vec::new();
+        let external = matches!(message, ServerMessage::Event(event) if state.external_sessions.contains(&event.session_id));
         for (&subscriber_id, subscriber) in &state.subscribers {
-            if Some(subscriber_id) == skip || !subscriber.accepts(message) {
+            if Some(subscriber_id) == skip
+                || (!subscriber.accepts(message)
+                    && !(external && subscriber.session_filter.is_none()))
+            {
                 continue;
             }
+            let message = match message {
+                ServerMessage::Event(event)
+                    if !external
+                        && event.event.kind == "backgroundWork"
+                        && subscriber.task_views.as_ref().is_some_and(|views| {
+                            !views
+                                .get(&event.session_id)
+                                .is_some_and(|(_, detail, _)| *detail)
+                        }) =>
+                {
+                    let mut event = event.clone();
+                    event.event = crate::task_views::without_output(event.event);
+                    ServerMessage::Event(event)
+                }
+                // Compact views receive the compact row live; the viewer
+                // range-reads any field it expands from the daemon.
+                ServerMessage::Event(event)
+                    if !external
+                        && matches!(event.event.kind.as_str(), "activity" | "richActivity")
+                        && subscriber.task_views.as_ref().is_some_and(|views| {
+                            views
+                                .get(&event.session_id)
+                                .is_some_and(|(_, detail, payloads)| {
+                                    *detail
+                                        && *payloads
+                                            == waku_protocol::transcript::TaskViewPayloadInterest::Compact
+                                })
+                        }) =>
+                {
+                    let mut event = event.clone();
+                    event.event = crate::task_views::without_activity_payloads(event.event);
+                    ServerMessage::Event(event)
+                }
+                ServerMessage::Event(event)
+                    if event.event.payload.get("taskSnapshot").is_some()
+                        && !subscriber
+                            .task_views
+                            .as_ref()
+                            .and_then(|views| views.get(&event.session_id))
+                            .is_some_and(|(_, detail, _)| !detail) =>
+                {
+                    ServerMessage::Event(SequencedEvent {
+                        session_id: event.session_id,
+                        runtime_id: event.runtime_id,
+                        epoch: event.epoch,
+                        sequence: event.sequence,
+                        event: crate::task_views::without_settlement_snapshot(&event.event),
+                    })
+                }
+                _ => message.clone(),
+            };
             if subscriber.messages.len() >= MAX_QUEUED_MESSAGES_PER_SUBSCRIBER
-                || subscriber.messages.try_send(message.clone()).is_err()
+                || subscriber.messages.try_send(message).is_err()
             {
                 overwhelmed.push((subscriber_id, subscriber.kicked.clone()));
             }
@@ -1074,7 +2223,7 @@ impl Hub {
             state
                 .terminal_owners
                 .retain(|_, owner| *owner != subscriber_id);
-            let _ = kicked.send(());
+            let _ = kicked.try_send(());
         }
     }
 
@@ -1189,7 +2338,7 @@ impl Hub {
             state
                 .terminal_owners
                 .retain(|_, owner| *owner != subscriber_id);
-            let _ = kicked.send(());
+            let _ = kicked.try_send(());
         }
         delivered
     }
@@ -1272,6 +2421,7 @@ impl Hub {
     /// after a reconnect passes a cursor the sharer's journal understands.
     fn emit_external(&self, event: SequencedEvent) {
         let mut state = self.state.lock();
+        state.external_sessions.insert(event.session_id);
         if state.active_runtimes.get(&event.session_id) != Some(&event.runtime_id) {
             // A runtime boundary on the sharer's side starts a fresh
             // journal here, same as `begin_runtime` for local runtimes.
@@ -1359,16 +2509,23 @@ impl RequestDispatcher {
             backend,
             hub,
             runtime_mailboxes: Arc::new(Mutex::new(HashMap::new())),
+            runtime_queued_bytes: Arc::new(AtomicUsize::new(0)),
             computer_use_mailboxes: Arc::new(Mutex::new(HashMap::new())),
             heavy_requests: IndependentRequestPool::new(
                 "heavy",
                 HEAVY_REQUEST_WORKERS,
                 HEAVY_REQUEST_QUEUE,
             ),
+            checkpoint_starts: CheckpointQueue::new("checkpoint-start", HEAVY_REQUEST_WORKERS),
             control_requests: IndependentRequestPool::new(
                 "control",
                 CONTROL_REQUEST_WORKERS,
                 CONTROL_REQUEST_QUEUE,
+            ),
+            long_control_requests: IndependentRequestPool::new(
+                "long-control",
+                LONG_CONTROL_REQUEST_WORKERS,
+                LONG_CONTROL_REQUEST_QUEUE,
             ),
             health_requests: IndependentRequestPool::new(
                 "health",
@@ -1379,6 +2536,129 @@ impl RequestDispatcher {
                 "navigation",
                 NAVIGATION_REQUEST_WORKERS,
                 NAVIGATION_REQUEST_QUEUE,
+            ),
+            // Concurrent landing status polls can hold workers while
+            // looking up a shared queue or returning a large result.
+            landing_controls: IndependentRequestPool::lazy(
+                "landing-control",
+                LANDING_CONTROL_WORKERS,
+                LANDING_CONTROL_QUEUE,
+            ),
+            file_tree_requests: IndependentRequestPool::new(
+                "file-tree",
+                FILE_TREE_REQUEST_WORKERS,
+                FILE_TREE_REQUEST_QUEUE,
+            ),
+            // The daemon serializes these writes already. Admit them on one
+            // worker so requests waiting to save cannot occupy general controls.
+            task_save_requests: IndependentRequestPool::new(
+                "task-save",
+                1,
+                TASK_SAVE_REQUEST_QUEUE,
+            ),
+            resource_requests: IndependentRequestPool::new(
+                "resource",
+                RESOURCE_REQUEST_WORKERS,
+                RESOURCE_REQUEST_QUEUE,
+            ),
+            // Keep cleanup admissible while regular resource jobs are busy.
+            // Both pools still transact through the host lock.
+            resource_cleanup_requests: IndependentRequestPool::new(
+                "resource-cleanup",
+                1,
+                RESOURCE_CLEANUP_REQUEST_QUEUE,
+            ),
+            // Full status and fresh device claims can wait for host inventory.
+            // Lease operations do not need that observation.
+            resource_inventory_requests: IndependentRequestPool::lazy(
+                "resource-inventory",
+                1,
+                RESOURCE_INVENTORY_QUEUE,
+            ),
+            // Bulk archive captures can walk and hash entire worktrees. Keep
+            // their backlog out of the queue used for interactive Git work.
+            archive_snapshot_requests: IndependentRequestPool::lazy(
+                "archive-snapshot",
+                ARCHIVE_SNAPSHOT_WORKERS,
+                ARCHIVE_SNAPSHOT_QUEUE,
+            ),
+            archive_previews: IndependentRequestPool::lazy(
+                "archive-preview",
+                ARCHIVE_PREVIEW_WORKERS,
+                ARCHIVE_PREVIEW_QUEUE,
+            ),
+            worktree_removals: IndependentRequestPool::lazy(
+                "worktree-removal",
+                WORKTREE_REMOVAL_WORKERS,
+                WORKTREE_REMOVAL_QUEUE,
+            ),
+            // Completed turns can hash a whole worktree while another prompt
+            // waits for its own turn-start checkpoint.
+            turn_checkpoints: CheckpointQueue::new("turn-checkpoint", TURN_CHECKPOINT_WORKERS),
+            notification_polls: IndependentRequestPool::lazy(
+                "notification-poll",
+                NOTIFICATION_POLL_WORKERS,
+                NOTIFICATION_POLL_QUEUE,
+            ),
+            // Sidebar polling waits on GitHub. Keep that wait out of the
+            // capacity shared by interactive workspace operations.
+            pull_request_lookups: IndependentRequestPool::lazy(
+                "pull-request-lookup",
+                PULL_REQUEST_LOOKUP_WORKERS,
+                PULL_REQUEST_LOOKUP_QUEUE,
+            ),
+            project_file_indexes: IndependentRequestPool::lazy(
+                "project-file-index",
+                PROJECT_FILE_INDEX_WORKERS,
+                PROJECT_FILE_INDEX_QUEUE,
+            ),
+            upstream_fetches: IndependentRequestPool::lazy(
+                "upstream-fetch",
+                UPSTREAM_FETCH_WORKERS,
+                UPSTREAM_FETCH_QUEUE,
+            ),
+            // History loads pricing and scans transcripts before replying.
+            usage_history: IndependentRequestPool::lazy(
+                "usage-history",
+                USAGE_HISTORY_WORKERS,
+                USAGE_HISTORY_QUEUE,
+            ),
+            // A usage refresh can wait on a provider even when no task is active.
+            provider_usage: IndependentRequestPool::lazy(
+                "provider-usage",
+                PROVIDER_USAGE_WORKERS,
+                PROVIDER_USAGE_QUEUE,
+            ),
+            provider_probes: IndependentRequestPool::lazy(
+                "provider-probe",
+                PROVIDER_PROBE_WORKERS,
+                PROVIDER_PROBE_QUEUE,
+            ),
+            provider_versions: IndependentRequestPool::lazy(
+                "provider-version",
+                PROVIDER_VERSION_WORKERS,
+                PROVIDER_VERSION_QUEUE,
+            ),
+            provider_history_refreshes: IndependentRequestPool::lazy(
+                "provider-history",
+                PROVIDER_HISTORY_WORKERS,
+                PROVIDER_HISTORY_QUEUE,
+            ),
+            slash_catalogs: IndependentRequestPool::lazy(
+                "slash-catalog",
+                SLASH_CATALOG_WORKERS,
+                SLASH_CATALOG_QUEUE,
+            ),
+            evaluations: IndependentRequestPool::lazy(
+                "evaluation",
+                EVALUATION_WORKERS,
+                EVALUATION_QUEUE,
+            ),
+            // A cold model check reads and hashes the model from disk.
+            whistle_status_requests: IndependentRequestPool::lazy(
+                "whistle-status",
+                1,
+                WHISTLE_STATUS_QUEUE,
             ),
             exposure: OnceLock::new(),
         }
@@ -1417,6 +2697,7 @@ impl RequestDispatcher {
         self.backend.trigger_automation_webhook(automation_id, key)
     }
 
+    #[cfg(test)]
     fn dispatch(
         &self,
         request: Request,
@@ -1424,6 +2705,44 @@ impl RequestDispatcher {
         source_subscriber_id: u64,
         agent: Option<Uuid>,
     ) {
+        let _ = self.dispatch_inner(
+            request,
+            RequestReplies::detached(outgoing),
+            source_subscriber_id,
+            agent,
+            None,
+            0,
+        );
+    }
+
+    fn dispatch_from_connection(
+        &self,
+        request: Request,
+        outgoing: RequestReplies,
+        source_subscriber_id: u64,
+        agent: Option<Uuid>,
+        state: &mut ConnectionDispatchState,
+        encoded_bytes: usize,
+    ) -> bool {
+        self.dispatch_inner(
+            request,
+            outgoing,
+            source_subscriber_id,
+            agent,
+            Some(state),
+            encoded_bytes,
+        )
+    }
+
+    fn dispatch_inner(
+        &self,
+        request: Request,
+        outgoing: RequestReplies,
+        source_subscriber_id: u64,
+        agent: Option<Uuid>,
+        connection_state: Option<&mut ConnectionDispatchState>,
+        encoded_bytes: usize,
+    ) -> bool {
         if matches!(
             request.command,
             Command::AgentComputerUse { .. }
@@ -1431,17 +2750,25 @@ impl RequestDispatcher {
                 | Command::AgentComputerUseReset
         ) {
             self.dispatch_computer_use(request, outgoing, source_subscriber_id, agent);
+            true
         } else if command_targets_runtime(&request.command) {
-            self.dispatch_runtime(request, outgoing, source_subscriber_id, agent);
+            self.dispatch_runtime(request, outgoing, source_subscriber_id, agent, encoded_bytes)
         } else {
-            self.dispatch_independent(request, outgoing, source_subscriber_id, agent);
+            self.dispatch_independent(
+                request,
+                outgoing,
+                source_subscriber_id,
+                agent,
+                connection_state,
+                encoded_bytes,
+            )
         }
     }
 
     fn dispatch_computer_use(
         &self,
         request: Request,
-        outgoing: Sender<ServerMessage>,
+        outgoing: RequestReplies,
         source_subscriber_id: u64,
         agent: Option<Uuid>,
     ) {
@@ -1454,6 +2781,8 @@ impl RequestDispatcher {
             outgoing,
             source_subscriber_id,
             agent,
+            signalled_operation: None,
+            queued_bytes: None,
         };
         let mut mailboxes = self.computer_use_mailboxes.lock();
         if let Some(mailbox) = mailboxes.get(&task) {
@@ -1480,6 +2809,7 @@ impl RequestDispatcher {
             RuntimeMailbox {
                 id: mailbox_id,
                 sender,
+                runtime: None,
             },
         );
         let registry = Arc::downgrade(&self.computer_use_mailboxes);
@@ -1517,15 +2847,49 @@ impl RequestDispatcher {
     fn dispatch_independent(
         &self,
         request: Request,
-        outgoing: Sender<ServerMessage>,
+        outgoing: RequestReplies,
         source_subscriber_id: u64,
         agent: Option<Uuid>,
-    ) {
+        mut connection_state: Option<&mut ConnectionDispatchState>,
+        encoded_bytes: usize,
+    ) -> bool {
         let backend = self.backend.clone();
         let hub = self.hub.clone();
         let failed_request_id = request.request_id;
         let failed_session_id = request.session_id;
         let failed_outgoing = outgoing.clone();
+        let checkpoint_queue = match &request.command {
+            Command::Workspace {
+                operation: WorkspaceOperation::CaptureTurnStart { .. },
+            } => Some(&self.checkpoint_starts),
+            Command::Workspace {
+                operation: WorkspaceOperation::CaptureTurn { .. },
+            } => Some(&self.turn_checkpoints),
+            _ => None,
+        };
+        if let Some(queue) = checkpoint_queue.filter(|_| agent.is_none()) {
+            return match queue.submit(
+                self,
+                request,
+                outgoing,
+                source_subscriber_id,
+                encoded_bytes,
+            ) {
+                Ok(()) => true,
+                Err(error) => {
+                    if let Some(state) = connection_state {
+                        state.queue_error(failed_request_id, failed_session_id, &hub, error)
+                    } else {
+                        if let Some(response) =
+                            dispatch_error_message(failed_request_id, failed_session_id, &hub, error)
+                        {
+                            failed_outgoing.send(response);
+                        }
+                        true
+                    }
+                }
+            };
+        }
         // An ask parks until the user answers — minutes, not subprocess
         // time — and spawns nothing itself, so no bounded worker may hold
         // it. `finalizePlan` parks on the same kind of user answer — the
@@ -1552,76 +2916,331 @@ impl RequestDispatcher {
                     format!("could not start ask worker: {error}"),
                 );
             }
-            return;
+            return true;
         }
-        let navigation = is_navigation_request(&request.command);
-        let heavy = !navigation && is_subprocess_heavy(&request.command);
-        let health = is_health_check(&request.command);
-        let pool = if navigation {
-            &self.navigation_requests
-        } else if heavy {
-            &self.heavy_requests
-        } else if health {
-            &self.health_requests
+        // Compatibility RPCs await the queue's bounded executor. Park a
+        // bounded number outside the heavy pool, leaving admission/control
+        // responsive even when many worktrees submit simultaneously.
+        if matches!(
+            request.command,
+            Command::AgentLand { .. }
+                | Command::AgentMergeSubmit
+                | Command::Workspace {
+                    operation: WorkspaceOperation::Land { .. }
+                }
+        ) {
+            if PARKED_LANDINGS
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                    (count < 64).then_some(count + 1)
+                })
+                .is_err()
+            {
+                send_dispatch_error(
+                    failed_request_id,
+                    failed_session_id,
+                    failed_outgoing,
+                    &self.hub,
+                    "too many synchronous landing waiters; retry shortly".into(),
+                );
+                return true;
+            }
+            if let Err(error) = std::thread::Builder::new()
+                .name("landing-wait".into())
+                .spawn(move || {
+                    let _parked = ParkedLanding;
+                    handle_request(request, outgoing, source_subscriber_id, agent, backend, hub);
+                })
+            {
+                PARKED_LANDINGS.fetch_sub(1, Ordering::AcqRel);
+                send_dispatch_error(
+                    failed_request_id,
+                    failed_session_id,
+                    failed_outgoing,
+                    &self.hub,
+                    format!("could not wait for landing: {error}"),
+                );
+            }
+            return true;
+        }
+        let pool_kind = if is_landing_control(&request.command) {
+            RequestPoolKind::LandingControl
+        } else if is_navigation_request(&request.command) {
+            RequestPoolKind::Navigation
+        } else if matches!(
+            &request.command,
+            Command::Workspace {
+                operation: WorkspaceOperation::CaptureRef { git_ref, .. }
+                    | WorkspaceOperation::CaptureCommittedRef { git_ref, .. }
+            } if waku_protocol::checkpoint::is_archive_ref(git_ref)
+        ) || matches!(
+            &request.command,
+            Command::Workspace {
+                operation: WorkspaceOperation::InspectArchivePreview {
+                    eligibility_only: true,
+                    ..
+                }
+            }
+        ) {
+            // The dormant sweep checks eligibility before taking its snapshot.
+            RequestPoolKind::ArchiveSnapshot
+        } else if matches!(
+            &request.command,
+            Command::Workspace {
+                operation: WorkspaceOperation::InspectArchivePreview {
+                    eligibility_only: false,
+                    ..
+                }
+            }
+        ) {
+            RequestPoolKind::ArchivePreview
+        } else if matches!(
+            &request.command,
+            Command::Workspace {
+                operation: WorkspaceOperation::RemoveWorktree { .. }
+            }
+        ) {
+            RequestPoolKind::WorktreeRemoval
+        } else if matches!(
+            &request.command,
+            Command::Workspace {
+                operation: WorkspaceOperation::ListNotifications { .. }
+            }
+        ) {
+            RequestPoolKind::NotificationPoll
+        } else if matches!(
+            &request.command,
+            Command::Workspace {
+                operation: WorkspaceOperation::ListPullRequests { .. }
+            }
+        ) {
+            RequestPoolKind::PullRequestLookup
+        } else if matches!(
+            &request.command,
+            Command::Workspace {
+                operation: WorkspaceOperation::FetchUpstream { .. }
+            }
+        ) {
+            RequestPoolKind::UpstreamFetch
+        } else if matches!(
+            &request.command,
+            Command::Workspace {
+                operation: WorkspaceOperation::ListProjectFiles { .. }
+            }
+        ) {
+            RequestPoolKind::ProjectFileIndex
+        } else if matches!(&request.command, Command::FetchPlanUsage { .. }) {
+            RequestPoolKind::ProviderUsage
+        } else if matches!(&request.command, Command::LoadUsageHistory { .. }) {
+            RequestPoolKind::UsageHistory
+        } else if matches!(
+            &request.command,
+            Command::ProbeProvider {
+                discover_models: true,
+                ..
+            }
+        ) {
+            RequestPoolKind::ProviderProbe
+        } else if matches!(
+            &request.command,
+            Command::ProbeProvider {
+                probe_version: true,
+                ..
+            }
+        ) {
+            RequestPoolKind::ProviderVersion
+        } else if matches!(&request.command, Command::RefreshSessionHistory { .. }) {
+            RequestPoolKind::ProviderHistory
+        } else if matches!(
+            &request.command,
+            Command::Workspace {
+                operation: WorkspaceOperation::DiscoverSlashCommands { .. }
+            }
+        ) {
+            RequestPoolKind::SlashCatalog
+        } else if agent.is_none()
+            && matches!(
+                &request.command,
+                Command::Workspace {
+                    operation: WorkspaceOperation::ListTree { .. }
+                }
+            )
+        {
+            RequestPoolKind::FileTree
+        } else if matches!(
+            &request.command,
+            Command::SaveTaskState { .. }
+                | Command::SetDesktopQueuedPrompt { .. }
+                | Command::SaveLandingReceipt { .. }
+        ) {
+            RequestPoolKind::TaskSave
+        } else if let Command::AgentResources { operation } = &request.command {
+            if matches!(
+                operation,
+                ResourceOperation::Release { .. }
+                    | ResourceOperation::Cancel { .. }
+                    | ResourceOperation::Finish { .. }
+            ) {
+                RequestPoolKind::ResourceCleanup
+            } else if matches!(operation, ResourceOperation::Status { .. })
+                || operation.needs_fresh_inventory()
+            {
+                RequestPoolKind::ResourceInventory
+            } else {
+                RequestPoolKind::Resource
+            }
+        } else if matches!(
+            &request.command,
+            Command::Boss {
+                operation: waku_protocol::boss::BossOperation::ResourceStatus
+            }
+        ) {
+            RequestPoolKind::ResourceInventory
+        } else if matches!(
+            &request.command,
+            Command::Boss {
+                operation: waku_protocol::boss::BossOperation::ClearResourceLock { .. }
+            }
+        ) {
+            RequestPoolKind::ResourceCleanup
+        } else if is_long_control_wait(&request.command) {
+            RequestPoolKind::LongControl
+        } else if matches!(&request.command, Command::Evaluate { .. }) {
+            RequestPoolKind::Evaluation
+        } else if is_subprocess_heavy(&request.command) {
+            RequestPoolKind::Heavy
+        } else if matches!(&request.command, Command::GetWhistleStatus) {
+            RequestPoolKind::WhistleStatus
+        } else if is_health_check(&request.command) {
+            RequestPoolKind::Health
         } else {
-            &self.control_requests
+            RequestPoolKind::Control
         };
+        let pool = pool_kind.pool(self);
         let label = pool_job_label(&request.command);
         let job = PoolJob {
             label,
             run: Box::new(move || {
-                handle_request(request, outgoing, source_subscriber_id, agent, backend, hub);
+                let handled =
+                    handle_request(request, outgoing, source_subscriber_id, agent, backend, hub);
+                match handled.outcome {
+                    ResponseOutcome::Ok { .. } => RequestTimingOutcome::Ok,
+                    ResponseOutcome::Error { .. } => RequestTimingOutcome::Error,
+                }
             }),
+            submission: None,
+            admitted: None,
         };
-        let error = match pool.submit(job) {
-            Ok(()) => return,
-            Err(crossbeam_channel::SendTimeoutError::Timeout(_)) if heavy => {
-                "daemon is busy with subprocess-heavy work; retry shortly".to_owned()
-            }
-            Err(crossbeam_channel::SendTimeoutError::Timeout(_)) => {
-                "daemon is busy processing requests; retry shortly".to_owned()
-            }
-            Err(crossbeam_channel::SendTimeoutError::Disconnected(_)) if heavy => {
-                "daemon subprocess request workers are unavailable".to_owned()
-            }
-            Err(crossbeam_channel::SendTimeoutError::Disconnected(_)) => {
-                "daemon request workers are unavailable".to_owned()
-            }
-        };
-        {
-            send_dispatch_error(
+        if let Some(state) = connection_state.as_deref_mut() {
+            return match state.submit_or_defer(
+                pool_kind,
+                pool,
+                job,
                 failed_request_id,
                 failed_session_id,
-                failed_outgoing,
-                &self.hub,
-                error,
-            );
+                encoded_bytes,
+            ) {
+                Ok(()) => true,
+                Err(error) => {
+                    state.queue_error(failed_request_id, failed_session_id, &self.hub, error)
+                }
+            };
         }
+
+        let error = match pool.submit(job) {
+            Ok(()) => return true,
+            Err(crossbeam_channel::SendTimeoutError::Timeout(_)) => {
+                RpcError::admission_busy(pool_kind.busy_message())
+            }
+            Err(crossbeam_channel::SendTimeoutError::Disconnected(_)) => {
+                RpcError::from(anyhow::anyhow!(pool_kind.unavailable_message()))
+            }
+        };
+        if let Some(response) =
+            dispatch_error_message(failed_request_id, failed_session_id, &self.hub, error)
+        {
+            failed_outgoing.send(response);
+        }
+        true
     }
 
     fn dispatch_runtime(
         &self,
         request: Request,
-        outgoing: Sender<ServerMessage>,
+        outgoing: RequestReplies,
         source_subscriber_id: u64,
         agent: Option<Uuid>,
-    ) {
+        encoded_bytes: usize,
+    ) -> bool {
         let session_id = request.session_id;
         let failed_request_id = request.request_id;
         let failed_outgoing = outgoing.clone();
+        let reserved_control = matches!(
+            &request.command,
+            Command::Cancel
+                | Command::CancelComputerUse
+                | Command::CloseSession
+                | Command::CloseTerminal
+                | Command::RemoveSession
+        );
         let mut dispatched = DispatchedRequest {
             request,
             outgoing,
             source_subscriber_id,
             agent,
+            signalled_operation: None,
+            queued_bytes: None,
         };
         loop {
             let mut mailboxes = self.runtime_mailboxes.lock();
             if let Some(mailbox) = mailboxes.get(&session_id) {
+                let state = mailbox
+                    .runtime
+                    .as_ref()
+                    .expect("runtime mailboxes have cancellation and admission state");
+                if !reserved_control {
+                    if mailbox.sender.len() >= RUNTIME_REQUEST_QUEUE {
+                        drop(mailboxes);
+                        return self.reject_runtime_admission(dispatched);
+                    }
+                    dispatched.queued_bytes = RuntimeQueueBytes::reserve(
+                        &state.queued_bytes,
+                        &self.runtime_queued_bytes,
+                        encoded_bytes,
+                    );
+                    if dispatched.queued_bytes.is_none() {
+                        drop(mailboxes);
+                        return self.reject_runtime_admission(dispatched);
+                    }
+                }
+                // Signal only the captured owner, after the same credential
+                // and completed-request checks used by execution. Keeping
+                // this under the active gate prevents a late callback from
+                // crossing into the next request. The Cancel itself remains
+                // ordered, including persistence, terminal events and reply.
+                if matches!(dispatched.request.command, Command::Cancel)
+                    && dispatched.agent.is_none()
+                    && (dispatched.request.request_id.is_nil()
+                        || self
+                            .hub
+                            .cached_response(dispatched.request.request_id)
+                            .is_none())
+                    && let Some(active) = state.active.lock().as_ref()
+                {
+                    if active.signal(dispatched.request.runtime_id) {
+                        dispatched.signalled_operation = Some(active.clone());
+                    }
+                }
+                if reserved_control
+                    && mailbox.sender.len() >= RUNTIME_REQUEST_QUEUE + RUNTIME_CONTROL_RESERVE
+                {
+                    drop(mailboxes);
+                    return self.reject_runtime_admission(dispatched);
+                }
                 match mailbox.sender.send(dispatched) {
-                    Ok(()) => return,
+                    Ok(()) => return true,
                     Err(error) => {
                         dispatched = error.0;
+                        drop(dispatched.queued_bytes.take());
                         mailboxes.remove(&session_id);
                         continue;
                     }
@@ -1629,7 +3248,22 @@ impl RequestDispatcher {
             }
 
             let mailbox_id = Uuid::new_v4();
+            // Admission under the registry lock bounds the FIFO. Keep its
+            // allocation lazy so an idle runtime does not reserve the cap.
             let (sender, requests) = unbounded();
+            let queued_bytes = Arc::default();
+            if !reserved_control {
+                dispatched.queued_bytes = RuntimeQueueBytes::reserve(
+                    &queued_bytes,
+                    &self.runtime_queued_bytes,
+                    encoded_bytes,
+                );
+                if dispatched.queued_bytes.is_none() {
+                    drop(mailboxes);
+                    return self.reject_runtime_admission(dispatched);
+                }
+            }
+            let active = Arc::new(Mutex::new(None));
             sender
                 .send(dispatched)
                 .expect("a new runtime mailbox still has its receiver");
@@ -1638,6 +3272,10 @@ impl RequestDispatcher {
                 RuntimeMailbox {
                     id: mailbox_id,
                     sender,
+                    runtime: Some(RuntimeMailboxState {
+                        active: active.clone(),
+                        queued_bytes,
+                    }),
                 },
             );
 
@@ -1654,6 +3292,7 @@ impl RequestDispatcher {
                         mailbox_registry,
                         backend,
                         hub,
+                        active,
                     );
                 });
             if let Err(error) = worker {
@@ -1672,7 +3311,51 @@ impl RequestDispatcher {
                     format!("could not start runtime worker: {error}"),
                 );
             }
-            return;
+            return true;
+        }
+    }
+
+    fn reject_runtime_admission(&self, dispatched: DispatchedRequest) -> bool {
+        let request = dispatched.request;
+        if request.request_id.is_nil() {
+            let event = match request.command {
+                // The next poll will reissue this read-only refresh.
+                Command::RefreshBackgroundWork => return true,
+                Command::WriteTerminal { .. }
+                | Command::ResizeTerminal { .. }
+                | Command::CloseTerminal => WireDriverEvent::new(
+                    "terminalError",
+                    serde_json::Value::String(RUNTIME_ADMISSION_FULL.into()),
+                ),
+                _ => WireDriverEvent::new(
+                    "localizedNotice",
+                    serde_json::json!({
+                        "message": RUNTIME_ADMISSION_FULL,
+                        "i18n": { "key": "errors.runtime_request_queue_full" }
+                    }),
+                ),
+            };
+            // Notify only the submitting client, without settling an active
+            // provider turn or changing other subscribers' state.
+            if self.hub.emit_to(
+                request.session_id,
+                request.runtime_id,
+                event,
+                dispatched.source_subscriber_id,
+            ) {
+                return true;
+            }
+        }
+        let error = RpcError::admission_busy(RUNTIME_ADMISSION_FULL);
+        if let Some(response) =
+            dispatch_error_message(request.request_id, request.session_id, &self.hub, error)
+        {
+            dispatched.outgoing.send(response);
+            true
+        } else {
+            // Legacy notifications cannot receive a correlated busy reply.
+            // Close that connection so the failure is visible to the client.
+            false
         }
     }
 }
@@ -1763,7 +3446,7 @@ pub fn serve(
         active: Mutex::new(None),
     }));
     accept_loop(
-        listener,
+        Arc::new(listener),
         token,
         dispatcher,
         hub,
@@ -1796,6 +3479,7 @@ struct ExposureControl {
 struct ExposedListener {
     config: DaemonExposure,
     port: u16,
+    listener: Arc<TcpListener>,
     shutdown: Arc<AtomicBool>,
     _advert: Option<waku_base::lan::LanAdvert>,
     thread: std::thread::JoinHandle<()>,
@@ -1833,31 +3517,55 @@ impl ExposureControl {
         let Some(dispatcher) = self.dispatcher.upgrade() else {
             bail!("the daemon server is shutting down");
         };
-        // Bind before dropping the current listener: a failed rebind leaves
-        // the running exposure untouched.
-        let listener = TcpListener::bind(("0.0.0.0", config.port))
-            .with_context(|| format!("could not expose the daemon on port {}", config.port))?;
+        // Reuse the bound socket when only credentials/origins change. A
+        // second bind to the same port would fail while it is still active.
+        // For a different port, bind first so failure preserves the old one.
+        let (listener, reusing_port) = match active
+            .as_ref()
+            .filter(|current| current.port == config.port)
+        {
+            Some(current) => (Arc::clone(&current.listener), true),
+            None => (
+                Arc::new(
+                    TcpListener::bind(("0.0.0.0", config.port)).with_context(|| {
+                        format!("could not expose the daemon on port {}", config.port)
+                    })?,
+                ),
+                false,
+            ),
+        };
         listener
             .set_nonblocking(true)
             .context("could not configure the exposed listener")?;
         let port = listener.local_addr()?.port();
+        // Share the socket between threads instead of duplicating Winsock
+        // handles. Stopping an old generation must not interfere with the
+        // socket still used by its replacement's nonblocking accept loop.
+        let accept_listener = Arc::clone(&listener);
         let shutdown = Arc::new(AtomicBool::new(false));
         // Reachable is exactly when LAN discovery matters: wake the share
         // endpoint and register `_waku._tcp` just like a startup bind.
         self.backend.kickstart_reachability();
-        let advert = self
-            .backend
-            .lan_advertisement()
-            .and_then(|(name, instance_id)| {
-                match waku_base::lan::LanAdvert::start(&name, &instance_id, port, PROTOCOL_VERSION)
-                {
-                    Ok(advert) => Some(advert),
-                    Err(error) => {
-                        eprintln!("could not advertise the daemon on the LAN: {error:#}");
-                        None
+        let advert = if reusing_port {
+            None
+        } else {
+            self.backend
+                .lan_advertisement()
+                .and_then(|(name, instance_id)| {
+                    match waku_base::lan::LanAdvert::start(
+                        &name,
+                        &instance_id,
+                        port,
+                        PROTOCOL_VERSION,
+                    ) {
+                        Ok(advert) => Some(advert),
+                        Err(error) => {
+                            eprintln!("could not advertise the daemon on the LAN: {error:#}");
+                            None
+                        }
                     }
-                }
-            });
+                })
+        };
         let options = Arc::new(ServerOptions {
             allowed_origins: config.allowed_origins.iter().cloned().collect(),
             ..self.base_options.clone()
@@ -1872,7 +3580,7 @@ impl ExposureControl {
                 .name("goddard-daemon-exposed".into())
                 .spawn(move || {
                     if let Err(error) = accept_loop(
-                        listener,
+                        accept_listener,
                         token,
                         dispatcher,
                         hub,
@@ -1887,9 +3595,17 @@ impl ExposureControl {
                 .context("could not start the exposed daemon listener")?
         };
         self.backend.note_exposed_port(Some(port));
+        // Keep the existing LAN registration for the same endpoint; rotating
+        // authentication does not change what discovery should advertise.
+        let advert = if reusing_port {
+            active.as_mut().and_then(|current| current._advert.take())
+        } else {
+            advert
+        };
         let previous = active.replace(ExposedListener {
             config,
             port,
+            listener,
             shutdown,
             _advert: advert,
             thread,
@@ -1906,7 +3622,7 @@ impl ExposureControl {
 /// exposed socket gets a flag of its own so unexposing does not bounce the
 /// daemon — while `server_shutdown` ends everything.
 fn accept_loop(
-    listener: TcpListener,
+    listener: Arc<TcpListener>,
     token: String,
     dispatcher: Arc<RequestDispatcher>,
     hub: Arc<Hub>,
@@ -1925,7 +3641,7 @@ fn accept_loop(
         )? {
             Some((stream, _)) => {
                 if active_connections
-                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
                         (active < MAX_CONNECTIONS).then_some(active + 1)
                     })
                     .is_err()
@@ -2012,6 +3728,30 @@ fn descriptor_exhaustion(error: &io::Error) -> bool {
     {
         let _ = error;
         false
+    }
+}
+
+/// Every exit from an authenticated transport releases its subscription,
+/// including I/O errors propagated with `?` before the normal loop exit.
+struct ConnectionSubscription<'a> {
+    hub: &'a Hub,
+    subscriber_id: u64,
+}
+
+impl Drop for ConnectionSubscription<'_> {
+    fn drop(&mut self) {
+        self.hub.unsubscribe(self.subscriber_id);
+    }
+}
+
+struct IdleShutdownConnection {
+    backend: Arc<dyn Backend>,
+    owner: Uuid,
+}
+
+impl Drop for IdleShutdownConnection {
+    fn drop(&mut self) {
+        self.backend.disconnect_idle_shutdown(self.owner);
     }
 }
 
@@ -2125,7 +3865,11 @@ fn handle_connection(
             protocol_version: PROTOCOL_VERSION,
             daemon_version: env!("CARGO_PKG_VERSION").into(),
             daemon_commit: options.build_commit.clone(),
-            agent_cli_available: waku_exec::agent_cli_path().is_ok(),
+            agent_cli_available: waku_exec::agent_cli_path(options.build_commit.as_deref()).is_ok(),
+            task_views_available: true,
+            transcript_windows_available: true,
+            landing_queue_available: true,
+            landing_receipts_available: true,
         },
     )?;
     socket.set_config(|config| {
@@ -2146,6 +3890,14 @@ fn handle_connection(
     // Both lanes stay bounded; the hub's slow-subscriber/replay policy is intact.
     let (navigation_outgoing, navigation_rx) = bounded(NAVIGATION_REQUEST_QUEUE);
     let (subscriber, kicked) = Subscriber::new(outgoing.clone());
+    let outgoing = RequestReplies {
+        messages: outgoing,
+        kicked: subscriber.kicked.clone(),
+    };
+    let navigation_outgoing = RequestReplies {
+        messages: navigation_outgoing,
+        kicked: subscriber.kicked.clone(),
+    };
     // Agent connections receive no event stream, so they never join the hub.
     // The sentinel id can only ever be their own: real ids count up from 0.
     let subscriber_id = if agent.is_some() {
@@ -2153,148 +3905,261 @@ fn handle_connection(
     } else {
         hub.subscribe(&resume_from, subscriber)
     };
+    let _subscription = ConnectionSubscription {
+        hub: &hub,
+        subscriber_id,
+    };
 
-    let mut read_timeout = SOCKET_POLL_INTERVAL;
-    let mut navigation_burst = 0;
-    'connection: while !shutdown.load(Ordering::Acquire) {
-        if kicked.try_recv().is_ok() {
-            break;
-        }
-        let started = Instant::now();
-        for _ in 0..SOCKET_WRITE_BATCH {
-            // Let bulk traffic make progress even during repeated navigation.
-            let message = if navigation_burst < NAVIGATION_REPLY_BURST {
-                navigation_rx.try_recv().ok().map(|message| {
-                    navigation_burst += 1;
-                    message
-                })
-            } else {
-                None
-            };
-            let message = message
-                .or_else(|| {
-                    outgoing_rx.try_recv().ok().map(|message| {
-                        navigation_burst = 0;
-                        message
-                    })
-                })
-                .or_else(|| navigation_rx.try_recv().ok());
-            let Some(message) = message else { break };
-            if write_json(&mut socket, &message).is_err() {
-                break 'connection;
-            }
-            if started.elapsed() >= SOCKET_WRITE_BUDGET {
+    let idle_owner = IdleShutdownConnection {
+        backend: dispatcher.backend.clone(),
+        owner: Uuid::new_v4(),
+    };
+    let mut connection_dispatch = ConnectionDispatchState::default();
+    let loop_result = (|| -> anyhow::Result<()> {
+        let mut read_timeout = SOCKET_POLL_INTERVAL;
+        let mut navigation_burst = 0;
+        let mut quick_reply = None;
+        'connection: while !shutdown.load(Ordering::Acquire) {
+            if kicked.try_recv().is_ok() {
                 break;
             }
-        }
-        // A busy connection must not pay a 25ms idle poll after each batch.
-        let timeout = if outgoing_rx.is_empty() && navigation_rx.is_empty() {
-            SOCKET_POLL_INTERVAL
-        } else {
-            BUSY_SOCKET_POLL_INTERVAL
-        };
-        if timeout != read_timeout {
-            socket.get_mut().set_read_timeout(Some(timeout))?;
-            read_timeout = timeout;
-        }
-        match socket.read() {
-            Ok(Message::Text(text)) => match serde_json::from_str(text.as_ref()) {
-                Ok(ClientMessage::Request(request)) => {
-                    if agent.is_some() && !is_agent_command(&request.command) {
-                        let request_id = request.request_id;
-                        if !request_id.is_nil() {
-                            let _ = outgoing.send(ServerMessage::Response {
+            if !connection_dispatch.retry_pending(&dispatcher, &hub, true) {
+                break;
+            }
+            let started = Instant::now();
+            for _ in 0..SOCKET_WRITE_BATCH {
+                if kicked.try_recv().is_ok() {
+                    break 'connection;
+                }
+                // Let bulk traffic make progress even during repeated navigation.
+                let message = if navigation_burst < NAVIGATION_REPLY_BURST {
+                    navigation_rx.try_recv().ok().map(|message| {
+                        navigation_burst += 1;
+                        message
+                    })
+                } else {
+                    None
+                };
+                let message = message
+                    .or_else(|| {
+                        connection_dispatch.responses.pop_front().map(|message| {
+                            navigation_burst = 0;
+                            message
+                        })
+                    })
+                    .or_else(|| {
+                        outgoing_rx.try_recv().ok().map(|message| {
+                            navigation_burst = 0;
+                            message
+                        })
+                    })
+                    .or_else(|| navigation_rx.try_recv().ok());
+                let Some(message) = message else { break };
+                if write_json(&mut socket, &message).is_err() {
+                    break 'connection;
+                }
+                if let ServerMessage::Response { request_id, .. } = &message
+                    && quick_reply.is_some_and(|(id, _)| id == *request_id)
+                {
+                    quick_reply = None;
+                }
+                if started.elapsed() >= SOCKET_WRITE_BUDGET {
+                    break;
+                }
+            }
+            // A cheap worker can finish just after the socket begins reading.
+            // Poll briefly for that reply before returning to the idle interval.
+            let waiting_for_quick_reply =
+                quick_reply.is_some_and(|(_, deadline)| Instant::now() < deadline);
+            let timeout = if outgoing_rx.is_empty()
+                && navigation_rx.is_empty()
+                && connection_dispatch.responses.is_empty()
+                && !waiting_for_quick_reply
+            {
+                SOCKET_POLL_INTERVAL
+            } else {
+                BUSY_SOCKET_POLL_INTERVAL
+            };
+            if timeout != read_timeout {
+                socket.get_mut().set_read_timeout(Some(timeout))?;
+                read_timeout = timeout;
+            }
+            match socket.read() {
+                Ok(Message::Text(text)) => match serde_json::from_str(text.as_ref()) {
+                    Ok(ClientMessage::Request(request)) => {
+                        if agent.is_some() && !is_agent_command(&request.command) {
+                            let request_id = request.request_id;
+                            if !request_id.is_nil() {
+                                outgoing.send(ServerMessage::Response {
+                                    request_id,
+                                    outcome: ResponseOutcome::Error {
+                                        error: RpcError::from(anyhow::anyhow!(
+                                            "an agent credential may only run agent commands"
+                                        )),
+                                    },
+                                });
+                            }
+                        } else if let Command::SetDaemonExposure { exposure } = &request.command {
+                            // Listener control lives here rather than in the
+                            // dispatch path because only this connection knows
+                            // whether the caller presented the primary token.
+                            let outcome = if primary {
+                                match dispatcher.set_daemon_exposure(exposure.clone()) {
+                                    Ok(payload) => ResponseOutcome::Ok { payload },
+                                    Err(error) => ResponseOutcome::Error {
+                                        error: RpcError::from(error),
+                                    },
+                                }
+                            } else {
+                                ResponseOutcome::Error {
+                                    error: RpcError::from(anyhow::anyhow!(
+                                        "daemon exposure requires the primary authentication token"
+                                    )),
+                                }
+                            };
+                            if !request.request_id.is_nil() {
+                                outgoing.send(ServerMessage::Response {
+                                    request_id: request.request_id,
+                                    outcome,
+                                });
+                            }
+                        } else {
+                            let priority_reply = is_navigation_request(&request.command)
+                                || is_landing_control(&request.command);
+                            let replies = if priority_reply {
+                                navigation_outgoing.clone()
+                            } else {
+                                outgoing.clone()
+                            };
+                            let request_id = request.request_id;
+                            let expect_quick_reply = !request_id.is_nil()
+                                && (priority_reply || is_health_check(&request.command));
+                            if !dispatcher.dispatch_from_connection(
+                                request,
+                                replies,
+                                subscriber_id,
+                                agent,
+                                &mut connection_dispatch,
+                                text.len(),
+                            ) {
+                                let _ = socket.close(Some(CloseFrame {
+                                    code: CloseCode::Again,
+                                    reason: "daemon request queue is full; retry shortly".into(),
+                                }));
+                                break 'connection;
+                            }
+                            if expect_quick_reply {
+                                quick_reply =
+                                    Some((request_id, Instant::now() + QUICK_REPLY_POLL_WINDOW));
+                            }
+                        }
+                    }
+                    Ok(ClientMessage::PrepareIdleShutdown { request_id }) => {
+                        let fence = if primary && options.allow_shutdown {
+                            dispatcher
+                                .backend
+                                .prepare_idle_shutdown(idle_owner.owner, request_id)
+                        } else {
+                            None
+                        };
+                        write_json(
+                            &mut socket,
+                            &ServerMessage::IdleShutdown {
+                                request_id,
+                                fence,
+                                committed: false,
+                            },
+                        )?;
+                    }
+                    Ok(ClientMessage::CommitIdleShutdown { request_id, fence }) => {
+                        let committed = primary
+                            && options.allow_shutdown
+                            && dispatcher.backend.commit_idle_shutdown(
+                                idle_owner.owner,
+                                fence,
+                                &|| {
+                                    server_shutdown.store(true, Ordering::Release);
+                                    shutdown.store(true, Ordering::Release);
+                                },
+                            );
+                        write_json(
+                            &mut socket,
+                            &ServerMessage::IdleShutdown {
+                                request_id,
+                                fence: Some(fence),
+                                committed,
+                            },
+                        )?;
+                        if committed {
+                            break;
+                        }
+                    }
+                    Ok(ClientMessage::ReleaseIdleShutdown { fence }) => {
+                        if primary {
+                            dispatcher
+                                .backend
+                                .release_idle_shutdown(idle_owner.owner, fence);
+                        }
+                    }
+                    Ok(ClientMessage::Shutdown) => {
+                        if agent.is_none() && options.allow_shutdown {
+                            write_json(&mut socket, &ServerMessage::ShuttingDown)?;
+                            server_shutdown.store(true, Ordering::Release);
+                            shutdown.store(true, Ordering::Release);
+                            break;
+                        }
+                        write_json(
+                            &mut socket,
+                            &ServerMessage::Rejected {
+                                message: "daemon shutdown is managed by its service owner".into(),
+                            },
+                        )?;
+                    }
+                    // Late hellos and pair requests are protocol noise on an
+                    // authenticated connection — pairing only lives pre-hello.
+                    Ok(ClientMessage::Hello { .. } | ClientMessage::PairRequest { .. }) => {}
+                    Err(error) => {
+                        // A request that fails to decode — a client speaking a
+                        // protocol variant this daemon predates, for example —
+                        // still carries a request id worth answering; otherwise
+                        // the caller waits out its whole response timeout.
+                        if let Some(request_id) = undecodable_request_id(&text) {
+                            outgoing.send(ServerMessage::Response {
                                 request_id,
                                 outcome: ResponseOutcome::Error {
                                     error: RpcError::from(anyhow::anyhow!(
-                                        "an agent credential may only run agent commands"
+                                        "daemon could not decode request: {error}"
                                     )),
                                 },
                             });
                         }
-                    } else if let Command::SetDaemonExposure { exposure } = &request.command {
-                        // Listener control lives here rather than in the
-                        // dispatch path because only this connection knows
-                        // whether the caller presented the primary token.
-                        let outcome = if primary {
-                            match dispatcher.set_daemon_exposure(exposure.clone()) {
-                                Ok(payload) => ResponseOutcome::Ok { payload },
-                                Err(error) => ResponseOutcome::Error {
-                                    error: RpcError::from(error),
-                                },
-                            }
-                        } else {
-                            ResponseOutcome::Error {
-                                error: RpcError::from(anyhow::anyhow!(
-                                    "daemon exposure requires the primary authentication token"
-                                )),
-                            }
-                        };
-                        if !request.request_id.is_nil() {
-                            let _ = outgoing.send(ServerMessage::Response {
-                                request_id: request.request_id,
-                                outcome,
-                            });
-                        }
-                    } else {
-                        let replies = if is_navigation_request(&request.command) {
-                            navigation_outgoing.clone()
-                        } else {
-                            outgoing.clone()
-                        };
-                        dispatcher.dispatch(request, replies, subscriber_id, agent);
+                        eprintln!("goddard-daemon ignored invalid message: {error}");
                     }
+                },
+                Ok(Message::Close(_)) => {
+                    let _ = socket.flush();
+                    break;
                 }
-                Ok(ClientMessage::Shutdown) => {
-                    if agent.is_none() && options.allow_shutdown {
-                        write_json(&mut socket, &ServerMessage::ShuttingDown)?;
-                        server_shutdown.store(true, Ordering::Release);
-                        shutdown.store(true, Ordering::Release);
-                        break;
-                    }
-                    write_json(
-                        &mut socket,
-                        &ServerMessage::Rejected {
-                            message: "daemon shutdown is managed by its service owner".into(),
-                        },
-                    )?;
+                Ok(Message::Ping(_)) => {
+                    let _ = socket.flush();
                 }
-                // Late hellos and pair requests are protocol noise on an
-                // authenticated connection — pairing only lives pre-hello.
-                Ok(ClientMessage::Hello { .. } | ClientMessage::PairRequest { .. }) => {}
-                Err(error) => {
-                    // A request that fails to decode — a client speaking a
-                    // protocol variant this daemon predates, for example —
-                    // still carries a request id worth answering; otherwise
-                    // the caller waits out its whole response timeout.
-                    if let Some(request_id) = undecodable_request_id(&text) {
-                        let _ = outgoing.send(ServerMessage::Response {
-                            request_id,
-                            outcome: ResponseOutcome::Error {
-                                error: RpcError::from(anyhow::anyhow!(
-                                    "daemon could not decode request: {error}"
-                                )),
-                            },
-                        });
-                    }
-                    eprintln!("goddard-daemon ignored invalid message: {error}");
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(error)) if retryable_io(&error) => {}
+                Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
+                    break;
                 }
-            },
-            Ok(Message::Close(_)) => {
-                let _ = socket.flush();
-                break;
+                Err(error) => return Err(error).context("Goddard daemon WebSocket failed"),
             }
-            Ok(Message::Ping(_)) => {
-                let _ = socket.flush();
-            }
-            Ok(_) => {}
-            Err(tungstenite::Error::Io(error)) if retryable_io(&error) => {}
-            Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => break,
-            Err(error) => return Err(error).context("Goddard daemon WebSocket failed"),
         }
-    }
-    hub.unsubscribe(subscriber_id);
-    Ok(())
+        Ok(())
+    })();
+    // A disconnected client cannot consume output. Drop its receivers before
+    // draining deferred admissions so completed handlers cannot block on a
+    // full response channel.
+    drop(outgoing_rx);
+    drop(navigation_rx);
+    connection_dispatch.finish_after_disconnect(&dispatcher, &hub);
+    loop_result
 }
 
 /// The daemon's one plain-HTTP route: `POST /automations/{id}/trigger?key=…`
@@ -2445,14 +4310,19 @@ fn is_agent_command(command: &Command) -> bool {
         Command::Boss { .. }
             | Command::AgentCreateSession { .. }
             | Command::AgentPrompt { .. }
+            | Command::AgentOpenTerminal
             | Command::AgentWireframe { .. }
+            | Command::WireframeComments { .. }
             | Command::AgentRenameSelf { .. }
+            | Command::AgentScratch { .. }
             | Command::AgentProposeArchive { .. }
+            | Command::AgentLand { .. }
             | Command::AgentMergeSubmit
             | Command::AgentReadSession { .. }
             | Command::AgentSearchSessions { .. }
             | Command::AgentHistorySearch { .. }
             | Command::AgentProjectMap { .. }
+            | Command::AgentWorkspaceInspect { .. }
             | Command::AgentAsk { .. }
             | Command::AgentResources { .. }
             | Command::AgentListModels
@@ -2470,10 +4340,12 @@ fn command_targets_runtime(command: &Command) -> bool {
         command,
         Command::AttachSession
             | Command::Start { .. }
+            | Command::PromptWithConfiguration { .. }
             | Command::Prompt { .. }
             | Command::Steer { .. }
             | Command::Cancel
             | Command::CancelComputerUse
+            | Command::ReloadMcpServers
             | Command::RefreshBackgroundWork
             | Command::StopBackgroundWork { .. }
             | Command::Respond { .. }
@@ -2486,8 +4358,10 @@ fn command_targets_runtime(command: &Command) -> bool {
             | Command::Rollback { .. }
             | Command::Fork { .. }
             | Command::ForkSessionFromResponse { .. }
+            | Command::SwitchSessionProvider { .. }
             | Command::RewindSessionToMessage { .. }
             | Command::OpenTerminal { .. }
+            | Command::OpenCommandTerminal { .. }
             | Command::WriteTerminal { .. }
             | Command::ResizeTerminal { .. }
             | Command::CloseTerminal
@@ -2497,21 +4371,29 @@ fn command_targets_runtime(command: &Command) -> bool {
 }
 
 fn is_subprocess_heavy(command: &Command) -> bool {
+    if is_landing_control(command) {
+        return false;
+    }
     matches!(
         command,
         Command::Transcribe { .. }
             | Command::DownloadWhistleModel
             | Command::ProbeProvider { .. }
-            | Command::FetchPlanUsage { .. }
             | Command::LoadUsageHistory { .. }
             | Command::ListProviderSessions { .. }
             | Command::LoadProviderSession { .. }
             | Command::ForkProviderSession { .. }
             | Command::Workspace { .. }
+            | Command::GetProjectSyncInfo { .. }
+            | Command::PushProjectSync { .. }
+            | Command::PullProjectSync { .. }
+            | Command::SyncProjectWithFriend { .. }
             | Command::EmployeeComposerPrompt { .. }
             | Command::Boss {
                 operation: waku_protocol::boss::BossOperation::Duo { .. }
                     | waku_protocol::boss::BossOperation::Summon { .. }
+                    | waku_protocol::boss::BossOperation::TaskHandoffs
+                    | waku_protocol::boss::BossOperation::Counsel { .. }
                     | waku_protocol::boss::BossOperation::CreatePlan { .. }
                     | waku_protocol::boss::BossOperation::Automation { .. }
                     | waku_protocol::boss::BossOperation::Control { .. }
@@ -2521,16 +4403,36 @@ fn is_subprocess_heavy(command: &Command) -> bool {
             | Command::AgentCreateSession { .. }
             | Command::AgentPrompt { .. }
             | Command::AgentAsk { .. }
-            | Command::AgentResources { .. }
+            | Command::AgentLand { .. }
             | Command::AgentMergeSubmit
+            | Command::InspectMergeSubmitBackup { .. }
+            | Command::ConfigureMergeSubmitBackup { .. }
+            | Command::RetryMergeSubmitBackup { .. }
+            | Command::ListSubmittedCommits
             | Command::AgentProjectMap { .. }
+            | Command::AgentWorkspaceInspect { .. }
             | Command::AgentWireframe { .. }
+            | Command::WireframeComments { .. }
             | Command::StartIntegrationAuth { .. }
             | Command::ConnectIntegration { .. }
     )
 }
 
-/// Only the requests needed to mount a task or deliverable use this lane.
+fn is_long_control_wait(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::SandboxSignIn { .. }
+            | Command::ProbeFriend { .. }
+            | Command::SendFriendRequest { .. }
+            | Command::SendFileToFriend { .. }
+            | Command::FriendStatus { .. }
+            | Command::SendMessageToFriend { .. }
+            | Command::GetFriendSessions { .. }
+            | Command::WatchFriendSession { .. }
+    )
+}
+
+/// Task mounting and file previews use this responsive lane.
 /// Attach stays in the runtime mailbox and its original outbound FIFO: its
 /// replay events must still arrive before the attach response.
 fn is_navigation_request(command: &Command) -> bool {
@@ -2547,10 +4449,21 @@ fn is_navigation_request(command: &Command) -> bool {
     )
 }
 
+fn is_landing_control(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Workspace {
+            operation: WorkspaceOperation::LandingJob { .. }
+                | WorkspaceOperation::LandingSnapshot { .. }
+                | WorkspaceOperation::CancelQueuedLanding { .. }
+        }
+    )
+}
+
 fn is_health_check(command: &Command) -> bool {
     matches!(
         command,
-        Command::GetSettings | Command::GetDaemonStats | Command::GetWhistleStatus
+        Command::GetSettings | Command::GetDaemonStats
     )
 }
 
@@ -2561,35 +4474,53 @@ fn run_runtime_mailbox(
     mailbox_registry: Weak<Mutex<HashMap<Uuid, RuntimeMailbox>>>,
     backend: Arc<dyn Backend>,
     hub: Arc<Hub>,
+    active: Arc<Mutex<Option<Arc<RuntimeCancellation>>>>,
 ) {
     let mut active_runtime_id = None;
     let mut pending = None;
     loop {
-        let dispatched = match pending.take() {
+        let mut dispatched = match pending.take() {
             Some(request) => request,
             None => match requests.recv() {
                 Ok(request) => request,
                 Err(_) => return,
             },
         };
+        drop(dispatched.queued_bytes.take());
         let runtime_id = dispatched.request.runtime_id;
         let starts_runtime = matches!(
             &dispatched.request.command,
-            Command::Start { .. } | Command::OpenTerminal { .. }
+            Command::Start { .. }
+                | Command::OpenTerminal { .. }
+                | Command::OpenCommandTerminal { .. }
         );
         let closes_runtime = matches!(
             &dispatched.request.command,
-            Command::CloseSession | Command::CloseTerminal | Command::RemoveSession
+            Command::CloseSession
+                | Command::CloseTerminal
+                | Command::RemoveSession
+                | Command::SwitchSessionProvider { .. }
         );
         let removes_session = matches!(&dispatched.request.command, Command::RemoveSession);
-        let handled = handle_request(
+        let switches_provider = matches!(
+            &dispatched.request.command,
+            Command::SwitchSessionProvider { .. }
+        );
+        let cancellation = Arc::new(RuntimeCancellation {
+            signalled_operation: dispatched.signalled_operation,
+            ..RuntimeCancellation::default()
+        });
+        *active.lock() = Some(cancellation.clone());
+        let handled = handle_request_with_cancellation(
             dispatched.request,
             dispatched.outgoing,
             dispatched.source_subscriber_id,
             dispatched.agent,
             backend.clone(),
             hub.clone(),
+            Some(&cancellation),
         );
+        active.lock().take();
 
         if handled.executed {
             if starts_runtime {
@@ -2607,11 +4538,14 @@ fn run_runtime_mailbox(
                 // that survived its previous actor worker.
                 active_runtime_id = Some(*attached_runtime_id);
             } else if closes_runtime {
-                if (removes_session || active_runtime_id == Some(runtime_id))
-                    && matches!(&handled.outcome, ResponseOutcome::Ok { .. })
-                {
-                    hub.end_runtime(session_id, (!removes_session).then_some(runtime_id));
-                    active_runtime_id = None;
+                if matches!(&handled.outcome, ResponseOutcome::Ok { .. }) {
+                    if switches_provider {
+                        // The backend already retired the old runtime under its lifecycle lock.
+                        active_runtime_id = None;
+                    } else if removes_session || active_runtime_id == Some(runtime_id) {
+                        hub.end_runtime(session_id, (!removes_session).then_some(runtime_id));
+                        active_runtime_id = None;
+                    }
                 }
             } else if active_runtime_id.is_none()
                 && !matches!(
@@ -2681,24 +4615,77 @@ enum TaskCatalogAction {
 
 fn handle_request(
     request: Request,
-    outgoing: Sender<ServerMessage>,
+    outgoing: RequestReplies,
     source_subscriber_id: u64,
     agent: Option<Uuid>,
     backend: Arc<dyn Backend>,
     hub: Arc<Hub>,
+) -> HandledRequest {
+    handle_request_with_cancellation(
+        request,
+        outgoing,
+        source_subscriber_id,
+        agent,
+        backend,
+        hub,
+        None,
+    )
+}
+
+fn handle_request_with_cancellation(
+    request: Request,
+    outgoing: RequestReplies,
+    source_subscriber_id: u64,
+    agent: Option<Uuid>,
+    backend: Arc<dyn Backend>,
+    hub: Arc<Hub>,
+    cancellation: Option<&RuntimeCancellation>,
+) -> HandledRequest {
+    handle_request_inner(
+        request,
+        outgoing,
+        source_subscriber_id,
+        agent,
+        backend,
+        hub,
+        cancellation.map_or(RequestExecution::Normal, RequestExecution::Runtime),
+    )
+}
+
+enum RequestExecution<'a> {
+    Normal,
+    Runtime(&'a RuntimeCancellation),
+    Checkpoint(CheckpointAction),
+}
+
+fn handle_request_inner(
+    request: Request,
+    outgoing: RequestReplies,
+    source_subscriber_id: u64,
+    agent: Option<Uuid>,
+    backend: Arc<dyn Backend>,
+    hub: Arc<Hub>,
+    execution: RequestExecution<'_>,
 ) -> HandledRequest {
     let request_id = request.request_id;
     let notification = request_id.is_nil();
     let session_id = request.session_id;
     let runtime_id = request.runtime_id;
     let task_catalog_action = task_catalog_action(&request.command);
+    let resolved_attention = match &request.command {
+        Command::Respond { request_id, .. }
+        | Command::RespondUserInput { request_id, .. }
+        | Command::ClarifyUserInput { request_id, .. }
+        | Command::CancelUserInput { request_id } => Some(request_id.clone()),
+        _ => None,
+    };
     // A fire-and-forget command gets no response, so a rejection must be
     // named before the request moves into the backend for the log line
     // below to know what failed.
     let command_kind = notification.then(|| command_kind(&request.command));
     let starts_runtime = matches!(
         &request.command,
-        Command::Start { .. } | Command::OpenTerminal { .. }
+        Command::Start { .. } | Command::OpenTerminal { .. } | Command::OpenCommandTerminal { .. }
     );
     let (outcome, executed) = if agent.is_some() && !is_agent_command(&request.command) {
         // A scoped credential is confined to the agent command surface no
@@ -2717,12 +4704,31 @@ fn handle_request(
         if starts_runtime {
             hub.begin_runtime(session_id, runtime_id);
         }
-        let outcome = match backend.handle(
-            request,
-            hub.event_sink(session_id, runtime_id)
-                .with_source_subscriber(source_subscriber_id),
-            agent,
-        ) {
+        let events = hub
+            .event_sink(session_id, runtime_id)
+            .with_source_subscriber(source_subscriber_id);
+        use waku_base::subprocess::{InteractiveOperation, with_interactive_permits};
+        let interactive = match &request.command {
+            Command::Workspace {
+                operation: WorkspaceOperation::InspectCheckoutStatus { .. },
+            } => Some(InteractiveOperation::CheckoutStatus),
+            Command::Workspace {
+                operation: WorkspaceOperation::CaptureTurnStart { .. },
+            } => Some(InteractiveOperation::PromptStart),
+            _ => None,
+        };
+        let handle = || match execution {
+            RequestExecution::Checkpoint(capture) => capture(),
+            RequestExecution::Runtime(cancellation) => {
+                backend.handle_with_cancellation(request, events, agent, cancellation)
+            }
+            RequestExecution::Normal => backend.handle(request, events, agent),
+        };
+        let result = match interactive {
+            Some(class) => with_interactive_permits(class, handle),
+            None => handle(),
+        };
+        let outcome = match result {
             Ok(payload) => ResponseOutcome::Ok { payload },
             Err(error) => ResponseOutcome::Error {
                 error: RpcError::from(error),
@@ -2733,6 +4739,13 @@ fn handle_request(
         }
         (outcome, true)
     };
+    if executed
+        && matches!(&outcome, ResponseOutcome::Ok { .. })
+        && let Some(request_id) = resolved_attention
+        && let Some(attention) = hub.state.lock().task_attention.get_mut(&session_id)
+    {
+        attention.resolve(&request_id);
+    }
     if executed && starts_runtime && matches!(&outcome, ResponseOutcome::Error { .. }) {
         hub.end_runtime(session_id, Some(runtime_id));
     }
@@ -2763,7 +4776,7 @@ fn handle_request(
         }
     }
     if !notification {
-        let _ = outgoing.send(ServerMessage::Response {
+        outgoing.send(ServerMessage::Response {
             request_id,
             outcome: outcome.clone(),
         });
@@ -2787,13 +4800,16 @@ fn command_kind(command: &Command) -> &'static str {
     match command {
         Command::Boss { .. } => "boss",
         Command::EmployeeComposerPrompt { .. } => "employeeComposerPrompt",
+        Command::SetTaskView { .. } => "setTaskView",
         Command::AttachSession => "attachSession",
         Command::Start { .. } => "start",
+        Command::PromptWithConfiguration { .. } => "promptWithConfiguration",
         Command::Prompt { .. } => "prompt",
         Command::Steer { .. } => "steer",
         Command::Compact => "compact",
         Command::Cancel => "cancel",
         Command::CancelComputerUse => "cancelComputerUse",
+        Command::ReloadMcpServers => "reloadMcpServers",
         Command::RefreshBackgroundWork => "refreshBackgroundWork",
         Command::StopBackgroundWork { .. } => "stopBackgroundWork",
         Command::Respond { .. } => "respond",
@@ -2829,9 +4845,17 @@ fn command_kind(command: &Command) -> &'static str {
         Command::TrashSkills { .. } => "trashSkills",
         Command::LoadTaskState => "loadTaskState",
         Command::SaveTaskState { .. } => "saveTaskState",
+        Command::SaveLandingReceipt { .. } => "saveLandingReceipt",
+        Command::ApplySidebarIntent { .. } => "applySidebarIntent",
+        Command::UpdateTaskMetadata { .. } => "updateTaskMetadata",
+        Command::SwitchSessionProvider { .. } => "switchSessionProvider",
         Command::RemoveSession => "removeSession",
         Command::RemoveProject { .. } => "removeProject",
+        Command::RefreshSessionHistory { .. } => "refreshSessionHistory",
         Command::HydrateSession { .. } => "hydrateSession",
+        Command::ReadTranscriptWindow { .. } => "readTranscriptWindow",
+        Command::ReadTranscriptPayload { .. } => "readTranscriptPayload",
+        Command::FindTranscript { .. } => "findTranscript",
         Command::IndexSession => "indexSession",
         Command::SearchSessionMessages { .. } => "searchSessionMessages",
         Command::ListProviderSessions { .. } => "listProviderSessions",
@@ -2862,23 +4886,34 @@ fn command_kind(command: &Command) -> &'static str {
         Command::ForkProviderSession { .. } => "forkProviderSession",
         Command::Workspace { .. } => "workspace",
         Command::OpenTerminal { .. } => "openTerminal",
+        Command::OpenCommandTerminal { .. } => "openCommandTerminal",
         Command::WriteTerminal { .. } => "writeTerminal",
         Command::ResizeTerminal { .. } => "resizeTerminal",
         Command::CloseTerminal => "closeTerminal",
         Command::CloseSession => "closeSession",
         Command::AgentCreateSession { .. } => "agentCreateSession",
         Command::AgentPrompt { .. } => "agentPrompt",
+        Command::AgentOpenTerminal => "agentOpenTerminal",
         Command::AgentWireframe { .. } => "agentWireframe",
+        Command::WireframeComments { .. } => "wireframeComments",
         Command::AgentRenameSelf { .. } => "agentRenameSelf",
+        Command::AgentScratch { .. } => "agentScratch",
         Command::AgentProposeArchive { .. } => "agentProposeArchive",
+        Command::AgentLand { .. } => "agentLand",
         Command::AgentMergeSubmit => "agentMergeSubmit",
+        Command::InspectMergeSubmitBackup { .. } => "inspectMergeSubmitBackup",
+        Command::ConfigureMergeSubmitBackup { .. } => "configureMergeSubmitBackup",
+        Command::RetryMergeSubmitBackup { .. } => "retryMergeSubmitBackup",
+        Command::ListSubmittedCommits => "listSubmittedCommits",
         Command::CancelQueuedPrompt { .. } => "cancelQueuedPrompt",
+        Command::SetDesktopQueuedPrompt { .. } => "setDesktopQueuedPrompt",
         Command::GetFriends => "getFriends",
         Command::SendFriendRequest { .. } => "sendFriendRequest",
         Command::RespondFriendRequest { .. } => "respondFriendRequest",
         Command::WithdrawFriendRequest { .. } => "withdrawFriendRequest",
         Command::RemoveFriend { .. } => "removeFriend",
         Command::SendFileToFriend { .. } => "sendFileToFriend",
+        Command::FriendStatus { .. } => "friendStatus",
         Command::SendMessageToFriend { .. } => "sendMessageToFriend",
         Command::CancelTransfer { .. } => "cancelTransfer",
         Command::ProbeFriend { .. } => "probeFriend",
@@ -2892,12 +4927,17 @@ fn command_kind(command: &Command) -> &'static str {
         Command::AgentSearchSessions { .. } => "agentSearchSessions",
         Command::AgentHistorySearch { .. } => "agentHistorySearch",
         Command::AgentProjectMap { .. } => "agentProjectMap",
+        Command::AgentWorkspaceInspect { .. } => "agentWorkspaceInspect",
         Command::AgentAsk { .. } => "agentAsk",
         Command::AgentResources { .. } => "agentResources",
         Command::AgentListModels => "agentListModels",
         Command::AgentComputerUse { .. } => "agentComputerUse",
         Command::AgentComputerUseRun { .. } => "agentComputerUseRun",
         Command::AgentComputerUseReset => "agentComputerUseReset",
+        Command::GetProjectSyncInfo { .. } => "getProjectSyncInfo",
+        Command::PushProjectSync { .. } => "pushProjectSync",
+        Command::PullProjectSync { .. } => "pullProjectSync",
+        Command::SyncProjectWithFriend { .. } => "syncProjectWithFriend",
         Command::ShareProjectWithFriend { .. } => "shareProjectWithFriend",
         Command::UnshareProjectWithFriend { .. } => "unshareProjectWithFriend",
         Command::EnableFriendSync { .. } => "enableFriendSync",
@@ -2916,13 +4956,27 @@ fn command_kind(command: &Command) -> &'static str {
     }
 }
 
-/// The stats key for a pooled request: the command's wire tag, with the
-/// operation tag appended for `workspace` jobs (`workspace:listTree`)
-/// since they share one command across very different costs.
+/// The stats key for a pooled request, with an operation tag for commands
+/// that combine work with very different costs.
 fn pool_job_label(command: &Command) -> String {
     match command {
         Command::Workspace { operation } => {
             format!("workspace:{}", workspace_operation_kind(operation))
+        }
+        Command::AgentResources { operation } => {
+            use waku_protocol::resources::ResourceOperation;
+            let name = match operation {
+                ResourceOperation::Acquire { .. } => "acquire",
+                ResourceOperation::Admission { .. } => "admission",
+                ResourceOperation::Attach { .. } => "attach",
+                ResourceOperation::Finish { .. } => "finish",
+                ResourceOperation::Reanchor { .. } => "reanchor",
+                ResourceOperation::Release { .. } => "release",
+                ResourceOperation::Cancel { .. } => "cancel",
+                ResourceOperation::Status { .. } => "status",
+                ResourceOperation::LeaseStatus { .. } => "leaseStatus",
+            };
+            format!("agentResources:{name}")
         }
         _ => command_kind(command).to_owned(),
     }
@@ -2932,6 +4986,13 @@ fn pool_job_label(command: &Command) -> String {
 /// pool label comes from [`command_kind`].
 fn workspace_operation_kind(operation: &WorkspaceOperation) -> &'static str {
     match operation {
+        WorkspaceOperation::RecoverTaskWorkspace { .. } => "recoverTaskWorkspace",
+
+        WorkspaceOperation::StartLanding { .. } => "startLanding",
+        WorkspaceOperation::LandingJob { .. } => "landingJob",
+        WorkspaceOperation::LandingQueue { .. } => "landingQueue",
+        WorkspaceOperation::LandingSnapshot { .. } => "landingSnapshot",
+        WorkspaceOperation::CancelQueuedLanding { .. } => "cancelQueuedLanding",
         WorkspaceOperation::ListTree { .. } => "listTree",
         WorkspaceOperation::BrowseDirectory { .. } => "browseDirectory",
         WorkspaceOperation::ReadTextFile { .. } => "readTextFile",
@@ -2945,6 +5006,12 @@ fn workspace_operation_kind(operation: &WorkspaceOperation) -> &'static str {
         WorkspaceOperation::ArchiveProjectlessWorkspace { .. } => "archiveProjectlessWorkspace",
         WorkspaceOperation::RestoreProjectlessWorkspace { .. } => "restoreProjectlessWorkspace",
         WorkspaceOperation::DeleteProjectlessWorkspace { .. } => "deleteProjectlessWorkspace",
+        WorkspaceOperation::InspectBranchMetadata {
+            identity_only: true,
+            ..
+        } => "inspectBranchMetadata:identity",
+        WorkspaceOperation::InspectBranchMetadata { .. } => "inspectBranchMetadata",
+        WorkspaceOperation::InspectUpstreamStatus { .. } => "inspectUpstreamStatus",
         WorkspaceOperation::InspectBranches { .. } => "inspectBranches",
         WorkspaceOperation::CheckoutBranch { .. } => "checkoutBranch",
         WorkspaceOperation::ResetWorktree { .. } => "resetWorktree",
@@ -2961,9 +5028,15 @@ fn workspace_operation_kind(operation: &WorkspaceOperation) -> &'static str {
         WorkspaceOperation::RepairWorktrees { .. } => "repairWorktrees",
         WorkspaceOperation::InspectCommit { .. } => "inspectCommit",
         WorkspaceOperation::InspectCheckoutStatus { .. } => "inspectCheckoutStatus",
+        WorkspaceOperation::InspectArchivePreview {
+            eligibility_only: true,
+            ..
+        } => "inspectArchivePreview:eligibility",
         WorkspaceOperation::InspectArchivePreview { .. } => "inspectArchivePreview",
         WorkspaceOperation::InspectReclaimable { .. } => "inspectReclaimable",
         WorkspaceOperation::ReclaimPaths { .. } => "reclaimPaths",
+        WorkspaceOperation::InspectTaskScratch { .. } => "inspectTaskScratch",
+        WorkspaceOperation::ReclaimTaskScratch { .. } => "reclaimTaskScratch",
         WorkspaceOperation::GenerateCommitMessage { .. } => "generateCommitMessage",
         WorkspaceOperation::GenerateSessionTitle { .. } => "generateSessionTitle",
         WorkspaceOperation::GenerateTerminalCommand { .. } => "generateTerminalCommand",
@@ -2974,6 +5047,7 @@ fn workspace_operation_kind(operation: &WorkspaceOperation) -> &'static str {
         WorkspaceOperation::BasePushState { .. } => "basePushState",
         WorkspaceOperation::FetchUpstream { .. } => "fetchUpstream",
         WorkspaceOperation::InspectGitPanel { .. } => "inspectGitPanel",
+        WorkspaceOperation::InspectTurnLand { .. } => "inspectTurnLand",
         WorkspaceOperation::StageFile { .. } => "stageFile",
         WorkspaceOperation::UnstageFile { .. } => "unstageFile",
         WorkspaceOperation::DiscardFile { .. } => "discardFile",
@@ -2984,6 +5058,7 @@ fn workspace_operation_kind(operation: &WorkspaceOperation) -> &'static str {
         WorkspaceOperation::Land { .. } => "land",
         WorkspaceOperation::RebaseOnto { .. } => "rebaseOnto",
         WorkspaceOperation::ListCommits { .. } => "listCommits",
+        WorkspaceOperation::SearchCommits { .. } => "searchCommits",
         WorkspaceOperation::ListBaseCommits { .. } => "listBaseCommits",
         WorkspaceOperation::ListUpstreamCommits { .. } => "listUpstreamCommits",
         WorkspaceOperation::ResolveRemoteFile { .. } => "resolveRemoteFile",
@@ -2992,6 +5067,11 @@ fn workspace_operation_kind(operation: &WorkspaceOperation) -> &'static str {
         WorkspaceOperation::CommitEntry { .. } => "commitEntry",
         WorkspaceOperation::ResolveReferenceWorkspace { .. } => "resolveReferenceWorkspace",
         WorkspaceOperation::ResolveReferenceFile { .. } => "resolveReferenceFile",
+        WorkspaceOperation::QaDefaults { .. } => "qaDefaults",
+        WorkspaceOperation::QaStart { .. } => "qaStart",
+        WorkspaceOperation::QaFinish { .. } => "qaFinish",
+        WorkspaceOperation::QaCheck { .. } => "qaCheck",
+        WorkspaceOperation::QaPromote { .. } => "qaPromote",
         WorkspaceOperation::ReviewQueue { .. } => "reviewQueue",
         WorkspaceOperation::ReviewApprove { .. } => "reviewApprove",
         WorkspaceOperation::ReviewReject { .. } => "reviewReject",
@@ -2999,6 +5079,7 @@ fn workspace_operation_kind(operation: &WorkspaceOperation) -> &'static str {
         WorkspaceOperation::CaptureTurnStart { .. } => "captureTurnStart",
         WorkspaceOperation::CaptureTurn { .. } => "captureTurn",
         WorkspaceOperation::CaptureRef { .. } => "captureRef",
+        WorkspaceOperation::CaptureCommittedRef { .. } => "captureCommittedRef",
         WorkspaceOperation::RestoreRef { .. } => "restoreRef",
         WorkspaceOperation::HasRef { .. } => "hasRef",
         WorkspaceOperation::SessionTurnRefs { .. } => "sessionTurnRefs",
@@ -3041,6 +5122,7 @@ fn task_catalog_action(command: &Command) -> TaskCatalogAction {
         }
         Command::Boss { operation: waku_protocol::boss::BossOperation::Duo { .. }
             | waku_protocol::boss::BossOperation::Open { .. }
+            | waku_protocol::boss::BossOperation::Counsel { .. }
             | waku_protocol::boss::BossOperation::Clear
             | waku_protocol::boss::BossOperation::Automation { .. }
             | waku_protocol::boss::BossOperation::Summon { .. }
@@ -3050,6 +5132,9 @@ fn task_catalog_action(command: &Command) -> TaskCatalogAction {
             | waku_protocol::boss::BossOperation::ReportBlocker { .. }
             | waku_protocol::boss::BossOperation::Eval { .. }
             | waku_protocol::boss::BossOperation::Rename { .. } }
+        | Command::ApplySidebarIntent { .. }
+        | Command::UpdateTaskMetadata { .. }
+        | Command::SwitchSessionProvider { .. }
         | Command::RemoveSession
         | Command::ForkSessionFromResponse { .. }
         | Command::RewindSessionToMessage { .. }
@@ -3060,6 +5145,7 @@ fn task_catalog_action(command: &Command) -> TaskCatalogAction {
         | Command::AgentRenameSelf { .. }
         | Command::AgentProposeArchive { .. }
         | Command::CancelQueuedPrompt { .. }
+        | Command::SetDesktopQueuedPrompt { .. }
         // Renames the friend's delivery project, not just their card.
         | Command::SetFriendNickname { .. } => TaskCatalogAction::Changed,
         _ => TaskCatalogAction::None,
@@ -3069,31 +5155,42 @@ fn task_catalog_action(command: &Command) -> TaskCatalogAction {
 fn send_dispatch_error(
     request_id: Uuid,
     session_id: Uuid,
-    outgoing: Sender<ServerMessage>,
+    outgoing: RequestReplies,
     hub: &Arc<Hub>,
     message: String,
 ) {
+    let error = RpcError {
+        message,
+        i18n: None,
+        code: None,
+    };
+    if let Some(response) = dispatch_error_message(request_id, session_id, hub, error) {
+        outgoing.send(response);
+    }
+}
+
+fn dispatch_error_message(
+    request_id: Uuid,
+    session_id: Uuid,
+    hub: &Arc<Hub>,
+    error: RpcError,
+) -> Option<ServerMessage> {
     if request_id.is_nil() {
         // Fire-and-forget commands have no response channel — the log is
         // the only place this failure can surface.
         eprintln!(
-            "goddard-daemon: fire-and-forget command for session {session_id} failed to dispatch: {message}"
+            "goddard-daemon: fire-and-forget command for session {session_id} failed to dispatch: {error}"
         );
-        return;
+        return None;
     }
     let outcome = hub
         .cached_response(request_id)
-        .unwrap_or_else(|| ResponseOutcome::Error {
-            error: RpcError {
-                message,
-                i18n: None,
-            },
-        });
+        .unwrap_or(ResponseOutcome::Error { error });
     hub.cache_response(request_id, outcome.clone());
-    let _ = outgoing.send(ServerMessage::Response {
+    Some(ServerMessage::Response {
         request_id,
         outcome,
-    });
+    })
 }
 
 fn retryable_io(error: &io::Error) -> bool {
@@ -3209,7 +5306,12 @@ mod tests {
     fn test_job(label: &str, run: impl FnOnce() + Send + 'static) -> PoolJob {
         PoolJob {
             label: label.to_owned(),
-            run: Box::new(run),
+            run: Box::new(move || {
+                run();
+                RequestTimingOutcome::Ok
+            }),
+            submission: None,
+            admitted: None,
         }
     }
 
@@ -3249,13 +5351,98 @@ mod tests {
     }
 
     #[test]
+    fn lazy_request_pool_starts_once_for_concurrent_first_submissions() {
+        let pool = IndependentRequestPool::lazy("lazy-start-test", 2, 2);
+        let workers = || pool.stats.lock().workers;
+        assert_eq!(workers(), 0);
+        let (started_tx, started_rx) = crossbeam_channel::unbounded();
+        let (release_tx, release_rx) = crossbeam_channel::unbounded();
+        let gate = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                let started_tx = started_tx.clone();
+                let release_rx = release_rx.clone();
+                let pool = &pool;
+                let gate = &gate;
+                scope.spawn(move || {
+                    gate.wait();
+                    pool.try_submit(test_job("first", move || {
+                        started_tx.send(()).unwrap();
+                        let _ = release_rx.recv();
+                    }))
+                    .unwrap();
+                });
+            }
+        });
+        assert_eq!(workers(), 2);
+        for _ in 0..2 {
+            started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        }
+        for _ in 0..2 {
+            release_tx.send(()).unwrap();
+        }
+    }
+
+    #[test]
+    fn telemetry_keeps_same_named_dispatchers_separate() {
+        let older = IndependentRequestPool::new("replacement-stats-test", 1, 2);
+        let current = IndependentRequestPool::new("replacement-stats-test", 1, 2);
+        let (started, received) = crossbeam_channel::bounded(1);
+        let (release, gate) = crossbeam_channel::bounded::<()>(1);
+        let deferred = older.reserve_deferred(1).unwrap();
+        older
+            .try_submit(test_job("older-request", move || {
+                started.send(()).unwrap();
+                let _ = gate.recv();
+            }))
+            .unwrap();
+        received.recv_timeout(Duration::from_secs(1)).unwrap();
+
+        let snapshot = request_pool_snapshot();
+        let sample = &snapshot[current.name];
+        assert_eq!(sample.submits, 0);
+        assert_eq!(sample.queued, 0);
+        assert!(sample.active.is_empty());
+        drop(deferred);
+        assert_eq!(older.stats.lock().deferred, 0);
+        release.send(()).unwrap();
+    }
+
+    #[test]
+    fn telemetry_retains_final_counts_without_owning_the_worker_channel() {
+        let name = "retired-worker-stats-test";
+        let pool = IndependentRequestPool::new(name, 1, 3);
+        let (started, received) = crossbeam_channel::bounded(1);
+        let (release, gate) = crossbeam_channel::bounded::<()>(1);
+        pool.try_submit(test_job("held-request", move || {
+            started.send(()).unwrap();
+            let _ = gate.recv();
+        })).unwrap();
+        received.recv_timeout(Duration::from_secs(1)).unwrap();
+        let (drained, completed) = crossbeam_channel::bounded(1);
+        pool.try_submit(test_job("queued-request", move || drained.send(()).unwrap())).unwrap();
+
+        let sender = Arc::downgrade(&pool.jobs);
+        drop(pool);
+        assert!(sender.upgrade().is_none());
+        let snapshot = request_pool_snapshot();
+        assert_eq!(snapshot[name].queue_capacity, 3);
+        assert_eq!(snapshot[name].queued, 1);
+        release.send(()).unwrap();
+        completed.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(request_pool_snapshot()[name].queued, 0);
+    }
+
+    #[test]
     fn request_pool_submit_records_stats() {
         let pool = IndependentRequestPool::new("stats-test", 1, 4);
         let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         pool.submit(test_job("stats-blocking", move || {
-            started_tx.send(()).unwrap();
-            release_rx.recv().unwrap();
+            waku_base::request_timing::phase("test.wait", || {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            });
         }))
         .unwrap();
         started_rx
@@ -3264,12 +5451,17 @@ mod tests {
         // The single worker is parked in the first job, so this submit
         // stays queued at snapshot time.
         pool.submit(test_job("stats-queued", || {})).unwrap();
+        std::thread::sleep(SLOW_REQUEST);
 
         let snapshot = request_pool_snapshot();
         let stats = &snapshot["stats-test"];
         assert_eq!(stats.submits, 2);
         assert_eq!(stats.queued, 1);
         assert_eq!(stats.rejected, 0);
+        assert_eq!(stats.workers, 1);
+        assert_eq!(stats.queue_capacity, 4);
+        assert!(stats.oldest_waiting_ms >= SLOW_REQUEST.as_millis() as u64);
+        assert_eq!(stats.active[0].phase.as_deref(), Some("test.wait"));
         // The snapshot names what the pool holds: one job running, one
         // queued, each under its own command label.
         let running = &stats.commands["stats-blocking"];
@@ -3279,6 +5471,29 @@ mod tests {
         assert_eq!(queued.running, 0);
         assert_eq!(queued.queued, 1);
         release_tx.send(()).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let snapshot = request_pool_snapshot();
+            let stats = &snapshot["stats-test"];
+            if let [blocked, queued] = stats.recent_slow.as_slice() {
+                assert_eq!(blocked.operation, "stats-blocking");
+                assert_eq!(blocked.outcome, Some(RequestTimingOutcome::Ok));
+                assert!(
+                    blocked.completed_phases_ms["test.wait"] >= SLOW_REQUEST.as_millis() as u64
+                );
+                assert_eq!(queued.operation, "stats-queued");
+                assert!(queued.queue_ms >= SLOW_REQUEST.as_millis() as u64);
+                assert_eq!(stats.commands["stats-queued"].max_queue_ms, queued.queue_ms);
+                assert_eq!(stats.oldest_waiting_ms, 0);
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "both slow requests should be retained"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
@@ -3809,7 +6024,7 @@ mod tests {
                 Command::SaveTaskState {
                     projects: Vec::new(),
                     live_session_ids: vec![session_id],
-                    sessions: vec![checkpoint],
+                    sessions: vec![checkpoint.clone()],
                     session_tails: Vec::new(),
                 },
             )
@@ -3818,6 +6033,47 @@ mod tests {
             observer_revisions
                 .recv_timeout(Duration::from_millis(100))
                 .is_err()
+        );
+
+        // Sidebar grouping stamps are catalog fields too: an archive-only
+        // save changes what another client's task list shows, so it bumps
+        // even though no chat-visible column moved.
+        checkpoint.archived_at = Some(checkpoint.updated_at);
+        source
+            .request(
+                Uuid::nil(),
+                Uuid::nil(),
+                Command::SaveTaskState {
+                    projects: Vec::new(),
+                    live_session_ids: vec![session_id],
+                    sessions: vec![checkpoint.clone()],
+                    session_tails: Vec::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            observer_revisions.recv_timeout(Duration::from_secs(1)),
+            Ok(2)
+        );
+
+        // Unarchiving bumps as well — the row reappears on other clients.
+        checkpoint.archived_at = None;
+        checkpoint.pinned_at = Some(checkpoint.updated_at);
+        source
+            .request(
+                Uuid::nil(),
+                Uuid::nil(),
+                Command::SaveTaskState {
+                    projects: Vec::new(),
+                    live_session_ids: vec![session_id],
+                    sessions: vec![checkpoint],
+                    session_tails: Vec::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            observer_revisions.recv_timeout(Duration::from_secs(1)),
+            Ok(3)
         );
 
         // Desktop persistence uses fire-and-forget notifications, while Web
@@ -3837,7 +6093,7 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(source_revisions.recv_timeout(Duration::from_secs(1)), Ok(2));
+        assert_eq!(source_revisions.recv_timeout(Duration::from_secs(1)), Ok(4));
         assert!(observer_revisions.try_recv().is_err());
         let ResponsePayload::TaskState { sessions, .. } = source
             .request(Uuid::nil(), Uuid::nil(), Command::LoadTaskState)
@@ -4096,6 +6352,273 @@ mod tests {
     }
 
     #[test]
+    fn remote_transport_failure_releases_its_subscription_and_terminal_ownership() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let hub = Arc::new(Hub::default());
+        let dispatcher = Arc::new(RequestDispatcher::new(
+            Arc::new(TestBackend::default()),
+            hub.clone(),
+        ));
+        let server_hub = hub.clone();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            handle_connection(
+                stream,
+                "secret",
+                dispatcher,
+                server_hub,
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+                &ServerOptions::default(),
+            )
+        });
+        let stream = TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (mut socket, _) = tungstenite::client(format!("ws://{address}/v1"), stream).unwrap();
+        write_json(
+            &mut socket,
+            &ClientMessage::Hello {
+                protocol_version: PROTOCOL_VERSION,
+                token: "secret".into(),
+                client_id: Uuid::new_v4(),
+                resume_from: Vec::new(),
+            },
+        )
+        .unwrap();
+        assert!(matches!(socket.read(), Ok(Message::Text(_))));
+        // Round-trip a request as a barrier: the hello reply precedes the
+        // subscriber registration, so it alone cannot prove we are attached.
+        write_json(
+            &mut socket,
+            &ClientMessage::Request(Request {
+                request_id: Uuid::new_v4(),
+                session_id: Uuid::nil(),
+                runtime_id: Uuid::nil(),
+                command: Command::GetSettings,
+            }),
+        )
+        .unwrap();
+        assert!(matches!(socket.read(), Ok(Message::Text(_))));
+        let subscriber_id = {
+            let state = hub.state.lock();
+            assert_eq!(state.subscribers.len(), 1);
+            *state.subscribers.keys().next().unwrap()
+        };
+        let terminal = Uuid::new_v4();
+        hub.claim_terminal(terminal, Uuid::new_v4(), subscriber_id, Vec::new());
+        assert_eq!(hub.terminal_owner(terminal), Some(subscriber_id));
+        // A lost network connection has no WebSocket closing handshake.
+        drop(socket);
+        assert!(server.join().unwrap().is_err());
+        assert!(
+            hub.state.lock().subscribers.is_empty(),
+            "dead transport retained a subscriber"
+        );
+        assert_eq!(
+            hub.terminal_owner(terminal),
+            None,
+            "dead transport still owns the terminal"
+        );
+    }
+
+    #[test]
+    fn task_views_filter_hidden_transcripts_without_filtering_controls_or_other_clients() {
+        let hub = Arc::new(Hub::default());
+        let session = Uuid::new_v4();
+        let runtime = Uuid::new_v4();
+        hub.begin_runtime(session, runtime);
+        let (tx, filtered) = bounded(128);
+        let filtered_id = hub.subscribe(&[], Subscriber::new(tx).0);
+        let (tx, legacy) = bounded(128);
+        hub.subscribe(&[], Subscriber::new(tx).0);
+        let sink = hub
+            .event_sink(session, runtime)
+            .with_source_subscriber(filtered_id);
+        assert!(sink.set_task_view(false, 1, Default::default()));
+        for _ in 0..50 {
+            sink.send_ephemeral(WireDriverEvent::new("textDelta", "hidden".into()))
+                .unwrap();
+        }
+        sink.send(WireDriverEvent::new(
+            "permission",
+            serde_json::json!({"requestId":"ask"}),
+        ))
+        .unwrap();
+        assert!(
+            matches!(filtered.try_recv().unwrap(), ServerMessage::Event(e) if e.event.kind == "permission")
+        );
+        assert!(filtered.try_recv().is_err());
+        assert_eq!(legacy.try_iter().count(), 51);
+
+        assert!(sink.set_task_view(true, 3, Default::default()));
+        // A delayed hide from rapid navigation cannot cancel the newer view.
+        assert!(!sink.set_task_view(false, 2, Default::default()));
+        assert!(sink.observes_task_detail());
+        sink.send_ephemeral(WireDriverEvent::new("textDelta", "visible".into()))
+            .unwrap();
+        assert!(
+            matches!(filtered.try_recv().unwrap(), ServerMessage::Event(e) if e.event.payload == "visible")
+        );
+        assert!(sink.set_task_view(false, 4, Default::default()));
+        assert!(!sink.observes_task_detail());
+        sink.send_ephemeral(WireDriverEvent::new("reasoningDelta", "hidden".into()))
+            .unwrap();
+        sink.send(WireDriverEvent::new(
+            "turnFinished",
+            serde_json::Value::Null,
+        ))
+        .unwrap();
+        assert!(
+            matches!(filtered.try_recv().unwrap(), ServerMessage::Event(e) if e.event.kind == "turnFinished")
+        );
+        assert!(filtered.try_recv().is_err());
+        assert_eq!(
+            hub.state.lock().active_runtimes.get(&session),
+            Some(&runtime)
+        );
+        // Producer count and token volume do not consume the hidden viewer's
+        // queue; only their semantic completion edges are delivered.
+        for _ in 0..50 {
+            let session = Uuid::new_v4();
+            let runtime = Uuid::new_v4();
+            hub.begin_runtime(session, runtime);
+            let producer = hub.event_sink(session, runtime);
+            for _ in 0..20 {
+                producer
+                    .send_ephemeral(WireDriverEvent::new("textDelta", "hidden".into()))
+                    .unwrap();
+            }
+            producer
+                .send(WireDriverEvent::new(
+                    "turnFinished",
+                    serde_json::Value::Null,
+                ))
+                .unwrap();
+        }
+        let messages: Vec<_> = filtered.try_iter().collect();
+        assert_eq!(messages.len(), 50);
+        assert!(messages.iter().all(|message| matches!(message, ServerMessage::Event(event) if event.event.kind == "turnFinished")));
+        hub.emit_external(SequencedEvent {
+            session_id: Uuid::new_v4(),
+            runtime_id: Uuid::new_v4(),
+            epoch: Uuid::new_v4(),
+            sequence: 1,
+            event: WireDriverEvent::new("textDelta", "friend feed".into()),
+        });
+        assert!(
+            matches!(filtered.try_recv().unwrap(), ServerMessage::Event(event) if event.event.payload == "friend feed")
+        );
+    }
+
+    #[test]
+    fn task_views_settlement_snapshots_are_live_only_and_only_for_hidden_observers() {
+        let hub = Arc::new(Hub::default());
+        let session = Uuid::new_v4();
+        let runtime = Uuid::new_v4();
+        hub.begin_runtime(session, runtime);
+        let (tx, hidden) = bounded(8);
+        let subscriber = hub.subscribe(&[], Subscriber::new(tx).0);
+        let (tx, legacy) = bounded(8);
+        hub.subscribe(&[], Subscriber::new(tx).0);
+        let sink = hub
+            .event_sink(session, runtime)
+            .with_source_subscriber(subscriber);
+        sink.set_task_view(false, 1, Default::default());
+        assert!(sink.needs_settlement_snapshot());
+        sink.send(WireDriverEvent::new(
+            "turnFinished",
+            serde_json::json!({"success":true,"taskSnapshot":{"messages":["one-shot output"]}}),
+        ))
+        .unwrap();
+        let ServerMessage::Event(event) = hidden.try_recv().unwrap() else {
+            panic!("expected settlement")
+        };
+        assert!(event.event.payload.get("taskSnapshot").is_some());
+        let ServerMessage::Event(event) = legacy.try_recv().unwrap() else {
+            panic!("expected legacy settlement")
+        };
+        assert!(event.event.payload.get("taskSnapshot").is_none());
+        assert!(
+            hub.state
+                .lock()
+                .journal
+                .get(&(session, runtime))
+                .unwrap()
+                .back()
+                .unwrap()
+                .event
+                .payload
+                .get("taskSnapshot")
+                .is_none()
+        );
+        sink.set_task_view(true, 2, Default::default());
+        assert!(!sink.needs_settlement_snapshot());
+    }
+
+    #[test]
+    fn task_views_restore_bounded_hidden_process_output_without_streaming_it() {
+        use waku_protocol::model::{
+            BackgroundWorkEvent, BackgroundWorkItem, BackgroundWorkKind, BackgroundWorkStatus,
+        };
+        let hub = Arc::new(Hub::default());
+        let session = Uuid::new_v4();
+        let runtime = Uuid::new_v4();
+        hub.begin_runtime(session, runtime);
+        let (tx, messages) = bounded(128);
+        let subscriber = hub.subscribe(&[], Subscriber::new(tx).0);
+        let sink = hub
+            .event_sink(session, runtime)
+            .with_source_subscriber(subscriber);
+        sink.set_task_view(false, 1, Default::default());
+        let mut item = BackgroundWorkItem::new(
+            BackgroundWorkKind::Process,
+            "process",
+            "shell",
+            BackgroundWorkStatus::Running,
+        );
+        item.output = Some("initial log".into());
+        let key = item.key.clone();
+        sink.send(
+            event_to_wire(DriverEvent::BackgroundWork(BackgroundWorkEvent::Upsert(
+                item,
+            )))
+            .unwrap(),
+        )
+        .unwrap();
+        let ServerMessage::Event(metadata) = messages.try_recv().unwrap() else {
+            panic!("expected metadata")
+        };
+        assert!(metadata.event.payload["output"].is_null());
+        sink.send_ephemeral(
+            event_to_wire(DriverEvent::BackgroundWork(
+                BackgroundWorkEvent::OutputDelta {
+                    key,
+                    delta: "界".repeat(100_000),
+                },
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(messages.try_recv().is_err());
+        sink.set_task_view(true, 2, Default::default());
+        sink.restore_task_output().unwrap();
+        let ServerMessage::Event(restored) = messages.try_recv().unwrap() else {
+            panic!("expected output snapshot")
+        };
+        let DriverEvent::BackgroundWork(BackgroundWorkEvent::Upsert(item)) =
+            waku_protocol::event_from_wire(restored.event).unwrap()
+        else {
+            panic!("expected process")
+        };
+        assert!(item.output_truncated);
+        assert!(item.output.as_ref().unwrap().len() <= 64 * 1024);
+        assert!(item.output.unwrap().ends_with('界'));
+    }
+
+    #[test]
     fn late_client_attaches_to_replay_and_live_runtime_events() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -4170,6 +6693,7 @@ mod tests {
                 session_id,
                 runtime_id,
                 Command::Prompt {
+                    runtime_mode: None,
                     prompt: "streamed from the first client".into(),
                     turn_id: None,
                     message_id: None,
@@ -4341,7 +6865,7 @@ mod tests {
                 runtime_id: Uuid::nil(),
                 command: Command::GetSettings,
             },
-            outgoing,
+            RequestReplies::detached(outgoing),
             0,
             None,
             Arc::new(TestBackend::default()),
@@ -4425,6 +6949,11 @@ mod tests {
         ));
 
         hub.begin_runtime(session_id, new_runtime_id);
+        let ServerMessage::Event(ended) = events.recv().unwrap() else {
+            panic!("expected the replaced runtime's exit");
+        };
+        assert_eq!(ended.runtime_id, old_runtime_id);
+        assert_eq!(ended.event.kind, "processExited");
         old_sink
             .send(WireDriverEvent::new("stale", serde_json::Value::Null))
             .unwrap();
@@ -4660,7 +7189,226 @@ mod tests {
         );
     }
 
-    /// Opening a task or deliverable must not need a free bulk worker.
+    #[test]
+    fn task_catalog_replies_while_saves_are_blocked() {
+        struct BlockedSaveBackend {
+            entered: Sender<()>,
+            release: Receiver<()>,
+        }
+
+        impl Backend for BlockedSaveBackend {
+            fn handle(
+                &self,
+                request: Request,
+                _: EventSink,
+                _: Option<Uuid>,
+            ) -> anyhow::Result<ResponsePayload> {
+                if matches!(request.command, Command::SaveTaskState { .. }) {
+                    let _ = self.entered.send(());
+                    let _ = self.release.recv();
+                }
+                Ok(ResponsePayload::Ack)
+            }
+        }
+
+        let (entered, entered_rx) = unbounded();
+        let (release, release_rx) = unbounded();
+        let dispatcher = RequestDispatcher::new(
+            Arc::new(BlockedSaveBackend {
+                entered,
+                release: release_rx,
+            }),
+            Arc::new(Hub::default()),
+        );
+        let (outgoing, responses) = unbounded();
+        let dispatch = |command| {
+            let request_id = Uuid::new_v4();
+            dispatcher.dispatch(
+                Request {
+                    request_id,
+                    session_id: Uuid::nil(),
+                    runtime_id: Uuid::nil(),
+                    command,
+                },
+                outgoing.clone(),
+                0,
+                None,
+            );
+            request_id
+        };
+        let mut saves: HashSet<_> = (0..CONTROL_REQUEST_WORKERS + 1)
+            .map(|_| {
+                dispatch(Command::SaveTaskState {
+                    projects: Vec::new(),
+                    live_session_ids: Vec::new(),
+                    sessions: Vec::new(),
+                    session_tails: Vec::new(),
+                })
+            })
+            .collect();
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let catalog = dispatch(Command::LoadTaskState);
+        let reply = responses.recv_timeout(Duration::from_secs(2));
+        drop(release);
+        assert!(matches!(
+            reply,
+            Ok(ServerMessage::Response { request_id, outcome: ResponseOutcome::Ok { .. } })
+                if request_id == catalog
+        ));
+        for _ in 0..saves.len() {
+            let ServerMessage::Response {
+                request_id,
+                outcome: ResponseOutcome::Ok { .. },
+            } = responses.recv_timeout(Duration::from_secs(2)).unwrap()
+            else {
+                panic!("expected successful save");
+            };
+            assert!(saves.remove(&request_id));
+        }
+        assert!(saves.is_empty());
+    }
+
+    #[test]
+    fn resource_backlogs_leave_lease_checks_cleanup_and_heavy_requests_responsive() {
+        struct BlockedResourceBackend {
+            entered: Sender<()>,
+            unblock: Receiver<()>,
+        }
+
+        impl Backend for BlockedResourceBackend {
+            fn handle(
+                &self,
+                request: Request,
+                _: EventSink,
+                _: Option<Uuid>,
+            ) -> anyhow::Result<ResponsePayload> {
+                if matches!(
+                    request.command,
+                    Command::AgentResources {
+                        operation: ResourceOperation::Acquire { .. }
+                            | ResourceOperation::Status { .. }
+                    }
+                ) {
+                    let _ = self.entered.send(());
+                    let _ = self.unblock.recv();
+                }
+                Ok(ResponsePayload::Ack)
+            }
+        }
+
+        let (entered, entered_rx) = unbounded();
+        let (unblock, unblock_rx) = unbounded();
+        let hub = Arc::new(Hub::default());
+        let dispatcher = RequestDispatcher::new(
+            Arc::new(BlockedResourceBackend {
+                entered,
+                unblock: unblock_rx,
+            }),
+            hub.clone(),
+        );
+        let (outgoing, responses) = unbounded();
+        let mut connection = ConnectionDispatchState::default();
+        let task = Uuid::new_v4();
+        let id = Uuid::new_v4();
+        let dispatch = |connection: &mut ConnectionDispatchState, command| {
+            let request_id = Uuid::new_v4();
+            assert!(dispatcher.dispatch_from_connection(
+                Request {
+                    request_id,
+                    session_id: task,
+                    runtime_id: Uuid::nil(),
+                    command,
+                },
+                RequestReplies::detached(outgoing.clone()),
+                0,
+                Some(task),
+                connection,
+                256,
+            ));
+            request_id
+        };
+        let poll = || Command::AgentResources {
+            operation: ResourceOperation::Status { id: Some(id) },
+        };
+        dispatch(&mut connection, poll());
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        for _ in 0..=RESOURCE_INVENTORY_QUEUE {
+            dispatch(&mut connection, poll());
+        }
+        assert_eq!(connection.pending.len(), 1);
+        let lease = dispatch(
+            &mut connection,
+            Command::AgentResources {
+                operation: ResourceOperation::LeaseStatus { id },
+            },
+        );
+        assert!(matches!(
+            responses.recv_timeout(Duration::from_secs(2)).unwrap(),
+            ServerMessage::Response { request_id, outcome: ResponseOutcome::Ok { .. } }
+                if request_id == lease
+        ));
+
+        let acquire = || Command::AgentResources {
+            operation: ResourceOperation::Acquire {
+                resources: Default::default(),
+                purpose: "test".into(),
+                holder_pid: std::process::id(),
+                wait_seconds: 60,
+                parent: None,
+            },
+        };
+        for _ in 0..RESOURCE_REQUEST_WORKERS {
+            dispatch(&mut connection, acquire());
+        }
+        for _ in 0..RESOURCE_REQUEST_WORKERS {
+            entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        }
+        for _ in 0..=RESOURCE_REQUEST_QUEUE {
+            dispatch(&mut connection, acquire());
+        }
+        assert_eq!(connection.pending.len(), 2);
+        assert!(connection.retry_pending(&dispatcher, &hub, true));
+        assert_eq!(connection.pending.len(), 2);
+
+        let mut expected = HashSet::from([
+            dispatch(
+                &mut connection,
+                Command::AgentResources {
+                    operation: ResourceOperation::Release { id },
+                },
+            ),
+            dispatch(
+                &mut connection,
+                Command::AgentResources {
+                    operation: ResourceOperation::Cancel { id },
+                },
+            ),
+            dispatch(
+                &mut connection,
+                Command::AgentProjectMap {
+                    query: "test".into(),
+                    path: None,
+                    max_tokens: None,
+                    intent: Default::default(),
+                    anchors: Vec::new(),
+                    known_paths: Vec::new(),
+                },
+            ),
+        ]);
+        for _ in 0..expected.len() {
+            let ServerMessage::Response {
+                request_id,
+                outcome: ResponseOutcome::Ok { .. },
+            } = responses.recv_timeout(Duration::from_secs(2)).unwrap()
+            else {
+                panic!("expected successful reply");
+            };
+            assert!(expected.remove(&request_id));
+        }
+        drop(unblock);
+    }
+
+    /// File browsing and task opening each keep capacity while bulk work waits.
     #[test]
     fn navigation_outruns_saturated_bulk_workers() {
         struct BulkBackend {
@@ -4677,6 +7425,16 @@ mod tests {
                 if matches!(
                     request.command,
                     Command::LoadTaskState | Command::ProbeProvider { .. }
+                ) || matches!(
+                    &request.command,
+                    Command::Workspace {
+                        operation: WorkspaceOperation::ListTree { root, .. }
+                    } if root.as_os_str() == "held-tree"
+                ) || matches!(
+                    &request.command,
+                    Command::Workspace {
+                        operation: WorkspaceOperation::LandingJob { id }
+                    } if id.is_nil()
                 ) {
                     self.started.send(()).unwrap();
                     self.release.recv().unwrap();
@@ -4687,7 +7445,11 @@ mod tests {
         struct Release(Sender<()>);
         impl Drop for Release {
             fn drop(&mut self) {
-                for _ in 0..CONTROL_REQUEST_WORKERS + HEAVY_REQUEST_WORKERS {
+                for _ in 0..CONTROL_REQUEST_WORKERS
+                    + HEAVY_REQUEST_WORKERS
+                    + NAVIGATION_REQUEST_WORKERS
+                    + 1
+                {
                     let _ = self.0.send(());
                 }
             }
@@ -4732,7 +7494,47 @@ mod tests {
         for _ in 0..bulk_ids.len() {
             started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         }
+        let tree_request = |root: &str| Request {
+            request_id: Uuid::new_v4(),
+            session_id: Uuid::nil(),
+            runtime_id: Uuid::nil(),
+            command: Command::Workspace {
+                operation: WorkspaceOperation::ListTree {
+                    root: PathBuf::from(root),
+                    expanded_paths: Vec::new(),
+                },
+            },
+        };
+        let tree = tree_request("visible-tree");
+        let tree_id = tree.request_id;
+        dispatcher.dispatch(tree, outgoing.clone(), 0, None);
+        assert!(
+            matches!(
+                responses.recv_timeout(Duration::from_millis(300)),
+                Ok(ServerMessage::Response { request_id, outcome: ResponseOutcome::Ok { .. } })
+                    if request_id == tree_id
+            ),
+            "file tree waited behind unrelated bulk work"
+        );
+
+        // A slow tree walk must not take capacity from task opening.
+        let held_tree = tree_request("held-tree");
+        bulk_ids.insert(held_tree.request_id);
+        dispatcher.dispatch(held_tree, outgoing.clone(), 0, None);
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
         let commands = [
+            Command::Workspace {
+                operation: WorkspaceOperation::LandingJob { id: Uuid::new_v4() },
+            },
+            Command::Workspace {
+                operation: WorkspaceOperation::LandingSnapshot {
+                    queue_id: Uuid::new_v4(),
+                },
+            },
+            Command::Workspace {
+                operation: WorkspaceOperation::CancelQueuedLanding { id: Uuid::new_v4() },
+            },
             Command::HydrateSession {
                 session_id: Uuid::new_v4(),
             },
@@ -4773,7 +7575,7 @@ mod tests {
             );
             let response = responses.recv_timeout(Duration::from_millis(300));
             eprintln!(
-                "{label} under 4 blocked control + 4 blocked heavy workers: {:?}",
+                "{label} under blocked control and heavy workers: {:?}",
                 start.elapsed()
             );
             assert!(
@@ -4782,6 +7584,49 @@ mod tests {
                 "navigation waited behind bulk work"
             );
         }
+
+        // A backlog of landing polls must leave workers available to open a task.
+        for _ in 0..NAVIGATION_REQUEST_WORKERS {
+            let request_id = Uuid::new_v4();
+            bulk_ids.insert(request_id);
+            dispatcher.dispatch(
+                Request {
+                    request_id,
+                    session_id: Uuid::nil(),
+                    runtime_id: Uuid::nil(),
+                    command: Command::Workspace {
+                        operation: WorkspaceOperation::LandingJob { id: Uuid::nil() },
+                    },
+                },
+                outgoing.clone(),
+                0,
+                None,
+            );
+        }
+        for _ in 0..NAVIGATION_REQUEST_WORKERS {
+            started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        }
+        let request_id = Uuid::new_v4();
+        dispatcher.dispatch(
+            Request {
+                request_id,
+                session_id: Uuid::nil(),
+                runtime_id: Uuid::nil(),
+                command: Command::HydrateSession {
+                    session_id: Uuid::new_v4(),
+                },
+            },
+            outgoing,
+            0,
+            None,
+        );
+        assert!(
+            matches!(
+                responses.recv_timeout(Duration::from_secs(2)),
+                Ok(ServerMessage::Response { request_id: got, .. }) if got == request_id
+            ),
+            "task hydration waited behind landing status polls"
+        );
         drop(release);
         // Every admitted bulk request still completes after its own work unblocks.
         while !bulk_ids.is_empty() {
@@ -5095,6 +7940,7 @@ mod tests {
                 session_id: blocked_session_id,
                 runtime_id: blocked_runtime_id,
                 command: Command::Prompt {
+                    runtime_mode: None,
                     prompt: "after start".into(),
                     turn_id: None,
                     message_id: None,
@@ -5323,6 +8169,112 @@ mod tests {
     }
 
     #[test]
+    fn remote_exposure_rotates_credentials_on_the_same_port_and_survives_failed_rebinds() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let server_shutdown = shutdown.clone();
+        let server = std::thread::spawn(move || {
+            serve(
+                listener,
+                "secret".into(),
+                Arc::new(TestBackend::default()),
+                server_shutdown,
+                ServerOptions::default(),
+            )
+            .unwrap()
+        });
+        let client = DaemonClient::connect(&address.to_string(), "secret".into()).unwrap();
+        let expose = |port, token: &str, origin: &str| {
+            client.request(
+                Uuid::nil(),
+                Uuid::nil(),
+                Command::SetDaemonExposure {
+                    exposure: Some(DaemonExposure {
+                        port,
+                        token: token.into(),
+                        allowed_origins: vec![origin.into()],
+                    }),
+                },
+            )
+        };
+        // Let the OS select a free port, then keep that port for subsequent
+        // settings changes, just as the Daemon settings screen does.
+        let port = match expose(0, "old-token", "https://old.example").unwrap() {
+            ResponsePayload::Exposure { port: Some(port) } => port,
+            other => panic!("unexpected exposure response: {other:?}"),
+        };
+        let remote_address = format!("127.0.0.1:{port}");
+        let remote = DaemonClient::connect(&remote_address, "old-token".into()).unwrap();
+        let result = expose(port, "new-token", "https://new.example");
+        if result.is_err() {
+            shutdown.store(true, Ordering::Release);
+            server.join().unwrap();
+            panic!("rotating credentials on the existing port failed: {result:?}");
+        }
+        assert!(
+            matches!(result.unwrap(), ResponsePayload::Exposure { port: Some(same) } if same == port)
+        );
+        assert!(DaemonClient::connect(&remote_address, "old-token".into()).is_err());
+        let replacement = DaemonClient::connect(&remote_address, "new-token".into()).unwrap();
+        // Changing the origin allowlist must take effect on the same port.
+        use tungstenite::client::IntoClientRequest as _;
+        for (origin, allowed) in [
+            ("https://old.example", false),
+            ("https://new.example", true),
+        ] {
+            let mut request = format!("ws://{remote_address}/v1")
+                .into_client_request()
+                .unwrap();
+            request
+                .headers_mut()
+                .insert(ORIGIN, origin.parse().unwrap());
+            let stream = TcpStream::connect(&remote_address).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            match tungstenite::client(request, stream) {
+                Ok((mut socket, _)) => {
+                    assert!(allowed, "revoked origin was accepted");
+                    let _ = socket.close(None);
+                }
+                Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response))) => {
+                    assert!(!allowed, "new origin was rejected");
+                    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+                }
+                Err(error) => panic!("unexpected handshake failure: {error}"),
+            }
+        }
+
+        let occupied = TcpListener::bind("0.0.0.0:0").unwrap();
+        assert!(
+            expose(
+                occupied.local_addr().unwrap().port(),
+                "third-token",
+                "https://third.example"
+            )
+            .is_err()
+        );
+        // Failed replacement must preserve both the live connection and its
+        // credentials; it must not partially apply the requested config.
+        replacement
+            .request(Uuid::nil(), Uuid::nil(), Command::GetSettings)
+            .unwrap();
+        assert!(DaemonClient::connect(&remote_address, "new-token".into()).is_ok());
+        assert!(DaemonClient::connect(&remote_address, "third-token".into()).is_err());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !remote.is_disconnected() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            remote.is_disconnected(),
+            "old authenticated connection survived token rotation"
+        );
+        shutdown.store(true, Ordering::Release);
+        server.join().unwrap();
+    }
+
+    #[test]
     fn runtime_exposure_opens_and_closes_a_second_listener() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -5402,3 +8354,15 @@ mod tests {
         server.join().unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "request_queue_tests.rs"]
+mod request_queue_tests;
+
+#[cfg(test)]
+#[path = "queue_admission_tests.rs"]
+mod queue_admission_tests;
+
+#[cfg(test)]
+#[path = "runtime_cancel_tests.rs"]
+mod runtime_cancel_tests;

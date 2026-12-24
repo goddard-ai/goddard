@@ -1,0 +1,1 @@
+- The composer suggests **Land** when the last turn added commits to a task worktree and there’s no other suggested action.

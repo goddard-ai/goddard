@@ -1,0 +1,1 @@
+- Open Commits beside Tasks in the Boss panel to search and review commits landed by employees in the last 30 days.

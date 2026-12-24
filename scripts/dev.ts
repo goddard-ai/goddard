@@ -1,6 +1,12 @@
 #!/usr/bin/env bun
 
 import { $ } from "bun";
+import { requestIdleShutdown } from "./dev-idle-shutdown";
+import { checkDaemonPort } from "./dev-daemon-port";
+import { stripVTControlCharacters } from "node:util";
+import { parseCargoProgress, readBuildLines } from "./dev-build-output";
+import { HotReload } from "./dev-hot-reload";
+import { DevTerminal } from "./dev-terminal";
 import { bundleComputerUse } from "./cua-driver";
 import { wakuCacheDir } from "./cache-dir";
 import { startDevServe, type DevServe } from "./dev-serve";
@@ -23,6 +29,21 @@ import { basename, dirname, join, resolve } from "node:path";
 import readline from "node:readline";
 import { WakuClient } from "../packages/waku-client/src/client";
 
+const terminal = new DevTerminal(
+  (text) => {
+    process.stdout.write(text);
+  },
+  () => process.stdout.columns ?? 80,
+);
+// Coordinate watcher logs with the progress row without changing the global
+// console used by other modules. The serve helper receives this logger too.
+const console = {
+  log: (...args: unknown[]) => terminal.log(() => globalThis.console.log(...args)),
+  warn: (...args: unknown[]) => terminal.log(() => globalThis.console.warn(...args)),
+  error: (...args: unknown[]) => terminal.log(() => globalThis.console.error(...args)),
+};
+process.stdout.on("resize", () => terminal.draw());
+
 const root = resolve(import.meta.dir, "..");
 const isMacOS = process.platform === "darwin";
 const devArgs = Bun.argv.slice(2);
@@ -31,9 +52,16 @@ const devArgs = Bun.argv.slice(2);
 const serveMode = devArgs.includes("--serve");
 // --wait restores the old block-on-build startup: the app only opens once the
 // initial build finishes. --no-build launches the last completed build and
-// skips the initial build entirely (watchers still rebuild on change).
-const waitForBuild = devArgs.includes("--wait");
+// never compiles — it exits when no completed build exists.
+const hotMode = devArgs.includes("--hot-reload");
+const waitForBuild = hotMode || devArgs.includes("--wait");
 const noBuild = devArgs.includes("--no-build");
+if (hotMode && (!isMacOS || process.arch !== "arm64" || serveMode || noBuild)) {
+  console.error(
+    "[goddard-dev] --hot-reload requires an Apple Silicon debug build and cannot be combined with --serve or --no-build.",
+  );
+  process.exit(2);
+}
 if (serveMode && !isMacOS) {
   console.error("[goddard-dev] --serve requires macOS.");
   process.exit(2);
@@ -92,8 +120,6 @@ const daemonTokenPath = join(stableDir, "goddard-daemon-token");
 // Written next to the token so scripts (and humans) can read the current
 // daemon address + token after the watcher log has scrolled away.
 const daemonInfoPath = join(stableDir, "goddard-daemon.json");
-// Progress-bar denominators persist across runs here.
-const buildStatsPath = join(stableDir, "goddard-build-stats.json");
 // Adopting an external daemon needs its GODDARD_DAEMON_TOKEN as well — a
 // lone address (usually a stray inherited variable) leaves every client
 // rejected, so the pair counts as unset and the watcher spawns locally.
@@ -154,7 +180,6 @@ function migrateLegacyTargetState(): void {
     [join(legacyDir, basename(devStatePath)), devStatePath],
     [join(legacyDir, basename(daemonTokenPath)), daemonTokenPath],
     [join(legacyDir, basename(daemonInfoPath)), daemonInfoPath],
-    [join(legacyDir, basename(buildStatsPath)), buildStatsPath],
   ];
   if (laned && !serveMode) {
     moves.push([join(legacyDir, "lanes"), laneRoot]);
@@ -210,7 +235,6 @@ const daemonPortBase = 34_123;
 const daemonPortScanLimit = 20;
 const daemonReadyTimeoutMs = 15_000;
 const daemonShutdownTimeoutMs = 1_000;
-const daemonIdlePollMs = 2_000;
 const liveSessionStatuses = new Set([
   "connecting",
   "working",
@@ -241,19 +265,21 @@ type HyprlandContext = {
 $.cwd(root);
 
 let app: ReturnType<typeof Bun.spawn> | undefined;
+let hot: HotReload | undefined;
+let preparingHot = false;
+let hotEligible = false;
+const hotFiles = new Set<string>();
 let daemon: ReturnType<typeof Bun.spawn> | undefined;
 let serve: DevServe | undefined;
-let daemonBind: string | undefined;
+let daemonPort: number | undefined;
 let daemonAddress: string | undefined;
 let daemonRestartPending = false;
-let daemonRestartWhenIdle = false;
 let daemonRestarting = false;
 let protocolDirty = false;
 let forceDaemonRestart = false;
 let relaunchAfterBuild = false;
 let daemonBuildDirty = false;
 let controlClient: WakuClient | undefined;
-let lastDeferredLiveCount: number | undefined;
 let lastDaemonSpawnAt = 0;
 let commandInput: readline.Interface | undefined;
 let stopping = false;
@@ -535,34 +561,6 @@ async function releaseHyprlandRules(): Promise<void> {
   await $`hyprctl eval ${code}`.quiet().nothrow();
 }
 
-// Cargo reports units only as they finish — never a total — so the bar's
-// denominator is the previous build's dirty-unit count for the same label,
-// persisted across runs. Tiny or unknown counts render an animated
-// indeterminate bar instead of a fake percentage.
-const progressBarWidth = 16;
-
-function readBuildStats(): Record<string, number> {
-  try {
-    return JSON.parse(readFileSync(buildStatsPath, "utf8")) as Record<
-      string,
-      number
-    >;
-  } catch {
-    return {};
-  }
-}
-
-function recordBuildStats(label: string, dirtyUnits: number): void {
-  try {
-    const stats = readBuildStats();
-    stats[label] = dirtyUnits;
-    mkdirSync(dirname(buildStatsPath), { recursive: true });
-    writeFileSync(buildStatsPath, `${JSON.stringify(stats)}\n`);
-  } catch {
-    // The stats file only refines the bar; a failed write changes nothing.
-  }
-}
-
 function elapsedLabel(since: number): string {
   const seconds = Math.floor((Date.now() - since) / 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
@@ -577,14 +575,15 @@ function progressLine(
   warnings: number,
   errors: number,
 ): string {
+  const progressBarWidth = (process.stdout.columns ?? 80) < 100 ? 8 : 16;
   let bar: string;
   let count: string;
-  if (expected !== undefined && expected > 2) {
-    const fraction = Math.min(done / expected, 0.99);
-    const filled = Math.round(fraction * progressBarWidth);
+  if (expected !== undefined) {
+    const fraction = Math.min(done / expected, 1);
+    const filled = Math.floor(fraction * progressBarWidth);
     bar =
       "█".repeat(filled) + "░".repeat(progressBarWidth - filled);
-    count = `${done}/${expected}`;
+    count = ` ${done}/${expected} units`;
   } else {
     const block = 5;
     const head =
@@ -593,7 +592,7 @@ function progressLine(
     bar = Array.from({ length: progressBarWidth }, (_, index) =>
       index <= head && index > head - block ? "█" : "░",
     ).join("");
-    count = `${done}`;
+    count = "";
   }
   const detail = crate ? ` · ${crate}` : "";
   const issues = [
@@ -603,12 +602,12 @@ function progressLine(
     .filter(Boolean)
     .join(", ");
   const hint = issues ? " · press e + enter to expand" : "";
-  return `[goddard-dev] Compiling ${label} ${bar} ${count} crate${done === 1 ? "" : "s"}${detail}${issues ? ` · ${issues}${hint}` : ""} · ${elapsedLabel(startedAt)}`;
+  return `[goddard-dev] Compiling ${label} ${bar}${count} · ${elapsedLabel(startedAt)}${issues ? ` · ${issues}` : ""}${detail}${hint}`;
 }
 
 // Runs cargo through Mr Boxington with a live one-line progress bar on a TTY
-// by parsing the compiler's JSON stream. Diagnostics stay buffered behind the bar — the
-// line reports warning/error counts — and 'e' expands them live or replays
+// using Cargo's own stderr counters; JSON stdout supplies diagnostics. The
+// line reports warning/error counts, and 'e' expands them live or replays
 // them afterward. A failed build always dumps its full output. Off a TTY
 // cargo's own output passes straight through.
 async function cargoBuild(label: string, args: string[]): Promise<boolean> {
@@ -618,7 +617,6 @@ async function cargoBuild(label: string, args: string[]): Promise<boolean> {
     return result.exitCode === 0;
   }
 
-  const expected = readBuildStats()[label];
   const child = Bun.spawn(
     [
       "mbx",
@@ -628,106 +626,103 @@ async function cargoBuild(label: string, args: string[]): Promise<boolean> {
     ],
     {
       cwd: root,
-      env: { ...process.env, CARGO_TERM_COLOR: "always" },
+      env: {
+        ...process.env,
+        CARGO_TERM_COLOR: "always",
+        CARGO_TERM_PROGRESS_WHEN: "always",
+        CARGO_TERM_PROGRESS_WIDTH: "120",
+      },
       stdout: "pipe",
-      stderr: "inherit",
+      stderr: "pipe",
     },
   );
   const startedAt = Date.now();
   let done = 0;
+  let expected: number | undefined;
+  let rebuilt = false;
   let crate = "";
   let warnings = 0;
   let errors = 0;
   const log: string[] = [];
   let printed = 0;
-  const draw = () =>
-    process.stdout.write(
-      `\r\x1b[K${progressLine(label, done, expected, crate, startedAt, warnings, errors)}`,
-    );
+  const draw = () => terminal.draw();
   const emit = (text: string) => {
     const entry = text.endsWith("\n") ? text : `${text}\n`;
     log.push(entry);
     if (buildLogExpanded) {
-      process.stdout.write(`\r\x1b[K${entry}`);
+      terminal.log(() => process.stdout.write(entry));
       printed += 1;
-      draw();
     }
   };
   liveBuildLog = {
     expand() {
       while (printed < log.length) {
-        process.stdout.write(`\r\x1b[K${log[printed]}`);
+        terminal.log(() => process.stdout.write(log[printed]));
         printed += 1;
       }
-      draw();
     },
   };
   const ticker = setInterval(draw, 100);
-  draw();
+  terminal.start(() =>
+    progressLine(label, done, expected, crate, startedAt, warnings, errors),
+  );
   try {
-    const stdout = child.stdout;
-    if (stdout !== null && typeof stdout !== "number") {
-      const reader = stdout.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      for (;;) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        buffer += decoder.decode(chunk.value, { stream: true });
-        let newline = buffer.indexOf("\n");
-        while (newline !== -1) {
-          const line = buffer.slice(0, newline);
-          buffer = buffer.slice(newline + 1);
-          newline = buffer.indexOf("\n");
-          let parsed: {
-            reason?: string;
-            fresh?: boolean;
-            target?: { name?: string };
-            message?: {
-              rendered?: string | null;
-              message?: string;
-              level?: string;
-            };
-            text?: string;
+    await Promise.all([
+      readBuildLines(child.stdout, (line) => {
+        let parsed: {
+          reason?: string;
+          fresh?: boolean;
+          message?: {
+            rendered?: string | null;
+            message?: string;
+            level?: string;
           };
-          try {
-            parsed = JSON.parse(line);
-          } catch {
-            emit(line);
-            continue;
-          }
-          if (parsed.reason === "compiler-artifact") {
-            if (parsed.fresh === false) {
-              done += 1;
-              crate = parsed.target?.name ?? crate;
-              draw();
-            }
-          } else if (parsed.reason === "build-script-executed") {
-            done += 1;
-          } else if (parsed.reason === "compiler-message") {
-            const rendered =
-              parsed.message?.rendered ?? parsed.message?.message;
-            if (parsed.message?.level === "warning") warnings += 1;
-            if (
-              parsed.message?.level === "error" ||
-              parsed.message?.level === "error: internal compiler error"
-            ) {
-              errors += 1;
-            }
-            if (rendered) emit(rendered);
-          } else if (parsed.reason === "text" && parsed.text) {
-            emit(parsed.text);
-          }
+          text?: string;
+        };
+        try {
+          parsed = JSON.parse(line);
+        } catch {
+          emit(line);
+          return;
         }
-      }
-    }
+        if (parsed.reason === "compiler-artifact") {
+          if (parsed.fresh === false) rebuilt = true;
+        } else if (parsed.reason === "compiler-message") {
+          const rendered = parsed.message?.rendered ?? parsed.message?.message;
+          if (parsed.message?.level === "warning") warnings += 1;
+          if (
+            parsed.message?.level === "error" ||
+            parsed.message?.level === "error: internal compiler error"
+          ) {
+            errors += 1;
+          }
+          if (rendered) emit(rendered);
+          draw();
+        } else if (parsed.reason === "text" && parsed.text) {
+          emit(parsed.text);
+        }
+      }),
+      readBuildLines(child.stderr, (line) => {
+        const progress = parseCargoProgress(line);
+        if (progress !== undefined) {
+          done = progress.done;
+          expected = progress.total;
+          crate = progress.detail;
+          draw();
+          return;
+        }
+        // Cargo's erase/cursor sequences must never escape into our display.
+        const text = stripVTControlCharacters(line).trimEnd();
+        if (text) emit(text);
+      }),
+    ]);
   } finally {
     clearInterval(ticker);
+    terminal.stop();
     liveBuildLog = undefined;
     buildLogExpanded = false;
   }
   const exitCode = await child.exited;
-  process.stdout.write("\r\x1b[K");
   lastBuildLog = { label, lines: log };
   if (exitCode !== 0) {
     while (printed < log.length) {
@@ -736,7 +731,6 @@ async function cargoBuild(label: string, args: string[]): Promise<boolean> {
     }
     return false;
   }
-  recordBuildStats(label, done);
   const issues = [
     errors > 0 ? `${errors} error${errors === 1 ? "" : "s"}` : "",
     warnings > 0 ? `${warnings} warning${warnings === 1 ? "" : "s"}` : "",
@@ -744,7 +738,7 @@ async function cargoBuild(label: string, args: string[]): Promise<boolean> {
     .filter(Boolean)
     .join(", ");
   console.log(
-    `[goddard-dev] ${label === "app" ? "App" : "Daemon"} compiled in ${elapsedLabel(startedAt)}${done === 0 ? " (all fresh)" : ""}${issues ? ` with ${issues} — press e + enter to show them` : ""}.`,
+    `[goddard-dev] ${label === "app" ? "App" : "Daemon"} compiled in ${elapsedLabel(startedAt)}${!rebuilt ? " (all fresh)" : ""}${issues ? ` with ${issues} — press e + enter to show them` : ""}.`,
   );
   return true;
 }
@@ -902,6 +896,7 @@ async function build(target: BuildTarget): Promise<boolean> {
   if (isMacOS) {
     const lane = laned ? appBuildLane() : undefined;
     if (lane !== undefined) retireLane(lane);
+    console.log("[goddard-dev] Packaging app bundle...");
     // The watcher already ran cargo itself so it could draw progress;
     // bundle.sh only packages and signs the binaries it just produced.
     const laneEnv = [
@@ -925,6 +920,7 @@ async function build(target: BuildTarget): Promise<boolean> {
     if (lane !== undefined) publishLane(lane);
   } else {
     try {
+      console.log("[goddard-dev] Packaging Computer Use SDK...");
       await bundleComputerUse(
         join(targetDir, "debug"),
         join(targetDir, "debug", "resources"),
@@ -950,6 +946,9 @@ async function buildDaemon(publishRuntime = true): Promise<boolean> {
       ...(serveMode ? [] : ["--features", "dev-binary"]),
       "--bin",
       serveMode ? "goddard-daemon" : "goddard-debug-daemon",
+      ...(process.platform === "win32"
+        ? []
+        : ["--package", "waku-runtime-host", "--bin", "waku-runtime-host"]),
       "--package",
       "waku-agent",
       "--bin",
@@ -965,8 +964,9 @@ async function buildDaemon(publishRuntime = true): Promise<boolean> {
     const source = laneAppPath(latestLane!);
     const lane = appBuildLane();
     retireLane(lane);
-    // Reuse the unchanged app and helpers, then replace daemon + CLI and
-    // re-sign the new bundle. Neither live lane is modified.
+    // Refresh the daemon, runtime host and CLI in a copy of the latest
+    // bundle. Re-sign it without modifying either live lane.
+    console.log("[goddard-dev] Packaging rebuilt daemon...");
     const result = await $`env GODDARD_SKIP_CARGO_BUILD=1 GODDARD_BUNDLE_SOURCE=${source} GODDARD_BUNDLE_DIR=${laneAppPath(lane)} ${bundleScript} debug`.nothrow();
     if (result.exitCode !== 0) {
       console.error(
@@ -1000,10 +1000,22 @@ function writeDaemonInfo(): void {
   }
 }
 
+function clearDaemonConnection(): void {
+  daemonAddress = undefined;
+  controlClient?.disconnect();
+  controlClient = undefined;
+  try {
+    rmSync(daemonInfoPath, { force: true });
+  } catch (error) {
+    console.error("[goddard-dev] Could not remove stale daemon info:", error);
+  }
+}
+
 async function spawnDaemon(
-  bind: string,
+  port: number,
   preserveProtocolDirty = false,
 ): Promise<void> {
+  await checkDaemonPort(daemonBindHost, port);
   const lane = laned ? latestLane : undefined;
   if (laned && lane === undefined) {
     throw new Error("No completed runtime to start the daemon from.");
@@ -1012,7 +1024,7 @@ async function spawnDaemon(
     process.env.GODDARD_DAEMON_PATH ||
       (lane !== undefined ? laneDaemonPath(lane) : daemonPath),
     "--bind",
-    bind,
+    `${daemonBindHost}:${port}`,
     "--parent-pid",
     String(process.pid),
   ];
@@ -1042,7 +1054,7 @@ async function spawnDaemon(
   }
   daemon = child;
   runningDaemonLane = lane;
-  daemonBind = bind;
+  daemonPort = port;
   daemonAddress = ready.address;
   writeDaemonInfo();
   // Launching the current runtime clears this warning. An in-progress build
@@ -1079,12 +1091,12 @@ function pumpDaemonStderr(child: ReturnType<typeof Bun.spawn>): void {
         tail = lines.pop() ?? "";
         for (const line of lines) {
           if (mallocStackLoggingNoise?.test(line)) continue;
-          process.stderr.write(`${line}\n`);
+          terminal.log(() => process.stderr.write(`${line}\n`));
         }
       }
       tail += decoder.decode();
       if (tail && !mallocStackLoggingNoise?.test(tail)) {
-        process.stderr.write(tail);
+        terminal.log(() => process.stderr.write(tail), false);
       }
     } catch {
       // A dead daemon ends its stderr stream; the exit watcher reports it.
@@ -1100,6 +1112,8 @@ function watchDaemonExit(child: ReturnType<typeof Bun.spawn>): void {
     if (daemon !== child || stopping) return;
     daemon = undefined;
     runningDaemonLane = undefined;
+    clearDaemonConnection();
+    if (idleActivationInFlight || daemonRestarting) return;
     console.error(`[goddard-dev] Daemon exited unexpectedly (${code}).`);
     if (Date.now() - lastDaemonSpawnAt > 30_000) {
       await restartDaemon("unexpected exit");
@@ -1177,10 +1191,7 @@ async function ensureDaemon(preserveProtocolDirty = false): Promise<void> {
   let lastError: unknown;
   for (let offset = 0; offset < daemonPortScanLimit; offset++) {
     try {
-      await spawnDaemon(
-        `${daemonBindHost}:${daemonPortBase + offset}`,
-        preserveProtocolDirty,
-      );
+      await spawnDaemon(daemonPortBase + offset, preserveProtocolDirty);
       console.log(
         `[goddard-dev] Daemon listening on ${daemonAddress}; it stays up across app relaunches.`,
       );
@@ -1200,6 +1211,7 @@ async function stopDaemon(): Promise<void> {
   daemon = undefined;
   if (child === undefined || child.exitCode !== null) {
     runningDaemonLane = undefined;
+    if (child !== undefined) clearDaemonConnection();
     return;
   }
   try {
@@ -1216,8 +1228,7 @@ async function stopDaemon(): Promise<void> {
   // Clear the lane only once the process is gone: until then it still holds
   // the lane's binary open and a build must not pick it as the copy target.
   runningDaemonLane = undefined;
-  controlClient?.disconnect();
-  controlClient = undefined;
+  clearDaemonConnection();
 }
 
 // A live session is one with a provider runtime a daemon restart would kill.
@@ -1245,12 +1256,13 @@ async function liveSessionCount(): Promise<number | undefined> {
       liveSessionStatuses.has(session.status),
     );
     let live = 0;
-    for (const session of candidates.slice(0, 50)) {
+    for (const session of candidates) {
       const attach = await controlClient.request(
         { type: "attachSession" },
         session.id,
       );
-      if (attach.type === "sessionRuntime" && attach.runtimeId !== null) {
+      if (attach.type !== "sessionRuntime") return undefined;
+      if (attach.runtimeId !== null) {
         live += 1;
       }
     }
@@ -1264,8 +1276,8 @@ async function restartDaemon(
   reason: string,
   preserveProtocolDirty = false,
 ): Promise<boolean> {
-  if (daemonRestarting || stopping) return false;
-  if (daemonBind === undefined) {
+  if (daemonRestarting || stopping || idleActivationInFlight) return false;
+  if (daemonPort === undefined) {
     if (daemonAddress === undefined) {
       // The daemon never came up — e.g. a serve run whose initial build
       // failed — so 'd' retries the spawn instead of reporting an external
@@ -1301,9 +1313,8 @@ async function restartDaemon(
     await stopDaemon();
     if (stopping) return false;
     try {
-      await spawnDaemon(daemonBind, preserveProtocolDirty);
+      await spawnDaemon(daemonPort, preserveProtocolDirty);
       daemonRestartPending = false;
-      daemonRestartWhenIdle = false;
       console.log(`[goddard-dev] Daemon restarted on ${daemonAddress}.`);
       return (
         process.env.GODDARD_DAEMON_PATH === undefined &&
@@ -1319,38 +1330,76 @@ async function restartDaemon(
   }
 }
 
+let idleActivationArmed = false;
+let idleActivationInFlight = false;
+let idlePollRunning = false;
+let idleActivationGeneration = 0;
+
 function armDaemonRestartWhenIdle(): void {
   if (!daemonRestartPending) {
     console.log("[goddard-dev] No pending daemon restart.");
     return;
   }
-  if (daemonRestartWhenIdle) return;
-  daemonRestartWhenIdle = true;
-  lastDeferredLiveCount = undefined;
-  console.log(
-    "[goddard-dev] Daemon restart armed; it fires once no live sessions remain.",
-  );
-  void pollForDaemonIdle();
+  idleActivationGeneration += 1;
+  if (idleActivationArmed) {
+    idleActivationArmed = false;
+    console.log("[goddard-dev] Idle activation cancelled if shutdown has not committed.");
+    return;
+  }
+  idleActivationArmed = true;
+  console.log("[goddard-dev] Idle activation armed; requires daemon-owned admission fencing and all-work quiescence.");
+  if (!idlePollRunning) void pollForDaemonIdle();
 }
 
 async function pollForDaemonIdle(): Promise<void> {
-  while (daemonRestartWhenIdle && daemonRestartPending && !stopping) {
-    if (!building && !daemonRestarting) {
-      const live = await liveSessionCount();
-      if (live === 0) {
-        await restartDaemon("sessions idle");
-        return;
+  idlePollRunning = true;
+  try {
+    while (idleActivationArmed && daemonRestartPending && !stopping) {
+      const revision = daemonChangeRevision;
+      const generation = idleActivationGeneration;
+      const ready = () =>
+        idleActivationArmed && generation === idleActivationGeneration &&
+        !building && queuedBuild === undefined && debouncedBuild === undefined &&
+        !daemonRestarting && !stopping && daemonRestartPending &&
+        daemonChangeRevision === revision;
+      if (ready() && daemonAddress && daemon && daemonPort) {
+        const child = daemon;
+        idleActivationInFlight = true;
+        try {
+          const committed = await requestIdleShutdown(daemonAddress, daemonToken, ready);
+          if (committed || child.exitCode !== null) {
+            daemonRestarting = true;
+            // Conditional shutdown is the only stop authority. Never escalate
+            // to kill if shutdown is slow or its acknowledgement was lost.
+            await child.exited;
+            if (stopping) return;
+            runningDaemonLane = undefined;
+            clearDaemonConnection();
+            await spawnDaemon(daemonPort);
+            daemonRestartPending = false;
+            if (relaunchAfterBuild && !stopping) {
+              relaunchAfterBuild = false;
+              await relaunchApp();
+            }
+            console.log(committed
+              ? "[goddard-dev] Daemon activated after fenced idle shutdown."
+              : "[goddard-dev] Daemon exited during the idle attempt; replacement started after confirmed exit.");
+            return;
+          }
+        } finally {
+          daemonRestarting = false;
+          idleActivationInFlight = false;
+          void drainBuildQueue();
+        }
       }
-      if (live !== undefined && live !== lastDeferredLiveCount) {
-        console.log(
-          `[goddard-dev] ${live} live session${live === 1 ? "" : "s"} still running.`,
-        );
-        lastDeferredLiveCount = live;
-      }
+      await Bun.sleep(2_000);
     }
-    await Bun.sleep(daemonIdlePollMs);
+  } catch (error) {
+    console.error("[goddard-dev] Idle activation failed; no forced shutdown:", error);
+  } finally {
+    idlePollRunning = false;
+    idleActivationArmed = false;
   }
-  daemonRestartWhenIdle = false;
 }
 
 async function commandStdout(command: string[]): Promise<string | undefined> {
@@ -1421,7 +1470,7 @@ function printShortcuts(): void {
       ),
       shortcutLine("b", "restart the daemon, then relaunch the app"),
       shortcutLine("d", "restart the daemon now"),
-      shortcutLine("D", "restart the daemon once sessions go idle"),
+      shortcutLine("D", "activate once the daemon grants an idle shutdown fence"),
       shortcutLine("m", "show mobile daemon address and token"),
       shortcutLine("e", "expand build output (toggle live, replay after)"),
       shortcutLine("q", "quit the watcher, app, and daemon"),
@@ -1447,6 +1496,12 @@ function printBanner(): void {
 }
 
 async function handleCommand(command: string): Promise<void> {
+  if (preparingHot && ["a", "b", "d", "D"].includes(command)) {
+    console.log(
+      "[goddard-hot] The app is still launching. Wait for the signed build to finish.",
+    );
+    return;
+  }
   switch (command) {
     case "":
       return;
@@ -1533,7 +1588,7 @@ async function handleCommand(command: string): Promise<void> {
             console.log(
               "[goddard-dev] Restarted the daemon from the last completed build; will relaunch the app once the current build finishes.",
             );
-          } else if (daemonBind === undefined && daemonAddress !== undefined) {
+          } else if (daemonPort === undefined && daemonAddress !== undefined) {
             console.log(
               "[goddard-dev] The daemon is externally managed; will relaunch the app once the current build finishes.",
             );
@@ -1589,6 +1644,8 @@ function autoRestartEnabled(): boolean {
 }
 
 async function stopApp(): Promise<void> {
+  const previousHot = hot;
+  hot = undefined;
   const waiter = app;
   app = undefined;
   // The app runs from its lane's real path — appPath is a symlink that may
@@ -1630,11 +1687,16 @@ async function stopApp(): Promise<void> {
   if (waiter?.exitCode === null) {
     await waiter.exited;
   }
+  await previousHot?.stop();
 }
 
-function launchApp(): ReturnType<typeof Bun.spawn> | undefined {
+function launchApp(
+  patched?: Awaited<ReturnType<HotReload["start"]>>,
+): ReturnType<typeof Bun.spawn> | undefined {
   if (daemonAddress === undefined) {
-    console.error("[goddard-dev] The daemon is not running; cannot launch the app.");
+    console.error(
+      "[goddard-dev] The daemon is not running; press b + enter to restart it and launch the app.",
+    );
     return undefined;
   }
   const lane = laned ? latestLane : undefined;
@@ -1644,9 +1706,14 @@ function launchApp(): ReturnType<typeof Bun.spawn> | undefined {
     );
     return undefined;
   }
-  const bundlePath = lane === undefined ? appPath : laneAppPath(lane);
+  const bundlePath =
+    patched?.bundle ?? (lane === undefined ? appPath : laneAppPath(lane));
   console.log(`[goddard-dev] Launching ${bundlePath}`);
-  const command = isMacOS ? ["open", "-n", "-W", bundlePath] : [bundlePath];
+  const command = patched
+    ? [patched.exe]
+    : isMacOS
+      ? ["open", "-n", "-W", bundlePath]
+      : [bundlePath];
   const launchedApp = Bun.spawn(command, {
     cwd: root,
     env: {
@@ -1661,31 +1728,81 @@ function launchApp(): ReturnType<typeof Bun.spawn> | undefined {
       // Marks this launch as watcher-owned; the app writes its auto-restart
       // toggle to this file and the watcher reads it after each build.
       GODDARD_DEV_STATE: devStatePath,
+      ...patched?.env,
     },
-    stdout: "inherit",
+    stdout: patched ? "pipe" : "inherit",
     stderr: "inherit",
   });
+  const session = hot;
+  if (session && patched && launchedApp.stdout instanceof ReadableStream) {
+    void readBuildLines(launchedApp.stdout, (line) =>
+      session.onOutput(line),
+    ).catch((error) =>
+      console.warn("[goddard-hot] Could not read patch confirmations.", error),
+    );
+  }
   runningLane = lane;
   appBundlePath = bundlePath;
   void launchedApp.exited.then((exitCode) => {
     if (stopping || app !== launchedApp) return;
     app = undefined;
+    hot = undefined;
+    void session?.stop();
     runningLane = undefined;
     appBundlePath = undefined;
     // The daemon owns session state, so it and the watcher stay up when the
     // app exits; 'a' relaunches, 'q' shuts everything down.
-    console.log(
-      `[goddard-dev] App exited (${exitCode}); the daemon is still running — press a + enter to relaunch.`,
-    );
+    const processStatus = isMacOS
+      ? `App launcher finished (${exitCode}); the app's exit status is unavailable`
+      : `App exited (${exitCode})`;
+    const recovery = daemonAddress === undefined
+      ? "the daemon is not running — press b + enter to restart it and relaunch"
+      : "the daemon is still running — press a + enter to relaunch";
+    console.log(`[goddard-dev] ${processStatus}; ${recovery}.`);
   });
   return launchedApp;
 }
 
 async function relaunchApp(): Promise<void> {
+  if (preparingHot) return;
   relaunchAfterBuild = false;
   await stopApp();
   if (stopping) return;
   await prepareHyprlandLaunch();
+  if (stopping) return;
+  if (
+    hotMode &&
+    hotEligible &&
+    latestLane &&
+    !protocolDirty &&
+    !queuedBuild &&
+    !debouncedBuild
+  ) {
+    const session = new HotReload(root, (line) =>
+      console.log(`[goddard-hot] ${line}`),
+    );
+    hot = session;
+    preparingHot = true;
+    const revision = appChangeRevision;
+    try {
+      console.log("[goddard-hot] Preparing the signed hot-reload build…");
+      const launch = await session.start(laneAppPath(latestLane));
+      if (stopping) return;
+      if (revision !== appChangeRevision)
+        throw new Error("Source changed during launch");
+      app = launchApp(launch);
+      if (!app) await session.stop();
+      return;
+    } catch (error) {
+      await session.stop();
+      hot = undefined;
+      if (stopping) return;
+      console.warn("[goddard-hot] Using the normal debug bundle.", error);
+    } finally {
+      preparingHot = false;
+      if (queuedBuild) void drainBuildQueue();
+    }
+  }
   if (!stopping) app = launchApp();
 }
 
@@ -1727,6 +1844,10 @@ const daemonOnlyCrates = new Set([
   "waku-git",
   "waku-memory-engine",
   "waku-repo-map",
+  "waku-runtime",
+  "waku-runtime-codex",
+  "waku-runtime-devin",
+  "waku-runtime-host",
   "waku-server",
   "waku-sessions",
   "waku-store",
@@ -1757,8 +1878,9 @@ function targetForChange(
   return "app";
 }
 
-function scheduleBuild(target: BuildTarget): void {
-  if (stopping) return;
+function scheduleBuild(target: BuildTarget, path = ""): void {
+  if (noBuild || stopping) return;
+  if (hotMode) hotFiles.add(path);
   daemonChangeRevision += 1;
   if (target === "app") appChangeRevision += 1;
   debouncedBuild = mergedTarget(debouncedBuild, target);
@@ -1779,7 +1901,10 @@ function startWatchers(): void {
       join(root, directory),
       { recursive: true },
       (_eventType, filename) =>
-        scheduleBuild(targetForChange(directory, filename)),
+        scheduleBuild(
+          targetForChange(directory, filename),
+          filename ? join(directory, filename.toString()) : "",
+        ),
     );
     watcher.on("error", reportWatcherError);
     watchers.push(watcher);
@@ -1819,12 +1944,34 @@ function startWatchers(): void {
 }
 
 async function drainBuildQueue(): Promise<void> {
-  if (building || stopping) return;
+  if (building || preparingHot || stopping || idleActivationInFlight) return;
   building = true;
   try {
     while (queuedBuild !== undefined && !stopping) {
       const target = queuedBuild;
       queuedBuild = undefined;
+      const changed = [...hotFiles];
+      hotFiles.clear();
+      if (target === "app" && hotMode) {
+        if (
+          hot &&
+          changed.length === 1 &&
+          !protocolDirty &&
+          !relaunchAfterBuild
+        ) {
+          try {
+            if (await hot.patch(changed[0]!)) continue;
+          } catch (error) {
+            console.warn("[goddard-hot] Could not patch the edit.", error);
+          }
+        }
+        if (stopping) return;
+        console.log(
+          "[goddard-hot] Using a full build. Relaunch to resume patching.",
+        );
+        hotEligible = false;
+        await hot?.stop();
+      }
       const buildAppRevision = appChangeRevision;
       const buildDaemonRevision = daemonChangeRevision;
       // A thrown packaging/deploy error is a failed build like any other:
@@ -1836,6 +1983,7 @@ async function drainBuildQueue(): Promise<void> {
         console.error("[goddard-dev] Build failed:", error);
       }
       if (!succeeded || stopping) continue;
+      if (target === "app") hotEligible = true;
       const daemonRebuilt = daemonBuildDirty;
       daemonBuildDirty = false;
       // A serve run stays up when startup produced no usable runtime; the
@@ -1844,7 +1992,6 @@ async function drainBuildQueue(): Promise<void> {
         try {
           await ensureDaemon();
           daemonRestartPending = false;
-          daemonRestartWhenIdle = false;
         } catch (error) {
           console.error("[goddard-dev] Could not start the daemon:", error);
         }
@@ -1861,16 +2008,13 @@ async function drainBuildQueue(): Promise<void> {
                 ? "; no live sessions"
                 : `; ${live} live session${live === 1 ? "" : "s"} would be interrupted`;
           console.log(
-            `[goddard-dev] Daemon rebuilt${detail} — press d + enter to restart, D + enter once sessions go idle.`,
+            `[goddard-dev] Daemon rebuilt${detail} — press d + enter to restart, D + enter for fenced idle activation.`,
           );
-          // Non-interactive runs cannot press 'd'; keep the previous
-          // rebuild-and-swap behavior so the daemon never goes stale.
+          // Automatic replacement requires the same fence as uppercase D.
           if (!interactive) {
-            await restartDaemon("non-interactive rebuild");
+            if (!idleActivationArmed) armDaemonRestartWhenIdle();
           } else if (forceDaemonRestart) {
             await restartDaemon("requested");
-          } else if (daemonRestartWhenIdle && live === 0) {
-            await restartDaemon("sessions idle");
           }
           forceDaemonRestart = false;
           if (relaunchAfterBuild && !stopping) await relaunchApp();
@@ -1888,14 +2032,15 @@ async function drainBuildQueue(): Promise<void> {
         continue;
       }
 
-      // Non-interactive runs have nobody to press 'a'/'b'; keep the previous
-      // rebuild-and-relaunch behavior so neither side goes stale.
       if (!interactive) {
-        if (forceDaemonRestart || protocolDirty) {
-          await restartDaemon(
-            forceDaemonRestart ? "requested" : "protocol changed",
-          );
+        if (forceDaemonRestart) {
+          await restartDaemon("requested");
           forceDaemonRestart = false;
+        } else if (protocolDirty) {
+          daemonRestartPending = true;
+          relaunchAfterBuild = true;
+          if (!idleActivationArmed) armDaemonRestartWhenIdle();
+          continue;
         }
         await relaunchApp();
         continue;
@@ -1960,20 +2105,6 @@ async function cleanup(): Promise<void> {
 process.on("SIGINT", () => void cleanup());
 process.on("SIGTERM", () => void cleanup());
 
-startWatchers();
-if (serveMode) {
-  try {
-    // Update archives are disposable build outputs, separate from app data.
-    serve = await startDevServe({
-      root,
-      workDir: join(wakuCacheDir(), "dev-serve"),
-    });
-  } catch (error) {
-    console.error("[goddard-dev] Could not start the update feed:", error);
-    closeWatchers();
-    process.exit(1);
-  }
-}
 if (laned) {
   adoptAppLanes();
 }
@@ -1985,15 +2116,31 @@ const completedAppAvailable = laned
 const daemonBinaryAvailable =
   externalDaemonAddress !== undefined ||
   (laned ? latestLane !== undefined : existsSync(daemonPath));
-// --no-build only holds when there is a build to run — a first-ever checkout
-// has nothing to launch, so fall back to a normal initial build.
+// --no-build never compiles, so it can only start when a completed build
+// exists to launch. Fail before the feed and watchers come up.
 const noBuildViable = noBuild && completedAppAvailable && daemonBinaryAvailable;
 if (noBuild && !noBuildViable) {
-  console.log(
-    "[goddard-dev] --no-build requested but there is no completed build to launch; building the current tree.",
+  console.error(
+    "[goddard-dev] --no-build requested but there is no completed build to launch.",
   );
+  process.exit(1);
 }
-const runInitialBuild = !noBuildViable;
+startWatchers();
+if (serveMode) {
+  try {
+    // Update archives are disposable build outputs, separate from app data.
+    serve = await startDevServe({
+      root,
+      workDir: join(wakuCacheDir(), "dev-serve"),
+      log: (line) => console.log(`[goddard-dev] ${line}`),
+    });
+  } catch (error) {
+    console.error("[goddard-dev] Could not start the update feed:", error);
+    closeWatchers();
+    process.exit(1);
+  }
+}
+const runInitialBuild = !noBuild;
 building = true;
 // A previous session's completed bundle is usable during the very first
 // rebuild too. Start its daemon and accept commands while the initial build
@@ -2022,7 +2169,7 @@ if (
   console.log(
     runInitialBuild
       ? `[goddard-dev] Launching the last completed build${laneSuffix}; the fresh build continues in the background.`
-      : `[goddard-dev] --no-build: launching the last completed build${laneSuffix} and skipping the initial build.`,
+      : `[goddard-dev] --no-build: launching the last completed build${laneSuffix}; rebuilds are disabled.`,
   );
   await relaunchApp();
 } else if (runInitialBuild && interactive) {
@@ -2038,6 +2185,7 @@ let initialBuildSucceeded = true;
 if (runInitialBuild) {
   try {
     initialBuildSucceeded = await build("app");
+    hotEligible = initialBuildSucceeded;
   } catch (error) {
     console.error("[goddard-dev] The initial build failed:", error);
     initialBuildSucceeded = false;

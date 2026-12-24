@@ -4,6 +4,7 @@ import type { AutomationOperation } from "./AutomationOperation";
 import type { AvatarStyle } from "./AvatarStyle";
 import type { BossPersonaUpsert } from "./BossPersonaUpsert";
 import type { ChainOperation } from "./ChainOperation";
+import type { CounselOperation } from "./CounselOperation";
 import type { CustomCommandIcon } from "./CustomCommandIcon";
 import type { DuoOperation } from "./DuoOperation";
 import type { EmployeeControl } from "./EmployeeControl";
@@ -30,7 +31,7 @@ import type { ResourcePolicy } from "./ResourcePolicy";
 import type { ResourceSet } from "./ResourceSet";
 import type { RuntimeMode } from "./RuntimeMode";
 
-export type BossOperation = { "type": "duo", action: DuoOperation, } | { "type": "instructionPin", action: InstructionPinOperation, } | { "type": "chain", action: ChainOperation, } | { "type": "view" } | { "type": "roster" } | { "type": "context" } | { "type": "projects", action: ProjectOperation, } | { "type": "retryRotation" } | { "type": "clear" } | { "type": "open", provider: ProviderKind, model: string | null, mode: RuntimeMode, } | { "type": "createPlan", title: string, planFile: string, prompt: string, provider: ProviderKind | null, model: string | null, reasoningEffort: string | null, } | { "type": "browse", url: string, title: string | null, } | { "type": "terminal", title: string, cwd: string, command?: string, } | { "type": "finalizePlan", planFile: string | null, items?: Array<string>, reviewed?: PlanReview, } | { "type": "previewPlan", plan: string, } | { "type": "automation", action: AutomationOperation, } | { "type": "summon",
+export type BossOperation = { "type": "duo", action: DuoOperation, } | { "type": "resourceStatus" } | { "type": "clearResourceLock", reservationId: string, } | { "type": "counsel", action: CounselOperation, } | { "type": "instructionPin", action: InstructionPinOperation, } | { "type": "chain", action: ChainOperation, } | { "type": "view" } | { "type": "taskHandoffs" } | { "type": "roster" } | { "type": "context" } | { "type": "projects", action: ProjectOperation, } | { "type": "retryRotation" } | { "type": "clear" } | { "type": "open", provider: ProviderKind, model: string | null, mode: RuntimeMode, } | { "type": "createPlan", title: string, planFile: string, prompt: string, provider: ProviderKind | null, model: string | null, reasoningEffort: string | null, } | { "type": "browse", url: string, title: string | null, } | { "type": "terminal", title: string, cwd: string, command?: string, } | { "type": "finalizePlan", planFile: string | null, items?: Array<string>, reviewed?: PlanReview, } | { "type": "previewPlan", plan: string, } | { "type": "automation", action: AutomationOperation, } | { "type": "summon",
 /**
  * The employee role layered on the canonical Employee base — a
  * shipped specialist or a custom persona. `None` assigns the
@@ -45,6 +46,10 @@ personaId: string | null, jobTitle: string, prompt: string, project: string, pro
  * the summon rather than silently applying another effort.
  */
 reasoningEffort: string | null,
+/**
+ * Omit to inherit the supervisor’s tier when compatible, or use "default" to override it.
+ */
+serviceTier?: string,
 /**
  * Where the employee's checkout runs; `None` uses the project
  * itself, `worktree` forks a daemon-managed Git worktree, and
@@ -80,9 +85,8 @@ permissions: PermissionOverrides | null,
  */
 bossAuthority: boolean,
 /**
- * The work kind fixed at summon — `errand` (the default) reports
- * its finish to the supervisor; `goal` expires silently and lists
- * on the client's Goals page.
+ * New submissions must specify `assistant` or `actor`. The legacy
+ * default remains decodable so the daemon can return migration guidance.
  */
 workGoal: EmployeeGoal,
 /**
@@ -248,4 +252,4 @@ outcome: string,
  * The `BossPlan::id`, its planning-session id, or its
  * `plans/<file>.md` path to attach.
  */
-plan: string, } | { "type": "setProjectSubmissions", project: string, enabled: boolean, } | { "type": "setProjectQaBranch", project: string, branch: string | null, } | { "type": "control", sessionId: string, action: EmployeeControl, } | { "type": "resume", sessionId: string, } | { "type": "retryPlanReview", sessionId: string, } | { "type": "reportBlocker", message: string, } | { "type": "transcript", sessionId: string, turn: number | null, } | { "type": "historySearch", query: string, project?: string | null, person?: string | null, after?: string | null, before?: string | null, kind?: HistorySourceKind | null, limit?: number | null, offset: number, } | { "type": "rename", name: string, } | { "type": "renameEmployee", sessionId: string, name: string, } | { "type": "regenerateAvatar", sessionId: string | null, } | { "type": "setAvatarStyle", sessionId: string | null, avatarStyle: AvatarStyle, } | { "type": "upsertPersona", persona: BossPersonaUpsert, } | { "type": "deletePersona", personaId: string, } | { "type": "personaDefault", action: PersonaDefaultAction, } | { "type": "setEmployeeIcon", sessionId: string, icon: CustomCommandIcon | null, } | { "type": "listFiles", path: string, } | { "type": "readFile", path: string, } | { "type": "writeFile", path: string, content: string, } | { "type": "createFolder", path: string, } | { "type": "speak", parts: Array<string>, } | { "type": "publishDeliverable", path: string, name: string | null, reference: boolean, } | { "type": "dismissDeliverable", id: string, } | { "type": "memory", operation: MemoryOperation, } | { "type": "pinDeliverable", id: string, pinned: boolean, } | { "type": "sweepDeliverable", id: string, dormant: boolean, } | { "type": "archiveDeliverable", id: string, archived: boolean, } | { "type": "eval", script: string, } | { "type": "markDeliverableViewed", id: string, } | { "type": "markGoalsViewed" } | { "type": "markEmployeeViewed", sessionId: string, } | { "type": "setEmployeeAttention", sessionId: string, needsAttention: boolean, };
+plan: string, } | { "type": "setProjectSubmissions", project: string, enabled: boolean, } | { "type": "setProjectQaBranch", project: string, branch: string | null, } | { "type": "control", sessionId: string, action: EmployeeControl, } | { "type": "resume", sessionId: string, } | { "type": "retryPlanReview", sessionId: string, } | { "type": "reportBlocker", message: string, } | { "type": "transcript", sessionId: string, turn: number | null, } | { "type": "historySearch", query: string, project?: string | null, person?: string | null, after?: string | null, before?: string | null, kind?: HistorySourceKind | null, limit?: number | null, offset: number, } | { "type": "rename", name: string, } | { "type": "renameEmployee", sessionId: string, name: string, } | { "type": "regenerateAvatar", sessionId: string | null, } | { "type": "setEmployeeDefaults", requireVerification: boolean, } | { "type": "setAvatarStyle", sessionId: string | null, avatarStyle: AvatarStyle, } | { "type": "upsertPersona", persona: BossPersonaUpsert, } | { "type": "deletePersona", personaId: string, } | { "type": "personaDefault", action: PersonaDefaultAction, } | { "type": "setEmployeeIcon", sessionId: string, icon: CustomCommandIcon | null, } | { "type": "listFiles", path: string, } | { "type": "readFile", path: string, } | { "type": "writeFile", path: string, content: string, } | { "type": "createFolder", path: string, } | { "type": "speak", parts: Array<string>, } | { "type": "publishDeliverable", path: string, name: string | null, reference: boolean, } | { "type": "dismissDeliverable", id: string, } | { "type": "memory", operation: MemoryOperation, } | { "type": "pinDeliverable", id: string, pinned: boolean, } | { "type": "sweepDeliverable", id: string, dormant: boolean, } | { "type": "archiveDeliverable", id: string, archived: boolean, } | { "type": "eval", script: string, } | { "type": "markDeliverableViewed", id: string, } | { "type": "markGoalsViewed" } | { "type": "markEmployeeViewed", sessionId: string, } | { "type": "setEmployeeAttention", sessionId: string, needsAttention: boolean, };

@@ -14,6 +14,13 @@ for line in sys.stdin:
     if method=='initialize': emit({'id':v['id'],'result':{}})
     elif method=='thread/start': emit({'id':v['id'],'result':{'thread':{'id':thread}}})
     elif method=='turn/start':
+        if v['params']['input'][0]['text']=='hold-dispatch':
+            import time
+            open('dispatch-entered','w').close()
+            deadline=time.monotonic()+10
+            while not os.path.exists('release-dispatch'):
+                if time.monotonic()>=deadline: sys.exit(1)
+                time.sleep(.01)
         emit({'id':v['id'],'result':{'turn':{'id':turn}}})
         notice('turn/started',{'threadId':thread,'turn':{'id':turn,'status':'inProgress'}})
         notice('thread/settings/updated',{'threadId':thread,'threadSettings':{'model':v['params'].get('model','native-default'),'effort':v['params'].get('effort','medium')}})

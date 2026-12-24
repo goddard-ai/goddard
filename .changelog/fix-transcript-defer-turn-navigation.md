@@ -1,0 +1,1 @@
+- Long transcripts show recent messages while the turn navigation rail loads.

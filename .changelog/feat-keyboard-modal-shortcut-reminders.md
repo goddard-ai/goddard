@@ -1,0 +1,1 @@
+- See active keyboard shortcuts beside desktop dialog actions. Confirm killing a terminal, redeeming a reset credit, or discarding Git changes by activating the action button.

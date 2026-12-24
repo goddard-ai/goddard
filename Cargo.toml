@@ -1,6 +1,6 @@
 [package]
 name = "waku"
-version = "0.16.0"
+version = "0.19.0"
 edition = "2024"
 description = "A fast, native control plane for local coding agents"
 license = "GPL-3.0-only"
@@ -10,7 +10,7 @@ name = "goddard"
 path = "src/main.rs"
 
 [workspace]
-members = ["crates/waku-client", "crates/waku-core", "crates/waku-daemon", "crates/waku-protocol", "crates/waku-computer-use", "crates/waku-agent", "crates/waku-share", "crates/waku-memory-engine", "crates/waku-repo-map", "crates/waku-localization", "crates/waku-boss", "crates/waku-base", "crates/waku-exec", "crates/waku-git", "crates/waku-sessions", "crates/waku-drivers", "crates/waku-store", "crates/waku-vcs", "crates/waku-workspace", "crates/waku-server", "crates/waku-ui", "crates/waku-runtime", "crates/waku-runtime-codex", "crates/waku-runtime-devin", "crates/waku-runtime-host"]
+members = ["scripts/hot-reload", "crates/waku-client", "crates/waku-core", "crates/waku-daemon", "crates/waku-protocol", "crates/waku-computer-use", "crates/waku-agent", "crates/waku-share", "crates/waku-memory-engine", "crates/waku-repo-map", "crates/waku-localization", "crates/waku-boss", "crates/waku-base", "crates/waku-exec", "crates/waku-git", "crates/waku-sessions", "crates/waku-drivers", "crates/waku-store", "crates/waku-vcs", "crates/waku-workspace", "crates/waku-server", "crates/waku-ui", "crates/waku-runtime", "crates/waku-runtime-codex", "crates/waku-runtime-devin", "crates/waku-runtime-host"]
 default-members = [
   ".",
   "crates/waku-client",
@@ -34,6 +34,9 @@ default-members = [
 ]
 resolver = "2"
 
+[features]
+hot-reload = ["gpui/hot-reload"]
+
 [dependencies]
 alacritty_terminal = { version = "0.26", default-features = false }
 anyhow = "1.0"
@@ -41,13 +44,10 @@ base64 = "0.22"
 chrono = "0.4"
 crossbeam-channel = "0.5"
 dirs = "6.0"
-# The goddard-ai/zed fork is upstream main plus PR #61945 (layered scene
-# rendering), which lets GPUI composite menus and tooltips above native child
-# views — the browser surface's WKWebView — plus Figma-style smoothed corner
-# rendering in the quad shaders and the raw-NSTouch three-finger swipe
-# recognizer behind `Window::set_trackpad_navigation_swipe_enabled`.
-gpui = { git = "https://github.com/goddard-ai/zed", branch = "main" }
-gpui_platform = { git = "https://github.com/goddard-ai/zed", branch = "main", features = [
+# The standalone fork adds list height hints, Windows WebView2 composition,
+# smoothed corners, native keybindings and three-finger trackpad navigation.
+gpui = { git = "https://github.com/goddard-ai/gpui", rev = "f78a2aa3f536c8cc4479e68aec78a53e4e4218bb" }
+gpui_platform = { git = "https://github.com/goddard-ai/gpui", rev = "f78a2aa3f536c8cc4479e68aec78a53e4e4218bb", features = [
   "font-kit",
   "wayland",
   "x11",
@@ -55,8 +55,9 @@ gpui_platform = { git = "https://github.com/goddard-ai/zed", branch = "main", fe
   # metallib, so builds work without Xcode's metal/metallib toolchain.
   "runtime_shaders",
 ] }
+ptts = { version = "0.8.4", features = ["hf"] }
 # Backs `App::http_client`; GPUI's `img()` loads remote sources through it.
-reqwest_client = { git = "https://github.com/goddard-ai/zed", branch = "main" }
+reqwest_client = { git = "https://github.com/zed-industries/zed", rev = "ea378e1a69fad0984c8507b5dfa1f3e126348d6c" }
 parking_lot = "0.12"
 rquickjs = "0.12.2"
 serde = { version = "1.0", features = ["derive"] }
@@ -75,6 +76,7 @@ tungstenite = { version = "0.30", default-features = false, features = [
 rustls = "0.23"
 url = "2"
 uuid = { version = "1.18", features = ["v4", "serde"] }
+waku-base = { path = "crates/waku-base" }
 waku-client = { path = "crates/waku-client" }
 waku-localization = { path = "crates/waku-localization" }
 waku-protocol = { path = "crates/waku-protocol" }
@@ -100,7 +102,8 @@ tokio = { version = "1", features = ["rt"] }
 # happens instead of coalescing into the display link's next one — a panel
 # resize drew once per mouse-move event rather than once per displayed frame.
 [dev-dependencies]
-gpui = { git = "https://github.com/goddard-ai/zed", branch = "main", features = [
+ed25519-dalek = "2"
+gpui = { git = "https://github.com/goddard-ai/gpui", rev = "f78a2aa3f536c8cc4479e68aec78a53e4e4218bb", features = [
   "test-support",
 ] }
 
@@ -228,12 +231,6 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = [
 ] }
 raw-window-handle = "0.6"
 
-[target.'cfg(not(target_os = "linux"))'.dependencies]
-# piper-rs statically links pyke's prebuilt ONNX Runtime, which needs glibc
-# 2.38 — past the Ubuntu 22.04 support floor — and the Linux bundle never
-# shipped espeak-ng-data, so the engine couldn't run there anyway.
-piper-rs = "0.2.0"
-
 [target.'cfg(target_os = "linux")'.dependencies]
 # Linux verifies the release archive with the same key as Sparkle and unpacks
 # it into a sibling staging prefix before the handoff helper swaps it in.
@@ -256,17 +253,17 @@ raw-window-handle = "0.6"
 # instead of a child HWND — see `browser::host` for why, and note that only
 # the environment can create one, so it cannot be reached from wry's
 # `WebViewExtWindows` after the fact.
-webview2-com = "0.38"
+webview2-com = "0.39"
 # Same version GPUI is built against, so the portal's `IDCompositionVisual`
 # hands straight to `SetRootVisualTarget` with no ABI bridging. `windows-sys`
 # stays for the plain Win32 calls that do not need COM.
-windows = { version = "0.61", features = [
+windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_Graphics_DirectComposition",
   "Win32_System_Com",
   "Win32_UI_WindowsAndMessaging",
 ] }
-windows-core = "0.61"
+windows-core = "0.62"
 # GPUI does not read the Windows animation preference, so Goddard asks
 # `SystemParametersInfoW` itself. Same major version as the one already in the
 # graph through GPUI.
@@ -309,10 +306,7 @@ debug = false
 opt-level = 2
 debug = false
 
-# `block` 0.1.6 declares an extern static with an uninhabited type. This fork
-# is the crates.io release plus the future-incompatibility fix only.
-[patch.crates-io]
-# espeak-rs-sys 0.2.0 assumes PROFILE matches the artifact directory, which
-# fails for our nightly profile. Pin our fork until upstream fixes it.
-espeak-rs-sys = { git = "https://github.com/goddard-ai/piper-rs", rev = "f34da576b000811ce3a99ba53baa29d3ac2bf546" }
-block = { git = "https://github.com/Dicklesworthstone/rust-block", rev = "b39ae859d1ee8e8cb5eef6a516471f1578d26b96" }
+# Share the same HTTP traits with Zed's reqwest adapter.
+[patch."https://github.com/zed-industries/gpui"]
+gpui_http_client = { git = "https://github.com/goddard-ai/gpui", rev = "f78a2aa3f536c8cc4479e68aec78a53e4e4218bb" }
+gpui_util = { git = "https://github.com/goddard-ai/gpui", rev = "f78a2aa3f536c8cc4479e68aec78a53e4e4218bb" }

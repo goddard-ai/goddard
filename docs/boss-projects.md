@@ -88,7 +88,7 @@ These commands require a daemon with chain selector support. Older daemons
 reject the new fields; upgrade or resolve the project and use `projectId`.
 
 1. List or resolve the project using the commands above. Obtain an open outcome
-   UUID from `goddard-agent boss view`, and choose an installed provider model.
+   UUID from `goddard-agent boss view outcomes`, and choose an installed provider model.
 2. Save this complete create operation as `chain.json`. Replace the illustrative
    outcome UUID and project name with your actual values; choose a new request
    UUID once for this logical creation. This one-step helping chain does not
@@ -148,11 +148,57 @@ For a malformed UUID or memory-derived identifier, run project discovery and
 copy the canonical UUID, or use a name/root selector. Never reconstruct project
 UUIDs from memory bucket metadata.
 
-## Revise an unstarted step
+## Worktree bases
 
-Use a chain with at least two steps; the one-step creation example above has
-no unstarted successor to revise. Pause the chain with a control operation
-using its current `revision`. Only an unstarted step without attempts can be revised. Save this operation as
+A step with `"workspace": "worktree"` needs a base — where its fresh
+checkout forks. `baseRevision` accepts three forms:
+
+- `"<full commit id>"` — pinned at intake and verified to exist.
+- `"<ref>"` — a branch, tag, or remote-tracking ref resolved to a commit
+  when the step **admits**, not when the chain is created. A step can
+  name `"main"` and always fork at main's current head, including work
+  earlier steps landed after the chain was defined.
+- `{"type": "previousStepLanded"}` — the previous step's accepted
+  landing, taken from the `landedRevision` it recorded in its result.
+  Non-first steps only.
+
+A step whose previous step declared `boundary: "landed"` or
+`"committedWorkspace"` needs no `baseRevision` at all — the verified
+handoff supplies the base. A retry's `sourceRevision` accepts the same
+grammar and resolves when the control is accepted — or omit it entirely
+to reuse the `reconciledRetryRevision` the daemon already recorded on the
+attempt. `chain show` keeps
+the declared source on each step definition; the resolved commit lands
+on the attempt's `startingRevision` once its checkout exists.
+
+## Recover a paused chain
+
+A failed seal pauses the chain deliberately and preserves all evidence. The
+owner's resolutions, in order of escalation:
+
+- `{"type":"control","control":"resume",...}` — when the pause was a transient
+  gate (access, files, landing) you repaired; the daemon re-verifies first.
+- `{"type":"control","control":"accept",...}` — owner verdict: the sealed
+  handoff is accepted despite the failed gate (e.g. a non-required check
+  reported fail). The step becomes Succeeded; `resume` then advances.
+- `revise` the current step, then `{"type":"control","control":"retry",...}` —
+  re-dispatch with an amended definition. `retry` only burns `maxRetries`
+  on attempts that produced a structured result.
+- `cancel` preserves the work but ends the chain.
+
+Artifact references are verified at the seal, not again at dispatch. An
+accepted handoff whose reference still cannot resolve no longer blocks the
+next step's admission — the successor launches with the dead reference named
+as a warning in its handoff brief. An admission that does fail (for example a
+drifted landing or workspace) pauses the chain with the actual cause.
+
+## Revise a step
+
+Pause the chain with a control operation using its current `revision`. An
+unstarted step without attempts is always revisable — and so is the paused
+current step, which is how you amend scope, checks, or `maxRetries` before a
+`retry` re-dispatches it. Steps whose handoff was already accepted stay sealed.
+Save this operation as
 `revise.json`, replacing the illustrative chain UUID, revision numbers, registered root,
 and model with values from your chain and catalog:
 

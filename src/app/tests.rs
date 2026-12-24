@@ -2,7 +2,7 @@ use super::autocomplete::{
     is_boss_reference_candidate, project_reference_target, rank_file_mentions,
     rank_reference_mentions, recent_project_targets_in_messages, session_mention_candidate,
 };
-use super::close_dialog::busy_owned_session_counts;
+use super::close_dialog::busy_local_owned_session_count;
 use super::composer::{
     ComposerAtomKind, ComposerInlineAtom, ComposerRef, ComposerSubmitAction, ContinueState,
     atom_display_content, atom_payload_content, composer_submit_action, continue_state,
@@ -14,9 +14,11 @@ use super::model_picker::{
     PickerRow, PolicyRowId, next_picker_highlight, picker_rows, supports_reasoning_default_reset,
 };
 use super::plan_approval::session_plan_approval_sent;
+use super::routing;
 use super::runtime::{
-    append_queued_steer_preview, expired_employee_operation, merge_remote_session_catalog,
-    session_accepts_immediate_steer, session_has_active_provider_turn,
+    DeferredSteer, append_queued_steer_preview, expired_employee_operation,
+    merge_remote_project_catalog, merge_remote_session_catalog, session_accepts_immediate_steer,
+    session_has_active_provider_turn, take_ready_deferred_steers,
 };
 use super::sessions::{
     UnreadTarget, dormant_session_ids, next_attention_target, next_idle_session,
@@ -24,7 +26,7 @@ use super::sessions::{
 };
 use super::settings::{filter_archived_sessions, visible_settings_pages};
 use super::sidebar::SidebarRow;
-use super::streaming::session_accepts_steer_result;
+use super::streaming::{apply_compact_task_view_snapshot, session_accepts_steer_result};
 use super::transcript_view::changed_files_diff_file_lines;
 use super::{
     CONTINUE_PROMPT, ComposerSubmission, ESCAPE_STOP_CONFIRMATION_TIMEOUT, EscapeStopConfirmation,
@@ -52,14 +54,62 @@ use super::{
     transcript_row_splice, transcript_rows_fingerprint, update_transcript_activity,
     widened_panel_width_for_file_editor, widened_panel_width_for_review,
 };
+
 use crate::git_branch::BranchEntry;
 use crate::model::{
     ActivityItem, ActivityKind, AgentSession, AtomRefKind, Checkpoint, CheckpointFile,
     CheckpointStatus, ConfigActivation, DriverEvent, Message, MessageAttachment, MessageRole,
-    Project, ProviderKind, QueuedMessage, ReasoningBlock, RuntimeEventCursor, SessionStatus,
-    SessionWorkspace, TranscriptBlock, TranscriptNotice, TranscriptNoticeStatus, TurnStatus,
-    UserInputOption, UserInputQuestion, unix_time,
+    Project, ProviderKind, QueuedMessage, ReasoningBlock, RuntimeEventCursor, RuntimeMode,
+    SessionStatus, SessionWorkspace, TranscriptBlock, TranscriptNotice, TranscriptNoticeStatus,
+    TurnStatus, UserInputOption, UserInputQuestion, unix_time,
 };
+
+#[test]
+fn offline_remote_recovery_preserves_human_text_and_payloads() {
+    use crate::persistence::{ComposerDraft, ComposerDraftAnnotation};
+    let mut submission =
+        ComposerSubmission::plain("generated annotation header and provider prompt".into());
+    submission.human_content = Some(format!(
+        "Please inspect {}",
+        crate::input::INLINE_ATOM_MARKER
+    ));
+    submission.atoms.push(ComposerInlineAtom {
+        marker: "Please inspect ".len(),
+        kind: ComposerAtomKind::PastedText("pasted\npayload".into()),
+        revision: Uuid::new_v4(),
+        paste_category: None,
+    });
+    submission
+        .annotations
+        .push(super::TranscriptAnnotation::from(ComposerDraftAnnotation {
+            id: 1,
+            message_id: Uuid::new_v4(),
+            spans: Vec::new(),
+            comment: "annotation comment".into(),
+            file: None,
+            history: None,
+        }));
+    submission
+        .attachments
+        .push(crate::model::MessageAttachment {
+            path: "/remote/image.png".into(),
+            mention: "image.png".into(),
+            name: "image.png".into(),
+            is_dir: false,
+            is_image: true,
+            blob_reference: Some("blob:fixture".into()),
+            pasted_text_preview: None,
+            session_id: None,
+        });
+    let recovered: ComposerDraft =
+        serde_json::from_slice(&serde_json::to_vec(&submission.recovery_draft()).unwrap()).unwrap();
+    assert_eq!(recovered.text, "Please inspect pasted\npayload");
+    assert_eq!(recovered.annotations[0].comment, "annotation comment");
+    assert_eq!(
+        recovered.attachments,
+        submission.recovery_draft().attachments
+    );
+}
 
 #[test]
 fn structured_user_input_preserves_question_order_and_custom_answer_precedence() {
@@ -124,6 +174,85 @@ fn attach_changed_files(session: &mut AgentSession, files: Vec<CheckpointFile>) 
 }
 
 #[test]
+fn catalog_refresh_preserves_a_first_hidden_turn_during_preparation() {
+    let mut qa = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+    qa.begin_hidden_turn("Review this commit");
+    let id = qa.id;
+    let mut sessions = vec![qa];
+    let preparing = HashSet::from([id]);
+    // A startup snapshot predates the first provider registration. It must
+    // leave the selected QA session (and its workspace) available.
+    for fresh in [true, false] {
+        let removed = merge_remote_session_catalog(
+            &mut sessions,
+            Vec::new(),
+            |_| true,
+            |_| false,
+            fresh,
+            &preparing,
+        );
+        assert!(removed.is_empty());
+        assert_eq!(sessions[0].id, id);
+        assert!(sessions[0].active_turn_id().is_some());
+    }
+    // Once registered, normal catalog ownership and deletion resume.
+    let removed = merge_remote_session_catalog(
+        &mut sessions,
+        Vec::new(),
+        |_| true,
+        |_| false,
+        false,
+        &HashSet::new(),
+    );
+    assert_eq!(removed, vec![id]);
+    assert!(sessions.is_empty());
+}
+
+#[test]
+fn remote_catalog_claims_include_client_drafts_only_for_its_projects() {
+    let project = Project::from_path(std::path::PathBuf::from("/remote/project"));
+    let draft = AgentSession::new(project.id, ProviderKind::Codex);
+    let local_draft = AgentSession::new(Uuid::new_v4(), ProviderKind::Pi);
+    let mut catalog = super::RemoteTaskStateSnapshot {
+        projects: vec![project],
+        sessions: Vec::new(),
+    };
+    let mut sessions = vec![draft.clone(), local_draft];
+    // Startup's cached snapshot and a subsequent empty live snapshot both
+    // need to route the standing draft's picker and first prompt remotely.
+    for _ in 0..2 {
+        assert_eq!(
+            super::remote_catalog_session_ids(&catalog.projects, &catalog.sessions, &sessions),
+            vec![draft.id]
+        );
+        merge_remote_session_catalog(
+            &mut sessions,
+            Vec::new(),
+            |_| true,
+            |_| false,
+            true,
+            &HashSet::new(),
+        );
+    }
+    let reported = AgentSession::new(catalog.projects[0].id, ProviderKind::Claude);
+    catalog.sessions.push(reported.clone());
+    let claims = super::remote_catalog_session_ids(&catalog.projects, &catalog.sessions, &sessions);
+    assert_eq!(claims.len(), 2);
+    assert!(claims.contains(&draft.id));
+    assert!(claims.contains(&reported.id));
+}
+
+#[test]
+fn remote_catalog_hides_boss_managed_sessions_without_the_experiment() {
+    let mut employee = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+    employee.boss_managed = true;
+    let task = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+    assert!(super::remote_session_visible(&task, false));
+    assert!(super::remote_session_visible(&employee, true));
+    assert!(!super::remote_session_visible(&employee, false));
+}
+
+#[test]
 fn remote_task_catalog_adds_web_tasks_without_replacing_hydrated_detail() {
     let project_id = Uuid::new_v4();
     let mut local = AgentSession::new(project_id, ProviderKind::Codex);
@@ -149,6 +278,7 @@ fn remote_task_catalog_adds_web_tasks_without_replacing_hydrated_detail() {
         |_| false,
         |_| false,
         false,
+        &HashSet::new(),
     );
 
     assert!(removed.is_empty());
@@ -181,6 +311,7 @@ fn employee_catalog_selection_updates_hydrated_live_and_reconnected_clients() {
             |_| true,
             |_| live,
             fresh,
+            &HashSet::new(),
         );
         let reflected = &client[0];
         assert_eq!(reflected.provider, session.provider);
@@ -197,6 +328,7 @@ fn catalog_merge_carries_the_confirmed_activation_mark_forward() {
     let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
     session.model = Some("gpt-6".into());
     session.reasoning_effort = Some("low".into());
+    session.metadata_revision = 3;
     session.config_activation = Some(ConfigActivation {
         generation: 1,
         revision: 5,
@@ -209,6 +341,7 @@ fn catalog_merge_carries_the_confirmed_activation_mark_forward() {
     let mut stale_projection = session.list_projection();
     stale_projection.model = Some("gpt-5.5".into());
     stale_projection.reasoning_effort = Some("high".into());
+    stale_projection.metadata_revision = 2;
     stale_projection.config_activation = Some(ConfigActivation {
         generation: 1,
         revision: 2,
@@ -219,6 +352,7 @@ fn catalog_merge_carries_the_confirmed_activation_mark_forward() {
         |_| true,
         |_| false,
         true,
+        &HashSet::new(),
     );
     assert_eq!(client[0].model.as_deref(), Some("gpt-6"));
     assert_eq!(client[0].reasoning_effort.as_deref(), Some("low"));
@@ -230,11 +364,12 @@ fn catalog_merge_carries_the_confirmed_activation_mark_forward() {
         })
     );
 
-    // A snapshot carrying a newer activation adopts it together with the
-    // confirmed fields.
+    // A newer metadata choice updates the selected values; the independent
+    // activation mark merges forward alongside it.
     let mut newer = session.clone();
     newer.model = Some("gpt-6.1".into());
     newer.reasoning_effort = Some("high".into());
+    newer.metadata_revision = 4;
     newer.config_activation = Some(ConfigActivation {
         generation: 1,
         revision: 6,
@@ -245,6 +380,7 @@ fn catalog_merge_carries_the_confirmed_activation_mark_forward() {
         |_| true,
         |_| false,
         true,
+        &HashSet::new(),
     );
     assert_eq!(client[0].model.as_deref(), Some("gpt-6.1"));
     assert_eq!(client[0].reasoning_effort.as_deref(), Some("high"));
@@ -292,6 +428,7 @@ fn remote_task_catalog_adopts_workspace_for_skeletons_only() {
         |_| false,
         |_| false,
         false,
+        &HashSet::new(),
     );
 
     assert_eq!(
@@ -333,7 +470,14 @@ fn fresh_catalog_keeps_incognito_sessions_but_still_removes_ordinary_ones() {
     let skeleton_id = skeleton.id;
 
     let mut catalog = vec![incognito, ordinary, skeleton];
-    let removed = merge_remote_session_catalog(&mut catalog, Vec::new(), |_| true, |_| false, true);
+    let removed = merge_remote_session_catalog(
+        &mut catalog,
+        Vec::new(),
+        |_| true,
+        |_| false,
+        true,
+        &HashSet::new(),
+    );
 
     assert_eq!(removed, vec![ordinary_id, skeleton_id]);
     assert_eq!(catalog.len(), 1);
@@ -352,11 +496,74 @@ fn non_fresh_catalog_removes_incognito_sessions_like_any_other() {
     let incognito_id = incognito.id;
 
     let mut catalog = vec![incognito];
-    let removed =
-        merge_remote_session_catalog(&mut catalog, Vec::new(), |_| true, |_| false, false);
+    let removed = merge_remote_session_catalog(
+        &mut catalog,
+        Vec::new(),
+        |_| true,
+        |_| false,
+        false,
+        &HashSet::new(),
+    );
 
     assert_eq!(removed, vec![incognito_id]);
     assert!(catalog.is_empty());
+}
+
+#[test]
+fn remote_project_catalog_reconciles_by_id_instead_of_doubling() {
+    let mut owned = Project::from_path(std::path::PathBuf::from("/work/owned"));
+    owned.starred = true;
+    let owned_id = owned.id;
+    // A row claims were lost on mid-edit: unclaimed until the snapshot
+    // reports it again. Merging must update it, never append a twin.
+    let ghost = Project::from_path(std::path::PathBuf::from("/work/ghost"));
+    let ghost_id = ghost.id;
+    let other_daemon = Project::from_path(std::path::PathBuf::from("/work/foreign"));
+    let other_id = other_daemon.id;
+
+    let mut catalog = vec![owned.clone(), ghost, other_daemon];
+    let mut incoming = Project::from_path(std::path::PathBuf::from("/work/owned"));
+    incoming.id = owned_id;
+    incoming.starred = false;
+    let mut ghost_refresh = Project::from_path(std::path::PathBuf::from("/work/ghost"));
+    ghost_refresh.id = ghost_id;
+    let added = Project::from_path(std::path::PathBuf::from("/work/added"));
+    let added_id = added.id;
+
+    merge_remote_project_catalog(
+        &mut catalog,
+        vec![incoming, ghost_refresh, added],
+        // Only `owned` routes to the merging daemon — `foreign` belongs to
+        // another and `ghost` is unclaimed.
+        |id| id == owned_id,
+    );
+
+    assert_eq!(catalog.len(), 4);
+    assert_eq!(
+        catalog
+            .iter()
+            .filter(|project| project.id == ghost_id)
+            .count(),
+        1,
+        "the re-reported unclaimed row must not double",
+    );
+    assert!(!catalog.iter().find(|p| p.id == owned_id).unwrap().starred);
+    assert!(catalog.iter().any(|project| project.id == other_id));
+    assert!(catalog.iter().any(|project| project.id == added_id));
+}
+
+#[test]
+fn remote_project_catalog_removes_only_rows_the_merging_daemon_owns() {
+    let owned = Project::from_path(std::path::PathBuf::from("/work/owned"));
+    let foreign = Project::from_path(std::path::PathBuf::from("/work/foreign"));
+    let foreign_id = foreign.id;
+    let mut catalog = vec![owned, foreign];
+
+    // An empty snapshot deletes what the daemon dropped but must never touch
+    // rows claimed to another daemon.
+    merge_remote_project_catalog(&mut catalog, Vec::new(), |id| id != foreign_id);
+    assert_eq!(catalog.len(), 1);
+    assert_eq!(catalog[0].id, foreign_id);
 }
 
 #[test]
@@ -503,6 +710,113 @@ fn steer_waits_during_assistant_text_but_not_reasoning_or_tools() {
 }
 
 #[test]
+fn deferred_steers_deliver_once_in_order_when_text_yields_to_tools() {
+    let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Devin);
+    session.begin_turn("inspect the project");
+    session.mark_active_turn_provider_started();
+    session.status = SessionStatus::Working;
+    session.push_message(MessageRole::Assistant, "I will inspect the tests.");
+    session.messages.last_mut().unwrap().streaming = true;
+    let first = QueuedMessage::new("focus on the failing test");
+    let second = QueuedMessage::new("also check its callers");
+    // Ordinary follow-ups and provider-rejected steers stay queued.
+    let follow_up = QueuedMessage::new("a separate task");
+    let rejected = QueuedMessage::new("provider rejected this steer");
+    let turn_id = session.active_turn_id().unwrap();
+    let mut deferred = std::collections::VecDeque::from([
+        DeferredSteer {
+            turn_id: Some(turn_id),
+            queued_id: first.id,
+        },
+        DeferredSteer {
+            turn_id: Some(turn_id),
+            queued_id: second.id,
+        },
+    ]);
+    let expected = vec![first.id, second.id];
+    append_queued_steer_preview(&mut session, &first);
+    append_queued_steer_preview(&mut session, &second);
+    session.queued_messages = vec![follow_up, first, second, rejected];
+
+    // Preview rows must not hide the still-streaming assistant message.
+    assert!(!session_accepts_immediate_steer(&session));
+    assert!(take_ready_deferred_steers(&session, &mut deferred, true).is_empty());
+
+    // A new reasoning/tool step closes the text segment without ending the turn.
+    session.messages[1].streaming = false;
+    assert_eq!(
+        take_ready_deferred_steers(&session, &mut deferred, true),
+        expected
+    );
+    assert!(take_ready_deferred_steers(&session, &mut deferred, true).is_empty());
+    assert_eq!(session.active_turn_id(), Some(turn_id));
+}
+
+#[test]
+fn a_steer_requested_before_attachment_waits_for_the_driver_and_first_turn() {
+    let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Devin);
+    session.status = SessionStatus::Connecting;
+    let queued = QueuedMessage::new("focus on the failing test");
+    let queued_id = queued.id;
+    session.queued_messages.push(queued);
+    let mut deferred = VecDeque::from([DeferredSteer {
+        turn_id: None,
+        queued_id,
+    }]);
+
+    assert!(take_ready_deferred_steers(&session, &mut deferred, false).is_empty());
+    session.begin_turn("inspect the project");
+    session.mark_active_turn_provider_started();
+    session.status = SessionStatus::Working;
+    assert!(take_ready_deferred_steers(&session, &mut deferred, false).is_empty());
+    assert_eq!(deferred[0].turn_id, session.active_turn_id());
+
+    assert_eq!(
+        take_ready_deferred_steers(&session, &mut deferred, true),
+        [queued_id]
+    );
+    assert!(take_ready_deferred_steers(&session, &mut deferred, true).is_empty());
+}
+
+#[test]
+fn deferred_steers_do_not_survive_queue_removal_or_a_new_turn() {
+    let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Devin);
+    session.begin_turn("inspect the project");
+    session.mark_active_turn_provider_started();
+    session.status = SessionStatus::Working;
+    let queued = QueuedMessage::new("steer this turn");
+    let turn_id = session.active_turn_id().unwrap();
+    let mut deferred = std::collections::VecDeque::from([
+        DeferredSteer {
+            turn_id: Some(turn_id),
+            queued_id: Uuid::new_v4(),
+        },
+        DeferredSteer {
+            turn_id: Some(turn_id),
+            queued_id: queued.id,
+        },
+    ]);
+    session.queued_messages.push(queued);
+    session.turns.last_mut().unwrap().status = TurnStatus::Interrupted;
+    assert!(take_ready_deferred_steers(&session, &mut deferred, true).is_empty());
+    assert!(deferred.is_empty());
+
+    session.begin_turn("next task");
+    session.mark_active_turn_provider_started();
+    deferred.push_back(DeferredSteer {
+        turn_id: Some(turn_id),
+        queued_id: session.queued_messages[0].id,
+    });
+    assert!(take_ready_deferred_steers(&session, &mut deferred, true).is_empty());
+    deferred.push_back(DeferredSteer {
+        turn_id: session.active_turn_id(),
+        queued_id: Uuid::new_v4(),
+    });
+    assert!(take_ready_deferred_steers(&session, &mut deferred, true).is_empty());
+    assert!(deferred.is_empty());
+}
+
+#[test]
 fn queued_steer_preview_follows_streaming_text_and_is_idempotent() {
     let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
     session.begin_turn("inspect the project");
@@ -608,12 +922,13 @@ fn completed_mutating_activities_refresh_git_status() {
 
 #[test]
 fn escape_stop_requires_a_matching_second_press_and_expires() {
-    let target = EscapeStopTarget {
-        session_id: Uuid::new_v4(),
+    let session_id = Uuid::new_v4();
+    let target = EscapeStopTarget::Turn {
+        session_id,
         turn_id: Some(Uuid::new_v4()),
     };
-    let other_turn = EscapeStopTarget {
-        session_id: target.session_id,
+    let other_turn = EscapeStopTarget::Turn {
+        session_id,
         turn_id: Some(Uuid::new_v4()),
     };
     let mut confirmation = EscapeStopConfirmation::default();
@@ -793,6 +1108,30 @@ fn reference_atoms_splice_their_token_and_chip() {
         )
     );
     assert_eq!(atom_visible_text(&display), "Goddard");
+}
+
+#[test]
+fn skill_mentions_survive_draft_round_trip() {
+    use super::composer::{composer_draft_content, restore_inline_atoms};
+    use crate::input::INLINE_ATOM_MARKER as M;
+    let atom = ComposerInlineAtom {
+        marker: 4,
+        revision: Uuid::new_v4(),
+        paste_category: None,
+        kind: ComposerAtomKind::Ref(ComposerRef {
+            kind: AtomRefKind::Skill,
+            name: "review".into(),
+            target: "review".into(),
+            detail: "".into(),
+        }),
+    };
+    let content = format!("Use {M} here");
+    let (body, saved) = composer_draft_content(&content, std::slice::from_ref(&atom));
+    assert_eq!(body, "Use [skill \"review\" (name: review)] here");
+    let (restored, atoms) = restore_inline_atoms(&body, &saved);
+    assert_eq!(restored, content);
+    assert_eq!(splice_inline_atoms(&restored, &atoms), body);
+    assert_eq!(atoms[0].icon(), "icons/sparkle.svg");
 }
 
 #[test]
@@ -997,6 +1336,7 @@ fn voice_pad_appends_composer_annotations_atoms_and_attachments() {
         std::slice::from_ref(&atom),
     );
     let composer = ComposerSubmission {
+        configuration: None,
         prompt: format!(
             "Annotation 1:\n> quoted passage\n\nComment: annotation note\n\nWhen responding, refer to the annotations above by their label (e.g. \"Annotation 1\") when appropriate.\n\ntyped draft {} @src/main.rs",
             atom.payload()
@@ -1012,6 +1352,7 @@ fn voice_pad_appends_composer_annotations_atoms_and_attachments() {
         atoms: vec![atom],
         annotations: vec![annotation],
         queued_id: None,
+        from_durable_queue: false,
         hidden: false,
     };
 
@@ -1169,6 +1510,14 @@ fn queued_edit_reseats_atom_spans_as_composer_chips() {
     let (content, seated) = atom_marker_content(&display, &wire);
     assert_eq!(content, typed);
     assert_eq!(seated.len(), 3);
+    let copied = waku_ui::clipboard::ChipContent::from_clipboard(
+        &super::composer::message_clipboard_item(&display, &wire),
+    ).unwrap();
+    assert_eq!(copied.text, typed);
+    assert_eq!(copied.atoms.len(), 3);
+    assert!(matches!(&copied.atoms[0].1, waku_ui::clipboard::ClipboardAtom::PastedText { text, .. } if text == "pasted\nbody"));
+    assert!(matches!(&copied.atoms[1].1, waku_ui::clipboard::ClipboardAtom::SessionRef { session_id, .. } if *session_id == Uuid::nil()));
+    assert!(matches!(&copied.atoms[2].1, waku_ui::clipboard::ClipboardAtom::Reference { target, .. } if target == "/abs/repo"));
 
     // Chip identity and order survive: splicing the seats reproduces the
     // provider-facing text unchanged.
@@ -1325,7 +1674,7 @@ fn transcript_mentions_prioritize_indexed_files_and_directories() {
         }
     });
     let mut matcher = crate::composer_complete::matcher();
-    let rows = rank_file_mentions(&files, &mentioned, "", &mut matcher);
+    let rows = rank_file_mentions(&files, &mentioned, &HashMap::new(), "", &mut matcher);
     assert_eq!(
         rows.iter()
             .map(|row| row.item.path.as_str())
@@ -1333,10 +1682,75 @@ fn transcript_mentions_prioritize_indexed_files_and_directories() {
         vec!["src/nested/", "src/zebra.rs", "src/alpha.rs"]
     );
     assert_eq!(
-        rank_file_mentions(&files, &mentioned, "zebra", &mut matcher).len(),
+        rank_file_mentions(&files, &mentioned, &HashMap::new(), "zebra", &mut matcher).len(),
         1
     );
-    assert!(rank_file_mentions(&files, &mentioned, "missing", &mut matcher).is_empty());
+    assert!(
+        rank_file_mentions(&files, &mentioned, &HashMap::new(), "missing", &mut matcher).is_empty()
+    );
+}
+
+#[test]
+fn mention_frequency_precedes_kind_and_transcript_priority_before_caps() {
+    use super::autocomplete::{AutocompleteRow, rank_mentions_by_usage};
+    use crate::composer_complete::{FILTER_CAP, FileEntry, Scored};
+    let files = (0..=FILTER_CAP)
+        .map(|index| FileEntry {
+            path: format!("file-{index}"),
+            is_dir: false,
+        })
+        .collect::<Vec<_>>();
+    let favorite = files.last().unwrap().path.clone();
+    let uses = HashMap::from([
+        (format!("file:{favorite}"), 2),
+        ("ref:Project:/favorite".into(), 3),
+    ]);
+    let projects = (0..10)
+        .map(|index| ComposerRef {
+            kind: AtomRefKind::Project,
+            name: format!("project-{index}").into(),
+            target: if index == 9 {
+                "/favorite".into()
+            } else {
+                format!("/{index}").into()
+            },
+            detail: "".into(),
+        })
+        .collect::<Vec<_>>();
+    let (project_rows, _) = rank_reference_mentions(
+        &projects,
+        &[],
+        &[],
+        &uses,
+        "project",
+        &mut crate::composer_complete::matcher(),
+    );
+    assert_eq!(project_rows.len(), 8);
+    assert_eq!(project_rows[0].item.target, "/favorite");
+    let mentioned = HashSet::from([files[0].path.clone()]);
+    let mut matcher = crate::composer_complete::matcher();
+    for query in ["", "file"] {
+        let files = rank_file_mentions(&files, &mentioned, &uses, query, &mut matcher);
+        assert_eq!(files.len(), FILTER_CAP);
+        assert_eq!(files[0].item.path, favorite);
+        let mut rows = files
+            .into_iter()
+            .map(AutocompleteRow::File)
+            .collect::<Vec<_>>();
+        rows.push(AutocompleteRow::Ref(Scored {
+            item: ComposerRef {
+                kind: AtomRefKind::Project,
+                name: "favorite".into(),
+                target: "/favorite".into(),
+                detail: "".into(),
+            },
+            positions: Vec::new(),
+        }));
+        rank_mentions_by_usage(&mut rows, &uses);
+        assert!(matches!(&rows[0], AutocompleteRow::Ref(_)));
+        assert!(matches!(&rows[1], AutocompleteRow::File(file) if file.item.path == favorite));
+        assert!(matches!(&rows[2], AutocompleteRow::File(file) if file.item.path == "file-0"));
+    }
 }
 
 #[test]
@@ -1365,6 +1779,7 @@ fn reference_mentions_keep_kind_precedence_and_separate_caps() {
         &projects,
         &references,
         &[],
+        &HashMap::new(),
         "",
         &mut crate::composer_complete::matcher(),
     );
@@ -1393,6 +1808,7 @@ fn project_mentions_rank_before_other_references_and_memory_files_are_excluded()
         &[project],
         &[persona],
         &[],
+        &HashMap::new(),
         "matching",
         &mut nucleo_matcher::Matcher::new(nucleo_matcher::Config::DEFAULT),
     );
@@ -1422,6 +1838,7 @@ fn recent_project_references_break_equal_matches_but_not_stronger_matches() {
         &projects,
         &[],
         &recent,
+        &HashMap::new(),
         "polly",
         &mut nucleo_matcher::Matcher::new(nucleo_matcher::Config::DEFAULT),
     );
@@ -1433,6 +1850,7 @@ fn recent_project_references_break_equal_matches_but_not_stronger_matches() {
         &projects,
         &[],
         &recent,
+        &HashMap::new(),
         "polly",
         &mut nucleo_matcher::Matcher::new(nucleo_matcher::Config::DEFAULT),
     );
@@ -2195,6 +2613,9 @@ fn boss_state(
     deliverables: Vec<waku_client::boss::BossDeliverable>,
 ) -> waku_client::boss::BossState {
     waku_client::boss::BossState {
+        counsel: Default::default(),
+        require_verified_employees: true,
+        employee_prompt_controls: Default::default(),
         identity: waku_client::boss::BossIdentity {
             id: Uuid::new_v4(),
             name: "Boss".into(),
@@ -2210,12 +2631,13 @@ fn boss_state(
         rotation: None,
         personas: Vec::new(),
         employees: Vec::new(),
-        retired_employees: Vec::new(),
+        retired_employees: Default::default(),
         deliverables,
         goals_viewed_at: None,
         planning: Vec::new(),
         outcomes: Vec::new(),
         instruction_pins: Vec::new(),
+        completion_reports: Vec::new(),
         resource_policy: waku_client::boss::BossResourcePolicy::default(),
         next_sequence: 0,
         next_event_id: 0,
@@ -2536,7 +2958,8 @@ fn next_attention_target_tiers_boss_rows_last() {
             &HashSet::new(),
             None,
             None,
-            false
+            false,
+            true,
         ),
         Some(UnreadTarget::Session(starred_unseen))
     );
@@ -2556,7 +2979,8 @@ fn next_attention_target_tiers_boss_rows_last() {
             &HashSet::new(),
             None,
             None,
-            false
+            false,
+            true,
         ),
         Some(UnreadTarget::Deliverable(key, deliverable_id))
     );
@@ -2582,7 +3006,8 @@ fn next_attention_target_tiers_boss_rows_last() {
             &HashSet::new(),
             None,
             None,
-            true
+            true,
+            true,
         ),
         Some(UnreadTarget::Session(starred_unseen))
     );
@@ -2606,7 +3031,8 @@ fn next_attention_target_tiers_boss_rows_last() {
             &HashSet::new(),
             None,
             None,
-            false
+            false,
+            true,
         ),
         Some(UnreadTarget::Session(starred_unseen))
     );
@@ -3002,7 +3428,8 @@ fn next_attention_target_ranks_unread_above_starred_idle() {
             &HashSet::new(),
             None,
             None,
-            false
+            false,
+            true,
         ),
         Some(UnreadTarget::Session(starred_unseen))
     );
@@ -3021,7 +3448,8 @@ fn next_attention_target_ranks_unread_above_starred_idle() {
             &HashSet::new(),
             None,
             None,
-            false
+            false,
+            true,
         ),
         Some(UnreadTarget::Session(plain_unseen))
     );
@@ -3039,7 +3467,8 @@ fn next_attention_target_ranks_unread_above_starred_idle() {
             &HashSet::new(),
             None,
             None,
-            false
+            false,
+            true,
         ),
         Some(UnreadTarget::Session(starred_idle))
     );
@@ -3058,7 +3487,8 @@ fn next_attention_target_ranks_unread_above_starred_idle() {
             &HashSet::new(),
             None,
             None,
-            false
+            false,
+            true,
         ),
         Some(UnreadTarget::Session(plain_unseen))
     );
@@ -3079,9 +3509,72 @@ fn next_attention_target_ranks_unread_above_starred_idle() {
             &HashSet::new(),
             None,
             None,
-            false
+            false,
+            true,
         ),
         Some(UnreadTarget::Session(plain_unseen))
+    );
+}
+
+#[test]
+fn next_attention_target_idle_priority_can_follow_sidebar_order() {
+    let starred_project = Uuid::new_v4();
+    let plain_project = Uuid::new_v4();
+    let projects = vec![project(starred_project, true), project(plain_project, false)];
+    let plain = Uuid::new_v4();
+    let starred = Uuid::new_v4();
+    let sessions = vec![
+        project_session(plain, plain_project),
+        project_session(starred, starred_project),
+    ];
+    let rows = vec![SidebarRow::Session(plain), SidebarRow::Session(starred)];
+    for (prefer_starred, starred_before_unread, unread, expected) in [
+        (true, false, None, starred),
+        (false, false, None, plain),
+        (true, false, Some(plain), plain),
+        (false, false, Some(plain), plain),
+        (false, false, Some(starred), starred),
+        // The separate before-unread opt-in retains its existing behavior.
+        (false, true, Some(plain), starred),
+    ] {
+        let unseen = unread.map(|id| (id, 100)).into_iter().collect();
+        assert_eq!(
+            next_attention_target(
+                &sessions,
+                &projects,
+                &unseen,
+                &HashMap::new(),
+                &rows,
+                None,
+                None,
+                &HashSet::new(),
+                None,
+                None,
+                starred_before_unread,
+                prefer_starred,
+            ),
+            Some(UnreadTarget::Session(expected)),
+            "prefer_starred={prefer_starred}, starred_before_unread={starred_before_unread}, unread={unread:?}",
+        );
+    }
+    // Disabling priority still honors the sweep's visited set, then wraps
+    // past the selected row without removing starred tasks from navigation.
+    assert_eq!(
+        next_attention_target(
+            &sessions,
+            &projects,
+            &HashMap::new(),
+            &HashMap::new(),
+            &rows,
+            Some(plain),
+            None,
+            &HashSet::new(),
+            None,
+            Some(&HashSet::from([plain])),
+            false,
+            false,
+        ),
+        Some(UnreadTarget::Session(starred)),
     );
 }
 
@@ -3123,7 +3616,8 @@ fn next_attention_target_starred_idle_first_drains_starred_before_unseen() {
             &HashSet::new(),
             None,
             None,
-            true
+            true,
+            true,
         ),
         Some(UnreadTarget::Session(starred_unseen))
     );
@@ -3142,7 +3636,8 @@ fn next_attention_target_starred_idle_first_drains_starred_before_unseen() {
             &HashSet::new(),
             None,
             None,
-            true
+            true,
+            true,
         ),
         Some(UnreadTarget::Session(starred_idle))
     );
@@ -3161,7 +3656,8 @@ fn next_attention_target_starred_idle_first_drains_starred_before_unseen() {
             &HashSet::new(),
             None,
             None,
-            true
+            true,
+            true,
         ),
         Some(UnreadTarget::Session(starred_idle))
     );
@@ -3182,7 +3678,8 @@ fn next_attention_target_starred_idle_first_drains_starred_before_unseen() {
             &HashSet::new(),
             None,
             None,
-            true
+            true,
+            true,
         ),
         Some(UnreadTarget::Session(plain_unseen))
     );
@@ -3203,7 +3700,8 @@ fn next_attention_target_starred_idle_first_drains_starred_before_unseen() {
             &HashSet::new(),
             None,
             None,
-            true
+            true,
+            true,
         ),
         Some(UnreadTarget::Session(plain_unseen))
     );
@@ -3244,7 +3742,8 @@ fn next_attention_target_sweep_skips_shown_idle_but_never_unread() {
             &HashSet::new(),
             None,
             Some(&visited),
-            false
+            false,
+            true,
         ),
         Some(UnreadTarget::Session(second))
     );
@@ -3263,7 +3762,8 @@ fn next_attention_target_sweep_skips_shown_idle_but_never_unread() {
             &HashSet::new(),
             None,
             Some(&visited),
-            false
+            false,
+            true,
         ),
         None
     );
@@ -3279,7 +3779,8 @@ fn next_attention_target_sweep_skips_shown_idle_but_never_unread() {
             &HashSet::new(),
             None,
             None,
-            false
+            false,
+            true,
         ),
         Some(UnreadTarget::Session(first))
     );
@@ -3298,7 +3799,8 @@ fn next_attention_target_sweep_skips_shown_idle_but_never_unread() {
             &HashSet::new(),
             None,
             Some(&visited),
-            false
+            false,
+            true,
         ),
         Some(UnreadTarget::Session(first))
     );
@@ -3317,7 +3819,8 @@ fn next_attention_target_sweep_skips_shown_idle_but_never_unread() {
             &HashSet::new(),
             None,
             Some(&visited),
-            false
+            false,
+            true,
         ),
         Some(UnreadTarget::Session(first))
     );
@@ -3427,7 +3930,8 @@ fn dormant_sessions_are_never_keyboard_jump_targets() {
             &dormant,
             None,
             None,
-            false
+            false,
+            true,
         ),
         Some(UnreadTarget::Session(live))
     );
@@ -3445,7 +3949,8 @@ fn dormant_sessions_are_never_keyboard_jump_targets() {
             &all_dormant,
             None,
             None,
-            false
+            false,
+            true,
         ),
         None
     );
@@ -3602,10 +4107,10 @@ fn conversation_navigation_preview_uses_each_prompt_and_latest_response() {
     let turns = transcript_navigation_turns(&session, &rows);
     assert_eq!(turns.len(), 2);
     assert_eq!(turns[0].message_index, 0);
-    assert_eq!(turns[0].row_index, 0);
+    assert_eq!(turns[0].row_index, Some(0));
     assert_eq!(turns[0].prompt, "First prompt");
     assert_eq!(turns[0].response, "Final answer");
-    assert_eq!(turns[1].row_index, 3);
+    assert_eq!(turns[1].row_index, Some(3));
     assert!(turns[1].response.is_empty());
     assert_eq!(
         navigation_preview_snippet("one   two\nthree", 20),
@@ -3623,7 +4128,7 @@ fn conversation_navigation_preview_does_not_change_during_a_running_turn() {
         std::slice::from_mut(&mut session),
         session_id,
         false,
-        "Partial".to_owned(),
+        &DriverEvent::TextDelta("Partial".to_owned()),
     );
     let rows = [Message(0), Message(1)];
     let before = transcript_navigation_turns(&session, &rows);
@@ -3632,7 +4137,7 @@ fn conversation_navigation_preview_does_not_change_during_a_running_turn() {
         std::slice::from_mut(&mut session),
         session_id,
         true,
-        " response".to_owned(),
+        &DriverEvent::TextDelta(" response".to_owned()),
     );
     let during = transcript_navigation_turns(&session, &rows);
 
@@ -3891,28 +4396,43 @@ fn keep_scroll_on_send_retains_reader_scroll_when_tail_bounds_are_missing() {
         assert!(!send_holds_transcript_position(
             false,
             Some(false),
-            reader_scrolled
+            reader_scrolled,
+            false,
         ));
         assert!(!send_holds_transcript_position(
             false,
             None,
-            reader_scrolled
+            reader_scrolled,
+            false,
         ));
         assert!(!send_holds_transcript_position(
             true,
             Some(true),
-            reader_scrolled
+            reader_scrolled,
+            false,
         ));
         assert!(send_holds_transcript_position(
             true,
             Some(false),
-            reader_scrolled
+            reader_scrolled,
+            false,
         ));
     }
     // An offscreen or remeasuring tail must not undo the reader's scroll.
-    assert!(send_holds_transcript_position(true, None, true));
+    assert!(send_holds_transcript_position(true, None, true, false));
     // An untouched, unmeasured transcript still follows the new reply.
-    assert!(!send_holds_transcript_position(true, None, false));
+    assert!(!send_holds_transcript_position(true, None, false, false));
+
+    // Reading the latest turn follows the new prompt even when the reply's
+    // bottom is below the viewport or is not currently measured.
+    for rests_at_tail in [Some(false), Some(true), None] {
+        assert!(!send_holds_transcript_position(
+            true,
+            rests_at_tail,
+            true,
+            true,
+        ));
+    }
 }
 
 #[test]
@@ -4191,6 +4711,30 @@ fn stream_batches_commit_full_adjacent_text_and_preserve_event_order() {
 }
 
 #[test]
+fn text_batches_stop_at_provider_item_and_completion_boundaries() {
+    let item = |id: &str, text: &str, complete| {
+        DriverEvent::TextItem(waku_protocol::model::TextItem {
+            id: id.into(),
+            text: text.into(),
+            complete,
+        })
+    };
+    let mut events = VecDeque::from([
+        item("a", "first", false),
+        item("a", " part", false),
+        item("b", "second", false),
+        item("b", "second", true),
+    ]);
+    for (id, text) in [("a", "first part"), ("b", "second")] {
+        assert!(matches!(
+            pop_stream_batch(&mut events, StreamDeltaKind::Text, &mut 0, usize::MAX),
+            Some(DriverEvent::TextItem(item)) if item.id == id && item.text == text && !item.complete
+        ));
+    }
+    assert!(matches!(events.front(), Some(DriverEvent::TextItem(item)) if item.complete));
+}
+
+#[test]
 fn startup_replay_batches_preserve_text_and_never_advance_the_cursor_past_applied_output() {
     let runtime_id = Uuid::new_v4();
     let epoch = Uuid::new_v4();
@@ -4255,6 +4799,9 @@ fn startup_replay_batches_preserve_text_and_never_advance_the_cursor_past_applie
 fn startup_hydration_keeps_newer_list_edits_and_live_transcript_detail() {
     let mut stored = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
     stored.begin_turn("Stored prompt");
+    stored.runtime_mode = RuntimeMode::FullAccess;
+    stored.service_tier = Some("fast".into());
+    stored.context_window = Some("large".into());
     stored.config_activation = Some(ConfigActivation {
         generation: 1,
         revision: 1,
@@ -4269,18 +4816,60 @@ fn startup_hydration_keeps_newer_list_edits_and_live_transcript_detail() {
         revision: 2,
     });
 
-    super::runtime::merge_hydrated_session(&mut current, stored.clone());
+    super::runtime::merge_hydrated_session(&mut current, stored.clone(), false);
     assert!(current.detail_loaded);
     assert_eq!(current.title, "Renamed while loading");
     assert_eq!(current.archived_at, Some(42));
     assert_eq!(current.provider, ProviderKind::Claude);
     assert_eq!(current.model.as_deref(), Some("newer selection"));
     assert_eq!(current.messages[0].content, "Stored prompt");
+    assert_eq!(current.runtime_mode, RuntimeMode::FullAccess);
+    assert_eq!(current.service_tier.as_deref(), Some("fast"));
+    assert_eq!(current.context_window.as_deref(), Some("large"));
 
     current.begin_turn("Newer live prompt");
     let before = serde_json::to_value(&current).unwrap();
-    super::runtime::merge_hydrated_session(&mut current, stored);
+    super::runtime::merge_hydrated_session(&mut current, stored, false);
     assert_eq!(serde_json::to_value(&current).unwrap(), before);
+}
+
+#[test]
+fn stale_resident_transcript_refreshes_without_discarding_newer_list_edits() {
+    let mut current = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+    current.begin_turn("Already visible");
+    let mut refreshed = current.clone();
+    refreshed.push_message(MessageRole::Assistant, "Updated in the background");
+    current.title = "Local rename".into();
+    assert!(super::runtime::merge_hydrated_session(
+        &mut current,
+        refreshed,
+        true
+    ));
+    assert!(current.detail_loaded);
+    assert_eq!(current.title, "Local rename");
+    assert_eq!(
+        current.messages.last().unwrap().content,
+        "Updated in the background"
+    );
+}
+
+#[test]
+fn transcript_refresh_rebases_a_parked_window_anchor_by_message_id() {
+    let mut full = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+    for index in 0..20 {
+        full.begin_turn(format!("Prompt {index}"));
+        full.finish_active_turn(TurnStatus::Completed);
+    }
+    let mut window = full.clone();
+    window.messages.drain(..15);
+    assert_eq!(
+        super::transcript::transcript_row_after_refresh(Message(2), &window, &full),
+        Some(Message(17)),
+    );
+    assert_eq!(
+        super::transcript::transcript_row_after_refresh(Message(20), &window, &full),
+        None,
+    );
 }
 
 #[test]
@@ -4323,11 +4912,11 @@ fn stream_parts_keep_targeting_the_running_session_after_selection_changes() {
     let visible_id = visible.id;
     let mut sessions = vec![running, visible];
 
-    append_text_delta_to_session(&mut sessions, running_id, false, "first".into());
+    append_text_delta_to_session(&mut sessions, running_id, false, &DriverEvent::TextDelta("first".into()));
     // Navigation changes only which task is rendered. The runtime keeps
     // emitting with its own task ID while another task is visible.
     let selected_session = visible_id;
-    append_text_delta_to_session(&mut sessions, running_id, true, " second".into());
+    append_text_delta_to_session(&mut sessions, running_id, true, &DriverEvent::TextDelta(" second".into()));
 
     assert_eq!(selected_session, visible_id);
     assert_eq!(sessions[0].messages[1].content, "first second");
@@ -4381,7 +4970,7 @@ fn an_activity_update_rewrites_its_row_without_opening_a_new_one() {
 }
 
 #[test]
-fn a_text_delta_rejoins_the_message_an_interleaved_activity_cut_off() {
+fn anonymous_text_starts_a_new_row_after_an_activity() {
     let project_id = Uuid::new_v4();
     let mut session = AgentSession::new(project_id, ProviderKind::Devin);
     session.begin_turn("Rebase");
@@ -4392,10 +4981,8 @@ fn a_text_delta_rejoins_the_message_an_interleaved_activity_cut_off() {
         &mut sessions,
         session_id,
         false,
-        "All conflicts are adjacent".into(),
+        &DriverEvent::TextDelta("All conflicts are adjacent".into()),
     );
-    // The provider dispatched a tool mid-sentence; its own transcript keeps
-    // the narration as one message.
     push_transcript_activity(
         &mut sessions[0],
         ActivityItem::new(
@@ -4411,15 +4998,19 @@ fn a_text_delta_rejoins_the_message_an_interleaved_activity_cut_off() {
         &mut sessions,
         session_id,
         false,
-        " additions — union resolutions".into(),
+        &DriverEvent::TextDelta(" additions — union resolutions".into()),
     );
 
-    assert_eq!(sessions[0].messages.len(), 2);
+    assert_eq!(sessions[0].messages.len(), 3);
     assert_eq!(
         sessions[0].messages[1].content,
-        "All conflicts are adjacent additions — union resolutions"
+        "All conflicts are adjacent"
     );
-    assert!(sessions[0].messages[1].streaming);
+    assert_eq!(
+        sessions[0].messages[2].content,
+        " additions — union resolutions"
+    );
+    assert!(sessions[0].messages[2].streaming);
 }
 
 #[test]
@@ -4434,7 +5025,7 @@ fn a_text_delta_opens_a_fresh_row_after_a_completed_sentence() {
         &mut sessions,
         session_id,
         false,
-        "The rebase is done.".into(),
+        &DriverEvent::TextDelta("The rebase is done.".into()),
     );
     push_transcript_activity(
         &mut sessions[0],
@@ -4445,7 +5036,7 @@ fn a_text_delta_opens_a_fresh_row_after_a_completed_sentence() {
         &mut sessions,
         session_id,
         false,
-        "Everything passed.".into(),
+        &DriverEvent::TextDelta("Everything passed.".into()),
     );
 
     assert_eq!(sessions[0].messages.len(), 3);
@@ -4467,21 +5058,21 @@ fn a_text_delta_does_not_rejoin_across_turns_or_notices() {
         &mut sessions,
         session_id,
         false,
-        "Let me check the file".into(),
+        &DriverEvent::TextDelta("Let me check the file".into()),
     );
     push_transcript_activity(
         &mut sessions[0],
         ActivityItem::new(None, ActivityKind::Command, "Ran ls", None, true),
         false,
     );
-    append_text_delta_to_session(&mut sessions, session_id, false, "Now I see it.".into());
+    append_text_delta_to_session(&mut sessions, session_id, false, &DriverEvent::TextDelta("Now I see it.".into()));
     assert_eq!(sessions[0].messages.len(), 3);
     assert_eq!(sessions[0].messages[1].content, "Let me check the file");
     assert_eq!(sessions[0].messages[2].content, "Now I see it.");
 
     // Once the turn settles, nothing stitches new text onto it.
     sessions[0].finish_active_turn(TurnStatus::Completed);
-    append_text_delta_to_session(&mut sessions, session_id, false, "stray tail".into());
+    append_text_delta_to_session(&mut sessions, session_id, false, &DriverEvent::TextDelta("stray tail".into()));
     assert_eq!(sessions[0].messages.len(), 4);
     assert_eq!(sessions[0].messages[3].content, "stray tail");
     assert!(sessions[0].messages[3].turn_id.is_none());
@@ -5248,7 +5839,11 @@ fn a_hidden_prompt_renders_no_row_but_keeps_its_turn() {
     session.push_message(MessageRole::Assistant, "Built it.");
     session.finish_active_turn(TurnStatus::Interrupted);
 
-    let continued = session.begin_hidden_turn("Continue the current task if able.");
+    session.pending_model_switch = Some(crate::model::PendingModelSwitch {
+        from: "gpt-5".into(),
+        to: "gpt-5-mini".into(),
+    });
+    let continued = session.begin_resumed_turn(CONTINUE_PROMPT, Some("gpt-5-mini"));
     session.push_message(MessageRole::Assistant, "Kept going.");
     session.finish_active_turn(TurnStatus::Completed);
 
@@ -5260,9 +5855,10 @@ fn a_hidden_prompt_renders_no_row_but_keeps_its_turn() {
             Message(1),
             ResponseFooter(session.turns[0].id, 1),
             Message(3),
-            ResponseFooter(continued, 3),
+            Message(4),
+            ResponseFooter(continued, 4),
         ],
-        "the hidden prompt at index 2 produces no row"
+        "the model switch at index 3 is visible and the hidden prompt at index 2 has no row"
     );
     // The rail offers only the prompts a human typed, and the hidden prompt
     // still ends the previous turn's preview — "Kept going." must not leak
@@ -5322,20 +5918,24 @@ fn continue_state_tracks_the_queued_resume() {
     session.begin_turn("do the thing");
     session.finish_active_turn(TurnStatus::Interrupted);
     session.status = SessionStatus::Idle;
-    assert_eq!(continue_state(&session), ContinueState::Ready);
+    assert_eq!(continue_state(&session, None), ContinueState::Ready);
 
     // A visible follow-up drains into a turn by itself — a hidden nudge
     // behind it would only stack a redundant invisible turn.
     session
         .queued_messages
         .push(QueuedMessage::new("follow up"));
-    assert_eq!(continue_state(&session), ContinueState::Covered);
+    assert_eq!(continue_state(&session, None), ContinueState::Covered);
 
     // The parked continue nudge arms the button over everything else.
     let mut nudge = QueuedMessage::new(CONTINUE_PROMPT);
     nudge.hidden = true;
+    let requested = HashSet::from([nudge.id]);
     session.queued_messages.push(nudge);
-    assert_eq!(continue_state(&session), ContinueState::Armed);
+    assert_eq!(continue_state(&session, None), ContinueState::Armed);
+    session.turns.last_mut().unwrap().interruption = Some(waku_protocol::model::TurnInterruption::You);
+    assert_eq!(continue_state(&session, None), ContinueState::Ready);
+    assert_eq!(continue_state(&session, Some(&requested)), ContinueState::Armed);
 }
 
 /// A submission aimed at an expired employee never reaches the provider
@@ -5428,13 +6028,26 @@ fn queued_message_is_continue_names_only_the_hidden_nudge() {
 /// rather than minting a duplicate the stored entry cannot match.
 #[test]
 fn a_queued_submission_keeps_its_chip_id_through_delivery_and_reparking() {
-    let queued = QueuedMessage::new("follow up");
+    let mut queued = QueuedMessage::new("follow up");
+    let configuration = waku_protocol::PromptConfiguration {
+        provider: ProviderKind::Codex,
+        options: waku_protocol::model::SessionOptions {
+            mode: RuntimeMode::FullAccess,
+            model: Some("selected-model".into()),
+            reasoning_effort: Some("high".into()),
+            service_tier: None,
+            context_window: None,
+        },
+    };
+    queued.configuration = Some(configuration.clone());
     let queued_id = queued.id;
     let submission = ComposerSubmission::from_queued_message(queued);
     assert_eq!(submission.queued_id, Some(queued_id));
+    assert_eq!(submission.configuration, Some(configuration.clone()));
 
     let reparked = submission.into_queued_message();
     assert_eq!(reparked.id, queued_id);
+    assert_eq!(reparked.configuration, Some(configuration));
 
     // A daemon-owned chip never rides a client submission — the daemon owns
     // its delivery and consumes the mirrored entry itself.
@@ -5775,7 +6388,7 @@ fn sidebar_time_labels_show_reply_age_during_a_live_turn() {
 
     // Never replied, nothing running: the row stays quiet.
     let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
-    assert_eq!(session_time_label(&session, 1_000), None);
+    assert_eq!(session_time_label(&session, 1_000, false), None);
 
     // A live turn keeps the reply age — the worktree icon sits beside it
     // rather than replacing it.
@@ -5783,13 +6396,26 @@ fn sidebar_time_labels_show_reply_age_during_a_live_turn() {
     session.status = SessionStatus::Working;
     session.turns[0].started_at = 100;
     session.last_reply_at = Some(40);
-    assert_eq!(session_time_label(&session, 109).as_deref(), Some("1m"));
+    assert_eq!(
+        session_time_label(&session, 109, false).as_deref(),
+        Some("1m")
+    );
 
     // Settled again: still how long ago the agent last replied.
     session.finish_active_turn(TurnStatus::Completed);
     session.status = SessionStatus::Idle;
     session.last_reply_at = Some(500);
-    assert_eq!(session_time_label(&session, 800).as_deref(), Some("5m"));
+    assert_eq!(
+        session_time_label(&session, 800, false).as_deref(),
+        Some("5m")
+    );
+
+    // An Option hold or a group-local Option engagement swaps the relative
+    // age for the reply's calendar date.
+    assert_eq!(
+        session_time_label(&session, 800, true).as_deref(),
+        Some(super::sidebar::sidebar_short_date(500, 800).as_str())
+    );
 }
 
 /// The time-label wake-up chain arms exactly one timer, aimed at the next
@@ -5800,7 +6426,7 @@ fn sidebar_time_labels_show_reply_age_during_a_live_turn() {
 fn time_label_wakes_land_exactly_on_label_boundaries() {
     use super::next_time_label_change;
 
-    // Nothing on the clock: no sessions, or none that ever replied.
+    // Nothing on the clock: no sessions, or only unstarted drafts.
     assert_eq!(next_time_label_change(&[], 1_000), None);
     let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
     assert_eq!(
@@ -5848,6 +6474,23 @@ fn time_label_wakes_land_exactly_on_label_boundaries() {
 }
 
 #[test]
+fn unreplied_sidebar_tasks_wake_at_elapsed_day_boundaries() {
+    use super::next_time_label_change;
+
+    let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+    session.begin_turn("go");
+    session.last_reply_at = None;
+    session.created_at = 1_000;
+    let sessions = [session];
+    assert_eq!(next_time_label_change(&sessions, 1_000 + 86_399), Some(1));
+    assert_eq!(
+        next_time_label_change(&sessions, 1_000 + 86_400),
+        Some(86_400)
+    );
+    assert_eq!(next_time_label_change(&sessions, 1_000 + 30 * 86_400), None);
+}
+
+#[test]
 fn working_elapsed_stays_compact() {
     assert_eq!(format_working_elapsed(0), "0s");
     assert_eq!(format_working_elapsed(9), "9s");
@@ -5856,6 +6499,78 @@ fn working_elapsed_stays_compact() {
     assert_eq!(format_working_elapsed(65), "1m 5s");
     assert_eq!(format_working_elapsed(3_600), "1h");
     assert_eq!(format_working_elapsed(3_720), "1h 2m");
+}
+
+#[test]
+fn working_indicator_waits_for_acceptance_and_preserves_preparation() {
+    use super::SubmissionStage;
+    use super::transcript::working_indicator_label;
+
+    let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+    session.begin_turn("Build it");
+    session.status = SessionStatus::Connecting;
+    session.turns.last_mut().unwrap().started_at = 10;
+    for (stage, label) in [
+        (SubmissionStage::Workspace, tr!("routing.workspace")),
+        (SubmissionStage::Checkpoint, tr!("routing.checkpoint")),
+        (SubmissionStage::Routing, tr!("routing.in_progress")),
+        (SubmissionStage::Starting, tr!("composer.starting_agent")),
+    ] {
+        assert_eq!(
+            working_indicator_label(Some(&session), Some(stage), 100),
+            label
+        );
+    }
+    assert_eq!(
+        working_indicator_label(Some(&session), None, 100),
+        tr!("transcript.sending_prompt")
+    );
+    // A connected transport can still be waiting for provider acceptance.
+    session.status = SessionStatus::Working;
+    assert_eq!(
+        working_indicator_label(Some(&session), None, 100),
+        tr!("transcript.sending_prompt")
+    );
+    session.mark_active_turn_provider_started();
+    session.turns.last_mut().unwrap().provider_started_at = Some(100);
+    assert_eq!(
+        working_indicator_label(Some(&session), Some(SubmissionStage::Starting), 102),
+        tr!(
+            "transcript.working_for",
+            duration = format_working_elapsed(2)
+        )
+    );
+    session.status = SessionStatus::Background;
+    assert_eq!(
+        working_indicator_label(Some(&session), None, 102),
+        tr!("transcript.waiting_background")
+    );
+    session.status = SessionStatus::Idle;
+    session.finish_active_turn(TurnStatus::Completed);
+    session.turns.last_mut().unwrap().completed_at = Some(105);
+    assert_eq!(
+        working_indicator_label(Some(&session), None, 200),
+        tr!(
+            "transcript.working_for",
+            duration = format_working_elapsed(5)
+        )
+    );
+    assert_eq!(
+        super::transcript::turn_fold_label(&session, session.turns.last().unwrap().id),
+        tr!(
+            "transcript.worked_for",
+            duration = format_worked_duration(5)
+        )
+    );
+    // History without an acceptance time retains its previous duration.
+    session.turns.last_mut().unwrap().provider_started_at = None;
+    assert_eq!(
+        working_indicator_label(Some(&session), None, 200),
+        tr!(
+            "transcript.working_for",
+            duration = format_working_elapsed(95)
+        )
+    );
 }
 
 /// The working indicator is on screen for the whole live turn: from before
@@ -5925,6 +6640,7 @@ fn a_parked_position_tails_only_while_the_session_still_works() {
     let watching = TranscriptScrollPosition {
         offset,
         tail_while_busy: true,
+        entry_id: None,
     };
     assert!(matches!(
         transcript_position_landing(watching, true),
@@ -5941,6 +6657,7 @@ fn a_parked_position_tails_only_while_the_session_still_works() {
     let reading = TranscriptScrollPosition {
         offset,
         tail_while_busy: false,
+        entry_id: None,
     };
     for busy in [true, false] {
         assert!(matches!(
@@ -6312,6 +7029,24 @@ fn model_picker_highlight_seeds_from_the_selected_model() {
 }
 
 #[test]
+fn optimistic_auto_turn_stays_pending_until_provider_start() {
+    let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+    session.auto_route = true;
+    session.model = Some("saved-model".into());
+    session.begin_turn("First prompt");
+
+    assert!(routing::pending_auto_route(&session));
+    session.finish_active_turn(TurnStatus::Failed);
+    assert!(routing::pending_auto_route(&session));
+
+    session.begin_turn("Retry");
+    session.mark_active_turn_provider_started();
+    let reopened: AgentSession =
+        serde_json::from_value(serde_json::to_value(&session).unwrap()).unwrap();
+    assert!(!routing::pending_auto_route(&reopened));
+}
+
+#[test]
 fn auto_route_seed_and_filter_follow_the_picker_row() {
     use super::model_picker::{PickerGranularity, picker_selected_row_index};
     use crate::model::ProviderModel;
@@ -6443,7 +7178,9 @@ fn route_class_rows_lead_with_no_override_then_providers_then_models() {
             PickerRow::Policy(PolicyRowId::NoOverride) => "no-override".to_owned(),
             PickerRow::ProviderDefault(provider) => provider.id().to_owned(),
             PickerRow::Combo(row) => format!("{}:{}", row.provider.id(), row.model.id),
-            PickerRow::Policy(PolicyRowId::Auto) => unreachable!("the class spec offers no auto"),
+            PickerRow::Policy(PolicyRowId::Auto | PolicyRowId::AutoFavorite(_)) => {
+                unreachable!("the class spec offers no auto")
+            }
         })
         .collect::<Vec<_>>()
     };
@@ -6466,7 +7203,7 @@ fn settings_search_filters_pages_for_arrow_cycling() {
     use super::SettingsPage;
 
     let pages = |query: &str| {
-        visible_settings_pages(query, true, true, true, true)
+        visible_settings_pages(query, true, true, true, true, true, true)
             .map(|(page, ..)| page)
             .collect::<Vec<_>>()
     };
@@ -6475,6 +7212,7 @@ fn settings_search_filters_pages_for_arrow_cycling() {
     // the full navigation even before anything is typed.
     let mut all_pages = vec![
         SettingsPage::General,
+        SettingsPage::Boss,
         SettingsPage::Appearance,
         SettingsPage::Keybindings,
     ];
@@ -6513,21 +7251,40 @@ fn settings_search_filters_pages_for_arrow_cycling() {
     assert_eq!(pages("codex"), codex_pages);
 
     assert_eq!(pages("no such setting"), vec![]);
+    // Git worktree management has an independent gate for navigation,
+    // keyboard cycling, and keyword searches.
+    for query in ["", "worktrees"] {
+        assert!(
+            !visible_settings_pages(query, true, true, true, true, false, true)
+                .any(|(page, ..)| page == SettingsPage::Git)
+        );
+        assert!(
+            visible_settings_pages(query, true, true, true, true, true, true)
+                .any(|(page, ..)| page == SettingsPage::Git)
+        );
+    }
+    for query in ["", "boss"] {
+        assert!(
+            !visible_settings_pages(query, true, true, true, true, true, false)
+                .any(|(page, ..)| page == SettingsPage::Boss)
+        );
+        assert!(pages(query).contains(&SettingsPage::Boss));
+    }
     // Friends is experimental: with the opt-in off its row leaves the
     // navigation and the cycle skips it.
     assert!(
-        !visible_settings_pages("", true, false, true, true)
+        !visible_settings_pages("", true, false, true, true, true, true)
             .any(|(page, ..)| page == SettingsPage::Friends)
     );
     // Jev likewise leaves the navigation when no eval-backed experiment is
     // on — its gate is the union of those opt-ins, not one flag.
     assert!(
-        !visible_settings_pages("", true, true, false, true)
+        !visible_settings_pages("", true, true, false, true, true, true)
             .any(|(page, ..)| page == SettingsPage::Jev)
     );
     // Integrations is experimental the same way.
     assert!(
-        !visible_settings_pages("", true, true, true, false)
+        !visible_settings_pages("", true, true, true, false, true, true)
             .any(|(page, ..)| page == SettingsPage::Integrations)
     );
 }
@@ -6713,20 +7470,22 @@ fn archive_gate_admits_planning_sessions() {
     // the row menu and ⌘⇧A share this gate, and they set the same
     // `archived_at` the post-finalization grace sweep writes.
     let mut planning = planning_session(Uuid::new_v4());
-    assert!(session_archivable(&planning));
+    assert!(session_archivable(&planning, false));
+    // Boss chats cannot enter any archive path, even when otherwise eligible.
+    assert!(!session_archivable(&planning, true));
 
     // Archived is archived, whoever set it — the flag also keeps an
     // abandoned plan's row from resurrecting.
     planning.archived_at = Some(1);
-    assert!(!session_archivable(&planning));
+    assert!(!session_archivable(&planning, false));
     planning.archived_at = None;
 
     // The gate's other exclusions still apply: side chats are delete-only
     // and an unstarted draft has nothing to archive.
     planning.side_chat_of = Some(Uuid::new_v4());
-    assert!(!session_archivable(&planning));
+    assert!(!session_archivable(&planning, false));
     let draft = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
-    assert!(!session_archivable(&draft));
+    assert!(!session_archivable(&draft, false));
 }
 
 #[test]
@@ -6750,6 +7509,8 @@ fn archived_filter_matches_transcript_hits() {
             message_id: Uuid::new_v4(),
             source: MessageRole::User,
             snippet: "a needle in the transcript".into(),
+            relevance: None,
+            session_updated_at: None,
         },
     )]
     .into_iter()
@@ -6806,17 +7567,26 @@ fn undo_archive_restores_only_sessions_still_archived() {
 fn computer_use_navigation_follows_the_experiment_opt_in() {
     use super::SettingsPage;
 
-    assert!(SettingsPage::General.is_visible_in_navigation(false, false, false, false));
-    assert!(!SettingsPage::ComputerUse.is_visible_in_navigation(false, false, false, false));
-    assert!(SettingsPage::ComputerUse.is_visible_in_navigation(true, false, false, false));
-    assert!(!SettingsPage::Jev.is_visible_in_navigation(false, false, false, false));
-    assert!(SettingsPage::Jev.is_visible_in_navigation(false, false, true, false));
-    assert!(!SettingsPage::Integrations.is_visible_in_navigation(false, false, false, false));
-    assert!(SettingsPage::Integrations.is_visible_in_navigation(false, false, false, true));
+    assert!(SettingsPage::General.is_visible_in_navigation(false, false, false, false, true, true));
+    assert!(
+        !SettingsPage::ComputerUse.is_visible_in_navigation(false, false, false, false, true, true)
+    );
+    assert!(
+        SettingsPage::ComputerUse.is_visible_in_navigation(true, false, false, false, true, true)
+    );
+    assert!(!SettingsPage::Jev.is_visible_in_navigation(false, false, false, false, true, true));
+    assert!(SettingsPage::Jev.is_visible_in_navigation(false, false, true, false, true, true));
+    assert!(
+        !SettingsPage::Integrations
+            .is_visible_in_navigation(false, false, false, false, true, true)
+    );
+    assert!(
+        SettingsPage::Integrations.is_visible_in_navigation(false, false, false, true, true, true)
+    );
 
     // The experiment flag also removes the page from search results.
     let pages = |query: &str, enabled: bool| {
-        visible_settings_pages(query, enabled, true, true, true)
+        visible_settings_pages(query, enabled, true, true, true, true, true)
             .map(|(page, ..)| page)
             .collect::<Vec<_>>()
     };
@@ -7256,6 +8026,128 @@ fn picker_rows_sort_favorites_then_recents_then_provider_and_name() {
 }
 
 #[test]
+fn picker_rows_preserve_favorite_slots_across_catalog_changes() {
+    use super::model_picker::{PickerGranularity, PinnedUnfavorite, favorite_chord_index};
+    use crate::model::FavoriteModel;
+
+    let original = picker_probe(ProviderKind::Codex, "saved-model", &["high"], true);
+    let favorites = [
+        FavoriteModel {
+            provider: ProviderKind::Codex,
+            model: "saved-model".into(),
+            effort: Some("high".into()),
+            fast: true,
+        },
+        FavoriteModel {
+            provider: ProviderKind::Codex,
+            model: "other-model".into(),
+            effort: None,
+            fast: false,
+        },
+    ];
+    let mut missing = original.clone();
+    missing.models.clear();
+    let changed_traits = picker_probe(ProviderKind::Codex, "saved-model", &["low"], false);
+    for probe in [&original, &missing, &changed_traits, &original] {
+        let rows = visible_picker_rows(
+            std::slice::from_ref(probe),
+            &favorites,
+            &[],
+            &[],
+            None,
+            "",
+            false,
+            PickerGranularity::Combos,
+        );
+        for (index, favorite) in favorites.iter().enumerate() {
+            let row = combo(&rows[index]);
+            assert_eq!(row.model.id, favorite.model);
+            assert_eq!(row.effort, favorite.effort);
+            assert_eq!(row.fast, favorite.fast);
+            assert_eq!(row.favorite_index, Some(index));
+            assert_eq!(
+                row.favorite_index.and_then(favorite_chord_index),
+                Some(index)
+            );
+            assert_eq!(
+                rows.iter()
+                    .filter(|row| combo(row).favorite_index == Some(index))
+                    .count(),
+                1
+            );
+        }
+    }
+
+    // Missing rows still obey search and provider eligibility.
+    let probes = [missing];
+    let rows = visible_picker_rows(
+        &probes,
+        &favorites,
+        &[],
+        &[],
+        None,
+        "saved-model effort:high",
+        false,
+        PickerGranularity::Combos,
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(combo(&rows[0]).favorite_index, Some(0));
+    for (disabled, locked) in [
+        (vec![ProviderKind::Codex], None),
+        (vec![], Some(ProviderKind::Claude)),
+    ] {
+        assert!(
+            visible_picker_rows(
+                &probes,
+                &favorites,
+                &[],
+                &disabled,
+                locked,
+                "",
+                false,
+                PickerGranularity::Combos,
+            )
+            .is_empty()
+        );
+    }
+
+    // Unstarring a missing model frees its chord immediately, while its row
+    // stays parked until the picker closes so it can be starred again.
+    let pinned = [PinnedUnfavorite {
+        favorite: favorites[0].clone(),
+        position: 0,
+        before_auto: false,
+    }];
+    let rows = visible_picker_rows_with_pins(
+        &probes,
+        &favorites[1..],
+        &pinned,
+        &[],
+        &[],
+        None,
+        "",
+        false,
+        PickerGranularity::Combos,
+    );
+    assert_eq!(combo(&rows[0]).model.id, "saved-model");
+    assert_eq!(combo(&rows[0]).favorite_index, None);
+    assert_eq!(combo(&rows[0]).favorite_rank, Some(0));
+    assert_eq!(combo(&rows[1]).favorite_index, Some(0));
+    let rows = visible_picker_rows(
+        &probes,
+        &favorites[1..],
+        &[],
+        &[],
+        None,
+        "",
+        false,
+        PickerGranularity::Combos,
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(combo(&rows[0]).model.id, "other-model");
+}
+
+#[test]
 fn picker_rows_give_recency_to_the_fast_variant_last_started() {
     use super::model_picker::PickerGranularity;
     use crate::persistence::RecentModelUse;
@@ -7348,6 +8240,7 @@ fn picker_rows_park_unstarred_selections_in_their_favorites_slot() {
     let pinned = [PinnedUnfavorite {
         favorite: favorite("claude-b"),
         position: 1,
+        before_auto: false,
     }];
 
     let rows = visible_picker_rows_with_pins(
@@ -7386,10 +8279,12 @@ fn picker_rows_park_unstarred_selections_in_their_favorites_slot() {
         PinnedUnfavorite {
             favorite: favorite("claude-a"),
             position: 0,
+            before_auto: false,
         },
         PinnedUnfavorite {
             favorite: favorite("claude-c"),
             position: 2,
+            before_auto: false,
         },
     ];
     let rows = visible_picker_rows_with_pins(
@@ -7416,19 +8311,79 @@ fn picker_rows_park_unstarred_selections_in_their_favorites_slot() {
 }
 
 #[test]
-fn favorite_chords_leave_slot_one_to_auto() {
-    use super::model_picker::{favorite_chord_index, favorite_chord_target};
+fn auto_favorite_joins_the_saved_order_and_keeps_search_shortcuts() {
+    use super::model_picker::{
+        ModelPickerRow, PickerSection, picker_row_section, picker_selected_row_index,
+        place_auto_favorite,
+    };
+    use crate::model::FavoriteModel;
+    let favorite = |id: &str, index| {
+        PickerRow::Combo(ModelPickerRow {
+            provider: ProviderKind::Codex,
+            model: crate::model::ProviderModel::new(id, id),
+            effort: None,
+            fast: false,
+            favorite_index: Some(index),
+            favorite_rank: Some(index),
+            recent_rank: None,
+        })
+    };
+    let mut rows = vec![
+        PickerRow::Policy(PolicyRowId::Auto),
+        favorite("a", 0),
+        favorite("b", 1),
+    ];
+    place_auto_favorite(&mut rows, Some(1), &[]);
+    assert!(matches!(
+        rows[1],
+        PickerRow::Policy(PolicyRowId::AutoFavorite(1))
+    ));
+    assert_eq!(picker_selected_row_index(None, true, &rows), Some(1));
+    assert!(picker_row_section(&rows[1]) == PickerSection::Favorites);
+    assert!(matches!(&rows[2], PickerRow::Combo(row) if row.favorite_index == Some(2)));
+    // Filtering Auto out must leave each concrete favorite's shortcut stable.
+    let mut filtered = vec![favorite("b", 1)];
+    place_auto_favorite(&mut filtered, Some(1), &[]);
+    assert_eq!(filtered.len(), 1);
+    assert!(matches!(&filtered[0], PickerRow::Combo(row) if row.favorite_index == Some(2)));
+    // Temporarily unstarred rows keep their side of Auto until the picker closes.
+    let mut parked_row = favorite("b", 1);
+    if let PickerRow::Combo(row) = &mut parked_row {
+        row.favorite_index = None;
+    }
+    let mut parked = vec![
+        PickerRow::Policy(PolicyRowId::Auto),
+        favorite("a", 0),
+        parked_row,
+    ];
+    let pins = [super::model_picker::PinnedUnfavorite {
+        favorite: FavoriteModel {
+            provider: ProviderKind::Codex,
+            model: "b".into(),
+            effort: None,
+            fast: false,
+        },
+        position: 1,
+        before_auto: true,
+    }];
+    place_auto_favorite(&mut parked, Some(1), &pins);
+    assert!(matches!(
+        parked[2],
+        PickerRow::Policy(PolicyRowId::AutoFavorite(1))
+    ));
+    let mut unstarred = vec![PickerRow::Policy(PolicyRowId::Auto), favorite("a", 0)];
+    place_auto_favorite(&mut unstarred, None, &[]);
+    assert!(matches!(unstarred[0], PickerRow::Policy(PolicyRowId::Auto)));
+}
 
-    // ⌘⌥1 is Auto: the first eight stars claim ⌘⌥2–⌘⌥9, the ninth gets
-    // no chord.
-    assert_eq!(favorite_chord_index(0), Some(1));
-    assert_eq!(favorite_chord_index(7), Some(8));
-    assert_eq!(favorite_chord_index(8), None);
-    // Action index 0 routes Auto; 1–8 select the first eight stars in
-    // order.
-    assert_eq!(favorite_chord_target(0), None);
-    assert_eq!(favorite_chord_target(1), Some(0));
-    assert_eq!(favorite_chord_target(8), Some(7));
+#[test]
+fn favorite_chords_follow_all_nine_favorites() {
+    use super::model_picker::{favorite_chord_index, favorite_chord_target};
+    for index in 0..9 {
+        assert_eq!(favorite_chord_index(index), Some(index));
+        assert_eq!(favorite_chord_target(index), Some(index));
+    }
+    assert_eq!(favorite_chord_index(9), None);
     assert_eq!(favorite_chord_target(9), None);
 }
 
@@ -7502,24 +8457,17 @@ fn the_picker_is_empty_only_once_detection_has_answered() {
 
     // An unsettled first pass reads as "not known yet", so the composer keeps
     // showing the remembered model instead of flashing an empty state.
-    assert!(!picker_has_no_providers(
-        &undetected,
-        &[],
-        None,
-        false,
-        false
-    ));
+    assert!(!picker_has_no_providers(&undetected, &[], None, false));
     // Once it settles, the same probes really do mean nothing is installed.
-    assert!(picker_has_no_providers(&undetected, &[], None, false, true));
+    assert!(picker_has_no_providers(&undetected, &[], None, true));
     // One detected CLI is enough to keep the picker populated...
-    assert!(!picker_has_no_providers(&detected, &[], None, false, true));
+    assert!(!picker_has_no_providers(&detected, &[], None, true));
     // ...until it is switched off, which empties the picker just as surely as
     // never having been installed.
     assert!(picker_has_no_providers(
         &detected,
         &[ProviderKind::Claude],
         None,
-        false,
         true
     ));
     // A session already locked to that provider keeps it, switched off or not.
@@ -7527,7 +8475,6 @@ fn the_picker_is_empty_only_once_detection_has_answered() {
         &detected,
         &[ProviderKind::Claude],
         Some(ProviderKind::Claude),
-        false,
         true
     ));
 }
@@ -7552,7 +8499,7 @@ fn project_picker_ranks_projects_by_their_newest_task() {
     // A project ranks by when a task was last created inside it; a project
     // that never held one falls back to when it was added.
     let mut projects = vec![alpha.clone(), beta.clone(), gamma.clone()];
-    project_picker_order(&mut projects, &sessions, None);
+    project_picker_order(&mut projects, &sessions, None, None);
     assert_eq!(
         projects
             .iter()
@@ -7565,7 +8512,7 @@ fn project_picker_ranks_projects_by_their_newest_task() {
     // recency — the same treatment the branch picker gives the checked-out
     // row.
     let mut projects = vec![alpha.clone(), beta.clone(), gamma.clone()];
-    project_picker_order(&mut projects, &[], Some(gamma.id));
+    project_picker_order(&mut projects, &[], Some(gamma.id), None);
     assert_eq!(
         projects
             .iter()
@@ -7580,7 +8527,7 @@ fn project_picker_ranks_projects_by_their_newest_task() {
     beta.starred = true;
     gamma.starred = true;
     let mut projects = vec![alpha.clone(), beta.clone(), gamma.clone()];
-    project_picker_order(&mut projects, &sessions, Some(gamma.id));
+    project_picker_order(&mut projects, &sessions, Some(gamma.id), None);
     assert_eq!(
         projects
             .iter()
@@ -7588,6 +8535,48 @@ fn project_picker_ranks_projects_by_their_newest_task() {
             .collect::<Vec<_>>(),
         vec![beta.id, gamma.id, alpha.id]
     );
+}
+
+#[test]
+fn new_task_project_picker_frequency_respects_stars_selection_and_recency_ties() {
+    let mut starred = Project::from_path("/work/starred".into());
+    starred.starred = true;
+    let current = Project::from_path("/work/current".into());
+    let frequent = Project::from_path("/work/frequent".into());
+    let recent = Project::from_path("/work/recent".into());
+    let mut frequent_task = AgentSession::new(frequent.id, ProviderKind::Codex);
+    frequent_task.created_at = 100;
+    let mut recent_task = AgentSession::new(recent.id, ProviderKind::Codex);
+    recent_task.created_at = 200;
+    let sessions = [frequent_task, recent_task];
+    let scores = HashMap::from([(frequent.id, 10.0), (recent.id, 1.0)]);
+    let mut projects = vec![
+        recent.clone(),
+        frequent.clone(),
+        current.clone(),
+        starred.clone(),
+    ];
+    project_picker_order(&mut projects, &sessions, Some(current.id), Some(&scores));
+    assert_eq!(
+        projects
+            .iter()
+            .map(|project| project.id)
+            .collect::<Vec<_>>(),
+        vec![starred.id, current.id, frequent.id, recent.id]
+    );
+
+    // Equal scores fall back to recency. Existing-task pickers ignore usage.
+    let equal_scores = HashMap::from([(frequent.id, 1.0), (recent.id, 1.0)]);
+    for usage in [Some(&equal_scores), None] {
+        project_picker_order(&mut projects, &sessions, Some(current.id), usage);
+        assert_eq!(
+            projects
+                .iter()
+                .map(|project| project.id)
+                .collect::<Vec<_>>(),
+            vec![starred.id, current.id, recent.id, frequent.id]
+        );
+    }
 }
 
 #[test]
@@ -7610,18 +8599,11 @@ fn the_list_draws_only_installed_providers_the_settings_left_on() {
 
     // An undetected CLI and a switched-off provider both leave the rail
     // outright, rather than sitting in it dimmed.
-    assert!(!picker_lists_provider(
-        &probes,
-        &[],
-        None,
-        false,
-        ProviderKind::Cursor
-    ));
+    assert!(!picker_lists_provider(&probes, &[], None, ProviderKind::Cursor));
     assert!(!picker_lists_provider(
         &probes,
         &[ProviderKind::Claude],
         None,
-        false,
         ProviderKind::Claude
     ));
 
@@ -7631,7 +8613,6 @@ fn the_list_draws_only_installed_providers_the_settings_left_on() {
         &probes,
         &[],
         Some(ProviderKind::Codex),
-        false,
         ProviderKind::Claude
     ));
 
@@ -7641,7 +8622,6 @@ fn the_list_draws_only_installed_providers_the_settings_left_on() {
         &probes,
         &[ProviderKind::Claude],
         Some(ProviderKind::Claude),
-        false,
         ProviderKind::Claude
     ));
 }
@@ -7832,10 +8812,9 @@ fn workspace_subject_follows_the_overlay_composer() {
 
 /// The quit/close gate counts only work quitting would abandon: idle and
 /// failed sessions don't count, and neither does a session the app merely
-/// watches on a friend's daemon. Busy sessions split by owning daemon —
-/// quitting kills the local one while remote hosts keep running.
+/// watches on a friend's daemon or runs on a remote host.
 #[test]
-fn busy_close_counts_skip_idle_and_watched_sessions() {
+fn busy_close_counts_skip_idle_watched_and_remote_sessions() {
     let mut sessions = vec![
         AgentSession::new(Uuid::new_v4(), ProviderKind::Codex),
         AgentSession::new(Uuid::new_v4(), ProviderKind::Codex),
@@ -7851,12 +8830,16 @@ fn busy_close_counts_skip_idle_and_watched_sessions() {
     let remote = sessions[2].id;
 
     assert_eq!(
-        busy_owned_session_counts(&sessions, |id| id == watched, |id| id == remote),
-        (1, 1)
+        busy_local_owned_session_count(&sessions, |id| id == watched, |id| id == remote),
+        1
     );
     assert_eq!(
-        busy_owned_session_counts(&sessions[..1], |_| false, |_| false),
-        (0, 0)
+        busy_local_owned_session_count(&sessions[..1], |_| false, |_| false),
+        0
+    );
+    assert_eq!(
+        busy_local_owned_session_count(&sessions, |_| false, |_| true),
+        0
     );
 }
 
@@ -8159,4 +9142,5611 @@ fn a_retried_report_dedupes_its_marker_entry() {
         "the retry's event id already lands in the group"
     );
     let _ = retry_id;
+}
+
+#[test]
+fn pending_approval_is_a_bell_target_without_an_unread_completion() {
+    let id = Uuid::new_v4();
+    let mut session = started_session(id);
+    session.status = SessionStatus::Waiting;
+    let sessions = vec![session];
+    let rows = vec![SidebarRow::Session(id)];
+    for selected in [None, Some(id)] {
+        assert_eq!(
+            next_unread_completion(
+                &sessions,
+                &HashMap::new(),
+                &HashMap::new(),
+                &rows,
+                selected,
+                None,
+                &HashSet::new(),
+                None,
+                None,
+            ),
+            if selected.is_none() {
+                Some(UnreadTarget::Session(id))
+            } else {
+                None
+            }
+        );
+    }
+}
+
+/// A compact detail-view snapshot carries control state, not the transcript.
+/// Merging it must not skeletonize the resident session — that flips the
+/// open task back to the loading facade and forces a full re-hydration on
+/// every runtime attach and daemon reconnect.
+#[test]
+fn compact_task_view_snapshot_preserves_detail_and_merges_control_state() {
+    let mut existing = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+    existing.detail_loaded = true;
+    existing.begin_turn("prompt");
+    existing.push_message(MessageRole::Assistant, "answer");
+    existing.status = SessionStatus::Working;
+    existing.queued_messages.push(QueuedMessage::new("mine"));
+
+    // The daemon's compact snapshot is a list projection plus the last turn
+    // and the send queue: `detail_loaded` stays false and the transcript
+    // fields are empty.
+    let mut summary = existing.list_projection();
+    assert!(!summary.detail_loaded && summary.messages.is_empty());
+    let mut settled_turn = existing.turns.last().unwrap().clone();
+    settled_turn.status = TurnStatus::Completed;
+    summary.turns = vec![settled_turn];
+    summary.queued_messages = vec![QueuedMessage::agent("daemon parked", None)];
+
+    apply_compact_task_view_snapshot(&mut existing, &summary);
+
+    assert!(existing.detail_loaded);
+    assert_eq!(existing.messages.len(), 2);
+    assert_eq!(existing.turns.last().unwrap().status, TurnStatus::Completed);
+    assert!(
+        existing
+            .queued_messages
+            .iter()
+            .any(|queued| queued.is_agent_owned())
+    );
+    assert!(
+        existing
+            .queued_messages
+            .iter()
+            .any(|queued| !queued.is_agent_owned())
+    );
+}
+
+#[test]
+fn compact_task_view_snapshot_cannot_restore_a_retired_history() {
+    let mut existing = AgentSession::new(Uuid::new_v4(), ProviderKind::Claude);
+    existing.detail_loaded = true;
+    existing.begin_turn("retained");
+    existing.finish_active_turn(TurnStatus::Completed);
+    let mut old = existing.clone();
+    old.begin_turn("removed by rewind");
+    old.finish_active_turn(TurnStatus::Completed);
+    let last = old.turns.last().unwrap().clone();
+    let mut old = old.list_projection();
+    old.turns = vec![last];
+    existing.history_generation = 1;
+    let before = serde_json::to_value(&existing).unwrap();
+    apply_compact_task_view_snapshot(&mut existing, &old);
+    assert_eq!(serde_json::to_value(&existing).unwrap(), before);
+}
+
+/// Live-daemon coverage for the inline employee approval cards: a real
+/// `Waku` window connected to a minimal in-process daemon over the client
+/// WebSocket, so the evidence covers the whole path — roster, painted
+/// card, click, and the session-bound command that reaches the daemon.
+mod live_employee_approvals {
+    use crate::app::TranscriptRowKind;
+    use super::super::{SessionRuntime, Waku};
+    use super::*;
+    use crate::model::{PendingPermission, PermissionOption, UserInputAnswer};
+    use gpui::Focusable;
+    use gpui::{Bounds, Entity, VisualTestContext, WindowBounds, WindowOptions, point, px, size};
+    use parking_lot::Mutex;
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use waku_client::{
+        ClientMessage, Command, DaemonSettings, DaemonSupervisor, PROTOCOL_VERSION,
+        ResponseOutcome, ResponsePayload, ServerMessage,
+    };
+
+    /// `Waku::new` writes app state under `GODDARD_DATA_DIR` and reads
+    /// process-global settings; app-level tests serialize on this lock and
+    /// point the variable at a scratch directory so a run can never touch
+    /// the development data dir this session inherited.
+    static APP_ENV: Mutex<()> = Mutex::new(());
+
+    struct RecordedCommand {
+        session_id: Uuid,
+        runtime_id: Uuid,
+        command: Command,
+        model_at_execution: Option<String>,
+        executed_prompt: bool,
+    }
+
+    /// The smallest daemon the desktop can live against: answers the
+    /// catalog/settings/boss reads made during startup and hydration,
+    /// records every session-scoped command so tests see exactly which
+    /// runtime an answer landed on, and can push sequenced runtime events
+    /// for reconnect-replay checks.
+    type FakeResponseHook = dyn Fn(Uuid, &Command) -> Option<ResponseOutcome> + Send + Sync;
+
+    struct FakeDaemon {
+        address: String,
+        commands: Arc<Mutex<Vec<RecordedCommand>>>,
+        sockets: Arc<Mutex<Vec<Arc<Mutex<tungstenite::WebSocket<std::net::TcpStream>>>>>>,
+        sessions: Arc<Mutex<Vec<AgentSession>>>,
+        project: Project,
+        boss: Arc<Mutex<waku_client::boss::BossState>>,
+        response_hook: Arc<Mutex<Option<Arc<FakeResponseHook>>>>,
+        reject_configured_prompts: Arc<AtomicBool>,
+    }
+
+    impl FakeDaemon {
+        fn start(
+            default_cwd: PathBuf,
+            project: Project,
+            sessions: Vec<AgentSession>,
+            boss: waku_client::boss::BossState,
+        ) -> Self {
+            Self::start_with_task_views(default_cwd, project, sessions, boss, false)
+        }
+
+        fn start_with_task_views(
+            default_cwd: PathBuf,
+            project: Project,
+            sessions: Vec<AgentSession>,
+            boss: waku_client::boss::BossState,
+            task_views_available: bool,
+        ) -> Self {
+            Self::start_with_capabilities(
+                default_cwd,
+                project,
+                sessions,
+                boss,
+                task_views_available,
+                false,
+            )
+        }
+
+        fn start_with_capabilities(
+            default_cwd: PathBuf,
+            project: Project,
+            sessions: Vec<AgentSession>,
+            boss: waku_client::boss::BossState,
+            task_views_available: bool,
+            transcript_windows_available: bool,
+        ) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let daemon = Self {
+                address,
+                commands: Arc::new(Mutex::new(Vec::new())),
+                sockets: Arc::new(Mutex::new(Vec::new())),
+                sessions: Arc::new(Mutex::new(sessions)),
+                project,
+                boss: Arc::new(Mutex::new(boss)),
+                response_hook: Arc::new(Mutex::new(None)),
+                reject_configured_prompts: Arc::new(AtomicBool::new(false)),
+            };
+            let commands = daemon.commands.clone();
+            let sockets = daemon.sockets.clone();
+            let sessions = daemon.sessions.clone();
+            let project = daemon.project.clone();
+            let boss = daemon.boss.clone();
+            let response_hook = daemon.response_hook.clone();
+            let reject_configured_prompts = daemon.reject_configured_prompts.clone();
+            std::thread::Builder::new()
+                .name("waku-test-fake-daemon".into())
+                .spawn(move || {
+                    for stream in listener.incoming() {
+                        let Ok(stream) = stream else {
+                            break;
+                        };
+                        let Ok(mut socket) = tungstenite::accept(stream) else {
+                            continue;
+                        };
+                        // The accept above must finish its blocking read
+                        // before the timeout exists, or a slow client
+                        // handshake resets the connection.
+                        socket
+                            .get_mut()
+                            .set_read_timeout(Some(Duration::from_millis(20)))
+                            .ok();
+                        let socket = Arc::new(Mutex::new(socket));
+                        sockets.lock().push(socket.clone());
+                        let commands = commands.clone();
+                        let sockets = sockets.clone();
+                        let sessions = sessions.clone();
+                        let project = project.clone();
+                        let boss = boss.clone();
+                        let response_hook = response_hook.clone();
+                        let reject_configured_prompts = reject_configured_prompts.clone();
+                        let cwd = default_cwd.clone();
+                        let connection = socket.clone();
+                        std::thread::Builder::new()
+                            .name("waku-test-fake-daemon-conn".into())
+                            .spawn(move || {
+                                loop {
+                                    let read = connection.lock().read();
+                                    let incoming = match read {
+                                        Ok(tungstenite::Message::Text(text)) => text,
+                                        Ok(tungstenite::Message::Close(_)) => break,
+                                        Ok(_) => continue,
+                                        Err(tungstenite::Error::Io(error))
+                                            if matches!(
+                                                error.kind(),
+                                                std::io::ErrorKind::WouldBlock
+                                                    | std::io::ErrorKind::TimedOut
+                                            ) =>
+                                        {
+                                            continue;
+                                        }
+                                        Err(_) => break,
+                                    };
+                                    let Ok(message) =
+                                        serde_json::from_str::<ClientMessage>(&incoming)
+                                    else {
+                                        continue;
+                                    };
+                                    let response = match message {
+                                        ClientMessage::Hello { .. } => {
+                                            Some(ServerMessage::Hello {
+                                                protocol_version: PROTOCOL_VERSION,
+                                                daemon_version: "test-daemon".into(),
+                                                daemon_commit: None,
+                                                agent_cli_available: false,
+                                                task_views_available,
+                                                transcript_windows_available,
+                                                landing_queue_available: false,
+                                                landing_receipts_available: task_views_available,
+                                            })
+                                        }
+                                        ClientMessage::Request(request) => {
+                                            let configured = matches!(&request.command, Command::PromptWithConfiguration { .. });
+                                            let refused = configured && reject_configured_prompts.load(Ordering::Acquire);
+                                            if !refused
+                                                && let Command::PromptWithConfiguration { configuration, .. } = &request.command
+                                                && let Some(session) = sessions.lock().iter_mut().find(|s| s.id == request.session_id)
+                                            {
+                                                session.model.clone_from(&configuration.options.model);
+                                            }
+                                            commands.lock().push(RecordedCommand {
+                                                session_id: request.session_id,
+                                                runtime_id: request.runtime_id,
+                                                command: request.command.clone(),
+                                                model_at_execution: sessions
+                                                    .lock()
+                                                    .iter()
+                                                    .find(|session| session.id == request.session_id)
+                                                    .and_then(|session| session.model.clone()),
+                                                executed_prompt: !refused && matches!(&request.command,
+                                                    Command::Prompt { .. } | Command::PromptWithConfiguration { .. }),
+                                            });
+                                            if request.request_id.is_nil() {
+                                                None
+                                            } else {
+                                                let hook = response_hook.lock().clone();
+                                                let outcome = hook
+                                                    .and_then(|hook| hook(request.session_id, &request.command))
+                                                    .unwrap_or_else(|| if refused {
+                                                        ResponseOutcome::Error {
+                                                            error: waku_client::RpcError::configuration_rejected("fixture rejected the selected settings"),
+                                                        }
+                                                    } else { ResponseOutcome::Ok {
+                                                        payload: response_payload(
+                                                            &request.command,
+                                                            request.session_id,
+                                                            &sessions,
+                                                            &project,
+                                                            &boss,
+                                                            &cwd,
+                                                        ),
+                                                    } });
+                                                Some(ServerMessage::Response {
+                                                    request_id: request.request_id,
+                                                    outcome,
+                                                })
+                                            }
+                                        }
+                                        _ => None,
+                                    };
+                                    if let Some(response) = response {
+                                        let text = serde_json::to_string(&response).unwrap();
+                                        if connection
+                                            .lock()
+                                            .send(tungstenite::Message::Text(text.into()))
+                                            .is_err()
+                                        {
+                                            break;
+                                        }
+                                    }
+                                }
+                                sockets.lock().retain(|live| !Arc::ptr_eq(live, &socket));
+                            })
+                            .ok();
+                    }
+                })
+                .ok();
+            daemon
+        }
+
+        fn send_event(
+            &self,
+            session_id: Uuid,
+            runtime_id: Uuid,
+            sequence: u64,
+            event: waku_client::WireDriverEvent,
+        ) {
+            let message = ServerMessage::Event(waku_client::SequencedEvent {
+                session_id,
+                runtime_id,
+                epoch: Uuid::new_v4(),
+                sequence,
+                event,
+            });
+            let text = serde_json::to_string(&message).unwrap();
+            for socket in self.sockets.lock().iter() {
+                let _ = socket
+                    .lock()
+                    .send(tungstenite::Message::Text(text.clone().into()));
+            }
+        }
+
+        /// Session-scoped commands one runtime received, in order.
+        fn commands_for(&self, session_id: Uuid) -> Vec<Command> {
+            self.commands
+                .lock()
+                .iter()
+                .filter(|recorded| recorded.session_id == session_id)
+                .map(|recorded| recorded.command.clone())
+                .collect()
+        }
+
+        /// The approval commands only — catalog/hydration reads a session
+        /// performs for its own bookkeeping never authorize anything.
+        fn wire_responses(&self, session_id: Uuid) -> Vec<Command> {
+            self.commands_for(session_id)
+                .into_iter()
+                .filter(|command| {
+                    matches!(
+                        command,
+                        Command::Respond { .. }
+                            | Command::RespondUserInput { .. }
+                            | Command::ClarifyUserInput { .. }
+                            | Command::CancelUserInput { .. }
+                    )
+                })
+                .collect()
+        }
+    }
+
+    fn response_payload(
+        command: &Command,
+        session_id: Uuid,
+        sessions: &Mutex<Vec<AgentSession>>,
+        project: &Project,
+        boss: &Mutex<waku_client::boss::BossState>,
+        default_cwd: &PathBuf,
+    ) -> ResponsePayload {
+        match command {
+            Command::ApplyOptions { options } => {
+                if let Some(session) = sessions.lock().iter_mut().find(|s| s.id == session_id) {
+                    session.model.clone_from(&options.model);
+                }
+                ResponsePayload::OptionsApplied { applied: true }
+            }
+            Command::GetSettings => ResponsePayload::Settings {
+                settings: DaemonSettings {
+                    boss_experiment_enabled: true,
+                    ..Default::default()
+                },
+            },
+            Command::LoadTaskState => ResponsePayload::TaskState {
+                projects: vec![project.clone()],
+                sessions: sessions
+                    .lock()
+                    .iter()
+                    .map(AgentSession::list_projection)
+                    .collect(),
+                default_cwd: default_cwd.clone(),
+                projectless_root: waku_client::projectless::workspace_root(),
+            },
+            Command::HydrateSession { session_id } => ResponsePayload::Session {
+                session: sessions
+                    .lock()
+                    .iter()
+                    .find(|session| session.id == *session_id)
+                    .cloned(),
+            },
+            Command::GetFriends => ResponsePayload::Friends {
+                state: Default::default(),
+            },
+            Command::GetPairing => ResponsePayload::Pairing {
+                state: Default::default(),
+            },
+            Command::GetAutomations => ResponsePayload::Automations {
+                state: Default::default(),
+            },
+            Command::Boss {
+                operation: waku_client::boss::BossOperation::View,
+            } => ResponsePayload::Boss {
+                result: waku_client::boss::BossResult::State {
+                    state: boss.lock().clone(),
+                },
+            },
+            Command::LoadSkills { .. } => ResponsePayload::SkillsCatalog {
+                catalog: Default::default(),
+            },
+            _ => ResponsePayload::Ack,
+        }
+    }
+
+    /// A windowed `Waku` on the fake daemon. Returns the root view plus a
+    /// window context for frame-level assertions and input simulation.
+    fn test_app(
+        cx: &mut gpui::TestAppContext,
+        supervisor: DaemonSupervisor,
+    ) -> (Entity<Waku>, &'static mut VisualTestContext) {
+        cx.update(|app| {
+            // `run` installs these before any window opens; the test app
+            // needs the same prelude with stubbed native hooks.
+            waku_ui::host::install_host_platform(waku_ui::host::HostPlatform {
+                increase_contrast: || false,
+                reduce_transparency: || false,
+                set_window_appearance: |_, _| {},
+                configure_sidebar_material: |_, _, _, _| {},
+            });
+            crate::theme::init(app);
+            crate::fonts::install(None, None, app);
+            crate::platform::init_reduce_motion(app);
+        });
+        let window = cx.update(|app| {
+            app.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: point(px(0.0), px(0.0)),
+                        size: size(px(1280.0), px(800.0)),
+                    })),
+                    ..Default::default()
+                },
+                |window, cx| Waku::new(window, cx, supervisor),
+            )
+        });
+        cx.run_until_parked();
+        let window = futures::FutureExt::now_or_never(window)
+            .expect("window opening stalled")
+            .unwrap();
+        let view = window.root(cx).unwrap();
+        (view, VisualTestContext::from_window(*window, cx).into_mut())
+    }
+
+    /// Scratch data dir + env, held for the length of one test.
+    fn isolated_env() -> (parking_lot::MutexGuard<'static, ()>, PathBuf) {
+        let guard = APP_ENV.lock();
+        let dir = std::env::temp_dir().join(format!("waku-approvals-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        unsafe {
+            std::env::set_var("GODDARD_DATA_DIR", &dir);
+            std::env::remove_var("GODDARD_DEV_STATE");
+            std::env::remove_var("GODDARD_DAEMON_ADDRESS");
+            std::env::remove_var("GODDARD_DAEMON_BIND");
+            std::env::remove_var("GODDARD_APP_EXECUTABLE");
+        }
+        (guard, dir)
+    }
+
+    #[gpui::test]
+    fn new_task_project_switch_restores_each_projects_last_workspace(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_env, dir) = isolated_env();
+        let local = Project::from_path(dir.join("local"));
+        let isolated = Project::from_path(dir.join("isolated"));
+        let draft = AgentSession::new(local.id, ProviderKind::Codex);
+        let daemon = FakeDaemon::start(
+            dir,
+            local.clone(),
+            vec![draft.clone()],
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.state.projects = vec![local.clone(), isolated.clone()];
+            waku.state.sessions = vec![draft.clone()];
+            waku.state.selected_session = Some(draft.id);
+            waku.state.selected_project = Some(local.id);
+            waku.state.default_workspace = waku_client::persistence::DefaultWorkspace::LastUsed;
+            let worktree = SessionWorkspace::NewWorktree {
+                base_branch: Some("develop".into()),
+            };
+            waku.state
+                .remember_workspace(local.id, &SessionWorkspace::Local);
+            waku.state.remember_workspace(isolated.id, &worktree);
+
+            waku.select_project_from_composer(isolated.id, window, cx);
+            assert_eq!(waku.workspace_subject(), (Some(draft.id), Some(isolated.id)));
+            assert_eq!(waku.workspace_subject_workspace(), Some(worktree.clone()));
+            waku.select_project_from_composer(local.id, window, cx);
+            assert_eq!(
+                waku.workspace_subject_workspace(),
+                Some(SessionWorkspace::Local)
+            );
+            waku.select_project_from_composer(isolated.id, window, cx);
+
+            // Exploring a different option without starting the task leaves
+            // the project's last-used workspace intact.
+            waku.select_workspace_for(draft.id, SessionWorkspace::Local, cx);
+            waku.select_project_from_composer(local.id, window, cx);
+            waku.select_project_from_composer(isolated.id, window, cx);
+            assert_eq!(waku.workspace_subject_workspace(), Some(worktree));
+        });
+    }
+
+    #[gpui::test]
+    fn cold_task_open_uses_a_page_with_saved_settings(cx: &mut gpui::TestAppContext) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.runtime_mode = RuntimeMode::FullAccess;
+        session.model = Some("saved-model".into());
+        session.begin_turn("Latest prompt");
+        session.finish_active_turn(TurnStatus::Completed);
+        session.turns[0].turn_count = 500;
+        let session_id = session.id;
+        let runtime_id = Uuid::new_v4();
+        let message = &session.messages[0];
+        let mut header = session.clone();
+        header.release_transcript();
+        header.metadata_revision = 1;
+        let window: waku_protocol::transcript::TranscriptWindow =
+            serde_json::from_value(serde_json::json!({
+                "sessionId": session_id,
+                "revision": 1,
+                "sessionHeader": header,
+                "messageBase": 999,
+                "messageCount": 1000,
+                "entryCount": 1000,
+                "hasMoreBefore": true,
+                "entries": [{
+                    "seq": 999,
+                    "turnId": message.turn_id,
+                    "afterMessage": 999,
+                    "revision": 1,
+                    "data": {"kind": "message", "message": message, "payloads": []}
+                }],
+                "turns": session.turns,
+            }))
+            .unwrap();
+        // A catalog projection may be stale. Opening must use the saved
+        // settings that came with the page before enabling the composer.
+        session.runtime_mode = RuntimeMode::default();
+        session.model = None;
+        let daemon = FakeDaemon::start_with_capabilities(
+            dir,
+            project,
+            vec![session],
+            boss_state(None, Vec::new()),
+            true,
+            true,
+        );
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| match command {
+            Command::ReadTranscriptWindow { request } if request.session_id == session_id => {
+                use waku_protocol::transcript::TranscriptWindowTarget;
+                let mut window = window.clone();
+                match request.target {
+                    TranscriptWindowTarget::Latest => assert!(request.defer_navigation),
+                    TranscriptWindowTarget::Navigation => {
+                        window.entries.clear();
+                        window.navigation = Some(Vec::new());
+                    }
+                    _ => panic!("unexpected transcript request"),
+                }
+                Some(ResponseOutcome::Ok {
+                    payload: ResponsePayload::TranscriptWindow { window },
+                })
+            }
+            Command::AttachSession => Some(ResponseOutcome::Ok {
+                payload: ResponsePayload::SessionRuntime {
+                    runtime_id: Some(runtime_id),
+                    supports_steer: false,
+                    supports_user_input_actions: false,
+                },
+            }),
+            _ => None,
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.transcript_scroll_positions.insert(
+                session_id,
+                TranscriptScrollPosition {
+                    offset: ListOffset {
+                        item_ix: 806,
+                        offset_in_item: px(695.0),
+                    },
+                    tail_while_busy: false,
+                    entry_id: None,
+                },
+            );
+            waku.select_session(session_id, cx)
+        });
+        wait_for(vcx, &view, |waku| {
+            waku.selected_session()
+                .is_some_and(|session| session.id == session_id && session.detail_loaded)
+        });
+        read_app(vcx, &view, |waku| {
+            let session = waku.selected_session().unwrap();
+            assert!(
+                waku.transcript_views
+                    .get(&session_id)
+                    .is_some_and(|view| view.has_more_before),
+                "the selected task should still hold a transcript page"
+            );
+            assert_eq!(session.runtime_mode, RuntimeMode::FullAccess);
+            assert_eq!(session.model.as_deref(), Some("saved-model"));
+            assert_eq!(session.messages.len(), 1);
+            assert!(matches!(
+                waku.saved_transcript_landing(session_id),
+                None | Some(TranscriptLanding::Tail)
+            ));
+        });
+        wait_for(vcx, &view, |waku| waku.runtimes.contains_key(&session_id));
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.submit_composer_submission(ComposerSubmission::plain("Follow up".into()), cx);
+        });
+        wait_for(vcx, &view, |_| {
+            daemon.commands_for(session_id).iter().any(|command| matches!(
+                command, Command::PromptWithConfiguration { prompt, .. } if prompt == "Follow up"
+            ))
+        });
+        read_app(vcx, &view, |waku| {
+            let session = waku.selected_session().unwrap();
+            assert_eq!(session.turns.last().unwrap().turn_count, 501);
+            assert!(waku.transcript_views[&session_id].has_more_before);
+        });
+        assert!(!daemon.commands.lock().iter().any(|command| matches!(
+            command.command,
+            Command::HydrateSession { session_id: id } if id == session_id
+        )));
+    }
+
+    #[gpui::test]
+    fn jump_to_end_requests_latest_from_a_partial_transcript(cx: &mut gpui::TestAppContext) {
+        use waku_protocol::transcript::{TranscriptWindow, TranscriptWindowTarget};
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.begin_turn("Earlier prompt");
+        session.finish_active_turn(TurnStatus::Completed);
+        session.begin_turn("Latest prompt");
+        session.finish_active_turn(TurnStatus::Completed);
+        let session_id = session.id;
+        let earlier_id = session.messages[0].id;
+        let latest_id = session.messages[1].id;
+        let header = session.list_projection();
+        let window = |message_index: usize, seq: i64, has_more_after: bool| -> TranscriptWindow {
+            let message = &session.messages[message_index];
+            serde_json::from_value(serde_json::json!({
+                "sessionId": session_id,
+                "revision": 1,
+                "sessionHeader": header,
+                "messageBase": seq,
+                "messageCount": 1001,
+                "entryCount": 1001,
+                "hasMoreBefore": seq > 0,
+                "hasMoreAfter": has_more_after,
+                "entries": [{
+                    "seq": seq,
+                    "turnId": message.turn_id,
+                    "afterMessage": seq,
+                    "revision": 1,
+                    "data": {"kind": "message", "message": message, "payloads": []}
+                }],
+                "turns": [&session.turns[message_index]],
+            }))
+            .unwrap()
+        };
+        let earlier = window(0, 0, true);
+        let latest = window(1, 1000, false);
+        let daemon = FakeDaemon::start_with_capabilities(
+            dir,
+            project,
+            vec![session],
+            boss_state(None, Vec::new()),
+            true,
+            true,
+        );
+        let fail_latest = AtomicBool::new(true);
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            if matches!(command, Command::AttachSession) {
+                return Some(ResponseOutcome::Ok {
+                    payload: ResponsePayload::SessionRuntime {
+                        runtime_id: None,
+                        supports_steer: false,
+                        supports_user_input_actions: false,
+                    },
+                });
+            }
+            let Command::ReadTranscriptWindow { request } = command else {
+                return None;
+            };
+            let window = match request.target {
+                TranscriptWindowTarget::Around { entry_id } if entry_id == earlier_id => {
+                    earlier.clone()
+                }
+                TranscriptWindowTarget::Latest => {
+                    if fail_latest.swap(false, Ordering::Relaxed) {
+                        return Some(ResponseOutcome::Error {
+                            error: anyhow::anyhow!("latest page unavailable").into(),
+                        });
+                    }
+                    latest.clone()
+                }
+                TranscriptWindowTarget::Navigation => {
+                    let mut window = earlier.clone();
+                    window.entries.clear();
+                    window.navigation = Some(Vec::new());
+                    window
+                }
+                _ => panic!("unexpected transcript request: {:?}", request.target),
+            };
+            Some(ResponseOutcome::Ok {
+                payload: ResponsePayload::TranscriptWindow { window },
+            })
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.transcript_scroll_positions.insert(
+                session_id,
+                TranscriptScrollPosition {
+                    offset: ListOffset {
+                        item_ix: 0,
+                        offset_in_item: px(0.0),
+                    },
+                    tail_while_busy: false,
+                    entry_id: Some(earlier_id),
+                },
+            );
+            waku.select_session(session_id, cx);
+        });
+        wait_for(vcx, &view, |waku| {
+            waku.transcript_views
+                .get(&session_id)
+                .is_some_and(|view| view.has_more_after)
+        });
+
+        click(vcx, "transcript-scroll-to-bottom");
+        wait_for(vcx, &view, |waku| {
+            waku.toast
+                .as_ref()
+                .is_some_and(|toast| toast.message == tr!("transcript.jump_to_end_failed"))
+        });
+        read_app(vcx, &view, |waku| {
+            assert_eq!(
+                waku.transcript_session().unwrap().messages[0].id,
+                earlier_id
+            );
+        });
+
+        click(vcx, "transcript-scroll-to-bottom");
+        wait_for(vcx, &view, |waku| {
+            !waku.transcript_views[&session_id].has_more_after
+        });
+        read_app(vcx, &view, |waku| {
+            let session = waku.transcript_session().unwrap();
+            assert_eq!(session.messages.len(), 1);
+            assert_eq!(session.messages[0].id, latest_id);
+            assert!(waku.transcript_views[&session_id].has_more_before);
+            assert!(!waku.transcript_is_scrolled.get());
+        });
+    }
+
+    #[gpui::test]
+    fn worktree_archive_hands_off_then_returns_to_the_task_on_cancel(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::SessionActivationTransition;
+        use waku_client::{WorkspaceOperation, WorkspaceResult};
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut source = AgentSession::new(project.id, ProviderKind::Codex);
+        source.begin_turn("Archive this task");
+        source.finish_active_turn(TurnStatus::Completed);
+        source.workspace = SessionWorkspace::Worktree {
+            path: dir.join("worktree"),
+            name: "worktree".into(),
+            branch: None,
+            base_branch: None,
+            adopted_by: None,
+            borrowed: false,
+        };
+        let mut next = AgentSession::new(project.id, ProviderKind::Codex);
+        next.begin_turn("Continue here");
+        next.finish_active_turn(TurnStatus::Completed);
+        let source_id = source.id;
+        let next_id = next.id;
+        let daemon = FakeDaemon::start(
+            dir,
+            project,
+            vec![source, next],
+            boss_state(None, Vec::new()),
+        );
+        *daemon.response_hook.lock() = Some(Arc::new(|_, command| match command {
+            Command::Workspace {
+                operation: WorkspaceOperation::InspectArchivePreview { .. },
+            } => Some(ResponseOutcome::Ok {
+                payload: ResponsePayload::Workspace {
+                    result: WorkspaceResult::ArchivePreview {
+                        preview: Some(crate::git_commit::ArchivePreview {
+                            unpushed_commits: vec!["Local commit".into()],
+                            ..Default::default()
+                        }),
+                    },
+                },
+            }),
+            _ => None,
+        }));
+        cx.update(crate::app::init_archive_dialog_keys);
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        wait_for(vcx, &view, |waku| {
+            [source_id, next_id]
+                .into_iter()
+                .all(|id| waku.state.sessions.iter().any(|task| task.id == id))
+        });
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.request_session_activation(source_id, SessionActivationTransition::Visit, cx);
+            waku.archive_session(source_id, window, cx);
+            // The preview callback cannot run until this app update returns.
+            assert!(waku.archive_preview_pending.contains(&source_id));
+            assert_eq!(waku.state.selected_session, Some(next_id));
+            assert!(
+                waku.state
+                    .session_mut(source_id)
+                    .unwrap()
+                    .archived_at
+                    .is_none()
+            );
+        });
+        wait_for(vcx, &view, |waku| waku.archive_dialog.is_some());
+        // Deliver the deferred dialog focus without a platform frame loop.
+        for _ in 0..2 {
+            vcx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.simulate_next_frame(cx);
+            });
+        }
+        vcx.simulate_keystrokes("escape");
+        wait_for(vcx, &view, |waku| {
+            waku.archive_dialog.is_none() && waku.state.selected_session == Some(source_id)
+        });
+        read_app(vcx, &view, |waku| {
+            assert!(!waku.sidebar_task_archiving(&source_id));
+            assert!(
+                waku.state
+                    .sessions
+                    .iter()
+                    .any(|task| task.id == source_id && task.archived_at.is_none())
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn single_task_archive_toast_undo_restores_and_reopens(cx: &mut gpui::TestAppContext) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut task = AgentSession::new(project.id, ProviderKind::Codex);
+        task.begin_turn("Archive this task");
+        task.finish_active_turn(TurnStatus::Completed);
+        let id = task.id;
+        let daemon = FakeDaemon::start(dir, project, vec![task], boss_state(None, Vec::new()));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        wait_for(vcx, &view, |waku| {
+            waku.state.sessions.iter().any(|task| task.id == id)
+        });
+        let toast = update_app(vcx, &view, |waku, window, cx| {
+            assert_eq!(waku.toggle_session_pin(id, cx), Some(true));
+            assert_eq!(waku.sidebar_archive_batch(id), None);
+            waku.archive_session(id, window, cx);
+            assert!(
+                waku.state
+                    .sessions
+                    .iter()
+                    .any(|task| task.id == id && task.archived_at.is_some())
+            );
+            waku.toast.as_ref().unwrap().id
+        });
+        click(vcx, selector(format!("toast-action-{toast}")));
+        cx.executor().advance_clock(Duration::from_millis(200));
+        vcx.run_until_parked();
+        wait_for(vcx, &view, |waku| {
+            waku.toast.as_ref().is_none_or(|current| current.id != toast)
+                && waku.state.selected_session == Some(id)
+                && waku.state.sessions.iter().any(|task| {
+                    task.id == id && task.archived_at.is_none() && task.pinned_at.is_some()
+                })
+        });
+    }
+
+    #[gpui::test]
+    fn floating_terminal_splits_fill_the_card(cx: &mut gpui::TestAppContext) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let daemon = FakeDaemon::start(
+            dir.clone(),
+            project,
+            Vec::new(),
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        let (anchor, right) = update_app(vcx, &view, |waku, window, cx| {
+            let anchor = waku.create_terminal(dir, None, None, cx).unwrap();
+            waku.open_docked_terminal(anchor, window, cx);
+            let right = waku
+                .split_terminal(
+                    anchor,
+                    super::super::terminals::STANDALONE_TERMINAL_MAX_PANES,
+                    window,
+                    cx,
+                )
+                .unwrap();
+            (anchor, right)
+        });
+
+        let grid = |vcx: &mut VisualTestContext, pane| {
+            vcx.update(|_, cx| {
+                view.read(cx).right_panel_terminals[&pane]
+                    .read(cx)
+                    .painted_grid_bounds()
+                    .expect("the terminal grid has painted")
+            })
+        };
+        vcx.run_until_parked();
+        let card = vcx.debug_bounds("docked-terminal-card").unwrap();
+        let left_grid = grid(vcx, anchor);
+        let right_grid = grid(vcx, right);
+        for bounds in [left_grid, right_grid] {
+            assert!(
+                bounds.size.height > card.size.height - px(70.0),
+                "each grid fills the card below its pane toolbar: {bounds:?} in {card:?}"
+            );
+            assert!((bounds.size.width - card.size.width / 2.0).abs() < px(35.0));
+        }
+
+        let lower = update_app(vcx, &view, |waku, window, cx| {
+            let focus = waku.right_panel_terminals[&right].read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+            waku.split_terminal_down_action(&crate::SplitTerminalDown, window, cx);
+            let panes = waku.terminal_group_panes(anchor);
+            assert_eq!(panes.len(), 3);
+            panes[2]
+        });
+        vcx.run_until_parked();
+        let upper_grid = grid(vcx, right);
+        let lower_grid = grid(vcx, lower);
+        let updated_left = grid(vcx, anchor);
+        assert!((updated_left.size.width - left_grid.size.width).abs() < px(2.0));
+        assert!((updated_left.size.height - left_grid.size.height).abs() < px(2.0));
+        assert!(lower_grid.origin.y > upper_grid.origin.y + upper_grid.size.height);
+        assert!((upper_grid.size.height - lower_grid.size.height).abs() < px(2.0));
+        assert!(lower_grid.size.height > px(40.0));
+    }
+
+    #[gpui::test]
+    fn close_shortcut_closes_focused_right_panel_terminal_or_hides_panel(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::RightPanelSurface;
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let session = AgentSession::new(project.id, ProviderKind::Codex);
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        vcx.update(|_, cx| crate::bind_keys(cx));
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.state.selected_project = Some(project.id);
+            waku.state.selected_session = Some(session.id);
+            waku.state.projects = vec![project];
+            waku.state.sessions = vec![session];
+            waku.sync_right_panel_owner(cx);
+            waku.open_right_panel_surface(RightPanelSurface::Files, cx);
+            waku.refocus_composer(window, cx);
+        });
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("secondary-w");
+        vcx.run_until_parked();
+        read_app(vcx, &view, |waku| {
+            assert!(!waku.right_panel_visible);
+            assert_eq!(
+                waku.active_right_panel_surface(),
+                Some(&RightPanelSurface::Files)
+            );
+        });
+
+        let terminal_id = update_app(vcx, &view, |waku, _, cx| {
+            let terminal_id = waku
+                .create_terminal(
+                    waku.state.projects[0].path.clone(),
+                    waku.state.selected_session,
+                    None,
+                    cx,
+                )
+                .unwrap();
+            waku.right_panel_active_surface = Some(waku.right_panel_surfaces.len() - 1);
+            waku.set_right_panel_visible(true, cx);
+            terminal_id
+        });
+        vcx.run_until_parked();
+        update_app(vcx, &view, |waku, window, cx| {
+            let focus = waku.right_panel_terminals[&terminal_id]
+                .read(cx)
+                .focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        vcx.simulate_keystrokes("secondary-w");
+        vcx.run_until_parked();
+        read_app(vcx, &view, |waku| {
+            assert!(!waku.terminal_records.contains_key(&terminal_id));
+            assert!(waku.right_panel_visible);
+            assert_eq!(
+                waku.active_right_panel_surface(),
+                Some(&RightPanelSurface::Files)
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn floating_terminal_close_shortcut_keeps_the_other_pane(cx: &mut gpui::TestAppContext) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let daemon = FakeDaemon::start(
+            dir.clone(),
+            project,
+            Vec::new(),
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        vcx.update(|_, cx| crate::bind_keys(cx));
+
+        for (close_anchor, use_menu) in [(false, false), (true, false), (false, true)] {
+            let (closing, survivor) = update_app(vcx, &view, |waku, window, cx| {
+                let anchor = waku.create_terminal(dir.clone(), None, None, cx).unwrap();
+                waku.open_docked_terminal(anchor, window, cx);
+                let pane = waku.split_terminal(anchor, 2, window, cx).unwrap();
+                if close_anchor {
+                    (anchor, pane)
+                } else {
+                    (pane, anchor)
+                }
+            });
+            vcx.run_until_parked();
+            update_app(vcx, &view, |waku, window, cx| {
+                let focus = waku.right_panel_terminals[&closing]
+                    .read(cx)
+                    .focus_handle(cx);
+                window.focus(&focus, cx);
+            });
+            if use_menu {
+                vcx.update(|window, cx| window.dispatch_action(Box::new(crate::CloseWindow), cx));
+            } else {
+                vcx.simulate_keystrokes("secondary-w");
+            }
+            vcx.run_until_parked();
+            update_app(vcx, &view, |waku, window, cx| {
+                assert!(!waku.terminal_records.contains_key(&closing));
+                assert_eq!(waku.docked_terminal, Some(survivor));
+                assert_eq!(waku.terminal_group_panes(survivor), vec![survivor]);
+                assert!(
+                    waku.right_panel_terminals[&survivor]
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                );
+                waku.close_terminal(survivor, cx);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn close_idle_terminals_closes_restored_rows_and_rechecks_split_panes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_env, dir) = isolated_env();
+        let daemon = FakeDaemon::start(
+            dir.clone(),
+            Project::from_path(dir.clone()),
+            Vec::new(),
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        let ids = std::array::from_fn(|_| Uuid::new_v4());
+        let [restored, pinned, newly_pinned, idle, idle_pane, busy, busy_pane] = ids;
+
+        update_app(vcx, &view, |waku, window, cx| {
+            for id in ids {
+                waku.register_terminal(id, None, Some(dir.clone()));
+            }
+            waku.terminal_records.get_mut(&pinned).unwrap().pinned = true;
+            for (anchor, pane) in [(idle, idle_pane), (busy, busy_pane)] {
+                waku.terminal_records.get_mut(&anchor).unwrap().panes = vec![pane];
+                waku.terminal_records.get_mut(&pane).unwrap().pane_of = Some(anchor);
+            }
+            waku.request_close_idle_terminals(window, cx);
+        });
+        assert_eq!(
+            cx.pending_prompt().unwrap().0,
+            tr!("terminal.close_idle_confirm", count = 4)
+        );
+
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.toggle_terminal_pin(newly_pinned, cx);
+            waku.right_panel_terminal_commands.insert(
+                busy_pane,
+                crate::persistence::CustomCommand::new("sleep 60".into()),
+            );
+            waku.spawn_terminal_entity(busy_pane, dir, cx);
+            assert!(
+                waku.right_panel_terminals[&busy_pane]
+                    .read(cx)
+                    .command_running()
+            );
+        });
+        cx.simulate_prompt_answer(&tr!("terminal.close_idle_action"));
+        vcx.run_until_parked();
+
+        update_app(vcx, &view, |waku, window, cx| {
+            let remaining = waku
+                .sidebar_terminal_ids()
+                .collect::<std::collections::HashSet<_>>();
+            assert_eq!(remaining, [pinned, newly_pinned, busy].into());
+            assert!(!waku.terminal_records.contains_key(&restored));
+            assert!(!waku.terminal_records.contains_key(&idle_pane));
+            assert_eq!(waku.terminal_group_panes(busy), vec![busy, busy_pane]);
+            waku.request_close_idle_terminals(window, cx);
+            waku.close_terminal(busy, cx);
+        });
+        assert!(!cx.has_pending_prompt());
+    }
+
+    #[gpui::test]
+    fn image_preview_crop_replaces_the_provider_attachment(cx: &mut gpui::TestAppContext) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.detail_loaded = true;
+        let daemon = FakeDaemon::start(
+            dir.clone(),
+            project.clone(),
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+        );
+        let cropped = dir.join("3.png");
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| match command {
+            Command::StoreBlob { bytes, .. } => {
+                let width = image::load_from_memory(bytes).unwrap().width();
+                Some(ResponseOutcome::Ok {
+                    payload: ResponsePayload::BlobStored {
+                        reference: format!("blob://{width}"),
+                        path: dir.join(format!("{width}.png")),
+                    },
+                })
+            }
+            _ => None,
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(4, 4)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        update_app(vcx, &view, |waku, _, cx| {
+            cx.set_reduce_motion(true);
+            super::super::init_image_preview_keys(cx);
+            waku.state.selected_project = Some(project.id);
+            waku.state.selected_session = Some(session.id);
+            waku.state.projects = vec![project];
+            waku.state.sessions = vec![session];
+            waku.stage_pasted_attachments(
+                &super::super::composer::ComposerCard::Main,
+                vec![gpui::ClipboardEntry::Image(gpui::Image::from_bytes(
+                    gpui::ImageFormat::PNG,
+                    bytes.into_inner(),
+                ))],
+                cx,
+            );
+        });
+        wait_for(vcx, &view, |waku| !waku.composer_attachments.is_empty());
+        click(vcx, "composer-image-0");
+        click(vcx, "image-crop-start");
+        let stage = vcx.debug_bounds("image-crop-stage").unwrap();
+        let center = stage.center();
+        let right = point(center.x + stage.size.height / 2., center.y);
+        let left = gpui::MouseButton::Left;
+        vcx.simulate_mouse_down(right, left, gpui::Modifiers::none());
+        vcx.simulate_mouse_move(center, Some(left), gpui::Modifiers::none());
+        vcx.simulate_mouse_up(center, left, gpui::Modifiers::none());
+        vcx.simulate_keystrokes("shift-right");
+        click(vcx, "image-crop-apply");
+        wait_for(vcx, &view, |waku| waku.image_preview.is_none());
+        click(vcx, "composer-image-0");
+        click(vcx, "image-crop-start");
+        click(vcx, "image-crop-reset");
+        vcx.simulate_keystrokes("escape escape");
+        update_app(vcx, &view, |waku, _, cx| {
+            assert!(waku.image_preview.is_none());
+            let submission = waku.submission_with_attachments("", cx).unwrap();
+            assert_eq!(submission.prompt, format!("@{}", cropped.display()));
+            assert_eq!(submission.attachments[0].path, cropped);
+            assert_eq!(
+                submission.attachments[0].blob_reference.as_deref(),
+                Some("blob://3")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn file_drop_stages_and_restores_an_attachment_in_the_side_chat(cx: &mut gpui::TestAppContext) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut parent = AgentSession::new(project.id, ProviderKind::Codex);
+        parent.detail_loaded = true;
+        let parent_id = parent.id;
+        let source_path = dir.join("reference.txt");
+        std::fs::write(&source_path, "side chat file").unwrap();
+        let stored_path = dir.join("attachments/reference.txt");
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            vec![parent.clone()],
+            boss_state(None, Vec::new()),
+        );
+        *daemon.response_hook.lock() = Some(Arc::new({
+            let stored_path = stored_path.clone();
+            move |_, command| match command {
+                Command::ImportAttachment { name, .. } if name == "reference.txt" => {
+                    Some(ResponseOutcome::Ok {
+                        payload: ResponsePayload::AttachmentStored {
+                            attachment: waku_protocol::attachments::StoredAttachment {
+                                reference: "attachment://reference.txt".into(),
+                                path: stored_path.clone(),
+                                name: name.clone(),
+                                is_dir: false,
+                            },
+                        },
+                    })
+                }
+                _ => None,
+            }
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        let side_chat_id = update_app(vcx, &view, |waku, _, cx| {
+            cx.set_reduce_motion(true);
+            waku.state.selected_project = Some(project.id);
+            waku.state.selected_session = Some(parent_id);
+            waku.state.projects = vec![project];
+            waku.state.sessions = vec![parent];
+            waku.sync_right_panel_owner(cx);
+            let side_chat_id = waku.create_side_chat(parent_id, cx).unwrap();
+            waku.open_right_panel_surface(
+                super::super::RightPanelSurface::SideChat(side_chat_id),
+                cx,
+            );
+            waku.right_panel_slide = None;
+            side_chat_id
+        });
+        vcx.run_until_parked();
+        let position = read_app(vcx, &view, |waku| {
+            waku.side_chat_composers[&side_chat_id]
+                .autocomplete
+                .card_bounds_cell()
+                .get()
+                .expect("side chat composer")
+                .center()
+        });
+        vcx.update(|window, app| {
+            window.dispatch_event(
+                gpui::PlatformInput::FileDrop(gpui::FileDropEvent::Entered {
+                    position,
+                    paths: gpui::ExternalPaths(vec![source_path].into()),
+                }),
+                app,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::FileDrop(gpui::FileDropEvent::Submit { position }),
+                app,
+            );
+        });
+        wait_for(vcx, &view, |waku| {
+            waku.side_chat_has_staged_content(side_chat_id)
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            assert!(waku.composer_attachments.is_empty());
+            let submission = waku
+                .side_chat_submission(side_chat_id, String::new(), cx)
+                .expect("an attachment is sufficient to submit");
+            assert_eq!(submission.attachments.len(), 1);
+            assert_eq!(submission.attachments[0].path, stored_path);
+            assert_eq!(submission.prompt, format!("@{}", stored_path.display()));
+            assert_eq!(submission.display_content.as_deref(), Some(""));
+            assert!(!waku.side_chat_has_staged_content(side_chat_id));
+            waku.restore_composer_submission(side_chat_id, submission, cx);
+            assert!(waku.composer_attachments.is_empty());
+            assert_eq!(
+                waku.side_chat_composers[&side_chat_id].attachments[0].path,
+                stored_path
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn wireframe_feedback_stages_as_composer_context(cx: &mut gpui::TestAppContext) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("project"));
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.begin_turn("Initial prompt");
+        session.finish_active_turn(TurnStatus::Completed);
+        session.detail_loaded = true;
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        let feedback = "Wireframe feedback: design.wireframe.html\n> Keep the sidebar visible.";
+        let draft = "Update the layout.";
+        update_app(vcx, &view, |waku, window, cx| {
+            crate::input::init(cx);
+            waku.state.projects = vec![project];
+            waku.state.sessions = vec![session.clone()];
+            waku.request_session_activation(
+                session.id,
+                super::super::SessionActivationTransition::Visit,
+                cx,
+            );
+            waku.composer
+                .update(cx, |input, cx| input.set_content(draft, cx));
+            waku.refocus_composer(window, cx);
+        });
+        vcx.simulate_keystrokes("secondary-a");
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.stage_wireframe_feedback(feedback.to_owned(), cx);
+            waku.stage_wireframe_feedback(feedback.to_owned(), cx);
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            let marker = crate::input::INLINE_ATOM_MARKER;
+            assert_eq!(
+                waku.composer.read(cx).content(cx),
+                format!("{draft} {marker}")
+            );
+            let submission = waku.voice_pad_composer_submission(cx).unwrap();
+            assert_eq!(submission.prompt, format!("{draft} {feedback}"));
+            assert_eq!(submission.message_atoms.len(), 1);
+            assert_eq!(
+                submission.message_atoms[0].label,
+                "Wireframe feedback (2 lines)"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn composer_draft_picker_moves_only_the_chosen_draft(cx: &mut gpui::TestAppContext) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("project"));
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.begin_turn("Initial prompt");
+        session.finish_active_turn(TurnStatus::Completed);
+        session.detail_loaded = true;
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, window, cx| {
+            crate::input::init(cx);
+            crate::app::init_drafts_keys(cx);
+            crate::input::install_composer_enter_swap(true, cx);
+            waku.state.projects = vec![project];
+            let id = session.id;
+            waku.state.sessions = vec![session];
+            waku.request_session_activation(
+                id,
+                super::super::SessionActivationTransition::Visit,
+                cx,
+            );
+            waku.refocus_composer(window, cx);
+        });
+        vcx.simulate_keystrokes("up");
+        assert!(read_app(vcx, &view, |w| w.draft_picker.is_none()));
+        update_app(vcx, &view, |w, window, cx| {
+            w.composer
+                .update(cx, |input, cx| input.set_content("restore me", cx));
+            w.create_saved_draft(window, cx);
+        });
+        let saved = read_app(vcx, &view, |w| w.state.saved_drafts[0].clone());
+        vcx.simulate_keystrokes("up backspace");
+        assert!(read_app(vcx, &view, |w| w.state.saved_drafts.is_empty()));
+        vcx.simulate_keystrokes("secondary-z");
+        update_app(vcx, &view, |w, _, cx| {
+            assert!(w.draft_picker.is_some());
+            assert_eq!(w.state.saved_drafts.len(), 1);
+            assert_eq!(w.state.saved_drafts[0], saved);
+            assert_eq!(w.composer.read(cx).content(cx), "");
+        });
+        vcx.simulate_keystrokes("enter");
+        assert!(read_app(vcx, &view, |w| w.state.saved_drafts.is_empty()));
+        update_app(vcx, &view, |w, window, cx| {
+            for text in [
+                "oldest", "older", "third", "fourth", "fifth", "sixth", "newest",
+            ] {
+                w.composer
+                    .update(cx, |input, cx| input.set_content(text, cx));
+                w.create_saved_draft(window, cx);
+            }
+            assert_eq!(w.state.saved_drafts.len(), 7);
+        });
+        vcx.simulate_keystrokes("up");
+        assert!(read_app(vcx, &view, |w| w.draft_picker.is_some()));
+        vcx.simulate_keystrokes("down");
+        assert!(read_app(vcx, &view, |w| w.draft_picker.is_none()));
+        vcx.simulate_keystrokes("up escape");
+        assert!(read_app(vcx, &view, |w| w.draft_picker.is_none()));
+        vcx.simulate_keystrokes("up x");
+        update_app(vcx, &view, |w, _, cx| {
+            assert!(w.draft_picker.is_none());
+            assert_eq!(w.composer.read(cx).content(cx), "x");
+            assert_eq!(w.state.saved_drafts.len(), 7);
+        });
+        vcx.simulate_keystrokes("backspace up up up up up up up down enter");
+        update_app(vcx, &view, |w, _, cx| {
+            assert!(w.draft_picker.is_none());
+            assert_eq!(w.composer.read(cx).content(cx), "older");
+            assert_eq!(w.state.saved_drafts.len(), 6);
+            assert_eq!(w.state.saved_drafts[0].draft.text, "newest");
+        });
+        vcx.simulate_keystrokes("up");
+        assert!(read_app(vcx, &view, |w| w.draft_picker.is_none()));
+    }
+
+    // Exercises actual clipboard/key dispatch and task draft switching, without screenshots.
+    #[gpui::test]
+    fn composer_chips_copy_between_tasks_and_survive_undo(cx: &mut gpui::TestAppContext) {
+        use crate::input::INLINE_ATOM_MARKER as M;
+        use waku_ui::clipboard::{ChipContent, ClipboardAtom};
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("project"));
+        let sessions: Vec<_> = (0..2)
+            .map(|_| {
+                let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+                session.begin_turn("Initial prompt");
+                session.finish_active_turn(TurnStatus::Completed);
+                session.detail_loaded = true;
+                session
+            })
+            .collect();
+        let ids = [sessions[0].id, sessions[1].id];
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            sessions.clone(),
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        let payload = ChipContent {
+            text: format!("é {M} and {M} with {M}"),
+            atoms: vec![
+                (
+                    3,
+                    ClipboardAtom::PastedText {
+                        text: "  first\nsecond\n".into(),
+                        category: Some("Pasted code".into()),
+                    },
+                ),
+                (
+                    11,
+                    ClipboardAtom::SessionRef {
+                        session_id: ids[0],
+                        title: "Source task".into(),
+                    },
+                ),
+                (
+                    20,
+                    ClipboardAtom::Reference {
+                        kind: waku_protocol::model::AtomRefKind::Project,
+                        name: "Project".into(),
+                        target: "/tmp/project".into(),
+                    },
+                ),
+            ],
+        };
+        // Compute offsets from Unicode marker positions, as the clipboard writer does.
+        let payload = ChipContent {
+            atoms: payload
+                .text
+                .match_indices(M)
+                .map(|(offset, _)| offset)
+                .zip(payload.atoms.into_iter().map(|(_, atom)| atom))
+                .collect(),
+            text: payload.text,
+        };
+        let item = payload
+            .clone()
+            .clipboard_item("ordinary clipboard fallback".into());
+        update_app(vcx, &view, |waku, window, cx| {
+            crate::input::init(cx);
+            waku.state.projects = vec![project];
+            waku.state.sessions = sessions;
+            waku.request_session_activation(
+                ids[0],
+                super::super::SessionActivationTransition::Visit,
+                cx,
+            );
+            waku.refocus_composer(window, cx);
+            cx.write_to_clipboard(item);
+        });
+        vcx.simulate_keystrokes("secondary-v");
+        update_app(vcx, &view, |waku, _, cx| {
+            assert_eq!(waku.composer.read(cx).content(cx), payload.text);
+            assert_eq!(waku.composer_inline_atoms.len(), 3);
+        });
+        vcx.simulate_keystrokes("secondary-a secondary-c");
+        update_app(vcx, &view, |waku, window, cx| {
+            let copied = ChipContent::from_clipboard(&cx.read_from_clipboard().unwrap()).unwrap();
+            assert_eq!(copied.text, payload.text);
+            assert_eq!(copied.atoms, payload.atoms);
+            waku.request_session_activation(
+                ids[1],
+                super::super::SessionActivationTransition::Visit,
+                cx,
+            );
+            assert_eq!(waku.state.selected_session, Some(ids[1]));
+            assert!(waku.composer.read(cx).content(cx).is_empty());
+            waku.refocus_composer(window, cx);
+        });
+        vcx.simulate_keystrokes("secondary-v");
+        update_app(vcx, &view, |waku, _, cx| {
+            assert_eq!(waku.composer.read(cx).content(cx), payload.text);
+            assert_eq!(waku.composer_inline_atoms.len(), 3);
+        });
+        vcx.simulate_keystrokes("secondary-a secondary-x secondary-v");
+        vcx.simulate_keystrokes("secondary-z");
+        update_app(vcx, &view, |waku, _, cx| {
+            assert!(waku.composer.read(cx).content(cx).is_empty());
+            assert!(waku.composer_inline_atoms.is_empty());
+        });
+        vcx.simulate_keystrokes("secondary-shift-z");
+        vcx.simulate_keystrokes("secondary-a secondary-c");
+        update_app(vcx, &view, |waku, _, cx| {
+            assert_eq!(waku.composer_inline_atoms.len(), 3);
+            let copied = ChipContent::from_clipboard(&cx.read_from_clipboard().unwrap()).unwrap();
+            assert_eq!(copied.atoms, payload.atoms);
+            // Replacing the same markers must replace their hidden payloads too.
+            let mut replacement = copied;
+            replacement.atoms[0].1 = ClipboardAtom::PastedText {
+                text: "replacement".into(),
+                category: None,
+            };
+            cx.write_to_clipboard(replacement.clipboard_item("replacement fallback".into()));
+        });
+        vcx.simulate_keystrokes("secondary-v secondary-z secondary-c");
+        update_app(vcx, &view, |waku, _, cx| {
+            assert_eq!(waku.composer_inline_atoms.len(), 3);
+            let copied = ChipContent::from_clipboard(&cx.read_from_clipboard().unwrap()).unwrap();
+            assert_eq!(copied.atoms, payload.atoms);
+        });
+    }
+
+    #[gpui::test]
+    fn completed_worktree_turn_offers_land_only_in_an_empty_suggestion_row(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::status_markers::StatusSuggestedAction;
+        use waku_client::workspace::{WorkspaceOperation, WorkspaceResult};
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("project"));
+        let worktree = dir.join("task-worktree");
+        std::fs::create_dir_all(&project.path).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.workspace = SessionWorkspace::Worktree {
+            path: worktree.clone(),
+            name: "task-worktree".into(),
+            branch: Some("task".into()),
+            base_branch: Some("main".into()),
+            adopted_by: None,
+            borrowed: false,
+        };
+        let session_id = session.id;
+        let turn_id = session.begin_turn("Commit the change");
+        let (_, turn_count) = session.finish_active_turn(TurnStatus::Completed).unwrap();
+        attach_changed_files(&mut session, Vec::new());
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+        );
+        let expected_path = worktree.clone();
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            let Command::Workspace {
+                operation: WorkspaceOperation::InspectTurnLand {
+                    cwd,
+                    session_id: id,
+                    turn_count: count,
+                    base,
+                },
+            } = command else {
+                return None;
+            };
+            assert_eq!((cwd, *id, *count), (&expected_path, session_id, turn_count));
+            assert_eq!(base.as_deref(), Some("main"));
+            Some(ResponseOutcome::Ok {
+                payload: ResponsePayload::Workspace {
+                    result: WorkspaceResult::Bool { value: true },
+                },
+            })
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.state.selected_session = Some(session_id);
+            waku.state.projects = vec![project];
+            waku.state.sessions = vec![session];
+            waku.state.status_markers_enabled = true;
+            waku.state.action_predictions_enabled = true;
+            waku.turn_status_suggestions.insert(turn_id, Vec::new());
+            waku.refresh_turn_land_suggestion(cx);
+        });
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !update_app(vcx, &view, |waku, _, cx| waku.action_suggestion_row_visible(cx)) {
+            assert!(Instant::now() < deadline, "Land suggestion did not appear");
+            std::thread::sleep(Duration::from_millis(10));
+            vcx.run_until_parked();
+        }
+        update_app(vcx, &view, |waku, window, cx| {
+            assert!(waku.render_action_suggestion(window, cx).is_some());
+            waku.turn_status_suggestions
+                .insert(turn_id, vec![StatusSuggestedAction::FixErrors]);
+            assert!(waku.render_action_suggestion(window, cx).is_some());
+            waku.state.disabled_suggested_actions.insert("land".into());
+            assert!(waku.action_suggestion_row_visible(cx), "Fix Errors takes priority");
+            waku.turn_status_suggestions.insert(turn_id, Vec::new());
+            assert!(!waku.accept_displayed_suggestion(cx));
+            waku.state.disabled_suggested_actions.remove("land");
+            assert!(waku.accept_displayed_suggestion(cx));
+        });
+        wait_for(vcx, &view, |_| {
+            daemon.commands.lock().iter().any(|record| matches!(
+                &record.command,
+                Command::Workspace {
+                    operation: WorkspaceOperation::Land { cwd, base, .. }
+                        | WorkspaceOperation::StartLanding { cwd, base, .. },
+                } if cwd == &worktree && base.as_deref() == Some("main")
+            ))
+        });
+    }
+
+    #[gpui::test]
+    fn git_panel_renders_during_queued_landing(cx: &mut gpui::TestAppContext) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("project"));
+        std::fs::create_dir_all(&project.path).unwrap();
+        let session = AgentSession::new(project.id, ProviderKind::Codex);
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, window, cx| {
+            let session_id = session.id;
+            waku.state.selected_session = Some(session_id);
+            waku.state.projects = vec![project.clone()];
+            waku.state.sessions = vec![session];
+            waku.open_git_panel(window, cx);
+            waku.action_suggestion = Some(super::super::action_predictions::ActionSuggestion {
+                prediction_id: Some(Uuid::new_v4()),
+                session_id,
+                turn_id: None,
+                action: "land",
+                base: None,
+                preempts_status: false,
+            });
+            assert!(waku.render_action_suggestion(window, cx).is_some());
+            let workspace = waku.selected_workspace_path().unwrap().to_path_buf();
+            waku.start_queued_landing(
+                workspace,
+                Some("main".into()),
+                waku_client::git::PullStrategy::Rebase,
+                true,
+                cx,
+            );
+            // Render before a daemon reply can settle the request.
+            assert!(waku.git_panel.is_some());
+            assert_eq!(waku.landing_operations.len(), 1);
+            waku.git_panel_pane_content(window, cx);
+            assert!(waku.render_action_suggestion(window, cx).is_none());
+            assert!(!waku.action_suggestion_row_visible(cx));
+            assert!(!waku.accept_displayed_suggestion(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn switching_from_landing_task_shows_unloaded_destination_immediately(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use waku_client::workspace::WorkspaceResult;
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("project"));
+        std::fs::create_dir_all(&project.path).unwrap();
+        let worktree = dir.join("landing-worktree");
+        std::fs::create_dir(&worktree).unwrap();
+        let mut source = AgentSession::new(project.id, ProviderKind::Codex);
+        source.workspace = SessionWorkspace::Worktree {
+            path: worktree.clone(),
+            name: "landing-worktree".into(),
+            branch: Some("task".into()),
+            base_branch: Some("main".into()),
+            adopted_by: None,
+            borrowed: false,
+        };
+        let destination = AgentSession::new(project.id, ProviderKind::Codex);
+        let source_id = source.id;
+        let destination_id = destination.id;
+        let daemon = FakeDaemon::start_with_task_views(
+            dir,
+            project.clone(),
+            vec![source.clone(), destination.clone()],
+            boss_state(None, Vec::new()),
+            true,
+        );
+        *daemon.response_hook.lock() = Some(Arc::new(|_, command| {
+            if matches!(
+                command,
+                Command::Workspace {
+                    operation: waku_client::WorkspaceOperation::LandingJob { .. }
+                }
+            ) {
+                return Some(ResponseOutcome::Ok {
+                    payload: ResponsePayload::Workspace {
+                        result: WorkspaceResult::LandingJob { job: None },
+                    },
+                });
+            }
+            None
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.state.selected_session = Some(source_id);
+            waku.state.projects = vec![project.clone()];
+            waku.state.sessions = vec![source, destination.list_projection()];
+            waku.start_queued_landing(
+                worktree,
+                Some("main".into()),
+                waku_client::git::PullStrategy::Rebase,
+                true,
+                cx,
+            );
+            let id = *waku.landing_operations.keys().next().unwrap();
+
+            // Switch before either the destination hydration or the landing
+            // can update the app.
+            waku.select_session(destination_id, cx);
+            assert_eq!(waku.transcript_session_id(), Some(destination_id));
+            assert!(waku.pending_session_activation.is_some_and(|pending| {
+                pending.session_id == destination_id && pending.show_loading
+            }));
+            assert!(waku.landing_operations.contains_key(&id));
+
+            waku.finish_git_panel_op(
+                id,
+                Ok(WorkspaceResult::Land {
+                    outcome: waku_client::git::LandOutcome::Landed {
+                        base: "main".into(),
+                        commits: Vec::new(),
+                        ahead: 1,
+                    },
+                }),
+                cx,
+            );
+            assert_eq!(waku.transcript_session_id(), Some(destination_id));
+            let source = waku
+                .state
+                .sessions
+                .iter()
+                .find(|s| s.id == source_id)
+                .unwrap();
+            let receipt = source
+                .messages
+                .iter()
+                .find(|message| message.id == id)
+                .unwrap();
+            assert!(matches!(
+                &receipt.notice,
+                Some(TranscriptNotice::Landed { .. })
+            ));
+            assert!(waku.selected_session().unwrap().messages.is_empty());
+        });
+        wait_for(vcx, &view, |_| {
+            let commands = daemon.commands.lock();
+            let settled: Vec<_> = commands
+                .iter()
+                .filter_map(|record| match &record.command {
+                    Command::SaveLandingReceipt { settled, .. } if record.session_id == source_id => {
+                        Some(*settled)
+                    }
+                    _ => None,
+                })
+                .collect();
+            if settled.len() < 2 {
+                return false;
+            }
+            assert_eq!(settled, [false, true]);
+            assert!(!commands.iter().any(|record| matches!(
+                &record.command,
+                Command::SaveTaskState { sessions, .. }
+                    if sessions.iter().any(|session| session.id == source_id && !session.messages.is_empty())
+            )));
+            true
+        });
+    }
+
+    #[gpui::test]
+    fn git_panel_shortcuts_navigate_history_search_and_commit_overview(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::{RightPanelSurface, ToggleGitPanel, render::MainScreen};
+        use waku_client::git::CommitEntry;
+        use waku_client::workspace::{
+            CommitSearchScope, ReviewDiffData, ReviewDiffSource, WorkspaceOperation, WorkspaceResult,
+        };
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("project"));
+        std::fs::create_dir_all(&project.path).unwrap();
+        let session = AgentSession::new(project.id, ProviderKind::Codex);
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+        );
+        *daemon.response_hook.lock() = Some(Arc::new(|_, command| {
+            let Command::Workspace { operation } = command else {
+                return None;
+            };
+            let result = match operation {
+                WorkspaceOperation::InspectGitPanel { .. } => WorkspaceResult::GitPanel {
+                    snapshot: Some(Default::default()),
+                },
+                WorkspaceOperation::ListCommits { .. }
+                | WorkspaceOperation::ListBaseCommits { .. } => WorkspaceResult::Commits {
+                    entries: vec![CommitEntry {
+                        sha: "0123456789abcdef0123456789abcdef01234567".into(),
+                        short_sha: "01234567".into(),
+                        subject: "Add a file".into(),
+                        body: String::new(),
+                        author: "Author".into(),
+                        author_email: String::new(),
+                        authored_at: 0,
+                        additions: 0,
+                        deletions: 0,
+                    }],
+                },
+                WorkspaceOperation::SearchCommits {
+                    query,
+                    scope: CommitSearchScope::File { path },
+                    offset: 0,
+                    ..
+                } if path == "src/main.rs" && query.is_empty() => WorkspaceResult::CommitSearch {
+                    entries: Vec::new(),
+                    next_offset: None,
+                },
+                WorkspaceOperation::SearchCommits {
+                    query,
+                    scope: CommitSearchScope::Head,
+                    offset: 0,
+                    ..
+                } if query == "older" => WorkspaceResult::CommitSearch {
+                    entries: ["1", "2"]
+                        .map(|sha| CommitEntry {
+                            sha: sha.repeat(40),
+                            short_sha: sha.repeat(7),
+                            subject: "Older result".into(),
+                            body: String::new(),
+                            author: "Author".into(),
+                            author_email: String::new(),
+                            authored_at: 0,
+                            additions: 0,
+                            deletions: 0,
+                        })
+                        .into(),
+                    next_offset: None,
+                },
+                WorkspaceOperation::CommitDiff { .. } => WorkspaceResult::ReviewDiff {
+                    data: ReviewDiffData {
+                        source: ReviewDiffSource::Commit,
+                        numstat: String::new(),
+                        patch: String::new(),
+                        complete_context: true,
+                    },
+                },
+                _ => return None,
+            };
+            Some(ResponseOutcome::Ok {
+                payload: ResponsePayload::Workspace { result },
+            })
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, window, cx| {
+            cx.bind_keys([
+                gpui::KeyBinding::new("secondary-alt-g", ToggleGitPanel, None),
+                gpui::KeyBinding::new("secondary-w", crate::CloseWindow, None),
+            ]);
+            waku_ui::input::init(cx);
+            super::super::git_panel::init(cx);
+            cx.set_reduce_motion(true);
+            waku.state.git_panel_enabled = true;
+            waku.state.selected_project = Some(project.id);
+            waku.state.selected_session = Some(session.id);
+            waku.state.projects = vec![project];
+            waku.state.sessions = vec![session];
+            waku.sync_right_panel_owner(cx);
+            waku.open_right_panel_surface(RightPanelSurface::Files, cx);
+            waku.refocus_composer(window, cx);
+        });
+        vcx.run_until_parked();
+        read_app(vcx, &view, |waku| {
+            assert!(waku.right_panel_visible);
+            assert_eq!(
+                waku.active_right_panel_surface(),
+                Some(&RightPanelSurface::Files)
+            );
+        });
+        vcx.simulate_keystrokes("secondary-alt-g");
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        update_app(vcx, &view, |waku, window, cx| {
+            assert!(waku.right_panel_visible);
+            assert_eq!(
+                waku.active_right_panel_surface(),
+                Some(&RightPanelSurface::Git)
+            );
+            assert!(waku.right_panel_focus.contains_focused(window, cx));
+            waku.refocus_composer(window, cx);
+        });
+        vcx.simulate_keystrokes("secondary-alt-g");
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        update_app(vcx, &view, |waku, window, cx| {
+            assert!(!waku.right_panel_visible);
+            assert!(waku.composer_focus(cx).is_focused(window));
+        });
+        vcx.simulate_keystrokes("secondary-alt-g");
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        update_app(vcx, &view, |waku, window, cx| {
+            assert!(waku.right_panel_visible);
+            assert_eq!(
+                waku.active_right_panel_surface(),
+                Some(&RightPanelSurface::Git)
+            );
+            assert!(waku.right_panel_focus.contains_focused(window, cx));
+        });
+
+        wait_for(vcx, &view, |waku| {
+            waku.git_panel
+                .as_ref()
+                .is_some_and(|panel| !panel.commits.is_empty())
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        assert!(vcx.debug_bounds("git-clean-panel").is_some());
+        update_app(vcx, &view, |waku, window, cx| {
+            window.focus(
+                &waku.transcript_control_focus("git-panel-top-resize-handle", cx),
+                cx,
+            );
+        });
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("git-clean-panel").is_none());
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("git-clean-panel").is_some());
+        click(vcx, "git-panel-commit-0");
+        let overview = vcx.debug_bounds("git-panel-commit-view").unwrap();
+        let panel = vcx.debug_bounds("git-panel").unwrap();
+        assert!(overview.size.width > px(0.0));
+        assert!(overview.origin.x + overview.size.width <= panel.origin.x + px(1.0));
+
+        vcx.simulate_keystrokes("secondary-alt-g");
+        vcx.run_until_parked();
+        read_app(vcx, &view, |waku| {
+            assert!(!waku.right_panel_visible);
+            assert_eq!(waku.main_screen(false), MainScreen::GitCommitOverview);
+        });
+        vcx.simulate_keystrokes("secondary-alt-g");
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        update_app(vcx, &view, |waku, window, cx| {
+            assert!(waku.right_panel_visible);
+            assert!(waku.right_panel_focus.contains_focused(window, cx));
+            assert_eq!(
+                waku.active_right_panel_surface(),
+                Some(&RightPanelSurface::Git)
+            );
+        });
+        vcx.simulate_keystrokes("escape");
+        assert_eq!(
+            read_app(vcx, &view, |waku| waku.main_screen(false)),
+            MainScreen::Session
+        );
+
+        vcx.simulate_keystrokes("secondary-f");
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        vcx.simulate_input("older");
+        vcx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(200));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.simulate_next_frame(cx));
+            if vcx.debug_bounds("git-search-result-1").is_some() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "search results did not appear");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let row = vcx.debug_bounds("git-search-result-1").unwrap();
+        vcx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(400));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        let preview = vcx.debug_bounds("git-panel-commit-preview").unwrap();
+        assert!((preview.right() - row.left()).abs() <= px(1.0));
+        let copy = vcx.debug_bounds("git-panel-copy-commit-hash").unwrap();
+        vcx.simulate_mouse_move(copy.center(), None, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(200));
+        click(vcx, "git-panel-copy-commit-hash");
+        vcx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text(),
+                Some("2".repeat(40))
+            );
+        });
+        read_app(vcx, &view, |waku| {
+            assert!(waku.git_panel_commit_diff.is_none());
+        });
+
+        vcx.simulate_keystrokes("down enter");
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        read_app(vcx, &view, |waku| {
+            assert_eq!(
+                waku.git_panel_commit_diff.as_ref().unwrap().sha,
+                "2".repeat(40)
+            );
+        });
+        for (key, sha) in [("up", "1"), ("down", "2")] {
+            vcx.simulate_keystrokes(key);
+            vcx.run_until_parked();
+            read_app(vcx, &view, |waku| {
+                assert_eq!(
+                    waku.git_panel_commit_diff.as_ref().unwrap().sha,
+                    sha.repeat(40)
+                );
+            });
+        }
+        vcx.simulate_keystrokes("escape");
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        assert!(vcx.debug_bounds("git-search-result-1").is_some());
+        vcx.simulate_keystrokes("escape");
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        assert!(vcx.debug_bounds("git-panel-commit-0").is_some());
+
+        click(vcx, "git-panel-commit-0");
+        update_app(vcx, &view, |waku, window, cx| {
+            assert_eq!(waku.main_screen(false), MainScreen::GitCommitOverview);
+            window.focus(&waku.git_tab_focus(cx), cx);
+        });
+        vcx.simulate_keystrokes("secondary-w");
+        vcx.run_until_parked();
+        update_app(vcx, &view, |waku, window, cx| {
+            assert_eq!(waku.main_screen(false), MainScreen::Session);
+            assert!(waku.right_panel_visible);
+            assert!(waku.git_tab_focus(cx).is_focused(window));
+        });
+        vcx.simulate_keystrokes("secondary-w");
+        vcx.run_until_parked();
+        read_app(vcx, &view, |waku| assert!(!waku.right_panel_visible));
+
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.show_git_history(Some("src/main.rs".into()), window, cx);
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        assert!(vcx.debug_bounds("git-history-path").is_some());
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("git-panel-commit-0").is_some());
+    }
+
+    // Deliver late snapshots explicitly so the ordering is deterministic.
+    #[gpui::test]
+    fn send_from_latest_turn_supersedes_saved_landing(cx: &mut gpui::TestAppContext) {
+        use super::super::TranscriptRowKind;
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("project"));
+        std::fs::create_dir_all(&project.path).unwrap();
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        for prompt in ["First", "Second", "Latest"] {
+            session.begin_turn(prompt);
+            session.finish_active_turn(TurnStatus::Completed);
+        }
+        session.detail_loaded = true;
+        // Skip the async runtime preflight so this test controls snapshot order.
+        session.incognito = true;
+        let id = session.id;
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor.clone());
+        update_app(vcx, &view, |waku, _, cx| {
+            for compact in [false, true] {
+                waku.state.projects = vec![project.clone()];
+                waku.state.sessions = vec![session.clone()];
+                waku.state.selected_session = Some(id);
+                waku.state.transcript_keep_scroll_on_send = true;
+                waku.state.transcript_compact_on_send = compact;
+                waku.reset_visible_state();
+                waku.reset_transcript_rows(waku.transcript_row_count());
+                let parked = ListOffset {
+                    item_ix: 0,
+                    offset_in_item: px(7.0),
+                };
+                waku.transcript_landing =
+                    Some((id, super::super::TranscriptLanding::Position(parked)));
+                let latest_row = waku
+                    .transcript_row_kinds
+                    .borrow()
+                    .iter()
+                    .position(|row| *row == TranscriptRowKind::Message(2))
+                    .unwrap();
+                waku.active_transcript_rows().scroll_to(ListOffset {
+                    item_ix: latest_row,
+                    offset_in_item: px(10.0),
+                });
+                waku.transcript_is_scrolled.set(true);
+                assert!(waku.transcript_watches_latest_turn());
+                let runtime = attach_runtime(waku, &supervisor, id, Uuid::new_v4());
+                waku.runtimes.insert(id, runtime);
+                waku.submit_submission_for_session(
+                    id,
+                    ComposerSubmission::plain("Next".into()),
+                    cx,
+                );
+                assert_eq!(waku.state.sessions[0].turns.len(), 4);
+                let sent_row = waku
+                    .transcript_row_kinds
+                    .borrow()
+                    .iter()
+                    .position(|row| *row == TranscriptRowKind::Message(3))
+                    .unwrap();
+                assert!(waku.active_transcript_rows().logical_scroll_top().item_ix >= sent_row);
+                let sent_anchor = waku.transcript_anchor.get();
+                assert_eq!(sent_anchor.is_some(), !compact);
+                assert_eq!(waku.transcript_anchor_following.get(), !compact);
+                // Supply the space a frame reserved before the snapshot arrived.
+                let reserved = if compact { Pixels::ZERO } else { px(400.0) };
+                waku.transcript_anchor_end_space.set(reserved);
+                let mut reply = waku.state.sessions[0].clone();
+                reply.push_message(MessageRole::Assistant, "Short reply");
+                let mut runtime = waku.runtimes.remove(&id).unwrap();
+                for snapshot in [session.clone(), reply] {
+                    waku.handle_driver_event(
+                        id,
+                        &mut runtime,
+                        DriverEvent::TaskViewSnapshot {
+                            session: Box::new(snapshot),
+                            detail: true,
+                            settle: false,
+                        },
+                        false,
+                        cx,
+                    );
+                    assert_eq!(waku.transcript_anchor.get(), sent_anchor);
+                    assert_eq!(waku.transcript_anchor_following.get(), !compact);
+                    assert_eq!(waku.transcript_anchor_end_space.get(), reserved);
+                    if compact {
+                        assert_eq!(
+                            waku.active_transcript_rows().logical_scroll_top().item_ix,
+                            waku.active_transcript_rows().item_count(),
+                        );
+                    } else {
+                        let top = waku.active_transcript_rows().logical_scroll_top();
+                        assert_eq!(top.item_ix, sent_row);
+                        assert_eq!(top.offset_in_item, Pixels::ZERO);
+                    }
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn boss_chat_navigation_switches_before_daemon_replies(cx: &mut gpui::TestAppContext) {
+        cx.skip_drawing();
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut boss_chat = AgentSession::new(project.id, ProviderKind::Codex);
+        boss_chat.boss_managed = true;
+        boss_chat.detail_loaded = true;
+        let mut task = AgentSession::new(project.id, ProviderKind::Codex);
+        task.begin_turn("A task outside Boss chat");
+        task.finish_active_turn(TurnStatus::Completed);
+        task.detail_loaded = true;
+        let (boss_id, task_id) = (boss_chat.id, task.id);
+        let mut boss = boss_state(Some(boss_id), Vec::new());
+        boss.identity.id = project.id;
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            vec![boss_chat.clone(), task.clone()],
+            boss.clone(),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, _, cx| {
+            let key = waku_client::DaemonKey::Local;
+            waku.boss_ui.projects.insert(project.id, project.clone());
+            waku.state.projects = vec![project];
+            waku.state.sessions = vec![boss_chat, task.list_projection()];
+            waku.state.selected_session = Some(task_id);
+            waku.state.boss_experiment_enabled = true;
+            waku.boss_ui.states.insert(key, boss);
+
+            waku.chat_with_boss(key, cx);
+            assert_eq!(waku.state.selected_session, Some(boss_id));
+
+            waku.select_session(task_id, cx);
+            assert_eq!(waku.state.selected_session, Some(task_id));
+            assert!(!waku.selected_session().unwrap().detail_loaded);
+        });
+        wait_for(vcx, &view, |waku| {
+            waku.state.selected_session == Some(task_id)
+                && waku.selected_session().unwrap().detail_loaded
+        });
+    }
+
+    #[gpui::test]
+    fn boss_project_switcher_attaches_context_to_one_submission(cx: &mut gpui::TestAppContext) {
+        cx.skip_drawing();
+        let (_env, dir) = isolated_env();
+        let boss_project = Project::from_path(dir.clone());
+        let project = Project::from_path(dir.join("project"));
+        let mut boss_chat = AgentSession::new(boss_project.id, ProviderKind::Codex);
+        boss_chat.boss_managed = true;
+        boss_chat.detail_loaded = true;
+        let boss_id = boss_chat.id;
+        let mut boss = boss_state(Some(boss_id), Vec::new());
+        boss.identity.id = boss_project.id;
+        let daemon = FakeDaemon::start(
+            dir,
+            boss_project.clone(),
+            vec![boss_chat.clone()],
+            boss.clone(),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.state.boss_experiment_enabled = true;
+            waku.state.boss_project_context_shortcut = true;
+            waku.provider_detection_checked_at.clear();
+            waku.boss_ui.states.insert(waku_client::DaemonKey::Local, boss);
+            waku.boss_ui.projects.insert(boss_project.id, boss_project);
+            waku.state.projects = vec![project.clone()];
+            waku.state.sessions = vec![boss_chat];
+            waku.state.selected_session = Some(boss_id);
+            waku.composer
+                .update(cx, |input, cx| input.set_content("What changed?", cx));
+
+            waku.switch_project_forward_action(&crate::SwitchProjectForward, window, cx);
+            waku.confirm_project_switch_action(&crate::ConfirmProjectSwitch, window, cx);
+            assert_eq!(waku.state.selected_session, Some(boss_id));
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            let prompt = waku.composer.read(cx).content(cx).to_owned();
+            let submission = waku.submission_with_attachments(&prompt, cx).unwrap();
+            let payload = format!("[project \"project\" (path: {})]", project.path.display());
+            assert_eq!(submission.prompt, format!("What changed? {payload}"));
+            assert_eq!(submission.message_atoms[0].payload, payload);
+            assert!(waku.composer_inline_atoms.is_empty());
+        });
+    }
+
+    // Headless state/navigation regression; no screenshots or visual assertions.
+    #[gpui::test]
+    fn empty_enter_resumes_idle_counsel(cx: &mut gpui::TestAppContext) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.boss_managed = true;
+        session.detail_loaded = true;
+        let id = session.id;
+        let runtime_id = Uuid::new_v4();
+        let mut boss = boss_state(None, Vec::new());
+        boss.counsel.session_id = Some(id);
+        let daemon = FakeDaemon::start(dir, project.clone(), vec![session.clone()], boss.clone());
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            let payload = match command {
+                Command::GetSettings => ResponsePayload::Settings {
+                    settings: DaemonSettings {
+                        boss_experiment_enabled: true,
+                        counsel_experiment_enabled: true,
+                        ..Default::default()
+                    },
+                },
+                Command::AttachSession => ResponsePayload::SessionRuntime {
+                    runtime_id: Some(runtime_id),
+                    supports_steer: true,
+                    supports_user_input_actions: true,
+                },
+                _ => return None,
+            };
+            Some(ResponseOutcome::Ok { payload })
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor.clone());
+        update_app(vcx, &view, |waku, window, cx| {
+            crate::input::init(cx);
+            waku.state.projects = vec![project];
+            waku.state.sessions = vec![session];
+            waku.probes.insert(
+                waku_client::DaemonKey::Local,
+                vec![crate::model::ProviderProbe {
+                    provider: ProviderKind::Codex,
+                    installed: true,
+                    path: Some("controlled-provider".into()),
+                    models: Vec::new(),
+                    agent_presets: Vec::new(),
+                }],
+            );
+            waku.state.boss_experiment_enabled = true;
+            waku.state.counsel_experiment_enabled = true;
+            waku.boss_ui.states.insert(waku_client::DaemonKey::Local, boss);
+            let runtime = attach_runtime(waku, &supervisor, id, runtime_id);
+            waku.runtimes.insert(id, runtime);
+            waku.request_session_activation(
+                id,
+                super::super::SessionActivationTransition::Visit,
+                cx,
+            );
+            waku.refocus_composer(window, cx);
+        });
+        let review_sent = || {
+            daemon.commands_for(id).iter().any(|command| match command {
+                Command::Prompt { prompt, hidden, .. }
+                | Command::PromptWithConfiguration { prompt, hidden, .. } => {
+                    *hidden && prompt == waku_protocol::counsel::COUNSEL_REVIEW_PROMPT
+                }
+                _ => false,
+            })
+        };
+        assert!(!review_sent());
+        vcx.simulate_keystrokes("enter");
+        wait_for(vcx, &view, |_| review_sent());
+    }
+
+    #[gpui::test]
+    fn counsel_and_boss_composers_discover_and_route_clear(cx: &mut gpui::TestAppContext) {
+        use crate::query::Query;
+        use waku_client::boss::BossOperation;
+        use waku_protocol::counsel::CounselOperation;
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut boss_chat = AgentSession::new(project.id, ProviderKind::Codex);
+        boss_chat.boss_managed = true;
+        boss_chat.detail_loaded = true;
+        let mut counsel = AgentSession::new(project.id, ProviderKind::Codex);
+        counsel.boss_managed = true;
+        counsel.detail_loaded = true;
+        let mut employee = AgentSession::new(project.id, ProviderKind::Codex);
+        employee.detail_loaded = true;
+        let (boss_id, counsel_id, employee_id) = (boss_chat.id, counsel.id, employee.id);
+        let sessions = vec![boss_chat, counsel, employee];
+        let mut boss = boss_state(Some(boss_id), Vec::new());
+        boss.identity.id = project.id;
+        boss.counsel.session_id = Some(counsel_id);
+        boss.counsel.identity = Some(waku_client::boss::BossIdentity {
+            id: Uuid::new_v4(),
+            name: "Test Counsel".into(),
+            avatar_seed: String::new(),
+            avatar_style: Default::default(),
+        });
+        let daemon = FakeDaemon::start(dir.clone(), project.clone(), sessions.clone(), boss.clone());
+        *daemon.response_hook.lock() = Some(Arc::new(|_, command| {
+            matches!(command, Command::GetSettings).then(|| ResponseOutcome::Ok {
+                payload: ResponsePayload::Settings {
+                    settings: DaemonSettings {
+                        boss_experiment_enabled: true,
+                        counsel_experiment_enabled: true,
+                        ..Default::default()
+                    },
+                },
+            })
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, _, cx| {
+            crate::input::init(cx);
+            waku.state.projects = vec![project];
+            waku.state.sessions = sessions;
+            waku.state.boss_experiment_enabled = true;
+            waku.state.counsel_experiment_enabled = true;
+            waku.boss_ui.states.insert(waku_client::DaemonKey::Local, boss);
+        });
+        for id in [counsel_id, boss_id, employee_id] {
+            update_app(vcx, &view, |waku, _, cx| {
+                waku.request_session_activation(
+                    id,
+                    super::super::SessionActivationTransition::Visit,
+                    cx,
+                );
+            });
+            wait_for(vcx, &view, |waku| waku.composer_session_id() == Some(id));
+            update_app(vcx, &view, |waku, _, cx| {
+                let session = waku.transcript_session().unwrap();
+                let (cwd, _) = waku.mention_files_key(session).unwrap();
+                let command_key = (session.provider, cwd, None);
+                waku.slash_commands.clear();
+                let Query::Missing(token) = waku.slash_commands.read(&command_key) else {
+                    panic!("expected a fresh command index");
+                };
+                assert!(waku.slash_commands.fulfill(token, Vec::new()));
+                waku.refresh_composer_sources(cx);
+                let managed = id != employee_id;
+                assert_eq!(
+                    waku.slash_command_index.iter().any(|command| command.name == "clear"),
+                    managed,
+                );
+                assert_eq!(waku.execute_local_composer_command("/clear", cx), managed);
+            });
+            if id != employee_id {
+                wait_for(vcx, &view, |_| {
+                    daemon.commands_for(Uuid::nil()).iter().any(|command| match command {
+                        Command::Boss {
+                            operation: BossOperation::Counsel {
+                                action: CounselOperation::Clear { session_id },
+                            },
+                        } => id == counsel_id && *session_id == id,
+                        Command::Boss { operation: BossOperation::Clear } => id == boss_id,
+                        _ => false,
+                    })
+                });
+            }
+        }
+        drop(daemon);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn provider_switch_takes_focus_from_the_active_window(cx: &mut gpui::TestAppContext) {
+        use super::super::provider_switch_dialog::{
+            ConfirmProviderSwitchDialog, DismissProviderSwitchDialog,
+        };
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("project"));
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.begin_turn("Start the task");
+        session.finish_active_turn(TurnStatus::Completed);
+        session.detail_loaded = true;
+        let session_id = session.id;
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, window, cx| {
+            super::super::provider_switch_dialog::init(cx);
+            waku.state.projects = vec![project];
+            waku.state.sessions = vec![session];
+            waku.request_session_activation(
+                session_id,
+                super::super::SessionActivationTransition::Visit,
+                cx,
+            );
+            waku.refocus_composer(window, cx);
+            // Run in a window update, just like a picker click or key action.
+            waku.choose_model(
+                ProviderKind::Claude,
+                "test-model".into(),
+                None,
+                false,
+                window,
+                cx,
+            );
+            assert!(waku.provider_switch_dialog.is_some());
+        });
+        // Headless tests have no platform frame loop to deliver the two
+        // deferred-focus callbacks.
+        for _ in 0..2 {
+            vcx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.simulate_next_frame(cx);
+            });
+        }
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(
+                window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("ProviderSwitchDialog")),
+                "the dialog must own keyboard focus after opening"
+            );
+            let theme = crate::theme::Theme::current(cx);
+            for action in [
+                &ConfirmProviderSwitchDialog as &dyn gpui::Action,
+                &DismissProviderSwitchDialog,
+            ] {
+                assert!(
+                    super::super::modal_shortcut::hint(
+                        action,
+                        "ProviderSwitchDialog",
+                        &theme,
+                        window,
+                        cx,
+                    )
+                    .is_some(),
+                    "the focused provider dialog must show the active shortcut for {}",
+                    action.name(),
+                );
+            }
+        });
+        vcx.simulate_keystrokes("escape");
+        update_app(vcx, &view, |waku, window, cx| {
+            assert!(waku.provider_switch_dialog.is_none());
+            assert_eq!(waku.state.sessions[0].provider, ProviderKind::Codex);
+            assert!(waku.composer_focus(cx).is_focused(window));
+        });
+    }
+
+    // Headless state/navigation regression; no screenshots or visual assertions.
+    #[gpui::test]
+    fn recent_transcripts_follow_visit_order_and_release_older_data(cx: &mut gpui::TestAppContext) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("project"));
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            Vec::new(),
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, _, cx| {
+            let sessions: Vec<_> = (0..30)
+                .map(|index| {
+                    let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+                    for turn in 0..if index == 0 { 20 } else { 1 } {
+                        session.begin_turn(format!("Prompt {index}/{turn}"));
+                        session.finish_active_turn(TurnStatus::Completed);
+                    }
+                    session.detail_loaded = true;
+                    session.incognito = index == 29;
+                    session.updated_at = index;
+                    session
+                })
+                .collect();
+            let ids: Vec<_> = sessions.iter().map(|session| session.id).collect();
+            waku.state.projects = vec![project];
+            waku.state.sessions = sessions;
+            waku.state.selected_session = None;
+            assert_eq!(waku.state.recent_transcript_limit, 3);
+            waku.viewed_transcripts.clear();
+            for id in &ids[..4] {
+                waku.remember_transcript_visit(*id);
+            }
+            waku.transcript_scroll_positions.insert(
+                ids[0],
+                TranscriptScrollPosition {
+                    offset: ListOffset {
+                        item_ix: 3,
+                        offset_in_item: px(7.0),
+                    },
+                    tail_while_busy: false,
+                    entry_id: None,
+                },
+            );
+            // Reopening an older task changes visit order, regardless of updated_at.
+            waku.remember_transcript_visit(ids[1]);
+            waku.state.selected_session = Some(ids[3]);
+            assert_eq!(
+                waku.viewed_transcripts,
+                VecDeque::from([ids[1], ids[3], ids[2]])
+            );
+            waku.settings_page = Some(super::super::SettingsPage::General);
+            assert!(!waku.task_detail_visible(ids[1]));
+            assert!(waku.task_detail_interested(ids[1]));
+            assert!(!waku.task_detail_interested(ids[0]));
+            waku.settings_page = None;
+            // Deserialize a persisted baseline so dirty-save protection cannot
+            // accidentally make this pass instead of the viewed-task pins.
+            waku.state = serde_json::from_value(serde_json::to_value(&waku.state).unwrap()).unwrap();
+            waku.trim_resident_transcripts();
+            assert!(
+                waku.state.sessions[1..4]
+                    .iter()
+                    .all(|session| session.detail_loaded)
+            );
+            assert!(
+                !waku.state.sessions[0].detail_loaded && !waku.state.sessions[4].detail_loaded,
+                "older visits and unvisited background data release"
+            );
+            assert!(
+                waku.state.sessions[29].detail_loaded,
+                "incognito content has no disk copy to reload"
+            );
+            let parked = waku.transcript_scroll_positions[&ids[0]];
+            assert_eq!(parked.offset.item_ix, 3);
+            assert_eq!(parked.offset.offset_in_item, px(7.0));
+            assert!(
+                !waku.transcript_scroll_positions.contains_key(&ids[1]),
+                "tail visits need no saved offset"
+            );
+            // Even a stale resident opens synchronously; its refresh keeps the
+            // transcript visible while control settings remain unavailable.
+            waku.stale_task_details.insert(ids[1]);
+            waku.navigate_to_session(ids[1], super::super::SessionActivationTransition::Visit, cx);
+            assert_eq!(waku.state.selected_session, Some(ids[1]));
+            assert!(waku.pending_session_activation.is_none());
+            let selected = waku.selected_session().unwrap();
+            assert!(selected.detail_loaded);
+            assert!(!waku.session_detail_is_ready(selected));
+            waku.set_recent_transcript_limit(0, cx);
+            assert!(waku.viewed_transcripts.is_empty());
+            assert!(
+                waku.state.sessions[1].detail_loaded,
+                "selected task stays resident"
+            );
+            assert!(!waku.state.sessions[2].detail_loaded);
+            assert!(!waku.state.sessions[3].detail_loaded);
+            assert!(!waku.task_detail_interested(ids[3]));
+        });
+    }
+
+    #[gpui::test]
+    fn recent_transcripts_stream_in_background_without_stopping_evicted_runtime(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("project"));
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.begin_turn("Background prompt");
+        session.status = SessionStatus::Working;
+        session.detail_loaded = true;
+        let id = session.id;
+        // Keep the daemon catalog consistent with the controlled runtime: startup's
+        // asynchronous catalog refresh must not report this task as deleted.
+        let daemon = FakeDaemon::start_with_task_views(
+            dir,
+            project.clone(),
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+            true,
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor.clone());
+        let runtime_id = Uuid::new_v4();
+        update_app(vcx, &view, |waku, _, _| {
+            waku.state.projects = vec![project];
+            waku.state.sessions = vec![session.clone()];
+            waku.state.selected_session = None;
+            waku.remember_transcript_visit(id);
+            let mut runtime = attach_runtime(waku, &supervisor, id, runtime_id);
+            runtime.detail_visible = Some(true);
+            waku.runtimes.insert(id, runtime);
+            assert!(!waku.task_detail_visible(id));
+            waku.sync_task_views();
+        });
+        wait_for(vcx, &view, |_| {
+            daemon.commands.lock().iter().any(|record| {
+                record.session_id == id
+                    && matches!(record.command, Command::SetTaskView { detail: true, .. })
+            })
+        });
+        daemon.send_event(
+            id,
+            runtime_id,
+            1,
+            waku_protocol::event_to_wire(DriverEvent::TextDelta("Still working".into())).unwrap(),
+        );
+        wait_for(vcx, &view, |waku| {
+            waku.state.sessions.iter().any(|session| {
+                session.id == id
+                    && session
+                        .messages
+                        .iter()
+                        .any(|message| message.content == "Still working")
+            })
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            assert!(
+                waku.message_markdown.borrow().is_empty(),
+                "offscreen output is not parsed"
+            );
+            waku.set_recent_transcript_limit(0, cx);
+            assert!(
+                waku.state.sessions[0].detail_loaded,
+                "wait for ordered hide acknowledgement"
+            );
+        });
+        wait_for(vcx, &view, |_| {
+            daemon
+                .commands
+                .lock()
+                .iter()
+                .rev()
+                .find(|record| {
+                    record.session_id == id && matches!(record.command, Command::SetTaskView { .. })
+                })
+                .is_some_and(|record| {
+                    matches!(record.command, Command::SetTaskView { detail: false, .. })
+                })
+        });
+        daemon.send_event(
+            id,
+            runtime_id,
+            2,
+            waku_protocol::event_to_wire(DriverEvent::TaskViewSnapshot {
+                session: Box::new(session.list_projection()),
+                detail: false,
+                settle: false,
+            })
+            .unwrap(),
+        );
+        wait_for(vcx, &view, |waku| !waku.state.sessions[0].detail_loaded);
+        read_app(vcx, &view, |waku| {
+            assert!(
+                waku.runtimes.contains_key(&id),
+                "eviction preserves the runtime attachment"
+            );
+        });
+        assert!(
+            !daemon
+                .commands
+                .lock()
+                .iter()
+                .any(|record| record.session_id == id
+                    && matches!(record.command, Command::Cancel | Command::CloseSession))
+        );
+    }
+
+    fn pending_permission(request_id: &str) -> PendingPermission {
+        PendingPermission {
+            request_id: request_id.into(),
+            title: format!("Allow command {request_id}?"),
+            title_i18n: None,
+            detail: "rm -rf ./build".into(),
+            detail_i18n: None,
+            options: vec![
+                PermissionOption {
+                    id: "allow".into(),
+                    label: "Allow".into(),
+                    label_i18n: None,
+                    allow: true,
+                },
+                PermissionOption {
+                    id: "deny".into(),
+                    label: "Deny".into(),
+                    label_i18n: None,
+                    allow: false,
+                },
+            ],
+        }
+    }
+
+    /// A full-detail employee session with a running turn, so its provider
+    /// events pass the turn-output gate once hydrated.
+    fn employee_session(id: Uuid, project_id: Uuid) -> AgentSession {
+        let mut session = AgentSession::new(project_id, ProviderKind::Codex);
+        session.id = id;
+        session.boss_managed = true;
+        session.detail_loaded = true;
+        session.begin_turn("do the job");
+        session.status = SessionStatus::Working;
+        session
+    }
+
+    fn employee_record(
+        session_id: Uuid,
+        supervisor_id: Uuid,
+        name: &str,
+        job_title: &str,
+    ) -> waku_client::boss::BossEmployee {
+        waku_client::boss::BossEmployee {
+            purpose: None,
+            assignment_kind: Default::default(),
+            plan_binding: None,
+            plan_readiness: None,
+            plan_blockers: Vec::new(),
+            session_id,
+            supervisor_id,
+            identity: waku_client::boss::BossIdentity {
+                id: session_id,
+                name: name.into(),
+                avatar_seed: String::new(),
+                avatar_style: Default::default(),
+            },
+            job_title: job_title.into(),
+            persona_id: Uuid::new_v4(),
+            work_goal: waku_client::boss::EmployeeGoal::Errand,
+            created_at: Some(1),
+            icon: None,
+            permissions: Default::default(),
+            boss_authority: false,
+            pinned_files: Vec::new(),
+            workspace_transition: false,
+            expired_at: None,
+            needs_attention: false,
+            attention_viewed_at: None,
+            blocker: None,
+            cancelled: false,
+            expiry: None,
+            state: waku_client::boss::EmployeeLifecycle::Working.into(),
+            ticket: None,
+            queued_at: None,
+            request_id: None,
+            request_fingerprint: None,
+            plan_id: None,
+            item_id: None,
+            assignment: None,
+        }
+    }
+
+    /// A runtime bound to the fake daemon through the production
+    /// `RemoteDriverControl`, so card answers surface as recorded wire
+    /// commands on the exact session/runtime pair.
+    fn attach_runtime(
+        _waku: &Waku,
+        supervisor: &DaemonSupervisor,
+        session_id: Uuid,
+        runtime_id: Uuid,
+    ) -> SessionRuntime {
+        // A dead wake channel keeps the driver's foreground wake edge out
+        // of the deterministic scheduler; `drain_event_pump` is driven
+        // directly in tests.
+        let (dead_wake, _dead_rx) = smol::channel::bounded(1);
+        let (events, receiver) = crate::driver::event_channel(dead_wake);
+        let driver = crate::driver::attach_remote(
+            supervisor.clone(),
+            supervisor.client(),
+            session_id,
+            runtime_id,
+            true,
+            true,
+            None,
+            events,
+        )
+        .unwrap();
+        SessionRuntime {
+            driver,
+            options_generation: Uuid::nil(),
+            options_in_flight: None,
+            options_deferred: false,
+            events: receiver,
+            pending_events: VecDeque::new(),
+            pending_steers: VecDeque::new(),
+            stream_phase: None,
+            detail_visible: None,
+            pending_reasoning_newlines: 0,
+            stream_remeasure_pending: false,
+            pending_permission: None,
+            pending_daemon_request: None,
+            pending_user_input: None,
+            pending_computer_approval: None,
+            computer_use_previews: Vec::new(),
+            computer_session_grants: HashSet::new(),
+            last_driver_error: None,
+            last_active_at: Instant::now(),
+            last_background_refresh_at: Instant::now(),
+            sandbox_setup: None,
+        }
+    }
+
+    fn update_app<R>(
+        vcx: &mut VisualTestContext,
+        view: &Entity<Waku>,
+        f: impl FnOnce(&mut Waku, &mut gpui::Window, &mut gpui::Context<Waku>) -> R,
+    ) -> R {
+        vcx.update(|window, app| view.update(app, |waku, cx| f(waku, window, cx)))
+    }
+
+    fn read_app<R>(
+        vcx: &mut VisualTestContext,
+        view: &Entity<Waku>,
+        f: impl FnOnce(&Waku) -> R,
+    ) -> R {
+        vcx.update(|_, app| f(view.read(app)))
+    }
+
+    /// Pump frames and tasks until `predicate` holds or the wall-clock
+    /// budget ends — real threads deliver socket traffic asynchronously.
+    #[track_caller]
+    fn wait_for(
+        vcx: &mut VisualTestContext,
+        view: &Entity<Waku>,
+        predicate: impl Fn(&Waku) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            // The foreground pump never wakes under the test scheduler —
+            // drain its queues inline so sync, hydrate, and driver edges
+            // still land.
+            update_app(vcx, view, |waku, _, cx| {
+                waku.drain_event_pump(cx);
+                cx.notify();
+            });
+            if read_app(vcx, view, &predicate) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "condition not met in time");
+            std::thread::sleep(Duration::from_millis(10));
+            vcx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn a_queued_steer_keeps_its_transcript_identity_through_attachment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.begin_turn("inspect the project");
+        session.detail_loaded = true;
+        session.status = SessionStatus::Connecting;
+        let session_id = session.id;
+        let runtime_id = Uuid::new_v4();
+        let daemon = FakeDaemon::start(
+            dir,
+            project,
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor.clone());
+        let queued_id = update_app(vcx, &view, |waku, _, cx| {
+            waku.state.sessions = vec![session];
+            waku.runtime_attach_pending.insert(session_id);
+            for prompt in ["cancel this", "keep this"] {
+                waku.steer_session_submission(
+                    session_id,
+                    ComposerSubmission::plain(prompt.into()),
+                    cx,
+                );
+            }
+            let queued = &waku.state.sessions[0].queued_messages;
+            let (cancel, keep) = (queued[0].id, queued[1].id);
+            let preview = waku.state.sessions[0].messages.last().unwrap();
+            assert_eq!(preview.id, keep);
+            assert_eq!(preview.content, "keep this");
+            assert_eq!(preview.turn_id, None);
+            waku.remove_queued_message(session_id, cancel, cx);
+            let runtime = attach_runtime(waku, &supervisor, session_id, runtime_id);
+            waku.runtimes.insert(session_id, runtime);
+            waku.runtime_attach_pending.remove(&session_id);
+            waku.drain_driver_events(cx);
+            assert!(waku.runtimes[&session_id].pending_steers.is_empty());
+            keep
+        });
+        daemon.send_event(
+            session_id,
+            runtime_id,
+            1,
+            waku_protocol::event_to_wire(DriverEvent::TurnStarted).unwrap(),
+        );
+        wait_for(vcx, &view, |_| {
+            daemon
+                .commands_for(session_id)
+                .iter()
+                .any(|command| matches!(command, Command::Steer { .. }))
+        });
+        let delivered: Vec<_> = daemon
+            .commands_for(session_id)
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::Steer {
+                    prompt,
+                    queued_message,
+                    ..
+                } => Some((prompt, queued_message.unwrap().id)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(delivered, [(String::from("keep this"), queued_id)]);
+        daemon.send_event(
+            session_id,
+            runtime_id,
+            2,
+            waku_protocol::event_to_wire(DriverEvent::SteerAccepted {
+                submission_id: Some(queued_id),
+                message: "keep this".into(),
+                sent_by_task: None,
+                hidden: false,
+                report_trigger: None,
+            })
+            .unwrap(),
+        );
+        wait_for(vcx, &view, |waku| {
+            waku.state.sessions.iter().any(|session| {
+                session.id == session_id
+                    && session.queued_messages.is_empty()
+                    && session
+                        .messages
+                        .iter()
+                        .any(|message| message.id == queued_id && message.turn_id.is_some())
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn retired_runtime_send_refreshes_history_before_queueing(cx: &mut gpui::TestAppContext) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut cached = AgentSession::new(project.id, ProviderKind::Claude);
+        for prompt in ["retained first", "retained second", "removed third"] {
+            cached.begin_turn(prompt);
+            cached.mark_active_turn_provider_started();
+            cached.finish_active_turn(TurnStatus::Completed);
+        }
+        cached.detail_loaded = true;
+        cached.provider_cursor = Some(crate::model::ProviderResumeCursor::Claude {
+            session_id: Uuid::new_v4().to_string(),
+            resume_at: None,
+        });
+        let session_id = cached.id;
+        let removed_turn = cached.turns[2].id;
+        let mut canonical = cached.clone();
+        canonical.turns.truncate(2);
+        canonical
+            .messages
+            .retain(|message| message.turn_id != Some(removed_turn));
+        canonical.history_generation = 1;
+        canonical.provider_cursor = Some(crate::model::ProviderResumeCursor::Claude {
+            session_id: Uuid::new_v4().to_string(),
+            resume_at: None,
+        });
+        let expected_cursor = canonical.provider_cursor.clone();
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            vec![canonical],
+            boss_state(None, Vec::new()),
+        );
+        *daemon.response_hook.lock() = Some(Arc::new(|_, command| {
+            matches!(command, Command::AttachSession).then(|| ResponseOutcome::Ok {
+                payload: ResponsePayload::SessionRuntime {
+                    runtime_id: None,
+                    supports_steer: false,
+                    supports_user_input_actions: false,
+                },
+            })
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor.clone());
+        let obsolete_runtime = Uuid::new_v4();
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.state.sessions = vec![cached];
+            waku.state.selected_session = Some(session_id);
+            waku.state.selected_project = Some(project.id);
+            let runtime = attach_runtime(waku, &supervisor, session_id, obsolete_runtime);
+            waku.runtimes.insert(session_id, runtime);
+            // Its old response is still in flight when the user sends again.
+            let identity = waku_protocol::TurnCheckpointIdentity::for_turn(&waku.state.sessions[0], 3)
+                .unwrap();
+            waku.checkpoint_captures_in_flight.insert((session_id, identity));
+            waku.submit_submission_for_session(
+                session_id,
+                ComposerSubmission::plain("new user action".into()),
+                cx,
+            );
+        });
+        wait_for(vcx, &view, |waku| {
+            let session = waku
+                .state
+                .sessions
+                .iter()
+                .find(|session| session.id == session_id)
+                .unwrap();
+            session.history_generation == 1
+                || session
+                    .queued_messages
+                    .iter()
+                    .any(|message| message.content == "new user action")
+                || session
+                    .messages
+                    .iter()
+                    .any(|message| message.content == "new user action")
+        });
+        read_app(vcx, &view, |waku| {
+            let session = waku
+                .state
+                .sessions
+                .iter()
+                .find(|session| session.id == session_id)
+                .unwrap();
+            assert_eq!(
+                session.history_generation, 1,
+                "a fresh user action must refresh retired ownership before entering a checkpoint queue"
+            );
+            assert_eq!(session.provider_cursor, expected_cursor);
+            assert!(session.turns.iter().all(|turn| turn.id != removed_turn));
+        });
+    }
+
+    fn owner_check_app(
+        cx: &mut gpui::TestAppContext,
+        fail: bool,
+    ) -> (
+        parking_lot::MutexGuard<'static, ()>,
+        FakeDaemon,
+        Entity<Waku>,
+        &'static mut VisualTestContext,
+        Uuid,
+    ) {
+        let (env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut session = AgentSession::new(project.id, ProviderKind::Claude);
+        session.begin_turn("completed");
+        session.mark_active_turn_provider_started();
+        session.finish_active_turn(TurnStatus::Completed);
+        session.detail_loaded = true;
+        let id = session.id;
+        let runtime_id = Uuid::new_v4();
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+        );
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            matches!(command, Command::AttachSession).then(|| {
+                if fail {
+                    ResponseOutcome::Error {
+                        error: anyhow::anyhow!("owner lookup failed").into(),
+                    }
+                } else {
+                    ResponseOutcome::Ok {
+                        payload: ResponsePayload::SessionRuntime {
+                            runtime_id: Some(runtime_id),
+                            supports_steer: false,
+                            supports_user_input_actions: false,
+                        },
+                    }
+                }
+            })
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor.clone());
+        update_app(vcx, &view, |waku, _, _| {
+            waku.state.sessions = vec![session];
+            waku.state.selected_session = Some(id);
+            waku.state.selected_project = Some(project.id);
+            let runtime = attach_runtime(waku, &supervisor, id, runtime_id);
+            waku.runtimes.insert(id, runtime);
+            // A valid owner's pending checkpoint should still hold sends.
+            let identity = waku_protocol::TurnCheckpointIdentity::for_turn(&waku.state.sessions[0], 1)
+                .unwrap();
+            waku.checkpoint_captures_in_flight.insert((id, identity));
+        });
+        (env, daemon, view, vcx, id)
+    }
+
+    #[gpui::test]
+    fn runtime_owner_check_failure_preserves_multiple_user_messages(cx: &mut gpui::TestAppContext) {
+        let (_env, daemon, view, vcx, id) = owner_check_app(cx, true);
+        update_app(vcx, &view, |waku, _, cx| {
+            for text in ["first unsent", "second unsent"] {
+                waku.submit_submission_for_session(id, ComposerSubmission::plain(text.into()), cx);
+            }
+        });
+        wait_for(vcx, &view, |waku| {
+            !waku.runtime_submission_checks.contains_key(&id)
+        });
+        read_app(vcx, &view, |waku| {
+            assert!(waku.pending_transcript_prompts(id).next().is_none());
+            let saved: Vec<_> = waku
+                .state
+                .saved_drafts
+                .iter()
+                .filter(|draft| draft.project_id == waku.state.sessions[0].project_id)
+                .collect();
+            assert_eq!(saved.len(), 2);
+            // Full immutable composer drafts, including their prompt text, survive.
+            let saved = serde_json::to_string(&saved).unwrap();
+            assert!(saved.find("first unsent").unwrap() < saved.find("second unsent").unwrap());
+            assert!(waku.state.sessions[0].queued_messages.is_empty());
+            assert!(
+                daemon
+                    .commands_for(id)
+                    .iter()
+                    .all(|command| !matches!(command, Command::Prompt { .. } | Command::PromptWithConfiguration { .. }))
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn runtime_owner_check_rejects_changed_options_without_overwriting_selection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_env, daemon, view, vcx, id) = owner_check_app(cx, false);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.submit_submission_for_session(
+                id,
+                ComposerSubmission::plain("keep my message".into()),
+                cx,
+            );
+            // Both actions happen before the lookup's UI completion can run.
+            waku.state.sessions[0].model = Some("new selection".into());
+            waku.apply_session_options(id, cx);
+            // Catalog synchronization must model the new selection too;
+            // this test isolates a lookup finishing after an options change.
+            daemon.sessions.lock()[0].model = Some("new selection".into());
+        });
+        wait_for(vcx, &view, |waku| {
+            !waku.runtime_submission_checks.contains_key(&id)
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            assert_eq!(
+                waku.state.sessions[0].model.as_deref(),
+                Some("new selection")
+            );
+            assert_eq!(waku.composer.read(cx).content(cx), "keep my message");
+            assert!(waku.state.sessions[0].queued_messages.is_empty());
+            assert!(
+                daemon
+                    .commands_for(id)
+                    .iter()
+                    .all(|command| !matches!(command, Command::Prompt { .. } | Command::PromptWithConfiguration { .. }))
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn runtime_owner_check_keeps_current_owner_and_send_order(cx: &mut gpui::TestAppContext) {
+        let (_env, daemon, view, vcx, id) = owner_check_app(cx, false);
+        update_app(vcx, &view, |waku, _, cx| {
+            for text in ["first follow up", "second follow up"] {
+                waku.submit_submission_for_session(id, ComposerSubmission::plain(text.into()), cx);
+            }
+        });
+        wait_for(vcx, &view, |waku| {
+            !waku.runtime_submission_checks.contains_key(&id)
+        });
+        read_app(vcx, &view, |waku| {
+            let session = &waku.state.sessions[0];
+            assert_eq!(session.history_generation, 0);
+            assert_eq!(session.turns.len(), 1);
+            assert_eq!(
+                session
+                    .queued_messages
+                    .iter()
+                    .map(|message| message.content.as_str())
+                    .collect::<Vec<_>>(),
+                ["first follow up", "second follow up"]
+            );
+            assert_eq!(
+                daemon
+                    .commands_for(id)
+                    .iter()
+                    .filter(|command| matches!(command, Command::AttachSession))
+                    .count(),
+                1
+            );
+            assert!(
+                daemon
+                    .commands_for(id)
+                    .iter()
+                    .all(|command| !matches!(command, Command::Prompt { .. } | Command::PromptWithConfiguration { .. }))
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn runtime_owner_check_stop_discards_late_reply_without_cancelling_next_send(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_env, daemon, view, vcx, id) = owner_check_app(cx, false);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.submit_submission_for_session(
+                id,
+                ComposerSubmission::plain("cancelled message".into()),
+                cx,
+            );
+            waku.cancel_session_turn(id, cx);
+            waku.submit_submission_for_session(
+                id,
+                ComposerSubmission::plain("later message".into()),
+                cx,
+            );
+        });
+        wait_for(vcx, &view, |waku| {
+            !waku.runtime_submission_checks.contains_key(&id)
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            assert_eq!(waku.composer.read(cx).content(cx), "cancelled message");
+            assert_eq!(
+                waku.state.sessions[0]
+                    .queued_messages
+                    .iter()
+                    .map(|message| message.content.as_str())
+                    .collect::<Vec<_>>(),
+                ["later message"]
+            );
+            assert!(
+                daemon
+                    .commands_for(id)
+                    .iter()
+                    .any(|command| matches!(command, Command::Cancel))
+            );
+            assert!(
+                daemon
+                    .commands_for(id)
+                    .iter()
+                    .all(|command| !matches!(command, Command::Prompt { .. } | Command::PromptWithConfiguration { .. }))
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn runtime_owner_check_does_not_create_persistent_incognito_recovery(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_env, daemon, view, vcx, id) = owner_check_app(cx, true);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.state.sessions[0].incognito = true;
+            waku.state.sessions[0].status = SessionStatus::Working;
+            {
+                let mut sessions = daemon.sessions.lock();
+                sessions[0].incognito = true;
+                sessions[0].status = SessionStatus::Working;
+            }
+            for text in ["private first", "private second"] {
+                waku.submit_submission_for_session(id, ComposerSubmission::plain(text.into()), cx);
+            }
+            assert!(!waku.runtime_submission_checks.contains_key(&id));
+            assert!(waku.state.saved_drafts.is_empty());
+            assert!(waku.state.remote_submission_drafts.is_empty());
+            assert_eq!(waku.state.sessions[0].queued_messages.len(), 2);
+            assert!(daemon.commands_for(id).iter().all(|command| !matches!(
+                command,
+                Command::Prompt { .. } | Command::PromptWithConfiguration { .. } | Command::AttachSession
+            )));
+        });
+    }
+
+    /// A boss chat with two live employees, served through the fake
+    /// daemon's catalog and boss document — the roster lands through the
+    /// same task-state/boss sync the production client uses.
+    struct TwoEmployees {
+        boss: Uuid,
+        first: Uuid,
+        first_runtime: Uuid,
+        second: Uuid,
+        second_runtime: Uuid,
+        project: Project,
+    }
+
+    fn two_employee_app(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        parking_lot::MutexGuard<'static, ()>,
+        FakeDaemon,
+        Entity<Waku>,
+        &'static mut VisualTestContext,
+        DaemonSupervisor,
+        TwoEmployees,
+    ) {
+        let (env, dir) = isolated_env();
+        let ids = TwoEmployees {
+            boss: Uuid::new_v4(),
+            first: Uuid::new_v4(),
+            first_runtime: Uuid::new_v4(),
+            second: Uuid::new_v4(),
+            second_runtime: Uuid::new_v4(),
+            project: Project::from_path(PathBuf::from("/tmp/waku-test-project")),
+        };
+        let sessions = vec![
+            {
+                let mut session = AgentSession::new(ids.project.id, ProviderKind::Codex);
+                session.id = ids.boss;
+                session.boss_managed = true;
+                session.detail_loaded = true;
+                // An empty boss chat renders the empty-state hero, not the
+                // transcript pane — a turn keeps the pinned strip's host
+                // mounted, the same shape a supervising chat has.
+                session.begin_turn("supervise the crew");
+                session
+            },
+            employee_session(ids.first, ids.project.id),
+            employee_session(ids.second, ids.project.id),
+        ];
+        let roster = {
+            let mut state = boss_state(Some(ids.boss), Vec::new());
+            state.employees = vec![
+                employee_record(ids.first, ids.boss, "Ana", "Qualify the feature"),
+                employee_record(ids.second, ids.boss, "Bruno", "Review the diff"),
+            ];
+            state
+        };
+        let daemon = FakeDaemon::start(dir, ids.project.clone(), sessions, roster);
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor.clone());
+        // The boss sync delivers the roster; the catalog merge delivers
+        // the sessions. Both are prerequisites for employee cards.
+        wait_for(vcx, &view, |waku| {
+            waku.boss_ui
+                .states
+                .values()
+                .any(|state| state.employees.len() == 2)
+                && waku
+                    .state
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == ids.first)
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.state.selected_session = Some(ids.boss);
+            for session_id in [ids.boss, ids.first, ids.second] {
+                waku.ensure_session_loaded(session_id, cx);
+            }
+            for (session_id, runtime_id) in [
+                (ids.first, ids.first_runtime),
+                (ids.second, ids.second_runtime),
+            ] {
+                let runtime = attach_runtime(waku, &supervisor, session_id, runtime_id);
+                waku.runtimes.insert(session_id, runtime);
+            }
+            cx.notify();
+        });
+        // Hydrated detail is what lifts the transcript's loading gate —
+        // and what lets provider asks pass the turn-output gate.
+        wait_for(vcx, &view, |waku| {
+            waku.state
+                .sessions
+                .iter()
+                .filter(|session| [ids.boss, ids.first, ids.second].contains(&session.id))
+                .all(|session| session.detail_loaded)
+        });
+        (env, daemon, view, vcx, supervisor, ids)
+    }
+
+    /// Real frames render `render_employee_requests`; the card buttons
+    /// carry debug selectors for bounds lookup.
+    fn card_painted(vcx: &mut VisualTestContext, selector: &'static str) -> bool {
+        vcx.run_until_parked();
+        vcx.debug_bounds(selector).is_some()
+    }
+
+    fn click(vcx: &mut VisualTestContext, selector: &'static str) {
+        vcx.run_until_parked();
+        let bounds = vcx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("no painted element for {selector}"));
+        vcx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        vcx.run_until_parked();
+    }
+
+    fn selector(text: String) -> &'static str {
+        Box::leak(text.into_boxed_str())
+    }
+
+    #[gpui::test]
+    fn boss_commits_tab_searches_subjects_and_opens_landed_review(cx: &mut gpui::TestAppContext) {
+        use super::super::{RightPanelSurface, SessionActivationTransition};
+        use gpui::Focusable;
+        use waku_client::workspace::{
+            ReviewDiffData, ReviewDiffSource, WorkspaceOperation, WorkspaceResult,
+        };
+        use waku_protocol::landing::SubmittedCommit;
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("project"));
+        std::fs::create_dir_all(&project.path).unwrap();
+        let project_id = project.id;
+        let mut boss = AgentSession::new(project_id, ProviderKind::Codex);
+        boss.boss_managed = true;
+        let boss_id = boss.id;
+        let review_path = dir.join("landed");
+        let review_sha = "2".repeat(40);
+        let remote_id = Uuid::new_v4();
+        let remote_key = waku_client::DaemonKey::Remote(remote_id);
+        let daemon = FakeDaemon::start(
+            dir.clone(),
+            project.clone(),
+            vec![boss],
+            boss_state(Some(boss_id), Vec::new()),
+        );
+        let local_path = review_path.clone();
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            matches!(command, Command::ListSubmittedCommits).then(|| ResponseOutcome::Ok {
+                payload: ResponsePayload::SubmittedCommits {
+                    commits: vec![SubmittedCommit {
+                        project_id,
+                        project_name: "Local project".into(),
+                        workspace: local_path.clone(),
+                        task_id: None,
+                        submitted_at: unix_time(),
+                        sha: "1".repeat(40),
+                        subject: "Local update".into(),
+                        body: String::new(),
+                        additions: 1,
+                        deletions: 0,
+                        web_url: None,
+                    }],
+                },
+            })
+        }));
+        let remote = FakeDaemon::start(dir, project, Vec::new(), boss_state(None, Vec::new()));
+        let recorded_path = review_path.clone();
+        let recorded_sha = review_sha.clone();
+        *remote.response_hook.lock() = Some(Arc::new(move |_, command| {
+            let payload = match command {
+                Command::ListSubmittedCommits => ResponsePayload::SubmittedCommits {
+                    commits: vec![SubmittedCommit {
+                        project_id,
+                        project_name: "Landed project".into(),
+                        workspace: recorded_path.clone(),
+                        task_id: None,
+                        submitted_at: unix_time() - 28 * 24 * 60 * 60,
+                        sha: recorded_sha.clone(),
+                        subject: "Preserve release filters".into(),
+                        body: "Body-only search term".into(),
+                        additions: 42,
+                        deletions: 5,
+                        web_url: None,
+                    }],
+                },
+                Command::Workspace {
+                    operation: WorkspaceOperation::CommitDiff { cwd, sha },
+                } => {
+                    assert_eq!(cwd, &recorded_path);
+                    assert_eq!(sha, &recorded_sha);
+                    ResponsePayload::Workspace {
+                        result: WorkspaceResult::ReviewDiff {
+                            data: ReviewDiffData {
+                                source: ReviewDiffSource::Commit,
+                                numstat: String::new(),
+                                patch: String::new(),
+                                complete_context: true,
+                            },
+                        },
+                    }
+                }
+                _ => return None,
+            };
+            Some(ResponseOutcome::Ok { payload })
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let remote_supervisor =
+            DaemonSupervisor::connect(&remote.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        wait_for(vcx, &view, |waku| {
+            !waku.boss_ui.states.is_empty() && waku.state.sessions.iter().any(|s| s.id == boss_id)
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            crate::input::init(cx);
+            crate::ui::menu::init(cx);
+            crate::ui::project_picker::init(cx);
+            waku.daemons.add_remote(remote_id, remote_supervisor);
+            waku.state.boss_intro_dismissed = true;
+            waku.request_session_activation(boss_id, SessionActivationTransition::Visit, cx);
+            assert_eq!(
+                waku.right_panel_surfaces[..3],
+                [
+                    RightPanelSurface::Goals,
+                    RightPanelSurface::Resources,
+                    RightPanelSurface::BossCommits,
+                ]
+            );
+            waku.set_right_panel_visible(true, cx);
+            waku.right_panel_slide = None;
+        });
+
+        click(vcx, "boss-commits-tab");
+        assert_eq!(
+            read_app(vcx, &view, |waku| waku
+                .active_right_panel_surface()
+                .cloned()),
+            Some(RightPanelSurface::BossCommits),
+        );
+        wait_for(vcx, &view, |waku| {
+            waku.boss_commit_result_count() == Some(2)
+        });
+        update_app(vcx, &view, |waku, window, cx| {
+            window.focus(&waku.boss_commits_search.read(cx).focus_handle(cx), cx);
+        });
+        vcx.simulate_keystrokes("b o d y");
+        assert_eq!(
+            read_app(vcx, &view, Waku::boss_commit_result_count),
+            Some(0)
+        );
+        vcx.simulate_keystrokes("secondary-a f i l t e r s");
+        assert_eq!(
+            read_app(vcx, &view, Waku::boss_commit_result_count),
+            Some(1)
+        );
+
+        let row = selector(format!(
+            "boss-commit-{remote_key:?}-{project_id}-{review_sha}"
+        ));
+        click(vcx, row);
+        wait_for(vcx, &view, |waku| waku.right_panel_diff_snapshot.is_some());
+        read_app(vcx, &view, |waku| {
+            assert_eq!(
+                waku.active_right_panel_surface(),
+                Some(&RightPanelSurface::Diff)
+            );
+            let commit = waku.right_panel_diff_commit.as_ref().unwrap();
+            assert_eq!(commit.sha, review_sha);
+            assert_eq!(commit.workspace, review_path);
+            assert_eq!(commit.daemon, Some(remote_key));
+        });
+
+        click(vcx, "boss-commits-tab");
+        assert_eq!(
+            read_app(vcx, &view, Waku::boss_commit_result_count),
+            Some(1)
+        );
+        update_app(vcx, &view, |waku, window, cx| {
+            window.focus(&waku.boss_commits_search.read(cx).focus_handle(cx), cx);
+            assert_eq!(waku.boss_commits_search.read(cx).content(), "filters");
+        });
+        vcx.simulate_keystrokes("tab");
+        update_app(vcx, &view, |waku, window, cx| {
+            let project = waku.project_picker_handle("boss-commits-project", cx);
+            assert!(project.menu().trigger_focus_handle().is_focused(window));
+        });
+        vcx.simulate_keystrokes("tab");
+        vcx.simulate_keystrokes("enter");
+        wait_for(vcx, &view, |waku| {
+            waku.active_right_panel_surface() == Some(&RightPanelSurface::Diff)
+        });
+    }
+
+    #[gpui::test]
+    fn boss_task_handoff_opens_employee_panel_with_standalone_opt_out(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::{NavigationLocation, RightPanelSurface, SessionActivationTransition};
+        use waku_client::boss::{BossOperation, BossResult};
+        use waku_protocol::boss::BossTaskHandoff;
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut boss = AgentSession::new(project.id, ProviderKind::Codex);
+        boss.boss_managed = true;
+        let mut employee = AgentSession::new(project.id, ProviderKind::Codex);
+        employee.boss_managed = true;
+        let employee_id = employee.id;
+        let boss_id = boss.id;
+        let row = BossTaskHandoff {
+            session_id: employee_id,
+            project_id: project.id,
+            project_name: "goddard".into(),
+            job_title: "Fix project filters".into(),
+            outcome: None,
+            stopped_at: unix_time().saturating_sub(42 * 60),
+            workspace_unavailable: false,
+        };
+        let daemon = FakeDaemon::start(
+            dir,
+            project,
+            vec![boss, employee],
+            boss_state(Some(boss_id), Vec::new()),
+        );
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            matches!(
+                command,
+                Command::Boss {
+                    operation: BossOperation::TaskHandoffs
+                }
+            )
+            .then(|| ResponseOutcome::Ok {
+                payload: ResponsePayload::Boss {
+                    result: BossResult::TaskHandoffs {
+                        rows: vec![row.clone()],
+                    },
+                },
+            })
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        wait_for(vcx, &view, |waku| {
+            !waku.boss_ui.states.is_empty()
+                && waku
+                    .state
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == employee_id)
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            cx.set_reduce_motion(true);
+            waku.request_session_activation(boss_id, SessionActivationTransition::Visit, cx);
+            waku.open_right_panel_surface(RightPanelSurface::Goals, cx);
+            waku.right_panel_slide = None;
+        });
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        update_app(vcx, &view, |waku, window, cx| {
+            let key = waku.boss_chat_key().unwrap();
+            let focus = &waku.boss_ui.task_handoffs[&key].mode_focus.as_ref().unwrap()[1];
+            window.focus(focus, cx);
+        });
+        vcx.simulate_keystrokes("enter");
+        assert!(read_app(vcx, &view, |waku| {
+            let key = waku.boss_chat_key().unwrap();
+            waku.boss_ui.task_handoffs[&key].selected
+        }));
+
+        let employee_row = selector(format!("boss-handoff-{employee_id}"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !card_painted(vcx, employee_row) {
+            vcx.update(|window, cx| window.simulate_next_frame(cx));
+            assert!(
+                Instant::now() < deadline,
+                "handoff row did not appear (request sent: {})",
+                daemon.commands.lock().iter().any(|record| matches!(
+                    record.command,
+                    Command::Boss { operation: BossOperation::TaskHandoffs }
+                )),
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        update_app(vcx, &view, |waku, window, cx| {
+            let key = waku.boss_chat_key().unwrap();
+            let focus = &waku.boss_ui.task_handoffs[&key].row_focus[&employee_id];
+            window.focus(focus, cx);
+        });
+        vcx.simulate_keystrokes("enter");
+        update_app(vcx, &view, |waku, _, cx| {
+            assert_eq!(waku.state.selected_session, Some(boss_id));
+            assert_eq!(
+                waku.active_right_panel_surface(),
+                Some(&RightPanelSurface::SideChat(employee_id)),
+            );
+            assert_eq!(waku.session_navigation.back_target(), None);
+            let tab = waku.right_panel_active_surface.unwrap();
+            waku.request_session_activation(employee_id, SessionActivationTransition::Visit, cx);
+            assert_eq!(waku.right_panel_active_surface, Some(tab));
+            assert_eq!(
+                waku.right_panel_surfaces
+                    .iter()
+                    .filter(|surface| { **surface == RightPanelSurface::SideChat(employee_id) })
+                    .count(),
+                1,
+            );
+            waku.close_right_panel_surface(tab, cx);
+            assert!(
+                waku.state
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == employee_id)
+            );
+            waku.state.employee_chats_in_boss_panel = false;
+            waku.request_session_activation(employee_id, SessionActivationTransition::Visit, cx);
+            assert_eq!(waku.state.selected_session, Some(employee_id));
+            assert_eq!(
+                waku.session_navigation.back_target(),
+                Some(NavigationLocation::Task(boss_id))
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn stale_blocked_outcome_opens_retained_employee_in_panel(cx: &mut gpui::TestAppContext) {
+        use super::super::{RightPanelSurface, SessionActivationTransition};
+        use waku_client::boss::{
+            Assignment, AssignmentSettle, AssignmentVerdict, BossOutcome, EmployeeLifecycle,
+        };
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut boss = AgentSession::new(project.id, ProviderKind::Codex);
+        boss.boss_managed = true;
+        boss.begin_turn("Check the outcome");
+        let mut employee = AgentSession::new(project.id, ProviderKind::Codex);
+        employee.boss_managed = true;
+        let employee_id = employee.id;
+        let boss_id = boss.id;
+        let stale = unix_time() - 11 * 24 * 60 * 60;
+        let outcome_id = Uuid::new_v4();
+        let mut retired = employee_record(employee_id, boss_id, "Ana", "Verify the result");
+        retired.state = EmployeeLifecycle::Expired.into();
+        retired.expired_at = Some(stale);
+        retired.blocker = Some("Provider unavailable".into());
+        retired.assignment = Some(Assignment {
+            outcome_id,
+            after_success: String::new(),
+            finishes_outcome: true,
+            prerequisites: Vec::new(),
+        });
+        let mut outcome: BossOutcome = serde_json::from_value(serde_json::json!({
+            "id": outcome_id,
+            "outcome": "Verify the release",
+            "createdAt": stale,
+            "lastActivityAt": stale,
+            "assignments": [{
+                "session": employee_id,
+                "generation": 1,
+                "identity": retired.identity.clone(),
+                "assignedAt": stale
+            }]
+        }))
+        .unwrap();
+        outcome.assignments[0].settled = Some(AssignmentSettle {
+            verdict: AssignmentVerdict::Failed,
+            cause: None,
+            blocked: true,
+            at: Some(stale),
+        });
+        let mut state = boss_state(Some(boss_id), Vec::new());
+        state.retired_employees = Arc::new(vec![retired]);
+        state.outcomes.push(outcome);
+        let daemon = FakeDaemon::start(dir, project, vec![boss, employee], state);
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        wait_for(vcx, &view, |waku| {
+            waku.boss_ui
+                .outcome_rows
+                .values()
+                .flat_map(|rows| rows.iter())
+                .any(|row| row.outcome.id == outcome_id && row.attention)
+                && waku.state.sessions.iter().any(|session| session.id == employee_id)
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            cx.set_reduce_motion(true);
+            waku.request_session_activation(boss_id, SessionActivationTransition::Visit, cx);
+            let key = waku.boss_chat_key().unwrap();
+            waku.boss_ui.goals_row_expanded.insert((key, outcome_id));
+            waku.open_right_panel_surface(RightPanelSurface::Goals, cx);
+            waku.right_panel_slide = None;
+        });
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        update_app(vcx, &view, |waku, window, cx| {
+            let key = waku.boss_chat_key().unwrap();
+            let focus_key = format!("entry:{outcome_id}:{employee_id}:1");
+            let focus = &waku.boss_ui.goals_focus_handles[&(key, focus_key)];
+            window.focus(focus, cx);
+        });
+        vcx.simulate_keystrokes("enter");
+        read_app(vcx, &view, |waku| {
+            assert_eq!(waku.state.selected_session, Some(boss_id));
+            assert_eq!(
+                waku.active_right_panel_surface(),
+                Some(&RightPanelSurface::SideChat(employee_id)),
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn auto_start_records_the_started_model_after_a_route_or_fallback(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::model::ProviderProbe;
+        use waku_protocol::routing::{RouteDecision, RouteTarget};
+
+        cx.skip_drawing();
+        let (_env, directory) = isolated_env();
+        let project = Project::from_path(directory.join("project"));
+        std::fs::create_dir_all(&project.path).unwrap();
+        let daemon = FakeDaemon::start(
+            directory,
+            project.clone(),
+            Vec::new(),
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        for (routed_provider, expected_model, expected_reason) in [
+            (ProviderKind::Codex, "routed-model", "class-map"),
+            (
+                ProviderKind::Claude,
+                "draft-model",
+                "routed-provider-unavailable",
+            ),
+        ] {
+            let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+            session.auto_route = true;
+            session.model = Some("draft-model".into());
+            session.begin_turn("First prompt");
+            let session_id = session.id;
+            *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+                let payload = match command {
+                    Command::RouteTask { .. } => ResponsePayload::RouteDecision {
+                        decision: RouteDecision {
+                            target: RouteTarget {
+                                provider: routed_provider,
+                                model: Some("routed-model".into()),
+                                effort: None,
+                            },
+                            class: None,
+                            applied_class: None,
+                            class_confidence: None,
+                            phased: false,
+                            reason: "class-map".into(),
+                            backend: None,
+                            eval_latency_ms: None,
+                        },
+                    },
+                    Command::SaveTaskState { sessions, .. } => {
+                        let session = sessions.iter().find(|session| session.id == session_id)?;
+                        assert!(session.auto_route);
+                        assert!(session.route_decision.is_none());
+                        assert_eq!(session.model.as_deref(), Some(expected_model));
+                        ResponsePayload::TaskStateSaved {
+                            sessions: sessions.clone(),
+                        }
+                    }
+                    Command::Start { options } => {
+                        assert_eq!(options.model.as_deref(), Some(expected_model));
+                        ResponsePayload::Started {
+                            supports_steer: false,
+                            supports_user_input_actions: false,
+                        }
+                    }
+                    _ => return None,
+                };
+                Some(ResponseOutcome::Ok { payload })
+            }));
+            let plan = update_app(vcx, &view, |waku, _, _| {
+                waku.probes.insert(
+                    waku_client::DaemonKey::Local,
+                    vec![ProviderProbe {
+                        provider: ProviderKind::Codex,
+                        installed: true,
+                        path: Some("controlled-provider".into()),
+                        models: Vec::new(),
+                        agent_presets: Vec::new(),
+                    }],
+                );
+                waku.route_start_plan_for_session(
+                    &session,
+                    "First prompt".into(),
+                    &project,
+                    project.path.clone(),
+                )
+                .unwrap()
+            });
+            let (started, driver) = plan
+                .route_and_start(
+                    project.path.clone(),
+                    &None,
+                    Some((project.clone(), session)),
+                )
+                .unwrap();
+            assert_eq!(
+                started.decision.target.model.as_deref(),
+                Some(expected_model)
+            );
+            assert_eq!(started.decision.reason, expected_reason);
+            driver.handle.close();
+        }
+    }
+
+    fn model_selection_app(
+        cx: &mut gpui::TestAppContext,
+        skip_drawing: bool,
+    ) -> (
+        parking_lot::MutexGuard<'static, ()>,
+        FakeDaemon,
+        DaemonSupervisor,
+        Entity<Waku>,
+        &'static mut VisualTestContext,
+        Uuid,
+        Uuid,
+    ) {
+        if skip_drawing {
+            cx.skip_drawing();
+        }
+        let (env, directory) = isolated_env();
+        let project = Project::from_path(directory.join("project"));
+        std::fs::create_dir_all(&project.path).unwrap();
+        let mut session = AgentSession::new(project.id, ProviderKind::Claude);
+        let session_id = session.id;
+        session.model = Some("previous-model".into());
+        let daemon = FakeDaemon::start(
+            directory,
+            project.clone(),
+            vec![session],
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor.clone());
+        wait_for(vcx, &view, |waku| {
+            waku.state.sessions.iter().any(|s| s.id == session_id)
+        });
+        // Private tasks have no durable catalog row. The fixture's session
+        // model tracks provider execution; publishing it as saved metadata
+        // would turn an old activation into a spurious user selection.
+        let catalog_project = project.clone();
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            matches!(command, Command::LoadTaskState).then(|| ResponseOutcome::Ok {
+                payload: ResponsePayload::TaskState {
+                    projects: vec![catalog_project.clone()],
+                    sessions: Vec::new(),
+                    default_cwd: catalog_project.path.clone(),
+                    projectless_root: waku_client::projectless::workspace_root(),
+                },
+            })
+        }));
+        let runtime_id = Uuid::new_v4();
+        update_app(vcx, &view, |waku, _, _| {
+            let session = waku.state.session_mut(session_id).unwrap();
+            session.detail_loaded = true;
+            // These command/state checks leave Git checkpoint behavior to its
+            // existing tests; no filesystem dependency controls their schedule.
+            session.incognito = true;
+            session.auto_route = false;
+            waku.state.selected_session = Some(session_id);
+            waku.state.selected_project = Some(project.id);
+            waku.model_picker_target = super::super::model_picker::ModelPickerTarget::Composer;
+            let runtime = attach_runtime(waku, &supervisor, session_id, runtime_id);
+            waku.runtimes.insert(session_id, runtime);
+        });
+        (env, daemon, supervisor, view, vcx, session_id, runtime_id)
+    }
+
+    #[gpui::test]
+    fn delayed_provider_activation_cannot_replace_a_newer_selected_model(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_env, daemon, _supervisor, view, vcx, session_id, runtime_id) =
+            model_selection_app(cx, true);
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.choose_model(
+                ProviderKind::Claude,
+                "selected-model".into(),
+                None,
+                false,
+                window,
+                cx,
+            );
+        });
+        wait_for(vcx, &view, |waku| {
+            waku.runtimes
+                .get(&session_id)
+                .is_some_and(|runtime| runtime.options_in_flight.is_none())
+        });
+        // An activation from the preceding turn can arrive after a newer
+        // selection is accepted for the next turn. It is effective-state
+        // evidence, not a new user choice.
+        daemon.send_event(
+            session_id,
+            runtime_id,
+            1,
+            waku_client::event_to_wire(DriverEvent::ConfigActivated {
+                generation: 1,
+                revision: 1,
+                boundary: waku_protocol::model::ConfigActivationBoundary::NextTurn,
+                provider: Some("claude".into()),
+                model: Some("previous-model".into()),
+                reasoning_effort: None,
+            })
+            .unwrap(),
+        );
+        wait_for(vcx, &view, |waku| {
+            waku.state
+                .sessions
+                .iter()
+                .find(|s| s.id == session_id)
+                .is_some_and(|session| session.config_activation.is_some())
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.submit_submission_for_session(
+                session_id,
+                ComposerSubmission::plain("keep the model I selected".into()),
+                cx,
+            );
+        });
+        wait_for(vcx, &view, |_| {
+            daemon
+                .commands
+                .lock()
+                .iter()
+                .any(|record| record.executed_prompt)
+        });
+        let commands = daemon.commands.lock();
+        let prompt = commands
+            .iter()
+            .find(|record| record.executed_prompt)
+            .unwrap();
+        assert_eq!(
+            prompt.model_at_execution.as_deref(),
+            Some("selected-model"),
+            "a delayed provider activation erased the newer user selection"
+        );
+    }
+
+    #[gpui::test]
+    fn selected_model_precedes_an_immediate_prompt(cx: &mut gpui::TestAppContext) {
+        let (_env, daemon, _supervisor, view, vcx, session_id, _) = model_selection_app(cx, true);
+        update_app(vcx, &view, |waku, window, cx| {
+            let began = Instant::now();
+            waku.choose_model(
+                ProviderKind::Claude,
+                "selected-model".into(),
+                None,
+                false,
+                window,
+                cx,
+            );
+            waku.submit_submission_for_session(
+                session_id,
+                ComposerSubmission::plain("use my selected model".into()),
+                cx,
+            );
+            assert!(began.elapsed() < Duration::from_millis(250));
+            let session = waku
+                .state
+                .sessions
+                .iter()
+                .find(|s| s.id == session_id)
+                .unwrap();
+            assert_eq!(session.model.as_deref(), Some("selected-model"));
+            let queued = session
+                .queued_messages
+                .first()
+                .expect("waiting prompt was not admitted");
+            assert_eq!(
+                queued
+                    .configuration
+                    .as_ref()
+                    .unwrap()
+                    .options
+                    .model
+                    .as_deref(),
+                Some("selected-model")
+            );
+            assert!(
+                !daemon
+                    .commands
+                    .lock()
+                    .iter()
+                    .any(|record| record.executed_prompt)
+            );
+        });
+        wait_for(vcx, &view, |_| {
+            daemon
+                .commands
+                .lock()
+                .iter()
+                .any(|record| record.session_id == session_id && record.executed_prompt)
+        });
+        let commands = daemon.commands.lock();
+        let prompt = commands
+            .iter()
+            .find(|record| record.session_id == session_id && record.executed_prompt)
+            .unwrap();
+        assert_eq!(
+            prompt.model_at_execution.as_deref(),
+            Some("selected-model"),
+            "accepted prompt used stale settings"
+        );
+    }
+
+    #[gpui::test]
+    fn selected_model_survives_ordinary_task_owner_validation(cx: &mut gpui::TestAppContext) {
+        let (_env, daemon, _supervisor, view, vcx, session_id, runtime_id) =
+            model_selection_app(cx, true);
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            matches!(command, Command::AttachSession).then(|| ResponseOutcome::Ok {
+                payload: ResponsePayload::SessionRuntime {
+                    runtime_id: Some(runtime_id),
+                    supports_steer: false,
+                    supports_user_input_actions: false,
+                },
+            })
+        }));
+        let preview_id = update_app(vcx, &view, |waku, window, cx| {
+            waku.state.session_mut(session_id).unwrap().incognito = false;
+            waku.choose_model(ProviderKind::Claude, "selected-model".into(), None, false, window, cx);
+            waku.submit_submission_for_session(
+                session_id,
+                ComposerSubmission::plain("validate the owner and my chosen model".into()),
+                cx,
+            );
+            let preview = waku.pending_transcript_prompts(session_id).next().unwrap();
+            assert_eq!(
+                preview.visible_content(),
+                "validate the owner and my chosen model"
+            );
+            assert!(waku.selected_transcript_row_kinds().ends_with(&[
+                TranscriptRowKind::PendingPrompt(preview.id),
+                TranscriptRowKind::WorkingIndicator,
+            ]));
+            assert!(
+                !daemon
+                    .commands
+                    .lock()
+                    .iter()
+                    .any(|record| record.executed_prompt)
+            );
+            preview.id
+        });
+        wait_for(vcx, &view, |_| {
+            daemon
+                .commands
+                .lock()
+                .iter()
+                .any(|record| record.executed_prompt)
+        });
+        read_app(vcx, &view, |waku| {
+            assert!(waku.pending_transcript_prompts(session_id).next().is_none());
+            let session = waku
+                .state
+                .sessions
+                .iter()
+                .find(|s| s.id == session_id)
+                .unwrap();
+            let user_messages: Vec<_> = session
+                .messages
+                .iter()
+                .filter(|message| message.role == MessageRole::User)
+                .collect();
+            assert_eq!(user_messages.len(), 1);
+            assert_eq!(user_messages[0].id, preview_id);
+        });
+        let commands = daemon.commands.lock();
+        let executions: Vec<_> = commands.iter().filter(|record| record.executed_prompt).collect();
+        assert_eq!(executions.len(), 1);
+        assert_eq!(executions[0].model_at_execution.as_deref(), Some("selected-model"));
+    }
+
+    #[gpui::test]
+    fn queued_follow_up_is_visible_before_daemon_ack(cx: &mut gpui::TestAppContext) {
+        let (_env, daemon, _supervisor, view, vcx, session_id, _) = model_selection_app(cx, true);
+        let message_id = update_app(vcx, &view, |waku, _, cx| {
+            let session = waku.state.session_mut(session_id).unwrap();
+            session.incognito = false;
+            session.begin_turn("active prompt");
+            session.status = SessionStatus::Working;
+            // This test uses a saved task. Keep the daemon's catalog in
+            // sync so a refresh cannot prune the formerly private fixture.
+            daemon.sessions.lock()[0] = session.clone();
+            *daemon.response_hook.lock() = None;
+            assert!(!waku.queued_messages_visible());
+
+            waku.enqueue_follow_up_submission(
+                session_id,
+                ComposerSubmission::plain("this should show immediately".into()),
+                cx,
+            );
+            let session = waku
+                .state
+                .sessions
+                .iter()
+                .find(|s| s.id == session_id)
+                .unwrap();
+            assert!(session.queued_messages.is_empty());
+            assert!(waku.queued_messages_visible());
+            waku.pending_desktop_queue_writes[&session_id][0].id
+        });
+        wait_for(vcx, &view, |waku| {
+            !waku.pending_desktop_queue_writes.contains_key(&session_id)
+        });
+        read_app(vcx, &view, |waku| {
+            let session = waku
+                .state
+                .sessions
+                .iter()
+                .find(|s| s.id == session_id)
+                .unwrap();
+            assert_eq!(session.queued_messages.len(), 1);
+            assert_eq!(session.queued_messages[0].id, message_id);
+            assert!(waku.queued_messages_visible());
+        });
+    }
+
+    #[gpui::test]
+    fn hidden_task_sends_queued_follow_up_after_natural_completion(cx: &mut gpui::TestAppContext) {
+        cx.skip_drawing();
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("project"));
+        std::fs::create_dir_all(&project.path).unwrap();
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.auto_route = false;
+        session.begin_turn("First prompt");
+        session.mark_active_turn_provider_started();
+        session.status = SessionStatus::Working;
+        let session_id = session.id;
+        let follow_up = "Follow-up while away";
+        let mut queued = QueuedMessage::new(follow_up);
+        queued.durable = true;
+        session.queued_messages.push(queued);
+        // The test owns runtime attachment. An idle catalog row keeps the
+        // startup refresh from independently subscribing to the same runtime.
+        let mut catalog_session = session.list_projection();
+        catalog_session.status = SessionStatus::Idle;
+        let daemon = FakeDaemon::start_with_task_views(
+            dir,
+            project.clone(),
+            vec![catalog_session],
+            boss_state(None, Vec::new()),
+            true,
+        );
+        let runtime_id = Uuid::new_v4();
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            matches!(command, Command::AttachSession).then(|| ResponseOutcome::Ok {
+                payload: ResponsePayload::SessionRuntime {
+                    runtime_id: Some(runtime_id),
+                    supports_steer: false,
+                    supports_user_input_actions: false,
+                },
+            })
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor.clone());
+        update_app(vcx, &view, |waku, _, _| {
+            waku.state.projects = vec![project];
+            waku.state.sessions = vec![session.clone()];
+            waku.state.selected_session = None;
+            waku.state.recent_transcript_limit = 0;
+            let mut runtime = attach_runtime(waku, &supervisor, session_id, runtime_id);
+            runtime.detail_visible = Some(true);
+            waku.runtimes.insert(session_id, runtime);
+            assert!(!waku.task_detail_interested(session_id));
+        });
+        wait_for(vcx, &view, |_| {
+            daemon.commands.lock().iter().any(|record| {
+                record.session_id == session_id
+                    && matches!(record.command, Command::SetTaskView { detail: false, .. })
+            })
+        });
+        let mut hidden_session = session.list_projection();
+        hidden_session.turns = session.turns.clone();
+        hidden_session.queued_messages = session.queued_messages.clone();
+        let hidden = waku_protocol::event_to_wire(DriverEvent::TaskViewSnapshot {
+            session: Box::new(hidden_session),
+            detail: false,
+            settle: false,
+        })
+        .unwrap();
+        daemon.send_event(session_id, runtime_id, 1, hidden);
+        wait_for(vcx, &view, |waku| {
+            waku.runtimes[&session_id].detail_visible == Some(false)
+        });
+        assert!(
+            !daemon
+                .commands
+                .lock()
+                .iter()
+                .any(|record| record.executed_prompt),
+            "the follow-up must wait for the current turn to finish"
+        );
+
+        session.finish_active_turn(TurnStatus::Completed);
+        session.status = SessionStatus::Idle;
+        let mut finish = waku_protocol::event_to_wire(DriverEvent::TurnFinished {
+            success: true,
+            summary: None,
+            summary_i18n: None,
+        })
+        .unwrap();
+        finish.payload["taskSnapshot"] = serde_json::to_value(session).unwrap();
+        daemon.send_event(session_id, runtime_id, 2, finish);
+        wait_for(vcx, &view, |_| {
+            daemon.commands.lock().iter().any(|record| {
+                record.session_id == session_id
+                    && record.runtime_id == runtime_id
+                    && record.executed_prompt
+                    && matches!(&record.command, Command::Prompt { prompt, .. }
+                        | Command::PromptWithConfiguration { prompt, .. } if prompt == follow_up)
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn stopped_turn_keeps_follow_ups_until_explicit_steer_finishes(cx: &mut gpui::TestAppContext) {
+        let (_env, daemon, _supervisor, view, vcx, session_id, runtime_id) =
+            model_selection_app(cx, true);
+        let mut parked = QueuedMessage::new("keep this queued");
+        parked.durable = true;
+        let steer = QueuedMessage::new("send this first");
+        let steer_id = steer.id;
+        update_app(vcx, &view, |waku, _, cx| {
+            let session = waku.state.session_mut(session_id).unwrap();
+            session.begin_turn("active prompt");
+            session.mark_active_turn_provider_started();
+            session.status = SessionStatus::Working;
+            assert!(append_queued_steer_preview(session, &steer));
+            session.queued_messages = vec![parked, steer];
+            waku.cancel_session_turn(session_id, cx);
+            assert!(waku.session_is_draining_cancel(session_id));
+        });
+        let finish = || {
+            waku_client::event_to_wire(DriverEvent::TurnFinished {
+                success: true,
+                summary: None,
+                summary_i18n: None,
+            })
+            .unwrap()
+        };
+        daemon.send_event(session_id, runtime_id, 1, finish());
+        wait_for(vcx, &view, |waku| {
+            !waku.session_is_draining_cancel(session_id)
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.drain_queued_message(session_id, cx);
+            let session = waku.state.session_mut(session_id).unwrap();
+            assert_eq!(
+                session.turns.last().unwrap().status,
+                TurnStatus::Interrupted
+            );
+            assert_eq!(session.queued_messages.len(), 2);
+            assert!(session.messages.iter().all(|message| message.id != steer_id));
+            assert_eq!(session.status, SessionStatus::Idle);
+            waku.steer_queued_message(session_id, steer_id, cx);
+        });
+        let sent_count = || {
+            daemon
+                .commands
+                .lock()
+                .iter()
+                .filter(|record| record.executed_prompt)
+                .count()
+        };
+        wait_for(vcx, &view, |waku| {
+            sent_count() == 1
+                && waku.state.sessions.iter().any(|session| {
+                    session.id == session_id
+                        && session
+                            .messages
+                            .iter()
+                            .any(|message| message.content == "send this first")
+                        && session.queued_messages.len() == 1
+                })
+        });
+        daemon.send_event(session_id, runtime_id, 2, finish());
+        wait_for(vcx, &view, |waku| {
+            sent_count() == 2
+                && waku.state.sessions.iter().any(|session| {
+                    session.id == session_id
+                        && session
+                            .messages
+                            .iter()
+                            .any(|message| message.content == "keep this queued")
+                        && session.queued_messages.is_empty()
+                })
+        });
+    }
+
+    #[gpui::test]
+    fn empty_enter_resumes_a_stopped_turn_before_queued_follow_ups(cx: &mut gpui::TestAppContext) {
+        let (_env, daemon, _supervisor, view, vcx, session_id, runtime_id) =
+            model_selection_app(cx, false);
+        update_app(vcx, &view, |waku, window, cx| {
+            crate::input::init(cx);
+            let session = waku.state.session_mut(session_id).unwrap();
+            session.begin_turn("active prompt");
+            session.mark_active_turn_provider_started();
+            session.status = SessionStatus::Working;
+            session.queued_messages.push(QueuedMessage::new("follow up"));
+            waku.cancel_session_turn(session_id, cx);
+            waku.refocus_composer(window, cx);
+        });
+        vcx.simulate_keystrokes("enter");
+        let finish = || {
+            waku_client::event_to_wire(DriverEvent::TurnFinished {
+                success: true,
+                summary: None,
+                summary_i18n: None,
+            })
+            .unwrap()
+        };
+        daemon.send_event(session_id, runtime_id, 1, finish());
+        let sent_prompts = || {
+            daemon
+                .commands_for(session_id)
+                .into_iter()
+                .filter_map(|command| match command {
+                    Command::Prompt { prompt, hidden, .. }
+                    | Command::PromptWithConfiguration { prompt, hidden, .. } => {
+                        Some((prompt, hidden))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        wait_for(vcx, &view, |_| !sent_prompts().is_empty());
+        assert_eq!(sent_prompts(), [(CONTINUE_PROMPT.into(), true)]);
+        read_app(vcx, &view, |waku| {
+            let session = &waku.state.sessions[0];
+            assert_eq!(session.queued_messages.len(), 1);
+            assert_eq!(session.queued_messages[0].content, "follow up");
+        });
+        daemon.send_event(session_id, runtime_id, 2, finish());
+        wait_for(vcx, &view, |_| sent_prompts().len() == 2);
+        assert_eq!(sent_prompts()[1], ("follow up".into(), false));
+    }
+
+    #[gpui::test]
+    fn queued_prompts_keep_the_configuration_selected_for_each(cx: &mut gpui::TestAppContext) {
+        let (_env, daemon, _supervisor, view, vcx, session_id, runtime_id) =
+            model_selection_app(cx, true);
+        update_app(vcx, &view, |waku, window, cx| {
+            for (model, prompt) in [
+                ("first-model", "first prompt"),
+                ("latest-model", "second prompt"),
+            ] {
+                waku.choose_model(ProviderKind::Claude, model.into(), None, false, window, cx);
+                waku.submit_submission_for_session(
+                    session_id,
+                    ComposerSubmission::plain(prompt.into()),
+                    cx,
+                );
+            }
+            let session = waku
+                .state
+                .sessions
+                .iter()
+                .find(|s| s.id == session_id)
+                .unwrap();
+            let models: Vec<_> = session
+                .queued_messages
+                .iter()
+                .map(|q| {
+                    q.configuration
+                        .as_ref()
+                        .unwrap()
+                        .options
+                        .model
+                        .as_deref()
+                        .unwrap()
+                })
+                .collect();
+            assert_eq!(models, ["first-model", "latest-model"]);
+        });
+        wait_for(vcx, &view, |_| {
+            daemon
+                .commands
+                .lock()
+                .iter()
+                .filter(|record| record.executed_prompt)
+                .count()
+                == 1
+        });
+        daemon.send_event(
+            session_id,
+            runtime_id,
+            1,
+            waku_client::event_to_wire(DriverEvent::TurnStarted).unwrap(),
+        );
+        wait_for(vcx, &view, |waku| {
+            waku.state
+                .sessions
+                .iter()
+                .find(|s| s.id == session_id)
+                .unwrap()
+                .turns
+                .last()
+                .unwrap()
+                .provider_turn_started
+        });
+        daemon.send_event(
+            session_id,
+            runtime_id,
+            2,
+            waku_client::event_to_wire(DriverEvent::TurnFinished {
+                success: true,
+                summary: None,
+                summary_i18n: None,
+            })
+            .unwrap(),
+        );
+        wait_for(vcx, &view, |_| {
+            daemon
+                .commands
+                .lock()
+                .iter()
+                .filter(|record| record.executed_prompt)
+                .count()
+                == 2
+        });
+        let commands = daemon.commands.lock();
+        let executions: Vec<_> = commands
+            .iter()
+            .filter(|record| record.executed_prompt)
+            .map(|record| record.model_at_execution.as_deref().unwrap())
+            .collect();
+        assert_eq!(executions, ["first-model", "latest-model"]);
+        assert_eq!(
+            daemon
+                .sessions
+                .lock()
+                .iter()
+                .find(|s| s.id == session_id)
+                .unwrap()
+                .model
+                .as_deref(),
+            Some("latest-model")
+        );
+    }
+
+    #[gpui::test]
+    fn rejected_prompt_configuration_fails_without_stale_execution(cx: &mut gpui::TestAppContext) {
+        let (_env, daemon, _supervisor, view, vcx, session_id, _) = model_selection_app(cx, true);
+        daemon
+            .reject_configured_prompts
+            .store(true, Ordering::Release);
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.choose_model(
+                ProviderKind::Claude,
+                "selected-model".into(),
+                None,
+                false,
+                window,
+                cx,
+            );
+            waku.submit_submission_for_session(
+                session_id,
+                ComposerSubmission::plain("retain my prompt".into()),
+                cx,
+            );
+            waku.choose_model(ProviderKind::Claude, "latest-model".into(), None, false, window, cx);
+        });
+        wait_for(vcx, &view, |waku| {
+            waku.state
+                .sessions
+                .iter()
+                .find(|s| s.id == session_id)
+                .unwrap()
+                .turns
+                .last()
+                .is_some_and(|turn| turn.status == TurnStatus::Failed)
+        });
+        read_app(vcx, &view, |waku| {
+            let session = waku
+                .state
+                .sessions
+                .iter()
+                .find(|s| s.id == session_id)
+                .unwrap();
+            assert_eq!(session.model.as_deref(), Some("latest-model"));
+            assert!(
+                session
+                    .messages
+                    .iter()
+                    .any(|m| m.role == MessageRole::User && m.content == "retain my prompt")
+            );
+            assert!(
+                session
+                    .messages
+                    .iter()
+                    .any(|m| m.content.contains("fixture rejected the selected settings"))
+            );
+        });
+        assert!(
+            !daemon
+                .commands
+                .lock()
+                .iter()
+                .any(|record| record.executed_prompt),
+            "a rejected configuration ran a stale prompt"
+        );
+        let configured = daemon
+            .commands_for(session_id)
+            .into_iter()
+            .filter(|command| matches!(command, Command::PromptWithConfiguration { .. }))
+            .count();
+        assert_eq!(configured, 1, "a refused prompt was retried automatically");
+    }
+    #[gpui::test(iterations = 30)]
+    fn rapid_model_changes_preserve_the_latest_selection(cx: &mut gpui::TestAppContext) {
+        cx.skip_drawing();
+        let (_env, directory) = isolated_env();
+        let project = Project::from_path(directory.join("project"));
+        std::fs::create_dir_all(&project.path).unwrap();
+        let mut session = AgentSession::new(project.id, ProviderKind::Claude);
+        let session_id = session.id;
+        session.model = Some("previous-model".into());
+        session.detail_loaded = true;
+        let daemon = FakeDaemon::start(
+            directory,
+            project,
+            vec![session],
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor.clone());
+        wait_for(vcx, &view, |waku| {
+            waku.state.sessions.iter().any(|s| s.id == session_id)
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            let runtime = attach_runtime(waku, &supervisor, session_id, Uuid::new_v4());
+            waku.runtimes.insert(session_id, runtime);
+            let began = Instant::now();
+            for model in ["middle-model", "latest-model"] {
+                waku.state.session_mut(session_id).unwrap().model = Some(model.into());
+                waku.apply_session_options_with_rush_resume(session_id, None, cx);
+            }
+            assert!(began.elapsed() < Duration::from_millis(250));
+            assert_eq!(
+                waku.state
+                    .sessions
+                    .iter()
+                    .find(|s| s.id == session_id)
+                    .unwrap()
+                    .model
+                    .as_deref(),
+                Some("latest-model")
+            );
+        });
+        wait_for(vcx, &view, |_| {
+            daemon
+                .commands_for(session_id)
+                .iter()
+                .filter(|command| matches!(command, Command::ApplyOptions { .. }))
+                .count()
+                == 2
+        });
+        // This same-connection reply is a read-loop barrier after both updates.
+        // It observes their completed server state without waiting for a model
+        // value that would hide an obsolete final configuration.
+        supervisor
+            .client()
+            .request(Uuid::nil(), Uuid::nil(), Command::GetDaemonStats)
+            .unwrap();
+        let order: Vec<_> = daemon
+            .commands_for(session_id)
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::ApplyOptions { options } => options.model,
+                _ => None,
+            })
+            .collect();
+        eprintln!("model-update wire order={order:?}");
+        let sessions = daemon.sessions.lock();
+        assert_eq!(
+            sessions
+                .iter()
+                .find(|s| s.id == session_id)
+                .unwrap()
+                .model
+                .as_deref(),
+            Some("latest-model"),
+            "an obsolete update changed the runtime after the latest selection"
+        );
+    }
+
+    #[gpui::test]
+    fn rushed_sidebar_group_updates_when_rush_is_toggled(cx: &mut gpui::TestAppContext) {
+        use super::super::sidebar::SidebarGroup;
+
+        let (_env, _daemon, _supervisor, view, vcx, session_id, _) = model_selection_app(cx, true);
+        update_app(vcx, &view, |waku, _, cx| {
+            let session = waku.state.session_mut(session_id).unwrap();
+            session.begin_turn("Rushed task");
+            session.pinned_at = Some(unix_time());
+            session.service_tier = Some("fast".into());
+
+            let mut pinned = AgentSession::new(session.project_id, ProviderKind::Claude);
+            pinned.begin_turn("Pinned task");
+            pinned.pinned_at = Some(unix_time());
+            waku.state.sessions.push(pinned);
+
+            let row = SidebarRow::Session(session_id);
+            let rushed_header = SidebarRow::Header(SidebarGroup::Rushed);
+            let pinned_header = SidebarRow::Header(SidebarGroup::Pinned);
+            for grouping in [
+                crate::persistence::SidebarGrouping::Date,
+                crate::persistence::SidebarGrouping::Project,
+            ] {
+                waku.state.sidebar_grouping = grouping;
+                let rows = waku.sidebar_rows_cached();
+                assert!(!rows.contains(&rushed_header));
+                assert!(rows.contains(&row));
+
+                waku.toggle_rush(session_id, cx);
+                let rows = waku.sidebar_rows_cached();
+                let rushed = rows
+                    .iter()
+                    .position(|entry| *entry == rushed_header)
+                    .unwrap();
+                let pinned = rows
+                    .iter()
+                    .position(|entry| *entry == pinned_header)
+                    .unwrap();
+                assert_eq!(rows[rushed + 1], row);
+                assert_eq!(pinned, rushed + 3);
+                assert_eq!(rows.iter().filter(|entry| **entry == row).count(), 1);
+
+                waku.toggle_rush(session_id, cx);
+                let rows = waku.sidebar_rows_cached();
+                assert!(!rows.contains(&rushed_header));
+                let pinned = rows
+                    .iter()
+                    .position(|entry| *entry == pinned_header)
+                    .unwrap();
+                assert!(rows[pinned + 1..pinned + 3].contains(&row));
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn rush_task_width_ignores_the_covered_right_panel(cx: &mut gpui::TestAppContext) {
+        let (_env, _daemon, view, vcx, _supervisor, _ids) = two_employee_app(cx);
+        for window_width in [1280.0, 720.0] {
+            vcx.simulate_resize(size(px(window_width), px(800.0)));
+            update_app(vcx, &view, |waku, window, _| {
+                waku.sidebar_rendered_width = 252.0;
+                waku.right_panel_rendered_width = 0.0;
+                let closed_width = waku.rush_task_width(window);
+                assert_eq!(closed_width, window_width - 252.0);
+                for panel_width in [280.0, 420.0] {
+                    waku.right_panel_rendered_width = panel_width;
+                    assert_eq!(waku.rush_task_width(window), closed_width);
+                }
+
+                waku.sidebar_rendered_width = 0.0;
+                let max_width = window_width - 72.0 - f32::from(crate::theme::hairline()) * 2.0;
+                assert_eq!(waku.rush_task_width(window), max_width);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn daemon_recovery_keeps_transcript_bounds_and_only_surfaces_outages(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use waku_client::DaemonStatus;
+
+        let (_env, _daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.state.selected_project = Some(ids.project.id);
+            waku.state.selected_session = Some(ids.first);
+            waku.reset_visible_state();
+            waku.reset_transcript_rows(waku.transcript_row_count());
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let bounds = vcx.debug_bounds("task-transcript").unwrap();
+        for (status, reconnect, restart) in [
+            (DaemonStatus::Recovering, false, false),
+            (DaemonStatus::Unreachable, true, false),
+            (DaemonStatus::Degraded, true, true),
+            (DaemonStatus::Connected, false, false),
+        ] {
+            update_app(vcx, &view, |waku, _, cx| {
+                waku.local_daemon_status = status;
+                cx.notify();
+            });
+            vcx.run_until_parked();
+            assert_eq!(
+                vcx.debug_bounds("task-transcript"),
+                Some(bounds),
+                "{status:?}"
+            );
+            assert_eq!(vcx.debug_bounds("daemon-reconnect").is_some(), reconnect);
+            assert_eq!(vcx.debug_bounds("daemon-restart").is_some(), restart);
+        }
+    }
+
+    #[gpui::test]
+    fn rush_task_page_answers_the_foreground_task_and_restores_the_covered_draft(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_env, daemon, view, vcx, supervisor, ids) = two_employee_app(cx);
+        let focus = update_app(vcx, &view, |waku, window, cx| {
+            waku.state.selected_project = Some(ids.project.id);
+            waku.state.selected_session = Some(ids.first);
+            let task = waku.state.session_mut(ids.first).unwrap();
+            task.messages[0].content = "A line from the covered task.\n".repeat(150);
+            let message_id = task.messages[0].id;
+            waku.reset_visible_state();
+            waku.expanded_user_messages.insert(message_id);
+            waku.reset_transcript_rows(waku.transcript_row_count());
+            let focus = waku.composer_focus(cx);
+            window.focus(&focus, cx);
+            waku.composer
+                .update(cx, |input, cx| input.set_content("Covered draft", cx));
+            // Exercise attention on an already-fast running turn. Toggling
+            // Rush must not first interrupt it to change its service tier.
+            let rushed = waku.state.session_mut(ids.second).unwrap();
+            rushed.service_tier = Some("fast".into());
+            waku.toggle_rush(ids.second, cx);
+            assert!(waku.session_is_rushed(ids.second));
+            // An event for the selected task must not surface later either.
+            waku.state.selected_session = Some(ids.second);
+            waku.queue_rush_attention(ids.second);
+            waku.state.selected_session = Some(ids.first);
+            waku.show_pending_rush(window, cx);
+            assert!(waku.big_picture.rush_session_id().is_none());
+            // A queued event is also discarded if its task becomes selected.
+            waku.queue_rush_attention(ids.second);
+            waku.state.selected_session = Some(ids.second);
+            waku.show_pending_rush(window, cx);
+            assert!(waku.big_picture.rush_session_id().is_none());
+            waku.state.selected_session = Some(ids.first);
+            focus
+        });
+        vcx.run_until_parked();
+        let normal_width = vcx.debug_bounds("task-transcript").unwrap().size.width;
+        let (offset, max_width) = update_app(vcx, &view, |waku, window, cx| {
+            let offset = ListOffset {
+                item_ix: 0,
+                offset_in_item: px(4.0),
+            };
+            waku.scroll_to_transcript_landing(TranscriptLanding::Position(offset), cx);
+            (
+                offset,
+                window.viewport_size().width - px(72.0) - crate::theme::hairline() * 2.0,
+            )
+        });
+        update_app(vcx, &view, |waku, window, cx| {
+            let rushed = waku.state.session_mut(ids.second).unwrap();
+            if rushed.active_turn_id().is_none() {
+                rushed.begin_turn("Request approval for the rushed task");
+            }
+            rushed.status = SessionStatus::Working;
+            let mut runtime = attach_runtime(waku, &supervisor, ids.second, ids.second_runtime);
+            let PendingPermission {
+                request_id,
+                title,
+                title_i18n,
+                detail,
+                detail_i18n,
+                options,
+            } = pending_permission("req-rush");
+            assert!(waku.handle_driver_event(
+                ids.second,
+                &mut runtime,
+                crate::model::DriverEvent::Permission {
+                    request_id,
+                    title,
+                    title_i18n,
+                    detail,
+                    detail_i18n,
+                    options,
+                },
+                true,
+                cx,
+            ));
+            assert!(runtime.pending_permission.is_some(), "the running turn accepted the ask");
+            waku.runtimes.insert(ids.second, runtime);
+            waku.show_pending_rush(window, cx);
+            assert_eq!(waku.big_picture.rush_session_id(), Some(ids.second));
+        });
+        let approval = selector(format!("permission-option-{}-req-rush-allow", ids.second));
+        assert!(card_painted(vcx, approval));
+        let modal_transcript = vcx.debug_bounds("task-transcript").unwrap();
+        assert!((modal_transcript.size.width - normal_width.min(max_width)).abs() <= px(1.0));
+        update_app(vcx, &view, |waku, _, cx| {
+            assert_eq!(waku.state.selected_session, Some(ids.first));
+            assert_eq!(waku.transcript_session_id(), Some(ids.second));
+            assert!(waku.composer.read(cx).content(cx).is_empty());
+            waku.composer
+                .update(cx, |input, cx| input.set_content("Rush draft", cx));
+        });
+        click(vcx, approval);
+        wait_for(vcx, &view, |_| {
+            daemon.wire_responses(ids.second).iter().any(|command| {
+                matches!(
+                    command,
+                    Command::Respond { request_id, option_id }
+                        if request_id == "req-rush" && option_id == "allow"
+                )
+            })
+        });
+        assert!(daemon.wire_responses(ids.first).is_empty());
+        vcx.simulate_keystrokes("escape");
+        update_app(vcx, &view, |waku, window, cx| {
+            assert!(waku.big_picture.rush_session_id().is_none());
+            assert_eq!(waku.transcript_session_id(), Some(ids.first));
+            assert_eq!(waku.composer.read(cx).content(cx), "Covered draft");
+            let restored = waku.active_transcript_rows().logical_scroll_top();
+            assert_eq!(restored.item_ix, offset.item_ix);
+            assert_eq!(restored.offset_in_item, offset.offset_in_item);
+            assert_eq!(window.focused(cx), Some(focus));
+            assert_eq!(
+                waku.composer_drafts
+                    .get(crate::persistence::ComposerDraftKey::Session(ids.second))
+                    .map(|draft| draft.text.as_str()),
+                Some("Rush draft"),
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn rush_waits_for_queued_prompts_and_active_goals(cx: &mut gpui::TestAppContext) {
+        let (_env, _daemon, view, vcx, supervisor, ids) = two_employee_app(cx);
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.state.selected_session = Some(ids.first);
+            waku.state.session_mut(ids.second).unwrap().service_tier = Some("fast".into());
+            waku.toggle_rush(ids.second, cx);
+            let mut runtime = attach_runtime(waku, &supervisor, ids.second, ids.second_runtime);
+            for step in 0..3 {
+                let session = waku.state.session_mut(ids.second).unwrap();
+                if session.active_turn_id().is_none() {
+                    session.begin_turn("Work");
+                }
+                session.status = SessionStatus::Working;
+                session.queued_messages.clear();
+                session.thread_goal = None;
+                if step == 0 {
+                    session.queued_messages.push(QueuedMessage::new("Follow up"));
+                } else if step == 1 {
+                    session.thread_goal = Some(crate::model::ThreadGoal {
+                        objective: "Finish the work".into(),
+                        status: crate::model::ThreadGoalStatus::Active,
+                        managed_since_message: None,
+                        managed_id: None,
+                        managed_last_turn: None,
+                        token_budget: None,
+                        tokens_used: 0,
+                        time_used_seconds: 0,
+                    });
+                }
+                assert!(waku.handle_driver_event(
+                    ids.second,
+                    &mut runtime,
+                    crate::model::DriverEvent::TurnFinished {
+                        success: true,
+                        summary: None,
+                        summary_i18n: None,
+                    },
+                    true,
+                    cx,
+                ));
+                waku.show_pending_rush(window, cx);
+                assert_eq!(waku.big_picture.rush_session_id(), (step == 2).then_some(ids.second));
+            }
+        });
+    }
+
+    /// Two employees pinned atop the boss transcript: each card's click
+    /// resolves its own session's request on its own runtime — the same
+    /// named request id on a sibling is never touched.
+    #[gpui::test]
+    fn supervisor_card_answers_the_employee_session_it_names(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.runtimes.get_mut(&ids.first).unwrap().pending_permission =
+                Some(pending_permission("req-shared"));
+            waku.runtimes.get_mut(&ids.second).unwrap().pending_permission =
+                Some(pending_permission("req-shared"));
+            cx.notify();
+        });
+        // The roster resolves the supervisor chat and each employee's
+        // pending ask builds exactly one card before paint is involved.
+        let built = update_app(vcx, &view, |waku, window, cx| {
+            assert_eq!(waku.resolve_boss_chat_session(ids.boss), ids.boss);
+            assert!(matches!(
+                waku.main_screen(false),
+                super::super::render::MainScreen::Session
+            ));
+            waku.render_employee_requests(window, cx).len()
+        });
+        assert_eq!(built, 2);
+        assert!(
+            card_painted(vcx, "transcript-top-strip"),
+            "the pinned strip itself should paint when cards exist"
+        );
+        assert!(card_painted(
+            vcx,
+            selector(format!("permission-option-{}-req-shared-allow", ids.first))
+        ));
+        assert!(card_painted(
+            vcx,
+            selector(format!("permission-option-{}-req-shared-allow", ids.second))
+        ));
+        click(
+            vcx,
+            selector(format!("permission-option-{}-req-shared-allow", ids.first)),
+        );
+        wait_for(vcx, &view, |_| {
+            daemon.wire_responses(ids.first).iter().any(|command| matches!(
+                command,
+                Command::Respond { request_id, option_id }
+                    if request_id == "req-shared" && option_id == "allow"
+            ))
+        });
+        // The response rode the employee's runtime, not the selected boss
+        // session's — the recorded envelope proves the routing.
+        assert!(daemon.commands.lock().iter().any(|recorded| {
+            recorded.session_id == ids.first
+                && recorded.runtime_id == ids.first_runtime
+                && matches!(
+                    recorded.command,
+                    Command::Respond { ref request_id, .. } if request_id == "req-shared"
+                )
+        }));
+        assert!(daemon.wire_responses(ids.second).is_empty());
+        read_app(vcx, &view, |waku| {
+            assert!(waku.runtimes[&ids.first].pending_permission.is_none());
+            assert_eq!(
+                waku.runtimes[&ids.second]
+                    .pending_permission
+                    .as_ref()
+                    .map(|pending| pending.request_id.as_str()),
+                Some("req-shared")
+            );
+        });
+        // The settled card drops off the supervisor transcript while the
+        // sibling's identical ask still renders.
+        assert!(!card_painted(
+            vcx,
+            selector(format!("permission-option-{}-req-shared-allow", ids.first))
+        ));
+        assert!(card_painted(
+            vcx,
+            selector(format!("permission-option-{}-req-shared-allow", ids.second))
+        ));
+        // The second employee's own task surface resolves the same way —
+        // open it and click the sibling card's Deny.
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.state.selected_session = Some(ids.second);
+            cx.notify();
+        });
+        click(
+            vcx,
+            selector(format!("permission-option-{}-req-shared-deny", ids.second)),
+        );
+        wait_for(vcx, &view, |_| {
+            daemon.wire_responses(ids.second).iter().any(|command| matches!(
+                command,
+                Command::Respond { request_id, option_id }
+                    if request_id == "req-shared" && option_id == "deny"
+            ))
+        });
+    }
+
+    /// A card rendered for a request that settled or was superseded
+    /// between paint and click answers nothing, and duplicate answers
+    /// settle nothing twice.
+    #[gpui::test]
+    fn stale_and_duplicate_card_answers_settle_nothing(cx: &mut gpui::TestAppContext) {
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        update_app(vcx, &view, |waku, _, cx| {
+            let runtime = waku.runtimes.get_mut(&ids.first).unwrap();
+            runtime.pending_permission = Some(pending_permission("req-stale"));
+            cx.notify();
+        });
+        assert!(card_painted(
+            vcx,
+            selector(format!("permission-option-{}-req-stale-allow", ids.first))
+        ));
+        // A newer request lands before the click — the painted button
+        // still names the old request id and must not authorize it.
+        update_app(vcx, &view, |waku, _, _| {
+            waku.runtimes.get_mut(&ids.first).unwrap().pending_permission =
+                Some(pending_permission("req-current"));
+        });
+        let bounds = vcx
+            .debug_bounds(selector(format!(
+                "permission-option-{}-req-stale-allow",
+                ids.first
+            )))
+            .expect("the stale card is still painted");
+        vcx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(daemon.wire_responses(ids.first).is_empty());
+        read_app(vcx, &view, |waku| {
+            assert_eq!(
+                waku.runtimes[&ids.first]
+                    .pending_permission
+                    .as_ref()
+                    .map(|pending| pending.request_id.as_str()),
+                Some("req-current")
+            );
+        });
+        // Stale ids across every card kind settle nothing either.
+        update_app(vcx, &view, |waku, _, cx| {
+            let runtime = waku.runtimes.get_mut(&ids.first).unwrap();
+            runtime.pending_daemon_request = Some(pending_permission("agent-rename-live"));
+            runtime.pending_user_input = Some(PendingUserInput::new(
+                "ask-live".into(),
+                vec![UserInputQuestion {
+                    id: "q1".into(),
+                    header: "H".into(),
+                    question: "Pick".into(),
+                    options: vec![UserInputOption {
+                        label: "A".into(),
+                        description: None,
+                    }],
+                    multi_select: false,
+                }],
+            ));
+            waku.respond_daemon_request(ids.first, "agent-rename-stale".into(), "deny".into(), cx);
+            waku.select_user_input_option(ids.first, "ask-stale".into(), "A".into(), cx);
+            waku.advance_user_input(ids.first, "ask-stale".into(), cx);
+            waku.dismiss_user_input(ids.first, "ask-stale".into(), cx);
+            waku.clarify_user_input(ids.first, "ask-stale".into(), cx);
+            // Another session's request id never answers this session.
+            waku.respond_permission(ids.second, "req-current".into(), "allow".into(), cx);
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(daemon.wire_responses(ids.second).is_empty());
+        read_app(vcx, &view, |waku| {
+            let runtime = &waku.runtimes[&ids.first];
+            assert!(runtime.pending_daemon_request.is_some());
+            assert!(runtime.pending_user_input.is_some());
+            assert!(runtime.pending_permission.is_some());
+        });
+        // A real answer lands once; a duplicate resolves nothing twice.
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.respond_permission(ids.first, "req-current".into(), "allow".into(), cx);
+            waku.respond_permission(ids.first, "req-current".into(), "allow".into(), cx);
+        });
+        wait_for(vcx, &view, |_| {
+            !daemon.wire_responses(ids.first).is_empty()
+        });
+        let responds = daemon
+            .commands_for(ids.first)
+            .iter()
+            .filter(|command| matches!(command, Command::Respond { .. }))
+            .count();
+        assert_eq!(responds, 1);
+    }
+
+    /// Employee question cards keep selections and typed custom answers on
+    /// the employee they belong to, and submit the full answer set to the
+    /// employee's runtime when the last question advances.
+    #[gpui::test]
+    fn employee_question_card_answers_stay_on_the_employee(cx: &mut gpui::TestAppContext) {
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let questions = |request: &str| {
+            PendingUserInput::new(
+                request.into(),
+                vec![
+                    UserInputQuestion {
+                        id: "q1".into(),
+                        header: "H1".into(),
+                        question: "First?".into(),
+                        options: vec![UserInputOption {
+                            label: "A".into(),
+                            description: None,
+                        }],
+                        multi_select: false,
+                    },
+                    UserInputQuestion {
+                        id: "q2".into(),
+                        header: "H2".into(),
+                        question: "Second?".into(),
+                        options: Vec::new(),
+                        multi_select: false,
+                    },
+                ],
+            )
+        };
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.runtimes.get_mut(&ids.first).unwrap().pending_user_input =
+                Some(questions("ask-first"));
+            waku.runtimes.get_mut(&ids.second).unwrap().pending_user_input =
+                Some(questions("ask-second"));
+            cx.notify();
+        });
+        // Each employee card mounts its own answer field.
+        assert!(card_painted(
+            vcx,
+            selector(format!("user-input-option-{}-ask-first-0-0", ids.first))
+        ));
+        click(
+            vcx,
+            selector(format!("user-input-option-{}-ask-first-0-0", ids.first)),
+        );
+        click(
+            vcx,
+            selector(format!("user-input-continue-{}-ask-first-0", ids.first)),
+        );
+        // Type a custom answer into the employee card's own field — not
+        // the shared input the selected session's card would edit.
+        let input = read_app(vcx, &view, |waku| {
+            waku.employee_input_answers
+                .get(&ids.first)
+                .cloned()
+                .expect("the employee card mounted its answer field")
+        });
+        vcx.update(|window, app| {
+            let focus = input.read(app).focus_handle(app);
+            window.focus(&focus, app);
+        });
+        vcx.simulate_input("custom answer");
+        vcx.run_until_parked();
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.submit_user_input_custom_answer(ids.first, "custom answer".into(), cx);
+        });
+        wait_for(vcx, &view, |_| {
+            daemon
+                .wire_responses(ids.first)
+                .iter()
+                .any(|command| matches!(command, Command::RespondUserInput { .. }))
+        });
+        let answers = daemon
+            .commands_for(ids.first)
+            .iter()
+            .find_map(|command| match command {
+                Command::RespondUserInput { request_id, answers }
+                    if request_id == "ask-first" =>
+                {
+                    Some(answers.clone())
+                }
+                _ => None,
+            })
+            .expect("the employee's answers reached the daemon");
+        assert_eq!(
+            answers,
+            vec![
+                UserInputAnswer {
+                    question_id: "q1".into(),
+                    answers: vec!["A".into()]
+                },
+                UserInputAnswer {
+                    question_id: "q2".into(),
+                    answers: vec!["custom answer".into()]
+                },
+            ]
+        );
+        read_app(vcx, &view, |waku| {
+            assert!(waku.runtimes[&ids.first].pending_user_input.is_none());
+            let second = waku.runtimes[&ids.second]
+                .pending_user_input
+                .as_ref()
+                .unwrap();
+            assert!(second.selections.is_empty());
+            assert!(second.custom_answers.is_empty());
+            assert_eq!(second.question_index, 0);
+            assert!(daemon.wire_responses(ids.second).is_empty());
+        });
+    }
+
+    /// Daemon-owned asks surface on the supervisor transcript too, and
+    /// replayed pending asks repopulate a freshly attached runtime — the
+    /// reconnect path — while a settle for a different request clears
+    /// nothing and a matching one drops the card everywhere.
+    #[gpui::test]
+    fn daemon_requests_and_pending_state_replay_on_reconnect(cx: &mut gpui::TestAppContext) {
+        let (_env, daemon, view, vcx, supervisor, ids) = two_employee_app(cx);
+        // Hydrate the employee so provider asks pass the turn gate.
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.ensure_session_loaded(ids.first, cx);
+        });
+        wait_for(vcx, &view, |waku| {
+            waku.state
+                .sessions
+                .iter()
+                .any(|session| session.id == ids.first && session.detail_loaded)
+        });
+        daemon.send_event(
+            ids.first,
+            ids.first_runtime,
+            1,
+            waku_client::WireDriverEvent::new(
+                "permission",
+                serde_json::json!({
+                    "requestId": "agent-rename-req",
+                    "title": "Rename session?",
+                    "detail": "rename to worker-1",
+                    "options": [
+                        {"id": "allow", "label": "Allow", "allow": true},
+                        {"id": "deny", "label": "Deny", "allow": false}
+                    ]
+                }),
+            ),
+        );
+        wait_for(vcx, &view, |waku| {
+            waku
+                .runtimes
+                .get(&ids.first)
+                .is_some_and(|runtime| runtime.pending_daemon_request.is_some())
+        });
+        // The daemon ask builds a supervisor card for the employee, and the
+        // respond path the card's button invokes lands on its runtime.
+        let built = update_app(vcx, &view, |waku, window, cx| {
+            waku.render_employee_requests(window, cx).len()
+        });
+        assert_eq!(built, 1);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.respond_daemon_request(
+                ids.first,
+                "agent-rename-req".into(),
+                "allow".into(),
+                cx,
+            );
+        });
+        wait_for(vcx, &view, |_| {
+            daemon.wire_responses(ids.first).iter().any(|command| {
+                matches!(
+                    command,
+                    Command::Respond { request_id, option_id }
+                        if request_id == "agent-rename-req" && option_id == "allow"
+                )
+            })
+        });
+        // Reconnect: a fresh runtime attach starts empty, and the daemon's
+        // replayed asks repopulate it. A settle naming a different request
+        // clears nothing; one naming a live ask drops its card.
+        let new_runtime = Uuid::new_v4();
+        update_app(vcx, &view, |waku, _, _| {
+            let runtime = attach_runtime(waku, &supervisor, ids.first, new_runtime);
+            waku.runtimes.insert(ids.first, runtime);
+        });
+        daemon.send_event(
+            ids.first,
+            new_runtime,
+            1,
+            waku_client::WireDriverEvent::new(
+                "permission",
+                serde_json::json!({
+                    "requestId": "req-replayed",
+                    "title": "Allow?",
+                    "detail": "replayed ask",
+                    "options": [
+                        {"id": "allow", "label": "Allow", "allow": true},
+                        {"id": "deny", "label": "Deny", "allow": false}
+                    ]
+                }),
+            ),
+        );
+        daemon.send_event(
+            ids.first,
+            new_runtime,
+            2,
+            waku_client::WireDriverEvent::new(
+                "userInputRequested",
+                serde_json::json!({
+                    "requestId": "ask-replayed",
+                    "questions": [{
+                        "id": "q1",
+                        "header": "H",
+                        "question": "Pick",
+                        "options": [{"label": "A"}]
+                    }]
+                }),
+            ),
+        );
+        daemon.send_event(
+            ids.first,
+            new_runtime,
+            3,
+            waku_client::WireDriverEvent::new(
+                "requestSettled",
+                serde_json::json!({ "requestId": "req-never-pending" }),
+            ),
+        );
+        wait_for(vcx, &view, |waku| {
+            waku.runtimes.get(&ids.first).is_some_and(|runtime| {
+                runtime.pending_permission.is_some() && runtime.pending_user_input.is_some()
+            })
+        });
+        // Questions outrank permissions for the card's primary lane.
+        assert!(card_painted(
+            vcx,
+            selector(format!("user-input-option-{}-ask-replayed-0-0", ids.first))
+        ));
+        daemon.send_event(
+            ids.first,
+            new_runtime,
+            4,
+            waku_client::WireDriverEvent::new(
+                "requestSettled",
+                serde_json::json!({ "requestId": "req-replayed" }),
+            ),
+        );
+        wait_for(vcx, &view, |waku| {
+            waku.runtimes
+                .get(&ids.first)
+                .is_some_and(|runtime| runtime.pending_permission.is_none())
+        });
+        // The settle drops the supervisor card too — a live user-input ask
+        // stays up until its own answer or settle.
+        assert!(!card_painted(
+            vcx,
+            selector(format!("permission-option-{}-req-replayed-allow", ids.first))
+        ));
+        assert!(card_painted(
+            vcx,
+            selector(format!("user-input-option-{}-ask-replayed-0-0", ids.first))
+        ));
+    }
+
+    /// The encoded computer-use approval surfaces on the supervisor card
+    /// too — its decision rides the named employee's runtime, never the
+    /// boss session's.
+    #[gpui::test]
+    fn computer_approval_card_answers_the_employee_it_names(cx: &mut gpui::TestAppContext) {
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku
+                .runtimes
+                .get_mut(&ids.first)
+                .unwrap()
+                .pending_computer_approval = Some(crate::computer_use::PendingComputerApproval {
+                request: crate::computer_use::ComputerToolRequest {
+                    call_id: "call-1".into(),
+                    tool: "use".into(),
+                    arguments: serde_json::json!({"action": "click"}),
+                },
+                target: crate::computer_use::ComputerTarget {
+                    window_id: 1,
+                    bundle_id: "com.example.app".into(),
+                    team_id: None,
+                    app_name: "Example".into(),
+                    window_title: "Window".into(),
+                    width: 100,
+                    height: 100,
+                },
+                sensitive: false,
+            });
+            cx.notify();
+        });
+        assert!(card_painted(
+            vcx,
+            selector(format!("computer-option-{}-call-1-task", ids.first))
+        ));
+        click(
+            vcx,
+            selector(format!("computer-option-{}-call-1-task", ids.first)),
+        );
+        wait_for(vcx, &view, |_| {
+            daemon
+                .commands_for(ids.first)
+                .iter()
+                .any(|command| matches!(
+                    command,
+                    Command::RunComputerTool { request } if request.call_id == "call-1"
+                ))
+        });
+        read_app(vcx, &view, |waku| {
+            assert!(waku.runtimes[&ids.first]
+                .pending_computer_approval
+                .is_none());
+            assert!(daemon
+                .commands_for(ids.second)
+                .iter()
+                .all(|command| !matches!(command, Command::RunComputerTool { .. })));
+        });
+    }
 }

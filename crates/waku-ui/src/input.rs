@@ -1,3 +1,4 @@
+use crate::clipboard::{ChipContent, ClipboardAtom};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -66,6 +67,8 @@ actions!(
         Redo,
         Enter,
         Newline,
+        IndentBullet,
+        OutdentBullet,
         SubmitSteer,
         Clear,
     ]
@@ -111,6 +114,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-shift-z", Redo, Some("TextInput")),
         KeyBinding::new("enter", Enter, Some("TextInput")),
         KeyBinding::new("shift-enter", Newline, Some("TextInput")),
+        KeyBinding::new("tab", IndentBullet, Some(COMPOSER_ENTER_CONTEXT)),
+        KeyBinding::new("shift-tab", OutdentBullet, Some(COMPOSER_ENTER_CONTEXT)),
         // Native field editors take ctrl-enter and alt-enter as a literal line
         // break where Enter itself would submit.
         KeyBinding::new("ctrl-enter", Newline, Some("TextInput")),
@@ -239,7 +244,8 @@ impl Global for ActiveComposerEnterSwap {}
 /// operand, where it only inspects contexts *below* `Composer` — the menu's
 /// context sits above it, the negation never sees it, and this binding
 /// shadows the popup's `enter` → `ConfirmEntry`.
-const COMPOSER_ENTER_CONTEXT: &str = "(Composer > TextInput) && !ComposerAutocomplete";
+const COMPOSER_ENTER_CONTEXT: &str =
+    "(Composer > TextInput) && !ComposerAutocomplete && !DraftPicker";
 
 /// Publish the composer Enter mode and rebind the pair. Later registrations
 /// outrank earlier ones in the keymap, so each call appends whichever pair
@@ -369,6 +375,8 @@ struct EditRecord {
     /// An IME composition still underway, amended in place as the marked
     /// text changes so the whole entry undoes as one step.
     composing: bool,
+    atoms_before: Option<Arc<Vec<(usize, ClipboardAtom)>>>,
+    atoms_after: Option<Arc<Vec<(usize, ClipboardAtom)>>>,
 }
 
 #[derive(Default)]
@@ -436,6 +444,8 @@ impl EditHistory {
             edited_at: now,
             sealed: false,
             composing: false,
+            atoms_before: None,
+            atoms_after: None,
         });
     }
 
@@ -475,6 +485,8 @@ impl EditHistory {
             edited_at: now,
             sealed: false,
             composing: true,
+            atoms_before: None,
+            atoms_after: None,
         });
     }
 
@@ -635,6 +647,11 @@ pub struct MediaPaste(pub Vec<ClipboardEntry>);
 #[derive(Clone)]
 pub struct CollapsedPaste(pub String);
 
+/// The field inserted a paste that its owner marked for submission.
+struct PasteSubmit;
+
+type PasteSubmitParser = Box<dyn for<'a> Fn(&'a str) -> Option<&'a str>>;
+
 /// Byte-level splice report emitted whenever `content` changes, ahead of
 /// [`InputEvent::Edited`], so an owner anchoring state to text offsets — the
 /// composer's inline atoms — can remap it without diffing the whole
@@ -644,6 +661,9 @@ pub struct CollapsedPaste(pub String);
 pub struct ContentSplice {
     pub removed: Range<usize>,
     pub inserted: usize,
+    /// Typed atoms replacing this splice, relative to the inserted text.
+    /// `Some`, including an empty list, also restores atom identity on undo.
+    pub pasted_atoms: Option<Vec<(usize, ClipboardAtom)>>,
 }
 
 /// The sentinel an inline atom leaves in the field — the interlinear
@@ -696,6 +716,7 @@ pub fn atom_ref_icon(kind: waku_protocol::model::AtomRefKind) -> &'static str {
         AtomRefKind::MemoryBucket => "icons/database.svg",
         AtomRefKind::Automation => "icons/automations.svg",
         AtomRefKind::MemoryFile => "icons/brain.svg",
+        AtomRefKind::Skill => "icons/sparkle.svg",
     }
 }
 
@@ -718,6 +739,10 @@ pub struct InlineAtom {
     /// Optional preview, prepared by the owner and shown over the painted label.
     pub tooltip: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyView>>,
     pub label: SharedString,
+    /// Clipboard replacement for chips whose display label hides their content.
+    pub copy_text: Option<SharedString>,
+    /// Typed payload restored when pasted into another composer.
+    pub clipboard_atom: Option<ClipboardAtom>,
     pub icon: Option<&'static str>,
     pub avatar: Option<Arc<gpui::RenderImage>>,
 }
@@ -921,10 +946,12 @@ pub struct TextInput {
     /// Large text pastes surface as [`CollapsedPaste`] instead of splicing
     /// into the field.
     accepts_collapsed_paste: bool,
+    paste_submit_text: Option<PasteSubmitParser>,
     /// One atom per [`INLINE_ATOM_MARKER`] in content order — what each
     /// marker substitutes to in the painted text. The owner keeps it in step
     /// with its atom list; a marker beyond the list paints as nothing.
     inline_atoms: Vec<InlineAtom>,
+    history_atoms: Arc<Vec<(usize, ClipboardAtom)>>,
     /// Escape clears the field when it has content; an empty field lets the
     /// keystroke fall through to the surface's own escape.
     clear_on_escape: bool,
@@ -1042,7 +1069,9 @@ impl TextInput {
             line_height: 22.0,
             accepts_media_paste: false,
             accepts_collapsed_paste: false,
+            paste_submit_text: None,
             inline_atoms: Vec::new(),
+            history_atoms: Arc::default(),
             clear_on_escape: false,
             select_all_on_focus_click: false,
             focus_click_select_all: false,
@@ -1326,7 +1355,23 @@ impl TextInput {
                 atom
             })
             .collect();
+        self.history_atoms = Arc::new(
+            self.content
+                .match_indices(INLINE_ATOM_MARKER)
+                .zip(&self.inline_atoms)
+                .filter_map(|((offset, _), atom)| {
+                    atom.clipboard_atom.clone().map(|atom| (offset, atom))
+                })
+                .collect(),
+        );
+        if let Some(record) = self.history.undo.last_mut() {
+            record.atoms_after = Some(self.history_atoms.clone());
+        }
         cx.notify();
+    }
+
+    fn clipboard_atoms(&self) -> Arc<Vec<(usize, ClipboardAtom)>> {
+        self.history_atoms.clone()
     }
 
     /// Each [`INLINE_ATOM_MARKER`]'s content position paired with its atom
@@ -1491,6 +1536,16 @@ impl TextInput {
     /// autocompletion insert: unlike [`EntityInputHandler::replace_text_in_range`]
     /// it takes byte offsets and no window, so an action handler can call it.
     pub fn replace_range(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        self.replace_range_with_atoms(range, text, Vec::new(), cx);
+    }
+
+    fn replace_range_with_atoms(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        pasted_atoms: Vec<(usize, ClipboardAtom)>,
+        cx: &mut Context<Self>,
+    ) {
         if self.read_only {
             return;
         }
@@ -1504,7 +1559,23 @@ impl TextInput {
         // A discrete undo step: picking a completion or replacing a match
         // must not coalesce with the typing around it.
         self.history.seal();
-        self.record_edit_history(&range, text, false);
+        if !pasted_atoms.is_empty() && self.content[range.clone()] == *text {
+            self.history.redo.clear();
+            self.history.push(EditRecord {
+                start: range.start,
+                old: text.to_owned(),
+                new: text.to_owned(),
+                selection_before: self.selected_range.clone(),
+                selection_reversed_before: self.selection_reversed,
+                edited_at: Instant::now(),
+                sealed: true,
+                composing: false,
+                atoms_before: Some(self.clipboard_atoms()),
+                atoms_after: None,
+            });
+        } else {
+            self.record_edit_history(&range, text, false);
+        }
         let content: SharedString =
             (self.content[..range.start].to_owned() + text + &self.content[range.end..]).into();
         let changed = self.content != content;
@@ -1523,6 +1594,7 @@ impl TextInput {
         cx.emit(ContentSplice {
             removed: range,
             inserted: text.len(),
+            pasted_atoms: Some(pasted_atoms).filter(|atoms| !atoms.is_empty()),
         });
         cx.emit(InputEvent::Edited);
         cx.notify();
@@ -1753,12 +1825,14 @@ impl TextInput {
         if changed {
             self.clear_content_overlays();
             self.history = EditHistory::default();
+            self.history_atoms = Arc::default();
         }
         self.pause_blink_cursor(cx);
         if changed {
             cx.emit(ContentSplice {
                 removed,
                 inserted: 0,
+                pasted_atoms: None,
             });
             cx.emit(InputEvent::Edited);
         }
@@ -1781,6 +1855,7 @@ impl TextInput {
         if changed {
             self.clear_content_overlays();
             self.history = EditHistory::default();
+            self.history_atoms = Arc::default();
         }
         self.refresh_highlight();
         self.pause_blink_cursor(cx);
@@ -1788,6 +1863,7 @@ impl TextInput {
             cx.emit(ContentSplice {
                 removed,
                 inserted: self.content.len(),
+                pasted_atoms: None,
             });
             cx.emit(InputEvent::Edited);
         }
@@ -2484,6 +2560,58 @@ impl TextInput {
         self.insert_newline(window, cx);
     }
 
+    fn indent_bullet(&mut self, _: &IndentBullet, _: &mut Window, cx: &mut Context<Self>) {
+        self.change_bullet_indent(false, cx);
+    }
+
+    fn outdent_bullet(&mut self, _: &OutdentBullet, _: &mut Window, cx: &mut Context<Self>) {
+        self.change_bullet_indent(true, cx);
+    }
+
+    fn change_bullet_indent(&mut self, outdent: bool, cx: &mut Context<Self>) {
+        if self.read_only || !self.list_continuation || !self.selected_range.is_empty() {
+            cx.propagate();
+            return;
+        }
+        let start = self.hard_line_start();
+        let line = &self.content[start..self.hard_line_end()];
+        let Some(item) = highlight::list_item(line).filter(|item| item.number.is_none()) else {
+            cx.propagate();
+            return;
+        };
+        // A preceding bullet supplies the parent when nesting. Stop at the
+        // start of this list, allowing indented continuation text in between.
+        let has_previous = self.content[..start]
+            .lines()
+            .rev()
+            .find(|line| {
+                line.trim().is_empty()
+                    || highlight::list_item(line).is_some()
+                    || !line.starts_with(' ')
+            })
+            .and_then(highlight::list_item)
+            .is_some_and(|previous| previous.number.is_none());
+        if !has_previous {
+            // Consume the key: propagating would insert a literal tab in
+            // the field, changing the first bullet's text or indentation.
+            return;
+        }
+
+        let caret = self.cursor_offset();
+        if outdent {
+            let removed = item.indent.min(2);
+            if removed == 0 {
+                return;
+            }
+            self.replace_range(start..start + removed, "", cx);
+            let caret = caret.saturating_sub(removed).max(start);
+            self.select_range(caret..caret, cx);
+        } else {
+            self.replace_range(start..start, "  ", cx);
+            self.select_range(caret + 2..caret + 2, cx);
+        }
+    }
+
     /// A `\n` at the caret — or, with
     /// [`list_continuation`](Self::list_continuation), the next Markdown list
     /// item when the caret's line is one. What counts as a marker is the
@@ -2587,28 +2715,66 @@ impl TextInput {
         let Some(clipboard) = cx.read_from_clipboard() else {
             return;
         };
+        self.paste_clipboard_item(&clipboard, cx);
+    }
+
+    pub fn paste_clipboard_item(&mut self, clipboard: &ClipboardItem, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         if self.accepts_media_paste
-            && let Some(entries) = media_paste_entries(&clipboard)
+            && let Some(entries) = media_paste_entries(clipboard)
         {
             cx.emit(MediaPaste(entries));
+            return;
+        }
+        if self.accepts_collapsed_paste
+            && let Some(content) = ChipContent::from_clipboard(clipboard)
+        {
+            let submit_text = self
+                .paste_submit_text
+                .as_ref()
+                .and_then(|parse| parse(&content.text));
+            let text = submit_text.unwrap_or(&content.text);
+            if submit_text != Some("") {
+                self.replace_range_with_atoms(self.selected_range(), text, content.atoms, cx);
+            }
+            if submit_text.is_some() {
+                cx.emit(PasteSubmit);
+            }
             return;
         }
         let Some(text) = clipboard.text() else {
             return;
         };
-        let text = pasted_text_for_mode(self.mode, &text);
+        let submit_text = self
+            .paste_submit_text
+            .as_ref()
+            .and_then(|parse| parse(&text));
+        if submit_text == Some("") {
+            cx.emit(PasteSubmit);
+            return;
+        }
+        let submit = submit_text.is_some();
+        let text = submit_text.unwrap_or(&text);
+        let text = pasted_text_for_mode(self.mode, text);
         // A paste is its own undo step, never part of the typing around it —
         // the native NSTextView boundary, stricter than Zed's time grouping.
         self.history.seal();
         // Inside a Markdown blockquote the paste continues the quote — each
         // pasted line after the first opens with the caret line's `>` run.
         let text = self.quote_continued(&text).unwrap_or(text);
-        if self.accepts_collapsed_paste && collapsible_paste(self.mode, &text) {
+        // A marked paste must be part of the draft before the submit event,
+        // including when normal paste would stage a text attachment.
+        if !submit && self.accepts_collapsed_paste && collapsible_paste(self.mode, &text) {
             cx.emit(CollapsedPaste(text));
             return;
         }
         self.replace_committed(None, &text, false, cx);
         self.history.seal();
+        if submit {
+            cx.emit(PasteSubmit);
+        }
     }
 
     /// A multi-line paste landing inside a Markdown blockquote continues the
@@ -2646,8 +2812,7 @@ impl TextInput {
     }
 
     /// `content[range]` with each [`INLINE_ATOM_MARKER`] swapped for its
-    /// label — what a copy of text holding an atom should carry to the
-    /// clipboard.
+    /// clipboard representation, falling back to the painted label.
     fn export_text(&self, range: &Range<usize>) -> String {
         let slice = &self.content[range.clone()];
         if !slice.contains(INLINE_ATOM_MARKER) {
@@ -2661,18 +2826,41 @@ impl TextInput {
         let marker_len = INLINE_ATOM_MARKER.len_utf8();
         let mut out = String::with_capacity(slice.len());
         let mut rest = slice;
-        // The clipboard keeps the atom's label, not its icon slot — the
-        // painted slot only exists to carry the chip's icon.
+        // Copy hidden content when supplied, without the painted icon slot.
         let mut atoms = self.inline_atoms.iter().skip(offset);
         while let Some(index) = rest.find(INLINE_ATOM_MARKER) {
             out.push_str(&rest[..index]);
             if let Some(atom) = atoms.next() {
-                out.push_str(&atom.label);
+                out.push_str(atom.copy_text.as_ref().unwrap_or(&atom.label));
             }
             rest = &rest[index + marker_len..];
         }
         out.push_str(rest);
         out
+    }
+
+    fn clipboard_item(&self, range: &Range<usize>) -> ClipboardItem {
+        let mut content = ChipContent::default();
+        let mut position = range.start;
+        for (offset, atom) in self
+            .content
+            .match_indices(INLINE_ATOM_MARKER)
+            .zip(&self.inline_atoms)
+            .filter_map(|((offset, _), atom)| (range.contains(&offset)).then_some((offset, atom)))
+        {
+            content.text.push_str(&self.content[position..offset]);
+            if let Some(atom) = &atom.clipboard_atom {
+                content.atoms.push((content.text.len(), atom.clone()));
+                content.text.push(INLINE_ATOM_MARKER);
+            } else {
+                content
+                    .text
+                    .push_str(atom.copy_text.as_ref().unwrap_or(&atom.label));
+            }
+            position = offset + INLINE_ATOM_MARKER.len_utf8();
+        }
+        content.text.push_str(&self.content[position..range.end]);
+        content.clipboard_item(self.export_text(range))
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -2688,17 +2876,13 @@ impl TextInput {
             cx.propagate();
             return;
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(
-            self.export_text(&self.selected_range.clone()),
-        ));
+        cx.write_to_clipboard(self.clipboard_item(&self.selected_range));
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
             if !self.masked {
-                cx.write_to_clipboard(ClipboardItem::new_string(
-                    self.export_text(&self.selected_range.clone()),
-                ));
+                cx.write_to_clipboard(self.clipboard_item(&self.selected_range));
             }
             // Like paste, a cut never coalesces with surrounding deletions.
             self.history.seal();
@@ -2774,6 +2958,7 @@ impl TextInput {
             cx.emit(ContentSplice {
                 removed: range,
                 inserted: new_text.len(),
+                pasted_atoms: None,
             });
             cx.emit(InputEvent::Edited);
         }
@@ -2784,6 +2969,7 @@ impl TextInput {
     /// splices amend the open composition step, everything else records —
     /// and possibly coalesces — normally.
     fn record_edit_history(&mut self, range: &Range<usize>, new_text: &str, composing: bool) {
+        let atoms = self.clipboard_atoms();
         if composing {
             self.history.record_composition(
                 &self.content,
@@ -2803,6 +2989,9 @@ impl TextInput {
                 Instant::now(),
             );
         }
+        if let Some(record) = self.history.undo.last_mut() {
+            record.atoms_before.get_or_insert(atoms);
+        }
     }
 
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
@@ -2818,7 +3007,12 @@ impl TextInput {
             cx.propagate();
             return;
         };
-        self.apply_history_step(content, selection, selection_reversed, cx);
+        let atoms = self
+            .history
+            .redo
+            .last()
+            .and_then(|record| record.atoms_before.clone());
+        self.apply_history_step(content, selection, selection_reversed, atoms, cx);
     }
 
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
@@ -2829,7 +3023,12 @@ impl TextInput {
         else {
             return;
         };
-        self.apply_history_step(content, selection, selection_reversed, cx);
+        let atoms = self
+            .history
+            .undo
+            .last()
+            .and_then(|record| record.atoms_after.clone());
+        self.apply_history_step(content, selection, selection_reversed, atoms, cx);
     }
 
     fn apply_history_step(
@@ -2837,6 +3036,7 @@ impl TextInput {
         content: String,
         selection: Range<usize>,
         selection_reversed: bool,
+        atoms: Option<Arc<Vec<(usize, ClipboardAtom)>>>,
         cx: &mut Context<Self>,
     ) {
         let removed = 0..self.content.len();
@@ -2854,6 +3054,7 @@ impl TextInput {
         cx.emit(ContentSplice {
             removed,
             inserted: self.content.len(),
+            pasted_atoms: atoms.map(|atoms| (*atoms).clone()),
         });
         cx.emit(InputEvent::Edited);
         cx.notify();
@@ -3112,6 +3313,7 @@ fn word_range_at(content: &str, offset: usize) -> Range<usize> {
 impl EventEmitter<InputEvent> for TextInput {}
 impl EventEmitter<MediaPaste> for TextInput {}
 impl EventEmitter<CollapsedPaste> for TextInput {}
+impl EventEmitter<PasteSubmit> for TextInput {}
 impl EventEmitter<ContentSplice> for TextInput {}
 
 impl EntityInputHandler for TextInput {
@@ -3211,6 +3413,7 @@ impl EntityInputHandler for TextInput {
             cx.emit(ContentSplice {
                 removed: range,
                 inserted: new_text.len(),
+                pasted_atoms: None,
             });
             cx.emit(InputEvent::Edited);
         }
@@ -3799,14 +4002,6 @@ fn push_text_run_boundary(text: &str, boundaries: &mut Vec<usize>, offset: usize
     }
 }
 
-impl IntoElement for InputElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for InputElement {
     type RequestLayoutState = InputLayoutState;
     type PrepaintState = PrepaintState;
@@ -4273,6 +4468,8 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::enter))
             .on_action(cx.listener(Self::newline))
+            .on_action(cx.listener(Self::indent_bullet))
+            .on_action(cx.listener(Self::outdent_bullet))
             .on_action(cx.listener(Self::submit_steer))
             .on_action(cx.listener(Self::clear_field))
             .when(!self.read_only, |field| {
@@ -4463,6 +4660,9 @@ pub struct ComposerAttachmentPaste(pub Vec<ClipboardEntry>);
 #[derive(Clone)]
 pub struct ComposerTextPaste(pub String);
 
+/// The owner should submit the current draft after a marked paste.
+pub struct ComposerPasteSubmit;
+
 /// Byte-level splice report, re-emitted from the embedded field's
 /// [`ContentSplice`]. The owner remaps its inline-atom markers through it.
 #[derive(Clone)]
@@ -4477,6 +4677,7 @@ pub struct ComposerSplice(pub ContentSplice);
 /// owns only the prompt policy on top.
 pub struct ComposerInput {
     input: Entity<TextInput>,
+    read_only: bool,
     /// Clone of the embedded field's handle, so `focus()` needs no `cx`.
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -4503,6 +4704,9 @@ impl ComposerInput {
         let _subscriptions = vec![
             cx.subscribe(&input, |composer, _, event: &InputEvent, cx| match event {
                 InputEvent::Submit(raw) => {
+                    if composer.read_only {
+                        return;
+                    }
                     // Whether Enter has something to send — text, staged
                     // attachments, transcript annotations — is the owner's
                     // call; the field just reports the keystroke and clears
@@ -4529,12 +4733,16 @@ impl ComposerInput {
             cx.subscribe(&input, |_, _, event: &CollapsedPaste, cx| {
                 cx.emit(ComposerTextPaste(event.0.clone()));
             }),
+            cx.subscribe(&input, |_, _, _: &PasteSubmit, cx| {
+                cx.emit(ComposerPasteSubmit);
+            }),
             cx.subscribe(&input, |_, _, event: &ContentSplice, cx| {
                 cx.emit(ComposerSplice(event.clone()));
             }),
         ];
         Self {
             input,
+            read_only: false,
             focus_handle,
             _subscriptions,
         }
@@ -4548,6 +4756,19 @@ impl ComposerInput {
         self
     }
 
+    /// Keep the draft selectable while preventing editing and submission.
+    pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        if self.read_only == read_only {
+            return;
+        }
+        self.read_only = read_only;
+        self.input.update(cx, |input, cx| {
+            input.set_read_only(read_only);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
     /// Opt the embedded field into [`CollapsedPaste`] and re-emit it as
     /// [`ComposerTextPaste`]. Only surfaces that stage the blocks should
     /// enable it — an unheard event drops the paste entirely.
@@ -4555,6 +4776,17 @@ impl ComposerInput {
         self.input
             .update(cx, |input, _| input.set_collapsed_paste(true));
         self
+    }
+
+    /// Recognize a submit marker and paste the prefix returned by `parse`.
+    pub fn set_paste_submit_parser(
+        &mut self,
+        parse: Option<impl for<'a> Fn(&'a str) -> Option<&'a str> + 'static>,
+        cx: &mut Context<Self>,
+    ) {
+        self.input.update(cx, |input, _| {
+            input.paste_submit_text = parse.map(|parse| Box::new(parse) as PasteSubmitParser);
+        });
     }
 
     /// Splice an [`INLINE_ATOM_MARKER`] over the current selection, inline:
@@ -4598,6 +4830,11 @@ impl ComposerInput {
         self.input
             .update(cx, |input, cx| input.replace_range(range, &text, cx));
         marker
+    }
+
+    pub fn paste_clipboard_item(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) {
+        self.input
+            .update(cx, |input, cx| input.paste_clipboard_item(item, cx));
     }
 
     /// Forwarded [`TextInput::set_inline_atoms`] — the owner pushes its
@@ -4727,10 +4964,12 @@ impl Focusable for ComposerInput {
 impl EventEmitter<ComposerEvent> for ComposerInput {}
 impl EventEmitter<ComposerAttachmentPaste> for ComposerInput {}
 impl EventEmitter<ComposerTextPaste> for ComposerInput {}
+impl EventEmitter<ComposerPasteSubmit> for ComposerInput {}
 impl EventEmitter<ComposerSplice> for ComposerInput {}
 
 #[cfg(test)]
 mod tests {
+    use crate::clipboard::ClipboardAtom;
     use std::cell::RefCell;
     use std::path::PathBuf;
     use std::rc::Rc;
@@ -4878,6 +5117,59 @@ mod tests {
     }
 
     #[gpui::test]
+    fn copying_and_cutting_paste_chips_preserves_hidden_text(cx: &mut TestAppContext) {
+        use super::{INLINE_ATOM_MARKER as A, InlineAtom};
+        cx.update(super::init);
+        let (harness, cx) = cx.add_window_view(|window, cx| InputHarness {
+            input: cx.new(|cx| {
+                let mut input = TextInput::new(window, cx).multi_line();
+                input.set_content(format!("before {A} between {A} after"), cx);
+                input.set_inline_atoms(
+                    ["first\n\n> nested", "second"]
+                        .into_iter()
+                        .map(|text| InlineAtom {
+                            label: "Pasted text".into(),
+                            clipboard_atom: Some(ClipboardAtom::PastedText {
+                                text: text.to_owned(),
+                                category: None,
+                            }),
+                            copy_text: Some(
+                                waku_protocol::model::pasted_text_blockquote(text).into(),
+                            ),
+                            icon: Some(super::ATOM_PASTED_ICON),
+                            avatar: None,
+                            tooltip: None,
+                        })
+                        .collect(),
+                    cx,
+                );
+                input
+            }),
+            width: px(400.),
+        });
+        let input = cx.read_entity(&harness, |harness, _| harness.input.clone());
+        cx.update(|window, cx| input.update(cx, |input, cx| {
+            input.selected_range = 0..input.content.len();
+            input.copy(&super::Copy, window, cx);
+            assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(),
+                "before \n\n> **Pasted text**\n>\n> first\n> \n> > nested\n\n between \n\n> **Pasted text**\n>\n> second\n\n after");
+            let copied = crate::clipboard::ChipContent::from_clipboard(&cx.read_from_clipboard().unwrap()).unwrap();
+            assert_eq!(copied.text, format!("before {A} between {A} after"));
+            assert_eq!(copied.atoms.len(), 2);
+            // Selecting only the second chip must use its own payload.
+            let start = input.content.rfind(A).unwrap();
+            input.selected_range = start..start + A.len_utf8();
+            input.cut(&super::Cut, window, cx);
+            assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(),
+                "\n\n> **Pasted text**\n>\n> second\n\n");
+            let copied = crate::clipboard::ChipContent::from_clipboard(&cx.read_from_clipboard().unwrap()).unwrap();
+            assert_eq!(copied.text, A.to_string());
+            assert_eq!(copied.atoms, vec![(0, ClipboardAtom::PastedText { text: "second".into(), category: None })]);
+            assert_eq!(input.content, format!("before {A} between  after"));
+        }));
+    }
+
+    #[gpui::test]
     fn inline_atoms_translate_layout_indices(cx: &mut TestAppContext) {
         use super::{ATOM_SESSION_ICON, INLINE_ATOM_MARKER as A, InlineAtom};
         cx.update(super::init);
@@ -4889,6 +5181,8 @@ mod tests {
                 input.set_inline_atoms(
                     vec![InlineAtom {
                         label: "Big refactor".into(),
+                        copy_text: None,
+                        clipboard_atom: None,
                         icon: Some(ATOM_SESSION_ICON),
                         avatar: None,
                         tooltip: None,
@@ -4947,6 +5241,8 @@ mod tests {
                 input.set_inline_atoms(
                     vec![InlineAtom {
                         label: "pasted text".into(),
+                        copy_text: None,
+                        clipboard_atom: None,
                         icon: Some(ATOM_PASTED_ICON),
                         avatar: None,
                         tooltip: Some(Rc::new(move |window, cx| {
@@ -5237,6 +5533,87 @@ mod tests {
             assert_eq!(input.content(), "hello\n world");
             assert_eq!(input.cursor(), 6);
         });
+    }
+
+    #[gpui::test]
+    fn tab_indents_a_later_bullet_and_shift_tab_restores_it(cx: &mut TestAppContext) {
+        let (composer, cx) = setup_composer(cx);
+        for marker in ["-", "*", "+", "- [x]"] {
+            let original = format!("{marker} first\n{marker} café");
+            composer.update(cx, |composer, cx| {
+                composer.set_content(original.clone(), cx)
+            });
+
+            cx.simulate_keystrokes("tab");
+            cx.read_entity(&composer, |composer, cx| {
+                assert_eq!(
+                    composer.content(cx),
+                    format!("{marker} first\n  {marker} café")
+                );
+                assert_eq!(composer.cursor(cx), original.len() + 2);
+            });
+
+            cx.simulate_keystrokes("shift-tab");
+            cx.read_entity(&composer, |composer, cx| {
+                assert_eq!(composer.content(cx), original);
+                assert_eq!(composer.cursor(cx), original.len());
+            });
+
+            cx.simulate_keystrokes("secondary-z");
+            cx.read_entity(&composer, |composer, cx| {
+                assert_eq!(
+                    composer.content(cx),
+                    format!("{marker} first\n  {marker} café")
+                );
+            });
+            cx.simulate_keystrokes("secondary-z");
+            cx.read_entity(&composer, |composer, cx| {
+                assert_eq!(composer.content(cx), original)
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn tab_targets_the_carets_bullet(cx: &mut TestAppContext) {
+        let (composer, cx) = setup_composer(cx);
+        let text = "- first\n- second\n- third";
+        composer.update(cx, |composer, cx| {
+            composer.set_content(text, cx);
+            composer
+                .input
+                .update(cx, |input, cx| input.select_range(3..3, cx));
+        });
+        cx.simulate_keystrokes("tab");
+        cx.read_entity(&composer, |composer, cx| {
+            assert_eq!(composer.content(cx), text)
+        });
+
+        cx.update(|window, cx| window.focus(&composer.read(cx).focus(), cx));
+        composer.update(cx, |composer, cx| {
+            composer
+                .input
+                .update(cx, |input, cx| input.select_range(12..12, cx));
+        });
+        cx.simulate_keystrokes("tab");
+        cx.read_entity(&composer, |composer, cx| {
+            assert_eq!(composer.content(cx), "- first\n  - second\n- third");
+            assert_eq!(composer.cursor(cx), 14);
+        });
+    }
+
+    #[gpui::test]
+    fn tab_leaves_the_first_bullet_unchanged(cx: &mut TestAppContext) {
+        let (composer, cx) = setup_composer(cx);
+        for text in ["- first", "  - first", "- old\n\n- first", "text\n- first"] {
+            for key in ["tab", "shift-tab"] {
+                composer.update(cx, |composer, cx| composer.set_content(text, cx));
+                cx.update(|window, cx| window.focus(&composer.read(cx).focus(), cx));
+                cx.simulate_keystrokes(key);
+                cx.read_entity(&composer, |composer, cx| {
+                    assert_eq!(composer.content(cx), text)
+                });
+            }
+        }
     }
 
     #[gpui::test]
@@ -5886,7 +6263,7 @@ mod tests {
     #[test]
     fn image_and_file_first_clipboards_become_attachments() {
         let image = Image {
-            format: ImageFormat::Png,
+            format: ImageFormat::PNG,
             bytes: vec![1, 2, 3],
             id: 7,
         };
@@ -5915,7 +6292,7 @@ mod tests {
             entries: vec![
                 ClipboardEntry::from("keep this text".to_owned()),
                 ClipboardEntry::Image(Image {
-                    format: ImageFormat::Png,
+                    format: ImageFormat::PNG,
                     bytes: vec![1, 2, 3],
                     id: 8,
                 }),

@@ -203,6 +203,99 @@ pub struct Evaluation {
     pub provider_metadata: Option<Value>,
 }
 
+/// The settled-turn ending classification, shared between the app's status
+/// markers and daemon-side settle hooks so the same turn reads identically
+/// whichever surface evaluates it.
+pub const TURN_ENDING_QUESTION: &str = "ending";
+/// The bare fallback bucket on the ending question.
+pub const TURN_ENDING_OTHER: &str = "other";
+/// The information-only ending: the prompt asked for information and the
+/// response delivered it without making changes.
+pub const TURN_ENDING_ANSWERED: &str = "answered";
+/// The bar `answered` must clear — the existing status-marker threshold.
+pub const TURN_ENDING_ANSWERED_THRESHOLD: f64 = 0.60;
+
+pub const ENDING_COMPLETE: &str = "The prompt asked for a change or action, the work was carried \
+    out end to end, and the final response reports it done — judge the ask \
+    as the `prompt` plus any `priorPrompts` still in play. An ask satisfied \
+    entirely by information is `answered`; a reported 'no work needed' is \
+    `nothing-to-do`; a declined or redirected ask is `pushed-back`.";
+pub const ENDING_ANSWERED: &str = "The prompt asked for information — a question, an explanation, \
+    or an investigation — and the response delivers that answer, findings, \
+    or analysis without making changes. If the prompt also requested work \
+    that was carried out, choose `complete` instead. If the response mainly \
+    endorses a concrete proposal from the user for the assistant to carry out, \
+    or restates the request and waits for confirmation to do the work, choose \
+    `aligned`.";
+pub const ENDING_NOTHING_TO_DO: &str = "The prompt asked for work, but the assistant investigated and \
+    reported that none was needed — the request was already satisfied, the \
+    problem does not reproduce, or there is nothing to change.";
+pub const ENDING_PUSHED_BACK: &str = "The assistant declined the request as asked or redirected it — \
+    refused, disputed the premise, or recommended a different approach — \
+    without asking the user anything. If it asked for approval, a decision, \
+    or details first, choose `awaiting-input`.";
+pub const ENDING_AWAITING_INPUT: &str = "The requested work remains unfinished because the assistant \
+    asks the user for a go-ahead, a decision, missing details, or an action \
+    only the user can take before continuing. A rhetorical question after \
+    completed work does not count. Choose `aligned` when the assistant mainly \
+    confirms its understanding of the request or endorses a concrete proposal \
+    from the user, with only a green light needed to start.";
+pub const ENDING_ALIGNED: &str = "The assistant confirms its understanding of the user's request \
+    or clearly endorses a concrete proposal from the user. The assistant can \
+    carry out the agreed work with only a green light, and implementation has \
+    not started. An explicit request for confirmation is optional. For example, \
+    the user asks 'What if we move Archive into the overflow menu?' and the \
+    assistant replies 'I agree. Archive belongs in the overflow menu.' Use \
+    `awaiting-input` if the assistant still needs a decision, missing details, \
+    or separate approval for a specific action. Use `answered` when the reply \
+    primarily delivers requested information. Polite agreement alone does not \
+    establish an actionable proposal.";
+pub const ENDING_PARTIAL: &str = "The turn stopped before the work was finished — cut off by a \
+    context or step limit (`contextUsage` near its `window` is direct \
+    evidence), truncated output, or an explicit promise to continue later.";
+
+/// `(option id, rubric text)` pairs for [`turn_ending_question`], in the
+/// app's status-marker order.
+pub const TURN_ENDING_OPTIONS: &[(&str, &str)] = &[
+    ("complete", ENDING_COMPLETE),
+    (TURN_ENDING_ANSWERED, ENDING_ANSWERED),
+    ("nothing-to-do", ENDING_NOTHING_TO_DO),
+    ("pushed-back", ENDING_PUSHED_BACK),
+    ("awaiting-input", ENDING_AWAITING_INPUT),
+    ("aligned", ENDING_ALIGNED),
+    ("partial", ENDING_PARTIAL),
+];
+
+/// The `ending` Choice question every settled-turn evaluation asks.
+pub fn turn_ending_question() -> EvalQuestion {
+    EvalQuestion::Choice {
+        instructions: "Which best describes how this turn ended? Judge the closing \
+            `response` against the `prompt` and any `priorPrompts` still in play; \
+            `toolSequence`, `toolErrors`, and `filesChanged` carry what the turn \
+            actually did. `answered` is only for asks satisfied entirely by \
+            information. When the assistant carried out the requested work, judge \
+            whether it was `complete` or `partial` even if the response also explains."
+            .to_owned(),
+        criteria: TURN_ENDING_OPTIONS
+            .iter()
+            .map(|(id, text)| (id.to_string(), Some(text.to_string())))
+            .chain([(TURN_ENDING_OTHER.to_string(), None)])
+            .collect(),
+    }
+}
+
+/// The winning option's probability for an `ending` answer.
+pub fn turn_ending_cleared(answer: &EvalAnswer, option: &str, threshold: f64) -> bool {
+    matches!(
+        answer,
+        EvalAnswer::Choice {
+            choice,
+            probabilities,
+            ..
+        } if choice == option && probabilities.get(option).is_some_and(|p| *p >= threshold)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

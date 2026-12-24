@@ -1,0 +1,1 @@
+- Open the new-task directory picker faster in folders with many files.

@@ -21,8 +21,8 @@ use crate::model::{
     AgentAskOutcome, AgentModelOption, AgentProjectMapResult, AgentSession, AgentSessionSearchHit,
     BackgroundWorkEvent, Checkpoint, CheckpointStatus, ConfigActivation, DriverEvent,
     PermissionOption, Project, ProjectKind, ProjectMapIntent, ProjectMapRanking, ProviderKind,
-    ProviderModelOption, ProviderResumeCursor, ProviderSessionCatalogStatus, SessionStatus,
-    SessionWorkspace, TurnStatus, UserInputQuestion, detail_prefix_signature,
+    ProviderModelOption, ProviderResumeCursor, ProviderSessionCatalogStatus, RuntimeMode,
+    SessionStatus, SessionWorkspace, TurnStatus, UserInputQuestion, detail_prefix_signature,
 };
 use crate::persistence::{ComposerDraftStore, PersistedState, StateStore};
 use crate::settings::DaemonSettingsStore;
@@ -212,9 +212,9 @@ fn protected_employee_transcripts(
 ) -> HashSet<Uuid> {
     boss.employees
         .iter()
-        .chain(&boss.retired_employees)
+        .chain(boss.retired_employees.iter())
         .filter(|employee| {
-            !employee.expired
+            !employee.expired()
                 || employee.expired_at.is_none_or(|at| {
                     now.saturating_sub(at) <= EMPLOYEE_TRANSCRIPT_RETENTION_SECONDS
                 })
@@ -380,6 +380,8 @@ struct TerminalEntry {
 /// reads both stamps. `provider`/`cwd` exist for the stats sampler, which
 /// claims a descendant subtree by the directory its members run in.
 struct RuntimeEntry {
+    /// Permission posture actually installed in this provider runtime.
+    mode: RuntimeMode,
     plan_gate: Option<Arc<plan_delivery::PlanGate>>,
     runtime_id: Uuid,
     driver: DriverHandle,
@@ -391,6 +393,8 @@ struct RuntimeEntry {
     computer_use_available: bool,
     provider: ProviderKind,
     cwd: PathBuf,
+    // Dropped after the driver, including on detached teardown.
+    _admission: Option<crate::server::idle_shutdown::WorkPermit>,
 }
 
 /// The provider/model selection an `agent create` request carried. Every
@@ -486,12 +490,17 @@ type RotationObserver = Arc<dyn Fn(waku_boss::rotation_oracle::RotationObservati
 
 #[derive(Default)]
 struct RuntimeLifecycles {
+    /// One daemon-wide cadence, so concurrent hidden streams share a write.
+    stream_checkpoint: Mutex<Option<std::time::Instant>>,
+    admission: Arc<crate::server::idle_shutdown::IdleShutdownGate>,
     locks: Mutex<HashMap<Uuid, Arc<ReentrantMutex<std::cell::Cell<Option<Uuid>>>>>>,
     shutting_down: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     event_received: Mutex<Option<Arc<dyn Fn(Uuid, Uuid) + Send + Sync>>>,
     #[cfg(test)]
     event_applying: Mutex<Option<Arc<dyn Fn(Uuid, Uuid) + Send + Sync>>>,
+    #[cfg(test)]
+    task_view_detail_read: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     #[cfg(test)]
     rotation_observer: Mutex<Option<RotationObserver>>,
 }
@@ -503,6 +512,7 @@ impl RuntimeLifecycles {
 }
 
 pub struct WakuBackend {
+    pub(crate) idle_shutdown: Arc<crate::server::idle_shutdown::IdleShutdownGate>,
     sessions: Arc<Mutex<HashMap<Uuid, RuntimeEntry>>>,
     managed_goal_claims: Mutex<HashMap<(Uuid, Uuid), HashSet<Uuid>>>,
     repo_maps: Arc<(Mutex<RepoMaps>, Condvar)>,
@@ -514,6 +524,7 @@ pub struct WakuBackend {
     #[cfg(all(test, unix))]
     terminal_shell: Option<alacritty_terminal::tty::Shell>,
     settings: Arc<DaemonSettingsStore>,
+    merge_submit_backups: Arc<crate::merge_submit_backup::MergeSubmitBackups>,
     /// The host sleep assertion held while `DaemonSettings::keep_awake` is
     /// on — released on drop or when the setting flips off.
     wake: Mutex<Option<crate::power::SleepAssertion>>,
@@ -525,7 +536,10 @@ pub struct WakuBackend {
     /// The settings document only ever carries write-only slots and the
     /// `credential_configured` flags this store feeds.
     inference_secrets: crate::integrations::SecretStore,
+    sidebar_intent_order: parking_lot::ReentrantMutex<()>,
+    sidebar_intents: Mutex<sidebar_intents::Receipts>,
     task_store: Arc<StateStore>,
+    provider_timeline: driver::timeline::Timeline,
     task_state: Arc<Mutex<PersistedState>>,
     /// The hub's `task_state_changed` broadcast once `serve` installs it —
     /// daemon-side catalog mutations (boss project knobs) replay it so
@@ -540,7 +554,8 @@ pub struct WakuBackend {
     /// account, so a second call while a redemption is in flight is a
     /// double-click, not a second spend.
     codex_reset_credit_lock: Mutex<()>,
-    checkpoint_capture_locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
+    checkpoint_capture_locks: Mutex<HashMap<PathBuf, Arc<lifecycle::CheckpointCaptureLane>>>,
+    checkout_history: checkout_history::CheckoutHistoryCache,
     /// Scoped agent credentials, per-session prompt queues, and the live
     /// turn bookkeeping the runtime event forwarder maintains. `pub(crate)`
     /// so server tests can mint a token and connect with it the way a
@@ -558,13 +573,17 @@ pub struct WakuBackend {
     runtime_test_env: Option<Arc<dyn Fn(&crate::agent::AgentLaunchEnv) + Send + Sync>>,
     #[cfg(test)]
     runtime_test_forward: Option<RuntimeForwardHook>,
+    archive_expiry_sweep: Mutex<()>,
     /// Whether an archive-detail prune sweep is running on its own thread.
     /// `LoadTaskState` retriggers the sweep; the flag keeps one in flight.
     archive_detail_prune_running: Arc<std::sync::atomic::AtomicBool>,
+    scratch_sweep_running: Arc<std::sync::atomic::AtomicBool>,
     /// Guards spawning the idle-runtime reaper — `set_event_source` may be
     /// installed more than once in tests that bind two servers to one
     /// backend.
     idle_reaper_started: std::sync::atomic::AtomicBool,
+    /// Build identity supplied by the executable for resolving its companion CLI.
+    build_commit: Option<&'static str>,
     /// The address the daemon bound, published to provider sessions as
     /// `GODDARD_DAEMON_ADDRESS` when agent tools are enabled. Set once by the
     /// daemon executable after it binds its listener. `Arc` so the link
@@ -704,12 +723,16 @@ enum ReviewMove {
 
 mod agent_tasks;
 mod boss_ops;
+mod boss_task_handoffs;
 mod boss_rotation;
 mod catalog_ops;
 mod chain_exec;
 mod chain_handoff;
+mod checkout_history;
+mod counsel;
 mod driver_commands;
 mod duo;
+mod employee_admission;
 mod events;
 mod idle;
 mod instruction_pins;
@@ -724,9 +747,13 @@ mod response;
 mod response_ops;
 mod rpc;
 mod runtime;
+mod scratch;
+mod sidebar_intents;
 mod summon;
 mod task_creation;
 mod transfer;
+mod workspace_inspection;
+mod workspace_recovery;
 
 use driver_commands::*;
 use events::*;

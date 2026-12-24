@@ -14,22 +14,25 @@ pub mod discover;
 pub mod driver;
 pub mod persistence;
 mod process;
+pub mod qa;
 pub mod routing;
 mod workspace_client;
 
-pub use client::{DaemonClient, PairReply, pair};
+pub use client::{DaemonClient, PairReply, PendingRequest, pair};
 pub use daemons::{DaemonKey, DaemonMap};
 pub use discover::DaemonDiscovery;
 pub use process::{
     DEFAULT_EXPOSED_DAEMON_PORT, DaemonExit, DaemonExposureSettings, DaemonProcess, DaemonRecovery,
     DaemonRecoveryCause, DaemonRecoveryOutcome, DaemonStatus, DaemonSupervisor,
-    parse_allowed_origins,
+    parse_allowed_origins, redact_daemon_diagnostic,
 };
 pub use waku_protocol::*;
 pub use workspace_client::WorkspaceClient;
 
 pub mod git_branch {
-    pub use waku_protocol::git::{BranchEntry, BranchSnapshot, RemoteFileRef};
+    pub use waku_protocol::git::{
+        BranchEntry, BranchMetadata, BranchSnapshot, BranchUpstreamSnapshot, RemoteFileRef,
+    };
 }
 
 pub mod git_commit {

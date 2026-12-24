@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 
@@ -13,10 +14,12 @@ use waku_protocol::git::{
     PullOutcome, PullStrategy, PushBaseOutcome, RebaseOutcome, SyncInProgress, UpstreamStatus,
 };
 
+use waku_protocol::workspace::CommitSearchScope;
+
 use crate::git_branch::remote_url;
 use crate::git_commit::{
-    command_error, ensure_repository, git_capture, git_optional_stdout, git_stdout, git_success,
-    push_target, remote_for_branch, upstream,
+    CapturedOutput, command_error, ensure_repository, git_capture, git_optional_stdout, git_stdout,
+    git_success, push_target, remote_for_branch, upstream,
 };
 
 /// The panel's one-shot state read. `Ok(None)` outside a work tree. `base`
@@ -201,7 +204,20 @@ pub fn discard(cwd: &Path, path: &str) -> anyhow::Result<()> {
 /// of a committed version.
 pub fn file_at_ref(cwd: &Path, path: &str, git_ref: &str) -> anyhow::Result<String> {
     ensure_repository(cwd)?;
-    git_stdout(cwd, &["show", &format!("{git_ref}:{path}")])
+    let output = crate::process::read_until(
+        crate::command_env::search_path_command("git")
+            .args(["show", &format!("{git_ref}:{path}")])
+            .current_dir(cwd),
+        std::time::Instant::now() + crate::process::READ_TIMEOUT,
+        32 * 1024 * 1024,
+    )?;
+    if !output.status.success() {
+        bail!(
+            "Git file read failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8(output.stdout)?)
 }
 
 /// Append `path` to the repository root's `.gitignore`, once. Status paths
@@ -259,6 +275,58 @@ pub fn pull(cwd: &Path, strategy: PullStrategy) -> anyhow::Result<PullOutcome> {
         });
     }
     bail!("{}", command_error(&output))
+}
+
+/// Eligibility for the manual pull suggestion. Never fetches: the caller
+/// observes the remote-tracking state established by the last fetch.
+pub fn can_pull_clean_behind(cwd: &Path) -> anyhow::Result<bool> {
+    if !crate::git_branch::upstream_status(cwd)
+        .is_some_and(|upstream| upstream.ahead == 0 && upstream.behind > 0)
+    {
+        return Ok(false);
+    }
+    let git_dir = git_stdout(cwd, &["rev-parse", "--absolute-git-dir"])?;
+    for state in [
+        "rebase-merge",
+        "rebase-apply",
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "BISECT_START",
+        "sequencer",
+        "index.lock",
+        "HEAD.lock",
+    ] {
+        if Path::new(&git_dir).join(state).exists() {
+            return Ok(false);
+        }
+    }
+    Ok(git_stdout(
+        cwd,
+        &[
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ],
+    )?
+    .is_empty())
+}
+
+/// Recheck the suggestion at execution and fast-forward only. Git's own
+/// fast-forward guard also rejects divergence introduced by the fetch.
+pub fn pull_clean_behind(cwd: &Path) -> anyhow::Result<PullOutcome> {
+    ensure_repository(cwd)?;
+    if !can_pull_clean_behind(cwd)? {
+        bail!(
+            "Pull changes is no longer available: the branch must be clean, strictly behind its upstream, and have no Git operation in progress"
+        );
+    }
+    let output = git_capture(cwd, &["pull", "--no-rebase", "--ff-only", "--no-autostash"])?;
+    if !output.status.success() {
+        bail!("{}", command_error(&output));
+    }
+    Ok(PullOutcome::Clean)
 }
 
 /// The checkout's tracking ref and the commits it has that HEAD lacks —
@@ -540,10 +608,50 @@ const LANDED_COMMITS_LIMIT: usize = 50;
 /// progress; re-running while stopped reports the same conflict again
 /// rather than erroring.
 pub fn land(cwd: &Path, base: Option<&str>, strategy: PullStrategy) -> anyhow::Result<LandOutcome> {
+    let job = enqueue_land(cwd, uuid::Uuid::new_v4(), None, base, strategy)?;
+    match crate::landing_queue::wait(job.id)? {
+        waku_protocol::landing::LandingResult::Land { outcome } => Ok(outcome),
+        waku_protocol::landing::LandingResult::Failed { message } => bail!("{message}"),
+        _ => bail!("unexpected landing result"),
+    }
+}
+
+pub fn enqueue_land(
+    cwd: &Path,
+    id: uuid::Uuid,
+    task: Option<uuid::Uuid>,
+    base: Option<&str>,
+    strategy: PullStrategy,
+) -> anyhow::Result<waku_protocol::landing::LandingJob> {
+    let workspace = cwd.to_path_buf();
+    let target = base.map(str::to_owned);
+    crate::landing_queue::enqueue(
+        cwd,
+        id,
+        task,
+        waku_protocol::landing::LandingKind::Land,
+        base,
+        strategy,
+        move |permit| {
+            Ok(waku_protocol::landing::LandingResult::Land {
+                outcome: land_with_permit(&workspace, target.as_deref(), strategy, permit)?,
+            })
+        },
+    )
+}
+
+pub fn land_with_permit(
+    cwd: &Path,
+    base: Option<&str>,
+    strategy: PullStrategy,
+    permit: &crate::landing_queue::LandingPermit,
+) -> anyhow::Result<LandOutcome> {
+    permit.check_repository(cwd)?;
     ensure_repository(cwd)?;
     let Some(base) = land_base(cwd, base)? else {
         bail!("could not find a base branch to land on");
     };
+    permit.resolved_base(&base);
     if let Some(in_progress) = sync_in_progress(cwd)? {
         return Ok(LandOutcome::Conflict {
             base,
@@ -551,10 +659,14 @@ pub fn land(cwd: &Path, base: Option<&str>, strategy: PullStrategy) -> anyhow::R
             files: conflicted_paths(cwd)?,
         });
     }
-    if is_ancestor(cwd, "HEAD", &base)? {
+    let base_head = git_stdout(
+        cwd,
+        &["rev-parse", "--verify", &format!("refs/heads/{base}")],
+    )?;
+    if is_ancestor(cwd, "HEAD", &base_head)? {
         return Ok(LandOutcome::AlreadyLanded { base });
     }
-    if !is_ancestor(cwd, &base, "HEAD")? {
+    if !is_ancestor(cwd, &base_head, "HEAD")? {
         // Diverged history integrates first. Rebase and merge both require a
         // clean tree; refuse rather than autostash, whose pop conflicts land
         // after the integration's own machinery is gone.
@@ -562,8 +674,8 @@ pub fn land(cwd: &Path, base: Option<&str>, strategy: PullStrategy) -> anyhow::R
             bail!("commit or stash your changes before landing");
         }
         let output = match strategy {
-            PullStrategy::Rebase => git_capture(cwd, &["rebase", &base])?,
-            PullStrategy::Merge => git_capture(cwd, &["merge", "--no-edit", &base])?,
+            PullStrategy::Rebase => capture_landing_git(cwd, &["rebase", &base_head])?,
+            PullStrategy::Merge => capture_landing_git(cwd, &["merge", "--no-edit", &base_head])?,
         };
         if !output.status.success() {
             if let Some(in_progress) = sync_in_progress(cwd)? {
@@ -578,12 +690,12 @@ pub fn land(cwd: &Path, base: Option<&str>, strategy: PullStrategy) -> anyhow::R
     }
     // The range must resolve before the base moves: after the fast-forward
     // `base..HEAD` is empty. These are the commits that land, newest first.
-    let range = format!("{base}..HEAD");
+    let range = format!("{base_head}..HEAD");
     let ahead = git_optional_stdout(cwd, &["rev-list", "--count", &range])?
         .and_then(|count| count.trim().parse::<u64>().ok())
         .unwrap_or(0);
     let commits = log_commits(cwd, &[range], 0, LANDED_COMMITS_LIMIT)?;
-    fast_forward_base(cwd, &base)?;
+    fast_forward_base(cwd, &base, &base_head)?;
     Ok(LandOutcome::Landed {
         base,
         commits,
@@ -713,25 +825,59 @@ fn land_target_on_base(cwd: &Path, base: String) -> anyhow::Result<Option<LandTa
     }))
 }
 
-/// Move `base` to HEAD. Git refuses a raw ref move on a checked-out branch,
-/// so a base another worktree owns gets a real `--ff-only` merge there — its
-/// index and files advance too. A base checked out nowhere moves with
-/// `branch -f`; HEAD is already known to contain it.
-fn fast_forward_base(cwd: &Path, base: &str) -> anyhow::Result<()> {
+/// Move `base` to HEAD. A base another worktree owns gets a real `--ff-only`
+/// merge there — its index and files advance too. An unchecked base moves with
+/// a compare-and-swap ref update; an external ref move must never be lost.
+fn fast_forward_base(cwd: &Path, base: &str, expected: &str) -> anyhow::Result<()> {
     let head = git_stdout(cwd, &["rev-parse", "HEAD"])?;
-    let checkout = checkouts(cwd)?
+    let checkouts: Vec<_> = checkouts(cwd)?
         .into_iter()
-        .find(|entry| entry.branch.as_deref() == Some(base))
-        .map(|entry| entry.path);
-    match checkout {
-        Some(path) => {
-            git_success(&path, &["merge", "--ff-only", &head])?;
+        .filter(|entry| entry.branch.as_deref() == Some(base))
+        .collect();
+    match checkouts.as_slice() {
+        [checkout] => {
+            let output = capture_landing_git(&checkout.path, &["merge", "--ff-only", &head])?;
+            if !output.status.success() {
+                bail!("Git command failed: {}", command_error(&output));
+            }
         }
-        None => {
-            git_success(cwd, &["branch", "-f", base, &head])?;
+        [] => {
+            git_success(
+                cwd,
+                &["update-ref", &format!("refs/heads/{base}"), &head, expected],
+            )?;
         }
+        _ => bail!("the base branch {base:?} is checked out in multiple worktrees"),
     }
     Ok(())
+}
+
+fn capture_landing_git(cwd: &Path, args: &[&str]) -> anyhow::Result<CapturedOutput> {
+    const INDEX_LOCK_RETRIES: usize = 5;
+    const INDEX_LOCK_RETRY_DELAY: Duration = Duration::from_secs(1);
+
+    let mut output = git_capture(cwd, args)?;
+    for _ in 0..INDEX_LOCK_RETRIES {
+        if output.status.success() || !index_lock_contended(&output.stderr) {
+            break;
+        }
+        std::thread::sleep(INDEX_LOCK_RETRY_DELAY);
+        // A rebase or merge that left operation state needs explicit recovery.
+        if sync_in_progress(cwd)?.is_some() {
+            break;
+        }
+        output = git_capture(cwd, args)?;
+    }
+    Ok(output)
+}
+
+fn index_lock_contended(stderr: &[u8]) -> bool {
+    String::from_utf8_lossy(stderr).lines().any(|line| {
+        line.strip_prefix("error: Unable to create '")
+            .or_else(|| line.strip_prefix("fatal: Unable to create '"))
+            .and_then(|line| line.strip_suffix("': File exists."))
+            .is_some_and(|path| path.rsplit(['/', '\\']).next() == Some("index.lock"))
+    })
 }
 
 /// `git merge-base --is-ancestor`: true when `ancestor` is reachable from
@@ -836,16 +982,23 @@ pub fn base_commits(
     limit: usize,
 ) -> anyhow::Result<Vec<CommitEntry>> {
     ensure_repository(cwd)?;
+    let Some(base_commit) = resolve_commit_base(cwd, base)? else {
+        return Ok(Vec::new());
+    };
+    log_commits(cwd, &[base_commit], skip, limit)
+}
+
+fn resolve_commit_base(cwd: &Path, base: Option<&str>) -> anyhow::Result<Option<String>> {
     let base_ref = match base {
         Some(base) => base.to_owned(),
         None => match crate::worktree::default_base_ref(cwd) {
             Ok(base_ref) => base_ref,
-            Err(_error) if !ref_exists(cwd, "HEAD")? => return Ok(Vec::new()),
+            Err(_error) if !ref_exists(cwd, "HEAD")? => return Ok(None),
             Err(error) => return Err(error),
         },
     };
     let base_expression = format!("{base_ref}^{{commit}}");
-    let Some(base_commit) = git_optional_stdout(
+    git_optional_stdout(
         cwd,
         &[
             "rev-parse",
@@ -854,11 +1007,7 @@ pub fn base_commits(
             "--end-of-options",
             &base_expression,
         ],
-    )?
-    else {
-        return Ok(Vec::new());
-    };
-    log_commits(cwd, &[base_commit], skip, limit)
+    )
 }
 
 /// `git log <upstream> --not HEAD`: the commits the tracking branch has that
@@ -883,48 +1032,151 @@ pub fn log_commits(
     skip: usize,
     limit: usize,
 ) -> anyhow::Result<Vec<CommitEntry>> {
-    // \x1f separates fields, \x1e records; both are illegal in commit
-    // subjects and all but impossible in bodies.
+    let mut entries = commit_metadata(cwd, revs, skip, limit)?;
+    let stats = commit_numstats(cwd, revs, skip, limit)?;
+    attach_commit_stats(&mut entries, &stats);
+    Ok(entries)
+}
+
+fn commit_metadata(
+    cwd: &Path,
+    revs: &[String],
+    skip: usize,
+    limit: usize,
+) -> anyhow::Result<Vec<CommitEntry>> {
     let mut args = vec![
         "log".to_owned(),
+        "-z".to_owned(),
         format!("--skip={skip}"),
         format!("-n{limit}"),
-        "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b%x1e".to_owned(),
+        "--format=%H%x00%h%x00%an%x00%ae%x00%at%x00%s%x00%b".to_owned(),
     ];
     args.extend(revs.iter().cloned());
     let output = git_stdout(cwd, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
-    let stats = commit_numstats(cwd, revs, skip, limit)?;
-    Ok(output
-        .split('\x1e')
-        .filter_map(|record| {
-            let mut fields = record.split('\x1f');
-            let sha = fields.next()?.trim().to_owned();
-            let short_sha = fields.next()?.to_owned();
-            let author = fields.next()?.to_owned();
-            let author_email = fields.next()?.to_owned();
-            let authored_at = fields
-                .next()
-                .and_then(|value| value.trim().parse::<u64>().ok())
-                .unwrap_or(0);
-            let subject = fields.next()?.to_owned();
-            let body = fields.next().unwrap_or_default().trim().to_owned();
-            if sha.is_empty() {
-                return None;
-            }
-            let (additions, deletions) = stats.get(&sha).copied().unwrap_or_default();
-            Some(CommitEntry {
-                sha,
-                short_sha,
-                subject,
-                body,
-                author,
-                author_email,
-                authored_at,
-                additions,
-                deletions,
-            })
+    let mut fields = output.split_terminator('\0');
+    Ok(std::iter::from_fn(|| {
+        Some(CommitEntry {
+            sha: fields.next()?.to_owned(),
+            short_sha: fields.next()?.to_owned(),
+            author: fields.next()?.to_owned(),
+            author_email: fields.next()?.to_owned(),
+            authored_at: fields.next()?.parse().unwrap_or(0),
+            subject: fields.next()?.to_owned(),
+            body: fields.next()?.trim().to_owned(),
+            additions: 0,
+            deletions: 0,
         })
-        .collect())
+    })
+    .collect())
+}
+
+fn attach_commit_stats(entries: &mut [CommitEntry], stats: &HashMap<String, (u64, u64)>) {
+    for entry in entries {
+        (entry.additions, entry.deletions) = stats.get(&entry.sha).copied().unwrap_or_default();
+    }
+}
+
+/// Search in Git log order with bounded metadata reads. The offset identifies
+/// the next unexamined position after the last returned match.
+pub fn search_commits(
+    cwd: &Path,
+    scope: &CommitSearchScope,
+    query: &str,
+    offset: usize,
+) -> anyhow::Result<(Vec<CommitEntry>, Option<usize>)> {
+    const PAGE_SIZE: usize = 50;
+    const SCAN_SIZE: usize = 512;
+    let query = query.trim().to_lowercase();
+    if query.is_empty() && !matches!(scope, CommitSearchScope::File { .. }) {
+        return Ok((Vec::new(), None));
+    }
+    ensure_repository(cwd)?;
+    let head = git_optional_stdout(cwd, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
+    let revs = match scope {
+        CommitSearchScope::File { path } => {
+            let Some(head) = head else {
+                return Ok((Vec::new(), None));
+            };
+            anyhow::ensure!(!path.is_empty(), "Missing history path");
+            vec![
+                "--follow".into(),
+                head,
+                "--".into(),
+                format!(":(literal){path}"),
+            ]
+        }
+        CommitSearchScope::Head => {
+            let Some(head) = head else {
+                return Ok((Vec::new(), None));
+            };
+            vec![head]
+        }
+        CommitSearchScope::Base { branch } => {
+            let Some(base) = resolve_commit_base(cwd, branch.as_deref())? else {
+                return Ok((Vec::new(), None));
+            };
+            vec![base]
+        }
+        CommitSearchScope::AllRefs => {
+            // Use branch and tag tips, excluding app-managed checkpoint refs
+            // and the stash. Include a detached HEAD when present.
+            let mut revs: Vec<String> = ["--branches", "--remotes", "--tags"]
+                .map(str::to_owned)
+                .into();
+            revs.extend(head);
+            let tips = git_stdout(
+                cwd,
+                &["rev-list", "--no-walk"]
+                    .into_iter()
+                    .chain(revs.iter().map(String::as_str))
+                    .collect::<Vec<_>>(),
+            )?;
+            if tips.is_empty() {
+                return Ok((Vec::new(), None));
+            }
+            tips.lines().map(str::to_owned).collect()
+        }
+    };
+
+    let mut entries = Vec::new();
+    let mut scan_offset = offset;
+    let mut next_offset = None;
+    let mut has_more = false;
+    while !has_more {
+        let batch = commit_metadata(cwd, &revs, scan_offset, SCAN_SIZE)?;
+        let count = batch.len();
+        for (index, entry) in batch.into_iter().enumerate() {
+            let matches = (query.len() >= 4 && entry.sha.starts_with(&query))
+                || [
+                    &entry.subject,
+                    &entry.body,
+                    &entry.author,
+                    &entry.author_email,
+                ]
+                .into_iter()
+                .any(|field| field.to_lowercase().contains(&query));
+            if matches {
+                if entries.len() == PAGE_SIZE {
+                    has_more = true;
+                    break;
+                }
+                entries.push(entry);
+                next_offset = Some(scan_offset + index + 1);
+            }
+        }
+        if count < SCAN_SIZE {
+            break;
+        }
+        scan_offset += count;
+    }
+    if !entries.is_empty() {
+        let stats_revs = std::iter::once("--no-walk=unsorted".to_owned())
+            .chain(entries.iter().map(|entry| entry.sha.clone()))
+            .collect::<Vec<_>>();
+        let stats = commit_numstats(cwd, &stats_revs, 0, entries.len())?;
+        attach_commit_stats(&mut entries, &stats);
+    }
+    Ok((entries, next_offset.filter(|_| has_more)))
 }
 
 /// One commit's `+/-` totals. `--numstat` reports `-\t-` for binary files,
@@ -1049,7 +1301,7 @@ fn numstat_map(cwd: &Path, args: &[&str]) -> anyhow::Result<HashMap<String, (u64
 }
 
 #[cfg(test)]
-mod tests {
+mod host_tests {
     use std::path::PathBuf;
     use std::process::Command;
 
@@ -1140,6 +1392,34 @@ mod tests {
     }
 
     #[test]
+    fn file_history_follows_renames_and_treats_paths_literally() {
+        let cwd = repository();
+        std::fs::write(cwd.join("old"), "original").unwrap();
+        run_git(&cwd, &["add", "old"]);
+        run_git(&cwd, &["commit", "-qm", "original"]);
+        run_git(&cwd, &["mv", "old", "a[1]"]);
+        run_git(&cwd, &["commit", "-qm", "rename"]);
+        std::fs::write(cwd.join("a1"), "unrelated").unwrap();
+        run_git(&cwd, &["add", "a1"]);
+        run_git(&cwd, &["commit", "-qm", "unrelated"]);
+        let scope = CommitSearchScope::File {
+            path: "a[1]".into(),
+        };
+        let (entries, _) = search_commits(&cwd, &scope, "", 0).unwrap();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.subject.as_str())
+                .collect::<Vec<_>>(),
+            ["rename", "original"]
+        );
+        assert_eq!(
+            search_commits(&cwd, &scope, "original", 0).unwrap().0.len(),
+            1
+        );
+    }
+
+    #[test]
     fn commits_page_through_log() {
         let cwd = repository();
         for index in 0..5 {
@@ -1157,6 +1437,123 @@ mod tests {
         assert_eq!(page[0].author_email, "test@example.com");
         assert!(page[0].authored_at > 0);
         assert_eq!((page[0].additions, page[0].deletions), (0, 0));
+    }
+
+    #[test]
+    fn commit_search_finds_older_metadata_and_respects_scope() {
+        let cwd = repository();
+        run_git(&cwd, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        assert!(
+            search_commits(&cwd, &CommitSearchScope::AllRefs, "any", 0)
+                .unwrap()
+                .0
+                .is_empty()
+        );
+
+        std::fs::write(cwd.join("file.txt"), "one\n").unwrap();
+        run_git(&cwd, &["add", "file.txt"]);
+        run_git(
+            &cwd,
+            &["commit", "-qm", "Add file", "-m", "Body with [literal]"],
+        );
+        let old = git_stdout(&cwd, &["rev-parse", "HEAD"]).unwrap();
+
+        // Import a deep history with a single Git process so the fixture is
+        // cheap and the match must cross an internal scan batch.
+        let mut history = String::new();
+        for index in 0..525 {
+            use std::fmt::Write as _;
+            let subject = if index % 10 == 0 {
+                "Periodic match"
+            } else {
+                "Filler"
+            };
+            write!(
+                history,
+                "commit refs/heads/main\ncommitter Test <test@example.com> {} +0000\ndata {}\n{subject}\n",
+                1_800_000_000 + index,
+                subject.len()
+            ).unwrap();
+            if index == 0 {
+                writeln!(history, "from {old}").unwrap();
+            }
+            history.push('\n');
+        }
+        let mut command = crate::command_env::search_path_command("git");
+        command.current_dir(&cwd).args(["fast-import", "--quiet"]);
+        let output = crate::process::output(
+            &mut command,
+            std::time::Instant::now() + crate::process::READ_TIMEOUT,
+            crate::process::OutputLimit::Exact(crate::process::MAX_METADATA_BYTES),
+            Some(history.as_bytes()),
+        )
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let search_head = |query| {
+            search_commits(&cwd, &CommitSearchScope::Head, query, 0)
+                .unwrap()
+                .0
+        };
+        let matches = search_head("[LITERAL]");
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].sha, old);
+        assert_eq!(matches[0].additions, 1);
+        assert_eq!(search_head(&old[..8])[0].sha, old);
+        assert!(search_head("[missing]").is_empty());
+
+        let (first, next) =
+            search_commits(&cwd, &CommitSearchScope::Head, "periodic match", 0).unwrap();
+        let (last, end) = search_commits(
+            &cwd,
+            &CommitSearchScope::Head,
+            "periodic match",
+            next.unwrap(),
+        )
+        .unwrap();
+        assert_eq!((first.len(), last.len(), end), (50, 3, None));
+        assert!(
+            first
+                .iter()
+                .all(|entry| last.iter().all(|later| later.sha != entry.sha))
+        );
+
+        // A remote-tracking ref can contain commits outside the checked-out
+        // branch. The draft base can scope directly to that same history.
+        run_git(&cwd, &["checkout", "-q", "--detach", &old]);
+        run_git(
+            &cwd,
+            &[
+                "commit",
+                "-qm",
+                "Other side",
+                "--author",
+                "Search Author <elsewhere@example.com>",
+                "--allow-empty",
+            ],
+        );
+        let other = git_stdout(&cwd, &["rev-parse", "HEAD"]).unwrap();
+        run_git(&cwd, &["update-ref", "refs/remotes/origin/other", &other]);
+        run_git(&cwd, &["checkout", "-q", "main"]);
+        assert!(search_head("search author").is_empty());
+        let (all, _) =
+            search_commits(&cwd, &CommitSearchScope::AllRefs, "search author", 0).unwrap();
+        assert_eq!(all[0].sha, other);
+        let (base, _) = search_commits(
+            &cwd,
+            &CommitSearchScope::Base {
+                branch: Some("origin/other".into()),
+            },
+            "elsewhere@example.com",
+            0,
+        )
+        .unwrap();
+        assert_eq!(base[0].sha, other);
+        std::fs::remove_dir_all(cwd).unwrap();
     }
 
     #[test]
@@ -1256,6 +1653,46 @@ mod tests {
             git_stdout(&repository, &["rev-parse", "main"]).unwrap(),
             git_stdout(&worktree, &["rev-parse", "HEAD"]).unwrap()
         );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn land_retries_a_locked_base_index() {
+        let (root, repository, worktree) = land_repository();
+        commit_in(&worktree, "work.txt", "session\n");
+        let lock = repository.join(".git/index.lock");
+        std::fs::write(&lock, "").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            std::fs::remove_file(lock).unwrap();
+        });
+
+        let outcome = land(&worktree, Some("main"), PullStrategy::Rebase);
+        release.join().unwrap();
+        assert!(matches!(
+            outcome.unwrap(),
+            LandOutcome::Landed { ahead: 1, .. }
+        ));
+        assert!(repository.join("work.txt").exists());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn land_fails_when_the_base_index_stays_locked() {
+        let (root, repository, worktree) = land_repository();
+        commit_in(&worktree, "work.txt", "session\n");
+        let lock = repository.join(".git/index.lock");
+        std::fs::write(&lock, "").unwrap();
+
+        let started = std::time::Instant::now();
+        let error = land(&worktree, Some("main"), PullStrategy::Rebase).unwrap_err();
+        assert!(started.elapsed() >= Duration::from_secs(5));
+        assert!(
+            error.to_string().contains("index.lock': File exists."),
+            "{error}"
+        );
+        assert!(lock.exists());
+        assert!(!repository.join("work.txt").exists());
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -1378,6 +1815,68 @@ mod tests {
             "other"
         );
         assert!(!repository.join("work.txt").exists());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn land_preserves_an_external_move_of_an_unchecked_base() {
+        let (root, repository, worktree) = land_repository();
+        let expected = git_stdout(&repository, &["rev-parse", "main"]).unwrap();
+        commit_in(&repository, "external.txt", "external\n");
+        let moved = git_stdout(&repository, &["rev-parse", "main"]).unwrap();
+        run_git(&repository, &["switch", "-q", "-c", "other"]);
+        commit_in(&worktree, "work.txt", "session\n");
+
+        assert!(fast_forward_base(&worktree, "main", &expected).is_err());
+        assert_eq!(
+            git_stdout(&repository, &["rev-parse", "main"]).unwrap(),
+            moved
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn concurrent_lands_share_the_worktree_repository_queue() {
+        let (root, repository, worktree) = land_repository();
+        let other = root.join("other-worktree");
+        run_git(
+            &repository,
+            &["worktree", "add", "-q", "--detach", other.to_str().unwrap()],
+        );
+        commit_in(&worktree, "a.txt", "a\n");
+        commit_in(&other, "b.txt", "b\n");
+        let nested = other.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        #[cfg(unix)]
+        let first_cwd = {
+            let alias = root.join("worktree-alias");
+            std::os::unix::fs::symlink(&worktree, &alias).unwrap();
+            alias
+        };
+        #[cfg(not(unix))]
+        let first_cwd = worktree.clone();
+        let start = std::sync::Arc::new(std::sync::Barrier::new(3));
+        let jobs = [first_cwd, nested].map(|cwd| {
+            let start = start.clone();
+            std::thread::spawn(move || {
+                start.wait();
+                land(&cwd, Some("main"), PullStrategy::Rebase).unwrap()
+            })
+        });
+        start.wait();
+        for job in jobs {
+            assert!(matches!(job.join().unwrap(), LandOutcome::Landed { .. }));
+        }
+        assert!(repository.join("a.txt").exists());
+        assert!(repository.join("b.txt").exists());
+        assert_eq!(
+            git_stdout(&repository, &["status", "--porcelain"]).unwrap(),
+            ""
+        );
+        assert!(matches!(
+            land(&worktree, Some("main"), PullStrategy::Rebase).unwrap(),
+            LandOutcome::AlreadyLanded { .. }
+        ));
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -1801,6 +2300,127 @@ mod tests {
             panic!("expected Rejected, got {outcome:?}");
         };
         assert!(message.contains("rejected") || message.contains("fetch first"));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn manual_pull_eligibility_requires_a_clean_strictly_behind_checkout() {
+        let (root, repository, remote) = remote_repository();
+        assert!(!can_pull_clean_behind(&repository).unwrap());
+        remote_writer(&root, &remote);
+        run_git(&repository, &["fetch", "-q", "origin"]);
+        assert!(
+            crate::git_branch::inspect(&repository)
+                .unwrap()
+                .unwrap()
+                .can_pull
+        );
+
+        // Even an empty untracked file must hide the suggestion: line
+        // counts alone cannot establish a clean checkout.
+        std::fs::write(repository.join("untracked"), "").unwrap();
+        assert!(!can_pull_clean_behind(&repository).unwrap());
+        std::fs::remove_file(repository.join("untracked")).unwrap();
+        std::fs::write(repository.join("file.txt"), "dirty\n").unwrap();
+        assert!(!can_pull_clean_behind(&repository).unwrap());
+        run_git(&repository, &["add", "file.txt"]);
+        assert!(!can_pull_clean_behind(&repository).unwrap());
+        run_git(&repository, &["reset", "--hard", "HEAD"]);
+        for state in [
+            "index.lock",
+            "CHERRY_PICK_HEAD",
+            "REVERT_HEAD",
+            "BISECT_START",
+            "MERGE_HEAD",
+        ] {
+            let path = repository.join(".git").join(state);
+            std::fs::write(
+                &path,
+                git_stdout(&repository, &["rev-parse", "HEAD"]).unwrap(),
+            )
+            .unwrap();
+            assert!(!can_pull_clean_behind(&repository).unwrap(), "{state}");
+            std::fs::remove_file(path).unwrap();
+        }
+        let rebase = repository.join(".git/rebase-merge");
+        std::fs::create_dir(&rebase).unwrap();
+        assert!(!can_pull_clean_behind(&repository).unwrap());
+        std::fs::remove_dir(rebase).unwrap();
+        assert!(can_pull_clean_behind(&repository).unwrap());
+
+        run_git(&repository, &["checkout", "--detach", "HEAD"]);
+        assert!(!can_pull_clean_behind(&repository).unwrap());
+        run_git(&repository, &["checkout", "main"]);
+        run_git(&repository, &["branch", "--unset-upstream"]);
+        assert!(!can_pull_clean_behind(&repository).unwrap());
+        run_git(
+            &repository,
+            &["branch", "--set-upstream-to=origin/main", "main"],
+        );
+        assert!(can_pull_clean_behind(&repository).unwrap());
+
+        commit_in(&repository, "local.txt", "local work\n");
+        assert!(!can_pull_clean_behind(&repository).unwrap());
+        let head = git_stdout(&repository, &["rev-parse", "HEAD"]).unwrap();
+        assert!(pull_clean_behind(&repository).is_err());
+        assert_eq!(
+            git_stdout(&repository, &["rev-parse", "HEAD"]).unwrap(),
+            head
+        );
+        assert!(sync_in_progress(&repository).unwrap().is_none());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn manual_pull_rechecks_then_fast_forwards_without_autostash_or_rebase() {
+        let (root, repository, remote) = remote_repository();
+        remote_writer(&root, &remote);
+        run_git(&repository, &["fetch", "-q", "origin"]);
+        assert!(can_pull_clean_behind(&repository).unwrap());
+        let head = git_stdout(&repository, &["rev-parse", "HEAD"]).unwrap();
+        run_git(&repository, &["config", "pull.rebase", "true"]);
+        run_git(&repository, &["config", "branch.main.rebase", "true"]);
+        run_git(&repository, &["config", "rebase.autostash", "true"]);
+        std::fs::write(repository.join("file.txt"), "new local edit\n").unwrap();
+        assert!(pull_clean_behind(&repository).is_err());
+        assert_eq!(
+            git_stdout(&repository, &["rev-parse", "HEAD"]).unwrap(),
+            head
+        );
+        assert_eq!(
+            std::fs::read_to_string(repository.join("file.txt")).unwrap(),
+            "new local edit\n"
+        );
+        run_git(&repository, &["checkout", "--", "file.txt"]);
+        assert_eq!(pull_clean_behind(&repository).unwrap(), PullOutcome::Clean);
+        assert!(repository.join("remote.txt").exists());
+        assert!(!can_pull_clean_behind(&repository).unwrap());
+        assert!(sync_in_progress(&repository).unwrap().is_none());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn manual_pull_refuses_remote_divergence_discovered_during_fetch() {
+        let (root, repository, remote) = remote_repository();
+        let other = remote_writer(&root, &remote);
+        run_git(&repository, &["fetch", "-q", "origin"]);
+        assert!(can_pull_clean_behind(&repository).unwrap());
+        let head = git_stdout(&repository, &["rev-parse", "HEAD"]).unwrap();
+        // The snapshot is eligible, but a force-push replaces the upstream
+        // before the user clicks. Fetch may update refs, never local history.
+        run_git(&other, &["checkout", "--orphan", "replacement"]);
+        commit_in(&other, "replacement.txt", "replacement history\n");
+        run_git(&other, &["push", "-q", "--force", "origin", "HEAD:main"]);
+        assert!(pull_clean_behind(&repository).is_err());
+        assert_eq!(
+            git_stdout(&repository, &["rev-parse", "HEAD"]).unwrap(),
+            head
+        );
+        assert_eq!(
+            std::fs::read_to_string(repository.join("file.txt")).unwrap(),
+            "base\n"
+        );
+        assert!(sync_in_progress(&repository).unwrap().is_none());
         std::fs::remove_dir_all(root).ok();
     }
 

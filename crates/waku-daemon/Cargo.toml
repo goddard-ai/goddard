@@ -22,11 +22,15 @@ required-features = ["dev-binary"]
 alacritty_terminal = { version = "0.26", default-features = false }
 anyhow = "1.0"
 base64 = "0.22"
+cap-std = "4.0"
 chrono = { version = "0.4", features = ["serde"] }
 crossbeam-channel = "0.5"
 dirs = "6.0"
 dunce = "1"
-parking_lot = "0.12"
+git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
+globset = "0.4"
+parking_lot = { version = "0.12", features = ["arc_lock", "send_guard"] }
+regex = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde-saphyr = { version = "0.0.29", default-features = false, features = ["deserialize"] }
@@ -35,6 +39,7 @@ sha2 = "0.10"
 url = "2"
 smol = "2"
 subtle = "2"
+sysinfo = { version = "0.31.4", default-features = false, features = ["system"] }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 uuid = { version = "1.18", features = ["v4", "v5", "v7", "serde"] }
 waku-drivers = { path = "../waku-drivers" }
@@ -61,6 +66,7 @@ mdns-sd = "0.21.3"
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "NSArray",

@@ -47,25 +47,18 @@ const MAX_EVAL_OUTPUT_CHARS: usize = 64 * 1024;
 const HELP: &str = "\
 Boss script bindings — every call runs one BossOperation and returns its
 payload (compact acknowledgements, bounded data, ids); Saved operations return (). Variables
-exist only during this script invocation; use named memory buckets for durable state.
+exist only during this script invocation. Track work state in tasks and outcomes;
+memory is optional, selective recall across tasks.
 
   view()                                    state digest: revision, sessionId, counts
   roster()                                  compact employee status digest
   context()                                 work digest string
   automation(#{type:list|create|update|delete|pause|resume,...})
                                             bounded list document; mutations return accepted + automationId
-  summon(#{personaId?,jobTitle,prompt,project,provider?,model?,reasoningEffort?,workspace?,baseBranch?,adoptWorktree?,workGoal?,icon?,resources?,allowBurst?,groupId?,priority?,outcomeId?,newOutcome?,afterSuccess?,finishesOutcome?,prerequisites?,plan?,assignmentKind?,purpose?,item?,requestId?})
-                                            employee session id — icon overrides the
-                                            persona icon for this employee; resources
-                                            declares host-resource needs for the job's
-                                            lifetime (#{native_builds:1} for a device
-                                            build) and a contested set queues instead
-                                            of erroring; workspace \"adopt\" +
-                                            adoptWorktree hands a finished employee's
-                                            worktree to the new employee, uncommitted
-                                            state intact; summons sharing a groupId
-                                            form a wave: one notice lands when every
-                                            member finishes, fails, or is cancelled;
+  assist(#{jobTitle,prompt,project,personaId?,model?,reasoningEffort?,icon?,requestId?})
+                                            read-only Codex Assistant admission with sessionId
+  act(#{jobTitle,prompt,project,outcomeId?|newOutcome?,personaId?,provider?,model?,reasoningEffort?,workspace?,baseBranch?,adoptWorktree?,icon?,resources?,allowBurst?,priority?,afterSuccess?,finishesOutcome?,prerequisites?,plan?,assignmentKind?,purpose?,item?,requestId?})
+                                            Actor admission with sessionId; exactly one outcome required
                                             outcomeId (or a newOutcome spec) assigns the
                                             job to a daemon-owned outcome — its success
                                             leaves a durable handoff with afterSuccess
@@ -140,7 +133,8 @@ exist only during this script invocation; use named memory buckets for durable s
   writeFile(path, content)
   listFiles([path])                         [{path,directory}] — root when omitted
   createFolder(path)
-  publishDeliverable(path[, name])
+  publishDeliverable(path[, name])            #{deliverable, reference} — the stored record
+                                            and its deliverable:<id> artifact reference
   dismissDeliverable(id)
   speak(parts | \"whole utterance\")         client connections reached
   browse(url[, title])                     open an http(s) page in the boss chat panel
@@ -154,7 +148,7 @@ exist only during this script invocation; use named memory buckets for durable s
   renameEmployee(sessionId, name)
   regenerateAvatar([sessionId])             omit for the boss's own face
   memory(#{type,...})                       bucket op: listBuckets/createBucket/overview/
-                                            record/submitSummary/scan/zoomBucket; every
+                                            record (propose only)/confirm/submitSummary/scan/zoomBucket; every
                                             content op names its bucket explicitly
   op(#{type,...})                           advanced escape hatch for supported
                                             Boss operations, tagged script result —
@@ -232,7 +226,8 @@ pub fn run(
         }
         match rx.recv_timeout(remaining) {
             Ok(EvalMessage::Call { operation, reply }) => {
-                let answer = serde_json::from_value::<BossOperation>(operation)
+                let parsed: Result<BossOperation, _> = serde_path_to_error::deserialize(operation);
+                let answer = parsed
                     .context("not a Boss operation")
                     .and_then(|operation| {
                         if matches!(operation, BossOperation::Eval { .. }) {
@@ -609,16 +604,27 @@ fn bind(engine: &mut Engine, tx: &Sender<EvalMessage>) {
             terminal_call(&tx, title, cwd, Some(command.to_string()))
         }
     });
-    engine.register_fn("summon", {
-        let tx = tx.clone();
-        move |args: Map| -> Result<Dynamic, Box<EvalAltResult>> {
-            call(
-                &tx,
-                tagged("summon", dynamic_to_json(&Dynamic::from_map(args))),
-            )
-            .and_then(unwrap_result)
-        }
+    engine.register_fn("summon", |_: Map| -> Result<Dynamic, Box<EvalAltResult>> {
+        Err("summon is retired. Use assist(...) for an answer or act(...) for outcome work.".into())
     });
+    for (name, role) in [("assist", "assistant"), ("act", "actor")] {
+        let tx = tx.clone();
+        engine.register_fn(
+            name,
+            move |mut args: Map| -> Result<Dynamic, Box<EvalAltResult>> {
+                args.remove("type");
+                args.insert("workGoal".into(), Dynamic::from(role));
+                if name == "assist" {
+                    args.insert("provider".into(), Dynamic::from("codex"));
+                }
+                call(
+                    &tx,
+                    tagged("summon", dynamic_to_json(&Dynamic::from_map(args))),
+                )
+                .and_then(unwrap_result)
+            },
+        );
+    }
     engine.register_fn("setResourcePolicy", {
         let tx = tx.clone();
         move |args: Map| -> Result<Dynamic, Box<EvalAltResult>> {
@@ -1095,6 +1101,32 @@ mod tests {
         dispatch: &dyn Fn(BossOperation) -> anyhow::Result<BossResult>,
     ) -> EvalOutcome {
         run(scope, script, dispatch)
+    }
+
+    #[test]
+    fn delegate_bindings_set_the_role_and_retire_summon() {
+        use waku_protocol::boss::EmployeeGoal;
+
+        for (script, expected) in [
+            (
+                r#"assist(#{jobTitle:"Question", prompt:"Answer it", project:"/repo"})"#,
+                EmployeeGoal::Assistant,
+            ),
+            (
+                r#"act(#{jobTitle:"Work", prompt:"Do it", project:"/repo"})"#,
+                EmployeeGoal::Actor,
+            ),
+        ] {
+            let outcome = eval_with(script, Scope::new(), &|operation| {
+                assert!(
+                    matches!(operation, BossOperation::Summon { work_goal, .. } if work_goal == expected)
+                );
+                Ok(BossResult::Saved)
+            });
+            assert!(outcome.value.is_ok(), "{:?}", outcome.value);
+        }
+        let retired = eval("summon(#{})");
+        assert!(retired.value.unwrap_err().contains("Use assist(...)"));
     }
 
     #[test]

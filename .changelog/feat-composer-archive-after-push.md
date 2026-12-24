@@ -1,0 +1,1 @@
+- Suggested pushes now show progress in a toast. Choose Archive after push to queue archiving, or cancel it while the push runs. If the push fails, the task stays open and Push is available again.

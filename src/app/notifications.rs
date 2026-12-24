@@ -254,7 +254,7 @@ impl Waku {
     /// conditional fetch when the interval says one is due. All work is on
     /// the background executor; only the store swap touches the UI.
     pub(super) fn maybe_poll_notifications(&mut self, cx: &mut Context<Self>) {
-        if !self.state.github_enabled
+        if !self.state.github.inbox_enabled
             || self.notifications.in_flight
             || Instant::now() < self.notifications.next_poll
         {
@@ -288,7 +288,7 @@ impl Waku {
     ) {
         self.notifications.in_flight = false;
         self.notifications.next_poll = Instant::now() + self.notifications.poll_interval;
-        if !self.state.github_enabled {
+        if !self.state.github.inbox_enabled {
             // Toggled off mid-flight — the reset already owns the store.
             return;
         }
@@ -600,7 +600,7 @@ impl Waku {
 
         if let Some((session_id, summary)) = self.session_owning_pull_request(&thread) {
             self.close_inbox(cx);
-            self.select_session(session_id, cx);
+            self.request_session_activation(session_id, SessionActivationTransition::Visit, cx);
             let prompt = github::github_fix_prompt(&summary, None);
             self.github_fill_fix_prompt(prompt, cx);
             let focus = self.composer_focus(cx);
@@ -734,7 +734,7 @@ impl Waku {
     /// Open the page as a navigation destination; back returns to whatever
     /// the main column showed before.
     pub(super) fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.state.github_enabled {
+        if !self.state.github.inbox_enabled {
             return;
         }
         self.session_navigation
@@ -746,12 +746,11 @@ impl Waku {
     /// Projects page. Recording the move is the caller's job: opens `visit`,
     /// back/forward restores `go_back`/`go_forward`.
     pub(super) fn show_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.state.github_enabled {
+        if !self.state.github.inbox_enabled {
             return;
         }
         self.settings_page = None;
         self.projects_page = None;
-        self.drafts_page = false;
         self.automations_page = false;
         self.boss_ui.page = None;
         self.automations_detail = None;
@@ -901,7 +900,7 @@ impl Waku {
 
     pub(super) fn render_inbox_page(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Theme::current(cx);
@@ -951,6 +950,7 @@ impl Waku {
             _ => self.render_inbox_list(rows, &owned_pull_requests, cx),
         };
 
+        let header = self.render_inbox_header(cx);
         div()
             .key_context("InboxPage")
             .flex_1()
@@ -959,7 +959,7 @@ impl Waku {
             .flex()
             .flex_col()
             .on_action(cx.listener(Self::dismiss_inbox_action))
-            .child(self.render_inbox_header(cx))
+            .child(self.render_header_frame(header, window, cx))
             .child(
                 div()
                     .flex_1()

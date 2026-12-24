@@ -9,8 +9,11 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Output;
 
 use anyhow::{Context as _, anyhow, bail};
+use waku_git::process::GitCommand as _;
 
 const MAX_HYDRATED_PATCH_BYTES: usize = 32 * 1024 * 1024;
+// Leave room for the response envelope after JSON string escaping.
+const MAX_REVIEW_WIRE_BYTES: usize = waku_protocol::MAX_WIRE_MESSAGE_BYTES - 64 * 1024;
 /// Binary reads base64-encode on the wire; 32 MiB stays well under
 /// `MAX_WIRE_MESSAGE_BYTES` (48 MiB) once encoded.
 const MAX_BINARY_FILE_BYTES: u64 = 32 * 1024 * 1024;
@@ -51,7 +54,7 @@ fn reference_file(context: &waku_protocol::model::ReferenceContext, path: &Path)
         && let Ok(output) = crate::command_env::search_path_command("git")
             .args(["rev-parse", "--show-toplevel"])
             .current_dir(parent)
-            .output()
+            .git_read_output()
         && output.status.success()
     {
         let root = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
@@ -70,6 +73,42 @@ fn reference_file(context: &waku_protocol::model::ReferenceContext, path: &Path)
 /// `Review*` operations read it.
 pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result<WorkspaceResult> {
     Ok(match operation {
+        WorkspaceOperation::RecoverTaskWorkspace { .. } => {
+            bail!("task workspace recovery requires the session daemon")
+        }
+
+        WorkspaceOperation::StartLanding { id, cwd, base, strategy } => WorkspaceResult::LandingJob {
+            job: Some(waku_git::git_panel::enqueue_land(&cwd, id, None, base.as_deref(), strategy)?),
+        },
+        WorkspaceOperation::LandingJob { id } => WorkspaceResult::LandingJob { job: waku_git::landing_queue::job(id)? },
+        WorkspaceOperation::LandingQueue { cwd } => WorkspaceResult::LandingQueue { snapshot: waku_git::landing_queue::inspect(&cwd)? },
+        WorkspaceOperation::LandingSnapshot { queue_id } => WorkspaceResult::LandingQueue { snapshot: waku_git::landing_queue::snapshot(queue_id)? },
+        WorkspaceOperation::CancelQueuedLanding { id } => WorkspaceResult::LandingCanceled { outcome: waku_git::landing_queue::cancel(id)? },
+        WorkspaceOperation::QaDefaults {
+            cwd,
+            preferred_branch,
+        } => WorkspaceResult::QaDefaults {
+            config: waku_vcs::qa::defaults(&cwd, &preferred_branch)?,
+        },
+        WorkspaceOperation::QaStart {
+            cwd,
+            branch,
+            primary_checkout,
+        } => WorkspaceResult::QaStarted {
+            checkout: waku_vcs::qa::start_in(&cwd, &branch, primary_checkout)?,
+        },
+        WorkspaceOperation::QaFinish { cwd, checkout } => {
+            waku_vcs::qa::finish(&cwd, &checkout)?;
+            WorkspaceResult::Ack
+        }
+        WorkspaceOperation::QaCheck { cwd, checkout } => {
+            waku_vcs::qa::unchanged(&cwd, &checkout)?;
+            WorkspaceResult::Ack
+        }
+        WorkspaceOperation::QaPromote { cwd, checkout } => {
+            waku_vcs::qa::promote(&cwd, &checkout)?;
+            WorkspaceResult::Ack
+        }
         WorkspaceOperation::ResolveReferenceFile { context, path } => {
             WorkspaceResult::ReferenceWorkspace {
                 path: reference_file(&context, &path),
@@ -184,6 +223,18 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
             crate::projectless::remove_workspace(&path)?;
             WorkspaceResult::Ack
         }
+        WorkspaceOperation::InspectBranchMetadata { cwd, identity_only } => {
+            WorkspaceResult::BranchMetadata {
+                snapshot: if identity_only {
+                    crate::git_branch::inspect_identity(&cwd)?
+                } else {
+                    crate::git_branch::inspect_metadata(&cwd)?
+                },
+            }
+        }
+        WorkspaceOperation::InspectUpstreamStatus { cwd } => WorkspaceResult::UpstreamStatus {
+            snapshot: crate::git_branch::inspect_upstream(&cwd)?,
+        },
         WorkspaceOperation::InspectBranches { cwd } => WorkspaceResult::Branches {
             snapshot: crate::git_branch::inspect(&cwd)?,
         },
@@ -279,9 +330,17 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
                 status: crate::git_commit::checkout_status(&cwd, base.as_deref())?,
             }
         }
-        WorkspaceOperation::InspectArchivePreview { cwd, base } => {
+        WorkspaceOperation::InspectArchivePreview {
+            cwd,
+            base,
+            eligibility_only,
+        } => {
             WorkspaceResult::ArchivePreview {
-                preview: crate::git_commit::archive_preview(&cwd, base.as_deref())?,
+                preview: if eligibility_only {
+                    crate::git_commit::archive_eligibility(&cwd, base.as_deref())?
+                } else {
+                    crate::git_commit::archive_preview(&cwd, base.as_deref())?
+                },
             }
         }
         WorkspaceOperation::InspectReclaimable { cwd } => WorkspaceResult::Reclaimable {
@@ -367,6 +426,19 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
         WorkspaceOperation::InspectGitPanel { cwd, base } => WorkspaceResult::GitPanel {
             snapshot: crate::git_panel::inspect(&cwd, base.as_deref())?,
         },
+        WorkspaceOperation::InspectTurnLand {
+            cwd,
+            session_id,
+            turn_count,
+            base,
+        } => WorkspaceResult::Bool {
+            value: crate::checkpoint::turn_has_unlanded_commits(
+                &cwd,
+                session_id,
+                turn_count,
+                base.as_deref(),
+            )?,
+        },
         WorkspaceOperation::StageFile { cwd, path } => {
             crate::git_panel::stage(&cwd, &path)?;
             WorkspaceResult::Ack
@@ -386,8 +458,16 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
             crate::git_panel::ignore(&cwd, &path)?;
             WorkspaceResult::Ack
         }
-        WorkspaceOperation::PullUpstream { cwd, strategy } => WorkspaceResult::Pull {
-            outcome: crate::git_panel::pull(&cwd, strategy)?,
+        WorkspaceOperation::PullUpstream {
+            cwd,
+            strategy,
+            fast_forward_only,
+        } => WorkspaceResult::Pull {
+            outcome: if fast_forward_only == Some(true) {
+                crate::git_panel::pull_clean_behind(&cwd)?
+            } else {
+                crate::git_panel::pull(&cwd, strategy)?
+            },
         },
         WorkspaceOperation::AbortSync { cwd } => {
             crate::git_panel::abort_sync(&cwd)?;
@@ -419,6 +499,21 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
         } => WorkspaceResult::Commits {
             entries: crate::git_panel::base_commits(&cwd, base.as_deref(), skip, limit)?,
         },
+        WorkspaceOperation::SearchCommits {
+            cwd,
+            scope,
+            query,
+            offset,
+        } => {
+            let (entries, next_offset) = waku_git::process::with_deadline(
+                std::time::Instant::now() + waku_git::process::READ_TIMEOUT,
+                || crate::git_panel::search_commits(&cwd, &scope, &query, offset),
+            )?;
+            WorkspaceResult::CommitSearch {
+                entries,
+                next_offset,
+            }
+        }
         WorkspaceOperation::ListUpstreamCommits { cwd, skip, limit } => WorkspaceResult::Commits {
             entries: crate::git_panel::upstream_commits(&cwd, skip, limit)?,
         },
@@ -450,6 +545,7 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
             cwd,
             session_id,
             turn_count,
+            history_generation: _,
         } => {
             crate::checkpoint::capture_turn_start(&cwd, session_id, turn_count)?;
             WorkspaceResult::Ack
@@ -459,6 +555,7 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
             session_id,
             turn_count,
             untouched,
+            identity: _,
         } => WorkspaceResult::Checkpoint {
             checkpoint: if untouched {
                 crate::checkpoint::capture_untouched_turn(&cwd, session_id, turn_count)?
@@ -472,6 +569,10 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
         },
         WorkspaceOperation::CaptureRef { cwd, git_ref } => {
             crate::checkpoint::capture_ref(&cwd, &git_ref)?;
+            WorkspaceResult::Ack
+        }
+        WorkspaceOperation::CaptureCommittedRef { cwd, git_ref } => {
+            crate::checkpoint::capture_committed_ref(&cwd, &git_ref)?;
             WorkspaceResult::Ack
         }
         WorkspaceOperation::RestoreRef { cwd, git_ref } => {
@@ -620,6 +721,12 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
         WorkspaceOperation::CollectReviewDiff { cwd, source } => WorkspaceResult::ReviewDiff {
             data: collect_review_diff(&cwd, source)?,
         },
+        // Resolved and deleted by the daemon, which owns the scratch pool
+        // and the session->root-task mapping this function cannot see.
+        WorkspaceOperation::InspectTaskScratch { .. }
+        | WorkspaceOperation::ReclaimTaskScratch { .. } => {
+            bail!("task scratch operations are daemon-owned")
+        }
     })
 }
 
@@ -723,7 +830,7 @@ fn reclaimable_dirs(cwd: &Path) -> Vec<PathBuf> {
             "-z",
         ])
         .current_dir(cwd)
-        .output();
+        .git_read_output();
     let Ok(output) = output else {
         return Vec::new();
     };
@@ -748,7 +855,7 @@ fn reclaimable_dirs(cwd: &Path) -> Vec<PathBuf> {
 /// One directory's on-disk size. `DirEntry::metadata` doesn't follow
 /// symlinks, so a linked subtree is charged once — the link's own bytes —
 /// rather than walked at its target.
-fn directory_size(path: &Path) -> u64 {
+pub fn directory_size(path: &Path) -> u64 {
     let mut total = 0u64;
     let mut pending = vec![path.to_path_buf()];
     while let Some(directory) = pending.pop() {
@@ -885,15 +992,19 @@ fn search_directories(roots: &[PathBuf], max_depth: usize, cap: usize) -> Vec<Pa
             if name.starts_with('.') || DIRECTORY_SEARCH_SKIP.contains(&name) {
                 continue;
             }
-            // `fs::metadata` follows symlinks; the depth cap bounds the
-            // cycles a linked tree could create.
-            let Ok(metadata) = fs::metadata(entry.path()) else {
+            let Ok(file_type) = entry.file_type() else {
                 continue;
             };
-            if !metadata.is_dir() {
+            if !file_type.is_dir() && !file_type.is_symlink() {
                 continue;
             }
             let path = entry.path();
+            // Follow directory symlinks. The depth cap bounds linked cycles.
+            if file_type.is_symlink()
+                && !fs::metadata(&path).is_ok_and(|metadata| metadata.is_dir())
+            {
+                continue;
+            }
             let is_repo = path.join(".git").exists();
             found.push((is_repo, depth, path.clone()));
             visit(&path, depth + 1, max_depth, found, cap);
@@ -931,20 +1042,26 @@ struct DiffRange {
 }
 
 fn collect_review_diff(cwd: &Path, source: ReviewDiffSource) -> anyhow::Result<ReviewDiffData> {
+    waku_git::process::with_deadline(
+        std::time::Instant::now() + waku_git::process::READ_TIMEOUT,
+        || collect_review_diff_inner(cwd, source),
+    )
+}
+
+fn collect_review_diff_inner(
+    cwd: &Path,
+    source: ReviewDiffSource,
+) -> anyhow::Result<ReviewDiffData> {
     ensure_repository(cwd)?;
     let range = resolve_diff_range(cwd, source)?;
-    let numstat = diff_output(cwd, &range, &["--numstat"])?;
-    let hydrated = diff_output(cwd, &range, &["--unified=2147483647"])?;
-    let (patch, complete_context) = if hydrated.len() <= MAX_HYDRATED_PATCH_BYTES {
-        (hydrated, true)
-    } else {
-        (diff_output(cwd, &range, &["--unified=3"])?, false)
-    };
-    Ok(ReviewDiffData {
-        source,
-        numstat,
-        patch,
-        complete_context,
+    let numstat = diff_output(
+        cwd,
+        &range,
+        &["--numstat"],
+        waku_git::process::MAX_METADATA_BYTES,
+    )?;
+    bounded_review_diff(source, numstat, |mode| {
+        diff_output(cwd, &range, &[mode], MAX_HYDRATED_PATCH_BYTES)
     })
 }
 
@@ -953,6 +1070,13 @@ fn collect_review_diff(cwd: &Path, source: ReviewDiffSource) -> anyhow::Result<R
 /// An unstaged path with no index entry is an untracked file and diffs as a
 /// new file through `--no-index`.
 fn file_diff(cwd: &Path, path: &str, staged: bool) -> anyhow::Result<ReviewDiffData> {
+    waku_git::process::with_deadline(
+        std::time::Instant::now() + waku_git::process::READ_TIMEOUT,
+        || file_diff_inner(cwd, path, staged),
+    )
+}
+
+fn file_diff_inner(cwd: &Path, path: &str, staged: bool) -> anyhow::Result<ReviewDiffData> {
     ensure_repository(cwd)?;
     let source = if staged {
         ReviewDiffSource::Staged
@@ -974,21 +1098,14 @@ fn file_diff(cwd: &Path, path: &str, staged: bool) -> anyhow::Result<ReviewDiffD
             vec![mode, "--no-index", "/dev/null", path]
         }
     };
-    let numstat = file_diff_output(cwd, &diff_args("--numstat"), !tracked)?;
-    let hydrated = file_diff_output(cwd, &diff_args("--unified=2147483647"), !tracked)?;
-    let (patch, complete_context) = if hydrated.len() <= MAX_HYDRATED_PATCH_BYTES {
-        (hydrated, true)
-    } else {
-        (
-            file_diff_output(cwd, &diff_args("--unified=3"), !tracked)?,
-            false,
-        )
-    };
-    Ok(ReviewDiffData {
-        source,
-        numstat,
-        patch,
-        complete_context,
+    let numstat = file_diff_output(
+        cwd,
+        &diff_args("--numstat"),
+        !tracked,
+        waku_git::process::MAX_METADATA_BYTES,
+    )?;
+    bounded_review_diff(source, numstat, |mode| {
+        file_diff_output(cwd, &diff_args(mode), !tracked, MAX_HYDRATED_PATCH_BYTES)
     })
 }
 
@@ -996,41 +1113,121 @@ fn file_diff(cwd: &Path, path: &str, staged: bool) -> anyhow::Result<ReviewDiffD
 /// parent, or the empty tree for a root commit. A merge reads as the delta
 /// the merge brought in.
 fn commit_diff(cwd: &Path, sha: &str) -> anyhow::Result<ReviewDiffData> {
+    waku_git::process::with_deadline(
+        std::time::Instant::now() + waku_git::process::READ_TIMEOUT,
+        || commit_diff_inner(cwd, sha),
+    )
+}
+
+fn commit_diff_inner(cwd: &Path, sha: &str) -> anyhow::Result<ReviewDiffData> {
     ensure_repository(cwd)?;
     let to = resolve(cwd, sha).ok_or_else(|| anyhow!("unknown commit {sha}"))?;
     let from = resolve(cwd, &format!("{sha}^")).unwrap_or_else(|| EMPTY_TREE.to_owned());
     let range = DiffRange { from, to };
-    let numstat = diff_output(cwd, &range, &["--numstat"])?;
-    let hydrated = diff_output(cwd, &range, &["--unified=2147483647"])?;
-    let (patch, complete_context) = if hydrated.len() <= MAX_HYDRATED_PATCH_BYTES {
-        (hydrated, true)
-    } else {
-        (diff_output(cwd, &range, &["--unified=3"])?, false)
-    };
-    Ok(ReviewDiffData {
-        source: ReviewDiffSource::Commit,
-        numstat,
-        patch,
-        complete_context,
+    let numstat = diff_output(
+        cwd,
+        &range,
+        &["--numstat"],
+        waku_git::process::MAX_METADATA_BYTES,
+    )?;
+    bounded_review_diff(ReviewDiffSource::Commit, numstat, |mode| {
+        diff_output(cwd, &range, &[mode], MAX_HYDRATED_PATCH_BYTES)
     })
+}
+
+/// Retry only a size-limited read. Both successful forms contain every
+/// changed hunk; `complete_context=false` never means an arbitrary prefix.
+fn bounded_review_diff(
+    source: ReviewDiffSource,
+    numstat: String,
+    mut patch: impl FnMut(&'static str) -> anyhow::Result<String>,
+) -> anyhow::Result<ReviewDiffData> {
+    let mut data = ReviewDiffData {
+        source,
+        numstat,
+        patch: String::new(),
+        complete_context: true,
+    };
+    match patch("--unified=2147483647") {
+        Ok(hydrated) => {
+            data.patch = hydrated;
+            if review_diff_fits_wire(&data, MAX_REVIEW_WIRE_BYTES) {
+                return Ok(data);
+            }
+            // Release full context before launching the fallback command.
+            data.patch = String::new();
+        }
+        Err(error)
+            if error
+                .downcast_ref::<waku_git::process::CaptureError>()
+                .is_some_and(|error| {
+                    matches!(
+                        error,
+                        waku_git::process::CaptureError::OutputLimit {
+                            stream: "stdout",
+                            ..
+                        }
+                    )
+                }) =>
+        {
+            ()
+        }
+        Err(error) => return Err(error),
+    }
+    data.complete_context = false;
+    data.patch =
+        patch("--unified=3").context("Git diff is too large to preview or could not be read")?;
+    if !review_diff_fits_wire(&data, MAX_REVIEW_WIRE_BYTES) {
+        bail!("Git diff is too large to preview; open individual changed files");
+    }
+    Ok(data)
+}
+
+fn review_diff_fits_wire(data: &ReviewDiffData, maximum_bytes: usize) -> bool {
+    struct Budget(usize);
+    impl std::io::Write for Budget {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.len() > self.0 {
+                return Err(std::io::Error::other(
+                    "Git diff exceeds the response size limit",
+                ));
+            }
+            self.0 -= bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    // Count serialization without retaining a second complete copy of it.
+    serde_json::to_writer(Budget(maximum_bytes), data).is_ok()
 }
 
 /// `git diff` output for a single path. `no_index` runs the
 /// `/dev/null`-vs-file form, where exit status 1 still means success (the
 /// files differed).
-fn file_diff_output(cwd: &Path, args: &[&str], no_index: bool) -> anyhow::Result<String> {
-    let output = crate::command_env::search_path_command("git")
-        .args([
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "--no-ext-diff",
-            "--no-color",
-        ])
-        .args(args)
-        .current_dir(cwd)
-        .output()
-        .context("failed to generate Git diff")?;
+fn file_diff_output(
+    cwd: &Path,
+    args: &[&str],
+    no_index: bool,
+    maximum_bytes: usize,
+) -> anyhow::Result<String> {
+    let output = waku_git::process::read_until(
+        crate::command_env::search_path_command("git")
+            .label("git:diff")
+            .args([
+                "-c",
+                "core.quotePath=false",
+                "diff",
+                "--no-ext-diff",
+                "--no-color",
+            ])
+            .args(args)
+            .current_dir(cwd),
+        std::time::Instant::now() + waku_git::process::READ_TIMEOUT,
+        maximum_bytes,
+    )
+    .context("failed to generate Git diff")?;
     if output.status.success() || (no_index && output.status.code() == Some(1)) {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
@@ -1089,7 +1286,7 @@ fn resolve_diff_range(cwd: &Path, source: ReviewDiffSource) -> anyhow::Result<Di
 }
 
 fn branch_base(cwd: &Path) -> anyhow::Result<String> {
-    let Some(snapshot) = crate::git_branch::inspect(cwd)? else {
+    let Some(snapshot) = crate::git_branch::inspect_metadata(cwd)? else {
         bail!("the workspace is not a Git repository");
     };
     let Some(head) = resolve(cwd, "HEAD") else {
@@ -1127,7 +1324,7 @@ fn index_tree(cwd: &Path) -> anyhow::Result<String> {
     let output = crate::command_env::search_path_command("git")
         .args(["write-tree"])
         .current_dir(cwd)
-        .output()
+        .git_read_output()
         .context("failed to snapshot the Git index")?;
     if output.status.success() {
         let tree = String::from_utf8_lossy(&output.stdout).trim().to_owned();
@@ -1142,23 +1339,32 @@ fn index_tree(cwd: &Path) -> anyhow::Result<String> {
     }
 }
 
-fn diff_output(cwd: &Path, range: &DiffRange, modes: &[&str]) -> anyhow::Result<String> {
-    let output = crate::command_env::search_path_command("git")
-        .args([
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "--no-ext-diff",
-            "--no-color",
-        ])
-        .args(modes)
-        .arg("--no-renames")
-        .arg(&range.from)
-        .arg(&range.to)
-        .args(["--", "."])
-        .current_dir(cwd)
-        .output()
-        .context("failed to generate Git diff")?;
+fn diff_output(
+    cwd: &Path,
+    range: &DiffRange,
+    modes: &[&str],
+    maximum_bytes: usize,
+) -> anyhow::Result<String> {
+    let output = waku_git::process::read_until(
+        crate::command_env::search_path_command("git")
+            .label("git:diff")
+            .args([
+                "-c",
+                "core.quotePath=false",
+                "diff",
+                "--no-ext-diff",
+                "--no-color",
+            ])
+            .args(modes)
+            .arg("--no-renames")
+            .arg(&range.from)
+            .arg(&range.to)
+            .args(["--", "."])
+            .current_dir(cwd),
+        std::time::Instant::now() + waku_git::process::READ_TIMEOUT,
+        maximum_bytes,
+    )
+    .context("failed to generate Git diff")?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
@@ -1170,7 +1376,7 @@ fn ensure_repository(cwd: &Path) -> anyhow::Result<()> {
     let output = crate::command_env::search_path_command("git")
         .args(["rev-parse", "--is-inside-work-tree"])
         .current_dir(cwd)
-        .output()
+        .git_read_output()
         .context("failed to inspect Git workspace")?;
     if output.status.success() {
         Ok(())
@@ -1183,7 +1389,7 @@ fn resolve(cwd: &Path, revision: &str) -> Option<String> {
     let output = crate::command_env::search_path_command("git")
         .args(["rev-parse", "--verify", &format!("{revision}^{{commit}}")])
         .current_dir(cwd)
-        .output()
+        .git_read_output()
         .ok()?;
     output
         .status
@@ -1200,7 +1406,7 @@ where
     let output = crate::command_env::search_path_command("git")
         .args(args)
         .current_dir(cwd)
-        .output()
+        .git_read_output()
         .context("failed to execute git")?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -1224,6 +1430,68 @@ mod tests {
 
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn review_diff_falls_back_only_for_complete_output_overflow() {
+        let mut modes = Vec::new();
+        let data = bounded_review_diff(ReviewDiffSource::Staged, "1\t0\tfile\n".into(), |mode| {
+            modes.push(mode);
+            if mode == "--unified=2147483647" {
+                Err(waku_git::process::CaptureError::OutputLimit {
+                    stream: "stdout",
+                    limit: MAX_HYDRATED_PATCH_BYTES,
+                }
+                .into())
+            } else {
+                Ok("complete compact patch".into())
+            }
+        })
+        .unwrap();
+        assert_eq!(modes, ["--unified=2147483647", "--unified=3"]);
+        assert_eq!(data.patch, "complete compact patch");
+        assert_eq!(data.numstat, "1\t0\tfile\n");
+        assert!(!data.complete_context);
+
+        let mut calls = 0;
+        let error = bounded_review_diff(ReviewDiffSource::Staged, String::new(), |_| {
+            calls += 1;
+            Err(waku_git::process::CaptureError::Deadline.into())
+        })
+        .unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<waku_git::process::CaptureError>()
+                .is_some()
+        );
+        assert_eq!(calls, 1, "timeouts must not restart Git");
+    }
+
+    #[test]
+    fn review_diff_rejects_oversized_compact_output_and_counts_json_escaping() {
+        let mut calls = 0;
+        assert!(
+            bounded_review_diff(ReviewDiffSource::Staged, String::new(), |_| {
+                calls += 1;
+                Err(waku_git::process::CaptureError::OutputLimit {
+                    stream: "stdout",
+                    limit: MAX_HYDRATED_PATCH_BYTES,
+                }
+                .into())
+            })
+            .is_err()
+        );
+        assert_eq!(calls, 2);
+
+        let data = ReviewDiffData {
+            source: ReviewDiffSource::Staged,
+            numstat: "1\t0\tfile\n".into(),
+            patch: "\"\u{0}\n\\".into(),
+            complete_context: true,
+        };
+        let serialized = serde_json::to_vec(&data).unwrap();
+        assert!(review_diff_fits_wire(&data, serialized.len()));
+        assert!(!review_diff_fits_wire(&data, serialized.len() - 1));
+    }
 
     fn git_ok(cwd: &Path, args: &[&str]) {
         let output = crate::command_env::search_path_command("git")

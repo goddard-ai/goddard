@@ -22,7 +22,7 @@ pub(crate) fn decode_preview_image_url(
     if bytes.is_empty() {
         bail!("Computer Use preview is empty");
     }
-    let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes);
+    let image = gpui::Image::from_bytes(gpui::ImageFormat::PNG, bytes);
     let source_id = image.id();
     if current_source == Some(source_id) {
         return Ok(None);

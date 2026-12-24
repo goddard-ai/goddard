@@ -143,7 +143,7 @@ pub fn current_entries() -> impl Iterator<Item = &'static CatalogEntry> {
 /// Build the GPUI `KeyBinding` list the catalog describes, in catalog order
 /// (which is registration order, which is precedence order).
 ///
-/// Uses the same `KeyBinding::load` path `KeyBinding::new` uses — dummy
+/// Uses the same `KeyBinding::load_native` path `KeyBinding::new` uses — dummy
 /// keyboard mapper, no key equivalents — so generated bindings are identical
 /// to the hand-written ones they replace.
 // Only exercised by the parity test until `bind_catalog_keys` is wired in.
@@ -156,7 +156,7 @@ pub fn generate_key_bindings() -> Vec<KeyBinding> {
                 .context
                 .and_then(|context| KeyBindingContextPredicate::parse(context).ok())
                 .map(std::rc::Rc::from);
-            KeyBinding::load(
+            KeyBinding::load_native(
                 entry.sequence,
                 (command.action)(),
                 predicate,
@@ -169,7 +169,7 @@ pub fn generate_key_bindings() -> Vec<KeyBinding> {
         .collect()
 }
 
-/// Rebuild the live keymap from a resolved snapshot — same `KeyBinding::load`
+/// Rebuild the live keymap from a resolved snapshot — same `KeyBinding::load_native`
 /// path as `generate_key_bindings`, but over the effective (default+override)
 /// list. The caller clears the keymap first; ordering is the snapshot's
 /// precedence order.
@@ -185,7 +185,7 @@ pub fn snapshot_key_bindings(snapshot: &crate::keybindings::KeymapSnapshot) -> V
                 .as_deref()
                 .and_then(|context| KeyBindingContextPredicate::parse(context).ok())
                 .map(std::rc::Rc::from);
-            KeyBinding::load(
+            KeyBinding::load_native(
                 &binding.sequence,
                 (command.action)(),
                 predicate,
@@ -318,7 +318,7 @@ mod tests {
                 continue;
             }
             assert!(
-                gpui::Keystroke::parse(
+                gpui::Keystroke::parse_native(
                     entry
                         .sequence
                         .split_whitespace()
@@ -349,7 +349,11 @@ mod tests {
                     binding
                         .keystrokes()
                         .iter()
-                        .map(|keystroke| keystroke.unparse())
+                        .map(|keystroke| keystroke.unparse(if cfg!(target_os = "macos") {
+                            gpui::OperatingSystem::Mac
+                        } else {
+                            gpui::OperatingSystem::Linux
+                        }))
                         .collect::<Vec<_>>()
                         .join(" "),
                     binding.action().name(),
@@ -363,10 +367,9 @@ mod tests {
     }
 
     /// The option modal's Escape is a real binding, not an `on_key_down`
-    /// fallback: under the picker's stack it must resolve behind the
-    /// field's own `Clear` (so a filled filter clears first) and ahead of
-    /// the root `CancelTurn` (so a propagated `Clear` dismisses the modal
-    /// instead of stopping the turn underneath it).
+    /// fallback: under the picker's stack it must resolve before the
+    /// field's Clear and the root CancelTurn so even a filled filter
+    /// dismisses immediately without stopping the turn underneath it.
     #[gpui::test]
     fn option_modal_escape_resolves_to_dismiss(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
@@ -383,7 +386,7 @@ mod tests {
         let (bindings, _) = cx.update(|cx| {
             cx.key_bindings()
                 .borrow()
-                .bindings_for_input(&[gpui::Keystroke::parse("escape").unwrap()], &stack)
+                .bindings_for_input(&[gpui::Keystroke::parse_native("escape").unwrap()], &stack)
         });
         let position = |action: &dyn gpui::Action| {
             bindings
@@ -396,8 +399,8 @@ mod tests {
         let cancel = position(&crate::CancelTurn { immediate: false })
             .expect("root CancelTurn still matches");
         assert!(
-            clear < dismiss && dismiss < cancel,
-            "escape must resolve Clear → DismissMenu → CancelTurn"
+            dismiss < clear && clear < cancel,
+            "escape must resolve DismissMenu → Clear → CancelTurn"
         );
 
         // ⌘-held Escape during the picker's hold gesture must reach the
@@ -405,7 +408,7 @@ mod tests {
         // eats the keystroke as a no-op and the hold's Escape is dead.
         let (bindings, _) = cx.update(|cx| {
             cx.key_bindings().borrow().bindings_for_input(
-                &[gpui::Keystroke::parse("secondary-escape").unwrap()],
+                &[gpui::Keystroke::parse_native("secondary-escape").unwrap()],
                 &stack,
             )
         });
@@ -417,9 +420,47 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    fn ssh_prompt_escape_resolves_to_dismiss(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::input::init(cx);
+            crate::bind_keys(cx);
+        });
+        for contexts in [
+            vec!["Workspace", "SshPrompt", "TextInput"],
+            vec!["Workspace", "SshPrompt"],
+        ] {
+            let stack: Vec<_> = contexts
+                .iter()
+                .map(|context| gpui::KeyContext::parse(context).unwrap())
+                .collect();
+            let (bindings, _) = cx.update(|cx| {
+                cx.key_bindings()
+                    .borrow()
+                    .bindings_for_input(&[gpui::Keystroke::parse_native("escape").unwrap()], &stack)
+            });
+            let dismiss = bindings
+                .iter()
+                .position(|binding| binding.action().partial_eq(&crate::ui::menu::DismissMenu))
+                .expect("SSH prompt must dismiss from the field or its buttons");
+            let cancel = bindings
+                .iter()
+                .position(|binding| {
+                    binding
+                        .action()
+                        .partial_eq(&crate::CancelTurn { immediate: false })
+                })
+                .expect("root CancelTurn still matches");
+            assert!(
+                dismiss < cancel,
+                "SSH dismissal must precede turn cancellation"
+            );
+        }
+    }
+
     /// The pickers' Escape follows the same contract: under their stacks the
-    /// field's `Clear` clears a filled query first, the card's `Dismiss`
-    /// closes next, and the root `CancelTurn` stays reachable last — where
+    /// field's `Clear` propagates without editing the query, the card's
+    /// `Dismiss` closes next, and `CancelTurn` stays reachable last — where
     /// `cancel_turn_action` routes it back to the picker's dismiss while
     /// the overlay is open but its deferred focus has not landed.
     #[gpui::test]
@@ -440,7 +481,7 @@ mod tests {
             let (bindings, _) = cx.update(|cx| {
                 cx.key_bindings()
                     .borrow()
-                    .bindings_for_input(&[gpui::Keystroke::parse("escape").unwrap()], &stack)
+                    .bindings_for_input(&[gpui::Keystroke::parse_native("escape").unwrap()], &stack)
             });
             let position = |action: &dyn gpui::Action| {
                 bindings
@@ -479,9 +520,10 @@ mod tests {
                 .map(|part| gpui::KeyContext::parse(part).unwrap())
                 .collect::<Vec<_>>();
             let (bindings, _) = cx.update(|cx| {
-                cx.key_bindings()
-                    .borrow()
-                    .bindings_for_input(&[gpui::Keystroke::parse("secondary-j").unwrap()], &stack)
+                cx.key_bindings().borrow().bindings_for_input(
+                    &[gpui::Keystroke::parse_native("secondary-j").unwrap()],
+                    &stack,
+                )
             });
             assert_eq!(
                 bindings.len(),
@@ -497,12 +539,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn maximize_terminal_chord_is_limited_to_standalone_terminal_context(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn maximize_terminal_chord_routes_by_focused_surface(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::bind_keys(cx));
 
-        let chord = [gpui::Keystroke::parse("secondary-shift-enter").unwrap()];
+        let chord = [gpui::Keystroke::parse_native("secondary-shift-enter").unwrap()];
         for (context, expected, expected_count) in [
             (
                 "Workspace StandaloneTerminal Terminal",
@@ -511,6 +551,16 @@ mod tests {
             ),
             (
                 "Workspace RightPanel Terminal",
+                &crate::ToggleTerminalMaximize as &dyn gpui::Action,
+                1,
+            ),
+            (
+                "Workspace PanelFullscreen RightPanel Terminal",
+                &crate::ToggleTerminalMaximize as &dyn gpui::Action,
+                1,
+            ),
+            (
+                "Workspace RightPanel FileEditorPane TextInput",
                 &crate::PushBaseBranch as &dyn gpui::Action,
                 1,
             ),

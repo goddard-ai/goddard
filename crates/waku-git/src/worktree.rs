@@ -8,6 +8,8 @@
 //! basename-derived labels (terminal directories, editor project names) show
 //! the project while the worktree name namespaces it one level up.
 
+use crate::process::GitCommand as _;
+
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -160,6 +162,46 @@ pub fn is_worktree_of(project: &Path, path: &Path) -> bool {
     )
 }
 
+/// Check the daemon allocation, including the registered checkout root and
+/// the project-relative subdirectory. A linked checkout alone is insufficient.
+pub fn verify_employee_checkout(project: &Path, cwd: &Path, name: &str) -> anyhow::Result<String> {
+    let (_, repository, relative) = resolve_repository(project)?;
+    let (root, leaf) = worktree_root(&repository)?;
+    let expected = root.join(name).join(leaf);
+    let actual = dunce::canonicalize(cwd)?;
+    anyhow::ensure!(
+        sanitize_name(name).as_deref() == Some(name)
+            && actual == expected.join(relative)
+            && registered_worktree_paths(&repository)?.contains(&expected)
+            && is_worktree_of(project, cwd),
+        "Cannot verify employee isolation. Allocate a new managed worktree"
+    );
+    git_stdout(cwd, &["rev-parse", "--verify", "HEAD^{commit}"]).map(|head| head.trim().to_owned())
+}
+
+/// Resolve the exact object before allocating an employee checkout. Passing
+/// the object to Git prevents a moving branch from changing the selected base.
+pub fn employee_base(project: &Path, requested: Option<&str>) -> anyhow::Result<(String, String)> {
+    let base = match requested.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(value) => value.to_owned(),
+        None => default_base_ref(project)?,
+    };
+    let revision = git_stdout(
+        project,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{base}^{{commit}}"),
+        ],
+    )?;
+    Ok((base, revision.trim().to_owned()))
+}
+
+pub fn employee_head_advanced(cwd: &Path, from: &str, head: &str) -> bool {
+    from != head && git_stdout(cwd, &["merge-base", "--is-ancestor", from, head]).is_ok()
+}
+
 /// Create a detached linked worktree named `name` — or given a generated
 /// name when `name` is `None` — based on `base_ref` or the repository's
 /// default branch. When `sync_default_branch` is set and the base resolves
@@ -246,7 +288,46 @@ fn resolve_repository(project_path: &Path) -> anyhow::Result<(PathBuf, PathBuf, 
     Ok((project_path, repository, project_relative))
 }
 
-/// The name-allocation and checkout loop both creation entry points share.
+/// Restore a saved task snapshot into a new checkout after an explicit repair.
+/// Keep its recorded HEAD and replay saved edits as uncommitted files.
+pub fn create_from_snapshot(
+    project_path: &Path,
+    snapshot: &str,
+    recorded_base: Option<&str>,
+) -> anyhow::Result<CreatedWorktree> {
+    let (_, repository, project_relative) = resolve_repository(project_path)?;
+    let commit = git_stdout(
+        &repository,
+        &["rev-parse", "--verify", &format!("{snapshot}^{{commit}}")],
+    )?;
+    let parent = git_stdout(&repository, &["rev-list", "--parents", "-n", "1", &commit])?
+        .split_whitespace()
+        .nth(1)
+        .map(str::to_owned);
+    let base = match parent {
+        Some(parent) => parent,
+        None => {
+            let recorded_base = recorded_base.context("the saved snapshot has no recorded commit history; choose an existing worktree instead")?;
+            git_stdout(
+                &repository,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    &format!("{recorded_base}^{{commit}}"),
+                ],
+            )?
+        }
+    };
+    add_named(
+        &repository,
+        &project_relative,
+        None,
+        base.trim(),
+        Some(commit.trim()),
+    )
+}
+
+/// The name-allocation and checkout loop shared by creation entry points.
 /// `carried_state`, when set, is a commit whose difference from `base_ref` is
 /// replayed into the new checkout as unstaged work.
 fn add_named(
@@ -340,7 +421,7 @@ fn cleanup_failed_add(repository: &Path, worktree: &Path) {
         let _ = crate::command_env::search_path_command("git")
             .args(args)
             .current_dir(repository)
-            .output();
+            .git_mutation_output();
     };
     let worktree_arg = worktree.to_string_lossy().into_owned();
     run_git(&["worktree", "remove", "--force", &worktree_arg]);
@@ -393,7 +474,7 @@ pub fn remove(path: &Path, force: bool) -> anyhow::Result<()> {
         arguments.push("--force");
     }
     arguments.push(&worktree_root_arg);
-    git_stdout(&repository, &arguments)
+    git_mutation(&repository, &arguments)
         .with_context(|| format!("could not remove worktree {}", worktree_root.display()))?;
     // A nested checkout leaves its name directory empty once Git removes it;
     // drop it so the name frees up, but never remove the repository's
@@ -454,7 +535,7 @@ pub fn ensure(
     }
     // A directory deleted by hand leaves a registration that would make
     // `git worktree add` refuse the path.
-    git_stdout(&repository, &["worktree", "prune"])
+    git_mutation(&repository, &["worktree", "prune"])
         .context("could not prune stale Git worktree registrations")?;
     let branch = branch.map(str::trim).filter(|branch| !branch.is_empty());
     // A snapshot captured by `checkpoint::capture_ref` records the checkout's
@@ -596,7 +677,8 @@ fn carry_state(worktree: &Path, snapshot: &str) -> anyhow::Result<bool> {
         return Err(anyhow::anyhow!(command_error(&output))
             .context("could not carry the checkout's changes into the worktree"));
     }
-    git_stdout(worktree, &["reset", "--quiet"]).context("could not unstage the carried changes")?;
+    git_mutation(worktree, &["reset", "--quiet"])
+        .context("could not unstage the carried changes")?;
     Ok(lfs_skipped)
 }
 
@@ -654,7 +736,7 @@ fn git_with_lfs_fallback(
             ]);
         }
         configure(&mut command);
-        command.current_dir(cwd).output()
+        command.current_dir(cwd).git_mutation_output()
     };
     let output = run(false).context("failed to execute git")?;
     if output.status.success() || !lfs_filter_failed(&output) {
@@ -683,7 +765,7 @@ fn ref_is_commit(repository: &Path, reference: &str) -> anyhow::Result<bool> {
     let output = crate::command_env::search_path_command("git")
         .args(["rev-parse", "--verify", &format!("{reference}^{{commit}}")])
         .current_dir(repository)
-        .output()
+        .git_read_output()
         .context("failed to execute git")?;
     Ok(output.status.success())
 }
@@ -770,7 +852,7 @@ fn sync_base_branch(
     // `<branch>:<local>` is a fast-forward-only update of the local branch;
     // Git refuses it for a checked-out branch or a non-fast-forward, so a
     // failure here simply keeps the existing base.
-    let _ = git_stdout(
+    let _ = git_mutation(
         repository,
         &["fetch", remote, &format!("{branch}:{base_ref}")],
     );
@@ -802,7 +884,7 @@ fn local_branch_exists(repository: &Path, branch: &str) -> anyhow::Result<bool> 
         .args(["show-ref", "--verify", "--quiet"])
         .arg(format!("refs/heads/{branch}"))
         .current_dir(repository)
-        .output()
+        .git_read_output()
         .context("failed to inspect Git branches")?;
     match output.status.code() {
         Some(0) => Ok(true),
@@ -815,7 +897,7 @@ fn git_stdout(cwd: &Path, args: &[&str]) -> anyhow::Result<String> {
     let output = crate::command_env::search_path_command("git")
         .args(args)
         .current_dir(cwd)
-        .output()
+        .git_read_output()
         .context("failed to execute git")?;
     if !output.status.success() {
         bail!("{}", command_error(&output));
@@ -823,11 +905,23 @@ fn git_stdout(cwd: &Path, args: &[&str]) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+fn git_mutation(cwd: &Path, args: &[&str]) -> anyhow::Result<()> {
+    let output = crate::command_env::search_path_command("git")
+        .args(args)
+        .current_dir(cwd)
+        .git_mutation_output()
+        .context("failed to execute git")?;
+    if !output.status.success() {
+        bail!("{}", command_error(&output));
+    }
+    Ok(())
+}
+
 fn git_optional_stdout(cwd: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
     let output = crate::command_env::search_path_command("git")
         .args(args)
         .current_dir(cwd)
-        .output()
+        .git_read_output()
         .context("failed to execute git")?;
     if output.status.success() {
         return Ok(Some(
@@ -854,13 +948,17 @@ fn command_error(output: &Output) -> String {
 /// last-resort uniqueness.
 fn worktree_slug() -> String {
     let entropy = Uuid::new_v4().into_bytes();
-    let adjective = SLUG_ADJECTIVES[entropy[0] as usize % SLUG_ADJECTIVES.len()];
-    let noun = SLUG_NOUNS[entropy[1] as usize % SLUG_NOUNS.len()];
+    format_worktree_slug(entropy[0], entropy[1])
+}
+
+fn format_worktree_slug(adjective_index: u8, noun_index: u8) -> String {
+    let adjective = SLUG_ADJECTIVES[usize::from(adjective_index) % SLUG_ADJECTIVES.len()];
+    let noun = SLUG_NOUNS[usize::from(noun_index) % SLUG_NOUNS.len()];
     format!("{adjective}-{noun}")
 }
 
 #[cfg(test)]
-mod tests {
+mod host_tests {
     use super::*;
 
     fn run_git(cwd: &Path, args: &[&str]) {
@@ -1423,6 +1521,52 @@ mod tests {
     }
 
     #[test]
+    fn a_clean_archive_restores_commits_without_discarded_changes() {
+        let repository = repository();
+        let project = repository.join("packages/app");
+        let created = create(&project, Some("Clean archive"), Some("feature"), false, &[]).unwrap();
+        let original = fs::read(created.path.join("README.md")).unwrap();
+        fs::write(created.path.join("README.md"), "dirty\n").unwrap();
+        fs::write(created.path.join("staged.txt"), "staged\n").unwrap();
+        git_stdout(&created.path, &["add", "staged.txt"]).unwrap();
+        fs::write(created.path.join("notes.txt"), "untracked\n").unwrap();
+        let status_before = git_stdout(&created.path, &["status", "--porcelain"]).unwrap();
+
+        let git_ref = crate::checkpoint::archive_ref(Uuid::new_v4());
+        crate::checkpoint::capture_committed_ref(&created.path, &git_ref).unwrap();
+        assert!(crate::checkpoint::has_ref(&created.path, &git_ref));
+        // Capturing must not mutate files or the real index before removal.
+        assert_eq!(
+            git_stdout(&created.path, &["status", "--porcelain"]).unwrap(),
+            status_before
+        );
+        assert_eq!(
+            fs::read_to_string(created.path.join("README.md")).unwrap(),
+            "dirty\n"
+        );
+        remove(&created.path, true).unwrap();
+
+        ensure(&project, &created.path, None, Some(&git_ref)).unwrap();
+        assert_eq!(fs::read(created.path.join("README.md")).unwrap(), original);
+        assert!(!created.path.join("staged.txt").exists());
+        assert!(!created.path.join("notes.txt").exists());
+        assert!(
+            git_stdout(&created.path, &["status", "--porcelain"])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            git_stdout(&created.path, &["rev-parse", "HEAD"]).unwrap(),
+            git_stdout(&repository, &["rev-parse", "feature"]).unwrap()
+        );
+        assert_eq!(
+            git_stdout(&created.path, &["log", "--format=%s", "HEAD"]).unwrap(),
+            "feature\ninitial"
+        );
+        fs::remove_dir_all(repository.parent().unwrap()).ok();
+    }
+
+    #[test]
     fn a_removed_worktree_on_a_branch_restores_its_dirty_state() {
         let repository = repository();
         let project = repository.join("packages/app");
@@ -1460,11 +1604,16 @@ mod tests {
 
         fs::remove_dir_all(repository.parent().unwrap()).ok();
     }
+}
+
+#[cfg(test)]
+mod logic_tests {
+    use super::*;
 
     #[test]
     fn generated_slugs_are_branch_safe_adjective_noun_pairs() {
-        for _ in 0..64 {
-            let slug = worktree_slug();
+        for index in 0..=u8::MAX {
+            let slug = format_worktree_slug(index, u8::MAX - index);
             let (first, second) = slug.split_once('-').unwrap();
             assert!(SLUG_ADJECTIVES.contains(&first), "{slug}");
             assert!(SLUG_NOUNS.contains(&second), "{slug}");

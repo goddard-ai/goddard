@@ -1,0 +1,1 @@
+- Git status stays responsive while Goddard snapshots worktrees for archiving.

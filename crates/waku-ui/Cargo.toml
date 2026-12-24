@@ -8,7 +8,7 @@ license = "GPL-3.0-only"
 [dependencies]
 anyhow = "1.0"
 base64 = "0.22"
-gpui = { git = "https://github.com/goddard-ai/zed", branch = "main" }
+gpui = { git = "https://github.com/goddard-ai/gpui", rev = "f78a2aa3f536c8cc4479e68aec78a53e4e4218bb" }
 # Native Mermaid SVG rendering; GPUI handles rasterization.
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 parking_lot = "0.12"
@@ -23,6 +23,7 @@ regex = "1"
 # uses for command and skill metadata).
 serde-saphyr = { version = "0.0.29", default-features = false, features = ["deserialize"] }
 serde_json = "1.0"
+serde = { version = "1.0", features = ["derive"] }
 unicode-linebreak = "0.1.5"
 unicode-script = "0.5"
 unicode-segmentation = "1.12"
@@ -37,6 +38,6 @@ waku-protocol = { path = "../waku-protocol" }
 # feature on a shipping build every notify pays a full frame the moment it
 # happens instead of coalescing into the display link's next one.
 [dev-dependencies]
-gpui = { git = "https://github.com/goddard-ai/zed", branch = "main", features = [
+gpui = { git = "https://github.com/goddard-ai/gpui", rev = "f78a2aa3f536c8cc4479e68aec78a53e4e4218bb", features = [
   "test-support",
 ] }

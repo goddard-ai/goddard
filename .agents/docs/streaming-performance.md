@@ -8,7 +8,7 @@ text and fast-reasoning streams.
 
 The one-line model: **CPU ≈ redraw rate × visible element count.** GPUI
 rebuilds and lays out every visible element on every frame a view renders —
-[`list()`](https://github.com/goddard-ai/zed) re-renders and `layout_as_root`s
+[`list()`](https://github.com/goddard-ai/gpui/blob/f78a2aa3f536c8cc4479e68aec78a53e4e4218bb/crates/gpui/src/elements/list.rs) re-renders and `layout_as_root`s
 every visible row per frame, cached heights only spare the overdraw — so every
 rule below either bounds how often frames happen or how much is visible inside
 one.
@@ -75,6 +75,46 @@ When unsure whether a callsite is deferred: if the closure is *stored* on the
 element (`on_*`, `MenuItem::new`, `set_context_items` builders) it's safe; if
 it executes while the element is *constructed*, it's under the lease.
 
+## Background task delivery
+
+Desktop connections negotiate `task_views_available` and use `SetTaskView`
+for connection-scoped transcript interests. Primary transcripts, visible side
+chats, Big Picture cards, live summon cards, and retained recent task visits
+receive detail. General → Sessions controls recent transcript retention (three
+per window by default, including the current task; zero disables visit retention).
+Visits are ordered by last opening, independently of transcript update time. Retained
+background streams update data without parsing or rendering their offscreen
+transcripts. Eviction waits for the ordered hide snapshot before releasing
+transcript data and parsed message caches; scroll positions survive. Hidden
+tasks outside the retained set keep control attachments for permissions,
+notifications, and existing follow-up orchestration, but text, reasoning, tool
+detail, usage deltas, and process log chunks are filtered before delivery. Local `unsubscribe` alone does not filter
+WebSocket traffic. Legacy daemons retain the previous full-stream behavior.
+Navigation observers queue interest changes directly to the transport worker;
+they must not wake the pump after every root notification, which can feed an
+unbounded update/notification cycle even when no task is streaming.
+
+The daemon records ordinary provider output as well as managed tasks. Stream
+checkpoints share a one-second daemon-wide cadence; semantic boundaries save
+immediately. Filtered client saves preserve that canonical output, including
+after a runtime exits. Task switches receive an ordered snapshot under the
+same lifecycle gate as event application. Snapshot reconciliation preserves
+composer state and keeps a running turn settleable until its settlement event
+runs notifications, checkpointing, and queue advancement.
+
+An explicitly attached hidden task receives one final snapshot when its turn
+settles, because those completion handlers still inspect the transcript. This
+is a one-shot transfer, excluded from the replay journal and stripped for
+visible and legacy clients. Process output is retained separately in a bounded
+live-runtime cache (32 items, at most 64 KiB each); reopening a view restores its
+retained tail. Friend watches and terminal ownership keep their separate
+routing contracts.
+
+A hidden or unloaded transcript is not evidence that a stopped planning turn
+left the worktree untouched. Checkpoint capture bypasses the read-only/untouched
+shortcuts until detail is current, preserving undo at the cost of a background
+capture for that interruption.
+
 ## The two cadences
 
 Everything during a stream happens at one of two rates, and every change to
@@ -108,20 +148,19 @@ one expensive handler or save; measure those separately when input stalls.
 
 **Pulse ticks, ≤ 60 Hz.** All repeating animation rides the shared
 self-parking clock in [src/ui/motion.rs](../../crates/waku-ui/src/ui/motion.rs): loaders read
-a phase from a shared epoch, leases expire 300 ms after the loader last
-painted, and the clock parks when no leases remain. Never use
+a phase from a shared epoch and lease a redraw on their window's next frame.
+The clock parks on an empty tick. Never use
 `with_animation(...).repeat()` — it re-arms `request_animation_frame` every
 display frame. A view's whole subtree rebuilds per tick, so cadence is priced
 per *view*, not per animation: spinners use the full 60 Hz rate, while
 `spin_slow` uses every second tick (≈ 30 Hz). Non-spinning pulses and
 `pulse_lease` retain ≈ 30 Hz; `pulse_lease_slow` and `Pulse::every(2)` use
 ≈ 15 Hz for loaders mounted on expensive surfaces — the working dots set the
-transcript pane's tick floor for the entire turn. After a notification, the
-next render re-establishes the stride from its mounted loaders. Until that
-render, ticks keep notifying at the existing cadence so a missed redraw does
-not stall the animation. Leases still expire after 300 ms without renewal.
-Re-establishing the stride lets a view slow down after its fastest loader
-disappears.
+transcript pane's tick floor for the entire turn. Each due lease queues a
+one-shot callback that stays pending until the platform delivers a frame.
+The callback notifies the hosting view, and its mounted loaders register the
+cadence for the next redraw. This lets the view slow down or stop ticking
+when loaders disappear.
 
 The veil dissolve is a pulse-clock client like everything else: the message
 veil at ≈ 30 Hz, the reasoning veil at ≈ 15 Hz, both leasing

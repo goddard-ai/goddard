@@ -1,0 +1,1 @@
+- When Pinned fills the sidebar, the latest unpinned task and its group header stay visible at the bottom.

@@ -1,0 +1,1 @@
+- Turn on the project context shortcut in Boss settings to attach a project to your next Boss message with ⌘N.

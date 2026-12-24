@@ -1,0 +1,1 @@
+- Opening tasks and files stays responsive when another connection to the same daemon stops reading replies.

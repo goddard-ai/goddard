@@ -284,6 +284,24 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         builtin_label: None,
     },
     CommandDescriptor {
+        id: "text.indent_bullet",
+        action: || Box::new(crate::input::IndentBullet),
+        title_key: "shortcuts.indent_bullet",
+        title_index: None,
+        category: C::TextInput,
+        editability: TEXT_ENTRY,
+        builtin_label: None,
+    },
+    CommandDescriptor {
+        id: "text.outdent_bullet",
+        action: || Box::new(crate::input::OutdentBullet),
+        title_key: "shortcuts.outdent_bullet",
+        title_index: None,
+        category: C::TextInput,
+        editability: TEXT_ENTRY,
+        builtin_label: None,
+    },
+    CommandDescriptor {
         id: "text.submit_steer",
         action: || Box::new(crate::input::SubmitSteer),
         title_key: "shortcuts.steer",
@@ -545,6 +563,24 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         builtin_label: None,
     },
     CommandDescriptor {
+        id: "draft_picker.delete",
+        action: || Box::new(crate::app::DeleteSavedDraft),
+        title_key: "drafts.delete_selected",
+        title_index: None,
+        category: C::Menus,
+        editability: MODAL_NAV,
+        builtin_label: None,
+    },
+    CommandDescriptor {
+        id: "draft_picker.undo_deletion",
+        action: || Box::new(crate::app::UndoDraftDeletion),
+        title_key: "drafts.undo_deletion",
+        title_index: None,
+        category: C::Menus,
+        editability: MODAL_NAV,
+        builtin_label: None,
+    },
+    CommandDescriptor {
         id: "menu.next_tab",
         action: || Box::new(crate::ui::menu::SelectNextTab),
         title_key: "shortcuts.select_next",
@@ -566,6 +602,24 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         id: "menu.confirm",
         action: || Box::new(crate::ui::menu::ConfirmEntry),
         title_key: "shortcuts.confirm",
+        title_index: None,
+        category: C::Menus,
+        editability: MODAL_NAV,
+        builtin_label: None,
+    },
+    CommandDescriptor {
+        id: "project_picker.first",
+        action: || Box::new(crate::ui::project_picker::FirstProject),
+        title_key: "shortcuts.select_first",
+        title_index: None,
+        category: C::Menus,
+        editability: MODAL_NAV,
+        builtin_label: None,
+    },
+    CommandDescriptor {
+        id: "project_picker.last",
+        action: || Box::new(crate::ui::project_picker::LastProject),
+        title_key: "shortcuts.select_last",
         title_index: None,
         category: C::Menus,
         editability: MODAL_NAV,
@@ -698,6 +752,24 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         builtin_label: None,
     },
     CommandDescriptor {
+        id: "git.land_changes",
+        action: || Box::new(crate::LandChanges),
+        title_key: "command_palette.land_changes",
+        title_index: None,
+        category: C::Git,
+        editability: EDITABLE,
+        builtin_label: None,
+    },
+    CommandDescriptor {
+        id: "git.search_commits",
+        action: || Box::new(crate::app::FocusCommitSearch),
+        title_key: "git_panel.search_commits",
+        title_index: None,
+        category: C::Git,
+        editability: EDITABLE,
+        builtin_label: None,
+    },
+    CommandDescriptor {
         id: "dialog.git.primary",
         action: || Box::new(crate::app::GitPanelPrimaryAction),
         title_key: "shortcuts.git_primary",
@@ -746,15 +818,6 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         id: "dialog.reclaim.confirm",
         action: || Box::new(crate::app::ConfirmReclaimDialog),
         title_key: "shortcuts.confirm_dialog",
-        title_index: None,
-        category: C::Dialogs,
-        editability: EDITABLE,
-        builtin_label: None,
-    },
-    CommandDescriptor {
-        id: "dialog.reclaim.dismiss",
-        action: || Box::new(crate::app::DismissReclaimDialog),
-        title_key: "shortcuts.dismiss_dialog",
         title_index: None,
         category: C::Dialogs,
         editability: EDITABLE,
@@ -911,6 +974,15 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         title_index: None,
         category: C::Dialogs,
         editability: TEXT_ENTRY,
+        builtin_label: None,
+    },
+    CommandDescriptor {
+        id: "sidebar.release_group_alt",
+        action: || Box::new(crate::app::ReleaseSidebarGroupAlt),
+        title_key: "shortcuts.dismiss",
+        title_index: None,
+        category: C::Workspace,
+        editability: EDITABLE,
         builtin_label: None,
     },
     CommandDescriptor {
@@ -1229,6 +1301,15 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         builtin_label: None,
     },
     CommandDescriptor {
+        id: "app.resume",
+        action: || Box::new(crate::OpenResumePicker),
+        title_key: "command_palette.resume",
+        title_index: None,
+        category: C::Global,
+        editability: EDITABLE,
+        builtin_label: None,
+    },
+    CommandDescriptor {
         id: "app.file_finder",
         action: || Box::new(crate::ToggleFileFinder),
         title_key: "shortcuts.file_finder",
@@ -1277,6 +1358,24 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         id: "app.projects_page",
         action: || Box::new(crate::ToggleProjectsPage),
         title_key: "shortcuts.projects_page",
+        title_index: None,
+        category: C::Projects,
+        editability: EDITABLE,
+        builtin_label: None,
+    },
+    CommandDescriptor {
+        id: "app.focus_project",
+        action: || Box::new(crate::OpenFocusProject),
+        title_key: "command_palette.focus_project",
+        title_index: None,
+        category: C::Projects,
+        editability: EDITABLE,
+        builtin_label: None,
+    },
+    CommandDescriptor {
+        id: "app.unfocus_project",
+        action: || Box::new(crate::UnfocusProject),
+        title_key: "command_palette.unfocus_project",
         title_index: None,
         category: C::Projects,
         editability: EDITABLE,
@@ -1481,6 +1580,33 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         builtin_label: None,
     },
     CommandDescriptor {
+        id: "workspace.create_draft",
+        action: || Box::new(crate::CreateDraft),
+        title_key: "command_palette.create_draft",
+        title_index: None,
+        category: C::Workspace,
+        editability: EDITABLE,
+        builtin_label: None,
+    },
+    CommandDescriptor {
+        id: "workspace.view_drafts",
+        action: || Box::new(crate::ViewDrafts),
+        title_key: "command_palette.view_drafts",
+        title_index: None,
+        category: C::Workspace,
+        editability: EDITABLE,
+        builtin_label: None,
+    },
+    CommandDescriptor {
+        id: "workspace.unarchive",
+        action: || Box::new(crate::OpenUnarchive),
+        title_key: "command_palette.unarchive",
+        title_index: None,
+        category: C::Workspace,
+        editability: EDITABLE,
+        builtin_label: None,
+    },
+    CommandDescriptor {
         id: "workspace.archive_task",
         action: || Box::new(crate::ArchiveSession),
         title_key: "shortcuts.archive_task",
@@ -1636,7 +1762,16 @@ pub static COMMANDS: &[CommandDescriptor] = &[
     CommandDescriptor {
         id: "terminal.split",
         action: || Box::new(crate::SplitTerminal),
-        title_key: "terminal.split",
+        title_key: "terminal.split_right",
+        title_index: None,
+        category: C::Terminal,
+        editability: EDITABLE,
+        builtin_label: None,
+    },
+    CommandDescriptor {
+        id: "terminal.split_down",
+        action: || Box::new(crate::SplitTerminalDown),
+        title_key: "terminal.split_down",
         title_index: None,
         category: C::Terminal,
         editability: EDITABLE,
@@ -1769,15 +1904,6 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         builtin_label: None,
     },
     CommandDescriptor {
-        id: "drafts.dismiss_layer",
-        action: || Box::new(crate::DismissDraftsLayer),
-        title_key: "shortcuts.dismiss",
-        title_index: None,
-        category: C::Projects,
-        editability: EDITABLE,
-        builtin_label: None,
-    },
-    CommandDescriptor {
         id: "projects.tab.1",
         action: || Box::new(crate::SelectProjectsTab { index: 0 }),
         title_key: "keybind.command.projects_tab",
@@ -1834,8 +1960,8 @@ pub static COMMANDS: &[CommandDescriptor] = &[
     CommandDescriptor {
         id: "model.favorite.1",
         action: || Box::new(crate::SelectFavoriteModel { index: 0 }),
-        title_key: "keyboard_options.automatic_routing",
-        title_index: None,
+        title_key: "keybind.command.favorite_model",
+        title_index: Some(1),
         category: C::Workspace,
         editability: EDITABLE,
         builtin_label: None,
@@ -1844,7 +1970,7 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         id: "model.favorite.2",
         action: || Box::new(crate::SelectFavoriteModel { index: 1 }),
         title_key: "keybind.command.favorite_model",
-        title_index: Some(1),
+        title_index: Some(2),
         category: C::Workspace,
         editability: EDITABLE,
         builtin_label: None,
@@ -1853,7 +1979,7 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         id: "model.favorite.3",
         action: || Box::new(crate::SelectFavoriteModel { index: 2 }),
         title_key: "keybind.command.favorite_model",
-        title_index: Some(2),
+        title_index: Some(3),
         category: C::Workspace,
         editability: EDITABLE,
         builtin_label: None,
@@ -1862,7 +1988,7 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         id: "model.favorite.4",
         action: || Box::new(crate::SelectFavoriteModel { index: 3 }),
         title_key: "keybind.command.favorite_model",
-        title_index: Some(3),
+        title_index: Some(4),
         category: C::Workspace,
         editability: EDITABLE,
         builtin_label: None,
@@ -1871,7 +1997,7 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         id: "model.favorite.5",
         action: || Box::new(crate::SelectFavoriteModel { index: 4 }),
         title_key: "keybind.command.favorite_model",
-        title_index: Some(4),
+        title_index: Some(5),
         category: C::Workspace,
         editability: EDITABLE,
         builtin_label: None,
@@ -1880,7 +2006,7 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         id: "model.favorite.6",
         action: || Box::new(crate::SelectFavoriteModel { index: 5 }),
         title_key: "keybind.command.favorite_model",
-        title_index: Some(5),
+        title_index: Some(6),
         category: C::Workspace,
         editability: EDITABLE,
         builtin_label: None,
@@ -1889,7 +2015,7 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         id: "model.favorite.7",
         action: || Box::new(crate::SelectFavoriteModel { index: 6 }),
         title_key: "keybind.command.favorite_model",
-        title_index: Some(6),
+        title_index: Some(7),
         category: C::Workspace,
         editability: EDITABLE,
         builtin_label: None,
@@ -1898,7 +2024,7 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         id: "model.favorite.8",
         action: || Box::new(crate::SelectFavoriteModel { index: 7 }),
         title_key: "keybind.command.favorite_model",
-        title_index: Some(7),
+        title_index: Some(8),
         category: C::Workspace,
         editability: EDITABLE,
         builtin_label: None,
@@ -1907,7 +2033,7 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         id: "model.favorite.9",
         action: || Box::new(crate::SelectFavoriteModel { index: 8 }),
         title_key: "keybind.command.favorite_model",
-        title_index: Some(8),
+        title_index: Some(9),
         category: C::Workspace,
         editability: EDITABLE,
         builtin_label: None,
@@ -2434,6 +2560,8 @@ pub static ENTRIES: &[CatalogEntry] = &[
     e("text.redo", All, "secondary-shift-z", TextInput),
     e("text.enter", All, "enter", TextInput),
     e("text.newline", All, "shift-enter", TextInput),
+    e("text.indent_bullet", All, "tab", ComposerInput),
+    e("text.outdent_bullet", All, "shift-tab", ComposerInput),
     e("text.newline", All, "ctrl-enter", TextInput),
     e("text.newline", All, "alt-enter", TextInput),
     e("text.submit_steer", All, "secondary-enter", TextInput),
@@ -2653,6 +2781,7 @@ pub static ENTRIES: &[CatalogEntry] = &[
     e("dialog.commit.generate", All, "secondary-g", CommitDialog),
     e("dialog.commit.dismiss", All, "escape", CommitDialog),
     // === app::init_git_panel_keys ===================================================
+    e("git.search_commits", All, "secondary-f", GitPanel),
     e("dialog.git.primary", All, "secondary-enter", GitPanelInput),
     e("dialog.git.primary", All, "secondary-enter", GitPanel),
     e("dialog.git.dismiss", All, "escape", GitPanel),
@@ -2663,14 +2792,7 @@ pub static ENTRIES: &[CatalogEntry] = &[
     e("dialog.archive.dismiss", All, "escape", ArchiveDialog),
     // === app::init_reclaim_dialog_keys ===============================================
     e("dialog.reclaim.confirm", All, "enter", ReclaimDialog),
-    e("dialog.reclaim.dismiss", All, "escape", ReclaimDialog),
     // === app::init_terminal_close_dialog_keys ==========================================
-    e(
-        "dialog.terminal_close.confirm",
-        All,
-        "enter",
-        TerminalCloseDialog,
-    ),
     e(
         "dialog.terminal_close.dismiss",
         All,
@@ -2698,12 +2820,6 @@ pub static ENTRIES: &[CatalogEntry] = &[
     e("dialog.push_base.dismiss", All, "escape", PushBaseDialog),
     // === app::init_reset_credit_dialog_keys ======================================
     e(
-        "dialog.reset_credit.confirm",
-        All,
-        "enter",
-        ResetCreditDialog,
-    ),
-    e(
         "dialog.reset_credit.dismiss",
         All,
         "escape",
@@ -2711,6 +2827,7 @@ pub static ENTRIES: &[CatalogEntry] = &[
     ),
     // === app::init_big_picture_keys ===================================================
     e("bigpicture.dismiss", All, "escape", BigPicture),
+    e("bigpicture.dismiss", All, "escape", RushModal),
     e("bigpicture.left", All, "left", BigPicture),
     e("bigpicture.right", All, "right", BigPicture),
     e("bigpicture.confirm", All, "enter", BigPicture),
@@ -2765,17 +2882,32 @@ pub static ENTRIES: &[CatalogEntry] = &[
     e("menu.dismiss", All, "escape", Annotation),
     e("menu.dismiss", All, "escape", MemoryNote),
     // === app::init_composer_keys =========================================================
+    e("menu.select_next", All, "down", ProjectPickerInput),
+    e("menu.select_previous", All, "up", ProjectPickerInput),
+    e("menu.next_tab", All, "tab", ProjectPickerInput),
+    e("menu.previous_tab", All, "shift-tab", ProjectPickerInput),
+    e("menu.confirm", All, "enter", ProjectPickerInput),
+    e("project_picker.first", All, "home", ProjectPickerInput),
+    e("project_picker.last", All, "end", ProjectPickerInput),
     e("menu.dismiss", All, "escape", PastedText),
     // === app::init_image_preview_keys ======================================================
     e("dialog.image_preview.dismiss", All, "escape", ImagePreview),
     // === app::init_sidebar_keys =============================================================
     e("sidebar.cancel_rename", All, "escape", SessionRenameField),
+    e("sidebar.release_group_alt", All, "escape", SidebarGroupAlt),
     // === app::init_skills_keys ================================================================
     e("menu.select_next", All, "down", SkillsSearch),
     e("menu.select_previous", All, "up", SkillsSearch),
     // === app::init_drafts_keys ================================================================
     e("text.undo", All, "secondary-z", Workspace),
-    e("drafts.dismiss_layer", All, "escape", DraftsPage),
+    e("menu.select_previous", All, "up", DraftReady),
+    e("menu.select_previous", All, "up", DraftPicker),
+    e("menu.select_next", All, "down", DraftPicker),
+    e("menu.confirm", All, "enter", DraftPicker),
+    e("draft_picker.delete", All, "backspace", DraftPicker),
+    e("draft_picker.delete", All, "delete", DraftPicker),
+    e("draft_picker.undo_deletion", All, "secondary-z", DraftDeletionPending),
+    e("menu.dismiss", All, "escape", DraftPicker),
     // === app::init_shortcuts_dialog_keys ======================================================
     e("dialog.shortcuts.dismiss", All, "escape", ShortcutsDialog),
     // === terminal::init_command_bar_keys ======================================================
@@ -2831,6 +2963,7 @@ pub static ENTRIES: &[CatalogEntry] = &[
     e("sidebar.task.9", All, "secondary-9", ""),
     e("app.big_picture", All, "ctrl-`", ""),
     e("app.projects_page", All, "secondary-shift-p", ""),
+    e("app.focus_project", All, "secondary-alt-shift-p", ""),
     e("app.inbox_page", All, "secondary-shift-i", ""),
     e(
         "workspace.toggle_employee_attention",
@@ -3000,6 +3133,7 @@ pub static ENTRIES: &[CatalogEntry] = &[
     e("menu.select_next", All, "down", KeyboardOptionsSearch),
     e("menu.select_previous", All, "up", KeyboardOptionsSearch),
     e("menu.confirm", All, "enter", KeyboardOptionsSearch),
+    e("menu.dismiss", All, "escape", KeyboardOptionsSearch),
     e("menu.dismiss", All, "escape", KeyboardOptions),
     e("menu.dismiss", All, "secondary-escape", KeyboardOptions),
     e(
@@ -3029,13 +3163,13 @@ pub static ENTRIES: &[CatalogEntry] = &[
         "terminal.maximize_restore",
         All,
         "secondary-shift-enter",
-        StandaloneTerminal,
+        TerminalMaximizeScope,
     ),
     e(
         "workspace.push_base",
         All,
         "secondary-shift-enter",
-        WorkspaceNotStandaloneTerminal,
+        WorkspaceNotTerminalMaximize,
     ),
     e("workspace.pin_task", All, "secondary-alt-p", Workspace),
     e("workspace.copy_selection", All, "secondary-c", Workspace),
@@ -3047,6 +3181,12 @@ pub static ENTRIES: &[CatalogEntry] = &[
     ),
     e("find.open", All, "secondary-f", Workspace),
     e("find.open", All, "secondary-f", WorkspaceTextInput),
+    e("find.open", All, "secondary-f", "Terminal"),
+    e("find.open", All, "secondary-f", "TerminalFind > TextInput"),
+    e("find.next", All, "enter", "TerminalFind > TextInput"),
+    e("find.previous", All, "shift-enter", "TerminalFind > TextInput"),
+    e("find.close", All, "escape", "TerminalFind > TextInput"),
+    e("find.close", All, "escape", "TerminalFind"),
     e("find.open_replace", All, "secondary-alt-f", Workspace),
     e("find.next", All, "secondary-g", Workspace),
     e("find.previous", All, "secondary-shift-g", Workspace),
@@ -3085,6 +3225,7 @@ pub static ENTRIES: &[CatalogEntry] = &[
     e("app.open_localhost_tab", All, "secondary-alt-shift-o", ""),
     e("app.view_unarchived_task", All, "secondary-alt-o", ""),
     e("app.open_created_issue", All, "secondary-alt-i", ""),
+    e("menu.dismiss", All, "escape", "SshPrompt"),
     // With focus outside the composer, ⌘↩ still activates the visible
     // suggestion; TextInput's deeper binding keeps its normal submit behavior.
     e("text.submit_steer", All, "secondary-enter", Workspace),
@@ -3102,6 +3243,8 @@ use PlatformSet::*;
 #[allow(non_upper_case_globals)]
 mod ctx {
     pub const TextInput: &str = "TextInput";
+    pub const ComposerInput: &str =
+        "(Composer > TextInput) && !ComposerAutocomplete && !DraftPicker";
     pub const Menu: &str = "Menu";
     pub const MenuPanelField: &str = "Menu > TextInput";
     pub const KeyboardOptionsSearch: &str = "KeyboardOptions > TextInput";
@@ -3128,6 +3271,7 @@ mod ctx {
     pub const PushBaseDialog: &str = "PushBaseDialog";
     pub const ResetCreditDialog: &str = "ResetCreditDialog";
     pub const BigPicture: &str = "BigPicture";
+    pub const RushModal: &str = "RushModal";
     pub const GoalInput: &str = "GoalDialog > TextInput";
     pub const GoalDialog: &str = "GoalDialog";
     pub const SendFileInput: &str = "SendFileDialog > TextInput";
@@ -3137,6 +3281,7 @@ mod ctx {
     pub const PastedText: &str = "PastedText";
     pub const ImagePreview: &str = "ImagePreview";
     pub const SessionRenameField: &str = "SessionRename > TextInput";
+    pub const SidebarGroupAlt: &str = "SidebarGroupAlt";
     pub const SkillsSearch: &str = "SkillsPane > TextInput";
     pub const ShortcutsDialog: &str = "ShortcutsDialog";
     pub const TerminalBarInput: &str = "TerminalCommandBar > TextInput";
@@ -3145,7 +3290,7 @@ mod ctx {
     /// The floating terminal card — Escape hides it, but an open command
     /// bar or context menu inside keeps its own dismiss first.
     pub const DockedTerminalNotCommandBar: &str = "DockedTerminal && !TerminalCommandBar && !Menu";
-    pub const StandaloneTerminal: &str = "StandaloneTerminal";
+    pub const TerminalMaximizeScope: &str = "StandaloneTerminal || (RightPanel > Terminal)";
     pub const NotTerminal: &str = "!Terminal";
     /// The ⌘⌥←/⌘⌥→ session sweep — the experiment flag keeps a disabled Big
     /// Picture from eating the chords; !Terminal and !Menu spare their input.
@@ -3157,9 +3302,12 @@ mod ctx {
     pub const AutomationsPage: &str = "AutomationsPage";
     pub const GitSettingsPage: &str = "GitSettingsPage";
     pub const InboxPage: &str = "InboxPage";
-    pub const DraftsPage: &str = "DraftsPage";
+    pub const DraftReady: &str = "DraftReady > TextInput";
+    pub const DraftPicker: &str = "DraftPicker > TextInput";
+    pub const DraftDeletionPending: &str = "DraftDeletionPending > TextInput";
     pub const WorkspaceNotTerminal: &str = "Workspace && !Terminal";
-    pub const WorkspaceNotStandaloneTerminal: &str = "Workspace && !StandaloneTerminal";
+    pub const WorkspaceNotTerminalMaximize: &str =
+        "Workspace && !StandaloneTerminal && !(RightPanel > Terminal)";
     /// Where the composer exists — the session surface mounts its lane, and
     /// Big Picture remounts it. Pages and terminal views never carry the
     /// context, so their own chords (tab switching, pty input) can't lose to
@@ -3168,6 +3316,7 @@ mod ctx {
     pub const TaskSwitcher: &str = "TaskSwitcher";
     pub const ProjectSwitcher: &str = "ProjectSwitcher";
     pub const ProjectSwitcherInput: &str = "ProjectSwitcher > TextInput";
+    pub const ProjectPickerInput: &str = "ProjectPicker > TextInput";
     pub const KeyboardOptions: &str = "KeyboardOptions";
     pub const TranscriptOrEditor: &str = "Transcript || FileEditorPane";
     pub const NotBrowser: &str = "!Browser";

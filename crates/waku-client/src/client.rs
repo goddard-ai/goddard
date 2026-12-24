@@ -39,7 +39,8 @@ const MAX_BUFFERED_EVENTS_PER_RUNTIME: usize = 4096;
 fn request_timeout(command: &Command) -> Duration {
     match command {
         Command::Workspace { operation } => match operation {
-            WorkspaceOperation::CaptureTurn { .. }
+            WorkspaceOperation::RecoverTaskWorkspace { .. }
+            | WorkspaceOperation::CaptureTurn { .. }
             | WorkspaceOperation::CaptureTurnStart { .. }
             | WorkspaceOperation::CreateWorktree { .. }
             | WorkspaceOperation::CreateWorktreeFromCheckout { .. }
@@ -51,7 +52,9 @@ fn request_timeout(command: &Command) -> Duration {
             | WorkspaceOperation::RestoreProjectlessWorkspace { .. } => WORKTREE_REQUEST_TIMEOUT,
             _ => REQUEST_TIMEOUT,
         },
-        Command::RewindSessionToMessage { .. } => WORKTREE_REQUEST_TIMEOUT,
+        Command::RewindSessionToMessage { .. } | Command::RetryMergeSubmitBackup { .. } => {
+            WORKTREE_REQUEST_TIMEOUT
+        }
         _ => REQUEST_TIMEOUT,
     }
 }
@@ -83,6 +86,13 @@ struct ClientInner {
     /// Whether the daemon can place `goddard-agent` on a session's PATH —
     /// the scoped read surface's reachability, reported in the handshake.
     agent_cli_available: bool,
+    task_views_available: bool,
+    /// Bounded transcript reads (`readTranscriptWindow`/`Payload`/`find`)
+    /// and compact task-view payloads, reported in the handshake.
+    transcript_windows_available: bool,
+    landing_queue_available: bool,
+    landing_receipts_available: bool,
+    task_view_generation: std::sync::atomic::AtomicU64,
     pending: Mutex<HashMap<Uuid, Sender<Result<ResponsePayload, RpcError>>>>,
     sessions: Mutex<HashMap<(Uuid, Uuid), Sender<SequencedEvent>>>,
     /// Friend-session watchers: deliver every event for the session
@@ -97,12 +107,15 @@ struct ClientInner {
     automations_subscribers: Mutex<Vec<Sender<waku_protocol::automations::AutomationsState>>>,
     /// `ReviewChanged` broadcasts — the origin URL whose QA state moved.
     review_subscribers: Mutex<Vec<Sender<String>>>,
+    landing_subscribers: Mutex<Vec<Sender<(Uuid, u64)>>>,
     /// `(session_id, revoked)` — a watched friend session's stream ended.
     friend_session_closed_subscribers: Mutex<Vec<Sender<(Uuid, bool)>>>,
     /// `bossSpeechRequested` broadcasts — `(request_id, parts)` for the
     /// client's voice pipeline.
     speech_subscribers: Mutex<Vec<Sender<(Uuid, Vec<String>)>>>,
+    task_terminal_subscribers: Mutex<Vec<Sender<Uuid>>>,
     wireframe_subscribers: Mutex<Vec<Sender<(Uuid, String)>>>,
+    wireframe_comment_subscribers: Mutex<Vec<Sender<(Uuid, String)>>>,
     boss_browse_subscribers: Mutex<Vec<Sender<(Uuid, Uuid, String, Option<String>)>>>,
     last_sequences: Mutex<HashMap<(Uuid, Uuid), LastSequence>>,
     disconnected: AtomicBool,
@@ -204,15 +217,20 @@ fn connect_socket(
     config: WebSocketConfig,
     deadline: Instant,
 ) -> anyhow::Result<DaemonSocket> {
-    let host = url
-        .host_str()
-        .context("Goddard daemon address has no host")?;
+    let host = url.host().context("Goddard daemon address has no host")?;
     let port = url
         .port_or_known_default()
         .context("Goddard daemon address has no port")?;
     let mut last_error = None;
     let mut stream = None;
-    for address in (host, port).to_socket_addrs()? {
+    // URL text brackets IPv6 literals, while socket resolution expects the
+    // address itself. Resolve domains only; literal IPs already are resolved.
+    let addresses = match host {
+        url::Host::Domain(host) => (host, port).to_socket_addrs()?.collect::<Vec<_>>(),
+        url::Host::Ipv4(ip) => vec![std::net::SocketAddr::from((ip, port))],
+        url::Host::Ipv6(ip) => vec![std::net::SocketAddr::from((ip, port))],
+    };
+    for address in addresses {
         match TcpStream::connect_timeout(&address, deadline_remaining(deadline)?) {
             Ok(connected) => {
                 stream = Some(connected);
@@ -272,7 +290,160 @@ pub struct DaemonClient {
     inner: Arc<ClientInner>,
 }
 
+/// An enqueued RPC whose acknowledgement can be awaited off the UI thread.
+/// Dropping it releases the waiter; it does not cancel accepted daemon work.
+pub struct PendingRequest {
+    request_id: Uuid,
+    response: Receiver<Result<ResponsePayload, RpcError>>,
+    deadline: Option<Instant>,
+    inner: std::sync::Weak<ClientInner>,
+}
+
+impl PendingRequest {
+    pub fn wait(self) -> anyhow::Result<ResponsePayload> {
+        let outcome = match self.deadline {
+            Some(deadline) => self
+                .response
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|error| anyhow!("timed out waiting for Goddard daemon: {error}"))?,
+            None => self
+                .response
+                .recv()
+                .map_err(|error| anyhow!("Goddard daemon connection closed: {error}"))?,
+        };
+        outcome.map_err(anyhow::Error::new)
+    }
+}
+
+impl Drop for PendingRequest {
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.pending.lock().remove(&self.request_id);
+        }
+    }
+}
+
 impl DaemonClient {
+    pub fn set_task_view(
+        &self,
+        session_id: Uuid,
+        runtime_id: Uuid,
+        detail: bool,
+    ) -> anyhow::Result<()> {
+        self.set_task_view_payloads(
+            session_id,
+            runtime_id,
+            detail,
+            waku_protocol::transcript::TaskViewPayloadInterest::All,
+        )
+    }
+
+    /// `Compact` asks the daemon to strip bulk activity fields from detail
+    /// events; the caller range-reads expanded payloads instead. Ignored by
+    /// daemons predating transcript windows — they see the legacy shape.
+    pub fn set_task_view_payloads(
+        &self,
+        session_id: Uuid,
+        runtime_id: Uuid,
+        detail: bool,
+        payloads: waku_protocol::transcript::TaskViewPayloadInterest,
+    ) -> anyhow::Result<()> {
+        if !self.task_views_available() {
+            return Ok(());
+        }
+        let generation = self
+            .inner
+            .task_view_generation
+            .fetch_add(1, Ordering::AcqRel)
+            + 1;
+        match self.request(
+            session_id,
+            runtime_id,
+            Command::SetTaskView {
+                detail,
+                generation,
+                payloads,
+            },
+        )? {
+            ResponsePayload::Ack => Ok(()),
+            _ => bail!("invalid task-view acknowledgement"),
+        }
+    }
+
+    pub fn task_views_available(&self) -> bool {
+        self.inner.task_views_available
+    }
+
+    /// Whether the connected daemon serves bounded transcript windows,
+    /// payload ranges, and daemon-side find (`readTranscriptWindow` et al.).
+    pub fn landing_queue_available(&self) -> bool {
+        self.inner.landing_queue_available
+    }
+
+    pub fn landing_receipts_available(&self) -> bool {
+        self.inner.landing_receipts_available
+    }
+
+    pub fn subscribe_landing_queue(&self) -> Receiver<(Uuid, u64)> {
+        let (sender, receiver) = unbounded();
+        self.inner.landing_subscribers.lock().push(sender);
+        receiver
+    }
+
+    pub fn transcript_windows_available(&self) -> bool {
+        self.inner.transcript_windows_available
+    }
+
+    /// One bounded slice of the flattened transcript — the task-open,
+    /// history-page, and search-reveal read. Callers gate on
+    /// [`Self::transcript_windows_available`] and fall back to
+    /// `HydrateSession` when the daemon predates windows.
+    pub fn read_transcript_window(
+        &self,
+        request: waku_protocol::transcript::TranscriptWindowRequest,
+    ) -> anyhow::Result<waku_protocol::transcript::TranscriptWindow> {
+        match self.request(
+            Uuid::nil(),
+            Uuid::nil(),
+            Command::ReadTranscriptWindow { request },
+        )? {
+            ResponsePayload::TranscriptWindow { window } => Ok(window),
+            _ => bail!("invalid transcript-window response"),
+        }
+    }
+
+    /// Range-read one lazy transcript field — a message body's continuation
+    /// or an activity's bulk payload.
+    pub fn read_transcript_payload(
+        &self,
+        request: waku_protocol::transcript::TranscriptPayloadRequest,
+    ) -> anyhow::Result<waku_protocol::transcript::TranscriptPayload> {
+        match self.request(
+            Uuid::nil(),
+            Uuid::nil(),
+            Command::ReadTranscriptPayload { request },
+        )? {
+            ResponsePayload::TranscriptPayload { payload } => Ok(payload),
+            _ => bail!("invalid transcript-payload response"),
+        }
+    }
+
+    /// Daemon-side occurrence search over the whole retained transcript —
+    /// conversation bodies and lazy tool fields — without paging history.
+    pub fn find_transcript(
+        &self,
+        request: waku_protocol::transcript::TranscriptFindRequest,
+    ) -> anyhow::Result<waku_protocol::transcript::TranscriptFindResult> {
+        match self.request(
+            Uuid::nil(),
+            Uuid::nil(),
+            Command::FindTranscript { request },
+        )? {
+            ResponsePayload::TranscriptFind { result } => Ok(result),
+            _ => bail!("invalid transcript-find response"),
+        }
+    }
+
     pub fn connect(address: &str, token: String) -> anyhow::Result<Self> {
         Self::connect_with_resume(address, token, Vec::new())
     }
@@ -312,30 +483,34 @@ impl DaemonClient {
                 )
             })
             .collect();
-        let url = daemon_url(address)?;
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(MAX_WIRE_MESSAGE_BYTES))
-            .max_frame_size(Some(MAX_WIRE_MESSAGE_BYTES));
-        let mut socket = connect_socket(&url, config, deadline)?;
-        write_json(
-            &mut socket,
-            &ClientMessage::Hello {
-                protocol_version: PROTOCOL_VERSION,
-                token,
-                client_id: Uuid::new_v4(),
-                resume_from,
-            },
-        )?;
-        let hello = read_server_message(&mut socket)?;
-        let (daemon_version, daemon_commit, agent_cli_available) = match hello {
+        let (mut socket, hello) = open_connection(address, token, resume_from, deadline)?;
+        let (
+            daemon_version,
+            daemon_commit,
+            agent_cli_available,
+            task_views_available,
+            transcript_windows_available,
+            landing_queue_available,
+            landing_receipts_available,
+        ) = match hello {
             ServerMessage::Hello {
                 protocol_version,
                 daemon_version,
                 daemon_commit,
                 agent_cli_available,
-            } if protocol_version == PROTOCOL_VERSION => {
-                (daemon_version, daemon_commit, agent_cli_available)
-            }
+                task_views_available,
+                transcript_windows_available,
+                landing_queue_available,
+                landing_receipts_available,
+            } if protocol_version == PROTOCOL_VERSION => (
+                daemon_version,
+                daemon_commit,
+                agent_cli_available,
+                task_views_available,
+                transcript_windows_available,
+                landing_queue_available,
+                landing_receipts_available,
+            ),
             ServerMessage::Hello {
                 protocol_version, ..
             } => bail!(
@@ -356,6 +531,11 @@ impl DaemonClient {
             daemon_version,
             daemon_commit,
             agent_cli_available,
+            task_views_available,
+            transcript_windows_available,
+            landing_queue_available,
+            landing_receipts_available,
+            task_view_generation: std::sync::atomic::AtomicU64::new(0),
             pending: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
             session_watchers: Mutex::new(HashMap::new()),
@@ -366,9 +546,12 @@ impl DaemonClient {
             pairing_subscribers: Mutex::new(Vec::new()),
             automations_subscribers: Mutex::new(Vec::new()),
             review_subscribers: Mutex::new(Vec::new()),
+            landing_subscribers: Mutex::new(Vec::new()),
             friend_session_closed_subscribers: Mutex::new(Vec::new()),
             speech_subscribers: Mutex::new(Vec::new()),
+            task_terminal_subscribers: Mutex::new(Vec::new()),
             wireframe_subscribers: Mutex::new(Vec::new()),
+            wireframe_comment_subscribers: Mutex::new(Vec::new()),
             boss_browse_subscribers: Mutex::new(Vec::new()),
             last_sequences: Mutex::new(last_sequences),
             disconnected: AtomicBool::new(false),
@@ -479,7 +662,8 @@ impl DaemonClient {
             return false;
         }
         match response_rx.recv_timeout(timeout) {
-            Ok(_) => true,
+            // fail_connection also wakes this channel with a synthetic error.
+            Ok(_) => !self.is_disconnected(),
             Err(_) => {
                 self.inner.pending.lock().remove(&request_id);
                 false
@@ -590,10 +774,23 @@ impl DaemonClient {
         receiver
     }
 
+    /// Live requests to open a shell for the given task.
+    pub fn subscribe_task_terminals(&self) -> Receiver<Uuid> {
+        let (events, receiver) = unbounded();
+        self.inner.task_terminal_subscribers.lock().push(events);
+        receiver
+    }
+
     /// Live wireframe preview requests: `(session, workspace-relative path)`.
     pub fn subscribe_wireframes(&self) -> Receiver<(Uuid, String)> {
         let (events, receiver) = unbounded();
         self.inner.wireframe_subscribers.lock().push(events);
+        receiver
+    }
+
+    pub fn subscribe_wireframe_comments(&self) -> Receiver<(Uuid, String)> {
+        let (events, receiver) = unbounded();
+        self.inner.wireframe_comment_subscribers.lock().push(events);
         receiver
     }
 
@@ -624,9 +821,49 @@ impl DaemonClient {
         command: Command,
         timeout: Option<Duration>,
     ) -> anyhow::Result<ResponsePayload> {
+        self.begin_request_with_timeout(session_id, runtime_id, command, timeout)?
+            .wait()
+    }
+
+    /// Enqueue without waiting for socket I/O or the daemon's response.
+    /// The response deadline starts here, including time until `wait` runs.
+    /// Keep a client handle alive while awaiting the returned request.
+    pub fn begin_request(
+        &self,
+        session_id: Uuid,
+        runtime_id: Uuid,
+        command: Command,
+    ) -> anyhow::Result<PendingRequest> {
+        let timeout = request_timeout(&command);
+        self.begin_request_with_timeout(session_id, runtime_id, command, Some(timeout))
+    }
+
+    fn begin_request_with_timeout(
+        &self,
+        session_id: Uuid,
+        runtime_id: Uuid,
+        command: Command,
+        timeout: Option<Duration>,
+    ) -> anyhow::Result<PendingRequest> {
         if self.inner.disconnected.load(Ordering::Acquire) {
             bail!("Goddard daemon is disconnected");
         }
+        let background_archive = matches!(
+            &command,
+            Command::Workspace {
+                operation: WorkspaceOperation::CaptureRef { git_ref, .. }
+                    | WorkspaceOperation::CaptureCommittedRef { git_ref, .. },
+            } if waku_protocol::checkpoint::is_archive_ref(git_ref)
+        ) || matches!(
+            &command,
+            Command::Workspace {
+                operation: WorkspaceOperation::InspectArchivePreview {
+                    eligibility_only: true,
+                    ..
+                } | WorkspaceOperation::ArchiveProjectlessWorkspace { .. },
+            }
+        );
+        let deadline = timeout.map(|timeout| Instant::now() + timeout);
         let request_id = Uuid::new_v4();
         let (response, response_rx) = bounded(1);
         self.inner.pending.lock().insert(request_id, response);
@@ -636,30 +873,24 @@ impl DaemonClient {
             runtime_id,
             command,
         });
-        if self
-            .inner
-            .outgoing
-            .send(Outgoing::Message(message))
-            .is_err()
-        {
+        let failed = if background_archive {
+            self.inner.bulk.send(message).is_err()
+        } else {
+            self.inner
+                .outgoing
+                .send(Outgoing::Message(message))
+                .is_err()
+        };
+        if failed {
             self.inner.pending.lock().remove(&request_id);
             bail!("Goddard daemon connection is closed");
         }
-        let outcome = match timeout {
-            Some(timeout) => match response_rx.recv_timeout(timeout) {
-                Ok(outcome) => outcome,
-                Err(error) => {
-                    self.inner.pending.lock().remove(&request_id);
-                    return Err(anyhow!("timed out waiting for Goddard daemon: {error}"));
-                }
-            },
-            // A dropped sender means the connection died — the disconnect
-            // path resolves every pending waiter with an error first.
-            None => response_rx
-                .recv()
-                .map_err(|error| anyhow!("Goddard daemon connection closed: {error}"))?,
-        };
-        outcome.map_err(|error| anyhow!(error.localized_message()))
+        Ok(PendingRequest {
+            request_id,
+            response: response_rx,
+            deadline,
+            inner: Arc::downgrade(&self.inner),
+        })
     }
 
     pub fn notify(
@@ -671,18 +902,29 @@ impl DaemonClient {
         if self.inner.disconnected.load(Ordering::Acquire) {
             bail!("Goddard daemon is disconnected");
         }
-        self.inner
-            .bulk
-            .send(ClientMessage::Request(Request {
-                // The nil request id is reserved for fire-and-forget controls;
-                // the daemon executes them in the runtime mailbox but does
-                // not allocate or send a response.
-                request_id: Uuid::nil(),
-                session_id,
-                runtime_id,
-                command,
-            }))
-            .map_err(|_| anyhow!("Goddard daemon connection is closed"))
+        // A concrete runtime's controls share request ordering: a later
+        // acknowledged prompt must not overtake Stop, Close or a response.
+        // Background polling may lag without changing lifecycle state.
+        let ordered = !runtime_id.is_nil() && !matches!(command, Command::RefreshBackgroundWork);
+        let message = ClientMessage::Request(Request {
+            // Notifications still allocate no response/cache entry.
+            request_id: Uuid::nil(),
+            session_id,
+            runtime_id,
+            command,
+        });
+        let failed = if ordered {
+            self.inner
+                .outgoing
+                .send(Outgoing::Message(message))
+                .is_err()
+        } else {
+            self.inner.bulk.send(message).is_err()
+        };
+        if failed {
+            bail!("Goddard daemon connection is closed");
+        }
+        Ok(())
     }
 
     pub fn last_sequences(&self) -> Vec<ReplayCursor> {
@@ -775,6 +1017,78 @@ pub fn pair(address: &str, device_name: &str, timeout: Duration) -> anyhow::Resu
     }
 }
 
+fn open_connection(
+    address: &str,
+    token: String,
+    resume_from: Vec<ReplayCursor>,
+    deadline: Instant,
+) -> anyhow::Result<(DaemonSocket, ServerMessage)> {
+    let url = daemon_url(address)?;
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_WIRE_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_WIRE_MESSAGE_BYTES));
+    let mut socket = connect_socket(&url, config, deadline)?;
+    write_json(
+        &mut socket,
+        &ClientMessage::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            token,
+            client_id: Uuid::new_v4(),
+            resume_from,
+        },
+    )?;
+    let hello = read_server_message(&mut socket)?;
+    Ok((socket, hello))
+}
+
+/// Both phases must use the same owner socket. Dropping it releases an
+/// uncommitted fence, including on timeout or an unexpected response.
+pub(crate) fn request_idle_shutdown(
+    address: &str,
+    token: String,
+    deadline: Instant,
+) -> anyhow::Result<bool> {
+    let (mut socket, hello) = open_connection(address, token, Vec::new(), deadline)?;
+    anyhow::ensure!(
+        matches!(
+            hello,
+            ServerMessage::Hello {
+                protocol_version: PROTOCOL_VERSION,
+                ..
+            }
+        ),
+        "invalid idle shutdown handshake"
+    );
+    let prepare = Uuid::new_v4();
+    write_json(
+        &mut socket,
+        &ClientMessage::PrepareIdleShutdown {
+            request_id: prepare,
+        },
+    )?;
+    let ServerMessage::IdleShutdown {
+        request_id,
+        fence,
+        committed: false,
+    } = read_server_message(&mut socket)?
+    else {
+        bail!("unexpected idle shutdown response");
+    };
+    anyhow::ensure!(request_id == prepare, "mismatched idle shutdown response");
+    let Some(fence) = fence else { return Ok(false) };
+    let commit = Uuid::new_v4();
+    write_json(
+        &mut socket,
+        &ClientMessage::CommitIdleShutdown {
+            request_id: commit,
+            fence,
+        },
+    )?;
+    Ok(matches!(read_server_message(&mut socket)?,
+        ServerMessage::IdleShutdown { request_id, fence: Some(confirmed), committed: true }
+        if request_id == commit && confirmed == fence))
+}
+
 fn daemon_url(address: &str) -> anyhow::Result<url::Url> {
     let normalized = if address.starts_with("ws://") || address.starts_with("wss://") {
         address.to_owned()
@@ -816,6 +1130,7 @@ fn run_client(
             match message {
                 Outgoing::Message(message) => {
                     if write_json(&mut socket, &message).is_err() {
+                        crate::process::log_transport_failure("socket write failed");
                         break 'connection;
                     }
                 }
@@ -922,6 +1237,12 @@ fn run_client(
                             .lock()
                             .retain(|subscriber| subscriber.send(state.clone()).is_ok());
                     }
+                    ServerMessage::LandingQueueChanged { queue_id, revision } => {
+                        inner
+                            .landing_subscribers
+                            .lock()
+                            .retain(|subscriber| subscriber.send((queue_id, revision)).is_ok());
+                    }
                     ServerMessage::ReviewChanged { origin_url } => {
                         inner
                             .review_subscribers
@@ -933,10 +1254,27 @@ fn run_client(
                             subscriber.send((request_id, parts.clone())).is_ok()
                         });
                     }
+                    ServerMessage::TaskTerminalRequested { session_id } => {
+                        inner
+                            .task_terminal_subscribers
+                            .lock()
+                            .retain(|subscriber| subscriber.send(session_id).is_ok());
+                    }
                     ServerMessage::WireframePreviewRequested { session_id, path } => {
                         inner.wireframe_subscribers.lock().retain(|subscriber| {
                             subscriber.send((session_id, path.clone())).is_ok()
                         });
+                    }
+                    ServerMessage::WireframeCommentsChanged {
+                        session_id,
+                        document,
+                    } => {
+                        inner
+                            .wireframe_comment_subscribers
+                            .lock()
+                            .retain(|subscriber| {
+                                subscriber.send((session_id, document.clone())).is_ok()
+                            });
                     }
                     ServerMessage::BossBrowseRequested {
                         request_id,
@@ -959,6 +1297,7 @@ fn run_client(
                             .lock()
                             .retain(|subscriber| subscriber.send((session_id, revoked)).is_ok());
                     }
+                    ServerMessage::IdleShutdown { .. } => {}
                     ServerMessage::ShuttingDown => break,
                     ServerMessage::Hello { .. }
                     | ServerMessage::Rejected { .. }
@@ -967,14 +1306,25 @@ fn run_client(
                     | ServerMessage::PairDeclined { .. } => {}
                 }
             }
-            Ok(Message::Close(_)) => break,
+            Ok(Message::Close(_)) => {
+                crate::process::log_transport_failure("peer closed socket");
+                break;
+            }
             Ok(Message::Ping(_)) => {
                 let _ = socket.flush();
             }
             Ok(_) => {}
             Err(tungstenite::Error::Io(error)) if retryable_io(&error) => {}
-            Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => break,
-            Err(_) => break,
+            Err(error) => {
+                // Never persist frame data, URLs or credentials.
+                crate::process::log_transport_failure(match error {
+                    tungstenite::Error::Capacity(_) => "socket capacity exceeded",
+                    tungstenite::Error::Io(_) => "socket read failed",
+                    tungstenite::Error::Protocol(_) => "socket protocol error",
+                    _ => "socket closed or unreadable",
+                });
+                break;
+            }
         }
     }
 
@@ -1014,6 +1364,7 @@ fn fail_connection(inner: &ClientInner) {
         let _ = response.send(Err(RpcError {
             message: "Goddard daemon disconnected".into(),
             i18n: None,
+            code: None,
         }));
     }
     // Closing the desktop transport is not evidence that a daemon-owned
@@ -1031,7 +1382,9 @@ fn fail_connection(inner: &ClientInner) {
     inner.review_subscribers.lock().clear();
     inner.friend_session_closed_subscribers.lock().clear();
     inner.speech_subscribers.lock().clear();
+    inner.task_terminal_subscribers.lock().clear();
     inner.wireframe_subscribers.lock().clear();
+    inner.wireframe_comment_subscribers.lock().clear();
     inner.boss_browse_subscribers.lock().clear();
 }
 
@@ -1093,20 +1446,105 @@ mod tests {
     use super::*;
 
     #[test]
+    fn concrete_runtime_controls_stay_between_admitted_prompts() {
+        // Exercise the actual producers and transport selector with the I/O
+        // owner paused. No socket timing can hide an overtaking control.
+        let (outgoing, outgoing_rx) = unbounded();
+        let (bulk, bulk_rx) = unbounded();
+        let client = DaemonClient {
+            inner: Arc::new(ClientInner {
+                outgoing,
+                bulk,
+                address: "fixture".into(),
+                daemon_version: "fixture".into(),
+                daemon_commit: None,
+                agent_cli_available: false,
+                task_views_available: false,
+                transcript_windows_available: false,
+                landing_queue_available: false,
+                landing_receipts_available: false,
+                task_view_generation: std::sync::atomic::AtomicU64::new(0),
+                pending: Mutex::new(HashMap::new()),
+                sessions: Mutex::new(HashMap::new()),
+                session_watchers: Mutex::new(HashMap::new()),
+                pending_events: Mutex::new(HashMap::new()),
+                task_state_subscribers: Mutex::new(Vec::new()),
+                settings_subscribers: Mutex::new(Vec::new()),
+                friends_subscribers: Mutex::new(Vec::new()),
+                pairing_subscribers: Mutex::new(Vec::new()),
+                automations_subscribers: Mutex::new(Vec::new()),
+                review_subscribers: Mutex::new(Vec::new()),
+                landing_subscribers: Mutex::new(Vec::new()),
+                friend_session_closed_subscribers: Mutex::new(Vec::new()),
+                speech_subscribers: Mutex::new(Vec::new()),
+                task_terminal_subscribers: Mutex::new(Vec::new()),
+                wireframe_subscribers: Mutex::new(Vec::new()),
+                wireframe_comment_subscribers: Mutex::new(Vec::new()),
+                boss_browse_subscribers: Mutex::new(Vec::new()),
+                last_sequences: Mutex::new(HashMap::new()),
+                disconnected: AtomicBool::new(false),
+            }),
+        };
+        let session_id = Uuid::new_v4();
+        let runtime_id = Uuid::new_v4();
+        let prompt = |text: &str| Command::Prompt {
+            prompt: text.into(),
+            runtime_mode: None,
+            turn_id: None,
+            message_id: None,
+            hidden: false,
+            attachments: Vec::new(),
+        };
+        let first = client
+            .begin_request(session_id, runtime_id, prompt("first"))
+            .unwrap();
+        client
+            .notify(session_id, runtime_id, Command::Cancel)
+            .unwrap();
+        let second = client
+            .begin_request(session_id, runtime_id, prompt("second"))
+            .unwrap();
+        let order: Vec<_> = (0..3)
+            .map(|_| match next_outgoing(&outgoing_rx, &bulk_rx).unwrap() {
+                Outgoing::Message(ClientMessage::Request(request)) => match request.command {
+                    Command::Prompt { prompt, .. } => prompt,
+                    Command::Cancel => "cancel".into(),
+                    other => panic!("unexpected {other:?}"),
+                },
+                _ => panic!("unexpected transport control"),
+            })
+            .collect();
+        assert_eq!(order, ["first", "cancel", "second"]);
+        assert_eq!(client.inner.pending.lock().len(), 2);
+        drop((first, second));
+        assert!(
+            client.inner.pending.lock().is_empty(),
+            "abandoned waiters leaked"
+        );
+    }
+
+    #[test]
     fn worktree_bound_commands_get_the_longer_timeout() {
         let cwd = PathBuf::from("/tmp/waku-test");
         let session_id = Uuid::new_v4();
 
         for operation in [
+            WorkspaceOperation::RecoverTaskWorkspace {
+                session_id,
+                path: None,
+                restore: true,
+            },
             WorkspaceOperation::CaptureTurnStart {
                 cwd: cwd.clone(),
                 session_id,
                 turn_count: 1,
+                history_generation: None,
             },
             WorkspaceOperation::CaptureTurn {
                 cwd: cwd.clone(),
                 session_id,
                 turn_count: 1,
+                identity: None,
                 untouched: false,
             },
             WorkspaceOperation::CreateWorktree {
@@ -1164,6 +1602,7 @@ mod tests {
         assert_eq!(request_timeout(&Command::AttachSession), REQUEST_TIMEOUT);
         assert_eq!(
             request_timeout(&Command::Prompt {
+                runtime_mode: None,
                 prompt: String::new(),
                 turn_id: None,
                 message_id: None,
@@ -1178,6 +1617,50 @@ mod tests {
     /// `Hello` handshake, and reports every later message the client sent
     /// once the socket closes.
     fn fake_daemon() -> (String, Receiver<Vec<ClientMessage>>) {
+        fake_daemon_with(Reply::Silent)
+    }
+
+    #[test]
+    fn a_disconnect_during_a_probe_is_not_a_reply() {
+        let (address, frames) = fake_daemon_with(Reply::Drop);
+        let client = DaemonClient::connect(&address, "token".into()).unwrap();
+        assert!(!client.probe(Duration::from_secs(3)));
+        assert!(matches!(
+            frames.recv().unwrap().as_slice(),
+            [ClientMessage::Request(_)]
+        ));
+    }
+
+    enum Reply {
+        Silent,
+        Drop,
+        Idle(Option<Uuid>),
+    }
+
+    #[test]
+    fn automatic_restart_requires_the_daemons_connection_bound_fence() {
+        for fence in [None, Some(Uuid::new_v4())] {
+            let (address, frames) = fake_daemon_with(Reply::Idle(fence));
+            let accepted = request_idle_shutdown(
+                &address,
+                "token".into(),
+                Instant::now() + Duration::from_secs(3),
+            )
+            .unwrap();
+            assert_eq!(accepted, fence.is_some());
+            let frames = frames.recv_timeout(Duration::from_secs(3)).unwrap();
+            match frames.as_slice() {
+                [ClientMessage::PrepareIdleShutdown { .. }] => assert!(fence.is_none()),
+                [
+                    ClientMessage::PrepareIdleShutdown { .. },
+                    ClientMessage::CommitIdleShutdown { fence: used, .. },
+                ] => assert_eq!(Some(*used), fence),
+                _ => panic!("unexpected shutdown sequence"),
+            }
+        }
+    }
+
+    fn fake_daemon_with(reply: Reply) -> (String, Receiver<Vec<ClientMessage>>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let (frames, frames_rx) = unbounded();
@@ -1200,11 +1683,38 @@ mod tests {
                                     daemon_version: "test".into(),
                                     daemon_commit: None,
                                     agent_cli_available: false,
+                                    task_views_available: false,
+                                    transcript_windows_available: false,
+                                    landing_queue_available: false,
+                                    landing_receipts_available: false,
                                 },
                             )
                             .unwrap();
                         } else {
+                            if let Reply::Idle(fence) = reply {
+                                let (request_id, committed) = match &message {
+                                    ClientMessage::PrepareIdleShutdown { request_id } => {
+                                        (*request_id, false)
+                                    }
+                                    ClientMessage::CommitIdleShutdown { request_id, .. } => {
+                                        (*request_id, true)
+                                    }
+                                    _ => panic!("unexpected shutdown request"),
+                                };
+                                write_json(
+                                    &mut socket,
+                                    &ServerMessage::IdleShutdown {
+                                        request_id,
+                                        fence,
+                                        committed,
+                                    },
+                                )
+                                .unwrap();
+                            }
                             seen.push(message);
+                            if matches!(reply, Reply::Drop) {
+                                break;
+                            }
                         }
                     }
                     Ok(Message::Close(_)) | Err(_) => break,
@@ -1264,6 +1774,72 @@ mod tests {
                 .unwrap()
                 .as_str(),
             "wss://waku.example.test/v1"
+        );
+    }
+
+    #[test]
+    fn remote_daemon_connects_over_ipv6_loopback() {
+        let listener = std::net::TcpListener::bind("[::1]:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        if Instant::now() >= deadline {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("accept failed: {error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            let Message::Text(hello) = socket.read().unwrap() else {
+                panic!("expected client hello");
+            };
+            assert!(matches!(
+                serde_json::from_str::<ClientMessage>(&hello).unwrap(),
+                ClientMessage::Hello { token, .. } if token == "ipv6-token"
+            ));
+            socket
+                .send(Message::Text(
+                    serde_json::to_string(&ServerMessage::Hello {
+                        protocol_version: PROTOCOL_VERSION,
+                        daemon_version: "test".into(),
+                        daemon_commit: None,
+                        agent_cli_available: false,
+                        task_views_available: false,
+                        transcript_windows_available: false,
+                        landing_queue_available: false,
+                        landing_receipts_available: false,
+                    })
+                    .unwrap()
+                    .into(),
+                ))
+                .unwrap();
+            let _ = socket.read();
+        });
+        let result = DaemonClient::connect_before(
+            &address,
+            "ipv6-token".into(),
+            Vec::new(),
+            Instant::now() + Duration::from_secs(2),
+        );
+        if let Ok(client) = &result {
+            client.force_disconnect();
+        }
+        server.join().unwrap();
+        assert!(
+            result.is_ok(),
+            "IPv6 daemon connection failed: {:?}",
+            result.err()
         );
     }
 

@@ -88,6 +88,13 @@ auto_prompts: Array<AutoPromptRule>,
  */
 boss_experiment_enabled: boolean,
 /**
+ * Experimental opt-in for Counsel — the human's persistent adviser
+ * chat, its recommendations, and its Boss handoffs, nested under the
+ * Boss experiment: both flags must be on before Counsel opens or
+ * operates. Off by default in every build, development included.
+ */
+counsel_experiment_enabled: boolean,
+/**
  * Disable automatic rotation of settled Boss chats. Off by default, including release builds.
  */
 boss_rotation_disabled: boolean,
@@ -156,6 +163,11 @@ sandbox_default_enabled: boolean,
  * way. Defaults on in development builds, opt-in in release builds.
  */
 wireframes_experiment_enabled: boolean,
+/**
+ * Keep eligible local Codex tasks running across daemon restarts.
+ * Off by default even in development builds.
+ */
+stable_runtime_experiment_enabled: boolean,
 /**
  * Seconds a settled provider runtime may sit idle before the daemon
  * reclaims it. `None` keeps the built-in default (30 minutes); `0`

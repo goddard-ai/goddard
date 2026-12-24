@@ -52,8 +52,17 @@ impl ProjectsTab {
 
     /// Whether the tab is reachable — Review rides its own experiment
     /// flag on top of the page's.
-    fn available(self, review_queue_enabled: bool) -> bool {
-        self != Self::Review || review_queue_enabled
+    fn available(
+        self,
+        github: waku_client::persistence::GitHubFeatures,
+        review_queue_enabled: bool,
+    ) -> bool {
+        match self {
+            Self::Issues | Self::PullRequests => github.browser_enabled,
+            Self::Activity => github.activity_enabled,
+            Self::Review => review_queue_enabled,
+            Self::Worktrees | Self::Branches => true,
+        }
     }
 
     pub fn label(self) -> String {
@@ -242,6 +251,11 @@ fn apply_row_select(
     key: ProjectsRowKey,
     modifiers: gpui::Modifiers,
 ) {
+    let secondary = if cfg!(target_os = "macos") {
+        modifiers.platform
+    } else {
+        modifiers.control
+    };
     if modifiers.shift {
         if let Some(anchor_key) = anchor.clone()
             && let (Some(from), Some(to)) = (
@@ -259,7 +273,7 @@ fn apply_row_select(
         selection.clear();
         selection.insert(key.clone());
         *anchor = Some(key);
-    } else if modifiers.secondary() {
+    } else if secondary {
         if !selection.remove(&key) {
             selection.insert(key.clone());
         }
@@ -440,8 +454,12 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Experimental — the page only opens while its opt-in is on.
-        if !self.state.projects_page_enabled {
+        // Hidden feature tabs must not remain reachable through shortcuts.
+        if !self.state.projects_page_enabled
+            || tab.is_some_and(|tab| {
+                !tab.available(self.state.github, self.state.review_queue_enabled)
+            })
+        {
             return;
         }
         let current = self
@@ -525,12 +543,11 @@ impl Waku {
         // The page claims the main area — a selected terminal gives way and
         // the Terminals group folds, same as picking a chat does, unless the
         // user opened the group deliberately. The selected task stays
-        // selected underneath, the same contract the Drafts, Automations,
+        // selected underneath, the same contract the Automations,
         // and Inbox pages share: closing the page uncovers it, and any
         // activation clears the page.
         self.selected_terminal = None;
         self.pending_session_activation = None;
-        self.drafts_page = false;
         self.automations_page = false;
         self.boss_ui.page = None;
         self.automations_detail = None;
@@ -813,6 +830,20 @@ impl Waku {
         self.github_browsers
             .entry(project_id)
             .or_insert_with(|| github::GitHubBrowser::new(project_id, window, cx));
+        let state = self
+            .projects_page_states
+            .get_mut(&project_id)
+            .expect("project state exists");
+        if state.tab.is_git_tab()
+            || !state
+                .tab
+                .available(self.state.github, self.state.review_queue_enabled)
+        {
+            state.tab = ProjectsTab::ALL
+                .into_iter()
+                .find(|tab| tab.available(self.state.github, self.state.review_queue_enabled))
+                .unwrap_or(ProjectsTab::Issues);
+        }
     }
 
     /// Switch the page's tab, focusing its filter — a tab's filter is where
@@ -824,7 +855,7 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !tab.available(self.state.review_queue_enabled) {
+        if !tab.available(self.state.github, self.state.review_queue_enabled) {
             return;
         }
         let changed = self
@@ -1843,14 +1874,13 @@ impl Waku {
     /// The Issues/Pull Requests tabs stay enabled while the repo is
     /// unresolved or `gh` itself is the problem — those hint states are how
     /// a user fixes it — and disable once `gh` answers "not a GitHub repo".
-    fn projects_github_enabled(&self, project_id: Uuid) -> bool {
-        self.state.github_enabled
-            && !matches!(
-                self.github_browsers
-                    .get(&project_id)
-                    .and_then(|browser| browser.repo.as_ref()),
-                Some((None, GitHubAvailability::Ready))
-            )
+    fn projects_github_available(&self, project_id: Uuid) -> bool {
+        !matches!(
+            self.github_browsers
+                .get(&project_id)
+                .and_then(|browser| browser.repo.as_ref()),
+            Some((None, GitHubAvailability::Ready))
+        )
     }
 
     pub(super) fn render_projects_page(
@@ -1862,23 +1892,21 @@ impl Waku {
             return div().into_any_element();
         };
         self.projects_ensure_state(project_id, window, cx);
-        let github_enabled = self.projects_github_enabled(project_id);
+        let github_available = self.projects_github_available(project_id);
         let Some(state) = self.projects_page_states.get(&project_id) else {
             return div().into_any_element();
         };
-        // The page's tabs are the GitHub pair plus Review; a non-GitHub
-        // repo disables them but the tab still shows its hint. A git
-        // sub-tab held over from shared state — or a Review tab left over
-        // after its experiment turned off — falls back to Issues.
-        let tab = if state.tab.is_git_tab() || !state.tab.available(self.state.review_queue_enabled)
-        {
-            ProjectsTab::Issues
-        } else {
-            state.tab
-        };
+        let tab = state.tab;
+        let tab_enabled = tab.available(self.state.github, self.state.review_queue_enabled);
         let missing = self.missing_projects.contains(&project_id);
         let content = if missing {
             self.render_projects_missing(project_id, cx)
+        } else if !tab_enabled {
+            github::github_centered(
+                icon("icons/github.svg", 16.0, Theme::current(cx).text_tertiary).into_any_element(),
+                tr!("projects.no_enabled_tabs"),
+                &Theme::current(cx),
+            )
         } else {
             match tab {
                 ProjectsTab::Worktrees | ProjectsTab::Branches => {
@@ -1898,6 +1926,7 @@ impl Waku {
             }
         };
 
+        let header = self.render_projects_header(project_id, tab, github_available, cx);
         div()
             .key_context("ProjectsPage")
             .flex_1()
@@ -1908,7 +1937,7 @@ impl Waku {
             .on_action(cx.listener(Self::select_all_projects_rows_action))
             .on_action(cx.listener(Self::focus_projects_filter_action))
             .on_action(cx.listener(Self::dismiss_projects_layer_action))
-            .child(self.render_projects_header(project_id, tab, github_enabled, cx))
+            .child(self.render_header_frame(header, window, cx))
             .child(
                 div()
                     .flex_1()
@@ -1921,7 +1950,7 @@ impl Waku {
                     .px(px(PROJECTS_CONTENT_MARGIN))
                     .flex()
                     .flex_col()
-                    .when(!missing, |element| {
+                    .when(!missing && tab_enabled, |element| {
                         element.child(self.render_projects_toolbar(project_id, tab, cx))
                     })
                     .child(content)
@@ -2000,10 +2029,11 @@ impl Waku {
         &mut self,
         project_id: Uuid,
         tab: ProjectsTab,
-        github_enabled: bool,
+        github_available: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Theme::current(cx);
+        let github_features = self.state.github;
         let project_name = self
             .state
             .projects
@@ -2109,10 +2139,12 @@ impl Waku {
                             .children(
                                 ProjectsTab::ALL
                                     .into_iter()
-                                    .filter(|candidate| candidate.available(review_queue_enabled))
+                                    .filter(|candidate| {
+                                        candidate.available(github_features, review_queue_enabled)
+                                    })
                                     .map(|candidate| {
                                         let enabled =
-                                            github_enabled || !candidate.requires_github();
+                                            github_available || !candidate.requires_github();
                                         self.projects_tab_button(
                                             project_id, candidate, tab, enabled, false, cx,
                                         )
@@ -3977,10 +4009,20 @@ impl Waku {
             .find(|project| project.id == project_id)
             .map(|project| project.display_name())
             .unwrap_or_else(|| tr!("sidebar.unknown_project"));
-        let menu_handle = self.menu_handle("git-settings-project-selector", cx);
+        let menu_handle = self.project_picker_handle("git-settings-project-selector", cx);
         let selector_open = menu_handle.is_open();
         let weak = cx.entity().downgrade();
-        let selector = dropdown_menu(
+        let projects = if menu_handle.is_open() {
+            self.state
+                .projects
+                .iter()
+                .filter(|project| !project.is_projectless())
+                .map(|project| (project.id, project.display_name()))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let selector = project_dropdown_menu(
             MenuChip::new("git-settings-project-selector")
                 .icon("icons/folder.svg", theme.text_tertiary)
                 .label(project_name)
@@ -3988,22 +4030,13 @@ impl Waku {
                 .selected(selector_open)
                 .max_w(px(220.0))
                 .flex_none(),
-            "git-settings-project-selector-menu",
             &menu_handle,
             MenuAlign::BelowLeft,
-            move |cx| {
-                let items = weak
-                    .update(cx, |this, _| {
-                        this.state
-                            .projects
-                            .iter()
-                            .filter(|project| !project.is_projectless())
-                            .map(|project| (project.id, project.display_name()))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                items
-                    .into_iter()
+            ProjectPickerVariant::ProjectSelection,
+            move |_| {
+                projects
+                    .iter()
+                    .cloned()
                     .map(|(id, label)| {
                         let weak = weak.clone();
                         MenuItem::new(label, move |_, cx| {

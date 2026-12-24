@@ -17,12 +17,12 @@
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, anyhow, bail};
 use serde::Serialize;
 use serde_json::{Value, json};
+use waku_exec::capture::{CaptureError, CaptureOptions, OutputLimit, capture};
 use waku_protocol::eval::{
     EvalAnswer, EvalQuestion, EvalSettings, EvalUsage, EvalUsageStats, EvalUsageTotals, Evaluation,
 };
@@ -528,31 +528,40 @@ fn curl_post_json(
     if let Some(response) = test_support::post(body) {
         return response;
     }
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(timeout_secs))
+        .context("evaluation timeout is too large")?;
     let config = write_curl_config(url, headers)?;
-    let mut child = crate::command_env::plain_command(CURL_PATH)
+    let mut command = crate::command_env::plain_command(CURL_PATH);
+    command
+        .args(["-sS", "--max-time", &timeout_secs.to_string(), "-K"])
+        .arg(&config.path)
         .args([
-            "-sS",
-            "--max-time",
-            &timeout_secs.to_string(),
-            "-K",
-            &config.path,
             "--data-binary",
             "@-",
             "-w",
             &format!("\n{STATUS_MARKER}%{{http_code}}"),
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn_bounded()
-        .context("could not run curl")?;
-    if let Some(mut stdin) = child.stdin() {
-        let _ = stdin.write_all(body);
-    }
-    let output = child
-        .wait_with_output()
-        .context("curl did not finish the evaluation request")?;
-    let _ = std::fs::remove_file(&config.path);
+        ]);
+    // The response body is followed by one newline, the marker, and three
+    // status digits. Reject excess output before reading the whole response.
+    let output = match capture(
+        &mut command,
+        CaptureOptions {
+            deadline,
+            stdout: OutputLimit::Exact(MAX_RESPONSE_BYTES + STATUS_MARKER.len() + 4),
+            stderr: OutputLimit::Prefix(8 * 1024),
+        },
+        Some(body),
+    ) {
+        Ok(output) => output,
+        Err(CaptureError::OutputLimit { .. }) => {
+            bail!("evaluation response exceeded {MAX_RESPONSE_BYTES} bytes")
+        }
+        Err(CaptureError::Deadline) => {
+            bail!("evaluation request timed out after {timeout_secs} seconds")
+        }
+        Err(error) => return Err(error).context("curl did not finish the evaluation request"),
+    };
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let error = stderr
@@ -567,10 +576,16 @@ fn curl_post_json(
 }
 
 struct CurlConfig {
-    path: String,
+    path: PathBuf,
 }
 
-/// One temp file per request, written 0600 and deleted once curl exits.
+impl Drop for CurlConfig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// One temp file per request, written 0600 and removed on every exit path.
 fn write_curl_config(url: &str, headers: &[String]) -> anyhow::Result<CurlConfig> {
     let mut contents = String::new();
     for header in headers {
@@ -588,11 +603,11 @@ fn write_curl_config(url: &str, headers: &[String]) -> anyhow::Result<CurlConfig
     let mut file = options
         .open(&path)
         .context("could not create the curl config file")?;
-    file.write_all(contents.as_bytes())?;
+    let config = CurlConfig { path };
+    let written = file.write_all(contents.as_bytes());
     drop(file);
-    Ok(CurlConfig {
-        path: path.to_string_lossy().into_owned(),
-    })
+    written?;
+    Ok(config)
 }
 
 /// Inside a double-quoted curl config value, `\` and `"` are the only
@@ -703,6 +718,19 @@ mod tests {
     #[test]
     fn config_escaping_protects_quoted_values() {
         assert_eq!(escape_config_value("a\"b\\c"), "a\\\"b\\\\c");
+    }
+
+    #[test]
+    fn curl_config_is_removed_when_request_setup_fails() {
+        let mut config_path = None;
+        let setup = (|| -> anyhow::Result<()> {
+            let config =
+                write_curl_config("http://127.0.0.1/", &["Authorization: fixture".into()])?;
+            config_path = Some(config.path.clone());
+            bail!("simulated request setup failure");
+        })();
+        assert!(setup.is_err());
+        assert!(!config_path.unwrap().exists());
     }
 
     #[test]

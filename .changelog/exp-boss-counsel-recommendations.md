@@ -1,0 +1,1 @@
+- **Counsel recommendations:** Counsel can suggest a next step after answering. Review the exact message and sources before approving it for Boss. The card tracks delivery, offers a retry on failure, and folds completed recommendations into one line.

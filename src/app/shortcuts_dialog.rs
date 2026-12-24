@@ -13,7 +13,7 @@ use super::command_palette::{
     SelectPrevious,
 };
 use super::full_access_dialog::{ConfirmFullAccessDialog, DismissFullAccessDialog};
-use super::reclaim_dialog::{ConfirmReclaimDialog, DismissReclaimDialog};
+use super::reclaim_dialog::ConfirmReclaimDialog;
 use super::*;
 use crate::{
     AdjustFontSize, BrowserAddressCancel, BrowserBack, BrowserDevtools, BrowserForward,
@@ -274,7 +274,7 @@ fn shortcut_rows() -> Vec<(&'static str, Vec<ShortcutRow>)> {
                 bound(
                     tr!("shortcuts.push_base"),
                     PushBaseBranch,
-                    Some("Workspace && !StandaloneTerminal"),
+                    Some("Workspace && !StandaloneTerminal && !(RightPanel > Terminal)"),
                 ),
                 bound(
                     tr!("shortcuts.copy_selection"),
@@ -774,11 +774,6 @@ fn shortcut_rows() -> Vec<(&'static str, Vec<ShortcutRow>)> {
                 ),
                 bound(
                     tr!("shortcuts.dismiss_dialog"),
-                    DismissReclaimDialog,
-                    Some("ReclaimDialog"),
-                ),
-                bound(
-                    tr!("shortcuts.dismiss_dialog"),
                     DismissFullAccessDialog,
                     Some("FullAccessDialog"),
                 ),
@@ -1036,7 +1031,11 @@ impl Waku {
         cx.stop_propagation();
     }
 
-    pub(super) fn render_shortcuts_dialog(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_shortcuts_dialog(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let dialog = self.shortcuts_dialog.as_ref()?;
         let theme = Theme::current(cx);
         let weak = cx.entity().downgrade();
@@ -1120,6 +1119,13 @@ impl Waku {
                     .truncate()
                     .child(tr!("shortcuts.done")),
             )
+            .children(super::modal_shortcut::hint(
+                &DismissShortcutsDialog,
+                DIALOG_CONTEXT,
+                &theme,
+                window,
+                cx,
+            ))
             .on_click(move |_, window, cx| {
                 let _ = done_weak.update(cx, |waku, cx| waku.close_shortcuts_dialog(window, cx));
             })

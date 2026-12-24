@@ -3,9 +3,32 @@ import type { AgentSession } from '@waku/client';
 import {
   hydratePersistentStorage,
   persistentStorageSync,
+  TASK_READ_DELAY_KEY,
 } from './composer-preferences-store';
 
 const STORAGE_KEY = 'waku.mobile.unseen-replies.v1';
+
+export type TaskReadDelaySeconds = 0 | 1.5 | 3 | 8;
+
+export async function loadTaskReadDelay(): Promise<TaskReadDelaySeconds> {
+  await hydratePersistentStorage();
+  const stored = persistentStorageSync()?.getItem(TASK_READ_DELAY_KEY);
+  switch (Number(stored)) {
+    case 1.5:
+      return 1.5;
+    case 3:
+    case 4:
+      return 3;
+    case 8:
+      return 8;
+    default:
+      return 0;
+  }
+}
+
+export function saveTaskReadDelay(seconds: TaskReadDelaySeconds): void {
+  persistentStorageSync()?.setItem(TASK_READ_DELAY_KEY, String(seconds));
+}
 
 /** sessionId → the newest `last_reply_at` the user has had on screen. The
  * daemon has no read state — like the desktop's `unseen_completions`, the
@@ -96,9 +119,7 @@ export function sessionHasUnseenReply(
   );
 }
 
-/** Opening a session marks its newest reply seen. Called on every
- * `last_reply_at` change while it stays on screen, so a turn the user watches
- * finish never earns a dot — only activity after the visit does. */
+/** Advances the watermark through the reply that was read. */
 export function markSessionRepliesSeen(
   daemonAddress: string,
   session: AgentSession,

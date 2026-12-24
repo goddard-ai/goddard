@@ -267,6 +267,9 @@ impl WakuBackend {
     /// report per completed chain. Safe to call from any boss-affecting
     /// path; every action reconciles against stored state.
     pub(super) fn drive_chains(&self) {
+        let Ok(_admission) = self.idle_shutdown.enter() else {
+            return;
+        };
         if !self.boss.is_active() {
             return;
         }
@@ -292,7 +295,7 @@ impl WakuBackend {
                     {
                         eprintln!("could not settle chain finisher {}: {error:#}", chain.id);
                     }
-                    self.deliver_chain_final(&chain, &events);
+                    self.deliver_chain_final(&chain);
                 }
                 _ => {}
             }
@@ -366,7 +369,10 @@ impl WakuBackend {
             "step": definition,
             "workspace": inputs.workspace,
             "adoptWorktree": inputs.adopt_worktree,
-            "baseRevision": inputs.base_revision,
+            // The declared source, not the resolved commit — a ref that
+            // moved since the ticket was queued must still bind the
+            // already-admitted employee on replay.
+            "baseRevision": &definition.base_revision,
         }));
         let Ok(fingerprint) = fingerprint else {
             return self.chain_admission_failed(chain, attempt, "chain step is not serializable");
@@ -409,7 +415,7 @@ impl WakuBackend {
                 definition.title.clone(),
                 None,
                 false,
-                waku_protocol::boss::EmployeeGoal::Errand,
+                waku_protocol::boss::EmployeeGoal::Actor,
                 None,
             )?;
             // The step's declared permissions are the frozen grant — they
@@ -429,7 +435,7 @@ impl WakuBackend {
                     model: Some(definition.model.clone()),
                     reasoning_effort: definition.reasoning_effort.clone(),
                     title: Some(employee.identity.name.clone()),
-                    service_tier: None,
+                    service_tier: definition.service_tier.clone(),
                     context_window: None,
                 },
                 &project.path,
@@ -449,11 +455,14 @@ impl WakuBackend {
             // adopt for a verified committed workspace, a fresh worktree
             // at the landed or reconciled revision, else the step's own.
             let ticket = SummonTicket {
+                require_verification: self.boss.require_verified_employees(),
+                checks: Vec::new(),
                 sequence: 0,
                 generation: 1,
                 provider: resolved.provider,
                 model: model_id,
                 reasoning_effort: resolved.reasoning_effort.clone(),
+                service_tier: definition.service_tier.clone(),
                 prompt,
                 project: project.path.display().to_string(),
                 workspace: Some(inputs.workspace),
@@ -464,7 +473,9 @@ impl WakuBackend {
                 human_interaction: false,
                 force_start: false,
                 composer_receipts: Vec::new(),
+                assistant_prompt: None,
                 pending_prompts: Vec::new(),
+                transferred_prompt_ids: Vec::new(),
                 group_id: None,
                 priority: None,
                 outcome_id: None,
@@ -479,51 +490,41 @@ impl WakuBackend {
             };
             self.create_employee_shell(&employee, &resolved, &ticket)?;
             let session_id = employee.session_id;
-            if let Err(error) = self.boss.enqueue_ticket(employee.clone(), ticket) {
+            let admitted = match self.boss.enqueue_chain_employee(
+                chain.id,
+                attempt.id,
+                attempt.definition_version,
+                employee.clone(),
+                ticket,
+            ) {
+                Ok(admitted) => admitted,
+                Err(error) => {
+                    self.remove_session_shell(session_id);
+                    return Err(error);
+                }
+            };
+            if admitted != session_id {
                 self.remove_session_shell(session_id);
-                return Err(error);
+                return Ok(admitted);
             }
             if let Err(error) = self.post_summon_marker(supervisor, &employee, events) {
                 eprintln!("could not record chain summon marker: {error:#}");
             }
             Ok::<_, anyhow::Error>(session_id)
         })();
-        let session_id = match result {
-            Ok(session_id) => session_id,
+        match result {
+            Ok(_) => {}
             Err(error) => {
                 return self.chain_admission_failed(chain, attempt, format!("{error:#}"));
             }
         };
-        // Admission binding commits after the ticket exists — a launch that
-        // raced the queue between enqueue and this write gets stopped, never
-        // detached from its attempt.
-        if let Err(error) = observe_quiet(
-            &self.boss,
-            chain.id,
-            attempt.id,
-            attempt.definition_version,
-            attempt.dispatch_id,
-            OBSERVE_ADMITTED,
-            ChainObservation::Admitted {
-                employee_id: session_id,
-            },
-        ) {
-            let _ = error;
-            let _ = self.boss.mark_cancelled(session_id);
-            let _ = self.finish_boss_employee(
-                session_id,
-                false,
-                waku_protocol::boss::EmployeeSettle::Stopped,
-            );
-            return;
-        }
         self.wake_summon_queue();
     }
 
     /// The assignment text a step's employee receives — its own prompt,
     /// the handoff brief the seam composed from the predecessor's sealed
     /// evidence, and the identities its structured-result write needs.
-    fn compose_chain_prompt(
+    pub(super) fn compose_chain_prompt(
         &self,
         chain: &EmployeeChain,
         step_index: usize,
@@ -543,8 +544,38 @@ impl WakuBackend {
         if let Some(brief) = brief {
             prompt.push_str(&format!("\n{brief}\n"));
         }
+        // The seal matches check/artifact names verbatim — hand the employee
+        // the exact strings so a shortened report name can't false-fail a gate.
+        if !step.definition.required_checks.is_empty() {
+            prompt.push_str(&format!(
+                "\nRequired checks — report each under this EXACT name (status + evidence):\n{}\n",
+                step.definition
+                    .required_checks
+                    .iter()
+                    .map(|name| format!("- {name}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ));
+        }
+        if !step.definition.required_artifacts.is_empty() {
+            prompt.push_str(&format!(
+                "\nRequired artifacts — report each under this EXACT name (reference):\n{}\n",
+                step.definition
+                    .required_artifacts
+                    .iter()
+                    .map(|name| format!("- {name}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ));
+        }
+        if !step.definition.required_approvals.is_empty() {
+            prompt.push_str(&format!(
+                "\nThis step requires human approval for: {} — state it in your final message.\n",
+                step.definition.required_approvals.join(", ")
+            ));
+        }
         prompt.push_str(&format!(
-            "\nRecord your structured result before finishing:\n\n```\ngoddard-agent boss chain --json '{{\"type\":\"recordResult\",\"chainId\":\"{}\",\"attemptId\":\"{}\",\"definitionVersion\":{},\"result\":{{\"disposition\":\"success|blocked|needsGuidance|failed\",\"checks\":[{{\"name\":\"...\",\"status\":\"pass|fail|notRun\",\"evidence\":\"...\"}}],\"artifacts\":[{{\"name\":\"...\",\"reference\":\"commit:<full sha>\"}}],\"code\":{{\"workspace\":\"...\",\"sourceRevision\":\"...\",\"committedRevision\":null,\"landedRevision\":null,\"qaBranch\":null,\"submissionId\":null}},\"limitations\":[]}}}}'\n```\n\nYour terminal message is sealed verbatim as this step's handoff to the next employee.",
+            "\nRecord your structured result before finishing:\n\n```\ngoddard-agent boss chain --json '{{\"type\":\"recordResult\",\"chainId\":\"{}\",\"attemptId\":\"{}\",\"definitionVersion\":{},\"result\":{{\"disposition\":\"success|blocked|needsGuidance|failed\",\"checks\":[{{\"name\":\"...\",\"status\":\"pass|fail|notRun\",\"evidence\":\"...\"}}],\"artifacts\":[{{\"name\":\"...\",\"reference\":\"commit:<full sha>\"}}],\"code\":{{\"workspace\":\"...\",\"sourceRevision\":\"...\",\"committedRevision\":null,\"landedRevision\":null,\"qaBranch\":null,\"submissionId\":null}},\"limitations\":[]}}}}'\n```\n\nAn artifact reference must resolve to content the next step can read — `file:<plans path>`, `deliverable:<id>`, `memory:<bucket>`, `commit:<full sha>`, or `worktree:<absolute path>`. Report content belongs in the reference's target, not in a `commit:` id. Your terminal message is sealed verbatim as this step's handoff to the next employee.",
             chain.id, attempt.id, attempt.definition_version,
         ));
         prompt
@@ -627,14 +658,12 @@ impl WakuBackend {
         );
     }
 
-    /// A `Resume` on a gate-paused chain: re-verify the sealed handoff
-    /// against live host facts before the control reaches the reducer.
-    /// Repaired access, files, or landings accept the handoff and the
-    /// `Resume` then advances; a gate that still fails leaves the chain
-    /// paused with its updated reason — `true` reports that outcome and
-    /// the caller skips the control, which demands a retry for sealed
-    /// attempts.
-    pub(super) fn chain_resume_recheck(&self, chain_id: Uuid) -> anyhow::Result<bool> {
+    /// Collect host facts without mutating a gate-paused chain. The reducer
+    /// applies them with Resume after validating authority and revision.
+    pub(super) fn chain_resume_verification(
+        &self,
+        chain_id: Uuid,
+    ) -> anyhow::Result<Option<(Uuid, u64, waku_boss::chains::HandoffVerification)>> {
         let gate_paused =
             self.boss
                 .document()
@@ -652,19 +681,10 @@ impl WakuBackend {
                 })
                 .map(|attempt| (attempt.id, attempt.definition_version));
         let Some((attempt_id, version)) = gate_paused else {
-            return Ok(false);
+            return Ok(None);
         };
         let verification = self.verify_chain_handoff(chain_id, attempt_id, version)?;
-        self.boss
-            .recheck_chain_handoff(chain_id, attempt_id, version, &verification)?;
-        Ok(!self
-            .boss
-            .document()
-            .chains
-            .iter()
-            .find(|chain| chain.id == chain_id)
-            .and_then(|chain| chain.steps[chain.current_step].attempts.last())
-            .is_some_and(|attempt| attempt.handoff_accepted))
+        Ok(Some((attempt_id, version, verification)))
     }
 
     /// A Pause or Cancel racing a live attempt: the reducer already marked
@@ -854,7 +874,13 @@ impl WakuBackend {
             && let Some(revision) = attempt
                 .starting_revision
                 .clone()
-                .or_else(|| step.definition.base_revision.clone())
+                .or_else(|| {
+                    // The declared base resolved to a commit — refs and
+                    // kinded sources never reach the durable record.
+                    self.chain_step_base(&chain, chain.current_step)
+                        .ok()
+                        .flatten()
+                })
                 .or_else(|| {
                     // An unbound launch failure has no workspace effects.
                     // Successors need not declare a base: verify the project
@@ -918,7 +944,7 @@ impl WakuBackend {
                     _ => crate::model::ReportTriggerKind::Failed,
                 },
             );
-        let prompt = format!(
+        let mut prompt = format!(
             "Employee chain {} paused at step {} \"{}\" — {}. Work and evidence are preserved. Inspect with goddard-agent boss chain --json '{{\"type\":\"show\",\"chainId\":\"{}\"}}', then resume, retry, or cancel through the chain controls.",
             chain.id,
             chain.current_step + 1,
@@ -926,6 +952,13 @@ impl WakuBackend {
             attention.reason,
             chain.id,
         );
+        if attention.reason.starts_with("approval required:") {
+            // The gate takes only a human decision — the boss's own chain
+            // controls cannot record one, so name the surface that does.
+            prompt.push_str(
+                " The approval gate accepts only a human decision — record it in the Boss view's Chains section, then resume the chain.",
+            );
+        }
         let trigger = sender
             .and_then(|id| self.boss.employee_including_retired(id))
             .map(|employee| crate::model::ReportTrigger::new(&employee, kind));
@@ -945,133 +978,28 @@ impl WakuBackend {
         }
     }
 
-    /// The chain's single consolidated report: every accepted step's
-    /// disposition and checks, the final terminal message verbatim, and
-    /// the outcome's actual state — including a finisher reservation that
-    /// could not close it yet.
-    fn deliver_chain_final(&self, chain: &EmployeeChain, events: &EventSink) {
-        let Some(target) = self.chain_report_target(chain) else {
+    /// A completed chain advances its outcome record. Publish the outcome
+    /// itself only when it closed, without enqueueing a supervisor prompt.
+    fn deliver_chain_final(&self, chain: &EmployeeChain) {
+        let Some(target) = self.boss.identity_and_session().1 else {
             return;
         };
-        if self.boss_lineage_message_landed(target, chain.id) {
-            return;
-        }
-        let document = self.boss.document();
-        let mut lines = vec![format!(
-            "Employee chain {} finished — all {} step{} accepted.",
-            chain.id,
-            chain.steps.len(),
-            if chain.steps.len() == 1 { "" } else { "s" },
-        )];
-        for (index, step) in chain.steps.iter().enumerate() {
-            let Some(handoff) = step
-                .attempts
-                .last()
-                .and_then(|attempt| attempt.sealed.as_ref())
-            else {
-                continue;
-            };
-            let passed = handoff
-                .result
-                .checks
-                .iter()
-                .filter(|check| check.status == CheckStatus::Pass)
-                .count();
-            lines.push(format!(
-                "Step {} \"{}\": {} — {} check{} passed, {} artifact{}, {} limitation{}.",
-                index + 1,
-                step.definition.title,
-                match handoff.result.disposition {
-                    ResultDisposition::Success => "succeeded",
-                    ResultDisposition::Blocked => "blocked",
-                    ResultDisposition::NeedsGuidance => "needs guidance",
-                    ResultDisposition::Failed => "failed",
+        let outcome = self.boss.document().outcomes.into_iter().find(|outcome| {
+            outcome.id == chain.request.outcome_id
+                && outcome.state == waku_protocol::boss::OutcomeState::Completed
+        });
+        if let Some(outcome) = outcome
+            && let Err(error) = self.post_boss_transcript_message(
+                target,
+                chain.id,
+                crate::model::MessageRole::System,
+                outcome.outcome,
+                crate::model::TranscriptNotice::BossOutcomeCompleted {
+                    outcome: outcome.id,
                 },
-                passed,
-                if passed == 1 { "" } else { "s" },
-                handoff.result.artifacts.len(),
-                if handoff.result.artifacts.len() == 1 {
-                    ""
-                } else {
-                    "s"
-                },
-                handoff.result.limitations.len(),
-                if handoff.result.limitations.len() == 1 {
-                    ""
-                } else {
-                    "s"
-                },
-            ));
-        }
-        let final_handoff = chain
-            .steps
-            .last()
-            .and_then(|step| step.attempts.last())
-            .and_then(|attempt| attempt.sealed.as_ref());
-        if let Some(handoff) = final_handoff {
-            lines.push(format!(
-                "\nFinal message:\n---\n{}\n---",
-                handoff.terminal_message
-            ));
-            if !handoff.result.limitations.is_empty() {
-                lines.push(format!(
-                    "Limitations: {}",
-                    handoff.result.limitations.join("; ")
-                ));
-            }
-        }
-        match document
-            .outcomes
-            .iter()
-            .find(|outcome| outcome.id == chain.request.outcome_id)
+            )
         {
-            Some(outcome) if outcome.terminal() => {
-                lines.push(format!(
-                    "Outcome \"{}\" is {}.",
-                    outcome.outcome,
-                    outcome.state.label()
-                ));
-            }
-            Some(outcome) if chain.finisher_reserved => {
-                let outstanding = outcome.completion_outstanding(
-                    &document.employees,
-                    &document.retired_employees,
-                    Uuid::nil(),
-                );
-                lines.push(format!(
-                    "Outcome \"{}\" stays open — awaiting {}.",
-                    outcome.outcome,
-                    outstanding.join("; ")
-                ));
-            }
-            _ => {}
-        }
-        let sender = chain
-            .steps
-            .last()
-            .and_then(|step| step.attempts.last())
-            .and_then(|attempt| attempt.employee_id);
-        let trigger = sender
-            .and_then(|id| self.boss.employee_including_retired(id))
-            .map(|employee| {
-                crate::model::ReportTrigger::new(
-                    &employee,
-                    crate::model::ReportTriggerKind::Finished,
-                )
-            });
-        if let Err(error) = self.queue_agent_prompt_with_id(
-            target,
-            lines.join("\n"),
-            sender,
-            true,
-            Some(chain.id),
-            trigger,
-            events,
-        ) {
-            eprintln!(
-                "could not deliver chain final report {}: {error:#}",
-                chain.id
-            );
+            eprintln!("could not post chain completion {}: {error:#}", chain.id);
         }
     }
 

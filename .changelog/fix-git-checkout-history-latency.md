@@ -1,0 +1,1 @@
+- The sidebar does less Git work when checking worktrees with unpushed commits. A tag with the same name as the worktree branch no longer hides unpushed commits.

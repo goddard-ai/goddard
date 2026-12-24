@@ -1,0 +1,498 @@
+{
+  "version": 1,
+  "name": "QA session",
+  "screens": [
+    {
+      "name": "1 · Setup",
+      "width": 800,
+      "height": 540,
+      "root": {
+        "type": "frame",
+        "direction": "column",
+        "children": [
+          {
+            "type": "frame",
+            "direction": "row",
+            "align": "center",
+            "children": [
+              {
+                "type": "frame",
+                "direction": "column",
+                "children": [
+                  {
+                    "type": "frame",
+                    "direction": "column",
+                    "children": [
+                      {
+                        "type": "text",
+                        "text": "QA setup",
+                        "role": "title",
+                        "tone": "primary"
+                      },
+                      {
+                        "type": "text",
+                        "text": "Acme Web",
+                        "role": "body",
+                        "tone": "secondary"
+                      }
+                    ],
+                    "gap": 6
+                  },
+                  {
+                    "type": "frame",
+                    "direction": "column",
+                    "children": [
+                      {
+                        "type": "frame",
+                        "direction": "row",
+                        "align": "center",
+                        "children": [
+                          {
+                            "type": "frame",
+                            "direction": "column",
+                            "children": [
+                              {
+                                "type": "text",
+                                "text": "Dev server command",
+                                "role": "label",
+                                "tone": "primary"
+                              }
+                            ],
+                            "width": 180,
+                            "gap": 4
+                          },
+                          {
+                            "type": "frame",
+                            "direction": "column",
+                            "children": [
+                              {
+                                "type": "text",
+                                "text": "pnpm run dev",
+                                "role": "body",
+                                "tone": "primary"
+                              }
+                            ],
+                            "width": "fill",
+                            "height": 40,
+                            "justify": "center",
+                            "padding": {
+                              "x": 12
+                            },
+                            "fill": "inset",
+                            "cornerRadius": 8
+                          }
+                        ],
+                        "width": "fill",
+                        "padding": {
+                          "x": 20,
+                          "y": 18
+                        },
+                        "gap": 20,
+                        "fill": "surface",
+                        "cornerRadius": 16,
+                        "annotations": "Editable default inferred from the project scripts and lockfile."
+                      },
+                      {
+                        "type": "frame",
+                        "direction": "row",
+                        "align": "center",
+                        "children": [
+                          {
+                            "type": "frame",
+                            "direction": "column",
+                            "children": [
+                              {
+                                "type": "text",
+                                "text": "Install command",
+                                "role": "label",
+                                "tone": "primary"
+                              },
+                              {
+                                "type": "text",
+                                "text": "Optional",
+                                "role": "caption",
+                                "tone": "secondary"
+                              }
+                            ],
+                            "width": 180,
+                            "gap": 4
+                          },
+                          {
+                            "type": "frame",
+                            "direction": "column",
+                            "children": [
+                              {
+                                "type": "text",
+                                "text": "pnpm install --frozen-lockfile",
+                                "role": "body",
+                                "tone": "primary"
+                              }
+                            ],
+                            "width": "fill",
+                            "height": 40,
+                            "justify": "center",
+                            "padding": {
+                              "x": 12
+                            },
+                            "fill": "inset",
+                            "cornerRadius": 8
+                          }
+                        ],
+                        "width": "fill",
+                        "padding": {
+                          "x": 20,
+                          "y": 18
+                        },
+                        "gap": 20,
+                        "fill": "surface",
+                        "cornerRadius": 16,
+                        "annotations": "Editable package-manager default. Leave blank to skip installation."
+                      },
+                      {
+                        "type": "frame",
+                        "direction": "row",
+                        "align": "center",
+                        "children": [
+                          {
+                            "type": "frame",
+                            "direction": "column",
+                            "children": [
+                              {
+                                "type": "text",
+                                "text": "QA branch",
+                                "role": "label",
+                                "tone": "primary"
+                              }
+                            ],
+                            "width": 180,
+                            "gap": 4
+                          },
+                          {
+                            "type": "frame",
+                            "direction": "column",
+                            "children": [
+                              {
+                                "type": "text",
+                                "text": "dev",
+                                "role": "body",
+                                "tone": "primary"
+                              }
+                            ],
+                            "width": "fill",
+                            "height": 40,
+                            "justify": "center",
+                            "padding": {
+                              "x": 12
+                            },
+                            "fill": "inset",
+                            "cornerRadius": 8
+                          }
+                        ],
+                        "width": "fill",
+                        "padding": {
+                          "x": 20,
+                          "y": 18
+                        },
+                        "gap": 20,
+                        "fill": "surface",
+                        "cornerRadius": 16,
+                        "annotations": "Select an editable local QA branch; exclude the default branch. Fetch origin before choosing its immediate next commit relative to the remote default branch."
+                      }
+                    ],
+                    "gap": 8
+                  },
+                  {
+                    "type": "frame",
+                    "direction": "row",
+                    "align": "center",
+                    "children": [
+                      {
+                        "type": "frame",
+                        "direction": "column",
+                        "children": [],
+                        "width": "fill"
+                      },
+                      {
+                        "type": "rect",
+                        "label": "Cancel",
+                        "width": 76,
+                        "height": 36,
+                        "cornerRadius": 8
+                      },
+                      {
+                        "type": "rect",
+                        "label": "Start QA",
+                        "width": 120,
+                        "height": 36,
+                        "cornerRadius": 8,
+                        "fill": "accent",
+                        "annotations": "Save the three project settings, create a detached temporary worktree, install dependencies if configured, then start the dev server."
+                      }
+                    ],
+                    "gap": 8
+                  }
+                ],
+                "width": 640,
+                "gap": 28
+              }
+            ],
+            "justify": "center"
+          }
+        ],
+        "padding": {
+          "x": 40,
+          "y": 64
+        },
+        "annotations": "The project was selected in the command palette. Use the spacing, rounded cards, and native fields of Goddard Settings."
+      }
+    },
+    {
+      "name": "2 · Review",
+      "width": 1120,
+      "height": 720,
+      "root": {
+        "type": "frame",
+        "direction": "column",
+        "children": [
+          {
+            "type": "frame",
+            "direction": "row",
+            "align": "center",
+            "children": [
+              {
+                "type": "frame",
+                "direction": "column",
+                "children": [
+                  {
+                    "type": "text",
+                    "text": "Fix checkout validation",
+                    "role": "label",
+                    "tone": "primary"
+                  },
+                  {
+                    "type": "text",
+                    "text": "Acme Web · a7c92d1",
+                    "role": "caption",
+                    "tone": "secondary"
+                  }
+                ],
+                "width": "fill",
+                "gap": 6
+              },
+              {
+                "type": "rect",
+                "label": "Approve & push to main",
+                "width": 210,
+                "height": 36,
+                "cornerRadius": 8,
+                "fill": "accent",
+                "annotations": "Recheck the remote base, record approval, and push only the reviewed SHA. Disable if the checkout changes or the base moved. Use the actual default branch in the label."
+              }
+            ],
+            "padding": {
+              "x": 24,
+              "y": 18
+            },
+            "gap": 24
+          },
+          {
+            "type": "divider"
+          },
+          {
+            "type": "frame",
+            "direction": "row",
+            "align": "stretch",
+            "height": "fill",
+            "children": [
+              {
+                "type": "frame",
+                "direction": "column",
+                "children": [
+                  {
+                    "type": "frame",
+                    "direction": "column",
+                    "children": [
+                      {
+                        "type": "text",
+                        "text": "QA agent",
+                        "role": "label",
+                        "tone": "primary",
+                        "height": 36
+                      },
+                      {
+                        "type": "frame",
+                        "direction": "column",
+                        "children": [
+                          {
+                            "type": "text",
+                            "text": "Try an empty delivery address,",
+                            "role": "body",
+                            "tone": "primary"
+                          },
+                          {
+                            "type": "text",
+                            "text": "then correct it and complete checkout.",
+                            "role": "body",
+                            "tone": "primary"
+                          }
+                        ],
+                        "gap": 6
+                      }
+                    ],
+                    "gap": 24
+                  },
+                  {
+                    "type": "frame",
+                    "direction": "column",
+                    "children": [],
+                    "height": "fill"
+                  },
+                  {
+                    "type": "frame",
+                    "direction": "row",
+                    "align": "center",
+                    "children": [
+                      {
+                        "type": "text",
+                        "text": "Ask about this change…",
+                        "role": "body",
+                        "tone": "secondary",
+                        "width": "fill"
+                      },
+                      {
+                        "type": "rect",
+                        "label": "Send",
+                        "width": 56,
+                        "height": 36,
+                        "cornerRadius": 8
+                      }
+                    ],
+                    "padding": 12,
+                    "gap": 8,
+                    "fill": "inset",
+                    "cornerRadius": 12,
+                    "annotations": "Use the existing agent composer. The agent receives the reviewed commit, base, worktree, test plan, and originating task reference when available."
+                  }
+                ],
+                "width": 400,
+                "height": "fill",
+                "padding": 24,
+                "gap": 24
+              },
+              {
+                "type": "divider"
+              },
+              {
+                "type": "frame",
+                "direction": "column",
+                "children": [
+                  {
+                    "type": "frame",
+                    "direction": "row",
+                    "align": "center",
+                    "children": [
+                      {
+                        "type": "rect",
+                        "label": "Diff",
+                        "width": 64,
+                        "height": 36,
+                        "cornerRadius": 8,
+                        "fill": "surface"
+                      },
+                      {
+                        "type": "rect",
+                        "label": "Terminal",
+                        "width": 86,
+                        "height": 36,
+                        "cornerRadius": 8,
+                        "annotations": "Shows install and dev server output, including links printed by the server."
+                      },
+                      {
+                        "type": "frame",
+                        "direction": "column",
+                        "children": [],
+                        "width": "fill"
+                      },
+                      {
+                        "type": "text",
+                        "text": "Server running",
+                        "role": "caption",
+                        "tone": "secondary"
+                      }
+                    ],
+                    "gap": 8
+                  },
+                  {
+                    "type": "frame",
+                    "direction": "column",
+                    "children": [
+                      {
+                        "type": "text",
+                        "text": "src/checkout/validate.ts",
+                        "role": "label",
+                        "tone": "primary"
+                      },
+                      {
+                        "type": "divider"
+                      },
+                      {
+                        "type": "frame",
+                        "direction": "column",
+                        "children": [
+                          {
+                            "type": "text",
+                            "text": "  18    function validateAddress(address) {",
+                            "role": "body",
+                            "tone": "primary"
+                          },
+                          {
+                            "type": "frame",
+                            "direction": "column",
+                            "children": [
+                              {
+                                "type": "text",
+                                "text": "− 19      return Boolean(address);",
+                                "role": "body",
+                                "tone": "primary"
+                              },
+                              {
+                                "type": "text",
+                                "text": "+ 19      return address.trim().length > 0;",
+                                "role": "body",
+                                "tone": "primary"
+                              }
+                            ],
+                            "gap": 8,
+                            "padding": {
+                              "x": 12,
+                              "y": 10
+                            },
+                            "fill": "surface",
+                            "cornerRadius": 6
+                          },
+                          {
+                            "type": "text",
+                            "text": "  20    }",
+                            "role": "body",
+                            "tone": "primary"
+                          }
+                        ],
+                        "gap": 8
+                      }
+                    ],
+                    "gap": 16,
+                    "annotations": "The existing commit diff surface, pinned to the exact commit under review."
+                  }
+                ],
+                "width": "fill",
+                "height": "fill",
+                "padding": 24,
+                "gap": 28
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

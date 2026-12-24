@@ -1,0 +1,1 @@
+- Fixed Start at top losing the space beneath a sent prompt when the transcript refreshes.

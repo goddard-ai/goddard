@@ -41,11 +41,23 @@ pub enum ChainObservation {
     },
 }
 
+/// Host-verified descendant retry source, bound to the sealed attempt and old base.
+/// This is deliberately absent from employee-supplied wire evidence.
+pub struct RetryVerification {
+    pub attempt_id: Uuid,
+    pub previous_revision: String,
+    pub source_revision: String,
+    pub workspace_lineage: Option<RetryWorkspaceLineage>,
+}
+
 /// Facts the host checked under the successor's existing grants. Missing facts
 /// pause; these fields are not employee assertions and never widen access.
 #[derive(Default)]
 pub struct HandoffVerification {
     pub accessible_artifacts: Vec<String>,
+    /// (reference, reason) for every artifact reference that failed to
+    /// resolve — feeds gate reasons and the successor's dispatch warning.
+    pub artifact_diagnostics: Vec<(String, String)>,
     pub clean_committed_workspace: Option<(String, String)>,
     // (landed revision, resolved QA branch, reported submission id) — the
     // submission id is the employee's own claim, echoed for traceability;
@@ -124,6 +136,7 @@ fn pause(chain: &mut EmployeeChain, reason: impl Into<String>) {
         chain.attention = Some(ChainAttention {
             id: Uuid::new_v4(),
             reason,
+            raised_at: Some(waku_protocol::model::unix_time()),
             handled_at: None,
         });
     }
@@ -144,8 +157,76 @@ fn new_attempt(version: u64) -> ChainAttempt {
         sealed: None,
         handoff_accepted: false,
         reconciled_retry_revision: None,
+        retry_workspace_lineage: None,
         created_at: waku_protocol::model::unix_time(),
     }
+}
+
+/// Re-admit the latest employee without rewriting its sealed evidence. Called
+/// in the same transaction as the employee ticket; stale successor admissions
+/// subsequently fail their attempt/revision checks.
+pub(crate) fn requeue_employee_attempt(state: &mut BossState, session: Uuid) -> Result<()> {
+    for chain in &mut state.chains {
+        let Some((step_index, attempt_index)) =
+            chain
+                .steps
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(step_index, step)| {
+                    step.attempts
+                        .iter()
+                        .rposition(|attempt| attempt.employee_id == Some(session))
+                        .map(|attempt_index| (step_index, attempt_index))
+                })
+        else {
+            continue;
+        };
+        let previous = &chain.steps[step_index].attempts[attempt_index];
+        ensure!(
+            previous.execution_released && previous.workspace_released,
+            "employee must release execution and workspace before resuming"
+        );
+        // No successor was admitted. Fence any still-unbound admission before
+        // reopening this step; an in-flight host enqueue will fail its identity check.
+        for (index, step) in chain.steps.iter_mut().enumerate().skip(step_index) {
+            for pending in step.attempts.iter_mut().skip(if index == step_index {
+                attempt_index + 1
+            } else {
+                0
+            }) {
+                ensure!(
+                    pending.employee_id.is_none(),
+                    "a successor already owns this chain"
+                );
+                pending.status = StepStatus::Cancelled;
+                pending.execution_released = true;
+                pending.workspace_released = true;
+            }
+            if index > step_index {
+                step.status = StepStatus::NotStarted;
+            }
+        }
+        chain.current_step = step_index;
+        let step = &mut chain.steps[step_index];
+        let mut attempt = new_attempt(chain.definition_version);
+        attempt.employee_id = Some(session);
+        attempt.status = StepStatus::Queued;
+        step.attempts.push(attempt);
+        step.status = StepStatus::Queued;
+        chain.status = ChainStatus::Queued;
+        chain.reason = Some("employee resumed by direct prompt".into());
+        if let Some(attention) = &mut chain.attention {
+            attention.handled_at = Some(waku_protocol::model::unix_time());
+        }
+        audit(
+            chain,
+            ChainActor::Human,
+            Uuid::new_v4(),
+            "employee re-admitted by direct prompt",
+        )?;
+    }
+    Ok(())
 }
 fn unique_names(names: &[String], kind: &str) -> Result<()> {
     let mut seen = std::collections::HashSet::new();
@@ -218,11 +299,17 @@ fn validate_step(
         Some(HandoffBoundary::CommittedWorkspace | HandoffBoundary::Landed)
     );
     if step.workspace == AgentWorkspace::Worktree && !inherited_base {
+        let declared = match &step.base_revision {
+            Some(ChainBaseSource::Bare(text)) => !text.trim().is_empty(),
+            Some(ChainBaseSource::Kinded(_)) => true,
+            None => false,
+        };
+        ensure!(declared, "worktree requires a source revision");
+    }
+    if let Some(ChainBaseSource::Kinded(ChainBaseKind::PreviousStepLanded)) = &step.base_revision {
         ensure!(
-            step.base_revision
-                .as_ref()
-                .is_some_and(|revision| !revision.trim().is_empty()),
-            "worktree requires a source revision"
+            predecessor.is_some(),
+            "previousStepLanded requires a previous step"
         );
     }
     unique_names(&step.required_checks, "check")?;
@@ -271,7 +358,7 @@ fn validate_definition(state: &BossState, definition: &ChainDefinition) -> Resul
                     .employees
                     .iter()
                     .any(|employee| employee.session_id == id
-                        && !employee.expired
+                        && !employee.expired()
                         && !employee.cancelled)),
             "outcome already has a live finisher"
         );
@@ -318,6 +405,82 @@ fn validate_workspace_run<'a>(steps: impl Iterator<Item = &'a ChainStepDefinitio
 }
 
 impl BossService {
+    /// Publish the queued employee and its attempt binding in one durable write.
+    /// Concurrent/restarted drives return the employee already admitted under
+    /// this dispatch identity; a stopped or superseded attempt cannot publish.
+    pub fn enqueue_chain_employee(
+        &self,
+        chain_id: Uuid,
+        attempt_id: Uuid,
+        version: u64,
+        employee: waku_protocol::boss::BossEmployee,
+        ticket: waku_protocol::boss::SummonTicket,
+    ) -> Result<Uuid> {
+        let mut admitted = None;
+        self.update(|state| {
+            let chain = chain_mut(state, chain_id)?;
+            let attempt = current_attempt(chain, attempt_id, version)?;
+            let dispatch_id = attempt.dispatch_id;
+            ensure!(
+                employee.request_id == Some(dispatch_id) && employee.request_fingerprint.is_some(),
+                "chain dispatch identity missing"
+            );
+            let existing = state
+                .employees
+                .iter()
+                .chain(state.retired_employees.iter())
+                .find(|entry| entry.request_id == Some(dispatch_id))
+                .cloned();
+            if let Some(existing) = &existing {
+                ensure!(
+                    existing.request_fingerprint == employee.request_fingerprint,
+                    "dispatch id collides with a different admission"
+                );
+                let chain = chain_mut(state, chain_id)?;
+                if current_attempt(chain, attempt_id, version)?.employee_id
+                    == Some(existing.session_id)
+                {
+                    admitted = Some(existing.session_id);
+                    return Ok(());
+                }
+            }
+            let chain = chain_mut(state, chain_id)?;
+            ensure!(
+                chain.status == ChainStatus::Waiting,
+                "chain dispatch is stopped or already admitted"
+            );
+            let attempt = current_attempt(chain, attempt_id, version)?;
+            ensure!(
+                attempt.employee_id.is_none() && attempt.sealed.is_none(),
+                "attempt already admitted or sealed"
+            );
+            let id = if let Some(existing) = existing {
+                existing.session_id
+            } else {
+                let mut employee = employee;
+                let id = employee.session_id;
+                Self::enqueue_employee(state, &mut employee, ticket.clone())?;
+                id
+            };
+            let chain = chain_mut(state, chain_id)?;
+            let attempt = current_attempt(chain, attempt_id, version)?;
+            attempt.employee_id = Some(id);
+            attempt.status = StepStatus::Queued;
+            chain.steps[chain.current_step].status = StepStatus::Queued;
+            chain.status = ChainStatus::Queued;
+            chain.reason = None;
+            audit(
+                chain,
+                ChainActor::Daemon,
+                Uuid::from_u128(dispatch_id.as_u128() ^ 1),
+                "admitted",
+            )?;
+            admitted = Some(id);
+            Ok(())
+        })?;
+        admitted.ok_or_else(|| anyhow!("chain admission missing"))
+    }
+
     /// Shared client/scripting contract. Only a bound attempt can write its
     /// provisional result; chain controls never inherit employee permissions.
     pub fn chain_operation(
@@ -336,6 +499,29 @@ impl BossService {
         caller: Option<Uuid>,
         action: ChainOperation,
         bindings: Option<&[Uuid]>,
+    ) -> Result<EmployeeChain> {
+        self.chain_operation_with_preflight(caller, action, bindings, None)
+    }
+
+    /// Host facts are collected without holding the operation lock, then applied
+    /// with the caller's revision in the same transaction as Resume.
+    pub fn chain_operation_with_preflight(
+        &self,
+        caller: Option<Uuid>,
+        action: ChainOperation,
+        bindings: Option<&[Uuid]>,
+        resume: Option<(Uuid, u64, HandoffVerification)>,
+    ) -> Result<EmployeeChain> {
+        self.chain_operation_with_retry_preflight(caller, action, bindings, resume, None)
+    }
+
+    pub fn chain_operation_with_retry_preflight(
+        &self,
+        caller: Option<Uuid>,
+        action: ChainOperation,
+        bindings: Option<&[Uuid]>,
+        resume: Option<(Uuid, u64, HandoffVerification)>,
+        retry: Option<RetryVerification>,
     ) -> Result<EmployeeChain> {
         let owner = caller.is_none_or(|caller| self.has_boss_authority(caller));
         if !owner {
@@ -488,6 +674,31 @@ impl BossService {
                         control == ChainControl::Retry || source_revision.is_none(),
                         "source revision applies only to retry"
                     );
+                    ensure!(
+                        control != ChainControl::Accept || chain.status == ChainStatus::Paused,
+                        "accept requires a paused chain"
+                    );
+                    if control == ChainControl::Resume
+                        && let Some((attempt_id, version, verification)) = &resume
+                    {
+                        ensure!(chain.status == ChainStatus::Paused, "resume requires a paused chain");
+                        let attempt = current_attempt(chain, *attempt_id, *version)?;
+                        ensure!(!attempt.handoff_accepted, "handoff changed during verification");
+                        let handoff = attempt.sealed.as_ref().ok_or_else(|| anyhow!("terminal evidence is not sealed"))?;
+                        ensure!(attempt.terminal.as_ref().is_some_and(|terminal| terminal.disposition == ResultDisposition::Success)
+                            && handoff.result.disposition == ResultDisposition::Success, "failed execution requires retry");
+                        let packet = handoff.result.clone();
+                        if let Some(reason) = gate_reason(&chain.steps[chain.current_step], &packet, verification, *version) {
+                            pause(chain, reason);
+                            audit(chain, ChainActor::Daemon, Uuid::new_v4(), "sealed handoff gates rechecked")?;
+                            result = Some(chain.clone());
+                            return Ok(());
+                        }
+                        let attempt = current_attempt(chain, *attempt_id, *version)?;
+                        attempt.handoff_accepted = true;
+                        attempt.status = StepStatus::Succeeded;
+                        chain.steps[chain.current_step].status = StepStatus::Succeeded;
+                    }
                     let step = &mut chain.steps[chain.current_step];
                     let released = step.attempts.last().is_none_or(|attempt| {
                         attempt.employee_id.is_none()
@@ -538,6 +749,34 @@ impl BossService {
                                 chain.reason = Some(ADMISSION_PENDING.into());
                             }
                         }
+                        ChainControl::Accept => {
+                            // Owner verdict on a sealed, gate-failed handoff —
+                            // mirrors the gate-repair acceptance path: sets the
+                            // live flag, keeps the sealed packet immutable, and
+                            // still requires an explicit resume to advance.
+                            ensure!(released, "shutdown must be confirmed before accept");
+                            let attempt = step
+                                .attempts
+                                .last_mut()
+                                .ok_or_else(|| anyhow!("no attempt to accept"))?;
+                            let handoff = attempt
+                                .sealed
+                                .as_ref()
+                                .ok_or_else(|| anyhow!("accept requires a sealed attempt"))?;
+                            ensure!(
+                                !handoff.accepted,
+                                "handoff already accepted; resume advances"
+                            );
+                            ensure!(
+                                !attempt.handoff_accepted,
+                                "handoff already accepted; resume advances"
+                            );
+                            attempt.handoff_accepted = true;
+                            attempt.status = StepStatus::Succeeded;
+                            step.status = StepStatus::Succeeded;
+                            chain.reason =
+                                Some("handoff accepted by owner; explicit resume required".into());
+                        }
                         ChainControl::Retry => {
                             ensure!(
                                 chain.status == ChainStatus::Paused && released,
@@ -554,18 +793,42 @@ impl BossService {
                                     .is_some_and(|handoff| !handoff.accepted),
                                 "prior effects must be reconciled before retry"
                             );
+                            // Only attempts that produced a structured result
+                            // consume the budget — an employee dying mid-work
+                            // or a launch failure yields no evidence.
+                            let substantive = step
+                                .attempts
+                                .iter()
+                                .filter(|attempt| attempt.provisional_result.is_some())
+                                .count();
                             ensure!(
-                                step.attempts.len() <= step.definition.max_retries as usize,
+                                substantive <= step.definition.max_retries as usize,
                                 "retry limit reached"
                             );
-                            // The old workspace is retained, never adopted or reset implicitly.
-                            let revision = source_revision
-                                .filter(|revision| !revision.trim().is_empty())
-                                .ok_or_else(|| {
-                                    anyhow!(
-                                        "retry requires explicit fresh-workspace source revision"
-                                    )
-                                })?;
+                            // Workspace recovery is verified by the daemon at admission;
+                            // the reducer never resets the prior checkout.
+                            // Symbolic sources resolve at the daemon before
+                            // the reducer — the durable attempt base is
+                            // always a commit id. An omitted source falls
+                            // back to the recorded reconciliation.
+                            let revision = match source_revision {
+                                Some(ChainBaseSource::Bare(revision))
+                                    if !revision.trim().is_empty() =>
+                                {
+                                    revision
+                                }
+                                Some(ChainBaseSource::Kinded(_)) => {
+                                    bail!("chain-resolved retry bases resolve before the reducer")
+                                }
+                                _ => previous
+                                    .reconciled_retry_revision
+                                    .clone()
+                                    .ok_or_else(|| {
+                                        anyhow!(
+                                            "retry requires a fresh-workspace source revision"
+                                        )
+                                    })?,
+                            };
                             // A launch failure bound no employee and
                             // touched no workspace — nothing ran, so the
                             // explicit revision alone names the retry base.
@@ -574,12 +837,33 @@ impl BossService {
                                 && previous.starting_revision.is_none();
                             ensure!(
                                 effect_free
+                                    || retry.as_ref().is_some_and(|verified| {
+                                        verified.attempt_id == previous.id
+                                            && previous.reconciled_retry_revision.as_ref()
+                                                == Some(&verified.previous_revision)
+                                            && verified.source_revision == revision
+                                            && ((step.definition.boundary == HandoffBoundary::CommittedWorkspace
+                                                && step.definition.workspace == AgentWorkspace::Worktree)
+                                                || (step.definition.boundary == HandoffBoundary::ArtifactsReady
+                                                    && step.definition.workspace == AgentWorkspace::Local
+                                                    && verified.workspace_lineage.is_none()))
+                                    })
                                     || previous.reconciled_retry_revision.as_ref()
                                         == Some(&revision),
-                                "uncertain prior effects must be reconciled before retry"
+                                "uncertain prior effects must be reconciled before retry; recorded retry base is {}",
+                                previous
+                                    .reconciled_retry_revision
+                                    .as_deref()
+                                    .unwrap_or("none")
                             );
+                            if retry.is_some() {
+                                step.attempts.last_mut().unwrap().reconciled_retry_revision =
+                                    Some(revision.clone());
+                            }
                             let mut attempt = new_attempt(chain.definition_version);
                             attempt.starting_revision = Some(revision);
+                            attempt.retry_workspace_lineage =
+                                retry.and_then(|proof| proof.workspace_lineage);
                             step.attempts.push(attempt);
                             step.status = StepStatus::Waiting;
                             chain.status = ChainStatus::Waiting;
@@ -588,7 +872,10 @@ impl BossService {
                     }
                     if matches!(
                         control,
-                        ChainControl::Resume | ChainControl::Retry | ChainControl::Cancel
+                        ChainControl::Resume
+                            | ChainControl::Retry
+                            | ChainControl::Cancel
+                            | ChainControl::Accept
                     ) {
                         if let Some(attention) = &mut chain.attention {
                             attention.handled_at = Some(now);
@@ -645,10 +932,14 @@ impl BossService {
                         .steps
                         .get_mut(step)
                         .ok_or_else(|| anyhow!("unknown chain step"))?;
-                    ensure!(
-                        target.status == StepStatus::NotStarted && target.attempts.is_empty(),
-                        "accepted steps cannot be revised"
-                    );
+                    // Unstarted steps are always revisable. The paused current
+                    // step too — its sealed attempt evidence stays immutable
+                    // under its own version; the revision shapes the next
+                    // attempt (amended prompt, checks, or retry budget).
+                    let revisable = (target.status == StepStatus::NotStarted
+                        && target.attempts.is_empty())
+                        || (step == chain.current_step && target.status != StepStatus::Succeeded);
+                    ensure!(revisable, "accepted steps cannot be revised");
                     target.definition = definition;
                     validate_workspace_run(chain.steps.iter().map(|step| &step.definition))?;
                     chain.definition_version = chain
@@ -1083,11 +1374,19 @@ impl BossService {
                 .then(|| "terminal message is unavailable".to_owned());
             if terminal.disposition != ResultDisposition::Success {
                 packet.disposition = terminal.disposition;
-                reason = Some(if terminal.message.contains("project_unavailable:") {
-                    terminal.message.clone()
-                } else {
-                    "terminal execution did not succeed".to_owned()
-                });
+                // An attempt that never bound an employee died at
+                // admission — its terminal message is the daemon's own
+                // diagnostic (drifted landing, dead workspace, resolved
+                // project), which is the pause reason the owner needs.
+                reason = Some(
+                    if terminal.message.contains("project_unavailable:")
+                        || attempt.employee_id.is_none()
+                    {
+                        terminal.message.clone()
+                    } else {
+                        "terminal execution did not succeed".to_owned()
+                    },
+                );
             } else if packet.disposition != ResultDisposition::Success {
                 reason = Some("structured result missing or unsuccessful".to_owned());
             }
@@ -1159,11 +1458,18 @@ impl BossService {
     /// own completion is already recorded, and the outcome closes only when
     /// its ordinary completion conditions are satisfied — otherwise it stays
     /// open and is rechecked the next time those conditions can change.
-    /// Rechecking never reruns the chain's verification.
+    /// Rechecking never reruns the chain's verification. The reservation
+    /// buys exactly one closure: once the outcome is terminal — by this
+    /// finisher or by any other path — it is spent, so a later explicit
+    /// reopen is never re-asserted as completed by this chain.
     pub fn settle_chain_finisher(&self, chain_id: Uuid) -> Result<Option<BossOutcome>> {
         let mut settled = None;
         self.update(|state| {
-            let Some(chain) = state.chains.iter().find(|chain| chain.id == chain_id) else {
+            let Some(chain) = state
+                .chains
+                .iter_mut()
+                .find(|chain| chain.id == chain_id)
+            else {
                 return Ok(());
             };
             if chain.status != ChainStatus::Completed || !chain.finisher_reserved {
@@ -1174,6 +1480,7 @@ impl BossService {
                 return Ok(());
             };
             if outcome.terminal() {
+                chain.finisher_reserved = false;
                 settled = Some(outcome.clone());
                 return Ok(());
             }
@@ -1215,10 +1522,21 @@ impl BossService {
                 actor: PlanActor::Boss,
             });
             settled = Some(outcome.clone());
+            chain.finisher_reserved = false;
             Ok(())
         })?;
         Ok(settled)
     }
+}
+
+/// The host-recorded reason a reference failed to resolve, when known.
+fn artifact_reason<'a>(verification: &'a HandoffVerification, reference: &str) -> &'a str {
+    verification
+        .artifact_diagnostics
+        .iter()
+        .find(|(other, _)| other == reference)
+        .map(|(_, reason)| reason.as_str())
+        .unwrap_or("the reference is unreachable")
 }
 
 fn gate_reason(
@@ -1247,23 +1565,39 @@ fn gate_reason(
         }
     }
     for name in &step.definition.required_artifacts {
-        if !result.artifacts.iter().any(|artifact| {
-            &artifact.name == name
-                && !artifact.reference.trim().is_empty()
-                && verification
+        let supplied = result
+            .artifacts
+            .iter()
+            .find(|artifact| &artifact.name == name);
+        match supplied {
+            None => return Some(format!("required artifact missing: {name}")),
+            Some(artifact) if artifact.reference.trim().is_empty() => {
+                return Some(format!("required artifact {name} has no reference"));
+            }
+            Some(artifact)
+                if !verification
                     .accessible_artifacts
-                    .contains(&artifact.reference)
-        }) {
-            return Some(format!("required artifact missing or inaccessible: {name}"));
+                    .contains(&artifact.reference) =>
+            {
+                let reason = artifact_reason(verification, &artifact.reference);
+                return Some(format!(
+                    "required artifact is inaccessible: {name} — {reason}"
+                ));
+            }
+            _ => {}
         }
     }
     // Every supplied reference must be usable, including non-required evidence.
-    if result.artifacts.iter().any(|artifact| {
+    if let Some(artifact) = result.artifacts.iter().find(|artifact| {
         !verification
             .accessible_artifacts
             .contains(&artifact.reference)
     }) {
-        return Some("artifact reference is inaccessible".into());
+        let reason = artifact_reason(verification, &artifact.reference);
+        return Some(format!(
+            "artifact reference is inaccessible: {} — {reason}",
+            artifact.name
+        ));
     }
     for gate in &step.definition.required_approvals {
         if !step
@@ -1375,7 +1709,7 @@ pub(crate) fn reconcile(state: &mut BossState) -> Result<()> {
                             .iter()
                             .chain(state.retired_employees.iter())
                             .find(|entry| entry.session_id == employee)
-                            .is_none_or(|entry| entry.expired)
+                            .is_none_or(|entry| entry.expired())
                     })
             });
             if uncertain
@@ -1405,7 +1739,10 @@ mod tests {
     use super::*;
     use std::{fs, path::PathBuf};
     use waku_protocol::{
-        boss::{BossOperation, BossResult, EmployeeGoal, PersonaPermissions},
+        boss::{
+            AssignmentFinish, BossOperation, BossResult, EmployeeGoal, ExpiryCause,
+            HandoffDecision, PersonaPermissions,
+        },
         model::ProviderKind,
     };
 
@@ -1522,6 +1859,7 @@ mod tests {
                 provider: ProviderKind::Codex,
                 model: "gpt-6.1-sol".into(),
                 reasoning_effort: None,
+                service_tier: None,
                 permissions: PersonaPermissions::default(),
                 resources: Default::default(),
                 workspace: AgentWorkspace::Local,
@@ -1634,7 +1972,7 @@ mod tests {
                     expected_revision: revision,
                     control,
                     source_revision: (control == ChainControl::Retry)
-                        .then(|| "verified-source".into()),
+                        .then(|| ChainBaseSource::Bare("verified-source".into())),
                 },
             )
         }
@@ -1666,6 +2004,37 @@ mod tests {
             successor_access: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn direct_resume_fences_an_unadmitted_successor_without_rewriting_evidence() {
+        let fixture = Fixture::new();
+        let chain = fixture.create();
+        fixture.admit(&chain);
+        fixture.packet(&chain, ResultDisposition::Success);
+        fixture.terminal(&chain, ResultDisposition::Success);
+        fixture.release(&chain);
+        fixture.seal(&chain, &verified()).unwrap();
+        let mut state = fixture.service.document();
+        let before = state.chains[0].steps[0].attempts[0].clone();
+        let pending = state.chains[0].steps[1].attempts[0].id;
+        assert_eq!(state.chains[0].current_step, 1);
+        let employee = before.employee_id.unwrap();
+        requeue_employee_attempt(&mut state, employee).unwrap();
+        let chain = &state.chains[0];
+        assert_eq!(chain.current_step, 0);
+        assert_eq!(chain.status, ChainStatus::Queued);
+        assert_eq!(chain.steps[1].attempts[0].status, StepStatus::Cancelled);
+        assert_eq!(chain.steps[0].attempts.len(), 2);
+        assert_eq!(
+            serde_json::to_value(&chain.steps[0].attempts[0]).unwrap(),
+            serde_json::to_value(before).unwrap()
+        );
+        // A host already preparing the successor cannot bind its stale admission.
+        let mut state = state.clone();
+        let chain = &mut state.chains[0];
+        let version = chain.definition_version;
+        assert!(current_attempt(chain, pending, version).is_err());
     }
 
     #[test]
@@ -1880,9 +2249,11 @@ mod tests {
         );
         assert!(fixture.control(chain.id, ChainControl::Resume).is_err());
         let error = fixture.control(chain.id, ChainControl::Retry).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "uncertain prior effects must be reconciled before retry"
+        assert!(
+            error
+                .to_string()
+                .starts_with("uncertain prior effects must be reconciled before retry"),
+            "unexpected error: {error}"
         );
         fixture.observe(
             &chain,
@@ -1987,6 +2358,7 @@ mod tests {
             .seal(&chain, &HandoffVerification::default())
             .unwrap();
         let paused = fixture.read(chain.id);
+        assert!(paused.attention.as_ref().unwrap().raised_at.is_some());
         let attention = paused.attention.unwrap().id;
         assert_eq!(paused.status, ChainStatus::Paused);
         fixture.seal(&chain, &verified()).unwrap();
@@ -2425,6 +2797,194 @@ mod tests {
     }
 
     #[test]
+    fn owner_accept_resolves_a_gate_failed_seal_and_resume_advances() {
+        let fixture = Fixture::new();
+        let chain = fixture.create();
+        fixture.admit(&chain);
+        fixture.packet(&chain, ResultDisposition::Success);
+        fixture.terminal(&chain, ResultDisposition::Success);
+        fixture.release(&chain);
+        // Empty verification fails the artifact gate — deliberate pause.
+        fixture
+            .seal(&chain, &HandoffVerification::default())
+            .unwrap();
+        let paused = fixture.read(chain.id);
+        assert_eq!(paused.status, ChainStatus::Paused);
+        assert_eq!(paused.steps[0].status, StepStatus::Failed);
+        // Accept on an unsealed attempt is rejected.
+        let other = fixture.create();
+        fixture.control(other.id, ChainControl::Pause).unwrap();
+        assert!(fixture.control(other.id, ChainControl::Accept).is_err());
+        // Owner verdict accepts the sealed handoff; resume still advances.
+        let accepted = fixture.control(chain.id, ChainControl::Accept).unwrap();
+        assert_eq!(accepted.steps[0].status, StepStatus::Succeeded);
+        assert!(accepted.steps[0].attempts[0].handoff_accepted);
+        // The sealed packet stays immutable — only the live flag moved.
+        assert!(
+            !accepted.steps[0].attempts[0]
+                .sealed
+                .as_ref()
+                .unwrap()
+                .accepted
+        );
+        assert!(accepted.attention.as_ref().unwrap().handled_at.is_some());
+        assert!(
+            fixture
+                .control(chain.id, ChainControl::Accept)
+                .unwrap_err()
+                .to_string()
+                .contains("already accepted")
+        );
+        let resumed = fixture.control(chain.id, ChainControl::Resume).unwrap();
+        assert_eq!(resumed.current_step, 1);
+        assert_eq!(resumed.steps[1].status, StepStatus::Waiting);
+    }
+
+    #[test]
+    fn paused_current_step_is_revisable_and_retry_keeps_evidence_versioned() {
+        let fixture = Fixture::new();
+        let chain = fixture.create();
+        let paused = fixture.control(chain.id, ChainControl::Pause).unwrap();
+        let mut definition = fixture.definition.steps[0].clone();
+        definition.prompt = "Amended scope".into();
+        definition.max_retries = 5;
+        let revised = fixture
+            .service
+            .chain_operation(
+                None,
+                ChainOperation::Revise {
+                    chain_id: chain.id,
+                    expected_revision: paused.revision,
+                    expected_definition_version: paused.definition_version,
+                    step: 0,
+                    definition,
+                },
+            )
+            .unwrap();
+        assert_eq!(revised.steps[0].definition.prompt, "Amended scope");
+        assert_eq!(revised.steps[0].definition.max_retries, 5);
+        assert_eq!(revised.definition_version, 2);
+        // The parked attempt keeps its snapshot version — terminal events
+        // for it stay bound, they don't go stale on the revision.
+        assert_eq!(revised.steps[0].attempts[0].definition_version, 1);
+        // Steps that already succeeded stay untouchable.
+        let chain2 = fixture.create();
+        fixture.admit(&chain2);
+        fixture.packet(&chain2, ResultDisposition::Success);
+        fixture.terminal(&chain2, ResultDisposition::Success);
+        fixture.release(&chain2);
+        fixture.seal(&chain2, &verified()).unwrap();
+        let accepted = fixture.read(chain2.id);
+        fixture.control(chain2.id, ChainControl::Pause).unwrap();
+        let paused2 = fixture.read(chain2.id);
+        assert!(
+            fixture
+                .service
+                .chain_operation(
+                    None,
+                    ChainOperation::Revise {
+                        chain_id: chain2.id,
+                        expected_revision: paused2.revision,
+                        expected_definition_version: paused2.definition_version,
+                        step: 0,
+                        definition: fixture.definition.steps[0].clone(),
+                    },
+                )
+                .unwrap_err()
+                .to_string()
+                .contains("accepted steps cannot be revised"),
+            "accepted chain {:?}",
+            accepted.steps[0].status
+        );
+    }
+
+    #[test]
+    fn retries_fall_back_to_the_recorded_reconciliation() {
+        let fixture = Fixture::new();
+        let chain = fixture.create();
+        fixture.observe(
+            &chain,
+            ChainObservation::LaunchError {
+                reason: "summon failed".into(),
+            },
+        );
+        fixture.release(&chain);
+        fixture.seal(&chain, &verified()).unwrap();
+        fixture.observe(
+            &chain,
+            ChainObservation::EffectsReconciled {
+                source_revision: "reconciled-base".into(),
+            },
+        );
+        let current = fixture.read(chain.id);
+        let retry = fixture
+            .service
+            .chain_operation(
+                None,
+                ChainOperation::Control {
+                    chain_id: chain.id,
+                    expected_revision: current.revision,
+                    control: ChainControl::Retry,
+                    source_revision: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            retry.steps[0].attempts[1].starting_revision.as_deref(),
+            Some("reconciled-base")
+        );
+    }
+
+    #[test]
+    fn retry_budget_counts_only_attempts_with_evidence() {
+        let mut fixture = Fixture::new();
+        fixture.definition.steps[0].max_retries = 1;
+        let chain = fixture.create();
+        // Attempt one: launch error — no structured result, no budget spent.
+        fixture.observe(
+            &chain,
+            ChainObservation::LaunchError {
+                reason: "summon failed".into(),
+            },
+        );
+        fixture.release(&chain);
+        fixture.seal(&chain, &verified()).unwrap();
+        // Under attempt-count accounting this would already exhaust
+        // max_retries=1; evidence-based accounting lets it through.
+        let retry = fixture.control(chain.id, ChainControl::Retry).unwrap();
+        assert_eq!(retry.steps[0].attempts.len(), 2);
+        // A substantive attempt: bound, reported, failed — counts.
+        let chain2 = fixture.read(chain.id);
+        fixture.admit(&chain2);
+        fixture.packet(&chain2, ResultDisposition::Failed);
+        fixture.terminal(&chain2, ResultDisposition::Failed);
+        fixture.release(&chain2);
+        fixture.seal(&chain2, &verified()).unwrap();
+        fixture.observe(
+            &chain2,
+            ChainObservation::EffectsReconciled {
+                source_revision: "verified-source".into(),
+            },
+        );
+        // substantive = 1 <= max_retries=1 → allowed.
+        fixture.control(chain.id, ChainControl::Retry).unwrap();
+        // Third run also produces evidence → substantive = 2 > 1 → blocked.
+        let chain3 = fixture.read(chain.id);
+        fixture.admit(&chain3);
+        fixture.packet(&chain3, ResultDisposition::Failed);
+        fixture.terminal(&chain3, ResultDisposition::Failed);
+        fixture.release(&chain3);
+        fixture.seal(&chain3, &verified()).unwrap();
+        assert_eq!(
+            fixture
+                .control(chain.id, ChainControl::Retry)
+                .unwrap_err()
+                .to_string(),
+            "retry limit reached"
+        );
+    }
+
+    #[test]
     fn landed_boundary_requires_host_confirmed_matching_evidence() {
         let fixture = Fixture::new();
         let mut step = fixture.definition.steps[0].clone();
@@ -2478,5 +3038,455 @@ mod tests {
         // A reported branch contradicting the resolved one still rejects.
         result.code.as_mut().unwrap().qa_branch = Some("release".into());
         assert!(gate_reason(&step, &result, &verification, 1).is_some());
+    }
+
+    /// An owned chain counts as outcome work for the unattended-reminder
+    /// scan — a long-running step stays covered between lifecycle events —
+    /// while paused or terminal chains leave genuinely stalled work
+    /// eligible. Regression: the scan only saw employee assignment
+    /// records, which chain attempts never carry, so it reminded "no work
+    /// assigned" one grace period after the last chain event even though
+    /// an employee was actively executing the step.
+    #[test]
+    fn owned_chains_shield_outcomes_from_unattended_reminders() {
+        let fixture = Fixture::new();
+        let outcome = fixture.definition.outcome_id;
+        let unattended_since = |service: &BossService| {
+            service
+                .document()
+                .outcomes
+                .iter()
+                .find(|entry| entry.id == outcome)
+                .and_then(|entry| entry.unattended_since)
+        };
+        let now = waku_protocol::model::unix_time();
+        let grace = waku_protocol::boss::OUTCOME_UNATTENDED_GRACE;
+
+        // An unworked outcome enters eligibility on the first scan — the
+        // shape the false alert fired from.
+        assert!(
+            fixture
+                .service
+                .scan_outcome_reminders(now)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(unattended_since(&fixture.service), Some(now));
+
+        // Chain create already clears the stamp: waiting for admission is
+        // owned work, not a missing assignment.
+        let chain = fixture.create();
+        assert_eq!(chain.status, ChainStatus::Waiting);
+        assert!(
+            fixture
+                .service
+                .scan_outcome_reminders(now + 1)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(unattended_since(&fixture.service), None);
+
+        // The reported failure: an executing step emits no chain events
+        // for its whole run, so activity alone cannot keep it covered.
+        fixture.admit(&chain);
+        fixture.observe(&chain, ChainObservation::Starting);
+        fixture.observe(
+            &chain,
+            ChainObservation::Working {
+                starting_revision: "rev".into(),
+                workspace: "/tmp/chain-workspace".into(),
+            },
+        );
+        assert_eq!(fixture.read(chain.id).status, ChainStatus::Working);
+        for offset in [grace + 1, 12 * grace, 24 * 60 * 60] {
+            assert!(
+                fixture
+                    .service
+                    .scan_outcome_reminders(now + offset)
+                    .unwrap()
+                    .is_empty(),
+                "an executing chain must never read as unattended"
+            );
+            assert_eq!(unattended_since(&fixture.service), None);
+        }
+
+        // Sealing success evidence — CheckingHandoff — stays covered, and
+        // so does the Waiting state between steps.
+        fixture.packet(&chain, ResultDisposition::Success);
+        fixture.terminal(&chain, ResultDisposition::Success);
+        assert_eq!(fixture.read(chain.id).status, ChainStatus::CheckingHandoff);
+        assert!(
+            fixture
+                .service
+                .scan_outcome_reminders(now + 25 * 60 * 60)
+                .unwrap()
+                .is_empty()
+        );
+        fixture.release(&chain);
+        fixture.seal(&chain, &verified()).unwrap();
+        let chain = fixture.read(chain.id);
+        assert_eq!(chain.status, ChainStatus::Waiting);
+        assert!(
+            fixture
+                .service
+                .scan_outcome_reminders(now + 26 * 60 * 60)
+                .unwrap()
+                .is_empty(),
+            "a chain between steps still owns the outcome"
+        );
+
+        // A pause in flight holds the outcome while the attempt settles…
+        fixture.admit(&chain);
+        fixture.observe(&chain, ChainObservation::Starting);
+        fixture.observe(
+            &chain,
+            ChainObservation::Working {
+                starting_revision: "rev".into(),
+                workspace: "/tmp/chain-workspace".into(),
+            },
+        );
+        let pausing = fixture.control(chain.id, ChainControl::Pause).unwrap();
+        assert_eq!(pausing.status, ChainStatus::Pausing);
+        assert!(
+            fixture
+                .service
+                .scan_outcome_reminders(now + 27 * 60 * 60)
+                .unwrap()
+                .is_empty(),
+            "a stopping chain still owns its outcome"
+        );
+
+        // …and a settled owner hold stays covered too: the pause itself
+        // was the decision, so the outcome never re-enters eligibility.
+        // Regression: a deliberate hold used to remind "no active
+        // assignment" one grace period after it settled.
+        let chain = fixture.read(chain.id);
+        fixture.release(&chain);
+        assert_eq!(fixture.read(chain.id).status, ChainStatus::Paused);
+        let paused_at = now + 28 * 60 * 60;
+        for offset in [0, grace + 1, 24 * 60 * 60] {
+            assert!(
+                fixture
+                    .service
+                    .scan_outcome_reminders(paused_at + offset)
+                    .unwrap()
+                    .is_empty(),
+                "an owner-held pause must never read as unattended"
+            );
+            assert_eq!(unattended_since(&fixture.service), None);
+        }
+
+        // Cancel releases ownership entirely — the outcome becomes
+        // eligible with a fresh grace period.
+        let cancelled = fixture.control(chain.id, ChainControl::Cancel).unwrap();
+        assert_eq!(cancelled.status, ChainStatus::Cancelled);
+        let cancelled_at = paused_at + 120;
+        assert!(
+            fixture
+                .service
+                .scan_outcome_reminders(cancelled_at)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(unattended_since(&fixture.service), Some(cancelled_at));
+        assert_eq!(
+            fixture
+                .service
+                .scan_outcome_reminders(cancelled_at + grace + 1)
+                .unwrap(),
+            vec![outcome],
+            "a cancelled chain leaves the outcome unowned"
+        );
+    }
+
+    /// An exception pause still reads as stalled work: a chain the daemon
+    /// held on a failed gate keeps its unread `ChainAttention`, so the
+    /// outcome stays reminder-eligible until an owner handles it — an
+    /// owner pause laid over the exception changes nothing, while
+    /// accepting the handoff retires the exception and the deliberate
+    /// hold then shields like any other.
+    #[test]
+    fn exception_pauses_still_surface_unattended_work() {
+        let fixture = Fixture::new();
+        let outcome = fixture.definition.outcome_id;
+        let unattended_since = |service: &BossService| {
+            service
+                .document()
+                .outcomes
+                .iter()
+                .find(|entry| entry.id == outcome)
+                .and_then(|entry| entry.unattended_since)
+        };
+        let now = waku_protocol::model::unix_time();
+        let grace = waku_protocol::boss::OUTCOME_UNATTENDED_GRACE;
+
+        let chain = fixture.create();
+        fixture.admit(&chain);
+        fixture.observe(&chain, ChainObservation::Starting);
+        fixture.observe(
+            &chain,
+            ChainObservation::Working {
+                starting_revision: "rev".into(),
+                workspace: "/tmp/chain-workspace".into(),
+            },
+        );
+        fixture.packet(&chain, ResultDisposition::Success);
+        fixture.terminal(&chain, ResultDisposition::Success);
+        fixture.release(&chain);
+
+        // A failed gate pauses the chain with an unread exception —
+        // genuine stalled work awaiting a decision.
+        let mut failing = verified();
+        failing.successor_access = false;
+        fixture.seal(&chain, &failing).unwrap();
+        let chain = fixture.read(chain.id);
+        assert_eq!(chain.status, ChainStatus::Paused);
+        assert!(
+            chain
+                .attention
+                .as_ref()
+                .is_some_and(|attention| attention.handled_at.is_none())
+        );
+
+        let paused_at = now + 3600;
+        assert!(
+            fixture
+                .service
+                .scan_outcome_reminders(paused_at)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(unattended_since(&fixture.service), Some(paused_at));
+        assert_eq!(
+            fixture
+                .service
+                .scan_outcome_reminders(paused_at + grace + 1)
+                .unwrap(),
+            vec![outcome],
+            "an unhandled exception pause still reminds"
+        );
+
+        // Pausing over the exception is not a decision about it — the
+        // outcome keeps its reminder.
+        let held = fixture.control(chain.id, ChainControl::Pause).unwrap();
+        assert_eq!(held.status, ChainStatus::Paused);
+        assert_eq!(
+            fixture
+                .service
+                .scan_outcome_reminders(paused_at + grace + 2)
+                .unwrap(),
+            vec![outcome],
+            "an owner pause cannot hide an unhandled exception"
+        );
+
+        // Handling the exception retires it — the deliberate hold that
+        // remains shields like a recorded wait.
+        let accepted = fixture.control(chain.id, ChainControl::Accept).unwrap();
+        assert_eq!(accepted.status, ChainStatus::Paused);
+        assert!(
+            fixture
+                .service
+                .scan_outcome_reminders(paused_at + grace + 3)
+                .unwrap()
+                .is_empty(),
+            "a handled exception reads as a deliberate hold"
+        );
+        assert_eq!(unattended_since(&fixture.service), None);
+    }
+
+    #[test]
+    fn finisher_reservation_spends_once_and_reopen_survives_normalization() {
+        let mut fixture = Fixture::new();
+        fixture.definition.finishes_outcome = true;
+        let chain = fixture.create();
+        let outcome_id = chain.request.outcome_id;
+
+        // A live sibling assignment defers the closure — the reservation
+        // survives normalization passes instead of firing early.
+        let boss = Uuid::new_v4();
+        fixture.service.set_session_id(boss).unwrap();
+        let assignment = fixture
+            .service
+            .assignment_admission(Some(outcome_id), None, false, None, Vec::new(), None)
+            .unwrap()
+            .unwrap();
+        let mut sibling = fixture
+            .service
+            .prepare_employee(
+                boss,
+                None,
+                "Sibling qualification".into(),
+                None,
+                false,
+                EmployeeGoal::Errand,
+                None,
+            )
+            .unwrap();
+        sibling.assignment = Some(assignment);
+        let sibling_id = sibling.session_id;
+        fixture
+            .service
+            .update(|state| {
+                state.employees.push(sibling);
+                Ok(())
+            })
+            .unwrap();
+
+        for _ in 0..2 {
+            let chain = fixture.read(chain.id);
+            fixture.admit(&chain);
+            fixture.packet(&chain, ResultDisposition::Success);
+            fixture.terminal(&chain, ResultDisposition::Success);
+            fixture.release(&chain);
+            fixture.seal(&chain, &verified()).unwrap();
+        }
+        let chain = fixture.read(chain.id);
+        assert_eq!(chain.status, ChainStatus::Completed);
+        assert!(chain.finisher_reserved);
+
+        let deferred = fixture
+            .service
+            .settle_chain_finisher(chain.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(deferred.state, OutcomeState::Open);
+        assert!(fixture.read(chain.id).finisher_reserved);
+
+        // The sibling's accepted success raises a handoff — still a
+        // legitimate deferral, not a fire.
+        fixture
+            .service
+            .begin_finishing(sibling_id, false, false, ExpiryCause::Finished)
+            .unwrap();
+        let completion = fixture
+            .service
+            .complete_expiry(sibling_id, None)
+            .unwrap();
+        let AssignmentFinish::Handoff { id: handoff, .. } = completion.assignment else {
+            panic!("an ordinary accepted assignment owes a handoff");
+        };
+        let deferred = fixture
+            .service
+            .settle_chain_finisher(chain.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(deferred.state, OutcomeState::Open);
+        assert!(fixture.read(chain.id).finisher_reserved);
+
+        // Once the last condition resolves, the reservation performs its
+        // one legitimate closure and is spent.
+        fixture
+            .service
+            .resolve_handoff(None, outcome_id, handoff, HandoffDecision::Dismiss)
+            .unwrap();
+        let settled = fixture
+            .service
+            .settle_chain_finisher(chain.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(settled.state, OutcomeState::Completed);
+        assert!(!fixture.read(chain.id).finisher_reserved);
+        assert!(
+            settled
+                .evidence
+                .as_deref()
+                .is_some_and(|evidence| evidence.contains("Employee chain"))
+        );
+
+        // The explicit reopen stays meaningful: every later normalization
+        // pass is a no-op — completion is never re-asserted, the recorded
+        // evidence is not overwritten, and history keeps its single
+        // legitimate transition.
+        let (reopened, _) = fixture
+            .service
+            .set_outcome_state(None, outcome_id, OutcomeState::Open, None)
+            .unwrap();
+        assert_eq!(reopened.state, OutcomeState::Open);
+        for _ in 0..3 {
+            assert!(
+                fixture
+                    .service
+                    .settle_chain_finisher(chain.id)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let outcome = fixture
+            .service
+            .document()
+            .outcomes
+            .into_iter()
+            .find(|outcome| outcome.id == outcome_id)
+            .unwrap();
+        assert_eq!(outcome.state, OutcomeState::Open);
+        assert!(
+            outcome
+                .evidence
+                .as_deref()
+                .is_some_and(|evidence| evidence.contains("Employee chain"))
+        );
+        assert_eq!(
+            outcome
+                .history
+                .iter()
+                .filter(|transition| transition.state == OutcomeState::Completed)
+                .count(),
+            1
+        );
+
+        // The reopened state and the spent reservation both survive a
+        // reload — normalization still does not re-fire.
+        let reloaded = BossService::open(fixture.root.clone()).unwrap();
+        let document = reloaded.document();
+        let outcome = document
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.id == outcome_id)
+            .unwrap();
+        assert_eq!(outcome.state, OutcomeState::Open);
+        assert_eq!(
+            outcome
+                .history
+                .iter()
+                .filter(|transition| transition.state == OutcomeState::Completed)
+                .count(),
+            1
+        );
+        assert!(!document.chains[0].finisher_reserved);
+        assert!(
+            reloaded
+                .settle_chain_finisher(chain.id)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn explicit_reopen_retires_a_live_chain_finisher_reservation() {
+        let mut fixture = Fixture::new();
+        fixture.definition.finishes_outcome = true;
+        let chain = fixture.create();
+        assert!(chain.finisher_reserved);
+        let outcome_id = chain.request.outcome_id;
+        // A terminal write that did not route through set_outcome_state —
+        // a handoff decision's completion, or pre-fix persisted state —
+        // leaves the chain's reservation in place until the reopen.
+        fixture
+            .service
+            .update(|state| {
+                let outcome = state
+                    .outcomes
+                    .iter_mut()
+                    .find(|entry| entry.id == outcome_id)
+                    .unwrap();
+                outcome.state = OutcomeState::Completed;
+                Ok(())
+            })
+            .unwrap();
+        fixture
+            .service
+            .set_outcome_state(None, outcome_id, OutcomeState::Open, None)
+            .unwrap();
+        assert!(!fixture.read(chain.id).finisher_reserved);
     }
 }

@@ -1,0 +1,1 @@
+- Git status stays responsive while the composer discovers provider slash commands.

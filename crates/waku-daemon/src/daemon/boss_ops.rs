@@ -60,6 +60,46 @@ impl WakuBackend {
             ),
             _ => prompt,
         };
+        let answers = if self.boss.is_boss_principal(session_id) {
+            let mut state = self.task_state.lock();
+            state.session_mut(session_id).and_then(|session| {
+                self.task_store.hydrate(session).ok()?;
+                let mut answers = session
+                    .messages
+                    .iter()
+                    .rev()
+                    .filter_map(|message| {
+                        let Some(crate::model::TranscriptNotice::BossAnswer { excerpt, .. }) =
+                            &message.notice
+                        else {
+                            return None;
+                        };
+                        Some(format!(
+                            "Question: {excerpt}\nAnswer: {}",
+                            message
+                                .visible_content()
+                                .chars()
+                                .take(1800)
+                                .collect::<String>()
+                        ))
+                    })
+                    .take(3)
+                    .collect::<Vec<_>>();
+                answers.reverse();
+                (!answers.is_empty()).then(|| answers.join("\n\n"))
+            })
+        } else {
+            None
+        };
+        let prompt = match answers {
+            Some(answers) => format!(
+                "{}\n\n{prompt}",
+                super::prompt_delivery::provider_context_block(&format!(
+                    "Recent Assistant replies posted in Boss chat:\n{answers}"
+                ))
+            ),
+            None => prompt,
+        };
         wrap_boss_outbound_prompt(
             &self.task_state,
             &self.automations.document(),
@@ -72,6 +112,9 @@ impl WakuBackend {
     /// Evaluate whether a user prompt should carry the full work digest.
     /// Failed or unconfigured evaluations keep the always-on brief and header.
     pub(super) fn route_boss_prompt(&self, session_id: Uuid, prompt: &str) {
+        let Ok(admission) = self.idle_shutdown.enter() else {
+            return;
+        };
         let recent_prompts = self.boss.router_snapshot(session_id);
         self.boss.router_note_prompt(session_id, prompt);
         let work = self.boss_work_context();
@@ -91,6 +134,7 @@ impl WakuBackend {
         let _ = std::thread::Builder::new()
             .name("boss-context-router".into())
             .spawn(move || {
+                let _admission = admission;
                 let Ok(evaluation) = evaluate_with_feature(
                     &settings,
                     &secrets,
@@ -169,12 +213,34 @@ impl WakuBackend {
             });
     }
 
+    /// CLI, RPC, and script submission share admission policy. Recovery and
+    /// reads continue to use the stored role on already accepted employees.
+    pub(super) fn submit_boss_operation(
+        &self,
+        caller: Option<Uuid>,
+        operation: waku_protocol::boss::BossOperation,
+        events: &EventSink,
+    ) -> anyhow::Result<waku_protocol::boss::BossResult> {
+        use waku_protocol::boss::{BossOperation, EmployeeGoal};
+        if matches!(
+            &operation,
+            BossOperation::Summon {
+                work_goal: EmployeeGoal::Errand | EmployeeGoal::Goal,
+                ..
+            }
+        ) {
+            bail!("new errands and goals are retired. Use boss assist or boss act.");
+        }
+        self.handle_boss_operation(caller, operation, events)
+    }
+
     pub(super) fn handle_boss_operation(
         &self,
         caller: Option<Uuid>,
         operation: waku_protocol::boss::BossOperation,
         events: &EventSink,
     ) -> anyhow::Result<waku_protocol::boss::BossResult> {
+        let _admission = self.idle_shutdown.enter()?;
         self.handle_boss_operation_inner(caller, operation, events)
             .or_else(|error| {
                 if let Some(error) = error.downcast_ref::<waku_protocol::boss::PlanContractError>()
@@ -210,6 +276,11 @@ impl WakuBackend {
                 {
                     state.instruction_pins.clear();
                 }
+                if caller.is_some_and(|id| !self.boss.is_counsel(id))
+                    && let waku_protocol::boss::BossResult::State { state } = &mut result
+                {
+                    state.counsel = Default::default();
+                }
                 result
             })
     }
@@ -227,8 +298,32 @@ impl WakuBackend {
             self.settings.get().boss_experiment_enabled,
             "Boss is disabled by the experiment setting"
         );
+        if matches!(
+            operation,
+            BossOperation::ResourceStatus | BossOperation::ClearResourceLock { .. }
+        ) {
+            anyhow::ensure!(caller.is_none(), "only a human can manage host resources");
+        }
         let was_active = self.boss.is_active();
         self.boss.activate()?;
+        if caller.is_some_and(|id| self.boss.is_counsel(id)) {
+            anyhow::ensure!(
+                self.counsel_enabled(),
+                "Counsel is disabled by the experiment setting"
+            );
+            anyhow::ensure!(
+                matches!(
+                    &operation,
+                    BossOperation::Counsel { .. }
+                        | BossOperation::Context
+                        | BossOperation::Roster
+                        | BossOperation::Transcript { .. }
+                        | BossOperation::HistorySearch { .. }
+                        | BossOperation::Projects { .. }
+                ),
+                "Counsel can advise, propose, and relay human instructions through the Counsel commands"
+            );
+        }
         if !was_active {
             self.wake_summon_queue();
             // Chains waiting on admission or a deferred seal resume on the
@@ -237,24 +332,47 @@ impl WakuBackend {
         }
         match operation {
             BossOperation::Duo { action } => self.handle_duo_operation(caller, action, events),
+            BossOperation::ResourceStatus | BossOperation::ClearResourceLock { .. } => {
+                use waku_protocol::resources::ResourceOperation;
+                let broker = self.resource_broker()?;
+                let status = match operation {
+                    BossOperation::ClearResourceLock { reservation_id } => broker.clear_lock(reservation_id)?,
+                    _ => broker.operate(Uuid::nil(), ResourceOperation::Status { id: None })?,
+                };
+                Ok(BossResult::Resources { status })
+            }
+            BossOperation::Counsel { action } => self.handle_counsel_operation(caller, action, events),
             BossOperation::InstructionPin { action } => self.handle_instruction_pin(caller, action),
             BossOperation::Chain { action } => {
                 use waku_protocol::chains::{ChainControl, ChainOperation};
-                // Resume on a gate-paused chain re-verifies the sealed
-                // handoff against live host facts before the control runs —
-                // outside the operation lock so its git checks never
-                // serialize boss writes. A gate that still fails reports
-                // the re-paused state; a repaired gate lets Resume advance.
+                anyhow::ensure!(
+                    matches!(action, ChainOperation::RecordResult { .. })
+                        || caller.is_none_or(|id| self.boss.has_boss_authority(id)),
+                    "only the boss or a human can inspect or control chains"
+                );
+                if let ChainOperation::Control { chain_id, expected_revision, .. } = &action {
+                    let document = self.boss.document();
+                    let chain = document.chains.iter().find(|chain| chain.id == *chain_id)
+                        .ok_or_else(|| anyhow!("unknown chain"))?;
+                    anyhow::ensure!(chain.revision == *expected_revision, "stale chain revision");
+                }
+                let resume = if let ChainOperation::Control { chain_id, control: ChainControl::Resume, .. } = &action {
+                    self.chain_resume_verification(*chain_id)?
+                } else { None };
+                // A symbolic retry source resolves against live Git state
+                // now — outside the operation lock like the other Git
+                // checks — so the durable attempt base stays a commit id.
+                let mut action = action;
                 if let ChainOperation::Control {
                     chain_id,
-                    control: ChainControl::Resume,
+                    control: ChainControl::Retry,
+                    source_revision: Some(source),
                     ..
-                } = &action
-                    && self.chain_resume_recheck(*chain_id)?
+                } = &mut action
                 {
-                    return Ok(BossResult::State {
-                        state: self.boss.document(),
-                    });
+                    *source = waku_protocol::chains::ChainBaseSource::Bare(
+                        self.chain_retry_base(*chain_id, source)?,
+                    );
                 }
                 let result = self.boss.with_operation_lock(|| {
                     anyhow::ensure!(
@@ -328,12 +446,15 @@ impl WakuBackend {
                                 &step.prompt,
                                 true,
                             )?;
-                            if let Some(revision) = &step.base_revision {
-                                anyhow::ensure!(
-                                    (revision.len() == 40 || revision.len() == 64)
-                                        && revision.bytes().all(|byte| byte.is_ascii_hexdigit()),
-                                    "chain source revision must be a full commit id"
-                                );
+                            // A full commit id is verified at intake.
+                            // Refs and chain-resolved bases resolve at the
+                            // step's admission instead — a ref may not even
+                            // exist until an earlier step lands it.
+                            if let Some(waku_protocol::chains::ChainBaseSource::Bare(revision)) =
+                                &step.base_revision
+                                && (revision.len() == 40 || revision.len() == 64)
+                                && revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+                            {
                                 let output = std::process::Command::new("git")
                                     .arg("-C")
                                     .arg(&project.path)
@@ -351,21 +472,17 @@ impl WakuBackend {
                         project_bindings = steps.iter().map(|step| step.project_id).collect();
                     }
                     let is_result = matches!(action, ChainOperation::RecordResult { .. });
-                    // Resume on a gate-paused chain re-verifies the sealed
-                    // handoff first — a gate that still fails reports the
-                    // re-paused state instead of the control's retry bail.
-                    if let ChainOperation::Control {
-                        chain_id,
-                        control: ChainControl::Resume,
-                        ..
-                    } = &action
-                        && self.chain_resume_recheck(*chain_id)?
-                    {
-                        return Ok(BossResult::State {
-                            state: self.boss.document(),
-                        });
-                    }
-                    self.boss.chain_operation_with_project_bindings(caller, action, Some(&project_bindings))?;
+                    let retry = if let ChainOperation::Control {
+                        chain_id, expected_revision, control: ChainControl::Retry,
+                        source_revision: Some(waku_protocol::chains::ChainBaseSource::Bare(revision)),
+                    } = &action {
+                        let document = self.boss.document();
+                        let chain = document.chains.iter().find(|chain| chain.id == *chain_id)
+                            .ok_or_else(|| anyhow!("unknown chain"))?;
+                        anyhow::ensure!(chain.revision == *expected_revision, "stale chain revision");
+                        self.chain_retry_verification(*chain_id, revision)?
+                    } else { None };
+                    self.boss.chain_operation_with_retry_preflight(caller, action, Some(&project_bindings), resume, retry)?;
                     if is_result {
                         Ok(BossResult::Saved)
                     } else {
@@ -668,6 +785,7 @@ impl WakuBackend {
                 provider,
                 model,
                 reasoning_effort,
+                service_tier,
                 workspace,
                 base_branch,
                 adopt_worktree,
@@ -701,6 +819,7 @@ impl WakuBackend {
                         provider,
                         model,
                         reasoning_effort,
+                        service_tier,
                         workspace,
                         base_branch,
                         adopt_worktree,
@@ -752,12 +871,28 @@ impl WakuBackend {
                 }
                 self.boss.with_operation_lock(|| {
                     self.boss.require_control(caller, session_id)?;
+                    if matches!(&action, EmployeeControl::Prompt { .. } | EmployeeControl::Steer { .. })
+                        && let Some(reason) = self.boss.document().employee_prompt_control(session_id).reason
+                    {
+                        bail!("{reason}");
+                    }
                     if let EmployeeControl::SetPurpose { purpose } = &action {
                         self.boss.set_employee_purpose(session_id, *purpose)?;
                         return Ok(BossResult::Saved);
                     }
                     // Retags validate plan authority. A live assignment
                     // keeps its accepted revision rather than switching plans.
+                    if self.boss.employee_including_retired(session_id).is_some_and(|employee| {
+                        employee.work_goal == waku_protocol::boss::EmployeeGoal::Assistant
+                    }) {
+                        anyhow::ensure!(
+                            !matches!(action,
+                                EmployeeControl::SetPlan { .. }
+                                | EmployeeControl::SetWorkspace { .. }
+                                | EmployeeControl::SetPermissions { .. }),
+                            "an Assistant's workspace, permissions and plan are fixed"
+                        );
+                    }
                     if let EmployeeControl::SetPlan { plan, item } = &action {
                         let previous = self.boss.employee(session_id);
                         self.boss
@@ -778,7 +913,9 @@ impl WakuBackend {
                     }
                     use waku_protocol::boss::EmployeeLifecycle;
                     match self.boss.employee_lifecycle(session_id) {
-                        Some(EmployeeLifecycle::Queued) => {
+                        Some(EmployeeLifecycle::Queued)
+                            if self.boss.employee(session_id).is_some_and(|employee| employee.ticket.is_some()) =>
+                        {
                             return self.control_queued_employee(caller, session_id, action);
                         }
                         Some(EmployeeLifecycle::Dispatching) => {
@@ -849,6 +986,13 @@ impl WakuBackend {
                             session_id,
                             permissions.clone(),
                         )?;
+                        let current = self.boss.employee(session_id).ok_or_else(|| anyhow!("employee disappeared after grant update"))?;
+                        let capabilities_changed = previous.as_ref().is_some_and(|previous|
+                            previous.permissions.integration_ids != current.permissions.integration_ids
+                                || previous.permissions.computer_use != current.permissions.computer_use);
+                        if capabilities_changed { self.integrations.revoke_task(session_id); }
+                        let grants_changed = self.employee_requires_verification(session_id)
+                            && previous.as_ref().is_some_and(|previous| previous.permissions != current.permissions);
                         if let Some(previous) = previous
                             && previous.assignment_kind
                                 == waku_protocol::boss::PlanAssignmentKind::Implementation
@@ -858,6 +1002,12 @@ impl WakuBackend {
                                     .ok_or_else(|| anyhow!("employee disappeared after grant update"))?.permissions)?
                         {
                             self.retire_plan_runtime(session_id, events)?;
+                        } else if (capabilities_changed || grants_changed) && !current.expired() {
+                            let interrupted = self.agent.has_open_turn(session_id);
+                            self.retire_employee_runtime(session_id, "Employee permissions changed; existing work is retained.", events)?;
+                            if interrupted {
+                                self.queue_agent_prompt(session_id, "Your supervisor updated your permissions. Verify the state of your partial work and continue under the current grants.".into(), caller, events)?;
+                            }
                         }
                         // The employee's next prompt re-injects its persona
                         // block so the revised grants reach it — and its
@@ -894,7 +1044,13 @@ impl WakuBackend {
                     // it once capacity frees; a steer has no open turn to
                     // fold into, so it becomes the next queued prompt. Stop
                     // remains live-only.
-                    let was_expired = self.boss.employee(session_id).is_some_and(|e| e.expired)
+                    let decision = match &action {
+                        EmployeeControl::Prompt { prompt, .. } | EmployeeControl::Steer { prompt, .. } => {
+                            self.actor_blocker_decision(caller, session_id, prompt)?
+                        }
+                        _ => None,
+                    };
+                    let was_expired = self.boss.employee(session_id).is_some_and(|e| e.expired())
                         || self
                             .boss
                             .document()
@@ -919,7 +1075,7 @@ impl WakuBackend {
                                     self.boss.set_employee_job_title(session_id, job_title)?;
                                 }
                                 let prompt = prompt.clone();
-                                self.requeue_employee(session_id, |ticket, started| {
+                                self.requeue_employee(session_id, caller, |ticket, started| {
                                     // A session that already ran replays the
                                     // prompt as a new turn behind its parked
                                     // backlog — the transcript owns the
@@ -934,6 +1090,7 @@ impl WakuBackend {
                                         ticket.pending_prompts.clear();
                                     }
                                 })?;
+                                self.post_actor_blocker_decision(decision)?;
                                 Ok(BossResult::Saved)
                             }
                             _ => bail!("employee has expired; prompt or steer can resume it"),
@@ -949,6 +1106,7 @@ impl WakuBackend {
                                 && !matches!(delivery, Some(AgentPromptDelivery::Steer))
                             {
                                 self.deliver_boss_employee_prompt(session_id, prompt, caller, events)?;
+                                self.post_actor_blocker_decision(decision)?;
                                 return Ok(BossResult::Saved);
                             }
                             let driver = self.steerable_driver(session_id);
@@ -1016,6 +1174,7 @@ impl WakuBackend {
                             unreachable!("handled above")
                         }
                     }
+                    self.post_actor_blocker_decision(decision)?;
                     Ok(BossResult::Saved)
                 })
             }
@@ -1027,7 +1186,7 @@ impl WakuBackend {
                     if caller.is_none() {
                         self.memory_guard.user_resume(session_id)?;
                     }
-                    self.resume_employee(session_id)?;
+                    self.resume_employee(session_id, caller)?;
                     Ok(BossResult::Saved)
                 })
             }
@@ -1037,11 +1196,11 @@ impl WakuBackend {
                     let employee = self.boss.employee(session_id).ok_or_else(|| anyhow!("employee missing"))?;
                     anyhow::ensure!(employee.plan_readiness.as_ref().is_some_and(|r|
                         r.phase == waku_protocol::boss::PlanReadinessPhase::Blocked), "required-plan attempt is not blocked");
-                    if employee.expired {
-                        self.resume_employee(session_id)?;
+                    if employee.expired() {
+                        self.resume_employee(session_id, caller)?;
                     } else {
                         self.retire_plan_runtime(session_id, events)?;
-                        self.requeue_employee(session_id, |ticket, _| {
+                        self.requeue_employee(session_id, caller, |ticket, _| {
                             ticket.pending_prompts.push("Retry the same required-plan binding. Preserve existing work; the daemon redelivers the complete approved revision before implementation.".into());
                         })?;
                     }
@@ -1095,7 +1254,7 @@ impl WakuBackend {
                 limit,
                 offset,
             } => {
-                if caller.is_some_and(|id| !self.boss.has_boss_authority(id)) {
+                if caller.is_some_and(|id| !self.boss.is_counsel(id) && !self.boss.has_boss_authority(id)) {
                     bail!("only the boss or a human can search history");
                 }
                 // `None` scopes to the boss's reach — every retained record,
@@ -1119,7 +1278,7 @@ impl WakuBackend {
                 Ok(BossResult::Speak { delivered })
             }
             BossOperation::Context => {
-                if caller.is_some_and(|id| !self.boss.has_boss_authority(id)) {
+                if caller.is_some_and(|id| !self.boss.is_counsel(id) && !self.boss.has_boss_authority(id)) {
                     bail!("only the boss or a human can read the work digest");
                 }
                 Ok(BossResult::Context {
@@ -1127,7 +1286,7 @@ impl WakuBackend {
                 })
             }
             BossOperation::Projects { action } => {
-                if caller.is_some_and(|id| !self.boss.has_boss_authority(id)) {
+                if caller.is_some_and(|id| !self.boss.is_counsel(id) && !self.boss.has_boss_authority(id)) {
                     bail!("only the boss or a human can discover the project catalog");
                 }
                 use waku_protocol::projects::ProjectOperation;
@@ -1169,6 +1328,12 @@ impl WakuBackend {
                     }
                 }
                 Ok(result)
+            }
+            BossOperation::TaskHandoffs => {
+                anyhow::ensure!(caller.is_none(), "only a human can inspect task handoffs");
+                Ok(BossResult::TaskHandoffs {
+                    rows: self.boss_task_handoffs(),
+                })
             }
             BossOperation::Roster => {
                 if caller.is_some_and(|id| !self.boss.has_boss_authority(id)) {
@@ -1300,7 +1465,7 @@ impl WakuBackend {
                     }) {
                         bail!("Duo scripts may only delegate work through Boss");
                     }
-                    self.handle_boss_operation(caller, operation, events)
+                    self.submit_boss_operation(caller, operation, events)
                 })
             }
             BossOperation::Memory { operation } => {
@@ -1327,7 +1492,7 @@ impl WakuBackend {
                     _ => None,
                 };
                 let result = self.boss.memory(caller, caller_project, operation)?;
-                // Every successful record leaves a durable card in the
+                // Every confirmed note leaves a durable card in the
                 // recording session's transcript — the row the user's undo
                 // hangs off. The note already persisted, so a failed
                 // marker logs rather than reporting the record as failed.
@@ -1493,6 +1658,23 @@ impl WakuBackend {
         }
         let note: RecordedNote =
             serde_json::from_value(note.clone()).context("invalid recorded memory note")?;
+        let source_id = format!("memory-record-{}", note.id);
+        {
+            let mut state = self.task_state.lock();
+            if let Some(session) = state.sessions.iter_mut().find(|s| s.id == session_id) {
+                self.task_store.hydrate(session)?;
+                if session
+                    .transcript_blocks
+                    .iter()
+                    .flat_map(|block| &block.activities)
+                    .any(|activity| activity.source_id.as_deref() == Some(source_id.as_str()))
+                {
+                    // A confirmation retry must preserve the original card,
+                    // including its removed state after the user undoes it.
+                    return Ok(());
+                }
+            }
+        }
         let document = self.boss.document();
         let recorded_by = if document.session_id == Some(session_id) {
             Some(document.identity.name.clone())
@@ -1514,11 +1696,8 @@ impl WakuBackend {
             recorded_by,
             retracted: false,
         };
-        // The marker keys on the note id: a `record` retry deduped to the
-        // same note refreshes its existing card in place rather than
-        // stacking a duplicate row.
         let mut marker = crate::model::ActivityItem::new(
-            Some(format!("memory-record-{}", card.note_id)),
+            Some(source_id),
             crate::model::ActivityKind::Tool,
             "Recorded a memory".to_owned(),
             None,
@@ -1650,9 +1829,23 @@ impl WakuBackend {
         {
             let mut state = self.task_state.lock();
             state.push_session(session.clone());
-            self.task_store.save(&mut state)?;
+            if self.boss.uses_database() {
+                let batch = self.task_store.save_batch(&mut state);
+                let mut host = self.task_store.session_commit(&batch);
+                if let Err(error) = self.boss.set_session_id_with(id, &mut host) {
+                    state.sessions.retain(|session| session.id != id);
+                    state.unmark_sessions_dirty(&std::collections::HashSet::from([id]));
+                    return Err(error);
+                }
+                state.unmark_sessions_dirty(&batch.dirty_ids);
+            } else {
+                self.task_store.save(&mut state)?;
+                self.boss.set_session_id(id)?;
+            }
         }
-        self.boss.set_session_id(id)?;
+        if self.boss.uses_database() {
+            self.boss.notify_session_commit();
+        }
         self.wake_summon_queue();
         Ok(BossResult::Session {
             session: Box::new(session),
@@ -1724,9 +1917,8 @@ impl WakuBackend {
     /// The teardown after `begin_finishing` — also driven directly by
     /// restart recovery for records already parked at `finishing`. The
     /// steps tolerate a resumed run: teardown no-ops on a missing
-    /// runtime, `complete_expiry` takes the reservation exactly once,
-    /// and the report goes out only while the record can still be read
-    /// as finishing.
+    /// runtime, and expiry commits the report and released reservations
+    /// together. Delivery retries from that snapshot with a stable message id.
     pub(super) fn finish_boss_employee_tail(
         &self,
         session_id: Uuid,
@@ -1754,6 +1946,7 @@ impl WakuBackend {
             sink.end_session_runtime();
         }
         drop_detached(removed);
+        self.record_employee_commit(employee);
         let (body, failed, parked_prompts, final_message) = {
             let mut state = self.task_state.lock();
             let mut body = String::new();
@@ -1808,7 +2001,7 @@ impl WakuBackend {
                             && !message.hidden
                             && !message.content.trim().is_empty()
                     })
-                    .map(|message| message.content.clone())
+                    .map(|message| message.visible_content().to_owned())
                     .unwrap_or_default();
                 state.mark_session_dirty(session_id);
                 self.task_store.save(&mut state)?;
@@ -1872,6 +2065,7 @@ impl WakuBackend {
             }
         }
         let expiry = waku_protocol::boss::EmployeeExpiry {
+            completion_report_id: None,
             cause,
             resumable: cause.resumable(),
             parked_prompts,
@@ -1882,46 +2076,289 @@ impl WakuBackend {
         // the winning expiry, and the broker's release keeps resident
         // devices under their own retention rules. Waking the scheduler
         // is what pulls the next queued ticket forward.
-        for reservation in self
-            .boss
-            .complete_expiry(session_id, Some(expiry.clone()))?
-        {
+        let completion = self.boss.complete_expiry_with_report(
+            session_id,
+            expiry,
+            body,
+            failed,
+            final_message,
+            settle,
+        )?;
+        for reservation in &completion.reservations {
             if let Ok(broker) = self.resource_broker() {
-                broker.release_admission(session_id, reservation);
+                broker.release_admission(session_id, *reservation);
             }
         }
         self.wake_summon_queue();
-        eprintln!(
-            "employee {session_id} expired — cause {}, resumable {}, parked {}, pending question {}",
-            expiry.cause.label(),
-            expiry.resumable,
-            expiry.parked_prompts,
-            expiry.pending_question.is_some()
-        );
-        // Re-read the expired record — it now carries the refined settle
-        // detail (cause, leftovers, resumability) the report keys on.
-        let employee = self
+        if let Some(id) = completion.report_id
+            && let Some(report) = self
+                .boss
+                .pending_completion_reports()
+                .into_iter()
+                .find(|report| report.id == id)
+        {
+            self.deliver_completion_report(report)?;
+        }
+        Ok(())
+    }
+
+    fn actor_blocker_decision(
+        &self,
+        caller: Option<Uuid>,
+        employee: Uuid,
+        instruction: &str,
+    ) -> anyhow::Result<Option<(Uuid, crate::model::Message)>> {
+        use crate::model::{Message, MessageRole, ReportTriggerKind, TranscriptNotice};
+        let Some(boss) = caller.filter(|id| self.boss.is_boss_principal(*id)) else {
+            return Ok(None);
+        };
+        let Some(actor) = self
             .boss
-            .employee(session_id)
-            .unwrap_or_else(|| employee.clone());
+            .employee_including_retired(employee)
+            .filter(|entry| entry.work_goal == waku_protocol::boss::EmployeeGoal::Actor)
+        else {
+            return Ok(None);
+        };
+        let Some(blocker) = actor.blocker else {
+            return Ok(None);
+        };
+        let mut state = self.task_state.lock();
+        let Some(session) = state.session_mut(boss) else {
+            return Ok(None);
+        };
+        self.task_store.hydrate(session)?;
+        let Some(turn) = session.active_turn_id() else {
+            return Ok(None);
+        };
+        let trigger = session
+            .messages
+            .iter()
+            .rev()
+            .take_while(|message| message.turn_id.is_none() || message.turn_id == Some(turn))
+            .filter_map(|message| message.report_trigger.as_ref())
+            .find(|trigger| {
+                trigger.employee == employee
+                    && matches!(
+                        trigger.kind,
+                        ReportTriggerKind::Blocker | ReportTriggerKind::FinishedWithBlocker
+                    )
+            });
+        Ok(trigger.map(|trigger| {
+            let mut message = Message::new(MessageRole::System, instruction);
+            message.id = Uuid::from_u128(trigger.event_id.as_u128() ^ 2);
+            message.notice = Some(TranscriptNotice::BossDecision { employee, blocker });
+            (boss, message)
+        }))
+    }
+
+    fn post_actor_blocker_decision(
+        &self,
+        decision: Option<(Uuid, crate::model::Message)>,
+    ) -> anyhow::Result<()> {
+        if let Some((boss, message)) = decision
+            && let Some(notice) = message.notice
+        {
+            self.post_boss_transcript_message(
+                boss,
+                message.id,
+                message.role,
+                message.content,
+                notice,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn post_boss_transcript_message(
+        &self,
+        target: Uuid,
+        id: Uuid,
+        role: crate::model::MessageRole,
+        content: String,
+        notice: crate::model::TranscriptNotice,
+    ) -> anyhow::Result<()> {
+        let target = self.boss_active_alias(target);
+        if self.try_boss_lineage_message_landed(target, id)? {
+            return Ok(());
+        }
+        let mut message = crate::model::Message::new(role, content);
+        message.id = id;
+        message.notice = Some(notice);
+        {
+            let mut state = self.task_state.lock();
+            let session = state
+                .session_mut(target)
+                .context("Boss transcript is unavailable")?;
+            self.task_store.hydrate(session)?;
+            if session.messages.iter().any(|known| known.id == id) {
+                return Ok(());
+            }
+            if matches!(
+                message.notice,
+                Some(crate::model::TranscriptNotice::BossDecision { .. })
+            ) {
+                message.turn_id = session.active_turn_id();
+            }
+            session.messages.push(message.clone());
+            state.mark_session_dirty(target);
+            if let Err(error) = self.task_store.save(&mut state) {
+                if let Some(session) = state.session_mut(target) {
+                    session.messages.retain(|known| known.id != id);
+                }
+                return Err(error.into());
+            }
+        }
+        let events = self.event_source.lock().clone();
+        if let Some(runtime_id) = self
+            .sessions
+            .lock()
+            .get(&target)
+            .map(|entry| entry.runtime_id)
+        {
+            let _ = events.for_session(target, runtime_id).send(event_to_wire(
+                DriverEvent::TranscriptMessage(Box::new(message)),
+            )?);
+        }
+        self.notify_task_state();
+        Ok(())
+    }
+
+    pub(super) fn deliver_completion_report(
+        &self,
+        report: waku_protocol::boss::EmployeeCompletionReport,
+    ) -> anyhow::Result<()> {
+        let lifecycle = self.runtime_lifecycles.session(report.employee.session_id);
+        let _owner = lifecycle.lock();
+        if !self
+            .boss
+            .pending_completion_reports()
+            .iter()
+            .any(|pending| pending.id == report.id)
+        {
+            return Ok(());
+        }
+        let waku_protocol::boss::EmployeeCompletionReport {
+            id,
+            settle,
+            employee,
+            assignment: assignment_finish,
+            body,
+            failed,
+            final_message,
+            reservations,
+        } = report;
+        let session_id = employee.session_id;
+        for reservation in reservations {
+            self.resource_broker()?
+                .release_admission(session_id, reservation);
+        }
         // A chain-bound expiry takes the sealed-handoff path — the chain
         // owns the silence, the successor's admission, and any exception
         // the seal owes. An adapter error still suppresses the ordinary
         // report: duplicated evidence is better than a wrong wake.
-        match self.finish_chain_attempt(&employee, settle, failed, &final_message) {
-            Ok(true) => {
-                self.deliver_wave_notifications();
-                return Ok(());
-            }
-            Ok(false) => {}
-            Err(error) => {
-                eprintln!("chain finish path failed for {session_id}: {error:#}");
-                self.deliver_wave_notifications();
-                return Ok(());
+        let actor_events_target = self
+            .boss
+            .identity_and_session()
+            .1
+            .unwrap_or(employee.supervisor_id);
+        let chained = self.finish_chain_attempt(&employee, settle, failed, &final_message)?;
+        if employee.work_goal == waku_protocol::boss::EmployeeGoal::Actor {
+            use crate::model::{MessageRole, TranscriptNotice};
+            if let Some(row) = self
+                .boss_task_handoff_rows(Some(session_id))
+                .into_iter()
+                .find(|row| !row.workspace_unavailable)
+            {
+                self.post_boss_transcript_message(
+                    actor_events_target,
+                    Uuid::from_u128(id.as_u128() ^ 1),
+                    MessageRole::System,
+                    row.job_title,
+                    TranscriptNotice::BossNeedsHandoff {
+                        employee: session_id,
+                        project: row.project_name,
+                        outcome: row.outcome,
+                    },
+                )?;
             }
         }
+        if chained {
+            self.boss.completion_report_delivered(id)?;
+            self.deliver_wave_notifications();
+            return Ok(());
+        }
+        use crate::model::{MessageRole, TranscriptNotice};
+        use waku_protocol::boss::EmployeeGoal;
+
         let expiry = employee.expiry.as_ref();
         let interrupted = expiry.is_some_and(|expiry| expiry.reports());
+        let blocked = employee.blocker.is_some() || failed || interrupted;
+        if !employee.cancelled && employee.work_goal == EmployeeGoal::Assistant && !blocked {
+            if let Some(prompt) = employee
+                .ticket
+                .as_ref()
+                .and_then(|ticket| ticket.assistant_prompt)
+                && !final_message.trim().is_empty()
+            {
+                let excerpt = {
+                    let mut state = self.task_state.lock();
+                    let mut excerpt = String::new();
+                    if let Some(session) = state.session_mut(employee.supervisor_id) {
+                        self.task_store.hydrate(session)?;
+                        if let Some(message) =
+                            session.messages.iter().find(|message| message.id == prompt)
+                        {
+                            excerpt = message
+                                .visible_content()
+                                .lines()
+                                .next()
+                                .unwrap_or_default()
+                                .chars()
+                                .take(120)
+                                .collect();
+                        }
+                    }
+                    excerpt
+                };
+                self.post_boss_transcript_message(
+                    employee.supervisor_id,
+                    id,
+                    MessageRole::Assistant,
+                    final_message,
+                    TranscriptNotice::BossAnswer { prompt, excerpt },
+                )?;
+            }
+            return self.boss.completion_report_delivered(id);
+        }
+        if employee.work_goal == EmployeeGoal::Actor {
+            if matches!(assignment_finish, crate::boss::AssignmentFinish::Completed)
+                && let Some(assignment) = &employee.assignment
+                && let Some(outcome) = self
+                    .boss
+                    .document()
+                    .outcomes
+                    .into_iter()
+                    .find(|outcome| outcome.id == assignment.outcome_id)
+            {
+                self.post_boss_transcript_message(
+                    actor_events_target,
+                    id,
+                    MessageRole::System,
+                    outcome.outcome,
+                    TranscriptNotice::BossOutcomeCompleted {
+                        outcome: outcome.id,
+                    },
+                )?;
+            }
+            if !blocked
+                && !matches!(
+                    assignment_finish,
+                    crate::boss::AssignmentFinish::Conflict { .. }
+                )
+            {
+                return self.boss.completion_report_delivered(id);
+            }
+        }
         // The work kind the summon fixed decides whether a clean finish
         // reports: an errand's lands with the supervisor (escalating to
         // the boss when the supervisor cannot take prompts), while a
@@ -1933,7 +2370,6 @@ impl WakuBackend {
         // A cancelled record expired on a supervisor's stop — intentional,
         // already visible on the record, and not a failure. It never wakes
         // the supervisor: whoever stopped it already knows.
-        let assignment_finish = self.boss.assignment_finished(&employee)?;
         let continuation = self.boss.plan_continuation_context(&employee);
         // A linked assignment's success semantics sit above the work-kind
         // switch: an ordinary success always hands off with its intent, a
@@ -1950,7 +2386,10 @@ impl WakuBackend {
                 || employee.blocker.is_some()
                 || failed
                 || interrupted);
-        if reports && let Some(supervisor) = self.boss.report_target(&employee) {
+        if reports {
+            let Some(supervisor) = self.boss.report_target(&employee) else {
+                return Ok(());
+            };
             use waku_protocol::boss::ExpiryCause;
             let cause = expiry.map(|expiry| expiry.cause);
             // A repeat interruption names its ordinal — a crash loop
@@ -2079,15 +2518,20 @@ impl WakuBackend {
             };
             let trigger = crate::model::ReportTrigger::new(&employee, kind);
             let events = self.event_source.lock().clone();
+            if self.try_boss_lineage_message_landed(supervisor, id)? {
+                self.boss.completion_report_delivered(id)?;
+                return Ok(());
+            }
             if interrupted {
                 // Interruption reports take the blocker path — they reach
                 // a busy supervisor mid-turn rather than queueing behind
                 // its work.
-                self.deliver_employee_report(
+                self.deliver_employee_report_with_id(
                     supervisor,
                     prompt,
                     session_id,
                     Some(trigger),
+                    Some(id),
                     &events,
                 )?;
             } else {
@@ -2096,12 +2540,13 @@ impl WakuBackend {
                     prompt,
                     Some(session_id),
                     true,
-                    None,
+                    Some(id),
                     Some(trigger),
                     &events,
                 )?;
             }
         }
+        self.boss.completion_report_delivered(id)?;
         // This finish may have resolved a wave — drain its notice.
         self.deliver_wave_notifications();
         Ok(())
@@ -2184,6 +2629,10 @@ impl WakuBackend {
     ) -> anyhow::Result<waku_protocol::boss::BossResult> {
         use waku_protocol::boss::BossResult;
         self.boss.require_active(session_id)?;
+        anyhow::ensure!(
+            workspace != AgentWorkspace::Local || !self.employee_requires_verification(session_id),
+            "Employees require a managed Git worktree"
+        );
         if self.boss.employee(session_id).is_none() {
             bail!("a retired employee's workspace changes when it is revived");
         }
@@ -2310,6 +2759,11 @@ impl WakuBackend {
             restored?;
             return Err(error);
         }
+        self.boss.update_employee_ticket(session_id, |ticket| {
+            ticket.workspace = Some(workspace);
+            ticket.base_branch = base_branch;
+            ticket.adopt_worktree = None;
+        })?;
         self.boss.set_workspace_transition(session_id, false)?;
         self.queue_agent_prompt_hidden(
             session_id,

@@ -1,0 +1,1 @@
+ALTER TABLE `sessions` ADD `work_activity` text;

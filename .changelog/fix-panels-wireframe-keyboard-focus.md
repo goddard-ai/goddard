@@ -1,0 +1,1 @@
+- Browsing an HTML wireframe keeps your keyboard in Goddard. While writing a wireframe comment, press Esc to go back or use Focus Composer to return to chat. Your unsent comment stays available.

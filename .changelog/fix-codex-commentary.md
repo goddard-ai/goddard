@@ -1,0 +1,1 @@
+- Codex commentary keeps its opening words when the completed message arrives, even if streaming started mid-sentence.

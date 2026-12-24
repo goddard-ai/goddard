@@ -1,0 +1,1 @@
+- With the stable runtime enabled, opening a third or fourth task on the same host no longer crowds out provider updates or agent CLI requests.

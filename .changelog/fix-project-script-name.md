@@ -1,0 +1,1 @@
+- Long commands in Run project script… now truncate to keep script names visible.

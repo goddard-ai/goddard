@@ -8,6 +8,8 @@ pub use waku_server::{
     TaskNotifier,
 };
 
+mod status;
+use status::StatusJobs;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -122,6 +124,7 @@ enum SyncJob {
     ShareProject {
         peer: EndpointId,
         project_path: PathBuf,
+        sync: bool,
         reply: Sender<anyhow::Result<()>>,
     },
     /// Stop sharing an origin with a friend — re-sends the set, then
@@ -238,7 +241,12 @@ enum ShareCommand {
         note: Option<String>,
         reply: Sender<anyhow::Result<()>>,
     },
+    RequestStatus {
+        peer: EndpointId,
+        reply: Sender<anyhow::Result<()>>,
+    },
     SendChat {
+        status_id: Option<Uuid>,
         node_id: String,
         text: String,
         reply: Sender<anyhow::Result<()>>,
@@ -254,6 +262,7 @@ enum ShareCommand {
     ShareProject {
         node_id: String,
         project_path: PathBuf,
+        sync: bool,
         reply: Sender<anyhow::Result<()>>,
     },
     UnshareProject {
@@ -355,6 +364,7 @@ struct ShareInner {
     outgoing_tags: HashMap<Uuid, TempTag>,
     transfer_hook: Option<TransferHook>,
     chat_hook: Option<ChatHook>,
+    status: StatusJobs,
     task_notifier: Option<TaskNotifier>,
     review_notifier: Option<ReviewNotifier>,
     /// Session summaries/snapshots for friends we share with.
@@ -391,6 +401,13 @@ impl ShareInner {
                         *ok && now_ms().saturating_sub(*at) < PROBE_CACHE_MS
                     });
                     FriendInfo {
+                        status_policy: store
+                            .status_policies
+                            .get(&f.node_id)
+                            .cloned()
+                            .unwrap_or_default(),
+                        status_draft: self.status.drafts.get(&f.node_id).cloned(),
+                        status_pending: self.status.active.contains_key(&f.node_id),
                         node_id: id,
                         name: f.name.clone(),
                         nickname: f.nickname.clone(),
@@ -503,6 +520,7 @@ fn request_info(r: &PendingRequest) -> FriendRequestInfo {
 
 /// Sync facade the threaded daemon talks to.
 pub struct ShareService {
+    idle_shutdown: Mutex<Option<Arc<crate::server::idle_shutdown::IdleShutdownGate>>>,
     dir: PathBuf,
     our_name: String,
     cmd: Mutex<Option<Sender<ShareCommand>>>,
@@ -522,6 +540,7 @@ impl ShareService {
             store.display_name = our_name.clone();
         }
         Self {
+            idle_shutdown: Mutex::new(None),
             dir: dir.clone(),
             our_name,
             cmd: Mutex::new(None),
@@ -536,6 +555,7 @@ impl ShareService {
                 outgoing_tags: HashMap::new(),
                 transfer_hook: None,
                 chat_hook: None,
+                status: StatusJobs::default(),
                 task_notifier: None,
                 review_notifier: None,
                 session_source: None,
@@ -633,7 +653,20 @@ impl ShareService {
         });
     }
 
+    pub(crate) fn set_idle_shutdown_gate(
+        &self,
+        gate: Arc<crate::server::idle_shutdown::IdleShutdownGate>,
+    ) {
+        *self.idle_shutdown.lock() = Some(gate);
+    }
+
     fn ensure_started(&self) -> anyhow::Result<Sender<ShareCommand>> {
+        let admission = self
+            .idle_shutdown
+            .lock()
+            .as_ref()
+            .map(|gate| gate.enter())
+            .transpose()?;
         let mut guard = self.cmd.lock();
         if let Some(tx) = guard.as_ref() {
             return Ok(tx.clone());
@@ -647,6 +680,7 @@ impl ShareService {
         std::thread::Builder::new()
             .name("goddard-share".into())
             .spawn(move || {
+                let _admission = admission;
                 if let Err(e) = run_runtime(dir, our_name, state, sink, cmd_rx, ready_tx) {
                     eprintln!("goddard share runtime failed: {e:#}");
                 }
@@ -747,12 +781,16 @@ impl ShareService {
     pub fn remove_friend(&self, node_id: String) -> anyhow::Result<()> {
         let id = node_id.parse::<EndpointId>()?;
         {
-            let inner = self.state.lock();
+            let mut inner = self.state.lock();
             let mut store = inner.store.lock();
             if store.friends.remove(&id).is_none() {
                 anyhow::bail!("no friend with that code");
             }
-            let _ = store.save();
+            store.status_policies.remove(&id);
+            let saved = store.save();
+            drop(store);
+            inner.status.invalidate(id);
+            saved?;
         }
         // Their session feeds die with the friendship.
         revoke_session_feeds(&self.state, &id, None);
@@ -778,6 +816,7 @@ impl ShareService {
 
     pub fn send_chat(&self, node_id: String, text: String) -> anyhow::Result<()> {
         self.call(|reply| ShareCommand::SendChat {
+            status_id: None,
             node_id,
             text,
             reply,
@@ -802,6 +841,16 @@ impl ShareService {
         self.call(|reply| ShareCommand::ShareProject {
             node_id,
             project_path,
+            sync: false,
+            reply,
+        })
+    }
+
+    pub fn sync_project(&self, node_id: String, project_path: PathBuf) -> anyhow::Result<()> {
+        self.call(|reply| ShareCommand::ShareProject {
+            node_id,
+            project_path,
+            sync: true,
             reply,
         })
     }
@@ -1919,9 +1968,37 @@ impl SyncWorker {
                 SyncJob::ShareProject {
                     peer,
                     project_path,
+                    sync,
                     reply,
                 } => {
-                    self.share_project(peer, project_path, reply);
+                    if sync {
+                        let result = (|| {
+                            let (origin, _) = waku_vcs::project_sync::info(&project_path)?;
+                            let already_shared = self.store().outgoing.iter().any(|share| {
+                                share.peer == peer
+                                    && normalize_origin(&share.origin_url)
+                                        == normalize_origin(&origin)
+                            });
+                            if !already_shared {
+                                let (tx, rx) = crossbeam_channel::bounded(1);
+                                self.share_project(peer, project_path.clone(), tx);
+                                rx.recv()??;
+                            } else {
+                                // Re-offer on retry in case the earlier share never reached them.
+                                let _ = self.effect_tx.send(RuntimeEffect::ShareProjects {
+                                    peer,
+                                    projects: self.shared_set(&peer),
+                                });
+                            }
+                            let (tx, rx) = crossbeam_channel::bounded(1);
+                            self.create_link(peer, origin, project_path, false, Some(tx));
+                            rx.recv()??;
+                            Ok(())
+                        })();
+                        let _ = reply.send(result);
+                    } else {
+                        self.share_project(peer, project_path, reply);
+                    }
                 }
                 SyncJob::UnshareProject {
                     peer,
@@ -1999,6 +2076,7 @@ fn run_runtime(
 ) -> anyhow::Result<()> {
     // A std thread forwards sync crossbeam commands into the async loop.
     let (async_tx, mut async_rx) = tokio::sync::mpsc::unbounded_channel::<ShareCommand>();
+    let status_tx = async_tx.downgrade();
     std::thread::Builder::new()
         .name("goddard-share-cmds".into())
         .spawn(move || {
@@ -2406,6 +2484,11 @@ fn run_runtime(
                 )
             },
         )
+        .with_status_handler({
+            let state = state.clone();
+            let sink = sink.clone();
+            move |peer| status::request(&state, &sink, &status_tx, peer)
+        })
         .with_chat_handler(
             // on_chat: record the message as a finished incoming row, then
             // materialize its session through the daemon-installed hook —
@@ -2813,7 +2896,16 @@ fn run_runtime(
                     publish(&state, &sink);
                     let _ = reply.send(result);
                 }
+                ShareCommand::RequestStatus {peer, reply} => {
+                    let endpoint = share_node.endpoint().clone();
+                    tokio::spawn(async move {
+                        let result = tokio::time::timeout(OFFER_TIMEOUT, friends::request_status(&endpoint, peer))
+                            .await.context("status request timed out").and_then(|r| r);
+                        let _ = reply.send(result);
+                    });
+                }
                 ShareCommand::SendChat {
+                    status_id,
                     node_id,
                     text,
                     reply,
@@ -2826,6 +2918,9 @@ fn run_runtime(
                         let transfer_id = Uuid::new_v4();
                         {
                             let mut s = state.lock();
+                            if let Some(job) = status_id {
+                                anyhow::ensure!(s.status.active.get(&id) == Some(&job), "status request cancelled");
+                            }
                             let peer_name = s
                                 .store
                                 .lock()
@@ -2851,18 +2946,23 @@ fn run_runtime(
                         publish(&state, &sink);
                         // Same dial path as offers — wait briefly for a
                         // reachable address, then bound the send.
-                        let _ =
-                            tokio::time::timeout(ONLINE_WAIT, share_node.wait_online()).await;
+                        let _ = tokio::time::timeout(ONLINE_WAIT, share_node.wait_online()).await;
                         let our_name = state.lock().store.lock().display_name.clone();
                         let result = tokio::time::timeout(
                             OFFER_TIMEOUT,
-                            friends::send_chat(share_node.endpoint(), id, &our_name, &text),
+                            friends::send_chat_if(share_node.endpoint(), id, &our_name, &text, || {
+                                let s = state.lock();
+                                s.store.lock().is_friend(&id) && status_id.is_none_or(|job| s.status.active.get(&id) == Some(&job))
+                            }),
                         )
                         .await
                         .map_err(|_| anyhow::anyhow!("message send timed out"))
                         .and_then(|r| r);
                         {
                             let mut s = state.lock();
+                            if let Some(job) = status_id {
+                                s.status.finish(id,job,result.is_ok());
+                            }
                             if let Some(t) =
                                 s.transfers.iter_mut().find(|t| t.id == transfer_id)
                             {
@@ -2893,6 +2993,7 @@ fn run_runtime(
                 ShareCommand::ShareProject {
                     node_id,
                     project_path,
+                    sync,
                     reply,
                 } => {
                     let result = node_id
@@ -2906,6 +3007,7 @@ fn run_runtime(
                                 .send(SyncJob::ShareProject {
                                     peer,
                                     project_path,
+                                    sync,
                                     reply: reply.clone(),
                                 })
                                 .map_err(|e| anyhow::anyhow!("{e}"))

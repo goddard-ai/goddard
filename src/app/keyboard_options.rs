@@ -65,9 +65,8 @@ impl KeyboardOptionChoice {
 pub(super) enum KeyboardOptionItem {
     Section(String),
     Choice(KeyboardOptionChoice),
-    /// A row straight from the shared model picker's list — carries the
-    /// full [`PickerRow`] so the ⌘/ modal can draw the same row chrome the
-    /// anchored panel does instead of flattening it to label/description.
+    /// A model selection carrying the full [`PickerRow`] so the ⌘/ picker
+    /// and ⌥Tab cycler share the anchored panel's model row presentation.
     Model {
         row: model_picker::PickerRow,
         selected: bool,
@@ -348,7 +347,7 @@ impl Waku {
         // a menu dispatch arrives with none held and must not commit on the
         // next stray release.
         self.keyboard_options.armed = chord.is_some_and(|chord| {
-            chord.hold_down(window.modifiers().secondary(), window.modifiers().alt)
+            chord.hold_down(window.modifiers().secondary(cx), window.modifiers().alt)
         });
         self.keyboard_options.cycled = false;
         self.keyboard_options.search = match chord {
@@ -430,7 +429,10 @@ impl Waku {
         let list_state = self.keyboard_options.list.clone();
         let weak = cx.entity().downgrade();
         let row_theme = theme.clone();
-        let jev_credential_missing = self.jev_credential_missing();
+        let jev_credential_missing = !self.auto_route_available() || self.jev_credential_missing();
+        let auto_is_favorite = self.state.auto_favorite_position.is_some();
+        let show_favorite_stars =
+            self.keyboard_options.chord != Some(KeyboardOptionsChord::Favorites);
 
         let content = if creating_branch {
             div()
@@ -590,6 +592,8 @@ impl Waku {
                             enabled,
                             highlighted == Some(index),
                             jev_credential_missing,
+                            auto_is_favorite,
+                            show_favorite_stars,
                             &weak,
                             window,
                             cx,
@@ -666,10 +670,8 @@ impl Waku {
                     this.select_keyboard_option(index, window, cx);
                 }
             }))
-            // The field's escape arrives as a propagated `Clear` — then the
-            // next binding up is this context's `DismissMenu`. Without it the
-            // keystroke falls through to the root's `CancelTurn` and the
-            // modal stays up while the turn stops underneath.
+            // Both the card and its fields dismiss the modal directly, before
+            // Escape can clear a search or reach Workspace's CancelTurn.
             .on_action(cx.listener(|this, _: &DismissMenu, window, cx| {
                 this.keyboard_options_escape(window, cx);
             }))
@@ -777,18 +779,10 @@ impl Waku {
     }
 
     /// Escape's single behavior whether it arrives as the card's
-    /// `DismissMenu` action or an unbound `on_key_down`: branch creation
-    /// backs out to the list, anything else dismisses the modal.
+    /// `DismissMenu` action or an unbound `on_key_down` closes the whole modal,
+    /// including a branch creation form.
     fn keyboard_options_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.keyboard_options.creating_branch {
-            self.keyboard_options.creating_branch = false;
-            self.branch_picker_mode = BranchPickerMode::Browse;
-            let focus = self.keyboard_options_modal_focus(cx);
-            window.focus(&focus, cx);
-            cx.notify();
-        } else {
-            self.dismiss_keyboard_options(true, window, cx);
-        }
+        self.dismiss_keyboard_options(true, window, cx);
     }
 
     /// Swap the open modal's rows after a search edit: a non-empty query
@@ -858,7 +852,7 @@ impl Waku {
         // A chord tap while the modal is open starts the hold even when a
         // menu click opened it — the release that follows commits.
         self.keyboard_options.armed =
-            chord.hold_down(window.modifiers().secondary(), window.modifiers().alt);
+            chord.hold_down(window.modifiers().secondary(cx), window.modifiers().alt);
         self.move_keyboard_option_highlight_for_chord(direction, cx);
         true
     }
@@ -892,7 +886,7 @@ impl Waku {
         let Some(chord) = self.keyboard_options.chord else {
             return;
         };
-        if chord.hold_down(event.secondary(), event.alt) {
+        if chord.hold_down(event.secondary(cx), event.alt) {
             return;
         }
         match chord {
@@ -989,9 +983,10 @@ impl Waku {
             KeyboardOptionItem::Choice(choice) => (choice.action, choice.enabled),
             KeyboardOptionItem::Model { row, enabled, .. } => {
                 let action = match row {
-                    model_picker::PickerRow::Policy(model_picker::PolicyRowId::Auto) => {
-                        KeyboardOptionAction::AutoRoute
-                    }
+                    model_picker::PickerRow::Policy(
+                        model_picker::PolicyRowId::Auto
+                        | model_picker::PolicyRowId::AutoFavorite(_),
+                    ) => KeyboardOptionAction::AutoRoute,
                     model_picker::PickerRow::Combo(row) => KeyboardOptionAction::Model {
                         provider: row.provider,
                         model: row.model.id,
@@ -1026,7 +1021,7 @@ impl Waku {
                 model,
                 effort,
                 fast,
-            } => self.choose_model(provider, model, effort, fast, cx),
+            } => self.choose_model(provider, model, effort, fast, window, cx),
             KeyboardOptionAction::AutoRoute => self.choose_auto_route(cx),
             KeyboardOptionAction::ReasoningEffort(Some(effort)) => {
                 self.set_reasoning_effort(effort, cx)
@@ -1107,9 +1102,9 @@ impl Waku {
     }
 }
 
-/// A model row in the ⌘/ modal, drawn with the anchored picker's own
-/// chrome: the same shell, two-line body, star, and favorite chord hint —
-/// only the rail, the drag-reorder, and the popover's own close are absent.
+/// A model row shared by the ⌘/ picker and ⌥Tab cycler. Both use the
+/// anchored picker's shell, two-line body, and favorite chord hint; the
+/// cycler omits the favorite star control.
 fn model_option_row(
     index: usize,
     row: &model_picker::PickerRow,
@@ -1117,6 +1112,8 @@ fn model_option_row(
     enabled: bool,
     is_highlighted: bool,
     jev_credential_missing: bool,
+    auto_is_favorite: bool,
+    show_favorite_stars: bool,
     weak: &WeakEntity<Waku>,
     window: &mut Window,
     cx: &mut App,
@@ -1147,11 +1144,17 @@ fn model_option_row(
             })
     };
     if let model_picker::PickerRow::Policy(policy) = row {
-        // The router row carries no star — the settings shortcut that
-        // configures the backend sits where a model row's star would.
-        let auto = matches!(policy, model_picker::PolicyRowId::Auto);
+        // Auto keeps the settings gear as well as its favorite controls.
+        let auto = matches!(
+            policy,
+            model_picker::PolicyRowId::Auto | model_picker::PolicyRowId::AutoFavorite(_)
+        );
         let (mark, title, subtitle) = model_picker::policy_row_parts(*policy, &theme);
         let settings_weak = weak.clone();
+        let favorite_index = match policy {
+            model_picker::PolicyRowId::AutoFavorite(index) => Some(*index),
+            _ => None,
+        };
         return shell(SharedString::from(format!("model-row-policy-{policy:?}")))
             .child(model_picker::model_picker_row_body(
                 title,
@@ -1168,6 +1171,37 @@ fn model_option_row(
                 subtitle,
                 &theme,
             ))
+            .when(
+                auto && !jev_credential_missing && show_favorite_stars,
+                |element| {
+                    element.child(model_picker::auto_favorite_star(
+                        auto_is_favorite,
+                        weak.clone(),
+                        theme,
+                    ))
+                },
+            )
+            .when_some(
+                favorite_index.and_then(model_picker::favorite_chord_index),
+                |element, index| {
+                    let hint =
+                        crate::ui::shortcut::ShortcutHint::action(&SelectFavoriteModel { index })
+                            .resolve(window, cx)
+                            .unwrap_or_else(|| {
+                                crate::ui::shortcut::sequence_label(&format!(
+                                    "secondary-alt-{}",
+                                    index + 1
+                                ))
+                            });
+                    element.child(
+                        div()
+                            .flex_none()
+                            .text_size(sp(11.0))
+                            .text_color(theme.text_ghost)
+                            .child(SharedString::from(hint)),
+                    )
+                },
+            )
             .when(jev_credential_missing && auto, |element| {
                 element.child(
                     div()
@@ -1177,7 +1211,7 @@ fn model_option_row(
                         .items_center()
                         .justify_center()
                         .focus_visible(|style| style.bg(theme.focus_highlight()))
-                        .tooltip(Tooltip::text(tr!("models.auto_missing_credential")))
+                        .tooltip(Tooltip::text(tr!("models.auto_unavailable")))
                         .child(icon("icons/alert.svg", 13.0, theme.warning)),
                 )
             })
@@ -1211,27 +1245,30 @@ fn model_option_row(
     };
     let kind = row.provider;
     let model = &row.model;
-    let effort_label = row.effort.as_deref().and_then(|effort| {
-        model
-            .reasoning_efforts
-            .iter()
-            .find(|option| option.id == effort)
-            .map(|option| {
-                option
-                    .label_i18n
-                    .as_ref()
-                    .map(waku_client::WireTranslation::render)
-                    .unwrap_or_else(|| option.label.clone())
-            })
-    });
+    let effort_label = row
+        .effort
+        .as_deref()
+        .and_then(|effort| {
+            model
+                .reasoning_efforts
+                .iter()
+                .find(|option| option.id == effort)
+                .map(|option| {
+                    option
+                        .label_i18n
+                        .as_ref()
+                        .map(waku_client::WireTranslation::render)
+                        .unwrap_or_else(|| option.label.clone())
+                })
+        })
+        .or_else(|| row.effort.clone());
     let sub_provider = model
         .sub_provider
         .as_deref()
         .map(str::trim)
         .filter(|name| !name.is_empty());
     let detail = model_picker::model_picker_subtitle(kind, sub_provider);
-    // ⌘⌥1 is reserved for Auto; ⌘⌥2–⌘⌥9 ride on the first eight starred
-    // rows — the same hint the anchored panel draws.
+    // The first nine favorites claim shortcuts in their stored order.
     let shortcut_hint = row
         .favorite_index
         .and_then(model_picker::favorite_chord_index)
@@ -1320,53 +1357,55 @@ fn model_option_row(
                 .child(SharedString::from(hint)),
         )
     })
-    .child(
-        div()
-            .id(SharedString::from(format!(
-                "favorite-model-{}-{}-{}-{}",
-                kind.id(),
-                model.id,
-                row.effort.as_deref().unwrap_or("base"),
-                row.fast
-            )))
-            .w(px(28.0))
-            .h(px(28.0))
-            .rounded(px(8.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .hover(|element| element.bg(theme.overlay_strong))
-            .child(icon(
-                if is_favorite {
-                    "icons/star-filled.svg"
-                } else {
-                    "icons/star.svg"
-                },
-                14.0,
-                if is_favorite {
-                    theme.favorite
-                } else {
-                    theme.text_ghost
-                },
-            ))
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                let _ = favorite_weak.update(cx, |this, cx| {
-                    this.toggle_favorite_model(
-                        kind,
-                        favorite_model_id.clone(),
-                        favorite_effort.clone(),
-                        fast,
-                        cx,
-                    );
-                    // Rebuild so stars and block order catch up; the
-                    // highlight lands back on this combo's new slot.
-                    this.refilter_model_keyboard_options(
-                        Some((kind, model_id.clone(), effort.clone(), fast)),
-                        cx,
-                    );
-                });
-            }),
-    )
+    .when(show_favorite_stars, |element| {
+        element.child(
+            div()
+                .id(SharedString::from(format!(
+                    "favorite-model-{}-{}-{}-{}",
+                    kind.id(),
+                    model.id,
+                    row.effort.as_deref().unwrap_or("base"),
+                    row.fast
+                )))
+                .w(px(28.0))
+                .h(px(28.0))
+                .rounded(px(8.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(|element| element.bg(theme.overlay_strong))
+                .child(icon(
+                    if is_favorite {
+                        "icons/star-filled.svg"
+                    } else {
+                        "icons/star.svg"
+                    },
+                    14.0,
+                    if is_favorite {
+                        theme.favorite
+                    } else {
+                        theme.text_ghost
+                    },
+                ))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    let _ = favorite_weak.update(cx, |this, cx| {
+                        this.toggle_favorite_model(
+                            kind,
+                            favorite_model_id.clone(),
+                            favorite_effort.clone(),
+                            fast,
+                            cx,
+                        );
+                        // Rebuild so stars and block order catch up; the
+                        // highlight lands back on this combo's new slot.
+                        this.refilter_model_keyboard_options(
+                            Some((kind, model_id.clone(), effort.clone(), fast)),
+                            cx,
+                        );
+                    });
+                }),
+        )
+    })
     .into_any_element()
 }

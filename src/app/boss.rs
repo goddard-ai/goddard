@@ -14,6 +14,9 @@ use waku_client::boss::{
     shipped_persona_prefix, shipped_persona_revision,
 };
 use waku_protocol::boss::AvatarStyle;
+use waku_protocol::chains::{
+    ChainControl, ChainOperation, ChainStatus, ChainStep, EmployeeChain, StepStatus,
+};
 use waku_protocol::custom_commands::CustomCommandIcon;
 mod instruction_pins;
 
@@ -26,7 +29,7 @@ fn global_avatar_style_operation(avatar_style: AvatarStyle) -> BossOperation {
 
 fn employee_attention_is_unread(employee: &BossEmployee) -> bool {
     employee.needs_attention
-        && employee.expired
+        && employee.expired()
         && employee.attention_viewed_at.is_none_or(|viewed_at| {
             employee
                 .expired_at
@@ -280,6 +283,7 @@ pub(super) enum BossTab {
     Plans,
     Deliverables,
     Instructions,
+    Chains,
 }
 
 /// One original note in the unified Memory Records feed — the daemon's
@@ -481,6 +485,76 @@ fn memory_record_exact_time(at: u64) -> String {
         .unwrap_or_default()
 }
 
+// Build once per Boss document update, outside transcript rendering.
+fn employee_check_text(ticket: &waku_protocol::boss::SummonTicket) -> (SharedString, bool) {
+    let mut lines = Vec::new();
+    if ticket
+        .checks
+        .last()
+        .is_none_or(|check| check.generation != ticket.generation)
+    {
+        lines.push(format!(
+            "Requested {} · {} · {} · Auto unverified",
+            ticket.provider.display_name(),
+            ticket.model,
+            ticket
+                .reasoning_effort
+                .as_deref()
+                .unwrap_or("default effort")
+        ));
+    }
+    for check in ticket.checks.iter().rev() {
+        let time = memory_record_exact_time(check.checked_at);
+        lines.push(format!(
+            "{} · Requested {} · {} · {}",
+            time,
+            check.provider.display_name(),
+            check.model,
+            check.effort.as_deref().unwrap_or("default effort")
+        ));
+        if let Some(runtime) = &check.verified {
+            let limits = if check.read_only {
+                "Read only"
+            } else {
+                "Workspace writes"
+            };
+            lines.push(format!(
+                "Auto verified by {} · {} · {} · {} · {}",
+                runtime.source,
+                runtime.provider.display_name(),
+                runtime.model,
+                runtime.effort,
+                limits
+            ));
+            lines.push(format!(
+                "{} · {} @ {}",
+                check.project,
+                check.base.as_deref().unwrap_or("HEAD"),
+                runtime.revision
+            ));
+            lines.push(format!("{} · {}", runtime.managed_id, runtime.workspace));
+            if !check.read_only {
+                let evidence =
+                    |sha: &Option<String>| sha.clone().unwrap_or_else(|| "unconfirmed".into());
+                lines.push(format!(
+                    "Committed {} · Submitted {} · Landed {}",
+                    evidence(&runtime.committed),
+                    evidence(&runtime.submitted),
+                    evidence(&runtime.landed)
+                ));
+            }
+        }
+        if let Some(reason) = &check.blocked {
+            lines.push(format!("Blocked · {reason}"));
+        }
+    }
+    let blocked = ticket
+        .checks
+        .last()
+        .is_some_and(|check| check.generation == ticket.generation && check.blocked.is_some());
+    (lines.join("\n").into(), blocked)
+}
+
 /// The Employees section's roster views — active work is running and
 /// queued together; history is the finished roster plus retired records.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -613,6 +687,9 @@ enum BossDeliverablesFilter {
 
 pub(super) struct BossUi {
     pub states: HashMap<DaemonKey, BossState>,
+    /// Recommendation ids whose "Message to Boss" disclosure is expanded —
+    /// view state only, the cards live inline in transcript rows.
+    pub(super) counsel_review_expanded: HashMap<Uuid, u64>,
     pin_rows: HashMap<(DaemonKey, Uuid), waku_protocol::instruction_pins::InstructionPin>,
     pin_scope_labels: HashMap<(DaemonKey, Uuid), String>,
     pin_history: HashSet<DaemonKey>,
@@ -624,13 +701,16 @@ pub(super) struct BossUi {
     /// The Goals panel's single virtualized scroll surface. Fold and history
     /// choices are honored per Boss daemon across snapshots.
     pub(super) goals_list: ListState,
+    pub(super) commits: super::boss_commits::BossCommits,
     pub(super) goals_scrollbar: Rc<ScrollbarState>,
     pub(super) goals_list_owner: Option<DaemonKey>,
     pub(super) goals_signature: Option<u64>,
+    pub(super) goals_reveal: Option<(DaemonKey, Uuid)>,
     /// Selected project per Tasks host; no entry means all projects.
     pub(super) goals_project: HashMap<DaemonKey, Uuid>,
     /// Normalized title query, mirrored from the search input on edits.
     pub(super) goals_query: String,
+    pub(super) task_handoffs: HashMap<DaemonKey, super::boss_task_handoffs::TaskHandoffView>,
     pub(super) goals_collapsed: HashSet<(DaemonKey, BossGoalSection)>,
     /// Daemons whose Pending section was seeded collapsed — the fold is a
     /// first-visit default; toggles after that win freely.
@@ -671,6 +751,7 @@ pub(super) struct BossUi {
     pub(super) memory_files: HashMap<DaemonKey, Rc<Vec<BossFile>>>,
     /// Daemons a memory-tree pull is already in flight for.
     pub(super) memory_files_requested: RefCell<HashSet<DaemonKey>>,
+    pub(super) employee_checks: HashMap<Uuid, (SharedString, bool)>,
     pub(super) job_titles: HashMap<Uuid, String>,
     pub(super) employee_icons: HashMap<Uuid, Option<CustomCommandIcon>>,
     pub active: HashMap<DaemonKey, Vec<Uuid>>,
@@ -752,6 +833,8 @@ pub(super) struct BossUi {
     /// The Personas section's selected role, per host — the boss's own
     /// persona id is a valid entry like any role's.
     personas_selected: HashMap<DaemonKey, Uuid>,
+    /// The Chains section's selected employee chain, per host.
+    chains_selected: HashMap<DaemonKey, Uuid>,
     /// Per-section filters, per host: the Employees view and the Plans and
     /// Deliverables library filters.
     employees_view: HashMap<DaemonKey, BossEmployeesView>,
@@ -804,7 +887,7 @@ pub(super) struct BossUi {
     retracted_memory: HashSet<(DaemonKey, String, String)>,
     editor: Option<BossEditor>,
     generation: u64,
-    pending: bool,
+    pub(super) pending: bool,
     pending_reply: Option<BossReply>,
     /// The session that was selected when the in-flight `BossOperation::Open`
     /// went out — the surface the open was asked to navigate away from. Its
@@ -850,6 +933,7 @@ impl Default for BossUi {
     fn default() -> Self {
         Self {
             states: HashMap::new(),
+            counsel_review_expanded: HashMap::new(),
             pin_rows: HashMap::new(),
             pin_scope_labels: HashMap::new(),
             pin_history: HashSet::new(),
@@ -858,11 +942,14 @@ impl Default for BossUi {
             history_render_session: Cell::new(None),
             outcome_rows: HashMap::new(),
             goals_list: ListState::new(0, ListAlignment::Top, px(640.0)),
+            commits: super::boss_commits::BossCommits::default(),
             goals_scrollbar: ScrollbarState::new(),
             goals_list_owner: None,
             goals_signature: None,
+            goals_reveal: None,
             goals_project: HashMap::new(),
             goals_query: String::new(),
+            task_handoffs: HashMap::new(),
             goals_collapsed: HashSet::new(),
             goals_collapsed_seeded: HashSet::new(),
             goals_history_expanded: HashSet::new(),
@@ -877,6 +964,7 @@ impl Default for BossUi {
             buckets_requested: RefCell::new(HashSet::new()),
             memory_files: HashMap::new(),
             memory_files_requested: RefCell::new(HashSet::new()),
+            employee_checks: HashMap::new(),
             job_titles: HashMap::new(),
             employee_icons: HashMap::new(),
             active: HashMap::new(),
@@ -905,6 +993,7 @@ impl Default for BossUi {
             last_section: HashMap::new(),
             plans_selected: HashMap::new(),
             personas_selected: HashMap::new(),
+            chains_selected: HashMap::new(),
             employees_view: HashMap::new(),
             plans_filter: HashMap::new(),
             deliverables_filter: HashMap::new(),
@@ -1061,10 +1150,16 @@ pub(super) struct BossOutcomeRow {
     /// the status join; expired and retired ones still classify their
     /// settled attempts.
     pub members: Vec<BossOutcomeMember>,
-    /// Attention derived across both rosters and the durable history —
-    /// an unresolved failure, a flagged blocker, or an open completion
-    /// conflict, including a settled attempt whose roster record is gone.
+    /// Attention derived across both rosters, the durable history, and
+    /// bound chains — an unresolved failure, a flagged blocker, an open
+    /// completion conflict, or a paused chain's unhandled exception,
+    /// including a settled attempt whose roster record is gone.
     pub attention: bool,
+    /// The newest stamp among the attention evidence — `None` when every
+    /// piece predates the stamp fields, which is always older than any
+    /// wait stamped since. Lets a recorded wait order itself against the
+    /// evidence it acknowledges.
+    pub attention_at: Option<u64>,
 }
 
 /// An outcome member's roster record plus its queue position. The record
@@ -1093,27 +1188,6 @@ pub(super) enum BossEmployeeAvatar {
         circular: bool,
         initial: SharedString,
     },
-}
-
-/// The reason a card shows on its own line — a reported blocker, an
-/// admission wait, or a recorded cause. Reasons never squeeze into the
-/// job line, where they truncated into a fragment that read as broken.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum BossEmployeeReason {
-    /// The employee's own reported blocker, or a settled blocked flag.
-    Blocked(String),
-    /// A queued admission's recorded wait.
-    Queued(String),
-    /// A recorded cause — a settle's finer-grained expiry reason.
-    Detail(String),
-}
-
-impl BossEmployeeReason {
-    pub(super) fn text(&self) -> &str {
-        match self {
-            Self::Blocked(text) | Self::Queued(text) | Self::Detail(text) => text,
-        }
-    }
 }
 
 /// A required-plan chip's resolved state — the bound plan's open target
@@ -1167,41 +1241,23 @@ pub(super) struct BossEmployeeRow {
     pub aria: Option<String>,
 }
 
-/// An outcome's attention flag — the roster's unresolved members and any
-/// open completion conflict, extended to settled history rows whose
-/// roster record is gone so a failure cannot lose attention when the
-/// employee retires. Pending handoffs are owed decisions, not attention:
-/// the row surfaces them through its own follow-up state.
+/// An outcome's attention flag and the newest stamp among its evidence —
+/// the roster's unresolved members, an open completion conflict, settled
+/// history rows whose roster record is gone so a failure cannot lose
+/// attention when the employee retires, and a paused chain's unhandled
+/// exception — stalled work the owner still owes an answer, matching the
+/// reminder scan's reading. Pending handoffs are owed decisions, not
+/// attention: the row surfaces them through its own follow-up state.
+/// `attention_at` stays `None` when every piece of evidence predates the
+/// stamp fields — such records are always older than any wait stamped
+/// since. Shared with the boss digest through
+/// [`waku_protocol::boss::BossOutcome::attention_evidence`].
 fn boss_outcome_attention(
     outcome: &waku_protocol::boss::BossOutcome,
     members: &[BossOutcomeMember],
-) -> bool {
-    if outcome.completion_conflict.is_some()
-        || members
-            .iter()
-            .any(|member| waku_protocol::boss::BossOutcome::assignment_unresolved(&member.employee))
-    {
-        return true;
-    }
-    // A session's latest recorded attempt still failed or blocked while
-    // its roster record is gone — the durable row is all that remembers
-    // the failure. A rostered member defers to the record's own verdict:
-    // a resume reopens its row, so a settled failure here is one nothing
-    // answered.
-    let mut latest: HashMap<Uuid, &waku_protocol::boss::OutcomeAssignment> = HashMap::new();
-    for row in &outcome.assignments {
-        latest.insert(row.session, row);
-    }
-    latest.values().any(|row| {
-        row.settled.as_ref().is_some_and(|settle| {
-            matches!(
-                settle.verdict,
-                waku_protocol::boss::AssignmentVerdict::Failed
-            ) || settle.blocked
-        }) && !members
-            .iter()
-            .any(|member| member.employee.session_id == row.session)
-    })
+    chains: &[waku_protocol::chains::EmployeeChain],
+) -> (bool, Option<u64>) {
+    outcome.attention_evidence(members.iter().map(|member| &member.employee), chains)
 }
 
 /// The Deliverables library rows under `filter`. A planning session's
@@ -1251,6 +1307,8 @@ enum BossItem {
     Plan(Uuid),
     /// A `BossState.deliverables` record — the library rows.
     Deliverable(Uuid),
+    /// A `BossState.chains` record — the Chains tab rows.
+    Chain(Uuid),
     /// A History lookup hit — the index into the host's accumulated
     /// `BossHistorySearch::hits`.
     HistoryHit(usize),
@@ -1493,6 +1551,8 @@ pub(super) enum BossReply {
     /// A `/clear` dispatch — its Session reply takes the same landing the
     /// boss row's Open gets: swap bookkeeping, catalog insert, activation.
     Clear,
+    CounselOpen(Option<Uuid>),
+    CounselDecision,
     /// An Employees → History lookup — the reply merges into the host's
     /// `BossHistorySearch` instead of the roster list.
     HistorySearch,
@@ -1518,7 +1578,7 @@ fn sort_boss_employees(
 ) {
     employees.sort_by_key(|employee| {
         let session = sessions.get(&employee.session_id).copied();
-        let timestamp = if employee.expired {
+        let timestamp = if employee.expired() {
             session
                 .and_then(|session| {
                     session
@@ -1538,7 +1598,7 @@ fn sort_boss_employees(
                 .unwrap_or(0)
         };
         (
-            employee.expired,
+            employee.expired(),
             std::cmp::Reverse(timestamp),
             employee.session_id,
         )
@@ -1592,6 +1652,15 @@ fn archived_employee_session(
 ) -> bool {
     session.archived_at.is_some()
         && employee_session(session, managed, boss_chat, experiment_enabled)
+}
+
+fn is_boss_chat_surface(
+    state: &BossState,
+    session_id: Uuid,
+    project_identity: Option<Uuid>,
+) -> bool {
+    state.counsel.session_id != Some(session_id)
+        && (state.session_id == Some(session_id) || project_identity == Some(state.identity.id))
 }
 
 /// The Boss state owning one of the boss's own surfaces — its chat's
@@ -1677,6 +1746,25 @@ fn boss_chat_activation_target(
     }
 }
 
+/// Whether a recorded history hop to `id` can never move the view: the
+/// session left the catalog without a `remove`, or the id — possibly
+/// through a Boss rotation, whose swap is not a navigation boundary —
+/// already resolves to the task on screen. Taking the hop either wedges
+/// on the missing row or lands where the user is, so the entry only
+/// swallows a press while the button still reports history beneath it.
+pub(super) fn dead_navigation_task_entry(
+    sessions: &[AgentSession],
+    identities: &HashSet<Uuid>,
+    rotated: &HashMap<Uuid, Uuid>,
+    id: Uuid,
+    current: Option<Uuid>,
+) -> bool {
+    !sessions.iter().any(|session| session.id == id)
+        || Some(boss_chat_activation_target(
+            sessions, identities, rotated, id,
+        )) == current
+}
+
 /// Whether the session is a Boss chat a rotation retired — an archived,
 /// boss-managed, non-planning session inside a boss identity's workspace.
 /// The document's pointer may still name it while the swap's pushes are in
@@ -1688,13 +1776,9 @@ fn is_retired_boss_chat(session: &AgentSession, identities: &HashSet<Uuid>) -> b
         && identities.contains(&session.project_id)
 }
 
-/// The chat a boss-row `Open` may activate locally while another request
-/// holds the pipe: the document's pointer resolved through the recorded
-/// swaps and the catalog. `None` parks the request — a pointer naming a
-/// retired chat, or a session the catalog has not received yet, is stale
-/// state only the daemon's reply can heal; activating it would strand the
-/// click on the archived predecessor or do nothing at all.
-fn pending_boss_open_session<'a>(
+/// The chat an `Open` can activate from the catalog. An unresolved pointer
+/// still needs the daemon to create or recover the chat.
+fn cataloged_boss_open_session<'a>(
     sessions: &'a [AgentSession],
     identities: &HashSet<Uuid>,
     rotated: &HashMap<Uuid, Uuid>,
@@ -1750,11 +1834,19 @@ impl Waku {
     pub(super) fn drain_boss_events(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
         let mut finalized_plan_host = None;
-        while let Ok((key, state)) = self.boss_events.try_recv() {
+        while let Ok((key, mut state)) = self.boss_events.try_recv() {
             if self.boss_ui.states.get(&key).is_some_and(|previous| {
                 previous.identity.id == state.identity.id && previous.revision > state.revision
             }) {
                 continue;
+            }
+            // A decision reply can beat an older full-state push. Preserve
+            // its Counsel revision until the matching snapshot arrives.
+            if let Some(previous) = self.boss_ui.states.get(&key).filter(|previous| {
+                previous.identity.id == state.identity.id
+                    && previous.counsel.revision > state.counsel.revision
+            }) {
+                state.counsel = previous.counsel.clone();
             }
             // Agent-initiated approval has no BossReply in this client.
             // Follow its live state transition, but don't redirect when
@@ -1802,8 +1894,11 @@ impl Waku {
                                 employee: employee.clone(),
                             })
                             .collect();
+                        let (attention, attention_at) =
+                            boss_outcome_attention(outcome, &members, &state.chains);
                         BossOutcomeRow {
-                            attention: boss_outcome_attention(outcome, &members),
+                            attention,
+                            attention_at,
                             outcome: outcome.clone(),
                             members,
                         }
@@ -1832,6 +1927,7 @@ impl Waku {
                     self.boss_ui.pin_scope_labels.insert((key, pin.id), label);
                 }
             }
+            self.sidebar_intents.observe_boss(key, &mut state);
             self.boss_ui.states.insert(key, state);
             if let Some((from, to)) = rotated_session {
                 self.migrate_boss_annotations(key, from, to, cx);
@@ -1852,6 +1948,7 @@ impl Waku {
             });
             self.boss_ui.managed.clear();
             self.boss_ui.identities.clear();
+            self.boss_ui.employee_checks.clear();
             self.boss_ui.job_titles.clear();
             self.boss_ui.employee_icons.clear();
             self.boss_ui.working.clear();
@@ -1872,6 +1969,15 @@ impl Waku {
                 if let Some(id) = state.session_id {
                     self.boss_ui.managed.insert(id);
                 }
+                for employee in state.employees.iter().chain(state.retired_employees.iter()) {
+                    if let Some(ticket) = &employee.ticket
+                        && (ticket.require_verification || !ticket.checks.is_empty())
+                    {
+                        self.boss_ui
+                            .employee_checks
+                            .insert(employee.session_id, employee_check_text(ticket));
+                    }
+                }
                 let queue_rank = boss_queue_ranks(state);
                 let mut employees = state.employees.iter().collect::<Vec<_>>();
                 sort_boss_employees(&mut employees, &sessions_by_id);
@@ -1883,7 +1989,7 @@ impl Waku {
                     *key,
                     employees
                         .iter()
-                        .filter(|entry| !entry.expired)
+                        .filter(|entry| !entry.expired())
                         .map(|entry| entry.session_id)
                         .collect(),
                 );
@@ -1905,7 +2011,7 @@ impl Waku {
                             .workspace_transitions
                             .insert(employee.session_id);
                     }
-                    if employee.expired {
+                    if employee.expired() {
                         self.boss_ui.expired.insert(employee.session_id);
                     } else {
                         self.boss_ui.working.insert(employee.session_id);
@@ -1947,7 +2053,7 @@ impl Waku {
                 // chips are historical content that still resolves them.
                 // They stay boss-managed and read as finished, never
                 // queued or working; the roster owns any overlap.
-                for employee in &state.retired_employees {
+                for employee in state.retired_employees.iter() {
                     self.boss_ui
                         .job_titles
                         .entry(employee.session_id)
@@ -1964,6 +2070,16 @@ impl Waku {
                         .or_insert_with(|| employee.identity.clone());
                 }
             }
+            // Avatar waits and reveals key on roster membership — a row's
+            // hold only makes sense while the employee is still a sidebar
+            // candidate, and a re-admitted employee re-waits for its face.
+            let roster: HashSet<Uuid> = self.boss_ui.recent.values().flatten().copied().collect();
+            self.sidebar_employee_avatar_waits
+                .borrow_mut()
+                .retain(|id, _| roster.contains(id));
+            self.sidebar_employee_avatar_released
+                .borrow_mut()
+                .retain(|id| roster.contains(id));
             // A ticket now carrying the force flag — or no longer queued at
             // all — has caught up with the press; the card reads the ticket.
             self.boss_ui.start_now_pending.retain(|id| {
@@ -2002,7 +2118,7 @@ impl Waku {
                     model: session.and_then(|session| session.model.clone()),
                     mode: session
                         .map(|session| session.runtime_mode)
-                        .unwrap_or_default(),
+                        .unwrap_or(self.state.last_runtime_mode),
                 };
                 self.boss_request(key, operation, BossReply::List, cx);
             }
@@ -2367,6 +2483,23 @@ impl Waku {
                     .unwrap_or_default();
                 boss_deliverable_rows(state, filter)
             }
+            BossTab::Chains => {
+                let mut chains: Vec<&EmployeeChain> = state.chains.iter().collect();
+                chains.sort_by_key(|chain| {
+                    (
+                        matches!(
+                            chain.status,
+                            ChainStatus::Completed | ChainStatus::Cancelled
+                        ),
+                        std::cmp::Reverse(chain.history.last().map(|entry| entry.at).unwrap_or(0)),
+                        chain.id,
+                    )
+                });
+                chains
+                    .into_iter()
+                    .map(|chain| BossItem::Chain(chain.id))
+                    .collect()
+            }
         }
     }
 
@@ -2434,7 +2567,6 @@ impl Waku {
         }
         self.settings_page = None;
         self.projects_page = None;
-        self.drafts_page = false;
         self.automations_page = false;
         self.notifications.open = false;
         self.selected_terminal = None;
@@ -2469,6 +2601,27 @@ impl Waku {
         cx.notify();
     }
 
+    fn boss_rotation_notice(&mut self, key: DaemonKey, text: String, cx: &mut Context<Self>) {
+        let Some(session_id) = self
+            .boss_ui
+            .states
+            .get(&key)
+            .and_then(|state| state.session_id)
+        else {
+            return;
+        };
+        if let Some(session) = self.state.session_mut(session_id) {
+            session.push_message(MessageRole::System, text);
+            self.state.mark_session_dirty(session_id);
+            if self.state.selected_session == Some(session_id) {
+                self.reset_visible_state();
+                self.reset_transcript_rows(self.transcript_row_count());
+            }
+            self.save();
+            cx.notify();
+        }
+    }
+
     pub(super) fn boss_request(
         &mut self,
         key: DaemonKey,
@@ -2479,50 +2632,46 @@ impl Waku {
         if !self.state.boss_experiment_enabled {
             return;
         }
+        let opens_chat =
+            reply == BossReply::Open && matches!(operation, BossOperation::Open { .. });
+        // Open a known chat directly. Deliverables normally wait for the
+        // daemon to confirm the pointer their preview is tied to.
+        if opens_chat && (self.boss_ui.pending || self.boss_ui.pending_deliverable.is_none()) {
+            let identities = self
+                .boss_ui
+                .states
+                .values()
+                .map(|state| state.identity.id)
+                .collect();
+            let state = self.boss_ui.states.get(&key);
+            let recorded = state.and_then(|state| state.session_id);
+            if let Some(session) = cataloged_boss_open_session(
+                &self.state.sessions,
+                &identities,
+                &self.boss_ui.rotated_chat_drafts,
+                recorded,
+            )
+            .filter(|session| {
+                self.boss_ui.pending
+                    || state.is_some_and(|state| {
+                        session.project_id == state.identity.id
+                            && self.boss_ui.projects.contains_key(&session.project_id)
+                            && session.workspace == SessionWorkspace::default()
+                    })
+            }) {
+                self.boss_ui.queued_open = None;
+                self.request_session_activation(session.id, SessionActivationTransition::Visit, cx);
+                return;
+            }
+        }
         if self.boss_ui.pending {
             // Passive pseudo-project recovery can wait for the next state
             // arrival; it must never use the click's activation shortcut.
             if reply == BossReply::List && matches!(operation, BossOperation::Open { .. }) {
                 return;
             }
-            // A boss-chat click while a request is in flight must not die —
-            // under exactly the slowness an Open suffers, a dropped click
-            // reads as a broken sidebar. A live session the app already
-            // holds activates straight from its copy; anything else (first
-            // open, a session the catalog lost, a pointer still naming the
-            // chat a rotation retired) parks the operation so the
-            // completion re-issues it against the daemon — only the
-            // daemon's reply can heal a stale pointer. Last click wins.
-            if let BossOperation::Open { .. } = operation {
-                let identities: HashSet<Uuid> = self
-                    .boss_ui
-                    .states
-                    .values()
-                    .map(|state| state.identity.id)
-                    .collect();
-                // The document pointer trails the catalog across a
-                // rotation — resolve it through the recorded swaps, and
-                // treat a retired or missing target as stale state only a
-                // real Open can heal.
-                let session_id = pending_boss_open_session(
-                    &self.state.sessions,
-                    &identities,
-                    &self.boss_ui.rotated_chat_drafts,
-                    self.boss_ui
-                        .states
-                        .get(&key)
-                        .and_then(|state| state.session_id),
-                )
-                .map(|session| session.id);
-                if let Some(session_id) = session_id {
-                    self.request_session_activation(
-                        session_id,
-                        SessionActivationTransition::Visit,
-                        cx,
-                    );
-                } else {
-                    self.boss_ui.queued_open = Some((key, operation, self.state.selected_session));
-                }
+            if opens_chat {
+                self.boss_ui.queued_open = Some((key, operation, self.state.selected_session));
             } else if let BossOperation::HistorySearch { .. } = operation {
                 // A lookup submitted mid-flight parks instead of dropping —
                 // the next completion re-issues the freshest one.
@@ -2583,6 +2732,7 @@ impl Waku {
                     search.error = Some(unreachable);
                     self.sync_boss_page_rows();
                 }
+                BossReply::RotationRetry => self.boss_rotation_notice(key, unreachable, cx),
                 _ => self.show_toast(tr!("boss.unreachable")),
             }
             cx.notify();
@@ -2628,12 +2778,13 @@ impl Waku {
         // means the user moved on and the late reply must not drag them
         // back. A `/clear` follows the same contract: the fresh chat opens
         // only while the composer still shows the chat it replaced.
-        self.boss_ui.open_from =
-            if matches!(operation, BossOperation::Open { .. } | BossOperation::Clear) {
-                self.state.selected_session
-            } else {
-                None
-            };
+        self.boss_ui.open_from = if let BossReply::CounselOpen(from) = reply {
+            from
+        } else if matches!(operation, BossOperation::Open { .. } | BossOperation::Clear) {
+            self.state.selected_session
+        } else {
+            None
+        };
         if let BossReply::Finalize(session_id) = reply {
             self.boss_ui.plan_finalizing.insert(session_id);
         }
@@ -2682,6 +2833,49 @@ impl Waku {
                 match result {
                     Ok(waku_client::ResponsePayload::Boss { result }) => {
                         match result {
+                            BossResult::Session { session, project }
+                                if matches!(reply, BossReply::CounselOpen(_)) =>
+                            {
+                                let id = session.id;
+                                this.daemons.claim_project(project.id, key);
+                                this.boss_ui.projects.insert(project.id, *project);
+                                this.daemons.claim_session(id, key);
+                                if let Some(existing) =
+                                    this.state.sessions.iter_mut().find(|entry| entry.id == id)
+                                {
+                                    *existing = *session;
+                                } else {
+                                    this.state.sessions.push(*session);
+                                }
+                                if let Some(state) = this.boss_ui.states.get_mut(&key) {
+                                    state.counsel.session_id = Some(id);
+                                }
+                                if boss_open_reply_navigates(
+                                    this.boss_ui.open_from,
+                                    this.state.selected_session,
+                                ) {
+                                    this.request_session_activation(
+                                        id,
+                                        SessionActivationTransition::Visit,
+                                        cx,
+                                    );
+                                }
+                                this.refresh_boss_state_on(key, cx);
+                            }
+                            BossResult::Counsel { state } => {
+                                let session_id = state.session_id;
+                                if let Some(boss) = this.boss_ui.states.get_mut(&key)
+                                    && boss.counsel.revision <= state.revision
+                                {
+                                    boss.counsel = state;
+                                }
+                                if reply == BossReply::CounselDecision {
+                                    if let Some(id) = session_id {
+                                        this.ensure_session_loaded(id, cx);
+                                    }
+                                    this.refresh_boss_state_on(key, cx);
+                                }
+                            }
                             BossResult::InstructionPins { pins } => {
                                 if let (
                                     Some(editor),
@@ -2800,6 +2994,7 @@ impl Waku {
                                         |_| false,
                                         |id| runtime_ids.contains(&id),
                                         false,
+                                        &HashSet::new(),
                                     );
                                 }
                                 let navigates = matches!(reply, BossReply::Open | BossReply::Clear)
@@ -2909,10 +3104,6 @@ impl Waku {
                         if matches!(reply, BossReply::BaseChoice) {
                             this.show_toast(tr!("boss.base_choice_saved"));
                         }
-                        if matches!(reply, BossReply::RotationRetry) {
-                            this.show_success_toast(tr!("boss.rotation_retry_sent"));
-                            this.refresh_boss_state_on(key, cx);
-                        }
                         if matches!(reply, BossReply::Clear) {
                             this.show_success_toast(tr!("boss.cleared"));
                             // The Session arm above already landed the swap;
@@ -2928,10 +3119,23 @@ impl Waku {
                             this.refresh_boss_state_on(key, cx);
                         }
                     }
+                    Ok(_) if reply == BossReply::RotationRetry => {
+                        this.boss_rotation_notice(
+                            key,
+                            tr!("boss.unexpected_response").to_string(),
+                            cx,
+                        );
+                    }
                     Ok(_) => this.show_toast(tr!("boss.unexpected_response")),
                     Err(error) => {
                         let error = error.to_string();
-                        if reply == BossReply::MemoryFeed {
+                        if reply == BossReply::RotationRetry {
+                            this.boss_rotation_notice(
+                                key,
+                                tr!("boss.failed", error = error).to_string(),
+                                cx,
+                            );
+                        } else if reply == BossReply::MemoryFeed {
                             let feed = this.boss_ui.memory_feed.entry(key).or_default();
                             feed.loading = false;
                             feed.error = Some(error);
@@ -3177,7 +3381,7 @@ impl Waku {
             message_id,
             query: String::new(),
         });
-        self.request_session_activation(task_id, SessionActivationTransition::Inspect, cx);
+        self.navigate_to_session(task_id, SessionActivationTransition::Inspect, cx);
     }
 
     /// The unified Memory Records feed — issued on every Memory visit so
@@ -3371,18 +3575,20 @@ impl Waku {
     }
 
     pub(super) fn boss_chat_key(&self) -> Option<DaemonKey> {
+        self.boss_chat_key_for(self.selected_session()?)
+    }
+
+    pub(super) fn boss_chat_key_for(&self, session: &AgentSession) -> Option<DaemonKey> {
         if !self.state.boss_experiment_enabled {
             return None;
         }
-        let id = self.state.selected_session?;
-        let identity = self
-            .selected_session()
-            .filter(|session| session.boss_managed && session.planning.is_none())
-            .map(|session| session.project_id);
+        let id = session.id;
+        let identity =
+            (session.boss_managed && session.planning.is_none()).then_some(session.project_id);
         self.boss_ui.states.iter().find_map(|(key, state)| {
             // Keep the mounted predecessor a Boss chat while the catalog
             // and successor hydration catch up with the new pointer.
-            (state.session_id == Some(id) || identity == Some(state.identity.id)).then_some(*key)
+            is_boss_chat_surface(state, id, identity).then_some(*key)
         })
     }
 
@@ -3405,6 +3611,16 @@ impl Waku {
     /// instead. Callers gate on `!submission.hidden`, so system nudges and
     /// continuations never count as either.
     pub(super) fn note_user_message_target(&mut self, session_id: Uuid) {
+        if let Some(project_id) = self
+            .state
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id && !session.incognito)
+            .map(|session| session.project_id)
+        {
+            self.state.record_project_access(project_id);
+        }
+
         let boss_key = self
             .boss_ui
             .states
@@ -3550,13 +3766,18 @@ impl Waku {
             }
         }
         let employee_id = self.state.selected_session?;
-        // The user never messages an employee directly — a finished one's
-        // page keeps the same composer, so expiry is not a command context
-        // boundary either. Only the boss's own chat opts out: it already
-        // is the destination.
         if !self.boss_ui.identities.contains_key(&employee_id) {
             return None;
         }
+        self.employee_boss_command(employee_id)
+    }
+
+    pub(super) fn employee_panel_command(&self, session_id: Uuid) -> Option<BossCommand> {
+        self.panel_employee_session(session_id)?;
+        self.employee_boss_command(session_id)
+    }
+
+    fn employee_boss_command(&self, employee_id: Uuid) -> Option<BossCommand> {
         let key = self.daemons.session_owner(employee_id);
         let state = self.boss_ui.states.get(&key)?;
         Some(BossCommand {
@@ -3590,6 +3811,13 @@ impl Waku {
         ) {
             ComposerTargetPick::Unpicked => ComposerTarget::Boss,
             ComposerTargetPick::Live(employee) => ComposerTarget::Employee(employee),
+            ComposerTargetPick::Stale(employee)
+                if self.boss_ui.states.get(&key).is_some_and(|state| {
+                    state.employee_prompt_controls.contains_key(&employee)
+                }) =>
+            {
+                ComposerTarget::Employee(employee)
+            }
             ComposerTargetPick::Stale(employee) => ComposerTarget::Stale {
                 employee,
                 name: self.employee_target_name(employee),
@@ -3638,20 +3866,25 @@ impl Waku {
 
     /// Record the destination chip's pick for one boss daemon — `None`
     /// restores the boss chat as the landing.
-    fn set_composer_target(
+    pub(super) fn set_composer_target_for(
         &mut self,
         key: DaemonKey,
         target: Option<Uuid>,
+        panel_employee: Option<Uuid>,
         cx: &mut Context<Self>,
     ) {
         if self.boss_ui.composer_targets.get(&key).copied() == target {
             return;
         }
-        let interaction = self.composer_boss_command().and_then(|command| {
+        let command = match panel_employee {
+            Some(employee) => self.employee_panel_command(employee),
+            None => self.composer_boss_command(),
+        };
+        let interaction = command.and_then(|command| {
             let was_boss = matches!(self.composer_target(&command), ComposerTarget::Boss);
             employee_composer_interaction(
                 &command.context,
-                self.state.selected_session,
+                panel_employee.or(self.state.selected_session),
                 target,
                 was_boss,
             )
@@ -3734,7 +3967,12 @@ impl Waku {
         steer: bool,
         cx: &mut Context<Self>,
     ) {
-        let restore_session = self.state.selected_session.unwrap_or(command.session_id);
+        let restore_session = match command.context {
+            BossCommandContext::Employee(id) => id,
+            _ => self.state.selected_session.unwrap_or(command.session_id),
+        };
+        let navigate = self.state.selected_session == Some(restore_session)
+            || !matches!(command.context, BossCommandContext::Employee(_));
         let Some(key) = self.composer_command_daemon(&command) else {
             self.restore_composer_submission(restore_session, submission, cx);
             return;
@@ -3756,7 +3994,7 @@ impl Waku {
             model: cached.and_then(|session| session.model.clone()),
             mode: cached
                 .map(|session| session.runtime_mode)
-                .unwrap_or_default(),
+                .unwrap_or(self.state.last_runtime_mode),
         };
         let queue_background = self.live_deliverable_page().is_some();
         let old = command.session_id;
@@ -3811,7 +4049,7 @@ impl Waku {
                     state.session_id = Some(id);
                 }
                 let (id, submission) =
-                    this.boss_command_submission_parts(send.command, send.submission, cx);
+                    this.boss_command_submission_parts(send.command, send.submission, navigate, cx);
                 if steer && !queue_background {
                     this.steer_session_submission(id, submission, cx);
                 } else {
@@ -3832,10 +4070,11 @@ impl Waku {
     /// folds into the submission, the armed deliverable clears, and the boss
     /// chat comes on screen so the command's destination is visible.
     /// Returns the boss chat session the caller submits or steers to.
-    pub(super) fn boss_command_submission_parts(
+    fn boss_command_submission_parts(
         &mut self,
         command: BossCommand,
         mut submission: ComposerSubmission,
+        navigate: bool,
         cx: &mut Context<Self>,
     ) -> (Uuid, ComposerSubmission) {
         if let BossCommandContext::MemoryFeedback(daemon) = command.context {
@@ -3908,18 +4147,19 @@ impl Waku {
             format!("{prompt} {token}")
         };
         submission.attachments.push(attachment);
-        self.boss_ui.command_deliverable = None;
-        self.unmount_deliverable_page(cx);
-        self.note_user_message_target(command.session_id);
-        // Re-activating the already-viewed boss chat resets its transcript
-        // before the send path can honor the reader's scroll preference.
-        if self.state.selected_session != Some(command.session_id) {
-            self.request_session_activation(
-                command.session_id,
-                SessionActivationTransition::Visit,
-                cx,
-            );
+        if navigate {
+            self.boss_ui.command_deliverable = None;
+            self.unmount_deliverable_page(cx);
+            // Preserve the existing scroll position when the Boss chat is already open.
+            if self.state.selected_session != Some(command.session_id) {
+                self.request_session_activation(
+                    command.session_id,
+                    SessionActivationTransition::Visit,
+                    cx,
+                );
+            }
         }
+        self.note_user_message_target(command.session_id);
         // Activation only syncs the hint when the session actually changed;
         // commanding the already-viewed boss chat leaves it to re-read.
         self.sync_composer_placeholder(cx);
@@ -3930,38 +4170,87 @@ impl Waku {
     /// boss command goes to the boss chat — the employee on screen or the
     /// armed deliverable riding along as its attachment — everything else to
     /// the selected task.
+    pub(super) fn direct_employee_prompt_control(
+        &self,
+    ) -> Option<waku_client::boss::EmployeePromptControl> {
+        self.employee_prompt_control(&self.composer_boss_command()?)
+    }
+
+    pub(super) fn employee_prompt_control(
+        &self,
+        command: &BossCommand,
+    ) -> Option<waku_client::boss::EmployeePromptControl> {
+        let target = self.composer_target(command);
+        let employee = match target {
+            ComposerTarget::Employee(employee) | ComposerTarget::Stale { employee, .. } => employee,
+            ComposerTarget::Boss => return None,
+        };
+        let key = self.composer_command_daemon(command)?;
+        let state = self.boss_ui.states.get(&key)?;
+        let mut control = state
+            .employee_prompt_controls
+            .get(&employee)
+            .cloned()
+            .unwrap_or_else(|| state.employee_prompt_control(employee));
+        if let Some(adopter) = self
+            .state
+            .sessions
+            .iter()
+            .find(|session| session.id == employee)
+            .and_then(|session| match &session.workspace {
+                SessionWorkspace::Worktree { adopted_by, .. } => *adopted_by,
+                _ => None,
+            })
+        {
+            control.reason.get_or_insert_with(|| {
+                "This employee's workspace has been taken over by another employee.".into()
+            });
+            control.successor_id.get_or_insert(adopter);
+        }
+        Some(control)
+    }
+
     pub(super) fn sync_composer_placeholder(&self, cx: &mut Context<Self>) {
+        let blocked = self
+            .direct_employee_prompt_control()
+            .is_some_and(|control| control.reason.is_some());
+        self.composer
+            .update(cx, |composer, cx| composer.set_read_only(blocked, cx));
         // Big Picture writes its own hint while it holds the composer.
         if self.big_picture.is_open() {
             return;
         }
-        let placeholder = match self.composer_boss_command() {
-            Some(command) => match self.composer_target(&command) {
-                ComposerTarget::Employee(employee) => tr!(
-                    "boss.command_placeholder_direct",
-                    name = self.employee_target_name(employee)
-                ),
-                // The chip keeps naming the picked employee — the send
-                // itself refuses, so the hint stays honest about intent.
-                ComposerTarget::Stale { name, .. } => {
-                    tr!("boss.command_placeholder_direct", name = name)
-                }
-                ComposerTarget::Boss => match command.context {
-                    BossCommandContext::Employee(..) => {
-                        tr!("boss.command_placeholder_employee")
-                    }
-                    BossCommandContext::Deliverable { .. } => {
-                        tr!("boss.command_placeholder_deliverable")
-                    }
-                    BossCommandContext::MemoryFeedback(_) => {
-                        tr!("boss.command_placeholder_memory_feedback")
-                    }
-                },
-            },
-            None => tr!("input.do_anything"),
-        };
+        let placeholder = self.composer_boss_command().as_ref().map_or_else(
+            || tr!("input.do_anything"),
+            |command| self.boss_command_placeholder(command),
+        );
         self.composer
             .update(cx, |composer, cx| composer.set_placeholder(placeholder, cx));
+    }
+
+    pub(super) fn boss_command_placeholder(&self, command: &BossCommand) -> String {
+        match self.composer_target(command) {
+            ComposerTarget::Employee(employee) => tr!(
+                "boss.command_placeholder_direct",
+                name = self.employee_target_name(employee)
+            ),
+            // The chip keeps naming the picked employee — the send
+            // itself refuses, so the hint stays honest about intent.
+            ComposerTarget::Stale { name, .. } => {
+                tr!("boss.command_placeholder_direct", name = name)
+            }
+            ComposerTarget::Boss => match command.context {
+                BossCommandContext::Employee(..) => {
+                    tr!("boss.command_placeholder_employee")
+                }
+                BossCommandContext::Deliverable { .. } => {
+                    tr!("boss.command_placeholder_deliverable")
+                }
+                BossCommandContext::MemoryFeedback(_) => {
+                    tr!("boss.command_placeholder_memory_feedback")
+                }
+            },
+        }
     }
 
     /// The composer's destination chip while a boss command is armed: the
@@ -3970,16 +4259,20 @@ impl Waku {
     /// control channel instead of commanding the boss. A stale pick keeps
     /// its employee's name so the chip never claims a destination a send
     /// would silently miss.
-    pub(super) fn render_boss_command_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let command = self.composer_boss_command()?;
+    pub(super) fn render_boss_command_chip(
+        &self,
+        command: &BossCommand,
+        panel_employee: Option<Uuid>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         // The workspace footer already names the boss when the command's
         // own chat is the viewed session — one avatar and name, not two.
-        if self.workspace_subject().0 == Some(command.session_id) {
+        if panel_employee.is_none() && self.workspace_subject().0 == Some(command.session_id) {
             return None;
         }
         let theme = Theme::current(cx);
-        let key = self.composer_command_daemon(&command)?;
-        let target = self.composer_target(&command);
+        let key = self.composer_command_daemon(command)?;
+        let target = self.composer_target(command);
         let (chip_name, chip_identity) = match &target {
             ComposerTarget::Boss => (
                 command.identity.name.clone(),
@@ -4052,7 +4345,11 @@ impl Waku {
             .map(|(_, identity, _)| self.boss_avatar_cached(identity, 18.0))
             .collect();
         let weak = cx.entity().downgrade();
-        let handle = self.menu_handle("boss-composer-target", cx);
+        let menu_id = panel_employee.map_or_else(
+            || "boss-composer-target".to_owned(),
+            |id| format!("boss-composer-target-{id}"),
+        );
+        let handle = self.menu_handle(menu_id.clone(), cx);
         let trigger = div()
             .id("boss-command-chip")
             .flex_none()
@@ -4090,7 +4387,7 @@ impl Waku {
             ));
         Some(dropdown_menu(
             trigger,
-            "boss-composer-target-menu",
+            SharedString::from(format!("{menu_id}-menu")),
             &handle,
             MenuAlign::AboveLeft,
             move |cx| {
@@ -4118,7 +4415,7 @@ impl Waku {
                         })
                         .on_click(move |_, cx| {
                             let _ = weak.update(cx, |this, cx| {
-                                this.set_composer_target(key, None, cx);
+                                this.set_composer_target_for(key, None, panel_employee, cx);
                             });
                         }),
                     );
@@ -4154,7 +4451,12 @@ impl Waku {
                             })
                             .on_click(move |_, cx| {
                                 let _ = weak.update(cx, |this, cx| {
-                                    this.set_composer_target(key, Some(employee), cx);
+                                    this.set_composer_target_for(
+                                        key,
+                                        Some(employee),
+                                        panel_employee,
+                                        cx,
+                                    );
                                 });
                             }),
                         );
@@ -4279,6 +4581,11 @@ impl Waku {
             if state.session_id == Some(session_id) {
                 return Some((*key, state.identity.clone(), tr!("boss.group")));
             }
+            if state.counsel.session_id == Some(session_id)
+                && let Some(identity) = &state.counsel.identity
+            {
+                return Some((*key, identity.clone(), tr!("counsel.title")));
+            }
             state
                 .employees
                 .iter()
@@ -4306,11 +4613,9 @@ impl Waku {
         if !self.state.boss_experiment_enabled {
             return false;
         }
-        self.boss_ui
-            .states
-            .values()
-            .any(|state| state.session_id == Some(session.id))
-            || Self::session_kind_is_boss_owned(session)
+        self.boss_ui.states.values().any(|state| {
+            state.session_id == Some(session.id) || state.counsel.session_id == Some(session.id)
+        }) || Self::session_kind_is_boss_owned(session)
     }
 
     /// Managed-session kinds that are boss surfaces rather than employee
@@ -4335,6 +4640,30 @@ impl Waku {
                 .any(|state| state.session_id == Some(session.id)),
             self.state.boss_experiment_enabled,
         )
+    }
+
+    pub(super) fn panel_employee_session(&self, session_id: Uuid) -> Option<&AgentSession> {
+        self.state.sessions.iter().find(|session| {
+            session.id == session_id
+                && !session.is_side_chat()
+                && self.session_is_employee(session)
+                && !self.session_is_boss_owned(session)
+                && !self.session_is_retired_boss_chat(session)
+        })
+    }
+
+    pub(super) fn employee_panel_boss(&self, session_id: Uuid) -> Option<(DaemonKey, Uuid)> {
+        if !self.state.employee_chats_in_boss_panel || !self.state.boss_experiment_enabled {
+            return None;
+        }
+        self.panel_employee_session(session_id)?;
+        let key = self.daemons.session_owner(session_id);
+        let boss_id = self.resolve_boss_chat_session(self.boss_ui.states.get(&key)?.session_id?);
+        self.state
+            .sessions
+            .iter()
+            .any(|boss| boss.id == boss_id && self.boss_chat_key_for(boss) == Some(key))
+            .then_some((key, boss_id))
     }
 
     /// Whether the session is a Boss chat a rotation retired — an archived
@@ -4391,7 +4720,16 @@ impl Waku {
         if identity.name == name {
             return;
         }
-        let operation = if self.managed_session_is_boss(key, session_id) {
+        let is_counsel = self
+            .boss_ui
+            .states
+            .get(&key)
+            .is_some_and(|state| state.counsel.session_id == Some(session_id));
+        let operation = if is_counsel {
+            BossOperation::Counsel {
+                action: waku_protocol::counsel::CounselOperation::Rename { name },
+            }
+        } else if self.managed_session_is_boss(key, session_id) {
             BossOperation::Rename { name }
         } else {
             BossOperation::RenameEmployee { session_id, name }
@@ -4406,15 +4744,22 @@ impl Waku {
         let Some((key, ..)) = self.managed_session_meta(session_id) else {
             return;
         };
-        let employee = (!self.managed_session_is_boss(key, session_id)).then_some(session_id);
-        self.boss_request(
-            key,
+        let is_counsel = self
+            .boss_ui
+            .states
+            .get(&key)
+            .is_some_and(|state| state.counsel.session_id == Some(session_id));
+        let operation = if is_counsel {
+            BossOperation::Counsel {
+                action: waku_protocol::counsel::CounselOperation::RegenerateAvatar,
+            }
+        } else {
             BossOperation::RegenerateAvatar {
-                session_id: employee,
-            },
-            BossReply::List,
-            cx,
-        );
+                session_id: (!self.managed_session_is_boss(key, session_id))
+                    .then_some(session_id),
+            }
+        };
+        self.boss_request(key, operation, BossReply::List, cx);
     }
 
     /// The generator style is a global Boss setting shared by the boss and
@@ -4605,7 +4950,7 @@ impl Waku {
         let mode = self
             .selected_session()
             .map(|session| session.runtime_mode)
-            .unwrap_or_default();
+            .unwrap_or(self.state.last_runtime_mode);
         self.boss_request(
             key,
             BossOperation::Open {
@@ -5069,15 +5414,17 @@ impl Waku {
                 session_id,
                 title: SharedString::from(state.identity.name.clone()),
             });
+        let row_group = SharedString::from(format!("boss-sidebar-row-{key:?}"));
         div()
             .id(format!("boss-{key:?}"))
+            .group(row_group.clone())
             .tab_index(0)
             .h(px(42.0))
             .w_full()
-            .px(px(8.0))
+            .px(px(sidebar::BOSS_SIDEBAR_ROW_INSET))
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(sidebar::BOSS_SIDEBAR_ROW_GAP))
             .rounded(px(6.0))
             .cursor_pointer()
             .when(selected, |row| row.bg(theme.sidebar_item_background))
@@ -5148,6 +5495,7 @@ impl Waku {
             .child(
                 div()
                     .id(format!("boss-brain-{key:?}"))
+                    .debug_selector(|| format!("boss-brain-{key:?}"))
                     .tab_index(0)
                     .w(px(20.0))
                     .h(px(20.0))
@@ -5157,7 +5505,9 @@ impl Waku {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .focus_visible(|style| style.bg(theme.focus_highlight()))
+                    .opacity(0.0)
+                    .group_hover(row_group, |style| style.opacity(1.0))
+                    .focus_visible(|style| style.opacity(1.0).bg(theme.focus_highlight()))
                     .hover(|style| style.bg(theme.overlay))
                     .active(|style| style.bg(theme.overlay_strong))
                     .aria_label(tr!("boss.brain_label"))
@@ -5174,7 +5524,10 @@ impl Waku {
                     .child(icon("icons/brain.svg", 14.0, theme.text_secondary)),
             )
             .when_some(status_indicator, |row, indicator| {
-                row.child(Waku::sidebar_status_slot(indicator))
+                row.child(
+                    Waku::sidebar_status_slot(indicator)
+                        .debug_selector(|| format!("boss-sidebar-status-{key:?}")),
+                )
             })
             .into_any_element()
     }
@@ -5186,7 +5539,7 @@ impl Waku {
     pub(super) fn selected_queued_employee(
         &self,
     ) -> Option<(DaemonKey, &waku_protocol::boss::BossEmployee)> {
-        let session_id = self.state.selected_session?;
+        let session_id = self.transcript_session_id()?;
         self.boss_ui.states.iter().find_map(|(key, state)| {
             state
                 .employees
@@ -5276,7 +5629,7 @@ impl Waku {
                             .flat_map(|boss_state| boss_state.employees.iter_mut())
                             .find(|employee| employee.session_id == session_id)
                         {
-                            employee.state = state;
+                            employee.state = state.into();
                             if let (Some(ticket), Some(admission)) =
                                 (&mut employee.ticket, admission)
                             {
@@ -5329,7 +5682,12 @@ impl Waku {
         )
     }
 
-    pub(super) fn render_boss_employee_row(&self, id: Uuid, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_boss_employee_row(
+        &self,
+        id: Uuid,
+        group_alt: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(identity) = self.boss_ui.identities.get(&id) else {
             return div().into_any_element();
         };
@@ -5354,8 +5712,9 @@ impl Waku {
             id,
         );
         // Option trades the job title for the employee's model and effort,
-        // the same reveal a task row's detail line performs.
-        let alt_held = self.sidebar_alt_held;
+        // the same reveal a task row's detail line performs. A group-local
+        // Option engagement on the row's sidebar group counts the same.
+        let alt_held = self.sidebar_alt_held || group_alt;
         let (detail, detail_provider) = if alt_held {
             self.boss_ui.queued_model_targets.get(&id).map_or_else(
                 || {
@@ -5393,7 +5752,8 @@ impl Waku {
                 None,
             )
         };
-        let (uses_worktree, activity_label) = employee_sidebar_details(session, unix_time());
+        let (uses_worktree, activity_label) =
+            employee_sidebar_details(session, unix_time(), alt_held);
         let project = session.and_then(|session| {
             self.state
                 .projects
@@ -5485,6 +5845,7 @@ impl Waku {
         };
         let row = div()
             .id(format!("boss-employee-{id}"))
+            .debug_selector(|| format!("employee-row-{id}"))
             .when(archivable, |row| row.group(group_name.clone()))
             .tab_index(0)
             .h(px(sidebar::SIDEBAR_SESSION_CARD_HEIGHT))
@@ -5689,6 +6050,10 @@ impl Waku {
                                 let now = unix_time();
                                 session.archived_at = Some(now);
                                 session.updated_at = now;
+                                this.record_task_metadata(
+                                    session_id,
+                                    waku_protocol::task_metadata::TaskMetadataField::Archive,
+                                );
                                 this.save();
                             } else {
                                 // A requeued session keeps the ordinary workspace
@@ -5727,6 +6092,7 @@ impl Waku {
         &self,
         id: Uuid,
         shortcut_index: Option<usize>,
+        reveal_on_activation: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Theme::current(cx);
@@ -5768,7 +6134,14 @@ impl Waku {
         let row_focus = menu.trigger_focus_handle().clone();
         let keyboard_menu = menu.clone();
         let group_name = SharedString::from(format!("boss-planning-row-{id}"));
-        let archive_button = session_archivable(session).then(|| {
+        let archive_button = session_archivable(
+            session,
+            self.boss_ui
+                .states
+                .values()
+                .any(|state| state.session_id == Some(session.id)),
+        )
+        .then(|| {
             let archive_focus = self
                 .sidebar_session_archive_focuses
                 .borrow_mut()
@@ -5827,8 +6200,12 @@ impl Waku {
             .when(selected, |row| row.bg(theme.sidebar_item_background))
             .hover(|style| style.bg(theme.overlay))
             .focus_visible(|style| style.bg(theme.focus_highlight()))
-            .on_activation(cx, move |this, _, cx| {
-                this.request_session_activation(id, SessionActivationTransition::Visit, cx)
+            .on_activation(cx, move |this, window, cx| {
+                if reveal_on_activation {
+                    this.reveal_sticky_sidebar_task(id, window, cx);
+                } else {
+                    this.request_session_activation(id, SessionActivationTransition::Visit, cx);
+                }
             })
             .on_drag(
                 composer::SidebarSessionDrag {
@@ -6136,14 +6513,19 @@ impl Waku {
             ))
             // ⌘-click and ⌘⇧-click select like a task row; a plain click
             // opens the deliverable's task page.
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 let modifiers = event.modifiers();
-                if modifiers.secondary() && modifiers.shift {
+                if modifiers.secondary(cx) {
+                    // Selection owns the next keyboard action, even when a
+                    // native preview held the keyboard before this click.
+                    window.focus(&row_focus, cx);
+                }
+                if modifiers.secondary(cx) && modifiers.shift {
                     this.extend_sidebar_multi_selection(
                         sidebar::SidebarSelection::Deliverable(key, deliverable_id),
                         cx,
                     );
-                } else if modifiers.secondary() {
+                } else if modifiers.secondary(cx) {
                     this.toggle_sidebar_multi_selection(
                         sidebar::SidebarSelection::Deliverable(key, deliverable_id),
                         cx,
@@ -6402,11 +6784,15 @@ impl Waku {
                             "deliverable.archive_many",
                             archive_targets.len(),
                         ),
-                        move |_, cx| {
+                        move |window, cx| {
                             let _ = archive_waku.update(cx, |waku, cx| {
-                                for (key, id) in archive_targets.iter().copied() {
-                                    waku.set_deliverable_archived(key, id, true, cx);
-                                }
+                                let tasks = waku.sidebar_multi_selection_targets();
+                                waku.archive_sidebar_targets(
+                                    tasks,
+                                    archive_targets.clone(),
+                                    window,
+                                    cx,
+                                );
                             });
                         },
                     )
@@ -6680,7 +7066,7 @@ impl Waku {
             state
                 .employees
                 .iter()
-                .find(|employee| employee.session_id == session_id && employee.expired)
+                .find(|employee| employee.session_id == session_id && employee.expired())
                 .map(|employee| (*key, !employee.needs_attention))
         });
         let Some((key, needs_attention)) = target else {
@@ -6807,10 +7193,9 @@ impl Waku {
         pinned: bool,
         cx: &mut Context<Self>,
     ) {
-        self.boss_request(
+        self.record_deliverable_intent(
             key,
-            BossOperation::PinDeliverable { id, pinned },
-            BossReply::List,
+            waku_protocol::sidebar_intent::SidebarEdit::DeliverablePin { id, pinned },
             cx,
         );
     }
@@ -6822,10 +7207,9 @@ impl Waku {
         dormant: bool,
         cx: &mut Context<Self>,
     ) {
-        self.boss_request(
+        self.record_deliverable_intent(
             key,
-            BossOperation::SweepDeliverable { id, dormant },
-            BossReply::List,
+            waku_protocol::sidebar_intent::SidebarEdit::DeliverableDormant { id, dormant },
             cx,
         );
     }
@@ -6840,10 +7224,9 @@ impl Waku {
         if archived {
             self.prune_deliverable_multi_selection(key, id);
         }
-        self.boss_request(
+        self.record_deliverable_intent(
             key,
-            BossOperation::ArchiveDeliverable { id, archived },
-            BossReply::List,
+            waku_protocol::sidebar_intent::SidebarEdit::DeliverableArchive { id, archived },
             cx,
         );
     }
@@ -6885,52 +7268,66 @@ impl Waku {
             BossTab::Plans => self.render_boss_plans_section(key, cx),
             BossTab::Deliverables => self.render_boss_deliverables_section(key, cx),
             BossTab::Instructions => self.render_instruction_pins(key, cx),
+            BossTab::Chains => self.render_boss_chains_section(key, cx),
         };
+        let header = self.render_boss_page_header(key, tab, cx);
         div()
             .track_focus(&focus)
             .flex_1()
             .min_h_0()
             .min_w_0()
             .flex()
-            .child(
-                div()
-                    .w(px(220.0))
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .bg(theme.sidebar)
-                    .border_r_1()
-                    .border_color(theme.separator)
-                    .child(self.render_boss_page_header(key, cx))
-                    .child(self.render_boss_section_navigation(key, tab, &theme, cx)),
-            )
+            .flex_col()
+            .child(self.render_header_frame(header, window, cx))
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
                     .min_h_0()
                     .flex()
-                    .flex_col()
-                    .when(
-                        boss_loading_label_visible(self.boss_ui.pending),
-                        |element| {
-                            element.child(
-                                div()
-                                    .px(px(20.0))
-                                    .py(px(4.0))
-                                    .text_size(sp(12.0))
-                                    .text_color(theme.text_tertiary)
-                                    .child(tr!("boss.loading")),
-                            )
-                        },
+                    .child(
+                        div()
+                            .w(px(220.0))
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .bg(theme.sidebar)
+                            .border_r_1()
+                            .border_color(theme.separator)
+                            .child(self.render_boss_section_navigation(key, tab, &theme, cx)),
                     )
-                    .child(content),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .when(
+                                boss_loading_label_visible(self.boss_ui.pending),
+                                |element| {
+                                    element.child(
+                                        div()
+                                            .px(px(20.0))
+                                            .py(px(4.0))
+                                            .text_size(sp(12.0))
+                                            .text_color(theme.text_tertiary)
+                                            .child(tr!("boss.loading")),
+                                    )
+                                },
+                            )
+                            .child(content),
+                    ),
             )
             .into_any_element()
     }
 
-    /// The Boss identity at the top of the Brain navigation sidebar.
-    fn render_boss_page_header(&self, key: DaemonKey, cx: &mut Context<Self>) -> AnyElement {
+    /// The Boss identity in the Brain screen's top bar.
+    fn render_boss_page_header(
+        &self,
+        key: DaemonKey,
+        tab: BossTab,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = Theme::current(cx);
         let state = self.boss_ui.states.get(&key);
         let name = state
@@ -6977,12 +7374,21 @@ impl Waku {
                 .child(name)
                 .into_any_element()
         };
+        let section = match tab {
+            BossTab::Memory => tr!("boss.memory"),
+            BossTab::Personas => tr!("boss.personas"),
+            BossTab::Employees => tr!("boss.history"),
+            BossTab::Plans => tr!("boss.plans"),
+            BossTab::Deliverables => tr!("boss.deliverables"),
+            BossTab::Instructions => tr!("boss.pinned_instructions"),
+            BossTab::Chains => tr!("boss.chains"),
+        };
         div()
+            .h(px(HEADER_HEIGHT))
             .flex()
             .items_center()
             .gap(px(10.0))
             .px(px(16.0))
-            .py(px(12.0))
             .border_b_1()
             .border_color(theme.border)
             .when_some(
@@ -6991,7 +7397,7 @@ impl Waku {
             )
             .child(
                 div()
-                    .flex_1()
+                    .max_w(px(240.0))
                     .min_w_0()
                     .flex()
                     .flex_col()
@@ -7002,6 +7408,13 @@ impl Waku {
                             .text_color(theme.text_tertiary)
                             .child(host),
                     ),
+            )
+            .child(icon("icons/chevron-right.svg", 12.0, theme.text_tertiary))
+            .child(
+                div()
+                    .text_size(sp(13.0))
+                    .text_color(theme.text_secondary)
+                    .child(section),
             )
             .into_any_element()
     }
@@ -7030,6 +7443,7 @@ impl Waku {
                     "boss.deliverables",
                     "icons/file-text.svg",
                 ),
+                (BossTab::Chains, "boss.chains", "icons/link.svg"),
             ]
             .into_iter()
             .map(|(target, label, glyph)| {
@@ -7235,8 +7649,8 @@ impl Waku {
             .map(|(_, name)| name.clone())
             .unwrap_or_else(|| tr!("boss.memory_all_projects"));
         let weak = cx.entity().downgrade();
-        let project_handle = self.menu_handle("boss-memory-project", cx);
-        let project_menu = dropdown_menu(
+        let project_handle = self.project_picker_handle("boss-memory-project", cx);
+        let project_menu = project_dropdown_menu(
             MenuChip::new("boss-memory-project")
                 .icon("icons/folder.svg", theme.text_tertiary)
                 .label(selected_label)
@@ -7245,9 +7659,9 @@ impl Waku {
                 .selected(project_handle.is_open())
                 .max_w(px(200.0))
                 .flex_none(),
-            "boss-memory-project-menu",
             &project_handle,
             MenuAlign::BelowLeft,
+            ProjectPickerVariant::ListFilter,
             move |_| {
                 let mut items = Vec::with_capacity(options.len() + 1);
                 items.push(
@@ -7704,7 +8118,7 @@ impl Waku {
 
         let project_options = self.boss_history_project_options(key);
         let weak = cx.entity().downgrade();
-        let project_handle = self.menu_handle("boss-history-project", cx);
+        let project_handle = self.project_picker_handle("boss-history-project", cx);
         let project_label = project_filter
             .and_then(|id| {
                 project_options
@@ -7720,7 +8134,7 @@ impl Waku {
                     })
             })
             .unwrap_or_else(|| tr!("boss.history_all_projects"));
-        let project_menu = dropdown_menu(
+        let project_menu = project_dropdown_menu(
             MenuChip::new("boss-history-project")
                 .icon("icons/folder.svg", theme.text_tertiary)
                 .label(project_label)
@@ -7729,9 +8143,9 @@ impl Waku {
                 .selected(project_handle.is_open())
                 .max_w(px(180.0))
                 .flex_none(),
-            "boss-history-project-menu",
             &project_handle,
             MenuAlign::BelowLeft,
+            ProjectPickerVariant::ListFilter,
             move |_| {
                 let mut items = Vec::with_capacity(project_options.len() + 1);
                 items.push(
@@ -8373,7 +8787,7 @@ impl Waku {
         theme: &Theme,
     ) -> ((String, Hsla), (&'static str, bool)) {
         use waku_protocol::boss::EmployeeLifecycle;
-        if employee.workspace_transition && !employee.expired {
+        if employee.workspace_transition && !employee.expired() {
             return (
                 (tr!("boss.status_switching_workspace"), theme.text_secondary),
                 ("icons/loader-circle.svg", true),
@@ -10239,6 +10653,442 @@ impl Waku {
             .into_any_element()
     }
 
+    // ── Chains ───────────────────────────────────────────────────────────
+
+    /// The Chains section — every durable employee chain on this host with
+    /// its lifecycle and pause reason in the list, and the detail pane the
+    /// human-only approval flow needs: each required gate records an
+    /// explicit approve/reject here, then the owner controls (resume,
+    /// retry, cancel) carry the paused chain onward.
+    fn render_boss_chains_section(&mut self, key: DaemonKey, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::current(cx);
+        let visible: Vec<Uuid> = self
+            .boss_ui
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                BossItem::Chain(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let selected = self
+            .boss_ui
+            .chains_selected
+            .get(&key)
+            .copied()
+            .filter(|id| visible.contains(id))
+            .or_else(|| visible.first().copied());
+        if let Some(id) = selected {
+            self.boss_ui.chains_selected.insert(key, id);
+        }
+        let list_column = div()
+            .w(px(300.0))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .border_r_1()
+            .border_color(theme.separator)
+            .child(if self.boss_ui.rows.is_empty() {
+                div()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .text_size(sp(12.5))
+                    .text_color(theme.text_tertiary)
+                    .child(tr!("boss.chains_empty"))
+                    .into_any_element()
+            } else {
+                self.boss_item_list(cx).into_any_element()
+            });
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .child(list_column)
+            .child(self.render_boss_chain_detail(key, selected, cx))
+            .into_any_element()
+    }
+
+    /// A chain list row — the outcome it serves, plus lifecycle and the
+    /// pause reason that tells the human what it is waiting on.
+    fn render_boss_chain_row(
+        &self,
+        key: DaemonKey,
+        chain_id: Uuid,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::current(cx);
+        let Some(state) = self.boss_ui.states.get(&key) else {
+            return div().into_any_element();
+        };
+        let Some(chain) = state.chains.iter().find(|chain| chain.id == chain_id) else {
+            return div().into_any_element();
+        };
+        let title = state
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.id == chain.request.outcome_id)
+            .map(|outcome| outcome.outcome.clone())
+            .unwrap_or_else(|| tr!("boss.chain_untitled"));
+        let status = chain_status_label(chain.status);
+        let detail = match &chain.reason {
+            Some(reason) if !reason.trim().is_empty() => format!("{status} · {reason}"),
+            _ => status,
+        };
+        let selected = self.boss_ui.chains_selected.get(&key) == Some(&chain_id);
+        div()
+            .id(SharedString::from(format!("boss-chain-{chain_id}")))
+            .tab_index(0)
+            .h(px(42.0))
+            .w_full()
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .cursor_pointer()
+            .when(selected, |row| row.bg(theme.overlay))
+            .hover(|style| style.bg(theme.overlay))
+            .focus_visible(|style| style.bg(theme.focus_highlight()))
+            .on_activation(cx, move |this, _, cx| {
+                this.boss_ui.chains_selected.insert(key, chain_id);
+                cx.notify();
+            })
+            .child(icon("icons/link.svg", 15.0, theme.text_secondary))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .flex_1()
+                    .child(div().truncate().text_color(theme.text).child(title))
+                    .child(
+                        div()
+                            .text_size(sp(11.0))
+                            .text_color(theme.text_tertiary)
+                            .truncate()
+                            .child(detail),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Every chain mutation goes through the shared contract — the daemon
+    /// keeps the human-only approval gate and owner controls authoritative.
+    fn boss_chain_operation(
+        &mut self,
+        key: DaemonKey,
+        action: ChainOperation,
+        cx: &mut Context<Self>,
+    ) {
+        self.boss_request(key, BossOperation::Chain { action }, BossReply::List, cx);
+    }
+
+    /// The chain detail — status and reason up top, then the controls the
+    /// daemon accepts for this exact state, the current step's approval
+    /// gates, and the step list. Approval decisions and controls send the
+    /// revision the detail was rendered from; a stale write rejects with a
+    /// toast and the next state refresh re-arms the buttons.
+    fn render_boss_chain_detail(
+        &mut self,
+        key: DaemonKey,
+        selected: Option<Uuid>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::current(cx);
+        let Some(chain_id) = selected else {
+            return boss_detail_placeholder(&theme, "icons/link.svg", tr!("boss.chain_select"));
+        };
+        let Some((chain, outcome)) = self.boss_ui.states.get(&key).and_then(|state| {
+            state
+                .chains
+                .iter()
+                .find(|chain| chain.id == chain_id)
+                .map(|chain| {
+                    (
+                        chain.clone(),
+                        state
+                            .outcomes
+                            .iter()
+                            .find(|outcome| outcome.id == chain.request.outcome_id)
+                            .map(|outcome| outcome.outcome.clone()),
+                    )
+                })
+        }) else {
+            return boss_detail_placeholder(&theme, "icons/link.svg", tr!("boss.chain_select"));
+        };
+        let revision = chain.revision;
+        let title = outcome.unwrap_or_else(|| tr!("boss.chain_untitled"));
+        let controls = chain_controls(&chain);
+        let mut control_button = |id: &str, label: String, control: ChainControl| {
+            boss_button(SharedString::from(id.to_owned()), label.clone(), &theme)
+                .child(label)
+                .on_activation(cx, move |this, _, cx| {
+                    this.boss_chain_operation(
+                        key,
+                        ChainOperation::Control {
+                            chain_id,
+                            expected_revision: revision,
+                            control,
+                            source_revision: None,
+                        },
+                        cx,
+                    );
+                })
+        };
+        let mut header = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(16.0))
+            .py(px(10.0))
+            .border_b_1()
+            .border_color(theme.separator)
+            .child(icon("icons/link.svg", 14.0, theme.text_secondary))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(sp(13.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(sp(11.5))
+                            .text_color(theme.text_tertiary)
+                            .child(format!(
+                                "{} · {}",
+                                chain_status_label(chain.status),
+                                tr!("boss.chain_revision", revision = chain.revision)
+                            )),
+                    ),
+            );
+        if controls.pause {
+            header = header.child(control_button(
+                "boss-chain-pause",
+                tr!("boss.chain_pause"),
+                ChainControl::Pause,
+            ));
+        }
+        if controls.resume {
+            header = header.child(control_button(
+                "boss-chain-resume",
+                tr!("boss.chain_resume"),
+                ChainControl::Resume,
+            ));
+        }
+        if controls.retry {
+            header = header.child(control_button(
+                "boss-chain-retry",
+                tr!("boss.chain_retry"),
+                ChainControl::Retry,
+            ));
+        }
+        if controls.accept {
+            header = header.child(control_button(
+                "boss-chain-accept",
+                tr!("boss.chain_accept"),
+                ChainControl::Accept,
+            ));
+        }
+        if controls.cancel {
+            header = header.child(control_button(
+                "boss-chain-cancel",
+                tr!("boss.chain_cancel"),
+                ChainControl::Cancel,
+            ));
+        }
+        let mut body = div()
+            .id("boss-chain-detail-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col();
+        if let Some(reason) = chain
+            .reason
+            .as_ref()
+            .filter(|reason| !reason.trim().is_empty())
+        {
+            body = body.child(
+                div()
+                    .flex_none()
+                    .px(px(16.0))
+                    .py(px(10.0))
+                    .border_b_1()
+                    .border_color(theme.separator)
+                    .text_size(sp(12.5))
+                    .text_color(theme.text_secondary)
+                    .child(reason.clone()),
+            );
+        }
+        let step = &chain.steps[chain.current_step];
+        if !step.definition.required_approvals.is_empty() {
+            let gate_version = step
+                .attempts
+                .last()
+                .map_or(chain.definition_version, |attempt| {
+                    attempt.definition_version
+                });
+            let paused = chain.status == ChainStatus::Paused;
+            let mut gates = div()
+                .flex_none()
+                .px(px(16.0))
+                .py(px(10.0))
+                .border_b_1()
+                .border_color(theme.separator)
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(boss_section_label(&theme, tr!("boss.chain_gates"), true));
+            for gate in &step.definition.required_approvals {
+                let decision = chain_gate_decision(step, gate, gate_version);
+                let chip = match decision {
+                    Some(true) => tr!("boss.chain_gate_approved"),
+                    Some(false) => tr!("boss.chain_gate_rejected"),
+                    None => tr!("boss.chain_gate_pending"),
+                };
+                let mut row = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(sp(12.5))
+                            .text_color(theme.text)
+                            .child(gate.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(sp(11.5))
+                            .text_color(theme.text_tertiary)
+                            .child(chip),
+                    );
+                if paused && decision != Some(true) {
+                    let gate_name = gate.clone();
+                    row = row.child(
+                        boss_button(
+                            SharedString::from(format!("boss-chain-approve-{gate}")),
+                            tr!("boss.chain_approve"),
+                            &theme,
+                        )
+                        .child(tr!("boss.chain_approve"))
+                        .on_activation(cx, move |this, _, cx| {
+                            this.boss_chain_operation(
+                                key,
+                                ChainOperation::Approve {
+                                    chain_id,
+                                    expected_revision: revision,
+                                    gate: gate_name.clone(),
+                                    approved: true,
+                                },
+                                cx,
+                            );
+                        }),
+                    );
+                }
+                if paused && decision != Some(false) {
+                    let gate_name = gate.clone();
+                    row = row.child(
+                        boss_button(
+                            SharedString::from(format!("boss-chain-reject-{gate}")),
+                            tr!("boss.chain_reject"),
+                            &theme,
+                        )
+                        .child(tr!("boss.chain_reject"))
+                        .on_activation(cx, move |this, _, cx| {
+                            this.boss_chain_operation(
+                                key,
+                                ChainOperation::Approve {
+                                    chain_id,
+                                    expected_revision: revision,
+                                    gate: gate_name.clone(),
+                                    approved: false,
+                                },
+                                cx,
+                            );
+                        }),
+                    );
+                }
+                gates = gates.child(row);
+            }
+            body = body.child(gates);
+        }
+        let mut steps = div()
+            .flex_none()
+            .px(px(16.0))
+            .py(px(10.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(boss_section_label(&theme, tr!("boss.chain_steps"), true));
+        for (index, step) in chain.steps.iter().enumerate() {
+            let current = index == chain.current_step;
+            let mut label = div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(sp(11.5))
+                        .text_color(theme.text_tertiary)
+                        .w(px(18.0))
+                        .child(format!("{}", index + 1)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(sp(12.5))
+                        .text_color(theme.text)
+                        .child(step.definition.title.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(sp(11.5))
+                        .text_color(theme.text_tertiary)
+                        .child(step_status_label(step.status)),
+                );
+            if current {
+                label = label.child(
+                    div()
+                        .flex_none()
+                        .text_size(sp(11.5))
+                        .text_color(theme.text_secondary)
+                        .child(tr!("boss.chain_current")),
+                );
+            }
+            steps = steps.child(label);
+        }
+        body = body.child(steps);
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(body)
+            .into_any_element()
+    }
+
     /// A library deliverable row — the sidebar row's name/type/age/unread
     /// cues at task-row density, opening the same preview page on click.
     /// Remote records keep their host in the detail line and offer no
@@ -10512,6 +11362,7 @@ impl Waku {
             BossItem::InstructionPin { id, .. } => self.render_instruction_pin_row(key, id, cx),
             BossItem::Employee(id) => self.render_boss_employee_page_row(id, key, cx),
             BossItem::Deliverable(id) => self.render_boss_deliverable_row(key, id, cx),
+            BossItem::Chain(id) => self.render_boss_chain_row(key, id, cx),
             BossItem::HistoryHit(index) => self.render_boss_history_hit(key, index, cx),
             BossItem::HistoryFooter => self.render_boss_history_footer(key, cx),
             BossItem::MemoryRecord(index) => self.render_boss_memory_record(key, index, cx),
@@ -10719,6 +11570,7 @@ impl Waku {
         let notes = self.render_memory_record_notes(&record_ref, cx);
         let long_text = record.text.len() > MEMORY_EXPAND_CHARS
             || record.text.lines().nth(MEMORY_EXPAND_LINES).is_some();
+        let clamped = long_text && !expanded;
         let mut row = div()
             .id(SharedString::from(format!("boss-memory-{record_key}")))
             .tab_index(0)
@@ -10754,6 +11606,7 @@ impl Waku {
             )
             .child(
                 div()
+                    .relative()
                     .pt(px(4.0))
                     .text_size(sp(13.0))
                     .line_height(sp(19.0))
@@ -10762,7 +11615,22 @@ impl Waku {
                             .max_h(px(MEMORY_EXPAND_LINES as f32 * 19.0))
                             .overflow_hidden()
                     })
-                    .children(document),
+                    .children(document)
+                    .when(clamped, |element| {
+                        element.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .w_full()
+                                .h(px(28.0))
+                                .bg(linear_gradient(
+                                    180.0,
+                                    linear_color_stop(theme.surface.opacity(0.0), 0.0),
+                                    linear_color_stop(theme.surface, 1.0),
+                                )),
+                        )
+                    }),
             )
             .children(notes);
         if long_text {
@@ -11181,6 +12049,77 @@ fn boss_loading_label_visible(pending: bool) -> bool {
     pending
 }
 
+/// The owner controls a chain accepts from its current lifecycle — the same
+/// transitions the reducer enforces, derived here so the detail pane only
+/// offers what cannot reject on arrival.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ChainControls {
+    pause: bool,
+    resume: bool,
+    retry: bool,
+    cancel: bool,
+    accept: bool,
+}
+
+fn chain_controls(chain: &EmployeeChain) -> ChainControls {
+    if matches!(
+        chain.status,
+        ChainStatus::Completed | ChainStatus::Cancelled
+    ) {
+        return ChainControls::default();
+    }
+    let paused = chain.status == ChainStatus::Paused;
+    let attempt = chain.steps[chain.current_step].attempts.last();
+    // The reducer's released check: a bound employee must report both
+    // halves released before resume/retry/accept may run.
+    let released = attempt.is_none_or(|attempt| {
+        attempt.employee_id.is_none() || (attempt.execution_released && attempt.workspace_released)
+    });
+    ChainControls {
+        pause: !matches!(
+            chain.status,
+            ChainStatus::Paused | ChainStatus::Pausing | ChainStatus::Cancelling
+        ),
+        resume: paused && released,
+        retry: paused && released && attempt.is_some(),
+        cancel: true,
+        accept: paused
+            && attempt.is_some_and(|attempt| attempt.sealed.is_some() && !attempt.handoff_accepted),
+    }
+}
+
+/// The latest recorded decision on one approval gate at the live attempt's
+/// definition version — `gate_reason`'s read, mirrored so the detail shows
+/// exactly what the daemon will evaluate on resume.
+fn chain_gate_decision(step: &ChainStep, gate: &str, definition_version: u64) -> Option<bool> {
+    step.approvals
+        .iter()
+        .rev()
+        .find(|approval| approval.gate == gate && approval.definition_version == definition_version)
+        .map(|approval| approval.approved)
+}
+
+fn chain_status_label(status: ChainStatus) -> String {
+    match status {
+        ChainStatus::Paused => tr!("boss.chain_status_paused"),
+        ChainStatus::Pausing => tr!("boss.chain_status_pausing"),
+        ChainStatus::Cancelling => tr!("boss.chain_status_cancelling"),
+        ChainStatus::Cancelled => tr!("boss.chain_status_cancelled"),
+        ChainStatus::Completed => tr!("boss.chain_status_completed"),
+        _ => tr!("boss.chain_status_active"),
+    }
+}
+
+fn step_status_label(status: StepStatus) -> String {
+    match status {
+        StepStatus::NotStarted => tr!("boss.chain_step_pending"),
+        StepStatus::Succeeded => tr!("boss.chain_step_succeeded"),
+        StepStatus::Failed => tr!("boss.chain_step_failed"),
+        StepStatus::Cancelled => tr!("boss.chain_step_cancelled"),
+        _ => tr!("boss.chain_step_active"),
+    }
+}
+
 /// An `Open` reply lands on whatever surface the user had when the request
 /// went out. If they have since navigated — a project-switcher commit, a
 /// sidebar click — the open's intent is stale and the reply must not
@@ -11206,13 +12145,7 @@ fn boss_queue_ranks(state: &BossState) -> HashMap<Uuid, usize> {
         .iter()
         .filter(|employee| employee.lifecycle() == waku_protocol::boss::EmployeeLifecycle::Queued)
         .collect();
-    queued.sort_by_key(|employee| {
-        employee
-            .ticket
-            .as_ref()
-            .map(|ticket| ticket.sequence)
-            .unwrap_or(u64::MAX)
-    });
+    queued.sort_by(|left, right| left.admission_order(right));
     queued
         .iter()
         .enumerate()
@@ -11241,7 +12174,7 @@ fn boss_queue_root(state: &BossState, employee: &BossEmployee) -> Uuid {
 
 /// The employee's 1-based position inside its own queue root and the root's
 /// queued count — the card's "Position N of M". Mirrors the daemon's
-/// `queue_position`: sequence order within the group, `None` when the
+/// `queue_position`: admission order within the group, `None` when the
 /// employee is not waiting.
 fn boss_queue_position(state: &BossState, session_id: Uuid) -> Option<(usize, usize)> {
     let employee = state
@@ -11252,7 +12185,7 @@ fn boss_queue_position(state: &BossState, session_id: Uuid) -> Option<(usize, us
         return None;
     }
     let root = boss_queue_root(state, employee);
-    let sequence = employee.ticket.as_ref()?.sequence;
+    employee.ticket.as_ref()?;
     let mut position = 0;
     let mut total = 0;
     for entry in &state.employees {
@@ -11260,11 +12193,7 @@ fn boss_queue_position(state: &BossState, session_id: Uuid) -> Option<(usize, us
             && boss_queue_root(state, entry) == root
         {
             total += 1;
-            if entry
-                .ticket
-                .as_ref()
-                .is_some_and(|ticket| ticket.sequence <= sequence)
-            {
+            if entry.admission_order(employee) != std::cmp::Ordering::Greater {
                 position += 1;
             }
         }
@@ -11755,13 +12684,17 @@ fn boss_sidebar_detail_line(
         .when_some(trailing_detail, |row, detail| row.child(detail))
 }
 
-fn employee_sidebar_details(session: Option<&AgentSession>, now: u64) -> (bool, Option<String>) {
+fn employee_sidebar_details(
+    session: Option<&AgentSession>,
+    now: u64,
+    absolute_date: bool,
+) -> (bool, Option<String>) {
     let Some(session) = session else {
         return (false, None);
     };
     (
         session.workspace.is_worktree(),
-        sidebar::session_time_label(session, now),
+        sidebar::session_time_label(session, now, absolute_date),
     )
 }
 
@@ -12151,16 +13084,23 @@ mod tests {
         employee.last_reply_at = Some(880);
 
         assert_eq!(
-            employee_sidebar_details(Some(&employee), now),
+            employee_sidebar_details(Some(&employee), now, false),
             (true, Some(sidebar::format_time_ago(120)))
         );
 
         employee.workspace = SessionWorkspace::Local;
         assert_eq!(
-            employee_sidebar_details(Some(&employee), now),
+            employee_sidebar_details(Some(&employee), now, false),
             (false, Some(sidebar::format_time_ago(120)))
         );
-        assert_eq!(employee_sidebar_details(None, now), (false, None));
+        assert_eq!(
+            employee_sidebar_details(Some(&employee), now, true),
+            (
+                false,
+                Some(sidebar::sidebar_short_date(880, now))
+            )
+        );
+        assert_eq!(employee_sidebar_details(None, now, false), (false, None));
     }
 
     #[test]
@@ -12185,6 +13125,9 @@ mod tests {
 
     fn deliverable_state(updated_at: u64, viewed_at: Option<u64>) -> BossState {
         BossState {
+            counsel: Default::default(),
+            require_verified_employees: true,
+            employee_prompt_controls: Default::default(),
             identity: BossIdentity {
                 id: Uuid::new_v4(),
                 name: "Boss".into(),
@@ -12200,7 +13143,7 @@ mod tests {
             rotation: None,
             personas: Vec::new(),
             employees: Vec::new(),
-            retired_employees: Vec::new(),
+            retired_employees: Default::default(),
             deliverables: vec![BossDeliverable {
                 id: Uuid::nil(),
                 name: "report.md".into(),
@@ -12219,6 +13162,7 @@ mod tests {
             planning: Vec::new(),
             outcomes: Vec::new(),
             instruction_pins: Vec::new(),
+            completion_reports: Vec::new(),
             resource_policy: BossResourcePolicy::default(),
             next_sequence: 0,
             next_event_id: 0,
@@ -12464,7 +13408,6 @@ mod tests {
             permissions: PersonaPermissions::default(),
             boss_authority: false,
             pinned_files: Vec::new(),
-            expired: false,
             workspace_transition: false,
             expired_at: None,
             needs_attention: false,
@@ -12472,7 +13415,7 @@ mod tests {
             blocker: None,
             cancelled: false,
             expiry: None,
-            state: waku_protocol::boss::EmployeeLifecycle::Working,
+            state: waku_protocol::boss::EmployeeLifecycle::Working.into(),
             ticket: None,
             queued_at: None,
             request_id: None,
@@ -12489,7 +13432,7 @@ mod tests {
         employee.needs_attention = true;
         assert!(!employee_attention_is_unread(&employee));
 
-        employee.expired = true;
+        employee.state = waku_protocol::boss::EmployeeLifecycle::Expired.into();
         employee.expired_at = Some(100);
         assert!(employee_attention_is_unread(&employee));
         employee.attention_viewed_at = Some(99);
@@ -12501,9 +13444,9 @@ mod tests {
         // employee's old expiry has not changed.
         employee.attention_viewed_at = None;
         assert!(employee_attention_is_unread(&employee));
-        employee.expired = false;
+        employee.state = waku_protocol::boss::EmployeeLifecycle::Working.into();
         assert!(!employee_attention_is_unread(&employee));
-        employee.expired = true;
+        employee.state = waku_protocol::boss::EmployeeLifecycle::Expired.into();
         employee.needs_attention = false;
         assert!(!employee_attention_is_unread(&employee));
     }
@@ -12511,7 +13454,7 @@ mod tests {
     #[test]
     fn employees_keep_active_order_and_sort_idle_by_latest_completion() {
         let mut queued = boss_employee(Some(300));
-        queued.state = waku_protocol::boss::EmployeeLifecycle::Queued;
+        queued.state = waku_protocol::boss::EmployeeLifecycle::Queued.into();
         let working = boss_employee(Some(200));
 
         let mut created_later = boss_employee(Some(900));
@@ -12660,8 +13603,7 @@ mod tests {
 
         // Resume makes the employee active; finishing a newer turn moves it
         // back to the idle head using the new turn's completion timestamp.
-        finished.expired = false;
-        finished.state = waku_protocol::boss::EmployeeLifecycle::Working;
+        finished.state = waku_protocol::boss::EmployeeLifecycle::Working.into();
         assert_eq!(
             sorted_ids(&finished, &peer, &session, &peer_session),
             vec![finished.session_id, peer.session_id]
@@ -12860,11 +13802,14 @@ mod tests {
         blocked_by: Vec<waku_protocol::boss::AdmissionBlocker>,
     ) -> waku_protocol::boss::SummonTicket {
         waku_protocol::boss::SummonTicket {
+            require_verification: false,
+            checks: Vec::new(),
             sequence,
             generation: 1,
             provider: ProviderKind::Codex,
             model: "swe-2".into(),
             reasoning_effort: None,
+            service_tier: None,
             prompt: "do it".into(),
             project: "/tmp".into(),
             workspace: None,
@@ -12875,7 +13820,9 @@ mod tests {
             human_interaction: false,
             force_start: false,
             composer_receipts: Vec::new(),
+            assistant_prompt: None,
             pending_prompts: Vec::new(),
+            transferred_prompt_ids: Vec::new(),
             group_id: None,
             priority: None,
             outcome_id: None,
@@ -12918,7 +13865,6 @@ mod tests {
             permissions: PersonaPermissions::default(),
             boss_authority: false,
             pinned_files: Vec::new(),
-            expired: lifecycle == waku_protocol::boss::EmployeeLifecycle::Expired,
             workspace_transition: false,
             expired_at: None,
             needs_attention: false,
@@ -12926,7 +13872,7 @@ mod tests {
             blocker: None,
             cancelled: false,
             expiry: None,
-            state: lifecycle,
+            state: lifecycle.into(),
             ticket,
             queued_at: (lifecycle == waku_protocol::boss::EmployeeLifecycle::Queued).then_some(1),
             request_id: None,
@@ -12995,39 +13941,54 @@ mod tests {
         let mut task = outcome(1);
         task.assignments
             .push(settled_row(9, AssignmentVerdict::Failed, false));
-        assert!(boss_outcome_attention(&task, &[]));
+        assert_eq!(
+            boss_outcome_attention(&task, &[], &[]),
+            (true, Some(10)),
+            "the settle stamp is the evidence's own time"
+        );
 
         // A flagged blocker reads as failed evidence the same way.
         task.assignments[0].settled.as_mut().unwrap().verdict = AssignmentVerdict::Finished;
         task.assignments[0].settled.as_mut().unwrap().blocked = true;
-        assert!(boss_outcome_attention(&task, &[]));
+        assert!(boss_outcome_attention(&task, &[], &[]).0);
 
         // Clean finishes and deliberate cancels leave nothing owed.
         task.assignments[0].settled.as_mut().unwrap().blocked = false;
-        assert!(!boss_outcome_attention(&task, &[]));
+        assert!(!boss_outcome_attention(&task, &[], &[]).0);
         task.assignments[0].settled.as_mut().unwrap().verdict = AssignmentVerdict::Cancelled;
-        assert!(!boss_outcome_attention(&task, &[]));
+        assert!(!boss_outcome_attention(&task, &[], &[]).0);
         task.assignments[0].settled.as_mut().unwrap().verdict = AssignmentVerdict::Superseded;
-        assert!(!boss_outcome_attention(&task, &[]));
+        assert!(!boss_outcome_attention(&task, &[], &[]).0);
 
         // A rostered member's clean record answers for its own settled
         // failure — the durable row defers to it.
-        let member = BossOutcomeMember {
+        let mut member = BossOutcomeMember {
             employee: employee(9, EmployeeLifecycle::Expired, None),
             queue_rank: None,
         };
+        member.employee.assignment = Some(waku_protocol::boss::Assignment {
+            outcome_id: task.id,
+            after_success: String::new(),
+            finishes_outcome: false,
+            prerequisites: Vec::new(),
+        });
         task.assignments[0].settled.as_mut().unwrap().verdict = AssignmentVerdict::Failed;
-        assert!(!boss_outcome_attention(&task, &[member.clone()]));
+        assert!(!boss_outcome_attention(&task, &[member.clone()], &[]).0);
 
         // The same member's unresolved record flags the outcome itself.
         let mut failed_member = member;
         failed_member.employee.expiry = Some(waku_protocol::boss::EmployeeExpiry {
+            completion_report_id: None,
             cause: waku_protocol::boss::ExpiryCause::Failed,
             resumable: true,
             parked_prompts: 0,
             pending_question: None,
         });
-        assert!(boss_outcome_attention(&task, &[failed_member]));
+        assert_eq!(
+            boss_outcome_attention(&task, &[failed_member], &[]),
+            (true, None),
+            "a member with no expiry stamp is undated evidence"
+        );
 
         // An open completion conflict flags the outcome on its own.
         let mut conflicted = outcome(2);
@@ -13037,7 +13998,71 @@ mod tests {
             reason: "handoff still pending".into(),
             at: 10,
         });
-        assert!(boss_outcome_attention(&conflicted, &[]));
+        assert!(boss_outcome_attention(&conflicted, &[], &[]).0);
+    }
+
+    /// A paused chain's unhandled exception counts toward its outcome's
+    /// attention with the exception's own stamp — the same stalled work
+    /// the reminder scan surfaces. A handled exception, an owner's hold
+    /// without one, and live or terminal chains leave the outcome to its
+    /// own evidence.
+    #[test]
+    fn outcome_attention_counts_paused_chain_exceptions() {
+        let task = outcome(1);
+        let mut chain = test_chain(ChainStatus::Paused);
+        chain.request.outcome_id = task.id;
+        chain.attention = Some(waku_protocol::chains::ChainAttention {
+            id: Uuid::new_v4(),
+            reason: "gate failed".into(),
+            raised_at: Some(42),
+            handled_at: None,
+        });
+        assert_eq!(
+            boss_outcome_attention(&task, &[], std::slice::from_ref(&chain)),
+            (true, Some(42))
+        );
+
+        // A handled exception reads like the wait the pause itself is;
+        // an owner hold carries no exception at all.
+        chain.attention.as_mut().unwrap().handled_at = Some(50);
+        assert_eq!(
+            boss_outcome_attention(&task, &[], std::slice::from_ref(&chain)),
+            (false, None)
+        );
+        chain.attention = None;
+        assert_eq!(
+            boss_outcome_attention(&task, &[], std::slice::from_ref(&chain)),
+            (false, None)
+        );
+
+        // Live and terminal chains own or close their work — a stall
+        // reads only while the chain is paused.
+        for status in [ChainStatus::Working, ChainStatus::Completed] {
+            let mut live = chain.clone();
+            live.status = status;
+            live.attention = Some(waku_protocol::chains::ChainAttention {
+                id: Uuid::new_v4(),
+                reason: "gate failed".into(),
+                raised_at: Some(42),
+                handled_at: None,
+            });
+            assert_eq!(
+                boss_outcome_attention(&task, &[], &[live]),
+                (false, None)
+            );
+        }
+
+        // A chain bound to another outcome never lands here.
+        let mut other = chain.clone();
+        other.status = ChainStatus::Paused;
+        other.request.outcome_id = Uuid::new_v4();
+        other.attention = Some(waku_protocol::chains::ChainAttention {
+            id: Uuid::new_v4(),
+            reason: "gate failed".into(),
+            raised_at: Some(42),
+            handled_at: None,
+        });
+        assert_eq!(boss_outcome_attention(&task, &[], &[other]), (false, None));
     }
 
     #[test]
@@ -13102,6 +14127,20 @@ mod tests {
             false,
             false
         ));
+    }
+
+    #[test]
+    fn counsel_in_the_boss_project_uses_its_own_transcript() {
+        let mut state = boss_state_for_queue_test();
+        let boss = Uuid::new_v4();
+        let counsel = Uuid::new_v4();
+        state.session_id = Some(boss);
+        state.counsel.session_id = Some(counsel);
+        let project = Some(state.identity.id);
+
+        assert!(is_boss_chat_surface(&state, boss, project));
+        assert!(is_boss_chat_surface(&state, Uuid::new_v4(), project));
+        assert!(!is_boss_chat_surface(&state, counsel, project));
     }
 
     #[test]
@@ -13687,6 +14726,62 @@ mod tests {
     }
 
     #[test]
+    fn rotation_poisoned_back_entries_report_dead() {
+        // `/clear`'s landing can record the retired chat while its swap is
+        // still mid-flight. Once the successor is on screen that entry only
+        // resolves back to the same surface — it is dead, and so is an
+        // entry whose session left the catalog entirely.
+        let project = Uuid::new_v4();
+        let old = Uuid::new_v4();
+        let next = Uuid::new_v4();
+        let sessions = vec![
+            boss_chat_session(project, old, true),
+            boss_chat_session(project, next, false),
+        ];
+        let identities = HashSet::from([project]);
+        assert!(dead_navigation_task_entry(
+            &sessions,
+            &identities,
+            &HashMap::new(),
+            old,
+            Some(next)
+        ));
+        // The same entry is a real hop from anywhere else — Back still
+        // lands on the live replacement.
+        assert!(!dead_navigation_task_entry(
+            &sessions,
+            &identities,
+            &HashMap::new(),
+            old,
+            Some(Uuid::new_v4())
+        ));
+        // A session the catalog dropped wedges the activation lookup
+        // outright — the entry must be skipped too.
+        assert!(dead_navigation_task_entry(
+            &sessions,
+            &identities,
+            &HashMap::new(),
+            Uuid::new_v4(),
+            None
+        ));
+        // The live chat, unrotated ids, and pages keep their entries.
+        assert!(!dead_navigation_task_entry(
+            &sessions,
+            &identities,
+            &HashMap::new(),
+            next,
+            Some(Uuid::new_v4())
+        ));
+        assert!(!dead_navigation_task_entry(
+            &sessions,
+            &identities,
+            &HashMap::new(),
+            next,
+            None
+        ));
+    }
+
+    #[test]
     fn rotation_retargeting_never_touches_employee_sessions_or_live_chats() {
         let project = Uuid::new_v4();
         let employee_project = Uuid::new_v4();
@@ -13728,7 +14823,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_boss_open_activates_the_live_chat() {
+    fn cataloged_boss_open_activates_the_live_chat() {
         let project = Uuid::new_v4();
         let old = Uuid::new_v4();
         let next = Uuid::new_v4();
@@ -13736,7 +14831,7 @@ mod tests {
         // A live pointer activates straight from the client's copy.
         let sessions = vec![boss_chat_session(project, old, false)];
         assert_eq!(
-            pending_boss_open_session(&sessions, &identities, &HashMap::new(), Some(old))
+            cataloged_boss_open_session(&sessions, &identities, &HashMap::new(), Some(old))
                 .map(|session| session.id),
             Some(old)
         );
@@ -13747,14 +14842,14 @@ mod tests {
             boss_chat_session(project, next, false),
         ];
         assert_eq!(
-            pending_boss_open_session(&sessions, &identities, &HashMap::new(), Some(old))
+            cataloged_boss_open_session(&sessions, &identities, &HashMap::new(), Some(old))
                 .map(|session| session.id),
             Some(next)
         );
     }
 
     #[test]
-    fn pending_boss_open_parks_on_a_stale_pointer() {
+    fn cataloged_boss_open_rejects_a_stale_pointer() {
         let project = Uuid::new_v4();
         let old = Uuid::new_v4();
         let next = Uuid::new_v4();
@@ -13763,12 +14858,13 @@ mod tests {
         // pointer — activating it would land the click on the archive.
         let sessions = vec![boss_chat_session(project, old, true)];
         assert!(
-            pending_boss_open_session(&sessions, &identities, &HashMap::new(), Some(old)).is_none()
+            cataloged_boss_open_session(&sessions, &identities, &HashMap::new(), Some(old))
+                .is_none()
         );
         // A recorded swap alone cannot make the retired pointer safe: the
         // replacement's row must be in the catalog first.
         assert!(
-            pending_boss_open_session(
+            cataloged_boss_open_session(
                 &sessions,
                 &identities,
                 &HashMap::from([(old, next)]),
@@ -13779,10 +14875,10 @@ mod tests {
         // A pointer naming a session the catalog has not received — and no
         // pointer at all — park the same way.
         assert!(
-            pending_boss_open_session(&sessions, &identities, &HashMap::new(), Some(next))
+            cataloged_boss_open_session(&sessions, &identities, &HashMap::new(), Some(next))
                 .is_none()
         );
-        assert!(pending_boss_open_session(&sessions, &identities, &HashMap::new(), None).is_none());
+        assert!(cataloged_boss_open_session(&sessions, &identities, &HashMap::new(), None).is_none());
     }
 
     #[test]
@@ -13852,6 +14948,9 @@ mod tests {
 
     fn boss_state_for_queue_test() -> BossState {
         BossState {
+            counsel: Default::default(),
+            require_verified_employees: true,
+            employee_prompt_controls: Default::default(),
             identity: BossIdentity {
                 id: Uuid::from_u128(u128::MAX - 2),
                 name: "Boss".into(),
@@ -13867,12 +14966,13 @@ mod tests {
             rotation: None,
             personas: Vec::new(),
             employees: Vec::new(),
-            retired_employees: Vec::new(),
+            retired_employees: Default::default(),
             deliverables: Vec::new(),
             goals_viewed_at: None,
             planning: Vec::new(),
             outcomes: Vec::new(),
             instruction_pins: Vec::new(),
+            completion_reports: Vec::new(),
             resource_policy: waku_protocol::boss::BossResourcePolicy::default(),
             next_sequence: 0,
             next_event_id: 0,
@@ -14293,5 +15393,155 @@ mod tests {
         assert!(document.contains("- **Inherited — Employee**"));
         assert!(document.contains("- **Shipped — Researcher**"));
         assert!(!document.contains("**Custom**"));
+    }
+
+    fn chain_attempt() -> waku_protocol::chains::ChainAttempt {
+        waku_protocol::chains::ChainAttempt {
+            id: Uuid::new_v4(),
+            dispatch_id: Uuid::new_v4(),
+            definition_version: 1,
+            employee_id: None,
+            status: StepStatus::Waiting,
+            starting_revision: None,
+            workspace: None,
+            execution_released: false,
+            workspace_released: false,
+            provisional_result: None,
+            terminal: None,
+            sealed: None,
+            handoff_accepted: false,
+            reconciled_retry_revision: None,
+            retry_workspace_lineage: None,
+            created_at: 0,
+        }
+    }
+
+    fn test_chain(status: ChainStatus) -> EmployeeChain {
+        let step = ChainStep {
+            project_metadata: None,
+            definition: waku_protocol::chains::ChainStepDefinition {
+                purpose: None,
+                title: "step".into(),
+                prompt: "work".into(),
+                project_id: Uuid::new_v4(),
+                project: None,
+                persona_id: None,
+                provider: ProviderKind::Codex,
+                model: "gpt-5".into(),
+                reasoning_effort: None,
+                service_tier: None,
+                permissions: PersonaPermissions::default(),
+                resources: Default::default(),
+                workspace: Default::default(),
+                base_revision: None,
+                boundary: waku_protocol::chains::HandoffBoundary::ArtifactsReady,
+                required_checks: Vec::new(),
+                required_artifacts: Vec::new(),
+                required_approvals: Vec::new(),
+                max_retries: 0,
+                plan_id: None,
+                item_id: None,
+                successor_brief: String::new(),
+            },
+            status: StepStatus::Waiting,
+            attempts: vec![chain_attempt()],
+            approvals: Vec::new(),
+        };
+        EmployeeChain {
+            schema_version: 1,
+            id: Uuid::new_v4(),
+            request_id: Uuid::new_v4(),
+            supervisor_id: None,
+            definition_version: 1,
+            revision: 0,
+            current_step: 0,
+            status,
+            reason: None,
+            finisher_reserved: false,
+            request: waku_protocol::chains::ChainDefinition {
+                outcome_id: Uuid::new_v4(),
+                finishes_outcome: false,
+                steps: Vec::new(),
+            },
+            steps: vec![step],
+            attention: None,
+            history: Vec::new(),
+        }
+    }
+
+    /// The Chains detail offers only controls the reducer accepts: pause
+    /// and cancel while live; resume, retry, and accept only on a paused,
+    /// released attempt; nothing once terminal.
+    #[test]
+    fn chain_controls_follow_lifecycle_and_release() {
+        let mut chain = test_chain(ChainStatus::Working);
+        let controls = chain_controls(&chain);
+        assert!(controls.pause && controls.cancel);
+        assert!(!controls.resume && !controls.retry && !controls.accept);
+
+        // Paused with a bound, unreleased attempt: only cancel is safe
+        // until the daemon confirms release.
+        chain.status = ChainStatus::Paused;
+        chain.steps[0].attempts[0].employee_id = Some(Uuid::new_v4());
+        let controls = chain_controls(&chain);
+        assert!(!controls.pause && !controls.resume && !controls.retry && controls.cancel);
+        assert!(!controls.accept);
+
+        // Released with a sealed, unaccepted handoff: every recovery
+        // control is offered.
+        let attempt = &mut chain.steps[0].attempts[0];
+        attempt.execution_released = true;
+        attempt.workspace_released = true;
+        attempt.sealed = Some(waku_protocol::chains::ChainHandoff {
+            producer_attempt: attempt.id,
+            definition_version: 1,
+            terminal_message: "done".into(),
+            result: waku_protocol::chains::ChainResult {
+                disposition: waku_protocol::chains::ResultDisposition::Success,
+                checks: Vec::new(),
+                artifacts: Vec::new(),
+                code: None,
+                limitations: Vec::new(),
+            },
+            successor_step: None,
+            accepted: false,
+            reason: None,
+            sealed_at: 0,
+        });
+        let controls = chain_controls(&chain);
+        assert!(controls.resume && controls.retry && controls.cancel && controls.accept);
+        assert!(!controls.pause);
+
+        chain.steps[0].attempts[0].handoff_accepted = true;
+        assert!(!chain_controls(&chain).accept);
+
+        chain.status = ChainStatus::Completed;
+        assert_eq!(chain_controls(&chain), ChainControls::default());
+        chain.status = ChainStatus::Cancelled;
+        assert_eq!(chain_controls(&chain), ChainControls::default());
+    }
+
+    /// Gate decisions key on the live attempt's definition version — a
+    /// decision under an older version never satisfies the current gate.
+    #[test]
+    fn chain_gate_decision_reads_the_latest_versioned_verdict() {
+        let chain = test_chain(ChainStatus::Paused);
+        let mut step = chain.steps[0].clone();
+        let approval = |version: u64, approved: bool| waku_protocol::chains::ChainApproval {
+            gate: "publish".into(),
+            actor: waku_protocol::chains::ChainActor::Human,
+            approved,
+            definition_version: version,
+            at: 0,
+        };
+        assert_eq!(chain_gate_decision(&step, "publish", 1), None);
+        step.approvals.push(approval(1, true));
+        assert_eq!(chain_gate_decision(&step, "publish", 1), Some(true));
+        // A later rejection wins; an older approval does not cover a
+        // revised attempt.
+        step.approvals.push(approval(1, false));
+        assert_eq!(chain_gate_decision(&step, "publish", 1), Some(false));
+        assert_eq!(chain_gate_decision(&step, "publish", 2), None);
+        assert_eq!(chain_gate_decision(&step, "other", 1), None);
     }
 }

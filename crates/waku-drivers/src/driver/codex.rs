@@ -1,7 +1,7 @@
 //! Codex app-server transport.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, LazyLock, Weak};
@@ -9,6 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, anyhow};
+use base64::Engine as _;
 use crossbeam_channel::{Sender, bounded, unbounded};
 use parking_lot::{Condvar, Mutex};
 use serde_json::{Value, json};
@@ -80,6 +81,7 @@ enum CommandMessage {
     },
     Options(SessionOptions),
     Goal(GoalOperation),
+    ReloadMcpServers,
     RefreshBackgroundWork,
     StopBackgroundWork {
         key: BackgroundWorkKey,
@@ -199,6 +201,7 @@ pub struct CodexDriver {
     binary: PathBuf,
     cwd: PathBuf,
     mode: RuntimeMode,
+    employee: bool,
     computer_use: Option<computer_use_runtime::ComputerUseRuntime>,
     announced_agent_surface: bool,
     ephemeral: bool,
@@ -341,8 +344,67 @@ fn configure_computer_use_command(
     }
 }
 
+struct EmployeeAdmission {
+    read_only: bool,
+    reply: Sender<anyhow::Result<String>>,
+    still_authorized: Box<dyn Fn() -> bool + Send>,
+}
+
 impl CodexDriver {
     pub fn start(options: DriverStartOptions, events: DriverEventSender) -> anyhow::Result<Self> {
+        Self::open(options, events, None)
+    }
+
+    // Employee admission owns this handle until the *response* to thread/start
+    // or thread/resume confirms the policy. A thread id notification alone
+    // does not release any prompt, including a recovered plan delivery.
+    pub(super) fn start_employee(
+        options: DriverStartOptions,
+        events: DriverEventSender,
+        read_only: bool,
+        still_authorized: Box<dyn Fn() -> bool + Send>,
+    ) -> anyhow::Result<(Self, String)> {
+        anyhow::ensure!(
+            options.mode == RuntimeMode::Auto && options.sandbox.is_none(),
+            "Employee requires local Auto"
+        );
+        let (tx, rx) = bounded(1);
+        let driver = Self::open(
+            options,
+            events,
+            Some(EmployeeAdmission {
+                read_only,
+                reply: tx,
+                still_authorized,
+            }),
+        )?;
+        let effort = rx
+            .recv_timeout(Duration::from_secs(15))
+            .context("Cannot verify Auto. Reconnect Codex and retry. No employee prompt sent")??;
+        Ok((driver, effort))
+    }
+
+    fn open(
+        options: DriverStartOptions,
+        events: DriverEventSender,
+        admission: Option<EmployeeAdmission>,
+    ) -> anyhow::Result<Self> {
+        let employee = admission.is_some();
+        let read_only = admission
+            .as_ref()
+            .is_some_and(|admission| admission.read_only);
+        let (mut check, still_authorized) = match admission {
+            Some(admission) => (
+                Some((
+                    admission.reply,
+                    options.cwd.clone(),
+                    options.model.clone(),
+                    options.reasoning_effort.clone(),
+                )),
+                Some(admission.still_authorized),
+            ),
+            None => (None, None),
+        };
         let DriverStartOptions {
             binary,
             cwd,
@@ -401,7 +463,15 @@ impl CodexDriver {
         let title_cwd = cwd.clone();
         let title_sandbox = sandbox.clone();
         let mut command = crate::command_env::command(&binary);
-        command.args(["app-server", "--stdio"]);
+        command.args(["app-server", "--listen", "stdio://"]);
+        if employee {
+            command.args([
+                "-c",
+                "features.multi_agent=false",
+                "-c",
+                "sandbox_workspace_write.writable_roots=[]",
+            ]);
+        }
         configure_computer_use_command(command.command_mut(), announce_computer_use, &mcp_servers);
         if let Some(agent) = &agent {
             crate::command_env::apply_agent_environment(command.command_mut(), agent);
@@ -459,11 +529,13 @@ impl CodexDriver {
         let title_generation = Arc::new(Mutex::new(CodexTitleGeneration {
             // An ephemeral thread has no transcript row a title could label,
             // and naming one is a persisted-thread operation anyway.
-            enabled: provider_session_id.is_none() && !ephemeral,
+            enabled: provider_session_id.is_none() && !ephemeral && !employee,
             launched: false,
             pending: None,
         }));
 
+        let mcp = Arc::new(Mutex::new(McpAvailability::default()));
+        let writer_mcp = mcp.clone();
         let writer_thread_id = thread_id.clone();
         let writer_paginated_history = paginated_history.clone();
         let writer_turn_id = turn_id.clone();
@@ -475,6 +547,7 @@ impl CodexDriver {
         let writer_goal_rpcs = goal_rpcs.clone();
         let writer_title_generation = title_generation.clone();
         let writer_events = events.clone();
+        let writer_shutdown = process_shutdown.clone();
         let cwd_string = cwd.display().to_string();
         thread::Builder::new()
             .name("waku-codex-writer".into())
@@ -537,7 +610,10 @@ impl CodexDriver {
                 // one of those is a new value here rather than a new process.
                 // The permission policy is deliberately not in that set — see
                 // `apply_options`.
-                let (approval_policy, sandbox, approvals_reviewer) = codex_permissions(mode);
+                let (approval_policy, sandbox, approvals_reviewer) = if read_only {
+                    // Auto chooses the reviewer. Never allow a sandbox escape.
+                    ("never","read-only","auto_review")
+                } else { codex_permissions(mode) };
                 let mut model = model;
                 let mut reasoning_effort = reasoning_effort;
                 let mut service_tier = service_tier;
@@ -559,7 +635,7 @@ impl CodexDriver {
                         developer_instructions.push(hint);
                     }
                 }
-                let open_thread = if let Some(thread_id) = provider_session_id {
+                let mut open_thread = if let Some(thread_id) = provider_session_id {
                     let mut params = json!({
                         "threadId": thread_id,
                         "cwd": cwd_string,
@@ -607,9 +683,13 @@ impl CodexDriver {
                         "params": params
                     })
                 };
+                if employee && let Some(effort) = reasoning_effort.as_deref() {
+                    open_thread["params"]["config"] = json!({"model_reasoning_effort": effort});
+                }
                 let _ = write_json_line(&mut stdin, &open_thread);
 
                 let mut next_request_id = 10_u64;
+                let mut sketch_listening = false;
                 while let Ok(command) = command_rx.recv() {
                     let message = match command {
                         CommandMessage::Prompt(text) => {
@@ -633,6 +713,16 @@ impl CodexDriver {
                                 }
                             }
                             next_request_id += 1;
+                            // Codex applies a pending MCP reload at the next turn boundary.
+                            if writer_mcp.lock().should_reload(&text) {
+                                let _ = write_json_line(
+                                    &mut stdin,
+                                    &json!({
+                                        "id": format!("mcp-auto-{next_request_id}"), "method": "config/mcpServer/reload"
+                                    }),
+                                );
+                                next_request_id += 1;
+                            }
                             let mut params = turn_start_params(
                                 &thread_id,
                                 text,
@@ -968,7 +1058,26 @@ impl CodexDriver {
                             writer_goal_rpcs.lock().pending.insert(request_id, pending);
                             message
                         }
+                        CommandMessage::ReloadMcpServers => {
+                            next_request_id += 1;
+                            json!({"method":"config/mcpServer/reload","id":format!("mcp-reload-{next_request_id}")})
+                        }
                         CommandMessage::RefreshBackgroundWork => {
+                            // Reuse the active session's background poll. Only probe the
+                            // known loopback endpoint, never an address from an error.
+                            let check_sketch = writer_mcp.lock().failures.get("sketch")
+                                .is_some_and(|detail| detail.contains("http://localhost:31126/mcp"));
+                            let listening = check_sketch && std::net::TcpStream::connect_timeout(
+                                &std::net::SocketAddr::from(([127, 0, 0, 1], 31126)),
+                                Duration::from_millis(50),
+                            ).is_ok();
+                            if listening && !sketch_listening {
+                                next_request_id += 1;
+                                let _ = write_json_line(&mut stdin, &json!({
+                                    "id": format!("mcp-auto-{next_request_id}"), "method": "config/mcpServer/reload"
+                                }));
+                            }
+                            sketch_listening = listening;
                             if writer_background_rpcs.lock().unsupported {
                                 continue;
                             }
@@ -1070,6 +1179,12 @@ impl CodexDriver {
                         }
                         CommandMessage::Shutdown => break,
                     };
+                    if matches!(message["method"].as_str(), Some("turn/start" | "turn/steer"))
+                        && still_authorized.as_ref().is_some_and(|check| !check()) {
+                        let _ = writer_shutdown.try_send(());
+                        let _ = writer_events.send(DriverEvent::Error("Employee access or workspace changed. Work stopped. Retry admission.".into()));
+                        break;
+                    }
                     if let Err(error) = write_json_line(&mut stdin, &message) {
                         let _ = writer_events.send(DriverEvent::localized_error(localized!(
                             "errors.provider_transport_write",
@@ -1098,7 +1213,10 @@ impl CodexDriver {
         let reader_thread = thread::Builder::new()
             .name("waku-codex-reader".into())
             .spawn(move || {
-                let mut stream_state = CodexStreamState::default();
+                let mut stream_state = CodexStreamState {
+                    mcp,
+                    ..Default::default()
+                };
                 for line in BufReader::new(stdout).lines() {
                     match line {
                         Ok(line) if !line.trim().is_empty() => {
@@ -1122,6 +1240,22 @@ impl CodexDriver {
                                         let _ = reader_commands.send(CommandMessage::Shutdown);
                                         let _ = reader_process_shutdown.try_send(());
                                         continue;
+                                    }
+                                    if value.get("method").is_none()
+                                        && value.get("id").and_then(Value::as_u64) == Some(1)
+                                        && let Some((tx, cwd, model, effort)) = check.take()
+                                    {
+                                        let result = verify_employee_thread(&value["result"], &cwd, model.as_deref(), effort.as_deref(), read_only);
+                                        let failed = result.is_err();
+                                        if tx.send(result).is_err() || failed {
+                                            let _ = reader_process_shutdown.try_send(());
+                                            break;
+                                        }
+                                    }
+                                    if employee && value["method"] == "model/rerouted" {
+                                        let _ = reader_process_shutdown.try_send(());
+                                        let _ = reader_events.send(DriverEvent::Error("Codex changed the verified employee model. Work stopped. Restore the requested model and retry.".into()));
+                                        break;
                                     }
                                     // A thread-removal response settles the
                                     // headless teardown waiter; nothing else
@@ -1308,6 +1442,7 @@ impl CodexDriver {
             commands,
             process_shutdown,
             thread_lease,
+            employee,
             binary,
             cwd,
             mode,
@@ -1316,6 +1451,48 @@ impl CodexDriver {
             ephemeral,
         })
     }
+}
+
+fn verify_employee_thread(
+    result: &Value,
+    cwd: &Path,
+    model: Option<&str>,
+    effort: Option<&str>,
+    read_only: bool,
+) -> anyhow::Result<String> {
+    let sandbox = &result["sandbox"];
+    let actual_effort = result["reasoningEffort"].as_str();
+    anyhow::ensure!(
+        result
+            .pointer("/thread/id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.is_empty())
+            && result["approvalsReviewer"] == "auto_review"
+            && result["approvalPolicy"] == if read_only { "never" } else { "on-request" }
+            && sandbox["type"]
+                == if read_only {
+                    "readOnly"
+                } else {
+                    "workspaceWrite"
+                }
+            && sandbox
+                .get("writableRoots")
+                .is_none_or(|roots| roots.as_array().is_some_and(Vec::is_empty))
+            && (!read_only || sandbox.get("networkAccess").is_none_or(|v| v == false)),
+        "Cannot verify Auto and employee sandbox limits. Connect a compatible Codex runtime. No employee prompt sent"
+    );
+    anyhow::ensure!(
+        result["cwd"].as_str().map(Path::new) == Some(cwd),
+        "Codex opened a different directory. Allocate a managed worktree. No employee prompt sent"
+    );
+    anyhow::ensure!(
+        model.is_some()
+            && result["model"].as_str() == model
+            && actual_effort.is_some_and(|value| !value.is_empty())
+            && effort.is_none_or(|requested| Some(requested) == actual_effort),
+        "Codex did not confirm the requested model and effort. Select a supported configuration. No employee prompt sent"
+    );
+    Ok(actual_effort.context("Missing Codex effort")?.to_owned())
 }
 
 fn codex_permissions(mode: RuntimeMode) -> (&'static str, &'static str, &'static str) {
@@ -1473,6 +1650,10 @@ impl DriverControl for CodexDriver {
         self.computer_use.is_some()
     }
 
+    fn reload_mcp_servers(&self) {
+        let _ = self.commands.send(CommandMessage::ReloadMcpServers);
+    }
+
     fn refresh_background_work(&self) {
         let _ = self.commands.send(CommandMessage::RefreshBackgroundWork);
     }
@@ -1529,7 +1710,7 @@ impl DriverControl for CodexDriver {
         // same way even though they are also per-turn fields: loosening or
         // tightening what an already-running agent may touch deserves a fresh
         // thread, so a mode change asks to be restarted instead.
-        if options.mode != self.mode {
+        if self.employee || options.mode != self.mode {
             return false;
         }
         self.commands.send(CommandMessage::Options(options)).is_ok()
@@ -1686,7 +1867,7 @@ fn generate_codex_title(
 ) -> anyhow::Result<String> {
     let mut command = crate::command_env::command(binary);
     let command = command
-        .args(["app-server", "--stdio"])
+        .args(["app-server", "--listen", "stdio://"])
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1872,25 +2053,88 @@ const CODEX_CITATION_END: char = '\u{e201}';
 const CODEX_CITATION_SEPARATOR: char = '\u{e202}';
 
 #[derive(Default)]
+struct McpAvailability {
+    failures: HashMap<String, String>,
+    requested: Vec<String>,
+    shown: Vec<String>,
+}
+
+impl McpAvailability {
+    fn should_reload(&self, prompt: &str) -> bool {
+        if self.failures.is_empty() {
+            return false;
+        }
+        let text = waku_protocol::model::strip_injected_prompt_blocks(prompt);
+        self.failures
+            .keys()
+            .any(|name| mentions_server(&text, name))
+    }
+
+    fn show_requested(&mut self, events: &impl DriverEventSink) {
+        for (name, detail) in &self.failures {
+            if self.shown.contains(name)
+                || !self
+                    .requested
+                    .iter()
+                    .any(|text| mentions_server(text, name))
+            {
+                continue;
+            }
+            self.shown.push(name.clone());
+            mcp_status(events, name, Some(detail));
+        }
+    }
+}
+
+fn mcp_status(events: &impl DriverEventSink, name: &str, error: Option<&str>) {
+    let mut item = ActivityItem::new(
+        Some(format!("codex-mcp-status:{name}")),
+        ActivityKind::Tool,
+        if error.is_some() {
+            format!("{name} is unavailable")
+        } else {
+            format!("{name} connected")
+        },
+        None,
+        true,
+    );
+    item.output = Some(error.unwrap_or_default().to_owned());
+    item.failed = error.is_some();
+    let _ = events.send(DriverEvent::RichActivity(item));
+}
+
+fn mentions_server(text: &str, name: &str) -> bool {
+    !name.is_empty()
+        && text
+            .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+            .any(|word| word.eq_ignore_ascii_case(name))
+}
+
+fn mcp_startup_notice(message: &str) -> bool {
+    message.contains("MCP startup incomplete")
+        || (message.contains("MCP client for `")
+            && message.contains("` failed to start: MCP startup failed:"))
+}
+
+#[derive(Default)]
 struct CodexStreamState {
+    mcp: Arc<Mutex<McpAvailability>>,
     citations: HashMap<String, String>,
     citation_numbers: HashMap<String, usize>,
     citation_buffer: String,
     next_citation_number: usize,
     /// Item id and part index of the reasoning chunk currently streaming.
     reasoning_part: Option<(String, u64)>,
-    /// Item id of the agent message currently streaming.
-    agent_message_item: Option<String>,
 }
 
 impl CodexStreamState {
     fn begin_turn(&mut self) {
+        self.mcp.lock().requested.clear();
         self.citations.clear();
         self.citation_numbers.clear();
         self.citation_buffer.clear();
         self.next_citation_number = 1;
         self.reasoning_part = None;
-        self.agent_message_item = None;
     }
 
     fn capture_citations(&mut self, item: &Value) {
@@ -2267,6 +2511,20 @@ fn handle_codex_message(
     // the same numeric ID as one of Goddard's earlier requests. Only messages
     // without a method are responses to Goddard-originated requests.
     let is_response = value.get("method").is_none();
+    if is_response && let Some(id) = value["id"].as_str() {
+        if id.starts_with("mcp-auto-") {
+            return;
+        }
+        if id.starts_with("mcp-reload-") {
+            if let Some(error) = value.pointer("/error/message").and_then(Value::as_str) {
+                let mcp = stream_state.mcp.lock();
+                for name in &mcp.shown {
+                    mcp_status(events, name, Some(error));
+                }
+            }
+            return;
+        }
+    }
     let pending_goal = is_response
         .then(|| value.get("id").and_then(Value::as_u64))
         .flatten()
@@ -2347,6 +2605,7 @@ fn handle_codex_message(
     {
         if let Some(error) = value.pointer("/error/message").and_then(Value::as_str) {
             let _ = events.send(DriverEvent::SteerRejected {
+                submission_id: None,
                 message,
                 reason: error.to_owned(),
                 reason_i18n: None,
@@ -2354,6 +2613,7 @@ fn handle_codex_message(
             });
         } else {
             let _ = events.send(DriverEvent::SteerAccepted {
+                submission_id: None,
                 message,
                 sent_by_task: None,
                 hidden: false,
@@ -2493,17 +2753,19 @@ fn handle_codex_message(
             if let Some(delta) = params.get("delta").and_then(Value::as_str) {
                 let delta = stream_state.rewrite_citation_delta(delta);
                 if !delta.is_empty() {
-                    // A turn can produce several agentMessage items — interim
-                    // commentary updates as well as the final answer — and the
-                    // deltas carry no separator of their own, so consecutive
-                    // items would run together without a boundary here.
-                    if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
-                        let previous = stream_state.agent_message_item.replace(item_id.to_owned());
-                        if previous.is_some_and(|previous| previous != item_id) {
-                            let _ = events.send(DriverEvent::TextDelta("\n\n".to_owned()));
-                        }
-                    }
-                    let _ = events.send(DriverEvent::TextDelta(delta));
+                    let event = match params
+                        .get("itemId")
+                        .and_then(Value::as_str)
+                        .filter(|id| !id.is_empty())
+                    {
+                        Some(id) => DriverEvent::TextItem(crate::model::TextItem {
+                            id: id.into(),
+                            text: delta,
+                            complete: false,
+                        }),
+                        None => DriverEvent::TextDelta(delta),
+                    };
+                    let _ = events.send(event);
                 }
             }
         }
@@ -2555,8 +2817,41 @@ fn handle_codex_message(
         }
         "item/started" | "item/completed" => {
             if let Some(item) = params.get("item") {
+                if method == "item/started"
+                    && item["type"] == "userMessage"
+                    && let Some(parts) = item["content"].as_array()
+                {
+                    let mut mcp = stream_state.mcp.lock();
+                    for part in parts {
+                        if let Some(text) = part["text"].as_str() {
+                            mcp.requested
+                                .push(waku_protocol::model::strip_injected_prompt_blocks(text));
+                        }
+                    }
+                    mcp.show_requested(events);
+                }
                 stream_state.capture_citations(item);
                 let complete = method == "item/completed";
+                if item.get("type").and_then(Value::as_str) == Some("agentMessage") {
+                    if complete
+                        && let Some(id) = item
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .filter(|id| !id.is_empty())
+                    {
+                        stream_state.citation_buffer.clear();
+                        let text = stream_state.rewrite_citation_delta(
+                            item.get("text").and_then(Value::as_str).unwrap_or_default(),
+                        );
+                        stream_state.citation_buffer.clear();
+                        let _ = events.send(DriverEvent::TextItem(crate::model::TextItem {
+                            id: id.into(),
+                            text,
+                            complete: true,
+                        }));
+                    }
+                    return;
+                }
                 if item.get("type").and_then(Value::as_str) == Some("contextCompaction") {
                     // `thread/compact/start` reports through the item's
                     // started/completed lifecycle; the id is stable across
@@ -2600,7 +2895,13 @@ fn handle_codex_message(
                         detail,
                         complete,
                     )
-                    .with_tool_name(item.get("tool").and_then(Value::as_str))
+                    .with_tool_name(
+                        if item.get("type").and_then(Value::as_str) == Some("imageGeneration") {
+                            Some("image_gen")
+                        } else {
+                            item.get("tool").and_then(Value::as_str)
+                        },
+                    )
                     .with_mcp_server(item.get("server").and_then(Value::as_str))
                     .with_arguments(codex_item_arguments(item))
                     .with_activity_source(Some(item))
@@ -2613,6 +2914,7 @@ fn handle_codex_message(
             }
         }
         "turn/completed" => {
+            stream_state.mcp.lock().requested.clear();
             stream_state.citation_buffer.clear();
             *turn_id.lock() = None;
             let status = params
@@ -2727,6 +3029,9 @@ fn handle_codex_message(
             // explain an otherwise silent stall. One row per thread keeps a
             // superseded warning from stacking.
             if let Some(message) = params.get("message").and_then(Value::as_str) {
+                if mcp_startup_notice(message) {
+                    return;
+                }
                 let scope = params
                     .get("threadId")
                     .and_then(Value::as_str)
@@ -2741,12 +3046,31 @@ fn handle_codex_message(
                 let _ = events.send(DriverEvent::RichActivity(activity));
             }
         }
-        "mcpServer/startupStatus/updated"
-            if params.get("status").and_then(Value::as_str) == Some("failed") =>
-        {
-            if let Some(message) = params.get("error").and_then(Value::as_str) {
-                let name = params.get("name").and_then(Value::as_str).unwrap_or("MCP");
-                let _ = events.send(codex_error_event(format!("{name}: {message}")));
+        "mcpServer/startupStatus/updated" => {
+            if let Some(name) = params["name"].as_str() {
+                let mut mcp = stream_state.mcp.lock();
+                match params["status"].as_str() {
+                    Some("failed") => {
+                        if let Some(error) = params["error"].as_str() {
+                            let previous = mcp.failures.insert(name.to_owned(), error.to_owned());
+                            if mcp.shown.iter().any(|server| server == name) {
+                                if previous.as_deref() != Some(error) {
+                                    mcp_status(events, name, Some(error));
+                                }
+                            } else {
+                                mcp.show_requested(events);
+                            }
+                        }
+                    }
+                    Some("ready") => {
+                        mcp.failures.remove(name);
+                        if mcp.shown.iter().any(|server| server == name) {
+                            mcp.shown.retain(|server| server != name);
+                            mcp_status(events, name, None);
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         "item/tool/requestUserInput" if value.get("id").is_some() => {
@@ -2760,6 +3084,15 @@ fn handle_codex_message(
         }
         method if value.get("id").is_some() && method.contains("requestApproval") => {
             let request_id = rpc_id_string(value.get("id").unwrap());
+            if method == "item/commandExecution/requestApproval"
+                && crate::agent_readonly::readonly_agent_input(&params)
+            {
+                let _ = commands.send(CommandMessage::Respond {
+                    request_id,
+                    option_id: "accept".into(),
+                });
+                return;
+            }
             let (title, detail) = approval_copy(method, &params);
             let _ = events.send(DriverEvent::Permission {
                 request_id,
@@ -2892,6 +3225,8 @@ fn codex_activity_kind(item: &Value) -> Option<ActivityKind> {
         Some(ActivityKind::Search)
     } else if item_type.contains("plan") || item_type.contains("todo") {
         Some(ActivityKind::Plan)
+    } else if item_type == "imagegeneration" {
+        Some(ActivityKind::Tool)
     } else if item_type.contains("tool") || item_type.contains("collab") {
         Some(
             item.get("tool")
@@ -3139,6 +3474,39 @@ fn codex_item_output(item: &Value) -> Option<String> {
 }
 
 fn codex_item_image_urls(item: &Value) -> Vec<String> {
+    if item.get("type").and_then(Value::as_str) == Some("imageGeneration") {
+        if let Some(result) = item
+            .get("result")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            return vec![format!("data:image/png;base64,{result}")];
+        }
+        // Newer Codex versions can store the result as an attachment and
+        // report its saved path instead of including bytes in the event.
+        const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+        if let Some(path) = item.get("savedPath").and_then(Value::as_str)
+            && let Ok(file) = std::fs::File::open(path)
+            && file
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.len() <= MAX_IMAGE_BYTES)
+        {
+            let mut bytes = Vec::new();
+            if file
+                .take(MAX_IMAGE_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .is_ok()
+                && !bytes.is_empty()
+                && bytes.len() as u64 <= MAX_IMAGE_BYTES
+            {
+                return vec![format!(
+                    "data:image/png;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(bytes)
+                )];
+            }
+        }
+        return Vec::new();
+    }
     let content = match item.get("type").and_then(Value::as_str) {
         Some("mcpToolCall") => item.pointer("/result/content"),
         _ => None,
@@ -3268,7 +3636,8 @@ fn clean_stderr(line: &str) -> String {
 
 fn is_visible_stderr_notice(line: &str) -> bool {
     let lowercase = line.to_ascii_lowercase();
-    if lowercase.contains("transport channel closed")
+    if mcp_startup_notice(line)
+        || lowercase.contains("transport channel closed")
         || lowercase.contains("missing authorization header")
     {
         return false;
@@ -3279,13 +3648,49 @@ fn is_visible_stderr_notice(line: &str) -> bool {
         || lowercase.contains("fatal")
         || lowercase.contains("warning")
         || lowercase.contains("no such file or directory")
-        || lowercase.contains("mcp startup incomplete")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn employee_admission_requires_effective_auto_and_independent_read_only_limits() {
+        let mut result = json!({
+            "thread":{"id":"t"},"model":"m","reasoningEffort":"high","cwd":"/work",
+            "approvalPolicy":"never","approvalsReviewer":"auto_review","sandbox":{"type":"readOnly"}
+        });
+        let check = |reply: &Value, read_only| {
+            verify_employee_thread(
+                reply,
+                Path::new("/work"),
+                Some("m"),
+                Some("high"),
+                read_only,
+            )
+        };
+        assert!(check(&result, true).is_ok());
+        assert!(check(&result, false).is_err());
+        for (key, value) in [
+            ("approvalsReviewer", json!("user")),
+            ("approvalsReviewer", Value::Null),
+            ("cwd", json!("/project")),
+            ("model", json!("other")),
+            ("reasoningEffort", json!("low")),
+            ("approvalPolicy", json!("on-request")),
+            ("sandbox", json!({"type":"workspaceWrite"})),
+        ] {
+            let mut bad = result.clone();
+            bad[key] = value;
+            assert!(check(&bad, true).is_err(), "{key}");
+        }
+        result["sandbox"]["type"] = json!("workspaceWrite");
+        result["approvalPolicy"] = json!("on-request");
+        assert!(check(&result, false).is_ok());
+        result["sandbox"]["writableRoots"] = json!(["/project"]);
+        assert!(check(&result, false).is_err());
+    }
 
     #[test]
     fn codex_thread_lease_waits_for_the_previous_process_and_rejects_live_duplicates() {
@@ -3472,6 +3877,7 @@ mod tests {
                     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                     .unwrap()
                 {
+                    DriverEvent::TextItem(item) if !item.complete => text.push_str(&item.text),
                     DriverEvent::TextDelta(delta) => text.push_str(&delta),
                     DriverEvent::TurnFinished { success, .. } => {
                         assert!(success);
@@ -3623,6 +4029,7 @@ mod tests {
                     DriverEvent::Connected { provider_cursor } => {
                         eprintln!("live fork test cursor: {provider_cursor:?}");
                     }
+                    DriverEvent::TextItem(item) if !item.complete => text.push_str(&item.text),
                     DriverEvent::TextDelta(delta) => text.push_str(&delta),
                     DriverEvent::TurnFinished {
                         success,
@@ -3702,7 +4109,10 @@ mod tests {
         }
 
         fn handle(&self, value: Value) {
-            let mut stream_state = CodexStreamState::default();
+            self.handle_in(value, &mut CodexStreamState::default());
+        }
+
+        fn handle_in(&self, value: Value, stream_state: &mut CodexStreamState) {
             handle_codex_message(
                 value,
                 &self.thread_id,
@@ -3714,9 +4124,29 @@ mod tests {
                 &self.goals,
                 &self.commands,
                 &self.events,
-                &mut stream_state,
+                stream_state,
             );
         }
+    }
+
+    #[test]
+    fn readonly_agent_approval_bypasses_the_user() {
+        let harness = GoalHarness::new();
+        harness.handle(
+            json!({"id": "read-1", "method": "item/commandExecution/requestApproval",
+            "params": {"command": "goddard-agent history search --text 'earlier work'"}}),
+        );
+        assert!(
+            matches!(harness.command_rx.try_recv(), Ok(CommandMessage::Respond { option_id, .. }) if option_id == "accept")
+        );
+        assert!(harness.received.try_recv().is_err());
+        harness.handle(json!({"id": "write-1", "method": "item/commandExecution/requestApproval",
+            "params": {"command": "goddard-agent archive task", "reason": "goddard-agent read task"}}));
+        assert!(matches!(
+            harness.received.try_recv(),
+            Ok(DriverEvent::Permission { .. })
+        ));
+        assert!(harness.command_rx.try_recv().is_err());
     }
 
     fn goal_json() -> Value {
@@ -3985,6 +4415,7 @@ mod tests {
             commands,
             process_shutdown,
             thread_lease: CodexThreadLease::new(),
+            employee: false,
             binary: PathBuf::from("codex"),
             cwd: std::env::temp_dir(),
             mode: RuntimeMode::FullAccess,
@@ -4466,7 +4897,7 @@ mod tests {
         let mut stream_state = CodexStreamState::default();
 
         let deltas = [
-            ("item-1", "Checking the file."),
+            ("item-1", "the file."),
             ("item-2", "The bug"),
             ("item-2", " is in the parser."),
         ];
@@ -4494,15 +4925,32 @@ mod tests {
             );
         }
 
-        let mut text = String::new();
-        while let Ok(event) = event_rx.try_recv() {
-            match event {
-                DriverEvent::TextDelta(delta) => text.push_str(&delta),
-                other => panic!("expected text deltas, got {other:?}"),
-            }
+        handle_codex_message(
+            json!({"method":"item/completed", "params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"agentMessage","id":"item-1","text":"I am checking the file."}}}),
+            &thread_id,
+            &turn_id,
+            &turn_ids,
+            &pending_rollbacks,
+            &pending_steers,
+            &background_rpcs,
+            &goal_rpcs,
+            &goal_commands,
+            &event_tx,
+            &mut stream_state,
+        );
+        let mut session = crate::model::AgentSession::new(
+            uuid::Uuid::new_v4(),
+            crate::model::ProviderKind::Codex,
+        );
+        session.begin_turn("Investigate");
+        for event in event_rx.try_iter() {
+            let wire = waku_protocol::event_to_wire(event).unwrap();
+            let event = waku_protocol::event_from_wire(wire).unwrap();
+            waku_protocol::streaming::apply_assistant_text(&mut session, &event, true);
         }
-
-        assert_eq!(text, "Checking the file.\n\nThe bug is in the parser.");
+        assert_eq!(session.messages.len(), 3);
+        assert_eq!(session.messages[1].content, "I am checking the file.");
+        assert_eq!(session.messages[2].content, "The bug is in the parser.");
     }
 
     #[test]
@@ -5023,6 +5471,65 @@ mod tests {
     }
 
     #[test]
+    fn codex_generated_image_is_a_tool_activity_with_image_output() {
+        let item = json!({
+            "type": "imageGeneration", "id": "generation-1",
+            "status": "completed", "result": "aGVsbG8=", "savedPath": null
+        });
+        assert_eq!(codex_activity_kind(&item), Some(ActivityKind::Tool));
+        assert_eq!(
+            codex_item_image_urls(&item),
+            vec!["data:image/png;base64,aGVsbG8="]
+        );
+        assert!(codex_item_output(&item).is_none());
+        let thread_id = Mutex::new(Some("thread-1".to_owned()));
+        let turn_id = Mutex::new(Some("turn-1".to_owned()));
+        let turn_ids = Mutex::new(vec!["turn-1".to_owned()]);
+        let pending_rollbacks = Mutex::new(HashMap::new());
+        let pending_steers = Mutex::new(HashMap::new());
+        let background_rpcs = Mutex::new(BackgroundRpcState::default());
+        let goal_rpcs = Mutex::new(GoalRpcState::default());
+        let (commands, _) = unbounded();
+        let (events, received) = unbounded();
+        handle_codex_message(
+            json!({"method":"item/completed", "params":{
+                "threadId":"thread-1", "turnId":"turn-1", "item":item
+            }}),
+            &thread_id,
+            &turn_id,
+            &turn_ids,
+            &pending_rollbacks,
+            &pending_steers,
+            &background_rpcs,
+            &goal_rpcs,
+            &commands,
+            &events,
+            &mut CodexStreamState::default(),
+        );
+        let DriverEvent::RichActivity(activity) = received.try_recv().unwrap() else {
+            panic!("expected image activity");
+        };
+        assert!(activity.complete);
+        assert_eq!(activity.tool_name.as_deref(), Some("image_gen"));
+        assert_eq!(activity.image_urls, vec!["data:image/png;base64,aGVsbG8="]);
+    }
+
+    #[test]
+    fn codex_generated_image_can_use_the_saved_file() {
+        let path = std::env::temp_dir().join(format!("goddard-image-{}.png", Uuid::new_v4()));
+        std::fs::write(&path, b"hello").unwrap();
+        let item = json!({
+            "type": "imageGeneration", "status": "completed", "fileId": "file-1",
+            "savedPath": path,
+        });
+        assert_eq!(
+            codex_item_image_urls(&item),
+            vec!["data:image/png;base64,aGVsbG8="]
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn mcp_image_content_is_removed_from_text_and_kept_as_an_image() {
         let item = json!({
             "type": "mcpToolCall",
@@ -5136,6 +5643,38 @@ mod tests {
             panic!("the legacy flat message shape must still surface");
         };
         assert_eq!(message, "legacy flat message");
+    }
+
+    #[test]
+    fn optional_mcp_failure_is_quiet_until_requested() {
+        let harness = GoalHarness::new();
+        let mut stream = CodexStreamState::default();
+        let status = |status: &str| {
+            json!({"method":"mcpServer/startupStatus/updated",
+            "params":{"name":"sketch","status":status,"error":"offline"}})
+        };
+        let prompt = |text: &str| {
+            json!({"method":"item/started","params":{"threadId":"thread-1",
+            "item":{"type":"userMessage","content":[{"type":"text","text":text}]}}})
+        };
+        harness.handle_in(status("failed"), &mut stream);
+        harness.handle_in(prompt("Edit sketchbook.rs"), &mut stream);
+        assert!(harness.received.try_recv().is_err());
+        assert!(stream.mcp.lock().should_reload("Inspect Sketch."));
+        harness.handle_in(prompt("Inspect Sketch."), &mut stream);
+        harness.handle_in(status("failed"), &mut stream);
+        let DriverEvent::RichActivity(row) = harness.received.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(row.output.as_deref(), Some("offline"));
+        assert!(harness.received.try_recv().is_err());
+        harness.handle_in(status("ready"), &mut stream);
+        assert!(!stream.mcp.lock().should_reload("Inspect Sketch."));
+        let DriverEvent::RichActivity(ready) = harness.received.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(ready.source_id, row.source_id);
+        assert!(!ready.failed);
     }
 
     #[test]

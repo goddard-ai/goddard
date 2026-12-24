@@ -21,6 +21,13 @@ actions!(
     [ConfirmPushBaseDialog, DismissPushBaseDialog]
 );
 
+/// Bound to the operation so changing the selected task cannot retarget Archive.
+#[derive(Clone, Copy)]
+pub(super) struct ArchiveFollowUp {
+    pub session_id: Uuid,
+    pub queued: bool,
+}
+
 const DIALOG_CONTEXT: &str = "PushBaseDialog";
 
 /// How often one (workspace, base) pair may auto-fetch its upstream —
@@ -204,9 +211,10 @@ impl Waku {
                         })
                         .await;
                     let _ = waku.update(cx, |waku, cx| {
-                        if waku.base_push_states.borrow_mut().fulfill(token, result) {
-                            cx.notify();
-                        }
+                        waku.base_push_states.borrow_mut().fulfill(token, result);
+                        // Rejected stale completions release a dirty query's
+                        // claim too; the next read starts its one follow-up.
+                        cx.notify();
                     });
                 })
                 .detach();
@@ -262,6 +270,9 @@ impl Waku {
             return;
         }
         let key = (workspace.to_path_buf(), base.to_owned());
+        if self.upstream_fetches.borrow().contains(&key) {
+            return;
+        }
         {
             let mut times = self.upstream_fetch_times.borrow_mut();
             if times
@@ -358,6 +369,28 @@ impl Waku {
             );
             return;
         };
+        let follow_up_session = self
+            .action_suggestion
+            .as_ref()
+            .filter(|suggestion| {
+                suggestion.prediction_id.is_none()
+                    && suggestion.action == "push-base"
+                    && suggestion.base.as_ref() == Some(&base)
+                    && self.state.sessions.iter().any(|session| {
+                        session.id == suggestion.session_id
+                            && self.workspace_path_for_session(session) == Some(workspace.as_path())
+                    })
+            })
+            .map(|suggestion| suggestion.session_id);
+        if let Some(session_id) = follow_up_session {
+            if let Some(op) = self.git_panel_operation.as_mut() {
+                op.archive_follow_up = Some(ArchiveFollowUp {
+                    session_id,
+                    queued: false,
+                });
+            }
+            cx.notify();
+        }
         cx.spawn(async move |waku, cx| {
             let result = cx
                 .background_executor()
@@ -422,6 +455,43 @@ impl Waku {
         .detach();
     }
 
+    pub(super) fn finish_push_archive_follow_up(
+        &mut self,
+        op: &GitPanelOperation,
+        pushed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ArchiveFollowUp { session_id, queued }) = op.archive_follow_up else {
+            return;
+        };
+        if !pushed {
+            let retry = if op.base.is_some() {
+                "push-base"
+            } else {
+                "push"
+            };
+            self.set_action_follow_up(session_id, retry, op.base.clone());
+        } else if queued {
+            if self
+                .action_suggestion
+                .as_ref()
+                .is_some_and(|suggestion| suggestion.session_id == session_id)
+            {
+                self.action_suggestion = None;
+            }
+            let waku = cx.entity();
+            let window_handle = self.window_handle;
+            cx.defer(move |cx| {
+                let _ = window_handle.update(cx, move |_, window, cx| {
+                    waku.update(cx, |this, cx| this.archive_session(session_id, window, cx));
+                });
+            });
+        } else {
+            self.set_action_follow_up(session_id, "archive", None);
+        }
+        cx.notify();
+    }
+
     /// A `PushBase` op resolved. `Rejected` opens the failure modal — the
     /// remote moved and the base must sync first — everything else settles
     /// the progress toast.
@@ -431,15 +501,6 @@ impl Waku {
         outcome: PushBaseOutcome,
         cx: &mut Context<Self>,
     ) {
-        let follow_up_session =
-            self.journal_session_for_workspace(&op.workspace)
-                .filter(|session_id| {
-                    self.action_suggestion.as_ref().is_some_and(|suggestion| {
-                        suggestion.prediction_id.is_none()
-                            && suggestion.session_id == *session_id
-                            && suggestion.action == "push-base"
-                    })
-                });
         match outcome {
             PushBaseOutcome::Pushed { base, upstream } => {
                 self.settle_operation_toast(
@@ -447,9 +508,6 @@ impl Waku {
                     tr!("push_base.pushed", base = base, upstream = upstream),
                     ToastTone::Success,
                 );
-                if let Some(session_id) = follow_up_session {
-                    self.set_action_follow_up(session_id, "archive", None);
-                }
             }
             PushBaseOutcome::UpToDate { base, upstream } => {
                 self.settle_operation_toast(
@@ -457,9 +515,6 @@ impl Waku {
                     tr!("push_base.up_to_date", base = base, upstream = upstream),
                     ToastTone::Notice,
                 );
-                if let Some(session_id) = follow_up_session {
-                    self.set_action_follow_up(session_id, "archive", None);
-                }
             }
             PushBaseOutcome::NoUpstream { base } => {
                 self.settle_operation_toast(
@@ -467,9 +522,6 @@ impl Waku {
                     tr!("push_base.no_upstream", base = base),
                     ToastTone::Notice,
                 );
-                if follow_up_session.is_some() {
-                    self.action_suggestion = None;
-                }
             }
             PushBaseOutcome::Rejected {
                 base,
@@ -552,7 +604,8 @@ impl Waku {
         }
     }
 
-    /// ⌘⇧↩ — push the selected session's base branch to its upstream: the
+    /// ⌘⇧↩ — push an empty local composer's current branch, or the
+    /// selected worktree session's base branch to its upstream: the
     /// landed notice's button without the card. The base is the newest
     /// landed notice's, falling back to the session's recorded base.
     pub(super) fn push_base_branch_action(
@@ -561,6 +614,21 @@ impl Waku {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .composer_session()
+            .is_some_and(|session| matches!(session.workspace, SessionWorkspace::Local))
+        {
+            if self.composer_is_empty(cx)
+                && self.live_deliverable_page().is_none()
+                && let Some(workspace) = self
+                    .composer_session()
+                    .and_then(|session| self.workspace_path_for_session(session))
+                    .map(Path::to_path_buf)
+            {
+                self.push_local_branch_if_ready(workspace, cx);
+            }
+            return;
+        }
         let target = self.selected_session().and_then(|session| {
             let workspace = self
                 .workspace_path_for_session(session)
@@ -586,6 +654,46 @@ impl Waku {
                 cx.notify();
             }
         }
+    }
+
+    /// Read fresh Git state off-thread rather than requiring the Git panel
+    /// to be open. Dirty files do not prevent pushing existing commits.
+    fn push_local_branch_if_ready(&mut self, workspace: PathBuf, cx: &mut Context<Self>) {
+        if self.git_panel_operation.is_some() {
+            return;
+        }
+        let Some(client) = self.workspace_client_for_path(&workspace) else {
+            return;
+        };
+        let inspect_workspace = workspace.clone();
+        cx.spawn(async move |waku, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    client.request(WorkspaceOperation::InspectUpstreamStatus {
+                        cwd: inspect_workspace,
+                    })
+                })
+                .await;
+            let _ = waku.update(cx, move |waku, cx| match result {
+                Ok(WorkspaceResult::UpstreamStatus {
+                    snapshot: Some(snapshot),
+                }) if snapshot.detached_head.is_none()
+                    && snapshot
+                        .upstream
+                        .as_ref()
+                        .is_some_and(|upstream| upstream.ahead > 0 && upstream.behind == 0) =>
+                {
+                    waku.start_workspace_push(workspace, cx);
+                }
+                Err(error) => {
+                    waku.show_toast(error.to_string());
+                    cx.notify();
+                }
+                _ => {}
+            });
+        })
+        .detach();
     }
 
     pub(super) fn open_push_base_failure(
@@ -683,7 +791,14 @@ impl Waku {
             weak.clone(),
             &theme,
             |waku, _window, cx| waku.confirm_push_base_dialog(cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &ConfirmPushBaseDialog,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
         let copy_row = push_base_dialog_row(
             "push-base-dialog-copy",
             &failure.copy_focus,
@@ -701,7 +816,14 @@ impl Waku {
             weak,
             &theme,
             |waku, _window, cx| waku.dismiss_push_base_dialog(cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &DismissPushBaseDialog,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
 
         let card = div()
             .id("push-base-dialog-card")

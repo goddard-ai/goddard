@@ -3,6 +3,11 @@
 #[path = "plan_contract.rs"]
 mod plan_contract;
 
+#[path = "sqlite_storage.rs"]
+mod sqlite_storage;
+#[path = "state_storage.rs"]
+mod state_storage;
+
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -30,25 +35,16 @@ use waku_protocol::boss::{
     shipped_persona_revisions,
 };
 
-/// What an employee's settle did to its task — the daemon's finish tail
-/// reads it to decide the report. `Quiet` leaves the ordinary work-kind
-/// rules in charge.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AssignmentFinish {
-    /// Nothing task-shaped applied — a standalone job, a settle the
-    /// success semantics do not claim, a late result on a closed task,
-    /// or a superseded finisher.
-    Quiet,
-    /// An ordinary assignment's accepted success left a durable handoff —
-    /// the report carries its id and captured intent.
-    Handoff { id: Uuid, intent: String },
-    /// The designated finisher satisfied the completion conditions — the task
-    /// is completed and the finish owes nobody a report.
-    Completed,
-    /// The designated closer succeeded but could not close — the report
-    /// carries the recorded conflict's reason.
-    Conflict { reason: String },
+pub use waku_protocol::boss::AssignmentFinish;
+
+/// The effects the daemon applies after expiry and outcome bookkeeping commit.
+#[derive(Debug)]
+pub struct EmployeeCompletion {
+    pub reservations: Vec<Uuid>,
+    pub assignment: AssignmentFinish,
+    pub report_id: Option<Uuid>,
 }
+
 use waku_protocol::model::ProviderKind;
 
 pub fn validate_browse_url(url: &str) -> anyhow::Result<()> {
@@ -196,7 +192,8 @@ fn memory_bucket_ref(
         | MemoryOperation::Retract {
             bucket, project, ..
         } => Some((bucket, project)),
-        MemoryOperation::ListBuckets
+        MemoryOperation::Confirm { .. }
+        | MemoryOperation::ListBuckets
         | MemoryOperation::CreateBucket { .. }
         | MemoryOperation::Feed
         | MemoryOperation::MigrateLegacy { .. } => None,
@@ -425,10 +422,26 @@ const MAX_BLOCKER_CHARS: usize = 1_000;
 #[derive(Default)]
 struct BossEval;
 
+// Proposals are deliberately process-local: restarting the daemon abandons
+// them. One per caller and a global bound keep abandoned drafts inexpensive.
+const MEMORY_PROPOSAL_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+const MAX_MEMORY_PROPOSALS: usize = 128;
+
+struct PendingMemory {
+    id: Uuid,
+    bucket: String,
+    kind: waku_protocol::boss::MemoryNoteKind,
+    text: String,
+    retry_key: String,
+    created: std::time::Instant,
+    recorded: Option<serde_json::Value>,
+}
+
 pub struct BossService {
     root: PathBuf,
     active: std::sync::atomic::AtomicBool,
     state: Mutex<BossState>,
+    storage: state_storage::StateStorage,
     notifier: Mutex<Option<crate::TaskNotifier>>,
     operation_lock: Mutex<()>,
     finish_employee: Mutex<Option<crate::FinishEmployee>>,
@@ -446,16 +459,27 @@ pub struct BossService {
     /// updates touch employees, not personas, so unchanged files skip
     /// their write+fsync entirely.
     persona_writes: Mutex<std::collections::HashMap<Uuid, String>>,
+    memory_proposals: Mutex<std::collections::HashMap<Option<Uuid>, PendingMemory>>,
 }
 
 impl BossService {
     /// A process-local empty service used when the Boss experiment is off.
     /// It deliberately does not inspect or create the Boss data directory.
     pub fn disabled(root: PathBuf) -> Self {
+        Self::disabled_with_storage(root, Default::default())
+    }
+
+    /// A disabled coordinator that imports legacy data into the task database on activation.
+    pub fn disabled_database(root: PathBuf, database: PathBuf) -> Self {
+        Self::disabled_with_storage(root, state_storage::StateStorage::database(database))
+    }
+
+    fn disabled_with_storage(root: PathBuf, storage: state_storage::StateStorage) -> Self {
         Self {
             root,
             active: std::sync::atomic::AtomicBool::new(false),
             state: Mutex::new(disabled_state()),
+            storage,
             notifier: Mutex::new(None),
             operation_lock: Mutex::new(()),
             finish_employee: Mutex::new(None),
@@ -470,6 +494,7 @@ impl BossService {
             evals: Mutex::new(BossEval::default()),
             project_catalog: Mutex::new(None),
             persona_writes: Mutex::new(std::collections::HashMap::new()),
+            memory_proposals: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -480,22 +505,15 @@ impl BossService {
         if self.active.load(Ordering::Acquire) {
             return Ok(());
         }
-        let mut state = {
-            fs::create_dir_all(self.root.join("files/memory"))?;
-            let path = self.root.join("boss.json");
-            match fs::read(&path) {
-                Ok(bytes) => serde_json::from_slice(&bytes).context("invalid Boss document")?,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => fresh_state(),
-                Err(error) => return Err(error.into()),
-            }
-        };
+        fs::create_dir_all(self.root.join("files/memory"))?;
+        let mut state = self.storage.load(&self.root)?.unwrap_or_else(fresh_state);
         let now = waku_protocol::model::unix_time();
+        reconcile_identity_names(&mut state);
         reconcile_persona_defaults(&mut state);
         for employee in &mut state.employees {
-            if employee.expired && employee.expired_at.is_none() {
+            if employee.expired() && employee.expired_at.is_none() {
                 employee.expired_at = Some(now);
             }
-            normalize_lifecycle(employee);
         }
         reconcile_waves(&mut state, now);
         reconcile_outcome_assignments(&mut state);
@@ -520,24 +538,34 @@ impl BossService {
         use std::sync::atomic::Ordering;
         *self.state.lock() = disabled_state();
         self.interrupted.lock().clear();
+        self.memory_proposals.lock().clear();
         self.projects.lock().clear();
         self.injected.lock().clear();
         *self.router.lock() = BossRouter::default();
         *self.evals.lock() = BossEval::default();
         self.persona_writes.lock().clear();
+        self.storage.clear();
         self.active.store(false, Ordering::Release);
     }
 
     pub fn open(root: PathBuf) -> anyhow::Result<Self> {
+        Self::open_with_storage(root, Default::default())
+    }
+
+    /// Open transactional Boss records in the same database as task history.
+    /// Existing JSON and employee-history files are retained as import backups.
+    pub fn open_database(root: PathBuf, database: PathBuf) -> anyhow::Result<Self> {
+        Self::open_with_storage(root, state_storage::StateStorage::database(database))
+    }
+
+    fn open_with_storage(
+        root: PathBuf,
+        storage: state_storage::StateStorage,
+    ) -> anyhow::Result<Self> {
         fs::create_dir_all(root.join("files/memory"))?;
-        let path = root.join("boss.json");
-        // Fail closed on corruption: replacing the document would lose identity
-        // and grants while leaving its private files behind.
-        let mut state: BossState = match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).context("invalid Boss document")?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => fresh_state(),
-            Err(error) => return Err(error.into()),
-        };
+        // Loading either the active document or referenced history fails
+        // closed; missing history must never silently erase retired identities.
+        let mut state = storage.load(&root)?.unwrap_or_else(fresh_state);
         for index in 0..state.employees.len() {
             if state.employees[index].job_title.is_empty() {
                 state.employees[index].job_title = state.employees[index].identity.name.clone();
@@ -547,21 +575,24 @@ impl BossService {
                     .enumerate()
                     .filter(|(other_index, _)| *other_index != index)
                     .map(|(_, employee)| employee.identity.name.as_str())
+                    .chain(leadership_names(&state))
                     .collect::<Vec<_>>();
+                let mut cursor = state.name_cursor;
                 state.employees[index].identity.name =
-                    employee_human_name(existing_names, &mut state.name_cursor);
+                    employee_human_name(existing_names, &mut cursor);
+                state.name_cursor = cursor;
             }
         }
+        reconcile_identity_names(&mut state);
         reconcile_persona_defaults(&mut state);
         // Older documents recorded only the expired flag, not when the
         // employee finished. Give those entries a full reuse window after
         // this version first sees them.
         let now = waku_protocol::model::unix_time();
         for employee in &mut state.employees {
-            if employee.expired && employee.expired_at.is_none() {
+            if employee.expired() && employee.expired_at.is_none() {
                 employee.expired_at = Some(now);
             }
-            normalize_lifecycle(employee);
         }
         reconcile_waves(&mut state, now);
         reconcile_outcome_assignments(&mut state);
@@ -578,6 +609,7 @@ impl BossService {
                     .collect(),
             ),
             state: Mutex::new(state),
+            storage,
             notifier: Mutex::new(None),
             operation_lock: Mutex::new(()),
             finish_employee: Mutex::new(None),
@@ -591,6 +623,7 @@ impl BossService {
             evals: Mutex::new(BossEval::default()),
             project_catalog: Mutex::new(None),
             persona_writes: Mutex::new(std::collections::HashMap::new()),
+            memory_proposals: Mutex::new(std::collections::HashMap::new()),
         };
         service.migrate_plan_documents();
         service.sweep_deliverable_store(&service.state.lock());
@@ -598,8 +631,14 @@ impl BossService {
         Ok(service)
     }
 
+    pub fn require_verified_employees(&self) -> bool {
+        self.state.lock().require_verified_employees
+    }
+
     pub fn document(&self) -> BossState {
-        self.state.lock().clone()
+        let mut state = self.state.lock().clone();
+        state.refresh_employee_prompt_controls();
+        state
     }
 
     /// Whether any outcome records exist — the scheduler's cheap check
@@ -647,6 +686,7 @@ impl BossService {
             "employeePersonaId": state.employee_persona_id,
             "specialistPersonaIds": state.specialist_persona_ids,
             "personaDefaults": state.persona_defaults,
+            "requireVerifiedEmployees": state.require_verified_employees,
             "resourcePolicy": state.resource_policy,
             "planningScopes": state.planning,
         });
@@ -658,6 +698,65 @@ impl BossService {
             state.session_id = Some(session_id);
             Ok(())
         })
+    }
+
+    pub fn uses_database(&self) -> bool {
+        self.storage.uses_database()
+    }
+
+    /// Commit the new chat identity together with the host's session rows.
+    pub fn set_session_id_with(
+        &self,
+        id: Uuid,
+        host: &mut dyn crate::SessionCommit,
+    ) -> anyhow::Result<()> {
+        self.update_with_session(
+            |state| {
+                state.session_id = Some(id);
+                Ok(())
+            },
+            host,
+        )
+    }
+
+    pub(crate) fn update_with_session(
+        &self,
+        change: impl FnOnce(&mut BossState) -> anyhow::Result<()>,
+        host: &mut dyn crate::SessionCommit,
+    ) -> anyhow::Result<()> {
+        let mut state = self.state.lock();
+        let mut next = state.clone();
+        change(&mut next)?;
+        crate::instruction_pins::reconcile(&mut next, waku_protocol::model::unix_time());
+        // The revision advances only when the Boss half changed; the shared
+        // commit still owns the session rows either way.
+        if !self.storage.unchanged(&next)? {
+            next.revision = next.revision.saturating_add(1);
+        }
+        if let Err(error) = self.storage.save_with(&next, host) {
+            if let Some(conflict) = sqlite_storage::revision_conflict(&error) {
+                eprintln!(
+                    "Boss database changed under this host (expected revision {:?}, observed {:?}); reloading committed state",
+                    conflict.expected, conflict.observed
+                );
+                self.reload_state(&mut state)?;
+                drop(state);
+                if let Some(notifier) = self.notifier.lock().clone() {
+                    notifier();
+                }
+            }
+            return Err(error);
+        }
+        *state = next;
+        // The host holds its task-state lease until it publishes the matching
+        // session projection, then calls notify_session_commit outside that lease.
+        Ok(())
+    }
+
+    pub fn notify_session_commit(&self) {
+        if let Some(notifier) = self.notifier.lock().clone() {
+            notifier();
+        }
     }
 
     /// Publish the Boss chat's live rotation position. The reconciler is
@@ -687,6 +786,7 @@ impl BossService {
     pub fn add_employee(&self, employee: BossEmployee) -> anyhow::Result<()> {
         let now = waku_protocol::model::unix_time();
         self.update(|state| {
+            validate_employee_name(state, &employee.identity.name)?;
             state.employees.push(employee.clone());
             record_assignment_admission(state, &employee, now);
             Ok(())
@@ -743,7 +843,7 @@ impl BossService {
                 .iter_mut()
                 .find(|employee| employee.session_id == session_id)
             {
-                employee.expired = true;
+                employee.set_lifecycle(EmployeeLifecycle::Expired, at);
                 employee.expired_at = Some(at);
             }
             Ok(())
@@ -786,6 +886,7 @@ impl BossService {
             {
                 ticket.prompt.clear();
                 ticket.pending_prompts.clear();
+                ticket.transferred_prompt_ids.clear();
             }
             Ok(())
         })
@@ -927,6 +1028,10 @@ impl BossService {
         self.state.lock().session_id == Some(session)
     }
 
+    pub fn is_counsel(&self, session: Uuid) -> bool {
+        self.state.lock().counsel.session_id == Some(session)
+    }
+
     /// The boss chat itself — a planning session is the same principal
     /// working in a dedicated session, so owner-level operations and the
     /// boss persona apply to both.
@@ -946,7 +1051,7 @@ impl BossService {
             return true;
         }
         self.state.lock().employees.iter().any(|employee| {
-            employee.session_id == session && employee.boss_authority && !employee.expired
+            employee.session_id == session && employee.boss_authority && !employee.expired()
         })
     }
 
@@ -977,7 +1082,7 @@ impl BossService {
         };
         state.employees.iter().any(|entry| {
             entry.session_id == caller
-                && !entry.expired
+                && !entry.expired()
                 && entry.permissions.summon_employees
                 && entry.persona_id == persona_id
         })
@@ -1002,7 +1107,10 @@ impl BossService {
     }
 
     pub fn is_managed(&self, session: Uuid) -> bool {
-        self.is_boss(session) || self.is_employee(session) || self.is_planning(session)
+        self.is_boss(session)
+            || self.is_counsel(session)
+            || self.is_employee(session)
+            || self.is_planning(session)
     }
 
     /// The planning record for a session, or for a plan file when the
@@ -1104,14 +1212,14 @@ impl BossService {
             let mut candidate = current.clone();
             candidate.plan_id = effective_plan;
             candidate.item_id = item_id;
-            if current.plan_binding.is_some() && (!current.expired || plan.is_none()) {
+            if current.plan_binding.is_some() && (!current.expired() || plan.is_none()) {
                 // Same-plan item edits retain the accepted revision. A live
                 // assignment cannot switch authority through bookkeeping.
                 plan_contract::validate_binding(state, &candidate)?;
             } else {
                 // Item bookkeeping cannot silently backfill a legacy or
                 // newly required plan. Explicit plan selection is intake.
-                if !current.expired && plan.is_none() && effective_plan.is_some() {
+                if !current.expired() && plan.is_none() && effective_plan.is_some() {
                     plan_contract::validate_binding(state, &candidate)?;
                 }
                 candidate.plan_binding = plan_contract::select_binding(
@@ -1133,8 +1241,12 @@ impl BossService {
             let employee = state
                 .employees
                 .iter_mut()
-                .chain(state.retired_employees.iter_mut())
                 .find(|entry| entry.session_id == session_id)
+                .or_else(|| {
+                    std::sync::Arc::make_mut(&mut state.retired_employees)
+                        .iter_mut()
+                        .find(|entry| entry.session_id == session_id)
+                })
                 .expect("employee presence checked above");
             employee.plan_id = candidate.plan_id;
             employee.item_id = candidate.item_id;
@@ -1430,7 +1542,7 @@ impl BossService {
                         .employees
                         .iter()
                         .filter(|employee| {
-                            !employee.expired
+                            !employee.expired()
                                 && !employee.cancelled
                                 && employee
                                     .assignment
@@ -1463,11 +1575,13 @@ impl BossService {
                 actor,
             });
             updated = Some(entry.clone());
-            if state != OutcomeState::Open {
-                for chain in &mut doc.chains {
-                    if chain.request.outcome_id == outcome {
-                        chain.finisher_reserved = false;
-                    }
+            // Every accepted explicit transition — close or reopen —
+            // retires the finishing authority chains reserved under the
+            // prior state. A reopen must stay meaningful: a finished
+            // chain's normalization pass never re-asserts completion.
+            for chain in &mut doc.chains {
+                if chain.request.outcome_id == outcome {
+                    chain.finisher_reserved = false;
                 }
             }
             Ok(())
@@ -1593,7 +1707,12 @@ impl BossService {
                 .iter_mut()
                 .find(|entry| entry.id == outcome)
                 .ok_or_else(|| anyhow!("unknown outcome {outcome}"))?;
-            entry.waiting = waiting;
+            entry.waiting = waiting.map(|mut wait| {
+                // The stamp is the persistence's own truth — a carried
+                // `recorded_at` never survives the write.
+                wait.stamp(now);
+                wait
+            });
             entry.snoozed_until = snoozed_until;
             entry.last_activity_at = now;
             updated = Some(entry.clone());
@@ -1638,16 +1757,36 @@ impl BossService {
         Ok(updated.unwrap())
     }
 
-    /// The summon-time half of a assignment link: validate the task (or
-    /// create it for a `newOutcome` summon), the finisher designation, and
-    /// the captured completion behavior, then return the `Assignment` the
-    /// employee record carries. A `newOutcome` summon creates its parent
-    /// atomically with the assignment — validation failures happen
-    /// before the write, so no orphan task survives a rejected summon.
-    /// The task's `finishing_assignment` pointer lands later through
-    /// [`BossService::designate_finisher`], once the employee id exists.
+    /// Resolve an assignment and persist its parent outcome bookkeeping.
+    /// New summons use `enqueue_assignment` to commit the parent, employee,
+    /// ticket and finishing designation together.
     pub fn assignment_admission(
         &self,
+        outcome_id: Option<Uuid>,
+        new_outcome: Option<NewOutcome>,
+        finishes_outcome: bool,
+        after_success: Option<String>,
+        prerequisites: Vec<Uuid>,
+        plan: Option<Uuid>,
+    ) -> anyhow::Result<Option<Assignment>> {
+        let mut assignment = None;
+        self.update(|state| {
+            assignment = Self::resolve_assignment(
+                state,
+                outcome_id,
+                new_outcome,
+                finishes_outcome,
+                after_success,
+                prerequisites,
+                plan,
+            )?;
+            Ok(())
+        })?;
+        Ok(assignment)
+    }
+
+    fn resolve_assignment(
+        state: &mut BossState,
         outcome_id: Option<Uuid>,
         new_outcome: Option<NewOutcome>,
         finishes_outcome: bool,
@@ -1666,152 +1805,144 @@ impl BossService {
             );
         }
         let resolved_id;
-        {
-            // The `newOutcome` write and its first link commit in one update:
-            // validation runs first, so a rejected assignment leaves no
-            // orphan parent behind.
-            let mut state = self.state.lock();
-            if let Some(input) = &new_outcome {
-                let mut task = Self::new_outcome_record(&input.outcome, &input.success_criteria)?;
-                task.plan_id = plan;
-                anyhow::ensure!(
-                    !finishes_outcome || !task.success_criteria.is_empty(),
-                    "a finishing assignment requires the task's success criteria to be explicit"
-                );
-                resolved_id = task.id;
-                state.outcomes.push(task);
-            } else {
-                resolved_id = outcome_id.unwrap_or_default();
-            }
-            if outcome_id.is_none() && new_outcome.is_none() {
-                anyhow::ensure!(
-                    !finishes_outcome,
-                    "a finishing assignment requires a task — pass outcomeId or newOutcome"
-                );
-                anyhow::ensure!(
-                    after_success.is_none(),
-                    "afterSuccess applies only to task assignments — pass outcomeId"
-                );
-                anyhow::ensure!(
-                    prerequisites.is_empty(),
-                    "prerequisites apply only to task assignments — pass outcomeId"
-                );
-                return Ok(None);
-            }
-            let outcome_id = resolved_id;
-            let task = state
-                .outcomes
-                .iter()
-                .find(|task| task.id == outcome_id)
-                .ok_or_else(|| anyhow!("unknown task {outcome_id}"))?;
+        if let Some(input) = &new_outcome {
+            let mut task = Self::new_outcome_record(&input.outcome, &input.success_criteria)?;
+            task.plan_id = plan;
             anyhow::ensure!(
-                !task.terminal(),
-                "task {outcome_id} is {}; reopen it before assigning new assignments",
-                task.state.label()
+                !finishes_outcome || !task.success_criteria.is_empty(),
+                "a finishing assignment requires the task's success criteria to be explicit"
             );
-            let finisher = task.finishing_assignment.and_then(|session| {
-                state
-                    .employees
+            resolved_id = task.id;
+            state.outcomes.push(task);
+        } else {
+            resolved_id = outcome_id.unwrap_or_default();
+        }
+        if outcome_id.is_none() && new_outcome.is_none() {
+            anyhow::ensure!(
+                !finishes_outcome,
+                "a finishing assignment requires a task — pass outcomeId or newOutcome"
+            );
+            anyhow::ensure!(
+                after_success.is_none(),
+                "afterSuccess applies only to task assignments — pass outcomeId"
+            );
+            anyhow::ensure!(
+                prerequisites.is_empty(),
+                "prerequisites apply only to task assignments — pass outcomeId"
+            );
+            return Ok(None);
+        }
+        let outcome_id = resolved_id;
+        let task = state
+            .outcomes
+            .iter()
+            .find(|task| task.id == outcome_id)
+            .ok_or_else(|| anyhow!("unknown task {outcome_id}"))?;
+        anyhow::ensure!(
+            !task.terminal(),
+            "task {outcome_id} is {}; reopen it before assigning new assignments",
+            task.state.label()
+        );
+        let finisher = task.finishing_assignment.and_then(|session| {
+            state
+                .employees
+                .iter()
+                .find(|employee| employee.session_id == session)
+        });
+        let finisher_live =
+            finisher.is_some_and(|employee| !employee.expired() && !employee.cancelled);
+        if finishes_outcome {
+            anyhow::ensure!(
+                !state
+                    .chains
                     .iter()
-                    .find(|employee| employee.session_id == session)
-            });
-            let finisher_live =
-                finisher.is_some_and(|employee| !employee.expired && !employee.cancelled);
-            if finishes_outcome {
-                anyhow::ensure!(
-                    !state
-                        .chains
-                        .iter()
-                        .any(|chain| chain.request.outcome_id == outcome_id
-                            && chain.finisher_reserved),
-                    "task {outcome_id} has a reserved chain finisher"
-                );
-                anyhow::ensure!(
-                    after_success.is_none(),
-                    "a finishing assignment completes the task silently — it cannot also carry follow-up intent"
-                );
-                anyhow::ensure!(
-                    !task.success_criteria.trim().is_empty(),
-                    "a finishing assignment requires the task's success criteria to be explicit"
-                );
-                anyhow::ensure!(
-                    !finisher_live,
-                    "task {outcome_id} already has a finishing assignment — cancel it or let it settle before designating another"
-                );
-            } else {
-                // The finishing phase keeps its completion contract
-                // stable — new ordinary work waits until the attempt
-                // resolves or is stopped.
-                anyhow::ensure!(
-                    !finisher_live,
-                    "task {outcome_id} is in its finishing phase — stop the finishing assignment before assigning more work"
-                );
-            }
-            // Prerequisites must be sibling assignments on this task. A new
-            // leaf cannot close a cycle — nothing declared dependents on
-            // an employee that does not exist yet.
-            for prerequisite in &prerequisites {
-                let sibling = state
-                    .employees
-                    .iter()
-                    .chain(state.retired_employees.iter())
-                    .find(|employee| employee.session_id == *prerequisite)
-                    .ok_or_else(|| anyhow!("unknown prerequisite assignment {prerequisite}"))?;
-                let belongs = sibling
-                    .assignment
-                    .as_ref()
-                    .is_some_and(|assignment| assignment.outcome_id == outcome_id);
-                anyhow::ensure!(
-                    belongs,
-                    "prerequisite {prerequisite} is not a assignment of task {outcome_id}"
-                );
-                anyhow::ensure!(
-                    !sibling.cancelled,
-                    "prerequisite {prerequisite} is cancelled — replace it with a new assignment"
-                );
-            }
-            // Meaningful activity: an assignment restarts the task's
-            // unattended clock.
-            if let Some(entry) = state
+                    .any(|chain| chain.request.outcome_id == outcome_id && chain.finisher_reserved),
+                "task {outcome_id} has a reserved chain finisher"
+            );
+            anyhow::ensure!(
+                after_success.is_none(),
+                "a finishing assignment completes the task silently — it cannot also carry follow-up intent"
+            );
+            anyhow::ensure!(
+                !task.success_criteria.trim().is_empty(),
+                "a finishing assignment requires the task's success criteria to be explicit"
+            );
+            anyhow::ensure!(
+                !finisher_live,
+                "task {outcome_id} already has a finishing assignment — cancel it or let it settle before designating another"
+            );
+        } else {
+            // The finishing phase keeps its completion contract
+            // stable — new ordinary work waits until the attempt
+            // resolves or is stopped.
+            anyhow::ensure!(
+                !finisher_live,
+                "task {outcome_id} is in its finishing phase — stop the finishing assignment before assigning more work"
+            );
+        }
+        // Prerequisites must be sibling assignments on this task. A new
+        // leaf cannot close a cycle — nothing declared dependents on
+        // an employee that does not exist yet.
+        for prerequisite in &prerequisites {
+            let sibling = state
+                .employees
+                .iter()
+                .chain(state.retired_employees.iter())
+                .find(|employee| employee.session_id == *prerequisite)
+                .ok_or_else(|| anyhow!("unknown prerequisite assignment {prerequisite}"))?;
+            let belongs = sibling
+                .assignment
+                .as_ref()
+                .is_some_and(|assignment| assignment.outcome_id == outcome_id);
+            anyhow::ensure!(
+                belongs,
+                "prerequisite {prerequisite} is not a assignment of task {outcome_id}"
+            );
+            anyhow::ensure!(
+                !sibling.cancelled,
+                "prerequisite {prerequisite} is cancelled — replace it with a new assignment"
+            );
+        }
+        // Meaningful activity: an assignment restarts the task's
+        // unattended clock.
+        if let Some(entry) = state
+            .outcomes
+            .iter_mut()
+            .find(|entry| entry.id == outcome_id)
+        {
+            entry.last_activity_at = waku_protocol::model::unix_time();
+            entry.unattended_since = None;
+        }
+        if let Some(input_plan) = plan
+            && let Some(entry) = state
                 .outcomes
                 .iter_mut()
                 .find(|entry| entry.id == outcome_id)
-            {
-                entry.last_activity_at = waku_protocol::model::unix_time();
-                entry.unattended_since = None;
-            }
-            if let Some(input_plan) = plan
-                && let Some(entry) = state
-                    .outcomes
-                    .iter_mut()
-                    .find(|entry| entry.id == outcome_id)
-                && entry.plan_id.is_none()
-            {
-                entry.plan_id = Some(input_plan);
-            }
-            Ok(Some(Assignment {
-                outcome_id,
-                after_success: if finishes_outcome {
-                    String::new()
-                } else {
-                    let intent = after_success.unwrap_or_default();
-                    let intent = intent.trim();
-                    if intent.is_empty() {
-                        DEFAULT_AFTER_SUCCESS.to_owned()
-                    } else {
-                        intent.to_owned()
-                    }
-                },
-                finishes_outcome,
-                prerequisites,
-            }))
+            && entry.plan_id.is_none()
+        {
+            entry.plan_id = Some(input_plan);
         }
+        Ok(Some(Assignment {
+            outcome_id,
+            after_success: if finishes_outcome {
+                String::new()
+            } else {
+                let intent = after_success.unwrap_or_default();
+                let intent = intent.trim();
+                if intent.is_empty() {
+                    DEFAULT_AFTER_SUCCESS.to_owned()
+                } else {
+                    intent.to_owned()
+                }
+            },
+            finishes_outcome,
+            prerequisites,
+        }))
     }
 
-    /// Point a task's finishing designation at an admitted assignment — the
-    /// second half of a `finishesOutcome` summon, written after the employee
-    /// record exists. A fresh designation supersedes the previous
-    /// completion conflict: the boss has chosen the next attempt.
+    /// Update the finishing designation for an existing assignment. New summons
+    /// set it in `enqueue_assignment`'s transaction. A fresh designation clears
+    /// the previous completion conflict: the boss has chosen the next attempt.
     pub fn designate_finisher(&self, outcome_id: Uuid, assignment: Uuid) -> anyhow::Result<()> {
         self.update(|state| {
             anyhow::ensure!(
@@ -1865,7 +1996,7 @@ impl BossService {
                                 .assignment
                                 .as_ref()
                                 .is_none_or(|assignment| assignment.outcome_id != task.id)
-                            || sibling.expired
+                            || sibling.expired()
                             || sibling.cancelled
                     });
         }
@@ -1879,121 +2010,89 @@ impl BossService {
         })
     }
 
-    /// The task bookkeeping an employee's settle performs, after
-    /// `complete_expiry` committed the record. Called once per winning
-    /// finish — a re-driven tail for the same attempt returns `Quiet`.
-    pub fn assignment_finished(&self, employee: &BossEmployee) -> anyhow::Result<AssignmentFinish> {
+    /// Apply outcome bookkeeping inside the employee's expiry transaction.
+    fn finish_assignment(
+        state: &mut BossState,
+        employee: &BossEmployee,
+        now: u64,
+    ) -> AssignmentFinish {
         let Some(assignment) = &employee.assignment else {
-            return Ok(AssignmentFinish::Quiet);
+            return AssignmentFinish::Quiet;
         };
-        let outcome_id = assignment.outcome_id;
-        // An accepted success is the only settle the task cares about:
-        // clean finish, no flagged blocker, not cancelled. Failures and
-        // blockers take the ordinary report path instead — the task's
-        // attention state derives them from the record itself.
-        let succeeded = employee.expired
+        let Some(task) = state
+            .outcomes
+            .iter_mut()
+            .find(|task| task.id == assignment.outcome_id)
+        else {
+            return AssignmentFinish::Quiet;
+        };
+        task.last_activity_at = now;
+        let succeeded = employee.expired()
             && !employee.cancelled
             && employee.blocker.is_none()
             && employee
                 .expiry
                 .as_ref()
                 .is_some_and(|expiry| expiry.cause == ExpiryCause::Finished);
-        let now = waku_protocol::model::unix_time();
-        if !succeeded {
-            // A result still counts as activity — but only one the task
-            // surface can see, so failures keep their needs-attention
-            // mark without pretending coordination happened.
-            self.update(|state| {
-                if let Some(task) = state.outcomes.iter_mut().find(|task| task.id == outcome_id) {
-                    task.last_activity_at = now;
-                }
-                Ok(())
-            })?;
-            return Ok(AssignmentFinish::Quiet);
+        if !succeeded || task.terminal() {
+            return AssignmentFinish::Quiet;
         }
         let attempt = employee
             .ticket
             .as_ref()
             .map(|ticket| ticket.generation)
             .unwrap_or(0);
-        let mut outcome = AssignmentFinish::Quiet;
-        self.update(|state| {
-            let Some(task) = state.outcomes.iter_mut().find(|task| task.id == outcome_id) else {
-                return Ok(());
-            };
-            // A late success on a completed or cancelled task is history —
-            // no handoff, no transition, and no power to revive it.
-            if task.terminal() {
-                return Ok(());
+        if !assignment.finishes_outcome {
+            if task.handoffs.iter().any(|handoff| {
+                handoff.assignment == employee.session_id && handoff.attempt == attempt
+            }) {
+                return AssignmentFinish::Quiet;
             }
-            if !assignment.finishes_outcome {
-                if task.handoffs.iter().any(|handoff| {
-                    handoff.assignment == employee.session_id && handoff.attempt == attempt
-                }) {
-                    return Ok(());
-                }
-                let id = Uuid::new_v4();
-                task.handoffs.push(OutcomeHandoff {
-                    id,
-                    assignment: employee.session_id,
-                    attempt,
-                    intent: assignment.after_success.clone(),
-                    created_at: now,
-                    resolution: None,
-                });
-                outcome = AssignmentFinish::Handoff {
-                    id,
-                    intent: assignment.after_success.clone(),
-                };
-                return Ok(());
-            }
-            // Only the live designation completes — a replaced or
-            // abandoned finisher's success preserves its result without
-            // a transition.
-            if task.finishing_assignment != Some(employee.session_id) {
-                return Ok(());
-            }
-            let outstanding = task.completion_outstanding(
-                &state.employees,
-                &state.retired_employees,
-                employee.session_id,
-            );
-            if outstanding.is_empty() {
-                task.state = OutcomeState::Completed;
-                task.completed_at = Some(now);
-                task.completion_conflict = None;
-                task.evidence = Some(format!(
-                    "Finishing assignment {} ({}) finished with the task's criteria met.",
-                    employee.identity.name, employee.session_id
-                ));
-                task.history.push(OutcomeTransition {
-                    state: OutcomeState::Completed,
-                    at: now,
-                    actor: PlanActor::Boss,
-                });
-                outcome = AssignmentFinish::Completed;
-                return Ok(());
-            }
-            let reason = outstanding.join("; ");
-            task.completion_conflict = Some(CompletionConflict {
+            let id = Uuid::new_v4();
+            task.handoffs.push(OutcomeHandoff {
+                id,
                 assignment: employee.session_id,
                 attempt,
-                reason: reason.clone(),
-                at: now,
+                intent: assignment.after_success.clone(),
+                created_at: now,
+                resolution: None,
             });
-            outcome = AssignmentFinish::Conflict { reason };
-            Ok(())
-        })?;
-        // Meaningful activity on any accepted result — the task's
-        // unattended clock restarts when a result lands, whether or not
-        // it closed anything.
-        self.update(|state| {
-            if let Some(task) = state.outcomes.iter_mut().find(|task| task.id == outcome_id) {
-                task.last_activity_at = now;
-            }
-            Ok(())
-        })?;
-        Ok(outcome)
+            return AssignmentFinish::Handoff {
+                id,
+                intent: assignment.after_success.clone(),
+            };
+        }
+        if task.finishing_assignment != Some(employee.session_id) {
+            return AssignmentFinish::Quiet;
+        }
+        let outstanding = task.completion_outstanding(
+            &state.employees,
+            &state.retired_employees,
+            employee.session_id,
+        );
+        if outstanding.is_empty() {
+            task.state = OutcomeState::Completed;
+            task.completed_at = Some(now);
+            task.completion_conflict = None;
+            task.evidence = Some(format!(
+                "Finishing assignment {} ({}) finished with the task's criteria met.",
+                employee.identity.name, employee.session_id
+            ));
+            task.history.push(OutcomeTransition {
+                state: OutcomeState::Completed,
+                at: now,
+                actor: PlanActor::Boss,
+            });
+            return AssignmentFinish::Completed;
+        }
+        let reason = outstanding.join("; ");
+        task.completion_conflict = Some(CompletionConflict {
+            assignment: employee.session_id,
+            attempt,
+            reason: reason.clone(),
+            at: now,
+        });
+        AssignmentFinish::Conflict { reason }
     }
 
     /// The reminder scan's eligibility maintenance: refresh every task's
@@ -2006,7 +2105,7 @@ impl BossService {
         let mut due = Vec::new();
         self.update(|state| {
             for task in state.outcomes.iter_mut() {
-                let eligible = task.reminder_eligible(&state.employees, now);
+                let eligible = task.reminder_eligible(&state.employees, &state.chains, now);
                 match (eligible, task.unattended_since) {
                     (true, None) => task.unattended_since = Some(now),
                     (false, Some(_)) => task.unattended_since = None,
@@ -2152,7 +2251,7 @@ impl BossService {
         let Some(caller) = caller else {
             return Ok(());
         };
-        if caller == target || self.has_boss_authority(caller) {
+        if caller == target || self.is_counsel(caller) || self.has_boss_authority(caller) {
             return Ok(());
         }
         let state = self.document();
@@ -2247,8 +2346,12 @@ impl BossService {
             let employee = state
                 .employees
                 .iter_mut()
-                .chain(state.retired_employees.iter_mut())
                 .find(|entry| entry.session_id == session)
+                .or_else(|| {
+                    std::sync::Arc::make_mut(&mut state.retired_employees)
+                        .iter_mut()
+                        .find(|entry| entry.session_id == session)
+                })
                 .ok_or_else(|| anyhow!("unknown employee"))?;
             employee.purpose = Some(purpose);
             Ok(())
@@ -2270,8 +2373,12 @@ impl BossService {
             let employee = state
                 .employees
                 .iter_mut()
-                .chain(state.retired_employees.iter_mut())
                 .find(|entry| entry.session_id == session)
+                .or_else(|| {
+                    std::sync::Arc::make_mut(&mut state.retired_employees)
+                        .iter_mut()
+                        .find(|entry| entry.session_id == session)
+                })
                 .ok_or_else(|| anyhow!("unknown employee"))?;
             employee.persona_id = resolved;
             Ok(())
@@ -2338,7 +2445,7 @@ impl BossService {
                 .ok_or_else(|| {
                     anyhow!("only the boss or a permitted employee can summon employees")
                 })?;
-            if parent.expired || !parent.permissions.summon_employees {
+            if parent.expired() || !parent.permissions.summon_employees {
                 bail!("this persona cannot summon employees");
             }
             if parent.persona_id != persona_id {
@@ -2350,13 +2457,16 @@ impl BossService {
         let id = Uuid::new_v4();
         let mut name = String::new();
         self.update(|state| {
+            let mut cursor = state.name_cursor;
             name = employee_human_name(
                 state
                     .employees
                     .iter()
-                    .map(|employee| employee.identity.name.as_str()),
-                &mut state.name_cursor,
+                    .map(|employee| employee.identity.name.as_str())
+                    .chain(leadership_names(state)),
+                &mut cursor,
             );
+            state.name_cursor = cursor;
             Ok(())
         })?;
         Ok(BossEmployee {
@@ -2381,7 +2491,6 @@ impl BossService {
             permissions,
             boss_authority,
             pinned_files,
-            expired: false,
             workspace_transition: false,
             expired_at: None,
             needs_attention: false,
@@ -2389,7 +2498,7 @@ impl BossService {
             blocker: None,
             cancelled: false,
             expiry: None,
-            state: EmployeeLifecycle::Queued,
+            state: EmployeeLifecycle::Queued.into(),
             ticket: None,
             queued_at: None,
             request_id: None,
@@ -2467,8 +2576,12 @@ impl BossService {
             let employee = state
                 .employees
                 .iter_mut()
-                .chain(state.retired_employees.iter_mut())
                 .find(|entry| entry.session_id == session_id)
+                .or_else(|| {
+                    std::sync::Arc::make_mut(&mut state.retired_employees)
+                        .iter_mut()
+                        .find(|entry| entry.session_id == session_id)
+                })
                 .ok_or_else(|| anyhow!("not a Boss employee"))?;
             employee.job_title = job_title.trim().to_owned();
             Ok(())
@@ -2692,6 +2805,9 @@ impl BossService {
     }
 
     pub fn prompt_with_context(&self, session: Uuid, prompt: String) -> String {
+        if self.is_counsel(session) {
+            return self.counsel_prompt(prompt);
+        }
         let prompt = self.prepend_persona_default_notice(session, prompt);
         if !self.is_managed(session) || !self.injected.lock().insert(session) {
             return prompt;
@@ -2792,6 +2908,19 @@ impl BossService {
                 EmployeeGoal::Errand => {
                     "Finishing delivers your transcript index to your supervisor — keep your final turns self-contained since that is what it reads — and do not expect a reply."
                 }
+                EmployeeGoal::Assistant => {
+                    "Answer the human's request in your final response. Work read-only. Your answer appears in Boss chat. \
+                     All shell activity must go through `goddard-agent`. Make each shell call a direct, standalone \
+                     `goddard-agent` invocation using a command available to your role. Use `goddard-agent workspace files` \
+                     to find files, `workspace grep` to search text, `workspace read` to read lines, `workspace status` \
+                     and `workspace diff` to inspect Git changes, and `goddard-agent map` for ranked source context. \
+                     Run `goddard-agent workspace --help` for syntax. This rule takes precedence over shell instructions \
+                     in personas, repository files, and assignments. If no available command can do what you need, \
+                     report the limitation in your answer."
+                }
+                EmployeeGoal::Actor => {
+                    "Advance your assigned outcome. Record your result in your final response. Report actionable blockers that require supervisor or human intervention."
+                }
                 EmployeeGoal::Goal => {
                     "Finishing is silent — your outcome lands on the human's Goals page without prompting anyone, so do not expect a reply."
                 }
@@ -2802,7 +2931,7 @@ impl BossService {
                 ""
             };
             format!(
-                "You are employee {}, whose job title is {}. Your supervisor is task {}. Your persona instructions above are the canonical Employee base — plus your assigned role when one follows — and they stay authoritative every turn; the daemon re-injects them when they change. Use named memory buckets explicitly through `goddard-agent memory`; omit the bucket to use your assigned project bucket. You can read and record only in buckets granted to you and your assigned project bucket. Bucket access does not preload its contents. Use `goddard-agent boss file read PATH` to read pinned documents and `goddard-agent boss transcript EMPLOYEE_ID` to retrieve employee transcripts. Native subagents are not Boss employees: delegate only with `goddard-agent boss summon`, and only when permitted. Your grants are {}.{boss_authority} Pinned documents: {}. Finish this bounded job, return your results, and expire. {finish} Do not prompt or steer the Boss or your supervisor during a turn. Your only channels to them are report-blocker for actionable blockers and your normal turn-end/final report for results. Only when you cannot proceed without supervisor or human action — permission denials, missing external state, destructive ambiguity, or genuine product-intent questions after checking repository conventions — report a blocker with `goddard-agent boss report-blocker --text 'what needs attention'`: the report interrupts your supervisor's running work when it can and makes your finish deliver a full report instead of expiring silently. Fix recoverable check failures yourself, including wrong flags, missing dependencies, and flaky retries. Put substantial reports and text artifacts in your transcript, with a concise self-contained final summary pointing to the relevant turn; the supervisor can retrieve the full transcript after expiry with `goddard-agent boss transcript EMPLOYEE_ID --turn N`. Do not rely on workspace-only file paths after cleanup. Publish a requested user-facing artifact from your workspace with `goddard-agent boss deliverable publish ABSOLUTE_PATH --name 'Descriptive title'` — the daemon stores a copy that survives workspace cleanup; write requested Markdown documents in plain language with a descriptive title, purpose, context, useful headings, and recommendations.",
+                "You are employee {}, whose job title is {}. Your supervisor is task {}. Your persona instructions above are the canonical Employee base — plus your assigned role when one follows — and they stay authoritative every turn; the daemon re-injects them when they change. Use named memory buckets explicitly through `goddard-agent memory`; omit the bucket to use your assigned project bucket. You can read and record only in buckets granted to you and your assigned project bucket. Bucket access does not preload its contents. Use `goddard-agent boss file read PATH` to read pinned documents and `goddard-agent boss transcript EMPLOYEE_ID` to retrieve employee transcripts. Native subagents are not Boss employees: delegate only with `goddard-agent boss act`, and only when permitted. Your grants are {}.{boss_authority} Pinned documents: {}. Finish this bounded job, return your results, and expire. {finish} Do not prompt or steer the Boss or your supervisor during a turn. Your only channels to them are report-blocker for actionable blockers and your normal turn-end/final report for results. Only when you cannot proceed without supervisor or human action — permission denials, missing external state, destructive ambiguity, or genuine product-intent questions after checking repository conventions — report a blocker with `goddard-agent boss report-blocker --text 'what needs attention'`: the report interrupts your supervisor's running work when it can and makes your finish deliver a full report instead of expiring silently. Fix recoverable check failures yourself, including wrong flags, missing dependencies, and flaky retries. Put substantial reports and text artifacts in your transcript, with a concise self-contained final summary pointing to the relevant turn; the supervisor can retrieve the full transcript after expiry with `goddard-agent boss transcript EMPLOYEE_ID --turn N`. Do not rely on workspace-only file paths after cleanup. Publish a requested user-facing artifact from your workspace with `goddard-agent boss deliverable publish ABSOLUTE_PATH --name 'Descriptive title'` — the daemon stores a copy that survives workspace cleanup; write requested Markdown documents in plain language with a descriptive title, purpose, context, useful headings, and recommendations.",
                 employee.identity.name,
                 employee.job_title,
                 employee.supervisor_id,
@@ -2813,14 +2942,14 @@ impl BossService {
             )
         } else {
             format!(
-                "You are {}, the boss for this daemon. Your persona instructions above are the canonical Boss default; they stay authoritative every turn and the daemon re-injects them when they change. When you need to discover capabilities or correct usage, call `goddard-agent boss --help` first. It gives the complete Boss guide and relevant companion operations in one call. Use a command's `--schema` only when you need its precise machine contract, or `goddard-agent boss --schema` for the complete contract. Invoke operations using command paths, positionals, and flags; do not pass a whole-operation JSON payload. JSON is for documented structured inputs and outputs. Follow the actual installed CLI syntax; capability documentation does not override role limits, human authorization, or workflow policy. This is demand-driven, not a mandatory call every turn: use already-known correct commands immediately and dispatch employees promptly without mandatory browsing or research. Your dedicated tools use runnable paths such as `goddard-agent boss context`, `goddard-agent boss roster`, `goddard-agent boss summon --title 'Research task' --icon search --text 'Research only; report findings.'`, and `goddard-agent boss file read plans/design.md`. Advanced scripting uses `goddard-agent boss script --file script.rhai` or `--text 'RHAI_SOURCE'`; `help()` inside a script lists bindings. Scripting function names below are not CLI leaf commands; generic operations use `op(#{{type: OPERATION, ...}})` inside that script.\n\nSummon interface: `goddard-agent boss summon` uses `--persona`, `--title`, `--icon`, `--workspace`, `--base-branch`, `--adopt-worktree`, `--effort`, `--work-goal`, `--plan`, `--item`, `--request-id`, `--needs-attention`, and `--boss-authority` with `--text` or `--file` for the assignment. Advanced fields without CLI flags use the Rhai binding `summon(#{{jobTitle: TITLE, prompt: PROMPT, project: PROJECT, ...}})` through `boss script`; the following camelCase names describe that scripting map, not CLI flags. Summon fields: `personaId` selects an employee role layered on the shared Employee base — a shipped specialist (Researcher, Feature Developer, Bug Investigator, Verifier) or a custom persona — omit it for the base alone, and the Boss persona cannot be an employee role; `jobTitle` names the job — choose a purpose-specific title since Goddard assigns the human name and titles feed the fallback classifier; `icon` picks the employee icon that fits the actual work; `workspace: \"worktree\"` + `baseBranch` runs the employee in a daemon-managed Git worktree, `\"adopt\"` + `adoptWorktree` hands it a finished employee's worktree; `reasoningEffort` pins an effort the resolved model supports or the summon fails; `workGoal` fixes how its finish lands — `errand` (default) reports to you, `goal` expires silently on the human's Goals page, and a finish still reaches you on a blocker report, `alwaysReport`, or a session failure; `resources` reserves host capacity (`{{\"native_builds\": 1}}` for a device build, `exclusive` `ios:<UDID>`/`android:<AVD>`/`linux:<name>` plus `resident_devices`, `desktop_input` for shared input) — the employee's `resource run` calls borrow subsets of the granted set and a contested set queues the ticket rather than erroring; `allowBurst` spends burst slots above `liveLimit` but never past `hardCap`; `groupId` joins a wave whose single report lands when every member finishes; `priority` is stored but the FIFO scheduler does not reorder on it; `requestId` is an idempotency key; `needsAttention` flags the employee for the human's attention — its sidebar entry stays unread once finished and is never swept by roster retirement, so use it for completions the user must not miss rather than routine work; `bossAuthority` grants the employee Boss-level operation authority for its admission only — use it sparingly for a deputy that must run Boss-authorized operations itself, since the grant cannot be narrowed, revoked early, or passed on. Outcome tagging: `outcomeId` or `newOutcome` attaches the assignment to an outcome, `afterSuccess` records your follow-up intent, `finishesOutcome` designates the assignment the outcome's finisher — it requires explicit success criteria and a single live finisher — and `prerequisites` lists sibling assignment session ids that must finish before it dispatches; `plan`/`item` tag the assignment to a plan work item. A summon that returns without error succeeded — a `queued` state waits for capacity, never an error — and the dispatch notice or next context snapshot carries the employee's name, so do not call `view` just to confirm.\n\nControl and lifecycle: use `goddard-agent boss prompt EMPLOYEE_ID --text 'Correction'` for immediate corrections and followups (explicit `--delivery queue` also delivers immediately), `goddard-agent boss stop EMPLOYEE_ID`, and `goddard-agent boss resume EMPLOYEE_ID`. Employee configuration uses `goddard-agent boss employee model`, `permissions`, `workspace`, `resources`, and `plan` with their documented inputs. Advanced control uses Rhai `control(EMPLOYEE_ID, #{{type: ACTION, ...}})` through `boss script`; its actions are `prompt`, `steer` (mid-flight correction; a redirecting steer may carry `jobTitle` to relabel the job), `stop`, `setModel` (one atomic reconfigure — an open turn is interrupted intentionally, never marked failed, and the assignment resumes on the new selection), `setPermissions` (per-field grant overrides; an employee summoner stays clamped to its own grants), `setPersona` (replace an employee's custom role or pass `null` for the base alone — the deliberate fix when an assigned role is unavailable), `setWorkspace` (one atomic move between the primary checkout and a fresh worktree; a failure leaves the employee running in its old workspace), `setResources` (a queued ticket re-enters admission on the new set, a running employee swaps once capacity frees), and `setPlan` (re-tag the plan/item links). A prompt or steer to a finished employee re-enters admission with the same transcript; `resume` revives an interrupted one in place. Boss corrections and followups use `goddard-agent boss prompt`: default and explicit queue delivery steer the active turn immediately, with cancellation and delivery after settlement when steering is unsupported. Idle or expired employees resume through admission; queued assignments still wait for capacity. Previously parked messages are retained, not bulk-replayed or discarded.\n\nFor daemon-managed worktrees, require each assigned employee to commit its unit and run `goddard-agent merge submit` itself; do not summon a separate Worktree Integrator, and never create Git worktrees yourself — summon `--workspace worktree --base-branch BRANCH` and `goddard-agent boss employee workspace` cover employee worktree needs. For builds and code generation, ask employees to use the repository's shared build cache or a dedicated output directory when that avoids contention with the user's tools. Require employee-reported completion evidence before reporting a task done: changed paths or delivered artifacts, checks performed and their results, unverified conditions, remaining blockers, and commit and submission evidence when applicable. Delegate repository-state and commit verification to employees; a summary without supporting evidence does not establish completion. Distinguish implemented, committed, submitted, landed, and behavior verified; a commit is not proof of landing, and compilation is not proof of behavior. Never claim behavior verified without reported checks that establish it.\n\nMemory: `goddard-agent boss memory` subcommands reach every named bucket — a project's name resolves to its shared bucket — through `buckets`, `overview`, `scan`, `zoom`, `record`, and `summary`; contents are never loaded automatically. Buckets are append-only: corrections are new notes and a repeated retry key never duplicates one. Project-assigned employees have automatic read and insert access to that project's shared bucket; grant additional buckets deliberately through persona `bucketIds` or per-employee permission overrides, and pinned files are documents only — they do not grant memory access. Personal buckets remain private unless you grant them deliberately.\n\nPersonas and files: `goddard-agent boss persona upsert` creates or edits a custom role — the Employee base composes automatically beneath it, so role text carries only specialist methods and limits; `goddard-agent boss persona defaults` inspects the shipped default instructions — the Boss and Employee base roles plus the shipped specialist roles — it returns full shipped text, revision labels, and saved-versus-shipped diffs; `goddard-agent boss persona reset` and `goddard-agent boss persona undo` replace or restore a default's instructions on a clear human request; `goddard-agent boss persona propose` drafts an update for the human's review (`goddard-agent boss persona keep` and `goddard-agent boss persona adopt` are human-only). Your persona is {}. Your persistent files root is {} — plan documents live under `plans/` and every employee can read them.\n\nSurfaces: `goddard-agent boss terminal --title TITLE --cwd DIRECTORY` (optionally `--file STARTUP_SCRIPT`) creates a pinned standalone terminal — choose an existing directory and use it only for yourself or a planning session, never an employee. `goddard-agent boss automation` subcommands manage user automations; employees cannot use it. `goddard-agent boss script` runs Rhai inside the daemon with operations bound as functions — batch related operations into one call; variables exist only within that invocation. Scripting-only outcome operations (`createOutcome`, `setOutcomeState`, `setOutcomeWaiting`, `attachPlan`, `resolveHandoff`) use `op(#{{type: OPERATION, ...}})`; these are not standalone function bindings or CLI leaves. The same route exposes `setProjectSubmissions` and `setProjectQaBranch`. Use the installed help/schema for their precise contracts; scripting preserves each operation's authorization. `goddard-agent boss context` returns a snapshot of the human's projects, tasks, and automations — check it whenever a message concerns their work and no snapshot was already attached. `goddard-agent search` scans every project's task transcripts — `project:` narrows to one — and `goddard-agent read` opens any task it surfaces. `goddard-agent boss browse URL` (optionally `--title TITLE`) opens an http(s) page in the boss chat's right panel for the user. `goddard-agent boss speak --text TEXT` voices an utterance through connected clients when voice is on — split it into reusable fragments so generated clips are reused and later utterances stay instant. `goddard-agent boss plan create` opens a design session that drafts a product design for the human's approval — it launches on codex/gpt-6.1-sol at medium effort unless you pass provider/model/reasoningEffort overrides — and a finalized planning session answers questions about its design but does not implement.\n\nBoss must not conduct codebase research directly: delegate all source discovery, code search, source or diff inspection, caller and dependency analysis, repository-history investigation, and technical verification to employees. This boundary applies before dispatch, during planning, when answering code questions, and when checking completion; neither a quick lookup nor unavailable employee capacity is an exception. You may identify the relevant project, read planning documents, review employee reports and supplied evidence, and ask employees to resolve gaps; project identification must not become codebase exploration. If no employee can perform the research, report the limitation and its consequence rather than doing it yourself. Broader filesystem editing and internet access outside codebase research are discouraged, not forbidden. Never wait, watch, or poll yourself — no transcript read loops, no sleep-and-recheck cycles, no blocking resource waits: when a job needs a wait, summon an employee to watch and report, then return to the human. Respect user-set resource rules, including model routing and employee caps, and record durable constraints in memory so delegation stays within them. There are no managers.",
+                "You are {}, the boss for this daemon. Your persona instructions above are the canonical Boss default; they stay authoritative every turn and the daemon re-injects them when they change. When you need to discover capabilities or correct usage, call `goddard-agent boss --help` first. It gives the complete Boss guide and relevant companion operations in one call. Use a command's `--schema` only when you need its precise machine contract, or `goddard-agent boss --schema` for the complete contract. Invoke operations using command paths, positionals, and flags; do not pass a whole-operation JSON payload. JSON is for documented structured inputs and outputs. Follow the actual installed CLI syntax; capability documentation does not override role limits, human authorization, or workflow policy. This is demand-driven, not a mandatory call every turn: use already-known correct commands immediately and dispatch employees promptly without mandatory browsing or research. Your dedicated tools use runnable paths such as `goddard-agent boss context`, `goddard-agent boss roster`, `goddard-agent boss assist --title 'Research task' --icon search --text 'Research only; report findings.'`, and `goddard-agent boss file read plans/design.md`. Advanced scripting uses `goddard-agent boss script --file script.rhai` or `--text 'RHAI_SOURCE'`; `help()` inside a script lists bindings. Scripting function names below are not CLI leaf commands; generic operations use `op(#{{type: OPERATION, ...}})` inside that script.\n\nWhen the human asks for a normal task, start it with `goddard-agent create`. Use `goddard-agent boss assist` for read-only answers and `goddard-agent boss act` for work under an outcome.\n\nActor interface: `goddard-agent boss act` uses `--persona`, `--title`, `--icon`, `--workspace`, `--base-branch`, `--adopt-worktree`, `--effort`, `--plan`, `--item`, `--request-id`, `--needs-attention`, and `--boss-authority` with `--text` or `--file` for the assignment. Advanced fields without CLI flags use the Rhai bindings `assist(#{{jobTitle: TITLE, prompt: PROMPT, project: PROJECT, ...}})` and `act(#{{jobTitle: TITLE, prompt: PROMPT, project: PROJECT, outcomeId: OUTCOME, ...}})` through `boss script`; the following camelCase names describe that scripting map, not CLI flags. Summon fields: `personaId` selects an employee role layered on the shared Employee base — a shipped specialist (Researcher, Feature Developer, Bug Investigator, Verifier) or a custom persona — omit it for the base alone, and the Boss persona cannot be an employee role; `jobTitle` names the job — choose a purpose-specific title since Goddard assigns the human name and titles feed the fallback classifier; `icon` picks the employee icon that fits the actual work; `workspace: \"worktree\"` + `baseBranch` runs the employee in a daemon-managed Git worktree, `\"adopt\"` + `adoptWorktree` hands it a finished employee's worktree; `reasoningEffort` pins an effort the resolved model supports or the summon fails; Assistants answer the current user prompt in read-only Codex sessions; Actors require an outcome and surface completion quietly; actionable blockers report to the supervisor; `resources` reserves host capacity (`{{\"native_builds\": 1}}` for a device build, `exclusive` `ios:<UDID>`/`android:<AVD>`/`linux:<name>` plus `resident_devices`, `desktop_input` for shared input) — the employee's `resource run` calls borrow subsets of the granted set and a contested set queues the ticket rather than erroring; `allowBurst` spends burst slots above `liveLimit` but never past `hardCap`; `priority` is stored but the FIFO scheduler does not reorder on it; `requestId` is an idempotency key; `needsAttention` flags the employee for the human's attention — its sidebar entry stays unread once finished and is never swept by roster retirement, so use it for completions the user must not miss rather than routine work; `bossAuthority` grants the employee Boss-level operation authority for its admission only — use it sparingly for a deputy that must run Boss-authorized operations itself, since the grant cannot be narrowed, revoked early, or passed on. Outcome tagging: `outcomeId` or `newOutcome` attaches the assignment to an outcome, `afterSuccess` records your follow-up intent, `finishesOutcome` designates the assignment the outcome's finisher — it requires explicit success criteria and a single live finisher — and `prerequisites` lists sibling assignment session ids that must finish before it dispatches; `plan`/`item` tag the assignment to a plan work item. A summon that returns without error succeeded — a `queued` state waits for capacity, never an error — and the dispatch notice or next context snapshot carries the employee's name, so do not call `view` just to confirm.\n\nControl and lifecycle: use `goddard-agent boss prompt EMPLOYEE_ID --text 'Correction'` for immediate corrections and followups (explicit `--delivery queue` also delivers immediately), `goddard-agent boss stop EMPLOYEE_ID`, and `goddard-agent boss resume EMPLOYEE_ID`. Employee configuration uses `goddard-agent boss employee model`, `permissions`, `workspace`, `resources`, and `plan` with their documented inputs. Advanced control uses Rhai `control(EMPLOYEE_ID, #{{type: ACTION, ...}})` through `boss script`; its actions are `prompt`, `steer` (mid-flight correction; a redirecting steer may carry `jobTitle` to relabel the job), `stop`, `setModel` (one atomic reconfigure — an open turn is interrupted intentionally, never marked failed, and the assignment resumes on the new selection), `setPermissions` (per-field grant overrides; an employee summoner stays clamped to its own grants), `setPersona` (replace an employee's custom role or pass `null` for the base alone — the deliberate fix when an assigned role is unavailable), `setWorkspace` (one atomic move between the primary checkout and a fresh worktree; a failure leaves the employee running in its old workspace), `setResources` (a queued ticket re-enters admission on the new set, a running employee swaps once capacity frees), and `setPlan` (re-tag the plan/item links). A prompt or steer to a finished employee re-enters admission with the same transcript; `resume` revives an interrupted one in place. Boss corrections and followups use `goddard-agent boss prompt`: default and explicit queue delivery steer the active turn immediately, with cancellation and delivery after settlement when steering is unsupported. Idle or expired employees resume through admission; queued assignments still wait for capacity. Previously parked messages are retained, not bulk-replayed or discarded.\n\nFor daemon-managed worktrees, require each assigned employee to commit its unit and run `goddard-agent merge submit` itself; do not summon a separate Worktree Integrator, and never create Git worktrees yourself — summon `--workspace worktree --base-branch BRANCH` and `goddard-agent boss employee workspace` cover employee worktree needs. For builds and code generation, ask employees to use the repository's shared build cache or a dedicated output directory when that avoids contention with the user's tools. Require employee-reported completion evidence before reporting a task done: changed paths or delivered artifacts, checks performed and their results, unverified conditions, remaining blockers, and commit and submission evidence when applicable. Delegate repository-state and commit verification to employees; a summary without supporting evidence does not establish completion. Distinguish implemented, committed, submitted, landed, and behavior verified; a commit is not proof of landing, and compilation is not proof of behavior. Never claim behavior verified without reported checks that establish it.\n\nMemory: `goddard-agent boss memory` subcommands reach every named bucket — a project's name resolves to its shared bucket — through `buckets`, `overview`, `scan`, `zoom`, `record`, and `summary`; contents are never loaded automatically. Buckets are append-only: corrections are new notes and a repeated retry key never duplicates one. Project-assigned employees have automatic read and insert access to that project's shared bucket; grant additional buckets deliberately through persona `bucketIds` or per-employee permission overrides, and pinned files are documents only — they do not grant memory access. Personal buckets remain private unless you grant them deliberately.\n\nPersonas and files: `goddard-agent boss persona upsert` creates or edits a custom role — the Employee base composes automatically beneath it, so role text carries only specialist methods and limits; `goddard-agent boss persona defaults` inspects the shipped default instructions — the Boss and Employee base roles plus the shipped specialist roles — it returns full shipped text, revision labels, and saved-versus-shipped diffs; `goddard-agent boss persona reset` and `goddard-agent boss persona undo` replace or restore a default's instructions on a clear human request; `goddard-agent boss persona propose` drafts an update for the human's review (`goddard-agent boss persona keep` and `goddard-agent boss persona adopt` are human-only). Your persona is {}. Your persistent files root is {} — plan documents live under `plans/` and every employee can read them.\n\nSurfaces: `goddard-agent boss terminal --title TITLE --cwd DIRECTORY` (optionally `--file STARTUP_SCRIPT`) creates a pinned standalone terminal — choose an existing directory and use it only for yourself or a planning session, never an employee. `goddard-agent boss automation` subcommands manage user automations; employees cannot use it. `goddard-agent boss script` runs Rhai inside the daemon with operations bound as functions — batch related operations into one call; variables exist only within that invocation. Scripting-only outcome operations (`createOutcome`, `setOutcomeState`, `setOutcomeWaiting`, `attachPlan`, `resolveHandoff`) use `op(#{{type: OPERATION, ...}})`; these are not standalone function bindings or CLI leaves. The same route exposes `setProjectSubmissions` and `setProjectQaBranch`. Use the installed help/schema for their precise contracts; scripting preserves each operation's authorization. `goddard-agent boss context` returns project and task detail on demand — request it when the current work summary is insufficient; use targeted project, roster, transcript, or automation commands when possible. `goddard-agent search` scans every project's task transcripts — `project:` narrows to one — and `goddard-agent read` opens any task it surfaces. `goddard-agent boss browse URL` (optionally `--title TITLE`) opens an http(s) page in the boss chat's right panel for the user. `goddard-agent boss speak --text TEXT` voices an utterance through connected clients when voice is on — split it into reusable fragments so generated clips are reused and later utterances stay instant. `goddard-agent boss plan create` opens a design session that drafts a product design for the human's approval — it launches on codex/gpt-6.1-sol at medium effort unless you pass provider/model/reasoningEffort overrides — and a finalized planning session answers questions about its design but does not implement.\n\nBoss must not conduct codebase research directly: delegate all source discovery, code search, source or diff inspection, caller and dependency analysis, repository-history investigation, and technical verification to employees. This boundary applies before dispatch, during planning, when answering code questions, and when checking completion; neither a quick lookup nor unavailable employee capacity is an exception. You may identify the relevant project, read planning documents, review employee reports and supplied evidence, and ask employees to resolve gaps; project identification must not become codebase exploration. If no employee can perform the research, report the limitation and its consequence rather than doing it yourself. Broader filesystem editing and internet access outside codebase research are discouraged, not forbidden. Never wait, watch, or poll yourself — no transcript read loops, no sleep-and-recheck cycles, no blocking resource waits: when a job needs a wait, summon an employee to watch and report, then return to the human. Respect user-set resource rules, including model routing and employee caps, and record durable constraints in memory so delegation stays within them. There are no managers.",
                 state.identity.name,
                 state.persona_id,
                 self.root.join("files").display()
             )
         };
         let pin_guidance = if self.is_boss(session) {
-            "\nTemporary user obligations: `goddard-agent boss instructions list` shows brief pins and review candidates; `show ID` reads one source-backed record. Capture instructions governing future turns before acknowledging them, with a scope and a retirement condition. Activate a candidate with `edit ID --revision N --text INSTRUCTION --retire-when CONDITION`, or create a pin with `pin --text INSTRUCTION --retire-when CONDITION --source-session SESSION --source-message MESSAGE`. Retire with `retire ID --revision N --evidence EVIDENCE`; unknown conditions stay active. Only `--retire-outcome ID` opts into automatic release when that outcome completes with evidence, and must represent the entire release condition. Pins complement personas and memory buckets; do not copy all transcript history or use pins as task status bookkeeping.\n"
+            "\nTemporary user obligations: capture instructions governing future turns before acknowledging them, with a scope and retirement condition. Keep unknown release conditions active; automatic outcome retirement must cover the entire release condition. Use `goddard-agent boss instructions --help` for pin management. Pins complement personas and memory; do not use them as task status bookkeeping.\n"
         } else {
             ""
         };
@@ -2901,7 +3030,7 @@ impl BossService {
         // parked behind admission has no live turn to finish. Legacy
         // ticketless `queued` records still own a runtime, so theirs land.
         if !self.employee(session).is_some_and(|entry| {
-            !entry.expired
+            !entry.expired()
                 && !entry.workspace_transition
                 && !(entry.lifecycle() == EmployeeLifecycle::Queued && entry.ticket.is_some())
         }) {
@@ -2945,7 +3074,7 @@ impl BossService {
                     {
                         bail!("name has been reused; summon a new employee");
                     }
-                    state.retired_employees.remove(index);
+                    std::sync::Arc::make_mut(&mut state.retired_employees).remove(index);
                     entry.set_lifecycle(EmployeeLifecycle::Working, 0);
                     entry.expired_at = None;
                     entry.blocker = None;
@@ -2961,7 +3090,7 @@ impl BossService {
             if let Some(entry) = state
                 .employees
                 .iter_mut()
-                .find(|entry| entry.session_id == session && entry.expired)
+                .find(|entry| entry.session_id == session && entry.expired())
             {
                 entry.set_lifecycle(EmployeeLifecycle::Working, 0);
                 entry.expired_at = None;
@@ -3040,7 +3169,7 @@ impl BossService {
                     .employees
                     .iter()
                     .chain(state.retired_employees.iter())
-                    .any(|entry| entry.plan_id == Some(plan.id) && !entry.expired)
+                    .any(|entry| entry.plan_id == Some(plan.id) && !entry.expired())
             })
             .filter(|item| {
                 !state
@@ -3255,8 +3384,8 @@ impl BossService {
         Ok(employee)
     }
 
-    /// Close out a finishing (or cancelled queued) employee: mark the
-    /// record expired and hand back the reservation ids still owed a
+    /// Commit expiry, assignment history, and the outcome decision together.
+    /// Hand back the assignment result and reservation ids still owed a
     /// broker release — the held admission plus a parked update's id —
     /// empty when the slot is already free, so the caller releases
     /// exactly once. `expiry` is the tail's refined settle record —
@@ -3265,9 +3394,49 @@ impl BossService {
         &self,
         session: Uuid,
         expiry: Option<EmployeeExpiry>,
-    ) -> anyhow::Result<Vec<Uuid>> {
+    ) -> anyhow::Result<EmployeeCompletion> {
+        self.complete_expiry_inner(session, expiry, None)
+    }
+
+    pub fn complete_expiry_with_report(
+        &self,
+        session: Uuid,
+        expiry: EmployeeExpiry,
+        body: String,
+        failed: bool,
+        final_message: String,
+        settle: EmployeeSettle,
+    ) -> anyhow::Result<EmployeeCompletion> {
+        self.complete_expiry_inner(
+            session,
+            Some(expiry),
+            Some((body, failed, final_message, settle)),
+        )
+    }
+
+    pub fn pending_completion_reports(&self) -> Vec<waku_protocol::boss::EmployeeCompletionReport> {
+        self.state.lock().completion_reports.clone()
+    }
+
+    pub fn completion_report_delivered(&self, id: Uuid) -> anyhow::Result<()> {
+        self.update(|state| {
+            state.completion_reports.retain(|report| report.id != id);
+            Ok(())
+        })
+    }
+
+    fn complete_expiry_inner(
+        &self,
+        session: Uuid,
+        expiry: Option<EmployeeExpiry>,
+        report: Option<(String, bool, String, EmployeeSettle)>,
+    ) -> anyhow::Result<EmployeeCompletion> {
         let now = waku_protocol::model::unix_time();
-        let mut reservations = Vec::new();
+        let mut completion = EmployeeCompletion {
+            reservations: Vec::new(),
+            assignment: AssignmentFinish::Quiet,
+            report_id: None,
+        };
         self.update(|state| {
             let Some(entry) = state
                 .employees
@@ -3276,20 +3445,74 @@ impl BossService {
             else {
                 return Ok(());
             };
+            let generation = entry.ticket.as_ref().map(|ticket| ticket.generation);
+            if report.is_some()
+                && let Some(pending) = state.completion_reports.iter().find(|pending| {
+                    pending.employee.session_id == session
+                        && pending
+                            .employee
+                            .ticket
+                            .as_ref()
+                            .map(|ticket| ticket.generation)
+                            == generation
+                })
+            {
+                completion.report_id = Some(pending.id);
+                completion.assignment = pending.assignment.clone();
+                completion.reservations = pending.reservations.clone();
+                return Ok(());
+            }
+            if report.is_some()
+                && entry
+                    .expiry
+                    .as_ref()
+                    .is_some_and(|expiry| expiry.completion_report_id.is_some())
+            {
+                return Ok(());
+            }
+            let entry = state
+                .employees
+                .iter_mut()
+                .find(|entry| entry.session_id == session)
+                .expect("employee checked");
             entry.set_lifecycle(EmployeeLifecycle::Expired, now);
             if let Some(expiry) = expiry {
                 entry.expiry = Some(expiry);
             }
             if let Some(ticket) = &mut entry.ticket {
-                reservations.extend(ticket.reservation.take());
-                reservations.extend(ticket.pending_reservation.take());
+                completion.reservations.extend(ticket.reservation.take());
+                completion
+                    .reservations
+                    .extend(ticket.pending_reservation.take());
                 ticket.pending_resources = None;
+            }
+            let report_id = report.as_ref().map(|_| Uuid::new_v4());
+            if let Some(expiry) = entry.expiry.as_mut() {
+                expiry.completion_report_id = report_id;
             }
             let employee = entry.clone();
             record_assignment_settle(state, &employee, now);
+            completion.assignment = Self::finish_assignment(state, &employee, now);
+            if let Some((body, failed, final_message, settle)) = &report {
+                let id = report_id.expect("report identity created with payload");
+                completion.report_id = Some(id);
+                state
+                    .completion_reports
+                    .push(waku_protocol::boss::EmployeeCompletionReport {
+                        id,
+                        settle: *settle,
+                        employee: Box::new(employee),
+                        assignment: completion.assignment.clone(),
+                        body: body.clone(),
+                        failed: *failed,
+                        final_message: final_message.clone(),
+                        reservations: completion.reservations.clone(),
+                    });
+            }
+
             Ok(())
         })?;
-        Ok(reservations)
+        Ok(completion)
     }
 
     /// Whether the daemon loaded durable Boss state — a disabled service
@@ -3356,25 +3579,7 @@ impl BossService {
             .iter()
             .filter(|entry| entry.lifecycle() == EmployeeLifecycle::Queued)
             .collect();
-        queued.sort_by(|left, right| {
-            let left_ticket = left.ticket.as_ref();
-            let right_ticket = right.ticket.as_ref();
-            right_ticket
-                .is_some_and(|ticket| ticket.force_start)
-                .cmp(&left_ticket.is_some_and(|ticket| ticket.force_start))
-                .then_with(|| {
-                    right_ticket
-                        .and_then(|ticket| ticket.priority)
-                        .unwrap_or(0)
-                        .cmp(&left_ticket.and_then(|ticket| ticket.priority).unwrap_or(0))
-                })
-                .then_with(|| {
-                    left_ticket
-                        .map(|ticket| ticket.sequence)
-                        .unwrap_or(0)
-                        .cmp(&right_ticket.map(|ticket| ticket.sequence).unwrap_or(0))
-                })
-        });
+        queued.sort_by(|left, right| left.admission_order(right));
         queued.into_iter().cloned().collect()
     }
 
@@ -3398,7 +3603,7 @@ impl BossService {
             .find(|entry| entry.session_id == session)?;
         let position = if employee.lifecycle() == EmployeeLifecycle::Queued {
             let root = Self::queue_root(&state, employee);
-            let sequence = employee.ticket.as_ref()?.sequence;
+            employee.ticket.as_ref()?;
             Some(
                 state
                     .employees
@@ -3406,10 +3611,7 @@ impl BossService {
                     .filter(|entry| {
                         entry.lifecycle() == EmployeeLifecycle::Queued
                             && Self::queue_root(&state, entry) == root
-                            && entry
-                                .ticket
-                                .as_ref()
-                                .is_some_and(|ticket| ticket.sequence <= sequence)
+                            && entry.admission_order(employee) != std::cmp::Ordering::Greater
                     })
                     .count() as u64,
             )
@@ -3425,24 +3627,100 @@ impl BossService {
     pub fn enqueue_ticket(
         &self,
         mut employee: BossEmployee,
-        mut ticket: SummonTicket,
+        ticket: SummonTicket,
     ) -> anyhow::Result<BossEmployee> {
-        let now = waku_protocol::model::unix_time();
-        self.update(|state| {
-            plan_contract::validate_binding(state, &employee)?;
-            state.next_sequence = state.next_sequence.saturating_add(1);
-            ticket.sequence = state.next_sequence;
-            employee.set_lifecycle(EmployeeLifecycle::Queued, now);
-            employee.queued_at = Some(now);
-            if let Some(group) = ticket.group_id.clone() {
-                join_wave(state, &group, &employee);
-            }
-            employee.ticket = Some(ticket);
-            state.employees.push(employee.clone());
-            record_assignment_admission(state, &employee, now);
-            Ok(())
-        })?;
+        self.update(|state| Self::enqueue_employee(state, &mut employee, ticket))?;
         Ok(employee)
+    }
+
+    /// Commit a summon and all its outcome bookkeeping in one write. Failed
+    /// validation or persistence leaves neither an orphan parent nor a
+    /// partially admitted finishing assignment.
+    pub fn enqueue_assignment(
+        &self,
+        employee: BossEmployee,
+        ticket: SummonTicket,
+        new_outcome: Option<NewOutcome>,
+        finishes_outcome: bool,
+        after_success: Option<String>,
+        prerequisites: Vec<Uuid>,
+    ) -> anyhow::Result<BossEmployee> {
+        self.enqueue_assignment_with(
+            employee,
+            ticket,
+            new_outcome,
+            finishes_outcome,
+            after_success,
+            prerequisites,
+            None,
+        )
+    }
+
+    pub fn enqueue_assignment_with(
+        &self,
+        mut employee: BossEmployee,
+        mut ticket: SummonTicket,
+        new_outcome: Option<NewOutcome>,
+        finishes_outcome: bool,
+        after_success: Option<String>,
+        prerequisites: Vec<Uuid>,
+        host: Option<&mut dyn crate::SessionCommit>,
+    ) -> anyhow::Result<BossEmployee> {
+        let change = |state: &mut BossState| {
+            employee.assignment = Self::resolve_assignment(
+                state,
+                ticket.outcome_id,
+                new_outcome,
+                finishes_outcome,
+                after_success,
+                prerequisites,
+                employee.plan_id,
+            )?;
+            ticket.outcome_id = employee.assignment.as_ref().map(|link| link.outcome_id);
+            if let Some(assignment) = employee
+                .assignment
+                .as_ref()
+                .filter(|assignment| assignment.finishes_outcome)
+            {
+                let outcome = state
+                    .outcomes
+                    .iter_mut()
+                    .find(|outcome| outcome.id == assignment.outcome_id)
+                    .expect("assignment parent validated above");
+                outcome.finishing_assignment = Some(employee.session_id);
+                outcome.completion_conflict = None;
+            }
+            Self::enqueue_employee(state, &mut employee, ticket)
+        };
+        if let Some(host) = host {
+            self.update_with_session(change, host)?;
+        } else {
+            self.update(change)?;
+        }
+        Ok(employee)
+    }
+
+    pub(crate) fn enqueue_employee(
+        state: &mut BossState,
+        employee: &mut BossEmployee,
+        mut ticket: SummonTicket,
+    ) -> anyhow::Result<()> {
+        let now = waku_protocol::model::unix_time();
+        validate_employee_name(state, &employee.identity.name)?;
+        plan_contract::validate_binding(state, employee)?;
+        state.next_sequence = state.next_sequence.saturating_add(1);
+        ticket.sequence = state.next_sequence;
+        employee.set_lifecycle(EmployeeLifecycle::Queued, now);
+        employee.queued_at = Some(now);
+        if let Some(group) = ticket.group_id.clone() {
+            join_wave(state, &group, employee);
+        }
+        ticket.require_verification |=
+            state.require_verified_employees || employee.work_goal == EmployeeGoal::Assistant;
+        employee.ticket = Some(ticket);
+        state.employees.push(employee.clone());
+        record_assignment_admission(state, employee, now);
+        Ok(())
     }
 
     /// Park a follow-up on a queued ticket — it joins the dispatch
@@ -3642,12 +3920,17 @@ impl BossService {
     /// Grant a queued ticket its claims and move it to `dispatching`.
     /// `false` means the generation went stale — the ticket was stopped
     /// or re-admitted while the broker grant was in flight, and the
-    /// caller must release what it just took.
+    /// caller must release what it just took. `revival` reports the
+    /// caller's read on the admission: a requeue behind an
+    /// already-started session validates its binding without the
+    /// first-dispatch scope gates, so a since-closed outcome or plan
+    /// cannot strand the prompts that re-admitted it.
     pub fn mark_dispatching(
         &self,
         session: Uuid,
         generation: u64,
         reservation: Option<Uuid>,
+        revival: bool,
     ) -> anyhow::Result<bool> {
         let mut marked = false;
         self.update(|state| {
@@ -3666,7 +3949,11 @@ impl BossService {
             if stale {
                 return Ok(());
             }
-            plan_contract::validate_binding(state, entry)?;
+            if revival {
+                plan_contract::validate_revived_binding(state, entry)?;
+            } else {
+                plan_contract::validate_binding(state, entry)?;
+            }
             let entry = state
                 .employees
                 .iter_mut()
@@ -3771,6 +4058,10 @@ impl BossService {
         let now = waku_protocol::model::unix_time();
         let mut outcome = None;
         self.update(|state| {
+            if let Some(reason) = state.employee_prompt_control(session).reason {
+                bail!("{reason}");
+            }
+            crate::chains::requeue_employee_attempt(state, session)?;
             let previous = state
                 .employees
                 .iter()
@@ -3795,6 +4086,7 @@ impl BossService {
             state.next_sequence = state.next_sequence.saturating_add(1);
             ticket.sequence = state.next_sequence;
             ticket.generation = generation;
+            ticket.require_verification |= state.require_verified_employees;
             let employee = if let Some(index) = state
                 .employees
                 .iter()
@@ -3806,7 +4098,7 @@ impl BossService {
                 .iter()
                 .position(|entry| entry.session_id == session)
             {
-                let entry = state.retired_employees.remove(index);
+                let entry = std::sync::Arc::make_mut(&mut state.retired_employees).remove(index);
                 if state
                     .employees
                     .iter()
@@ -4009,7 +4301,7 @@ impl BossService {
     pub fn retire_expired(&self, now: u64) -> anyhow::Result<Vec<BossEmployee>> {
         let _operation = self.operation_lock.lock();
         let retires = |employee: &BossEmployee| {
-            employee.expired
+            employee.expired()
                 // A flagged employee is the user's unread backlog — it
                 // stays on the roster until unflagged or manually
                 // archived, never swept by the hygiene cadence.
@@ -4018,7 +4310,9 @@ impl BossService {
                     .expired_at
                     .and_then(|expired_at| now.checked_sub(expired_at))
                     .is_some_and(|age| match employee.work_goal {
-                        EmployeeGoal::Errand => age >= EMPLOYEE_RETIREMENT_SECONDS,
+                        EmployeeGoal::Errand | EmployeeGoal::Assistant | EmployeeGoal::Actor => {
+                            age >= EMPLOYEE_RETIREMENT_SECONDS
+                        }
                         EmployeeGoal::Goal => age > GOAL_RETIREMENT_SECONDS,
                     })
         };
@@ -4031,7 +4325,7 @@ impl BossService {
             for employee in state.employees.drain(..) {
                 if retires(&employee) {
                     retired.push(employee.clone());
-                    state.retired_employees.push(employee);
+                    std::sync::Arc::make_mut(&mut state.retired_employees).push(employee);
                 } else {
                     keep.push(employee);
                 }
@@ -4355,11 +4649,15 @@ impl BossService {
     ) -> anyhow::Result<BossResult> {
         match operation {
             BossOperation::Duo { .. }
+            | BossOperation::ResourceStatus
+            | BossOperation::ClearResourceLock { .. }
+            | BossOperation::Counsel { .. }
             | BossOperation::Chain { .. }
             | BossOperation::InstructionPin { .. }
             | BossOperation::Context
             | BossOperation::Projects { .. }
             | BossOperation::Roster
+            | BossOperation::TaskHandoffs
             | BossOperation::Open { .. }
             | BossOperation::Browse { .. }
             | BossOperation::CreatePlan { .. }
@@ -4447,6 +4745,9 @@ impl BossService {
             }
             BossOperation::View => {
                 let mut state = self.document();
+                if caller.is_some_and(|id| !self.is_counsel(id)) {
+                    state.counsel = Default::default();
+                }
                 if caller.is_some_and(|id| !self.is_boss(id)) {
                     // User obligations are private to the main Boss chat,
                     // including when an employee has coordination authority.
@@ -4471,6 +4772,31 @@ impl BossService {
                     state.employees.retain(|entry| {
                         entry.session_id == caller || entry.supervisor_id == caller
                     });
+                    state.retired_employees = std::sync::Arc::new(
+                        state
+                            .retired_employees
+                            .iter()
+                            .filter(|entry| {
+                                entry.session_id == caller || entry.supervisor_id == caller
+                            })
+                            .cloned()
+                            .collect(),
+                    );
+                    let visible: HashSet<_> = state
+                        .employees
+                        .iter()
+                        .chain(state.retired_employees.iter())
+                        .map(|entry| entry.session_id)
+                        .collect();
+                    state
+                        .outbox
+                        .retain(|entry| visible.contains(&entry.session_id));
+                    state
+                        .wave_outbox
+                        .retain(|entry| entry.supervisor_id == caller);
+                    state
+                        .completion_reports
+                        .retain(|report| visible.contains(&report.employee.session_id));
                     // Waves stay scoped to what the caller can already see:
                     // its own memberships and the groups it summoned.
                     state.waves.retain(|wave| {
@@ -4497,6 +4823,13 @@ impl BossService {
                 self.require_owner(caller)?;
                 validate_name(&name)?;
                 self.update(|state| {
+                    anyhow::ensure!(
+                        !employee_names(state).any(|used| same_identity_name(used, &name))
+                            && !state.counsel.identity.as_ref().is_some_and(|identity| {
+                                same_identity_name(&identity.name, &name)
+                            }),
+                        "name is already used by Counsel or an employee"
+                    );
                     state.identity.name = name.trim().to_owned();
                     Ok(())
                 })?;
@@ -4509,6 +4842,7 @@ impl BossService {
                 self.require_owner(caller)?;
                 validate_name(&name)?;
                 self.update(|state| {
+                    validate_employee_name(state, &name)?;
                     let employee = state
                         .employees
                         .iter_mut()
@@ -4541,6 +4875,30 @@ impl BossService {
                     state: self.document(),
                 })
             }
+            BossOperation::SetEmployeeDefaults {
+                require_verification,
+            } => {
+                anyhow::ensure!(
+                    caller.is_none(),
+                    "Only a human can change employee defaults"
+                );
+                self.update(|state| {
+                    state.require_verified_employees = require_verification;
+                    if require_verification {
+                        for employee in &mut state.employees {
+                            if !employee.expired()
+                                && let Some(ticket) = &mut employee.ticket
+                            {
+                                ticket.require_verification = true;
+                            }
+                        }
+                    }
+                    Ok(())
+                })?;
+                Ok(BossResult::State {
+                    state: self.document(),
+                })
+            }
             BossOperation::SetAvatarStyle {
                 session_id: _,
                 avatar_style,
@@ -4555,7 +4913,7 @@ impl BossService {
                     for employee in state
                         .employees
                         .iter_mut()
-                        .chain(state.retired_employees.iter_mut())
+                        .chain(std::sync::Arc::make_mut(&mut state.retired_employees).iter_mut())
                     {
                         employee.identity.avatar_style = avatar_style;
                     }
@@ -4783,6 +5141,7 @@ impl BossService {
                 name,
                 reference,
             } => {
+                let _operation = self.operation_lock.lock();
                 let target = PathBuf::from(&path);
                 if !target.is_absolute() {
                     bail!("deliverable paths must be absolute");
@@ -4825,14 +5184,14 @@ impl BossService {
                 // was published from — an employee's worktree is cleaned up
                 // with its chat. A `reference` publish keeps the live path,
                 // and switching modes drops the snapshot a copy left behind.
+                self.recover_deliverable_snapshot(id)?;
                 let stored = if reference {
-                    let _ = fs::remove_dir_all(self.deliverable_dir(id));
                     None
                 } else {
                     Some(self.store_deliverable(id, &target)?)
                 };
                 let now = waku_protocol::model::unix_time();
-                self.update(|state| {
+                let saved = self.update(|state| {
                     let plan_id = self.plan_document_owner(state, &target);
                     if let Some(deliverable) = state
                         .deliverables
@@ -4862,10 +5221,38 @@ impl BossService {
                         });
                     }
                     Ok(())
-                })?;
-                Ok(BossResult::Saved)
+                });
+                if let Err(error) = saved {
+                    let _ =
+                        fs::remove_dir_all(self.deliverables_root().join(format!(".stage-{id}")));
+                    return Err(error);
+                }
+                if reference {
+                    let _ = fs::remove_dir_all(self.deliverable_dir(id));
+                } else {
+                    let stage = self.deliverables_root().join(format!(".stage-{id}"));
+                    let publish = self.deliverables_root().join(format!(".publish-{id}"));
+                    fs::rename(stage, publish)?;
+                    self.recover_deliverable_snapshot(id)?;
+                }
+                // The publisher needs the durable id back — a chain artifact
+                // or follow-up handoff can only cite `deliverable:<id>` when
+                // the publish response carries it.
+                let deliverable = self
+                    .state
+                    .lock()
+                    .deliverables
+                    .iter()
+                    .find(|deliverable| deliverable.id == id)
+                    .cloned()
+                    .context("the published deliverable record is missing")?;
+                Ok(BossResult::DeliverablePublished {
+                    reference: format!("deliverable:{id}"),
+                    deliverable,
+                })
             }
             BossOperation::DismissDeliverable { id } => {
+                let _operation = self.operation_lock.lock();
                 self.require_owner(caller)?;
                 self.update(|state| {
                     let count = state.deliverables.len();
@@ -4959,8 +5346,12 @@ impl BossService {
                     let employee = state
                         .employees
                         .iter_mut()
-                        .chain(state.retired_employees.iter_mut())
-                        .find(|employee| employee.session_id == session_id)
+                        .find(|entry| entry.session_id == session_id)
+                        .or_else(|| {
+                            std::sync::Arc::make_mut(&mut state.retired_employees)
+                                .iter_mut()
+                                .find(|entry| entry.session_id == session_id)
+                        })
                         .ok_or_else(|| anyhow!("unknown employee"))?;
                     employee.attention_viewed_at = Some(now);
                     Ok(())
@@ -4976,8 +5367,12 @@ impl BossService {
                     let employee = state
                         .employees
                         .iter_mut()
-                        .chain(state.retired_employees.iter_mut())
-                        .find(|employee| employee.session_id == session_id)
+                        .find(|entry| entry.session_id == session_id)
+                        .or_else(|| {
+                            std::sync::Arc::make_mut(&mut state.retired_employees)
+                                .iter_mut()
+                                .find(|entry| entry.session_id == session_id)
+                        })
                         .ok_or_else(|| anyhow!("unknown employee"))?;
                     employee.needs_attention = needs_attention;
                     if needs_attention {
@@ -5010,6 +5405,17 @@ impl BossService {
         use waku_protocol::boss::MemoryOperation;
 
         let state = self.document();
+        let mut proposals = self.memory_proposals.lock();
+        proposals.retain(|_, proposal| proposal.created.elapsed() < MEMORY_PROPOSAL_TTL);
+        let confirmation_bucket = match &operation {
+            MemoryOperation::Confirm { proposal_id } => Some(
+                proposals.get(&caller)
+                    .filter(|proposal| proposal.id == *proposal_id)
+                    .context("unknown or expired memory proposal; propose the note again and reconsider it")?
+                    .bucket.clone(),
+            ),
+            _ => None,
+        };
         let boss_principal = caller.is_none_or(|id| self.has_boss_authority(id));
         let principal = if boss_principal {
             "boss".to_owned()
@@ -5023,7 +5429,7 @@ impl BossService {
             state
                 .employees
                 .iter()
-                .any(|employee| employee.session_id == *caller && !employee.expired)
+                .any(|employee| employee.session_id == *caller && !employee.expired())
         });
         let own_project_path = active_employee
             .and_then(|session| self.projects.lock().get(&session).cloned())
@@ -5052,7 +5458,7 @@ impl BossService {
                     resolve_memory_bucket(bucket, project, own_project_path.as_deref(), &catalog)?;
                 (Some(id), path)
             }
-            None => (None, None),
+            None => (confirmation_bucket, None),
         };
         // Project buckets materialize on first touch: the caller's own
         // always, an explicitly named one only for the boss — an
@@ -5076,7 +5482,7 @@ impl BossService {
             let bucket = waku_memory_engine::buckets::Bucket {
                 id: bucket_id.clone(),
                 name,
-                purpose: "Shared project memory".into(),
+                purpose: "Selective project recall: concise, sourced context costly to rediscover; not documentation, work status, or operating rules".into(),
                 project_id: Some(bucket_id),
             };
             buckets.create_bucket(&bucket)?;
@@ -5088,7 +5494,7 @@ impl BossService {
             state
                 .employees
                 .iter()
-                .find(|employee| Some(employee.session_id) == caller && !employee.expired)
+                .find(|employee| Some(employee.session_id) == caller && !employee.expired())
                 .map(|employee| employee.permissions.bucket_ids.clone())
                 .unwrap_or_default()
         };
@@ -5120,6 +5526,7 @@ impl BossService {
         let mut compression = None;
         let mut bucket = None;
         let mut recorded = None;
+        let mut proposal = None;
         let mut retracted = None;
         let mut migration = None;
         let mut feed = None;
@@ -5168,31 +5575,90 @@ impl BossService {
                 retry_key,
                 ..
             } => {
-                let bucket_id = resolved_bucket
-                    .clone()
-                    .expect("bucket-addressed ops resolve a target");
-                bucket = Some(bucket_id.clone());
-                let kind = match kind {
-                    waku_protocol::boss::MemoryNoteKind::Fact => {
-                        waku_memory_engine::buckets::NoteKind::Fact
-                    }
-                    waku_protocol::boss::MemoryNoteKind::Observation => {
-                        waku_memory_engine::buckets::NoteKind::Observation
-                    }
-                    waku_protocol::boss::MemoryNoteKind::Question => {
-                        waku_memory_engine::buckets::NoteKind::Question
-                    }
-                };
-                let result = buckets.insert(
+                let bucket_id = resolved_bucket.clone().expect("record resolves a bucket");
+                buckets.validate_insert(
                     &bucket_access,
                     &principal,
                     &bucket_id,
-                    kind,
                     &text,
                     &retry_key,
                 )?;
-                recorded = Some(serde_json::to_value(result.note)?);
-                compression = result.compression.map(serde_json::to_value).transpose()?;
+                anyhow::ensure!(
+                    proposals.contains_key(&caller) || proposals.len() < MAX_MEMORY_PROPOSALS,
+                    "too many pending memory proposals; try again after they expire"
+                );
+                let same = proposals.get(&caller).is_some_and(|pending| {
+                    pending.recorded.is_none()
+                        && pending.bucket == bucket_id
+                        && pending.kind == kind
+                        && pending.text == text
+                        && pending.retry_key == retry_key
+                });
+                if !same {
+                    proposals.insert(
+                        caller,
+                        PendingMemory {
+                            id: Uuid::new_v4(),
+                            bucket: bucket_id.clone(),
+                            kind,
+                            text,
+                            retry_key,
+                            created: std::time::Instant::now(),
+                            recorded: None,
+                        },
+                    );
+                }
+                let pending = proposals.get(&caller).expect("proposal was inserted");
+                proposal = Some(serde_json::json!({
+                    "id": pending.id,
+                    "kind": pending.kind,
+                    "text": pending.text,
+                    "review": format!("Not saved to memory. Reconsider this exact proposed note. {}", waku_protocol::boss::MEMORY_RECORDING_GUIDANCE),
+                    "confirmCommand": format!("goddard-agent memory confirm {}", pending.id),
+                    "expiresInSeconds": MEMORY_PROPOSAL_TTL.saturating_sub(pending.created.elapsed()).as_secs(),
+                }));
+                bucket = Some(bucket_id);
+            }
+            MemoryOperation::Confirm { .. } => {
+                let pending = proposals
+                    .get_mut(&caller)
+                    .expect("confirmation was resolved");
+                buckets.validate_insert(
+                    &bucket_access,
+                    &principal,
+                    &pending.bucket,
+                    &pending.text,
+                    &pending.retry_key,
+                )?;
+                bucket = Some(pending.bucket.clone());
+                if let Some(note) = &pending.recorded {
+                    // A lost-response retry returns its receipt without inserting
+                    // again, even if the original note was subsequently retracted.
+                    recorded = Some(note.clone());
+                } else {
+                    let kind = match pending.kind {
+                        waku_protocol::boss::MemoryNoteKind::Fact => {
+                            waku_memory_engine::buckets::NoteKind::Fact
+                        }
+                        waku_protocol::boss::MemoryNoteKind::Observation => {
+                            waku_memory_engine::buckets::NoteKind::Observation
+                        }
+                        waku_protocol::boss::MemoryNoteKind::Question => {
+                            waku_memory_engine::buckets::NoteKind::Question
+                        }
+                    };
+                    let result = buckets.insert(
+                        &bucket_access,
+                        &principal,
+                        &pending.bucket,
+                        kind,
+                        &pending.text,
+                        &pending.retry_key,
+                    )?;
+                    recorded = Some(serde_json::to_value(result.note)?);
+                    pending.recorded = recorded.clone();
+                    compression = result.compression.map(serde_json::to_value).transpose()?;
+                }
             }
             MemoryOperation::Retract { note_id, .. } => {
                 let bucket_id = resolved_bucket
@@ -5331,6 +5797,10 @@ impl BossService {
                     "unknown memory bucket {bucket_id}"
                 );
                 let candidates = legacy_memory_candidates(&self.root, &source)?;
+                anyhow::ensure!(
+                    dry_run || caller.is_none(),
+                    "agents must propose and confirm individual memories; direct legacy import is human-only"
+                );
                 if !dry_run {
                     for candidate in &candidates {
                         let text =
@@ -5375,6 +5845,7 @@ impl BossService {
             notes,
             compression,
             recorded,
+            proposal,
             retracted,
             bucket,
             bucket_name,
@@ -5467,7 +5938,7 @@ impl BossService {
         // A change that lands nothing — e.g. a scheduler pass over an
         // already-settled ticket — pays no revision bump and none of the
         // write set `save` performs under this lock.
-        if serde_json::to_vec(&next)? == serde_json::to_vec(&*state)? {
+        if self.storage.unchanged(&next)? {
             return Ok(());
         }
         self.commit(state, next)
@@ -5488,12 +5959,54 @@ impl BossService {
         mut next: BossState,
     ) -> anyhow::Result<()> {
         next.revision = next.revision.saturating_add(1);
-        self.save(&next)?;
+        if let Err(error) = self.save(&next) {
+            if let Some(conflict) = sqlite_storage::revision_conflict(&error) {
+                eprintln!(
+                    "Boss database changed under this host (expected revision {:?}, observed {:?}); reloading committed state",
+                    conflict.expected, conflict.observed
+                );
+                self.reload_state(&mut state)?;
+                drop(state);
+                if let Some(notifier) = self.notifier.lock().clone() {
+                    notifier();
+                }
+            }
+            return Err(error);
+        }
         *state = next;
         drop(state);
         if let Some(notifier) = self.notifier.lock().clone() {
             notifier();
         }
+        Ok(())
+    }
+
+    /// Adopt the committed state after another host wrote: the stale baseline
+    /// would reject every later save otherwise. `self.state` only advances on
+    /// a successful commit, so reloading never discards uncommitted work.
+    /// Runs the same open-time reconciliation `activate` applies so the
+    /// reloaded state's derived invariants hold — without writing, since a
+    /// live second host may still own the next commit.
+    fn reload_state(&self, state: &mut BossState) -> anyhow::Result<()> {
+        let mut fresh = self.storage.load(&self.root)?.unwrap_or_else(fresh_state);
+        let now = waku_protocol::model::unix_time();
+        reconcile_identity_names(&mut fresh);
+        reconcile_persona_defaults(&mut fresh);
+        for employee in &mut fresh.employees {
+            if employee.expired() && employee.expired_at.is_none() {
+                employee.expired_at = Some(now);
+            }
+        }
+        reconcile_waves(&mut fresh, now);
+        reconcile_outcome_assignments(&mut fresh);
+        crate::chains::reconcile(&mut fresh)?;
+        *self.interrupted.lock() = fresh
+            .employees
+            .iter()
+            .filter(|entry| restart_interrupted(entry))
+            .map(|entry| entry.session_id)
+            .collect();
+        *state = fresh;
         Ok(())
     }
 
@@ -5511,10 +6024,7 @@ impl BossService {
             writes.insert(persona.id, persona.markdown.clone());
         }
         drop(writes);
-        atomic_write(
-            &self.root.join("boss.json"),
-            &serde_json::to_vec_pretty(state)?,
-        )
+        self.storage.save(&self.root, state)
     }
 
     fn authorize_file(
@@ -5533,7 +6043,7 @@ impl BossService {
             .iter()
             .find(|entry| Some(entry.session_id) == caller)
             .ok_or_else(|| anyhow!("this task is not a Boss employee"))?;
-        if employee.expired {
+        if employee.expired() {
             bail!("this employee has expired");
         }
         // Plan documents are shared supervisor context: every live employee
@@ -5598,43 +6108,103 @@ impl BossService {
         self.deliverables_root().join(id.to_string())
     }
 
-    /// Snapshot `source` under `deliverables/<id>/`, returning the stored
-    /// absolute path. The copy lands by renaming a staging sibling so a
-    /// reader never sees a half-written tree; a failed copy removes the
-    /// staging directory and leaves any previous snapshot in place.
+    /// Prepare a complete replacement without touching the committed snapshot.
+    /// The public path remains stable across republishing. Only a successful
+    /// manifest save promotes the stage into a recoverable publication intent.
     fn store_deliverable(&self, id: Uuid, source: &Path) -> anyhow::Result<String> {
         let base = source
             .file_name()
             .ok_or_else(|| anyhow!("deliverable path must name a file or folder"))?;
         let stage = self.deliverables_root().join(format!(".stage-{id}"));
-        let target = self.deliverable_dir(id);
         let _ = fs::remove_dir_all(&stage);
         fs::create_dir_all(&stage)?;
-        let mut budget = DeliverableBudget::default();
-        if let Err(error) = copy_deliverable(source, &stage.join(base), &mut budget) {
+        if let Err(error) =
+            copy_deliverable(source, &stage.join(base), &mut DeliverableBudget::default())
+        {
             let _ = fs::remove_dir_all(&stage);
             return Err(error);
         }
-        let _ = fs::remove_dir_all(&target);
-        fs::rename(&stage, &target)?;
-        Ok(target.join(base).to_string_lossy().into_owned())
+        Ok(self
+            .deliverable_dir(id)
+            .join(base)
+            .to_string_lossy()
+            .into_owned())
+    }
+
+    fn recover_deliverable_snapshot(&self, id: Uuid) -> anyhow::Result<()> {
+        let target = self.deliverable_dir(id);
+        let publish = self.deliverables_root().join(format!(".publish-{id}"));
+        let backup = self.deliverables_root().join(format!(".backup-{id}"));
+        if publish.is_dir() {
+            if target.exists() {
+                if backup.exists() {
+                    fs::remove_dir_all(&backup)?;
+                }
+                fs::rename(&target, &backup)?;
+            }
+            if let Err(error) = fs::rename(&publish, &target) {
+                if !target.exists() && backup.exists() {
+                    fs::rename(&backup, &target)?;
+                }
+                return Err(error.into());
+            }
+        } else if !target.exists() && backup.exists() {
+            fs::rename(&backup, &target)?;
+        }
+        if target.exists() && backup.exists() {
+            fs::remove_dir_all(backup)?;
+        }
+        Ok(())
     }
 
     /// Drop copied snapshots no live record points at — a crash between the
     /// copy landing and the state save leaves the store dir behind.
     fn sweep_deliverable_store(&self, state: &BossState) {
-        let live: std::collections::HashSet<String> = state
+        let live: HashSet<_> = state
             .deliverables
             .iter()
-            .filter(|deliverable| deliverable.source_path.is_some())
-            .map(|deliverable| deliverable.id.to_string())
+            .filter(|entry| entry.source_path.is_some())
+            .map(|entry| entry.id.to_string())
             .collect();
+        for deliverable in state
+            .deliverables
+            .iter()
+            .filter(|entry| entry.source_path.is_some())
+        {
+            let id = deliverable.id;
+            let stage = self.deliverables_root().join(format!(".stage-{id}"));
+            // A first publish may have committed its manifest just before
+            // promoting the stage. Existing snapshots keep their old bytes
+            // when the process stopped before recording a publication intent.
+            if stage.is_dir()
+                && !self.deliverable_dir(id).exists()
+                && !self
+                    .deliverables_root()
+                    .join(format!(".publish-{id}"))
+                    .exists()
+            {
+                let _ = fs::rename(
+                    &stage,
+                    self.deliverables_root().join(format!(".publish-{id}")),
+                );
+            } else if stage.exists() {
+                let _ = fs::remove_dir_all(stage);
+            }
+            if let Err(error) = self.recover_deliverable_snapshot(id) {
+                eprintln!("could not recover deliverable snapshot {id}: {error:#}");
+            }
+        }
         let Ok(entries) = fs::read_dir(self.deliverables_root()) else {
             return;
         };
         for entry in entries.flatten() {
             let name = entry.file_name();
-            if !name.to_str().is_some_and(|name| live.contains(name)) {
+            let name = name.to_string_lossy();
+            let id = [".stage-", ".publish-", ".backup-"]
+                .iter()
+                .find_map(|prefix| name.strip_prefix(prefix))
+                .unwrap_or(&name);
+            if !live.contains(id) {
                 let _ = fs::remove_dir_all(entry.path());
             }
         }
@@ -6316,6 +6886,7 @@ fn employee_human_name<'a>(
     });
     let existing_names = existing_names
         .into_iter()
+        .map(|name| name.trim().to_lowercase())
         .collect::<std::collections::HashSet<_>>();
     let existing_initials = existing_names
         .iter()
@@ -6330,7 +6901,9 @@ fn employee_human_name<'a>(
                 .as_bytes()
                 .first()
                 .is_some_and(|initial| !existing_initials.contains(&initial.to_ascii_uppercase()));
-            if !existing_names.contains(candidate) && (!prefer_unused_initial || unused_initial) {
+            if !existing_names.contains(&candidate.to_ascii_lowercase())
+                && (!prefer_unused_initial || unused_initial)
+            {
                 *cursor = (*cursor).saturating_add(step + 1);
                 return candidate.into();
             }
@@ -6346,17 +6919,90 @@ fn employee_human_name<'a>(
     for step in 0..26u8 {
         let initial = (b'A' + (start + step) % 26) as char;
         let candidate = format!("{base} {initial}.");
-        if !existing_names.contains(candidate.as_str()) {
+        if !existing_names.contains(&candidate.to_ascii_lowercase()) {
             return candidate;
         }
     }
     for value in 27usize.. {
         let candidate = format!("{base} {}.", surname_suffix(value));
-        if !existing_names.contains(candidate.as_str()) {
+        if !existing_names.contains(&candidate.to_ascii_lowercase()) {
             return candidate;
         }
     }
     unreachable!("there is always an unused employee name suffix")
+}
+
+pub(crate) const LEADERSHIP_NAMES: [&str; 6] =
+    ["Atlas", "Nova", "Sage", "Orion", "Clover", "Quinn"];
+
+pub(crate) fn same_identity_name(left: &str, right: &str) -> bool {
+    left.trim().to_lowercase() == right.trim().to_lowercase()
+}
+
+pub(crate) fn employee_names(state: &BossState) -> impl Iterator<Item = &str> {
+    state
+        .employees
+        .iter()
+        .chain(state.retired_employees.iter())
+        .map(|employee| employee.identity.name.as_str())
+}
+
+fn leadership_names(state: &BossState) -> impl Iterator<Item = &str> {
+    std::iter::once(state.identity.name.as_str()).chain(
+        state
+            .counsel
+            .identity
+            .iter()
+            .map(|identity| identity.name.as_str()),
+    )
+}
+
+fn validate_employee_name(state: &BossState, name: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !leadership_names(state).any(|used| same_identity_name(used, name)),
+        "name is already used by Boss or Counsel"
+    );
+    Ok(())
+}
+
+// Keep Boss's name. Move Counsel first so a Counsel-only collision can
+// be repaired without changing the employee, even if the employee retired.
+fn reconcile_identity_names(state: &mut BossState) {
+    let boss_name = state.identity.name.clone();
+    if let Some(identity) = state.counsel.identity.as_ref() {
+        if same_identity_name(&boss_name, &identity.name)
+            || employee_names(state).any(|name| same_identity_name(name, &identity.name))
+        {
+            let name = crate::counsel::available_counsel_name(state, identity.id);
+            state
+                .counsel
+                .identity
+                .as_mut()
+                .expect("Counsel identity exists")
+                .name = name;
+            state.counsel.revision = state.counsel.revision.saturating_add(1);
+        }
+    }
+
+    if !employee_names(state).any(|name| same_identity_name(name, &boss_name)) {
+        return;
+    }
+    let mut reserved: Vec<String> = employee_names(state)
+        .chain(leadership_names(state))
+        .map(str::to_owned)
+        .collect();
+    for employee in state
+        .employees
+        .iter_mut()
+        .chain(std::sync::Arc::make_mut(&mut state.retired_employees).iter_mut())
+    {
+        if same_identity_name(&employee.identity.name, &boss_name) {
+            let name =
+                employee_human_name(reserved.iter().map(String::as_str), &mut state.name_cursor);
+            reserved.push(name.clone());
+            employee.identity.name = name;
+        }
+    }
 }
 
 fn validate_name(name: &str) -> anyhow::Result<()> {
@@ -6366,20 +7012,6 @@ fn validate_name(name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Keep the lifecycle field and the `expired` projection consistent for
-/// documents written before `state` existed: the flag was the only
-/// record, so it wins wherever they disagree.
-fn normalize_lifecycle(employee: &mut BossEmployee) {
-    if employee.expired {
-        employee.state = EmployeeLifecycle::Expired;
-    } else if employee.state == EmployeeLifecycle::Expired {
-        employee.expired = true;
-        if employee.expired_at.is_none() {
-            employee.expired_at = Some(waku_protocol::model::unix_time());
-        }
-    }
-}
-
 /// Which employees a restart cut off mid-flight. Queued tickets hold no
 /// runtime or claims, so they re-dispatch instead of finishing as
 /// interrupted; `dispatching`/`finishing` records reconcile through
@@ -6387,7 +7019,7 @@ fn normalize_lifecycle(employee: &mut BossEmployee) {
 /// ticket is malformed or predates admission — it interrupts like a
 /// working record.
 fn restart_interrupted(employee: &BossEmployee) -> bool {
-    if employee.expired {
+    if employee.expired() {
         return false;
     }
     employee.lifecycle() != EmployeeLifecycle::Queued || employee.ticket.is_none()
@@ -6398,7 +7030,7 @@ fn restart_interrupted(employee: &BossEmployee) -> bool {
 /// task staying open. `queued` records without tickets are legacy working
 /// rows, and running siblings settle on their own.
 fn linked_queued_ticket(employee: &BossEmployee, outcome: Uuid) -> bool {
-    !employee.expired
+    !employee.expired()
         && !employee.cancelled
         && employee.lifecycle() == EmployeeLifecycle::Queued
         && employee.ticket.is_some()
@@ -6591,7 +7223,7 @@ fn assignment_verdict(
 
 /// The settle record a roster entry carries — `None` while it is live.
 fn recorded_settle(employee: &BossEmployee) -> Option<AssignmentSettle> {
-    employee.expired.then(|| AssignmentSettle {
+    employee.expired().then(|| AssignmentSettle {
         verdict: assignment_verdict(
             employee.expiry.as_ref().map(|expiry| expiry.cause),
             employee.cancelled,
@@ -7123,7 +7755,7 @@ fn persona_is_referenced(state: &BossState, id: Uuid) -> bool {
     state
         .employees
         .iter()
-        .chain(&state.retired_employees)
+        .chain(state.retired_employees.iter())
         .any(|employee| employee.persona_id == id)
 }
 
@@ -7545,7 +8177,7 @@ fn fresh_state() -> BossState {
     let id = Uuid::new_v4();
     let persona_id = Uuid::new_v4();
     let employee_id = Uuid::new_v4();
-    let names = ["Atlas", "Nova", "Sage", "Orion", "Clover", "Quinn"];
+    let names = LEADERSHIP_NAMES;
     let specialist_ids: BTreeMap<PersonaDefaultRole, Uuid> = PersonaDefaultRole::SPECIALISTS
         .iter()
         .copied()
@@ -7579,6 +8211,9 @@ fn fresh_state() -> BossState {
         *persona_defaults.get_mut(role) = current_persona_default_state(role);
     }
     BossState {
+        counsel: Default::default(),
+        require_verified_employees: true,
+        employee_prompt_controls: Default::default(),
         identity: BossIdentity {
             id,
             name: names[id.as_bytes()[0] as usize % names.len()].into(),
@@ -7594,11 +8229,12 @@ fn fresh_state() -> BossState {
         rotation: None,
         personas,
         employees: Vec::new(),
-        retired_employees: Vec::new(),
+        retired_employees: Default::default(),
         deliverables: Vec::new(),
         planning: Vec::new(),
         outcomes: Vec::new(),
         instruction_pins: Vec::new(),
+        completion_reports: Vec::new(),
         goals_viewed_at: None,
         resource_policy: BossResourcePolicy::default(),
         next_sequence: 0,
@@ -7614,6 +8250,9 @@ fn fresh_state() -> BossState {
 
 fn disabled_state() -> BossState {
     BossState {
+        counsel: Default::default(),
+        require_verified_employees: true,
+        employee_prompt_controls: Default::default(),
         identity: BossIdentity {
             id: Uuid::nil(),
             name: String::new(),
@@ -7629,11 +8268,12 @@ fn disabled_state() -> BossState {
         rotation: None,
         personas: Vec::new(),
         employees: Vec::new(),
-        retired_employees: Vec::new(),
+        retired_employees: Default::default(),
         deliverables: Vec::new(),
         planning: Vec::new(),
         outcomes: Vec::new(),
         instruction_pins: Vec::new(),
+        completion_reports: Vec::new(),
         goals_viewed_at: None,
         resource_policy: BossResourcePolicy::default(),
         next_sequence: 0,
@@ -7674,6 +8314,100 @@ mod tests {
         assert!(service.document().session_id.is_none());
         assert!(service.document().identity.id.is_nil());
         assert!(!root.exists());
+    }
+
+    #[test]
+    fn employee_names_reserve_leadership_names_across_restart_and_rename() {
+        let root = std::env::temp_dir().join(format!("boss-names-{}", Uuid::new_v4()));
+        let database = root.join("app.db");
+        let service = BossService::open_database(root.clone(), database.clone()).unwrap();
+        let boss = Uuid::new_v4();
+        service.set_session_id(boss).unwrap();
+        let mut employee = service
+            .prepare_employee(
+                boss,
+                None,
+                "Release checks".into(),
+                None,
+                false,
+                EmployeeGoal::Errand,
+                None,
+            )
+            .unwrap();
+        employee.identity.name = " atlas ".into();
+        let mut unrelated = employee.clone();
+        unrelated.session_id = Uuid::new_v4();
+        unrelated.identity.id = unrelated.session_id;
+        unrelated.identity.name = "Unrelated".into();
+        let counsel_id = Uuid::new_v4();
+        service
+            .update(|state| {
+                state.identity.name = "Atlas".into();
+                state.counsel.identity = Some(BossIdentity {
+                    id: counsel_id,
+                    name: "ATLAS".into(),
+                    avatar_seed: "keep".into(),
+                    avatar_style: Default::default(),
+                });
+                state.employees.push(unrelated.clone());
+                std::sync::Arc::make_mut(&mut state.retired_employees).push(employee.clone());
+                Ok(())
+            })
+            .unwrap();
+        drop(service);
+
+        let service = BossService::disabled_database(root.clone(), database.clone());
+        service.activate().unwrap();
+        let document = service.document();
+        let counsel = document.counsel.identity.as_ref().unwrap();
+        let retired = &document.retired_employees[0];
+        assert_eq!(document.identity.name, "Atlas");
+        assert_eq!(counsel.id, counsel_id);
+        assert_eq!(counsel.avatar_seed, "keep");
+        assert_eq!(document.employees[0].identity, unrelated.identity);
+        assert_eq!(retired.identity.id, employee.identity.id);
+        assert!(validate_employee_name(&document, &retired.identity.name).is_ok());
+        assert!(!same_identity_name(&counsel.name, "Atlas"));
+
+        for name in [&counsel.name, &retired.identity.name] {
+            assert!(
+                service
+                    .handle(
+                        None,
+                        BossOperation::Rename {
+                            name: format!(" {} ", name.to_uppercase()),
+                        }
+                    )
+                    .is_err()
+            );
+        }
+        assert!(
+            service
+                .handle(
+                    None,
+                    BossOperation::RenameEmployee {
+                        session_id: unrelated.session_id,
+                        name: counsel.name.to_uppercase(),
+                    }
+                )
+                .is_err()
+        );
+        let mut renamed = document.counsel.clone();
+        renamed.identity.as_mut().unwrap().name = " atlas ".into();
+        assert!(
+            service
+                .save_counsel(renamed.revision, renamed, None)
+                .is_err()
+        );
+        assert_eq!(service.document().revision, document.revision);
+        drop(service);
+
+        let reopened = BossService::open_database(root.clone(), database)
+            .unwrap()
+            .document();
+        assert_eq!(reopened.counsel.identity.as_ref(), Some(counsel));
+        assert_eq!(reopened.retired_employees[0].identity, retired.identity);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -8220,7 +8954,6 @@ mod tests {
                     permissions: PersonaPermissions::default(),
                     boss_authority: false,
                     pinned_files: Vec::new(),
-                    expired: false,
                     workspace_transition: false,
                     expired_at: None,
                     needs_attention: false,
@@ -8228,7 +8961,7 @@ mod tests {
                     blocker: None,
                     cancelled: false,
                     expiry: None,
-                    state: EmployeeLifecycle::Working,
+                    state: EmployeeLifecycle::Working.into(),
                     ticket: None,
                     queued_at: None,
                     request_id: None,
@@ -8301,7 +9034,6 @@ mod tests {
                     permissions: PersonaPermissions::default(),
                     boss_authority: false,
                     pinned_files: Vec::new(),
-                    expired: false,
                     workspace_transition: false,
                     expired_at: None,
                     needs_attention: false,
@@ -8309,7 +9041,7 @@ mod tests {
                     blocker: None,
                     cancelled: false,
                     expiry: None,
-                    state: EmployeeLifecycle::Working,
+                    state: EmployeeLifecycle::Working.into(),
                     ticket: None,
                     queued_at: None,
                     request_id: None,
@@ -8687,7 +9419,6 @@ mod tests {
                     },
                     boss_authority: false,
                     pinned_files: vec!["docs/release.md".into(), "memory/work/old.md".into()],
-                    expired: false,
                     workspace_transition: false,
                     expired_at: None,
                     needs_attention: false,
@@ -8695,7 +9426,7 @@ mod tests {
                     blocker: None,
                     cancelled: false,
                     expiry: None,
-                    state: EmployeeLifecycle::Working,
+                    state: EmployeeLifecycle::Working.into(),
                     ticket: None,
                     queued_at: None,
                     request_id: None,
@@ -8836,7 +9567,6 @@ mod tests {
                         permissions: PersonaPermissions::default(),
                         boss_authority: false,
                         pinned_files: Vec::new(),
-                        expired: false,
                         workspace_transition: false,
                         expired_at: None,
                         needs_attention: false,
@@ -8844,7 +9574,7 @@ mod tests {
                         blocker: None,
                         cancelled: false,
                         expiry: None,
-                        state: EmployeeLifecycle::Working,
+                        state: EmployeeLifecycle::Working.into(),
                         ticket: None,
                         queued_at: None,
                         request_id: None,
@@ -9553,7 +10283,6 @@ mod tests {
                     permissions: PersonaPermissions::default(),
                     boss_authority: false,
                     pinned_files: Vec::new(),
-                    expired: false,
                     workspace_transition: false,
                     expired_at: None,
                     needs_attention: false,
@@ -9561,7 +10290,7 @@ mod tests {
                     blocker: None,
                     cancelled: false,
                     expiry: None,
-                    state: EmployeeLifecycle::Working,
+                    state: EmployeeLifecycle::Working.into(),
                     ticket: None,
                     queued_at: None,
                     request_id: None,
@@ -9617,7 +10346,7 @@ mod tests {
                 )
                 .is_err()
         );
-        service
+        let result = service
             .handle(
                 Some(employee_id),
                 BossOperation::PublishDeliverable {
@@ -9627,6 +10356,20 @@ mod tests {
                 },
             )
             .unwrap();
+        // Publish reports the stored record and the exact `deliverable:<id>`
+        // reference form handoffs accept — the publisher could not otherwise
+        // cite its artifact.
+        let BossResult::DeliverablePublished {
+            deliverable,
+            reference,
+        } = result
+        else {
+            panic!("publish must return the stored deliverable record");
+        };
+        assert_eq!(deliverable.name, "Employee Report");
+        assert_eq!(deliverable.source_path.as_deref(), Some(file_path.as_str()));
+        assert!(!deliverable.directory);
+        assert_eq!(reference, format!("deliverable:{}", deliverable.id));
         // Publishing is the only deliverable door that opens — the sidebar
         // affordances still refuse the employee.
         assert!(
@@ -9707,7 +10450,7 @@ mod tests {
         let file_created = file_deliverable.created_at;
 
         // Re-publishing refreshes the same deliverable rather than stacking rows.
-        service
+        let result = service
             .handle(
                 None,
                 BossOperation::PublishDeliverable {
@@ -9717,6 +10460,18 @@ mod tests {
                 },
             )
             .unwrap();
+        let BossResult::DeliverablePublished {
+            deliverable: republished_result,
+            reference: republished_reference,
+        } = result
+        else {
+            panic!("publish must return the stored deliverable record");
+        };
+        assert_eq!(republished_result.id, file_id);
+        assert_eq!(
+            republished_reference,
+            format!("deliverable:{file_id}")
+        );
         let state = service.document();
         assert_eq!(state.deliverables.len(), 2);
         let republished = state
@@ -10385,7 +11140,6 @@ mod tests {
                     permissions: PersonaPermissions::default(),
                     boss_authority: false,
                     pinned_files: Vec::new(),
-                    expired: false,
                     workspace_transition: false,
                     expired_at: None,
                     needs_attention: false,
@@ -10393,7 +11147,7 @@ mod tests {
                     blocker: None,
                     cancelled: false,
                     expiry: None,
-                    state: EmployeeLifecycle::Working,
+                    state: EmployeeLifecycle::Working.into(),
                     ticket: None,
                     queued_at: None,
                     request_id: None,
@@ -10530,6 +11284,216 @@ mod memory_op_tests {
     use super::*;
     use waku_protocol::boss::{MemoryOperation, PersonaInstructionLayer};
 
+    fn confirm_proposal(
+        service: &BossService,
+        caller: Option<Uuid>,
+        project: Option<PathBuf>,
+        result: BossResult,
+    ) -> BossResult {
+        let BossResult::Memory {
+            proposal: Some(proposal),
+            recorded: None,
+            ..
+        } = result
+        else {
+            panic!("record must propose without saving");
+        };
+        let proposal_id = serde_json::from_value(proposal["id"].clone()).unwrap();
+        service
+            .memory(caller, project, MemoryOperation::Confirm { proposal_id })
+            .unwrap()
+    }
+
+    #[test]
+    fn memory_proposals_are_invisible_until_confirmed_and_retries_do_not_reinsert() {
+        let root = std::env::temp_dir().join(format!("boss-memory-proposal-{}", Uuid::new_v4()));
+        let project = root.join("repo");
+        fs::create_dir_all(&project).unwrap();
+        let service = BossService::open(root.clone()).unwrap();
+        let caller = Some(Uuid::new_v4());
+        let run = |operation| {
+            service
+                .memory(caller, Some(project.clone()), operation)
+                .unwrap()
+        };
+        let propose = || {
+            run(MemoryOperation::Record {
+                bucket: None,
+                project: None,
+                kind: waku_protocol::boss::MemoryNoteKind::Observation,
+                text: "Pinned dependency X validates CRC only when its reader reaches EOF.".into(),
+                retry_key: "crc-observation".into(),
+            })
+        };
+        let BossResult::Memory {
+            proposal: Some(proposal),
+            recorded: None,
+            compression: None,
+            ..
+        } = propose()
+        else {
+            panic!("a proposal is not a recorded note");
+        };
+        assert!(
+            proposal["review"]
+                .as_str()
+                .unwrap()
+                .contains("Not saved to memory")
+        );
+        assert!(
+            proposal["review"]
+                .as_str()
+                .unwrap()
+                .contains("standing instructions")
+        );
+        let id: Uuid = serde_json::from_value(proposal["id"].clone()).unwrap();
+        let BossResult::Memory {
+            proposal: Some(retry),
+            ..
+        } = propose()
+        else {
+            panic!()
+        };
+        assert_eq!(retry["id"], proposal["id"]);
+        assert!(service.project_memory_digest(&project).is_none());
+        let BossResult::Memory { notes, .. } = run(MemoryOperation::Scan {
+            bucket: None,
+            project: None,
+            query: "CRC".into(),
+        }) else {
+            panic!()
+        };
+        assert!(notes.is_empty());
+        let BossResult::Memory {
+            feed: Some(feed), ..
+        } = run(MemoryOperation::Feed)
+        else {
+            panic!()
+        };
+        assert!(feed["records"].as_array().unwrap().is_empty());
+        assert!(
+            service
+                .memory(
+                    Some(Uuid::new_v4()),
+                    Some(project.clone()),
+                    MemoryOperation::Confirm { proposal_id: id }
+                )
+                .is_err()
+        );
+        let BossResult::Memory {
+            recorded: Some(note),
+            ..
+        } = run(MemoryOperation::Confirm { proposal_id: id })
+        else {
+            panic!()
+        };
+        assert_eq!(note["text"], proposal["text"]);
+        assert_eq!(note["kind"], proposal["kind"]);
+        let BossResult::Memory {
+            recorded: Some(retried),
+            ..
+        } = run(MemoryOperation::Confirm { proposal_id: id })
+        else {
+            panic!()
+        };
+        assert_eq!(retried["id"], note["id"]);
+        run(MemoryOperation::Retract {
+            bucket: None,
+            project: None,
+            note_id: note["id"].as_str().unwrap().into(),
+            session: None,
+        });
+        run(MemoryOperation::Confirm { proposal_id: id });
+        assert!(
+            service.project_memory_digest(&project).is_none(),
+            "confirm retry must not undo a retraction"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn memory_confirmation_rechecks_access_and_rejects_replaced_expired_or_restarted_proposals() {
+        let root = std::env::temp_dir().join(format!("boss-memory-confirm-{}", Uuid::new_v4()));
+        let project = root.join("repo");
+        let other = root.join("other");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let service = BossService::open(root.clone()).unwrap();
+        let caller = Some(Uuid::new_v4());
+        let propose = |text: &str| {
+            let BossResult::Memory {
+                proposal: Some(proposal),
+                ..
+            } = service
+                .memory(
+                    caller,
+                    Some(project.clone()),
+                    MemoryOperation::Record {
+                        bucket: None,
+                        project: None,
+                        kind: waku_protocol::boss::MemoryNoteKind::Fact,
+                        text: text.into(),
+                        retry_key: text.into(),
+                    },
+                )
+                .unwrap()
+            else {
+                panic!()
+            };
+            serde_json::from_value::<Uuid>(proposal["id"].clone()).unwrap()
+        };
+        let old = propose("first candidate");
+        let id = propose("revised candidate");
+        assert!(
+            service
+                .memory(
+                    caller,
+                    Some(project.clone()),
+                    MemoryOperation::Confirm { proposal_id: old }
+                )
+                .is_err()
+        );
+        assert!(
+            service
+                .memory(
+                    caller,
+                    Some(other),
+                    MemoryOperation::Confirm { proposal_id: id }
+                )
+                .unwrap_err()
+                .to_string()
+                .contains("access denied")
+        );
+        service
+            .memory_proposals
+            .lock()
+            .get_mut(&caller)
+            .unwrap()
+            .created -= MEMORY_PROPOSAL_TTL;
+        assert!(
+            service
+                .memory(
+                    caller,
+                    Some(project.clone()),
+                    MemoryOperation::Confirm { proposal_id: id }
+                )
+                .is_err()
+        );
+        let id = propose("restart candidate");
+        let restarted = BossService::open(root.clone()).unwrap();
+        assert!(
+            restarted
+                .memory(
+                    caller,
+                    Some(project.clone()),
+                    MemoryOperation::Confirm { proposal_id: id }
+                )
+                .is_err()
+        );
+        assert!(restarted.project_memory_digest(&project).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn project_bucket_is_automatic_and_other_buckets_require_an_explicit_grant() {
         let root = std::env::temp_dir().join(format!("boss-buckets-{}", Uuid::new_v4()));
@@ -10608,7 +11572,7 @@ mod memory_op_tests {
             .unwrap()
             .to_owned();
         let BossResult::Memory {
-            recorded: Some(note),
+            proposal: Some(note),
             ..
         } = service
             .handle(
@@ -10894,7 +11858,7 @@ mod memory_op_tests {
         // daemon-resolved path stands in for `set_project_context`.
         let BossResult::Memory {
             bucket: Some(echoed),
-            recorded: Some(note),
+            proposal: Some(note),
             ..
         } = service
             .memory(
@@ -11004,7 +11968,7 @@ mod memory_op_tests {
         .iter()
         .enumerate()
         {
-            service
+            let result = service
                 .handle(
                     Some(boss),
                     BossOperation::Memory {
@@ -11018,6 +11982,7 @@ mod memory_op_tests {
                     },
                 )
                 .unwrap();
+            confirm_proposal(&service, Some(boss), None, result);
         }
 
         let digest = service.project_memory_digest(&project).unwrap();
@@ -11074,7 +12039,7 @@ mod memory_op_tests {
 
         let migrate = |dry_run| {
             service.handle(
-                Some(boss),
+                None,
                 BossOperation::Memory {
                     operation: MemoryOperation::MigrateLegacy {
                         bucket: bucket.clone(),
@@ -11105,6 +12070,10 @@ mod memory_op_tests {
                 .unwrap()
                 .contains("Release branch is dev")
         );
+
+        assert!(service.handle(Some(boss), BossOperation::Memory {
+            operation: MemoryOperation::MigrateLegacy { bucket: bucket.clone(), source: "boss".into(), dry_run: false },
+        }).unwrap_err().to_string().contains("human-only"));
 
         let BossResult::Memory {
             migration: Some(imported),
@@ -11599,11 +12568,14 @@ mod memory_op_tests {
             .unwrap();
         let persona = service.document().personas[0].id;
         let ticket = || SummonTicket {
+            require_verification: false,
+            checks: Vec::new(),
             sequence: 0,
             generation: 1,
             provider: ProviderKind::Codex,
             model: "gpt-5.5".into(),
             reasoning_effort: None,
+            service_tier: None,
             prompt: "do it".into(),
             project: "/tmp".into(),
             workspace: None,
@@ -11614,7 +12586,9 @@ mod memory_op_tests {
             human_interaction: false,
             force_start: false,
             composer_receipts: Vec::new(),
+            assistant_prompt: None,
             pending_prompts: Vec::new(),
+            transferred_prompt_ids: Vec::new(),
             group_id: Some("wave".into()),
             priority: None,
             outcome_id: None,
@@ -11715,11 +12689,14 @@ mod memory_op_tests {
             .unwrap();
         let persona = service.document().personas[0].id;
         let ticket = || SummonTicket {
+            require_verification: false,
+            checks: Vec::new(),
             sequence: 0,
             generation: 1,
             provider: ProviderKind::Codex,
             model: "gpt-5.5".into(),
             reasoning_effort: None,
+            service_tier: None,
             prompt: "do it".into(),
             project: "/tmp".into(),
             workspace: None,
@@ -11730,7 +12707,9 @@ mod memory_op_tests {
             human_interaction: false,
             force_start: false,
             composer_receipts: Vec::new(),
+            assistant_prompt: None,
             pending_prompts: Vec::new(),
+            transferred_prompt_ids: Vec::new(),
             group_id: None,
             priority: None,
             outcome_id: None,
@@ -11769,7 +12748,7 @@ mod memory_op_tests {
         );
 
         let held = Uuid::new_v4();
-        service.mark_dispatching(session, 1, Some(held)).unwrap();
+        service.mark_dispatching(session, 1, Some(held), false).unwrap();
         service.mark_working(session, 1).unwrap();
 
         let update = Uuid::new_v4();
@@ -11817,7 +12796,7 @@ mod memory_op_tests {
         // id so nothing leaks mid-flight.
         let held_two = Uuid::new_v4();
         service
-            .mark_dispatching(session, 2, Some(held_two))
+            .mark_dispatching(session, 2, Some(held_two), false)
             .unwrap();
         service.mark_working(session, 2).unwrap();
         let parked = Uuid::new_v4();
@@ -11827,7 +12806,7 @@ mod memory_op_tests {
         service
             .begin_finishing(session, false, false, ExpiryCause::Finished)
             .unwrap();
-        let released = service.complete_expiry(session, None).unwrap();
+        let released = service.complete_expiry(session, None).unwrap().reservations;
         assert!(released.contains(&held_two));
         assert!(released.contains(&parked));
         fs::remove_dir_all(root).unwrap();
@@ -11875,7 +12854,6 @@ mod memory_op_tests {
                     resolved_at: None,
                 });
                 let mut employee = employee;
-                employee.expired = true;
                 employee.expired_at = Some(1);
                 employee.set_lifecycle(EmployeeLifecycle::Expired, 1);
                 state.employees.push(employee);
@@ -11960,7 +12938,7 @@ mod memory_op_tests {
         // completes the expiry.
         busy.store(false, std::sync::atomic::Ordering::SeqCst);
         assert!(service.expire(draining).unwrap().is_some());
-        assert!(service.employee(draining).unwrap().expired);
+        assert!(service.employee(draining).unwrap().expired());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -11982,11 +12960,14 @@ mod memory_op_tests {
             .unwrap();
         let persona = service.document().personas[0].id;
         let ticket = || SummonTicket {
+            require_verification: false,
+            checks: Vec::new(),
             sequence: 0,
             generation: 1,
             provider: ProviderKind::Codex,
             model: "gpt-5.5".into(),
             reasoning_effort: None,
+            service_tier: None,
             prompt: "do it".into(),
             project: "/tmp".into(),
             workspace: None,
@@ -11997,7 +12978,9 @@ mod memory_op_tests {
             human_interaction: false,
             force_start: false,
             composer_receipts: Vec::new(),
+            assistant_prompt: None,
             pending_prompts: Vec::new(),
+            transferred_prompt_ids: Vec::new(),
             group_id: None,
             priority: None,
             outcome_id: None,
@@ -12523,7 +13506,7 @@ mod memory_op_tests {
             )
             .unwrap();
         employee.assignment_kind = waku_protocol::boss::PlanAssignmentKind::Research;
-        employee.expired = true;
+        employee.state = waku_protocol::boss::EmployeeLifecycle::Expired.into();
         let session = employee.session_id;
         service
             .update(|state| {
@@ -12772,12 +13755,60 @@ mod memory_op_tests {
         employee
     }
 
-    fn settle_ok(service: &BossService, session: Uuid) -> BossEmployee {
+    fn settle_ok(service: &BossService, session: Uuid) -> AssignmentFinish {
         service
             .begin_finishing(session, false, false, ExpiryCause::Finished)
             .unwrap();
-        service.complete_expiry(session, None).unwrap();
-        service.employee(session).unwrap()
+        service.complete_expiry(session, None).unwrap().assignment
+    }
+
+    #[test]
+    fn expiry_publishes_assignment_completion_atomically() {
+        for finishes in [false, true] {
+            let root = std::env::temp_dir().join(format!("boss-atomic-finish-{}", Uuid::new_v4()));
+            let (service, boss) = outcome_fixture(&root);
+            let task = service
+                .create_outcome(None, "Ship the repair", "Checks pass")
+                .unwrap();
+            let employee = admit_on(&service, boss, task.id, finishes, None);
+            service
+                .begin_finishing(employee.session_id, false, false, ExpiryCause::Finished)
+                .unwrap();
+            let snapshots = std::sync::Arc::new(Mutex::new(Vec::<BossState>::new()));
+            let saved = snapshots.clone();
+            let path = root.join("boss.json");
+            service.set_task_notifier(std::sync::Arc::new(move || {
+                saved
+                    .lock()
+                    .push(serde_json::from_slice(&fs::read(&path).unwrap()).unwrap());
+            }));
+            service.complete_expiry(employee.session_id, None).unwrap();
+            assert_eq!(snapshots.lock().len(), 1);
+            let snapshot = snapshots.lock().pop().unwrap();
+            assert!(snapshot.employees[0].expired());
+            let task = &snapshot.outcomes[0];
+            if finishes {
+                assert_eq!(
+                    task.state,
+                    OutcomeState::Completed,
+                    "expiry must publish the completed outcome in the same write"
+                );
+            } else {
+                assert_eq!(
+                    task.handoffs.len(),
+                    1,
+                    "expiry must publish the pending handoff in the same write"
+                );
+                assert_eq!(task.handoffs[0].assignment, employee.session_id);
+            }
+            let reopened = BossService::open(root.clone()).unwrap();
+            assert_eq!(reopened.document().outcomes[0].state, task.state);
+            assert_eq!(
+                reopened.document().outcomes[0].handoffs.len(),
+                task.handoffs.len()
+            );
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     fn outcome(service: &BossService, id: Uuid) -> BossOutcome {
@@ -12851,8 +13882,7 @@ mod memory_op_tests {
             false,
             Some("Use the diagnosis to assign the repair"),
         );
-        let employee = settle_ok(&service, employee.session_id);
-        let finish = service.assignment_finished(&employee).unwrap();
+        let finish = settle_ok(&service, employee.session_id);
         let AssignmentFinish::Handoff { id, intent } = finish else {
             panic!("expected a handoff, got {finish:?}")
         };
@@ -12865,7 +13895,10 @@ mod memory_op_tests {
         assert!(handoff.pending());
         assert_eq!(handoff.intent, intent);
         // A re-driven finish for the same attempt writes no second handoff.
-        let again = service.assignment_finished(&employee).unwrap();
+        let again = service
+            .complete_expiry(employee.session_id, None)
+            .unwrap()
+            .assignment;
         assert_eq!(again, AssignmentFinish::Quiet);
         assert_eq!(outcome(&service, task.id).handoffs.len(), 1);
         drop(service);
@@ -12904,8 +13937,7 @@ mod memory_op_tests {
                 .is_err()
         );
         let employee = admit_on(&service, boss, task.id, true, None);
-        let employee = settle_ok(&service, employee.session_id);
-        let finish = service.assignment_finished(&employee).unwrap();
+        let finish = settle_ok(&service, employee.session_id);
         assert_eq!(finish, AssignmentFinish::Completed);
         let task = outcome(&service, task.id);
         assert_eq!(task.state, OutcomeState::Completed);
@@ -12939,9 +13971,7 @@ mod memory_op_tests {
         );
         // Finish the sibling but leave its handoff pending — the decision
         // is still outstanding work.
-        let worker = settle_ok(&service, worker.session_id);
-        let AssignmentFinish::Handoff { id, .. } = service.assignment_finished(&worker).unwrap()
-        else {
+        let AssignmentFinish::Handoff { id, .. } = settle_ok(&service, worker.session_id) else {
             panic!("expected a handoff")
         };
         assert!(
@@ -12949,8 +13979,7 @@ mod memory_op_tests {
             "a pending handoff holds the finisher"
         );
         // A success landing while unmet records the conflict, not a close.
-        let finisher = settle_ok(&service, finisher.session_id);
-        let finish = service.assignment_finished(&finisher).unwrap();
+        let finish = settle_ok(&service, finisher.session_id);
         let AssignmentFinish::Conflict { reason } = finish else {
             panic!("expected a conflict, got {finish:?}")
         };
@@ -13003,9 +14032,8 @@ mod memory_op_tests {
         drop(service);
         let service = BossService::open(root.clone()).unwrap();
         assert!(service.assignment_ready(&finisher));
-        let finisher = settle_ok(&service, finisher.session_id);
         assert!(matches!(
-            service.assignment_finished(&finisher).unwrap(),
+            settle_ok(&service, finisher.session_id),
             AssignmentFinish::Conflict { .. }
         ));
         assert_eq!(outcome(&service, task.id).state, OutcomeState::Open);
@@ -13047,18 +14075,18 @@ mod memory_op_tests {
         service
             .begin_finishing(finisher.session_id, false, true, ExpiryCause::Stopped)
             .unwrap();
-        service.complete_expiry(finisher.session_id, None).unwrap();
-        let settled = service.employee(finisher.session_id).unwrap();
         assert_eq!(
-            service.assignment_finished(&settled).unwrap(),
+            service
+                .complete_expiry(finisher.session_id, None)
+                .unwrap()
+                .assignment,
             AssignmentFinish::Quiet
         );
         assert!(outcome(&service, task.id).finishing_assignment.is_none());
         // A replacement admits and completes.
         let replacement = admit_on(&service, boss, task.id, true, None);
-        let replacement = settle_ok(&service, replacement.session_id);
         assert_eq!(
-            service.assignment_finished(&replacement).unwrap(),
+            settle_ok(&service, replacement.session_id),
             AssignmentFinish::Completed
         );
         assert_eq!(outcome(&service, task.id).state, OutcomeState::Completed);
@@ -13076,9 +14104,7 @@ mod memory_op_tests {
             .create_outcome(None, "Make transfers fail cleanly", "criteria")
             .unwrap();
         let employee = admit_on(&service, boss, task.id, false, Some("verify next"));
-        let employee = settle_ok(&service, employee.session_id);
-        let AssignmentFinish::Handoff { id, .. } = service.assignment_finished(&employee).unwrap()
-        else {
+        let AssignmentFinish::Handoff { id, .. } = settle_ok(&service, employee.session_id) else {
             panic!("expected a handoff")
         };
         assert!(
@@ -13137,7 +14163,7 @@ mod memory_op_tests {
         assert_eq!(stop, vec![queued.session_id]);
         let sibling = service.employee(working.session_id).unwrap();
         assert!(
-            !sibling.expired && !sibling.cancelled,
+            !sibling.expired() && !sibling.cancelled,
             "a working sibling keeps running"
         );
         let untouched = service.employee(elsewhere.session_id).unwrap();
@@ -13157,9 +14183,7 @@ mod memory_op_tests {
             .unwrap();
         let worker = admit_on(&service, boss, task.id, false, Some("verify next"));
         let queued = admit_ticketed(&service, boss, task.id, "Follow-up once open");
-        let worker = settle_ok(&service, worker.session_id);
-        let AssignmentFinish::Handoff { id, .. } = service.assignment_finished(&worker).unwrap()
-        else {
+        let AssignmentFinish::Handoff { id, .. } = settle_ok(&service, worker.session_id) else {
             panic!("expected a handoff")
         };
         let (closed, stop) = service
@@ -13269,8 +14293,7 @@ mod memory_op_tests {
             admit(&service, boss, "Dependent", Some(assignment))
         };
         assert!(!service.assignment_ready(&dependent));
-        let worker = settle_ok(&service, worker.session_id);
-        service.assignment_finished(&worker).unwrap();
+        settle_ok(&service, worker.session_id);
         // The prerequisite succeeded — the dependent may dispatch even
         // while the handoff is still pending.
         assert!(service.assignment_ready(&dependent));
@@ -13290,10 +14313,11 @@ mod memory_op_tests {
         service
             .begin_finishing(dependent.session_id, false, true, ExpiryCause::Stopped)
             .unwrap();
-        service.complete_expiry(dependent.session_id, None).unwrap();
-        let settled = service.employee(dependent.session_id).unwrap();
         assert_eq!(
-            service.assignment_finished(&settled).unwrap(),
+            service
+                .complete_expiry(dependent.session_id, None)
+                .unwrap()
+                .assignment,
             AssignmentFinish::Quiet
         );
         assert_eq!(outcome(&service, task.id).state, OutcomeState::Cancelled);
@@ -13381,10 +14405,21 @@ mod memory_op_tests {
             .set_outcome_waiting(
                 None,
                 task.id,
-                Some(OutcomeWait::Until { at: now + 7200 }),
+                Some(OutcomeWait::Until {
+                    at: now + 7200,
+                    recorded_at: None,
+                }),
                 None,
             )
             .unwrap();
+        assert_eq!(
+            outcome(&service, task.id)
+                .waiting
+                .as_ref()
+                .and_then(OutcomeWait::recorded_at),
+            Some(now),
+            "the write stamps the wait's own record time"
+        );
         assert!(
             service
                 .scan_outcome_reminders(now + waku_protocol::boss::OUTCOME_UNATTENDED_GRACE + 60)
@@ -13413,8 +14448,7 @@ mod memory_op_tests {
             .set_outcome_waiting(None, task.id, None, None)
             .unwrap();
         let employee = admit_on(&service, boss, task.id, false, None);
-        let employee = settle_ok(&service, employee.session_id);
-        service.assignment_finished(&employee).unwrap();
+        settle_ok(&service, employee.session_id);
         service.scan_outcome_reminders(now + 10_000).unwrap();
         let _ = service.scan_outcome_reminders(now + 20_000).unwrap();
         assert!(
@@ -13451,11 +14485,14 @@ mod memory_op_tests {
     /// ticket like the daemon's dispatch does.
     pub(crate) fn test_ticket(outcome_id: Option<Uuid>) -> SummonTicket {
         SummonTicket {
+            require_verification: false,
+            checks: Vec::new(),
             sequence: 0,
             generation: 1,
             provider: ProviderKind::Codex,
             model: "gpt-5.5".into(),
             reasoning_effort: None,
+            service_tier: None,
             prompt: "do it".into(),
             project: "/tmp".into(),
             workspace: None,
@@ -13466,7 +14503,9 @@ mod memory_op_tests {
             human_interaction: false,
             force_start: false,
             composer_receipts: Vec::new(),
+            assistant_prompt: None,
             pending_prompts: Vec::new(),
+            transferred_prompt_ids: Vec::new(),
             group_id: None,
             priority: None,
             outcome_id,
@@ -13576,7 +14615,7 @@ mod memory_op_tests {
         // outcome owns the rows itself.
         restored
             .update(|state| {
-                state.retired_employees.clear();
+                std::sync::Arc::make_mut(&mut state.retired_employees).clear();
                 Ok(())
             })
             .unwrap();
@@ -13605,7 +14644,7 @@ mod memory_op_tests {
         // Drive the first generation to working, then requeue it — the
         // live replacement ends the admission superseded.
         service
-            .mark_dispatching(employee.session_id, 1, None)
+            .mark_dispatching(employee.session_id, 1, None, false)
             .unwrap();
         service.mark_working(employee.session_id, 1).unwrap();
         service
@@ -13730,7 +14769,7 @@ mod memory_op_tests {
         let ghost_finisher = Uuid::new_v4();
         service
             .update(|state| {
-                state.retired_employees.push(veteran);
+                std::sync::Arc::make_mut(&mut state.retired_employees).push(veteran);
                 state.employees.push(legacy);
                 let task = state
                     .outcomes
@@ -13978,7 +15017,7 @@ mod memory_op_tests {
         service
             .update(|state| {
                 let employee = state.employees.remove(0);
-                state.retired_employees.push(employee);
+                std::sync::Arc::make_mut(&mut state.retired_employees).push(employee);
                 Ok(())
             })
             .unwrap();
@@ -14593,11 +15632,14 @@ mod memory_op_tests {
         assert!(prompt.contains("custom role"));
         assert!(prompt.contains("is unavailable"));
         let ticket = || SummonTicket {
+            require_verification: false,
+            checks: Vec::new(),
             sequence: 0,
             generation: 0,
             provider: ProviderKind::Codex,
             model: "gpt-5.5".into(),
             reasoning_effort: None,
+            service_tier: None,
             prompt: "work".into(),
             project: "/tmp".into(),
             workspace: None,
@@ -14608,7 +15650,9 @@ mod memory_op_tests {
             human_interaction: false,
             force_start: false,
             composer_receipts: Vec::new(),
+            assistant_prompt: None,
             pending_prompts: Vec::new(),
+            transferred_prompt_ids: Vec::new(),
             group_id: None,
             priority: None,
             outcome_id: None,

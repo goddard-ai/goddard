@@ -152,36 +152,44 @@ fn transcript_exists(state: &BossState, session: Uuid) -> bool {
         .any(|employee| employee.session_id == session)
 }
 
-fn deliverable_accessible(
+fn deliverable_unreachable(
     state: &BossState,
     id: Uuid,
     subject: &HandoffSubject<'_>,
     adopt_root: Option<&Path>,
-) -> bool {
+) -> Option<String> {
     let Some(deliverable) = state
         .deliverables
         .iter()
         .find(|deliverable| deliverable.id == id)
     else {
-        return false;
+        return Some(format!("unknown deliverable {id}"));
     };
     let path = Path::new(&deliverable.path);
     // A copied deliverable's snapshot lives in the daemon store; a reference
     // deliverable's path is a live source that dies with its workspace.
     if deliverable.source_path.is_some() {
-        return path.exists();
+        return (!path.exists())
+            .then(|| format!("deliverable {id} source {} is gone", deliverable.path));
     }
     if !path.exists() {
-        return false;
+        return Some(format!(
+            "deliverable {id} snapshot {} is missing",
+            deliverable.path
+        ));
     }
     match subject {
-        HandoffSubject::Supervisor => true,
-        HandoffSubject::Successor { project_path, .. } => dunce::canonicalize(path)
-            .is_ok_and(|resolved| successor_path_root(adopt_root, project_path, &resolved)),
+        HandoffSubject::Supervisor => None,
+        HandoffSubject::Successor { project_path, .. } => (!dunce::canonicalize(path)
+            .is_ok_and(|resolved| successor_path_root(adopt_root, project_path, &resolved)))
+        .then(|| format!("deliverable {id} is outside the successor's roots")),
     }
 }
 
-fn artifact_accessible(
+/// Why `reference` cannot resolve to content for `subject` — `None` when
+/// the artifact is reachable. The reason names the failed resolution so a
+/// gate pause or dispatch warning points at the fix, not the symptom.
+fn artifact_unreachable(
     state: &BossState,
     files_root: &Path,
     known_buckets: &[String],
@@ -189,11 +197,14 @@ fn artifact_accessible(
     subject: &HandoffSubject<'_>,
     producer_repo: &Path,
     adopt_root: Option<&Path>,
-) -> bool {
+) -> Option<String> {
     let reference = reference.trim();
-    match (classify(reference), subject) {
+    Some(match (classify(reference), subject) {
         (ArtifactRef::File(relative), HandoffSubject::Supervisor) => {
-            boss_file(files_root, relative).is_some()
+            if boss_file(files_root, relative).is_some() {
+                return None;
+            }
+            format!("boss file {relative} does not exist")
         }
         (
             ArtifactRef::File(relative),
@@ -203,18 +214,31 @@ fn artifact_accessible(
                 ..
             },
         ) => {
-            file_granted(relative, pinned_files, *persona_id)
-                && boss_file(files_root, relative).is_some()
+            if !file_granted(relative, pinned_files, *persona_id) {
+                format!("file {relative} is outside the successor's grants")
+            } else if boss_file(files_root, relative).is_none() {
+                format!("boss file {relative} does not exist")
+            } else {
+                return None;
+            }
         }
         (ArtifactRef::Transcript(session), HandoffSubject::Supervisor) => {
-            transcript_exists(state, session)
+            if transcript_exists(state, session) {
+                return None;
+            }
+            format!("unknown employee session {session}")
         }
         // A chain successor is the producer's sibling — transcript grants
         // follow supervisor lineage only.
-        (ArtifactRef::Transcript(_), HandoffSubject::Successor { .. }) => false,
+        (ArtifactRef::Transcript(_), HandoffSubject::Successor { .. }) => {
+            "a sibling step cannot read another employee's transcript".to_owned()
+        }
         (ArtifactRef::Memory(value), HandoffSubject::Supervisor) => {
             let bucket = value.split(':').next().unwrap_or_default();
-            known_buckets.iter().any(|known| known == bucket)
+            if known_buckets.iter().any(|known| known == bucket) {
+                return None;
+            }
+            format!("unknown memory bucket {bucket}")
         }
         (
             ArtifactRef::Memory(value),
@@ -226,34 +250,61 @@ fn artifact_accessible(
         ) => {
             let bucket = value.split(':').next().unwrap_or_default();
             let own = crate::boss::project_bucket_id(project_path);
-            bucket == own || bucket_ids.iter().any(|granted| granted == bucket)
+            if bucket == own || bucket_ids.iter().any(|granted| granted == bucket) {
+                return None;
+            }
+            format!("memory bucket {bucket} is not granted to the successor")
         }
-        (ArtifactRef::Deliverable(id), _) => deliverable_accessible(state, id, subject, adopt_root),
+        (ArtifactRef::Deliverable(id), _) => {
+            return deliverable_unreachable(state, id, subject, adopt_root);
+        }
         (ArtifactRef::Commit(revision), HandoffSubject::Supervisor) => {
-            commit_available(producer_repo, revision)
+            if commit_available(producer_repo, revision) {
+                return None;
+            }
+            format!(
+                "commit {revision} is not an object in {}",
+                producer_repo.display()
+            )
         }
         (ArtifactRef::Commit(revision), HandoffSubject::Successor { project_path, .. }) => {
             let repo = adopt_root.unwrap_or(project_path);
-            commit_available(repo, revision)
+            if commit_available(repo, revision) {
+                return None;
+            }
+            format!(
+                "commit {revision} is not an object in the successor's repository {}",
+                repo.display()
+            )
         }
         (ArtifactRef::CheckoutPath(path), HandoffSubject::Supervisor) => {
-            dunce::canonicalize(path).is_ok()
+            if dunce::canonicalize(path).is_ok() {
+                return None;
+            }
+            format!("path {} does not exist", path.display())
         }
         (ArtifactRef::CheckoutPath(path), HandoffSubject::Successor { project_path, .. }) => {
-            dunce::canonicalize(path)
+            if dunce::canonicalize(path)
                 .is_ok_and(|resolved| successor_path_root(adopt_root, project_path, &resolved))
+            {
+                return None;
+            }
+            format!(
+                "path {} does not resolve inside the successor's roots",
+                path.display()
+            )
         }
-        (ArtifactRef::Unknown, _) => false,
-    }
+        (ArtifactRef::Unknown, _) => format!("unrecognized artifact reference {reference:?}"),
+    })
 }
 
 /// The session still owning `workspace`, when it is an unadopted daemon
 /// worktree — the exclusive-adoption precondition.
 fn unadopted_owner(state: &PersistedState, workspace: &Path) -> Option<Uuid> {
-    state
+    let mut owners = state
         .sessions
         .iter()
-        .find(|session| {
+        .filter(|session| {
             matches!(
                 &session.workspace,
                 SessionWorkspace::Worktree { path, adopted_by, .. }
@@ -261,7 +312,9 @@ fn unadopted_owner(state: &PersistedState, workspace: &Path) -> Option<Uuid> {
                         && dunce::canonicalize(path).is_ok_and(|path| path == workspace)
             )
         })
-        .map(|session| session.id)
+        .map(|session| session.id);
+    let owner = owners.next()?;
+    owners.next().is_none().then_some(owner)
 }
 
 fn git_revision(cwd: &Path, reference: &str) -> anyhow::Result<String> {
@@ -270,6 +323,52 @@ fn git_revision(cwd: &Path, reference: &str) -> anyhow::Result<String> {
         &["rev-parse", "--verify", "--end-of-options", reference],
     )
     .map(|revision| revision.trim().to_owned())
+}
+
+/// A declared worktree base resolved to a commit id. Bare text that is a
+/// full commit id passes through pinned; any other bare text resolves now
+/// as a ref — admission-time resolution is what lets a chain name a moving
+/// branch. A kinded source takes the previous step's accepted landing,
+/// verified in the repo the worktree will fork from.
+fn resolve_base_source(
+    repo: &Path,
+    source: &ChainBaseSource,
+    landed: Option<&str>,
+) -> anyhow::Result<String> {
+    match source {
+        ChainBaseSource::Bare(text) => {
+            let text = text.trim();
+            ensure!(!text.is_empty(), "chain source revision is empty");
+            if (text.len() == 40 || text.len() == 64)
+                && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                return Ok(text.to_owned());
+            }
+            git_revision(repo, &format!("{text}^{{commit}}"))
+                .with_context(|| format!("chain source ref {text:?} is unavailable"))
+        }
+        ChainBaseSource::Kinded(ChainBaseKind::PreviousStepLanded) => {
+            let landed = landed
+                .map(str::trim)
+                .filter(|landed| !landed.is_empty())
+                .ok_or_else(|| anyhow!("the previous step reported no landed revision"))?;
+            git_revision(repo, &format!("{landed}^{{commit}}"))
+                .context("the previous step's landed revision is unavailable")
+        }
+    }
+}
+
+/// The landed revision a prior step's accepted handoff recorded, if any.
+fn accepted_landing(chain: &EmployeeChain, step_index: usize) -> Option<String> {
+    chain
+        .steps
+        .get(step_index)?
+        .attempts
+        .last()
+        .filter(|attempt| attempt.handoff_accepted)
+        .and_then(|attempt| attempt.sealed.as_ref())
+        .and_then(|handoff| handoff.result.code.as_ref())
+        .and_then(|code| code.landed_revision.clone())
 }
 
 /// The committed-workspace gate: registered daemon worktree of the step's
@@ -657,31 +756,35 @@ impl WakuBackend {
             }
         };
         verification.successor_access = successor_access;
-        verification.accessible_artifacts = result
-            .artifacts
-            .iter()
-            .filter(|artifact| {
-                artifact_accessible(
-                    &document,
-                    &files_root,
-                    &known_buckets,
-                    &artifact.reference,
-                    &subject,
-                    &producer_repo,
-                    adopt_root.as_deref(),
-                )
-            })
-            .map(|artifact| artifact.reference.clone())
-            .collect();
+        for artifact in &result.artifacts {
+            match artifact_unreachable(
+                document,
+                &files_root,
+                &known_buckets,
+                &artifact.reference,
+                &subject,
+                &producer_repo,
+                adopt_root.as_deref(),
+            ) {
+                None => verification
+                    .accessible_artifacts
+                    .push(artifact.reference.clone()),
+                Some(reason) => verification
+                    .artifact_diagnostics
+                    .push((artifact.reference.clone(), reason)),
+            }
+        }
         Ok(verification)
     }
 
     /// Resolve what the next attempt's summon receives after an accepted
     /// handoff: adoption of the verified committed workspace, a fresh
     /// worktree at the recorded landed revision, or the step's declared
-    /// workspace. The sealed evidence is re-verified here — drift between
+    /// workspace. Dispatch inputs are re-verified here — drift between
     /// acceptance and dispatch surfaces as an error for the execution core
-    /// to pause on, never as a dispatch on dead references.
+    /// to pause on, never as a dispatch on a dead workspace or landing.
+    /// Artifact references were already the seal's verdict, so drift there
+    /// rides the successor brief as a warning instead of re-pausing.
     #[allow(dead_code)] // Consumed by the execution core's dispatch path.
     pub(crate) fn chain_successor_inputs(
         &self,
@@ -699,27 +802,112 @@ impl WakuBackend {
             step: chain.current_step,
             workspace: definition.workspace,
             adopt_worktree: None,
-            base_revision: definition.base_revision.clone(),
+            base_revision: None,
             expected_starting_revision: None,
             brief: None,
         };
-        // A reconciled retry starts fresh at its recorded source revision.
+        // A reconciled retry preserves committed-workspace chains; other
+        // boundaries start fresh at the recorded source revision.
         if let Some(revision) = step
             .attempts
             .last()
             .and_then(|attempt| attempt.starting_revision.clone())
         {
+            if definition.workspace == AgentWorkspace::Local
+                && definition.boundary == HandoffBoundary::ArtifactsReady
+            {
+                self.verify_local_retry_source(
+                    step,
+                    &step.attempts[..step.attempts.len() - 1],
+                    &revision,
+                )?;
+                // Local execution uses the existing checkout; never pass a
+                // checkout/reset base to the workspace machinery.
+                inputs.expected_starting_revision = Some(revision);
+                return Ok(inputs);
+            }
             ensure!(
                 matches!(definition.workspace, AgentWorkspace::Worktree),
                 "a reconciled retry requires a managed worktree"
             );
+            if definition.boundary == HandoffBoundary::CommittedWorkspace
+                && let Some((prior, path)) = step
+                    .attempts
+                    .iter()
+                    .find_map(|attempt| attempt.workspace.as_ref().map(|path| (attempt, path)))
+            {
+                // This boundary promises one workspace across employees. A
+                // retry must not silently fork away its committed or dirty work.
+                ensure!(
+                    prior.execution_released && prior.workspace_released,
+                    "original retry workspace has not been released"
+                );
+                let workspace = dunce::canonicalize(path)?;
+                let state = self.task_state.lock();
+                let project = state
+                    .projects
+                    .iter()
+                    .find(|project| project.id == definition.project_id)
+                    .ok_or_else(|| anyhow!("retry project is unavailable"))?;
+                ensure!(
+                    crate::worktree::is_worktree_of(&project.path, &workspace),
+                    "retry workspace is not a managed worktree of the accepted project"
+                );
+                let owner = unadopted_owner(&state, &workspace)
+                    .ok_or_else(|| anyhow!("original retry workspace ownership changed"))?;
+                if let Some(expected) = step
+                    .attempts
+                    .last()
+                    .and_then(|attempt| attempt.retry_workspace_lineage.as_ref())
+                {
+                    ensure!(
+                        expected.owners.last() == Some(&owner)
+                            && self.retry_repair_lineage(chain, &state, &workspace, owner)?
+                                == *expected,
+                        "repair ownership lineage changed since retry"
+                    );
+                    crate::agent_merge::clean_status(&workspace, "all", "repair retry admission")?;
+                    ensure!(
+                        git_revision(&workspace, "HEAD")? == revision,
+                        "repaired source changed since retry"
+                    );
+                } else {
+                    ensure!(
+                        step.attempts.iter().any(|attempt| {
+                            attempt.employee_id == Some(owner)
+                                && attempt.execution_released
+                                && attempt.workspace_released
+                                && attempt.workspace.as_ref().is_some_and(|path| {
+                                    dunce::canonicalize(path).is_ok_and(|path| path == workspace)
+                                })
+                        }),
+                        "original retry workspace ownership changed"
+                    );
+                }
+                drop(state);
+                crate::agent_merge::no_operation(&workspace)?;
+                let head = git_revision(&workspace, "HEAD")?;
+                ensure!(
+                    crate::agent_merge::is_ancestor(&workspace, &revision, &head)?,
+                    "retry workspace no longer descends from the reconciled revision"
+                );
+                inputs.workspace = AgentWorkspace::Adopt;
+                inputs.adopt_worktree = Some(workspace);
+                inputs.expected_starting_revision = Some(head);
+                return Ok(inputs);
+            }
             inputs.base_revision = Some(revision.clone());
             inputs.expected_starting_revision = Some(revision.clone());
             return Ok(inputs);
         }
         if chain.current_step == 0 {
             if matches!(definition.workspace, AgentWorkspace::Worktree) {
-                inputs.expected_starting_revision = definition.base_revision.clone();
+                // Symbolic bases resolve at admission — the ticketed
+                // checkout and the durable record only ever see the
+                // commit id.
+                let base = self.chain_step_base(chain, 0)?;
+                inputs.base_revision = base.clone();
+                inputs.expected_starting_revision = base;
             }
             return Ok(inputs);
         }
@@ -743,15 +931,24 @@ impl WakuBackend {
             .ok_or_else(|| anyhow!("the previous handoff is not accepted"))?;
         let verification =
             self.verify_attempt(&document, chain, producer_index, producer_attempt)?;
-        for artifact in &handoff.result.artifacts {
-            ensure!(
+        // Artifact reachability is a seal gate, not a dispatch gate — the
+        // owner may already have accepted flagged evidence, and a dead
+        // reference cannot be re-supplied here, so re-failing admission
+        // would only dead-end the chain. What still hard-verifies is the
+        // dispatch input itself (workspace, landing, base); unreachable
+        // references degrade to a warning in the successor's brief.
+        let artifact_warnings: Vec<(&ChainArtifact, &str)> = handoff
+            .result
+            .artifacts
+            .iter()
+            .filter_map(|artifact| {
                 verification
-                    .accessible_artifacts
-                    .contains(&artifact.reference),
-                "artifact is no longer reachable: {}",
-                artifact.name
-            );
-        }
+                    .artifact_diagnostics
+                    .iter()
+                    .find(|(reference, _)| reference == &artifact.reference)
+                    .map(|(_, reason)| (artifact, reason.as_str()))
+            })
+            .collect();
         let code = handoff.result.code.as_ref();
         match producer_step.definition.boundary {
             HandoffBoundary::CommittedWorkspace => {
@@ -780,12 +977,477 @@ impl WakuBackend {
             }
             HandoffBoundary::ArtifactsReady => {
                 if matches!(definition.workspace, AgentWorkspace::Worktree) {
-                    inputs.expected_starting_revision = definition.base_revision.clone();
+                    let base = self.chain_step_base(chain, chain.current_step)?;
+                    inputs.base_revision = base.clone();
+                    inputs.expected_starting_revision = base;
                 }
             }
         }
-        inputs.brief = Some(brief(chain, producer_index, handoff));
+        let mut text = brief(chain, producer_index, handoff);
+        if !artifact_warnings.is_empty() {
+            text.push_str(
+                "\n\nUnreachable predecessor artifacts — accepted but not resolvable now:",
+            );
+            for (artifact, reason) in &artifact_warnings {
+                text.push_str(&format!(
+                    "\n- {} — {} ({reason})",
+                    artifact.name, artifact.reference
+                ));
+            }
+        }
+        inputs.brief = Some(text);
         Ok(inputs)
+    }
+
+    /// The step's declared base resolved against its own project —
+    /// `None` when undeclared. The previous step's accepted landing feeds
+    /// `previousStepLanded`.
+    pub(crate) fn chain_step_base(
+        &self,
+        chain: &EmployeeChain,
+        step_index: usize,
+    ) -> anyhow::Result<Option<String>> {
+        let step = &chain.steps[step_index];
+        let Some(source) = &step.definition.base_revision else {
+            return Ok(None);
+        };
+        if matches!(source, ChainBaseSource::Kinded(_)) {
+            ensure!(
+                step_index > 0,
+                "previousStepLanded requires a previous step"
+            );
+        }
+        let project = self
+            .task_state
+            .lock()
+            .projects
+            .iter()
+            .find(|project| project.id == step.definition.project_id)
+            .cloned()
+            .ok_or_else(|| anyhow!(
+                "project_unavailable: accepted project {} is no longer registered; restore that registration or explicitly revise the chain; no replacement was selected",
+                step.definition.project_id))?;
+        let landed = step_index
+            .checked_sub(1)
+            .and_then(|prior| accepted_landing(chain, prior));
+        resolve_base_source(&project.path, source, landed.as_deref()).map(Some)
+    }
+
+    /// Follow only persisted managed-adoption edges rooted in a released attempt.
+    /// Repairs must serve this outcome, have no chain binding, and retain neither
+    /// execution nor admission claims. No employee-supplied result proves ownership.
+    fn retry_repair_lineage(
+        &self,
+        chain: &EmployeeChain,
+        state: &PersistedState,
+        workspace: &Path,
+        owner: Uuid,
+    ) -> anyhow::Result<RetryWorkspaceLineage> {
+        use waku_protocol::boss::EmployeeLifecycle;
+        let step = &chain.steps[chain.current_step];
+        let root = step
+            .attempts
+            .iter()
+            .rev()
+            .find(|attempt| {
+                attempt.employee_id.is_some()
+                    && attempt.execution_released
+                    && attempt.workspace_released
+                    && attempt.workspace.as_ref().is_some_and(|path| {
+                        dunce::canonicalize(path).is_ok_and(|path| path == workspace)
+                    })
+            })
+            .and_then(|attempt| attempt.employee_id)
+            .ok_or_else(|| anyhow!("repair lineage has no released attempt root"))?;
+        let project = state
+            .projects
+            .iter()
+            .find(|project| project.id == step.definition.project_id)
+            .ok_or_else(|| anyhow!("repair project is missing"))?;
+        let supervisor = self
+            .boss
+            .employee_including_retired(root)
+            .ok_or_else(|| anyhow!("repair root ticket is missing"))?
+            .supervisor_id;
+        // The supervisor is a principal, not a session id: a rotated Boss
+        // generation and its planning sessions admit repairs under new ids
+        // that answer to the same supervisor. Employee-supervised repairs
+        // keep exact identity.
+        let supervisor_lineage = self.boss_lineage_sessions(supervisor);
+        let boss_supervised =
+            supervisor_lineage.len() > 1 || self.boss.is_boss_principal(supervisor);
+        let same_supervisor = |candidate: Uuid| {
+            candidate == supervisor
+                || (boss_supervised
+                    && (supervisor_lineage.contains(&candidate)
+                        || self.boss.is_boss_principal(candidate)))
+        };
+        ensure!(
+            state
+                .sessions
+                .iter()
+                .filter(|session| matches!(&session.workspace,
+            SessionWorkspace::Worktree { path, adopted_by: None, .. }
+                if dunce::canonicalize(path).is_ok_and(|path| path == workspace)))
+                .count()
+                <= 1,
+            "repair workspace has concurrent ownership claims"
+        );
+        let mut owners = Vec::new();
+        let mut current = root;
+        loop {
+            ensure!(
+                !owners.contains(&current),
+                "repair ownership lineage contains a cycle"
+            );
+            let session = state
+                .sessions
+                .iter()
+                .find(|session| session.id == current)
+                .ok_or_else(|| anyhow!("repair ownership session is missing"))?;
+            ensure!(
+                session.project_id == step.definition.project_id,
+                "repair ownership belongs to a foreign project"
+            );
+            let next = match &session.workspace {
+                SessionWorkspace::Worktree {
+                    path,
+                    adopted_by,
+                    borrowed: false,
+                    ..
+                } if dunce::canonicalize(path).is_ok_and(|path| path == workspace) => *adopted_by,
+                _ => anyhow::bail!("repair ownership left the original managed workspace"),
+            };
+            let employee = self
+                .boss
+                .employee_including_retired(current)
+                .ok_or_else(|| anyhow!("repair ownership ticket is missing"))?;
+            let ticket = employee
+                .ticket
+                .as_ref()
+                .ok_or_else(|| anyhow!("repair ownership admission is missing"))?;
+            ensure!(
+                employee.lifecycle() == EmployeeLifecycle::Expired
+                    && !employee.workspace_transition
+                    && ticket.reservation.is_none()
+                    && ticket.pending_reservation.is_none()
+                    && !self.agent.has_open_turn(current)
+                    && !self.sessions.lock().contains_key(&current),
+                "repair owner still has execution or admission claims"
+            );
+            if current != root {
+                ensure!(
+                    employee
+                        .assignment
+                        .as_ref()
+                        .is_some_and(|assignment| assignment.outcome_id == chain.request.outcome_id)
+                        && ticket.outcome_id == Some(chain.request.outcome_id),
+                    "repair owner is not assigned to this chain outcome"
+                );
+                ensure!(
+                    same_supervisor(employee.supervisor_id),
+                    "repair owner answers to a different supervisor"
+                );
+                ensure!(
+                    dunce::canonicalize(&ticket.project)
+                        .is_ok_and(|path| dunce::canonicalize(&project.path)
+                            .is_ok_and(|project| path == project))
+                        && ticket.workspace == Some(AgentWorkspace::Adopt)
+                        && ticket
+                            .adopt_worktree
+                            .as_ref()
+                            .is_some_and(|path| dunce::canonicalize(path)
+                                .is_ok_and(|path| path == workspace)),
+                    "repair owner ticket did not adopt this chain workspace"
+                );
+                ensure!(
+                    self.chain_binding(current).is_none(),
+                    "repair owner is bound to a chain attempt"
+                );
+            }
+            owners.push(current);
+            if current == owner {
+                break;
+            }
+            current = next.ok_or_else(|| anyhow!("original retry workspace ownership changed"))?;
+        }
+        ensure!(owners.len() > 1, "repair lineage has no repair owner");
+        Ok(RetryWorkspaceLineage { owners })
+    }
+
+    /// Check a captured repair lineage again under the adoption's task-state lock,
+    /// immediately before its first ownership write. Partial adoption replay may
+    /// already credit this exact adopter; any different owner remains an error.
+    pub(super) fn verify_retry_repair_adoption(
+        &self,
+        state: &PersistedState,
+        workspace: &Path,
+        owner: Uuid,
+        adopter: Uuid,
+    ) -> anyhow::Result<()> {
+        let document = self.boss.document();
+        let employee = self.boss.employee_including_retired(adopter);
+        for chain in &document.chains {
+            let step = &chain.steps[chain.current_step];
+            let Some(attempt) = step.attempts.last().filter(|attempt| {
+                attempt.employee_id == Some(adopter)
+                    || employee
+                        .as_ref()
+                        .is_some_and(|employee| employee.request_id == Some(attempt.dispatch_id))
+            }) else {
+                continue;
+            };
+            let Some(expected) = &attempt.retry_workspace_lineage else {
+                return Ok(());
+            };
+            ensure!(
+                expected.owners.last() == Some(&owner),
+                "repair workspace owner changed since retry"
+            );
+            ensure!(
+                self.retry_repair_lineage(chain, state, workspace, owner)? == *expected,
+                "repair ownership lineage changed since retry"
+            );
+            crate::agent_merge::no_operation(workspace)?;
+            crate::agent_merge::clean_status(workspace, "all", "repair retry adoption")?;
+            ensure!(
+                Some(git_revision(workspace, "HEAD")?).as_ref()
+                    == attempt.starting_revision.as_ref(),
+                "repaired source changed since retry"
+            );
+            return Ok(());
+        }
+        Ok(())
+    }
+
+    /// Local artifact retries retain the shared checkout, including dirty work.
+    /// Releases fence prior attempts; every recorded workspace must be the
+    /// project checkout itself, and no merge or rebase may be in flight.
+    fn verify_local_retry_workspace(
+        &self,
+        step: &ChainStep,
+        prior: &[ChainAttempt],
+    ) -> anyhow::Result<PathBuf> {
+        let project = self
+            .task_state
+            .lock()
+            .projects
+            .iter()
+            .find(|project| project.id == step.definition.project_id)
+            .cloned()
+            .ok_or_else(|| anyhow!("retry project unavailable"))?;
+        let workspace = dunce::canonicalize(&project.path)?;
+        for attempt in prior {
+            ensure!(
+                attempt.execution_released && attempt.workspace_released,
+                "original local retry execution or workspace has not been released"
+            );
+            if let Some(path) = &attempt.workspace {
+                ensure!(
+                    dunce::canonicalize(path)? == workspace,
+                    "local retry workspace differs from the accepted project checkout"
+                );
+            }
+        }
+        crate::agent_merge::no_operation(&workspace)?;
+        Ok(workspace)
+    }
+
+    /// The workspace checks above, plus the captured source must still equal
+    /// the checkout's HEAD.
+    fn verify_local_retry_source(
+        &self,
+        step: &ChainStep,
+        prior: &[ChainAttempt],
+        revision: &str,
+    ) -> anyhow::Result<PathBuf> {
+        let workspace = self.verify_local_retry_workspace(step, prior)?;
+        ensure!(
+            git_revision(&workspace, "HEAD")? == revision,
+            "local retry source must equal current project HEAD; retry explicitly at the current source"
+        );
+        Ok(workspace)
+    }
+
+    /// A queued local retry must not launch at a different source after waiting
+    /// for capacity or recovering from restart. An explicit retry pins the
+    /// source it verified at; a human's direct resume binds no pin — resume
+    /// means continue in the same checkout, so the dispatch check resolves
+    /// the live HEAD instead of demanding a recorded one. The launch's
+    /// Working observation stamps that HEAD onto the attempt.
+    pub(super) fn verify_local_retry_dispatch(&self, employee_id: Uuid) -> anyhow::Result<()> {
+        let document = self.boss.document();
+        for chain in &document.chains {
+            let step = &chain.steps[chain.current_step];
+            let Some((attempt, prior)) = step.attempts.split_last() else {
+                continue;
+            };
+            if step.definition.workspace != AgentWorkspace::Local
+                || step.definition.boundary != HandoffBoundary::ArtifactsReady
+                || prior.is_empty()
+            {
+                continue;
+            }
+            if attempt.employee_id == Some(employee_id) {
+                if let Some(revision) = attempt.starting_revision.as_deref() {
+                    self.verify_local_retry_source(step, prior, revision)?;
+                } else {
+                    git_revision(&self.verify_local_retry_workspace(step, prior)?, "HEAD")?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Reconcile committed descendant repairs in the original released workspace.
+    /// The operation guard fences chain controls; admission repeats workspace ownership
+    /// and ancestry checks before any provider execution.
+    pub(crate) fn chain_retry_verification(
+        &self,
+        chain_id: Uuid,
+        revision: &str,
+    ) -> anyhow::Result<Option<waku_boss::chains::RetryVerification>> {
+        let document = self.boss.document();
+        let chain = chain(&document, chain_id)?;
+        let step = &chain.steps[chain.current_step];
+        let attempt = step
+            .attempts
+            .last()
+            .ok_or_else(|| anyhow!("no retry attempt"))?;
+        if (attempt.employee_id.is_none()
+            && attempt.workspace.is_none()
+            && attempt.starting_revision.is_none())
+            || attempt.reconciled_retry_revision.as_deref() == Some(revision)
+        {
+            return Ok(None);
+        }
+        ensure!(
+            chain.status == ChainStatus::Paused,
+            "repair reconciliation requires a paused step"
+        );
+        ensure!(
+            attempt.execution_released
+                && attempt.workspace_released
+                && attempt
+                    .sealed
+                    .as_ref()
+                    .is_some_and(|handoff| !handoff.accepted),
+            "repair reconciliation requires sealed released unsuccessful effects"
+        );
+        let base = attempt
+            .reconciled_retry_revision
+            .as_ref()
+            .ok_or_else(|| anyhow!("uncertain prior effects must be reconciled before retry; prior effects have no reconciled source"))?;
+        if step.definition.workspace == AgentWorkspace::Local
+            && step.definition.boundary == HandoffBoundary::ArtifactsReady
+        {
+            let workspace = self.verify_local_retry_source(step, &step.attempts, revision)?;
+            ensure!(
+                crate::agent_merge::is_ancestor(&workspace, base, revision)?,
+                "local retry source must descend from reconciled effects"
+            );
+            return Ok(Some(waku_boss::chains::RetryVerification {
+                attempt_id: attempt.id,
+                previous_revision: base.clone(),
+                source_revision: revision.to_owned(),
+                workspace_lineage: None,
+            }));
+        }
+        ensure!(
+            step.definition.boundary == HandoffBoundary::CommittedWorkspace
+                && step.definition.workspace == AgentWorkspace::Worktree,
+            "repair reconciliation requires a paused committed-workspace step"
+        );
+        let original = step
+            .attempts
+            .iter()
+            .find_map(|entry| entry.workspace.as_ref())
+            .ok_or_else(|| anyhow!("original retry workspace is missing"))?;
+        let workspace = dunce::canonicalize(original)?;
+        ensure!(
+            attempt
+                .workspace
+                .as_ref()
+                .is_some_and(|path| dunce::canonicalize(path).is_ok_and(|path| path == workspace)),
+            "retry attempt left the original workspace"
+        );
+        let state = self.task_state.lock();
+        let project = state
+            .projects
+            .iter()
+            .find(|project| project.id == step.definition.project_id)
+            .ok_or_else(|| anyhow!("retry project unavailable"))?;
+        ensure!(
+            project.submissions_enabled
+                && crate::worktree::is_worktree_of(&project.path, &workspace),
+            "retry workspace is not managed by the accepted project"
+        );
+        let owner = unadopted_owner(&state, &workspace)
+            .ok_or_else(|| anyhow!("original retry workspace ownership changed"))?;
+        let workspace_lineage = if step.attempts.iter().any(|entry| {
+            entry.employee_id == Some(owner)
+                && entry.execution_released
+                && entry.workspace_released
+                && entry.workspace.as_ref().is_some_and(|path| {
+                    dunce::canonicalize(path).is_ok_and(|path| path == workspace)
+                })
+        }) {
+            None
+        } else {
+            Some(self.retry_repair_lineage(chain, &state, &workspace, owner)?)
+        };
+        drop(state);
+        crate::agent_merge::no_operation(&workspace)?;
+        crate::agent_merge::clean_status(&workspace, "all", "repair reconciliation")?;
+        ensure!(
+            git_revision(&workspace, "HEAD")? == revision,
+            "repaired source must equal original workspace HEAD"
+        );
+        ensure!(
+            crate::agent_merge::is_ancestor(&workspace, base, revision)?,
+            "repair source must descend from reconciled effects"
+        );
+        Ok(Some(waku_boss::chains::RetryVerification {
+            attempt_id: attempt.id,
+            previous_revision: base.clone(),
+            source_revision: revision.to_owned(),
+            workspace_lineage,
+        }))
+    }
+
+    /// A retry control's source resolved to a commit id — the same
+    /// grammar as a step's declared base. Refs resolve against the
+    /// retried step's project now; the durable attempt record only ever
+    /// carries commit ids, so kinded sources resolve before the reducer.
+    pub(crate) fn chain_retry_base(
+        &self,
+        chain_id: Uuid,
+        source: &ChainBaseSource,
+    ) -> anyhow::Result<String> {
+        let document = self.boss.document();
+        let chain = chain(&document, chain_id)?;
+        if matches!(source, ChainBaseSource::Kinded(_)) {
+            ensure!(
+                chain.current_step > 0,
+                "previousStepLanded requires a previous step"
+            );
+        }
+        let step = &chain.steps[chain.current_step];
+        let project = self
+            .task_state
+            .lock()
+            .projects
+            .iter()
+            .find(|project| project.id == step.definition.project_id)
+            .cloned()
+            .ok_or_else(|| anyhow!(
+                "project_unavailable: accepted project {} is no longer registered; restore that registration or explicitly revise the chain; no replacement was selected",
+                step.definition.project_id))?;
+        let landed = chain
+            .current_step
+            .checked_sub(1)
+            .and_then(|prior| accepted_landing(chain, prior));
+        resolve_base_source(&project.path, source, landed.as_deref())
     }
 }
 
@@ -874,10 +1536,14 @@ mod tests {
                 provider: ProviderKind::Codex,
                 model: "gpt-5.5".into(),
                 reasoning_effort: None,
+                service_tier: None,
                 permissions: PersonaPermissions::default(),
                 resources: ResourceSet::default(),
                 workspace: AgentWorkspace::Worktree,
-                base_revision: Some(git(&self.repo, &["rev-parse", "HEAD"])),
+                base_revision: Some(ChainBaseSource::Bare(git(
+                    &self.repo,
+                    &["rev-parse", "HEAD"],
+                ))),
                 boundary,
                 required_checks: vec![],
                 required_artifacts: vec![],
@@ -1065,7 +1731,7 @@ mod tests {
         // and a live source outside the successor's roots are not.
         let stored = fixture.root.join("stored-report.md");
         fs::write(&stored, "report").unwrap();
-        fixture
+        let published = fixture
             .backend
             .handle_boss_operation(
                 None,
@@ -1077,7 +1743,15 @@ mod tests {
                 &EventSink::detached(),
             )
             .unwrap();
-        let deliverable = fixture.backend.boss.document().deliverables[0].id;
+        // The publish result hands the publisher the exact reference the
+        // handoff gate accepts — the employee never reconstructs the id.
+        let waku_protocol::boss::BossResult::DeliverablePublished {
+            reference: deliverable_reference,
+            ..
+        } = published
+        else {
+            panic!("publish must return the stored deliverable record");
+        };
         let own_bucket = crate::boss::project_bucket_id(&fixture.repo);
         let head = git(&fixture.repo, &["rev-parse", "HEAD"]);
         let inside = fixture.repo.join("seed.txt").canonicalize().unwrap();
@@ -1100,7 +1774,7 @@ mod tests {
             },
             ChainArtifact {
                 name: "deliverable".into(),
-                reference: format!("deliverable:{deliverable}"),
+                reference: deliverable_reference.clone(),
             },
         ];
         let make_chain = |required: &[&str]| {
@@ -1162,15 +1836,17 @@ mod tests {
                 format!("memory:{own_bucket}"),
                 head.clone(),
                 inside.display().to_string(),
-                format!("deliverable:{deliverable}"),
+                deliverable_reference.clone(),
             ]
         );
         let chain = fixture.seal(&chain);
         assert_eq!(chain.status, ChainStatus::Paused);
-        assert_eq!(
-            chain.reason.as_deref(),
-            Some("artifact reference is inaccessible")
+        let reason = chain.reason.as_deref().unwrap();
+        assert!(
+            reason.starts_with("artifact reference is inaccessible: hidden"),
+            "reason: {reason}"
         );
+        assert!(reason.contains("outside the successor's grants"));
         // Only reachable references — required or not — carry through.
         let mut clean = success_result();
         clean.artifacts = accessible.to_vec();
@@ -1284,6 +1960,917 @@ mod tests {
         let inputs = fixture.backend.chain_successor_inputs(chain.id).unwrap();
         assert_eq!(inputs.step, 1);
         assert!(inputs.brief.unwrap().contains("Exact final"));
+    }
+
+    /// The seal's artifact verdict is final: an owner-accepted reference
+    /// that still cannot resolve must not kill the successor's admission.
+    /// The dispatch hands off with the dead reference named as a warning —
+    /// re-failing here would dead-end the chain on a waived gate.
+    #[test]
+    fn accepted_unreachable_artifacts_warn_the_successor() {
+        let fixture = Fixture::new();
+        let bogus = "0".repeat(40);
+        let mut result = success_result();
+        result.artifacts = vec![ChainArtifact {
+            name: "parity report".into(),
+            reference: format!("commit:{bogus}"),
+        }];
+        let chain = fixture.create(vec![
+            {
+                let mut step = fixture.step(HandoffBoundary::ArtifactsReady);
+                step.required_artifacts = vec!["parity report".into()];
+                step
+            },
+            fixture.step(HandoffBoundary::ArtifactsReady),
+        ]);
+        let chain = fixture.finish_attempt(&chain, &fixture.repo, result);
+        let chain = fixture.seal(&chain);
+        assert_eq!(chain.status, ChainStatus::Paused);
+        let reason = chain.reason.as_deref().unwrap();
+        assert!(
+            reason.starts_with("required artifact is inaccessible: parity report"),
+            "reason: {reason}"
+        );
+        assert!(reason.contains(&bogus), "reason: {reason}");
+        // The owner accepts the gate-failed handoff; resume advances.
+        let chain = fixture
+            .backend
+            .boss
+            .chain_operation(
+                None,
+                ChainOperation::Control {
+                    chain_id: chain.id,
+                    expected_revision: chain.revision,
+                    control: ChainControl::Accept,
+                    source_revision: None,
+                },
+            )
+            .unwrap();
+        let chain = fixture
+            .backend
+            .boss
+            .chain_operation(
+                None,
+                ChainOperation::Control {
+                    chain_id: chain.id,
+                    expected_revision: chain.revision,
+                    control: ChainControl::Resume,
+                    source_revision: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(chain.status, ChainStatus::Waiting);
+        assert_eq!(chain.current_step, 1);
+        let inputs = fixture.backend.chain_successor_inputs(chain.id).unwrap();
+        let brief = inputs.brief.unwrap();
+        assert!(
+            brief.contains("Unreachable predecessor artifacts")
+                && brief.contains("parity report")
+                && brief.contains(&format!("commit:{bogus}")),
+            "brief: {brief}"
+        );
+    }
+
+    /// Build real managed adoption edges without starting a provider. Tickets and
+    /// expired employee records use the same persistence APIs as normal admission.
+    fn repair_fixture() -> (Fixture, EmployeeChain, PathBuf, String, Vec<Uuid>) {
+        repair_fixture_with(|_| None)
+    }
+
+    /// `repair_supervisor` overrides each non-root owner's recorded
+    /// supervisor — Boss principal sessions legitimately differ from the
+    /// failed attempt's across rotations and planning sessions.
+    fn repair_fixture_with(
+        repair_supervisor: impl Fn(usize) -> Option<Uuid>,
+    ) -> (Fixture, EmployeeChain, PathBuf, String, Vec<Uuid>) {
+        use waku_protocol::boss::{Assignment, EmployeeGoal, EmployeeLifecycle, SummonTicket};
+        let fixture = Fixture::new();
+        let base = git(&fixture.repo, &["rev-parse", "HEAD"]);
+        let workspace = fixture.managed_worktree(&base);
+        let chain = fixture.create(vec![
+            fixture.step(HandoffBoundary::CommittedWorkspace),
+            fixture.step(HandoffBoundary::Landed),
+        ]);
+        let mut result = success_result();
+        result.disposition = ResultDisposition::Blocked;
+        let chain = fixture.finish_attempt(&chain, &workspace, result);
+        let root = chain.steps[0].attempts[0].employee_id.unwrap();
+        fixture
+            .backend
+            .task_state
+            .lock()
+            .sessions
+            .iter_mut()
+            .find(|session| session.workspace.path() == Some(workspace.as_path()))
+            .unwrap()
+            .id = root;
+        let chain = fixture.seal(&chain);
+        fixture.observe(
+            &chain,
+            ChainObservation::EffectsReconciled {
+                source_revision: base,
+            },
+        );
+        let supervisor = Uuid::new_v4();
+        fixture.backend.boss.set_session_id(supervisor).unwrap();
+        let mut owners = vec![root];
+        for index in 0..3 {
+            let mut employee = fixture
+                .backend
+                .boss
+                .prepare_employee(
+                    supervisor,
+                    Some(fixture.backend.boss.document().personas[0].id),
+                    "prerequisite repair".into(),
+                    None,
+                    false,
+                    EmployeeGoal::Errand,
+                    None,
+                )
+                .unwrap();
+            if index == 0 {
+                employee.session_id = root;
+                employee.identity.id = root;
+            } else if let Some(override_supervisor) = repair_supervisor(index) {
+                employee.supervisor_id = override_supervisor;
+            }
+            employee.set_lifecycle(EmployeeLifecycle::Expired, 1);
+            employee.ticket = Some(
+                serde_json::from_value::<SummonTicket>(serde_json::json!({
+                    "sequence": index, "generation": 1, "provider": "codex", "model": "gpt-6.1-sol",
+                    "prompt": "repair prerequisite", "project": fixture.repo,
+                    "workspace": "adopt", "adoptWorktree": workspace,
+                    "outcomeId": fixture.outcome_id
+                }))
+                .unwrap(),
+            );
+            if index > 0 {
+                employee.assignment = Some(Assignment {
+                    outcome_id: fixture.outcome_id,
+                    after_success: "retry original chain".into(),
+                    finishes_outcome: false,
+                    prerequisites: vec![],
+                });
+            }
+            let id = employee.session_id;
+            fixture.backend.boss.add_employee(employee).unwrap();
+            if index > 0 {
+                let adoption = fixture
+                    .backend
+                    .resolve_worktree_adoption(&fixture.repo, &workspace, Some(id))
+                    .unwrap();
+                let mut session =
+                    crate::model::AgentSession::new(fixture.project_id, ProviderKind::Codex);
+                session.id = id;
+                session.workspace = adoption.workspace;
+                fixture.backend.task_state.lock().sessions.push(session);
+                owners.push(id);
+            }
+        }
+        let repaired = fixture.commit(&workspace, "prerequisite.txt", "repair");
+        let chain = fixture.show(chain.id);
+        (fixture, chain, workspace, repaired, owners)
+    }
+
+    #[test]
+    fn retry_repair_lineage_admits_released_out_of_chain_repairs_and_fences_adoption() {
+        let (fixture, chain, workspace, repaired, owners) = repair_fixture();
+        let original = serde_json::to_value(&chain.steps[0].attempts[0]).unwrap();
+        let proof = fixture
+            .backend
+            .chain_retry_verification(chain.id, &repaired)
+            .unwrap()
+            .unwrap();
+        assert_eq!(proof.workspace_lineage.as_ref().unwrap().owners, owners);
+        let retry = fixture
+            .backend
+            .boss
+            .chain_operation_with_retry_preflight(
+                None,
+                ChainOperation::Control {
+                    chain_id: chain.id,
+                    expected_revision: chain.revision,
+                    control: ChainControl::Retry,
+                    source_revision: Some(ChainBaseSource::Bare(repaired.clone())),
+                },
+                None,
+                None,
+                Some(proof),
+            )
+            .unwrap();
+        let mut expected_original = original;
+        expected_original["reconciledRetryRevision"] = repaired.clone().into();
+        assert_eq!(
+            serde_json::to_value(&retry.steps[0].attempts[0]).unwrap(),
+            expected_original
+        );
+        let inputs = fixture.backend.chain_successor_inputs(chain.id).unwrap();
+        assert_eq!(
+            inputs.adopt_worktree,
+            Some(dunce::canonicalize(&workspace).unwrap())
+        );
+        assert_eq!(inputs.expected_starting_revision, Some(repaired.clone()));
+        // Restart-safe proof and immutable starting/source/result facts.
+        let persisted: EmployeeChain =
+            serde_json::from_value(serde_json::to_value(&retry).unwrap()).unwrap();
+        assert_eq!(
+            persisted.steps[0].attempts[1]
+                .retry_workspace_lineage
+                .as_ref()
+                .unwrap()
+                .owners,
+            owners
+        );
+        let adopter = Uuid::new_v4();
+        fixture.observe(
+            &retry,
+            ChainObservation::Admitted {
+                employee_id: adopter,
+            },
+        );
+        // Clean descendant drift still cannot replace an explicitly captured source.
+        let moved = fixture.commit(&workspace, "later.txt", "later");
+        assert_ne!(moved, repaired);
+        assert!(fixture.backend.chain_successor_inputs(chain.id).is_err());
+        assert!(
+            fixture
+                .backend
+                .resolve_worktree_adoption(&fixture.repo, &workspace, Some(adopter))
+                .is_err()
+        );
+        git(&workspace, &["checkout", "--detach", &repaired]);
+        // A new, fully released repair is nevertheless a concurrent owner change.
+        let last = *owners.last().unwrap();
+        if let SessionWorkspace::Worktree { adopted_by, .. } = &mut fixture
+            .backend
+            .task_state
+            .lock()
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == last)
+            .unwrap()
+            .workspace
+        {
+            *adopted_by = Some(Uuid::new_v4());
+        }
+        assert!(
+            fixture
+                .backend
+                .resolve_worktree_adoption(&fixture.repo, &workspace, Some(adopter))
+                .is_err()
+        );
+        if let SessionWorkspace::Worktree { adopted_by, .. } = &mut fixture
+            .backend
+            .task_state
+            .lock()
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == last)
+            .unwrap()
+            .workspace
+        {
+            *adopted_by = None;
+        }
+        let adopted = fixture
+            .backend
+            .resolve_worktree_adoption(&fixture.repo, &workspace, Some(adopter))
+            .unwrap();
+        assert_eq!(adopted.workspace.path(), Some(workspace.as_path()));
+        // Crash replay between adopted_by and the adopter's workspace write.
+        fixture
+            .backend
+            .resolve_worktree_adoption(&fixture.repo, &workspace, Some(adopter))
+            .unwrap();
+    }
+
+    #[test]
+    fn retry_repair_lineage_refuses_unrelated_active_foreign_and_stale_owners() {
+        let (fixture, chain, workspace, repaired, owners) = repair_fixture();
+        let owner = *owners.last().unwrap();
+        let before = serde_json::to_value(fixture.show(chain.id)).unwrap();
+        // Ticket claims, outcome, adoption source, and lifecycle are independent guards.
+        for fault in ["lease", "pending lease", "outcome", "workspace"] {
+            let old = fixture
+                .backend
+                .boss
+                .employee(owner)
+                .unwrap()
+                .ticket
+                .unwrap();
+            fixture
+                .backend
+                .boss
+                .update_employee_ticket(owner, |ticket| match fault {
+                    "lease" => ticket.reservation = Some(Uuid::new_v4()),
+                    "pending lease" => ticket.pending_reservation = Some(Uuid::new_v4()),
+                    "outcome" => ticket.outcome_id = Some(Uuid::new_v4()),
+                    _ => ticket.adopt_worktree = Some(fixture.repo.clone()),
+                })
+                .unwrap();
+            assert!(
+                fixture
+                    .backend
+                    .chain_retry_verification(chain.id, &repaired)
+                    .is_err(),
+                "{fault}"
+            );
+            fixture
+                .backend
+                .boss
+                .update_employee_ticket(owner, |ticket| *ticket = old)
+                .unwrap();
+        }
+        // A live intermediate owner also blocks an otherwise released endpoint.
+        fixture
+            .backend
+            .boss
+            .requeue_employee(
+                owners[1],
+                fixture
+                    .backend
+                    .boss
+                    .employee(owners[1])
+                    .unwrap()
+                    .ticket
+                    .unwrap(),
+                |_| {},
+            )
+            .unwrap();
+        assert!(
+            fixture
+                .backend
+                .chain_retry_verification(chain.id, &repaired)
+                .is_err()
+        );
+        fixture.backend.boss.expire(owners[1]).unwrap();
+        // Project and graph changes cannot be justified by matching Git ancestry.
+        let original_project = fixture.project_id;
+        fixture
+            .backend
+            .task_state
+            .lock()
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == owner)
+            .unwrap()
+            .project_id = Uuid::new_v4();
+        assert!(
+            fixture
+                .backend
+                .chain_retry_verification(chain.id, &repaired)
+                .is_err()
+        );
+        fixture
+            .backend
+            .task_state
+            .lock()
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == owner)
+            .unwrap()
+            .project_id = original_project;
+        let mut state = fixture.backend.task_state.lock();
+        let middle = state
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == owners[1])
+            .unwrap();
+        let original_workspace = middle.workspace.clone();
+        if let SessionWorkspace::Worktree { adopted_by, .. } = &mut middle.workspace {
+            *adopted_by = None;
+        }
+        drop(state);
+        assert!(
+            fixture
+                .backend
+                .chain_retry_verification(chain.id, &repaired)
+                .is_err()
+        );
+        fixture
+            .backend
+            .task_state
+            .lock()
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == owners[1])
+            .unwrap()
+            .workspace = original_workspace;
+        let proof = fixture
+            .backend
+            .chain_retry_verification(chain.id, &repaired)
+            .unwrap()
+            .unwrap();
+        assert!(
+            fixture
+                .backend
+                .boss
+                .chain_operation_with_retry_preflight(
+                    None,
+                    ChainOperation::Control {
+                        chain_id: chain.id,
+                        expected_revision: chain.revision - 1,
+                        control: ChainControl::Retry,
+                        source_revision: Some(ChainBaseSource::Bare(repaired))
+                    },
+                    None,
+                    None,
+                    Some(proof)
+                )
+                .is_err()
+        );
+        assert_eq!(
+            serde_json::to_value(fixture.show(chain.id)).unwrap(),
+            before
+        );
+        assert_eq!(git(&workspace, &["status", "--porcelain"]), "");
+    }
+
+    /// A repair admitted by a later Boss generation or a planning session
+    /// still answers to the step's supervisor — the recorded supervisor id a
+    /// rotation stranded cannot stand in for the principal. Supervisors
+    /// outside the Boss principal still refuse.
+    #[test]
+    fn retry_repair_lineage_admits_repairs_across_boss_principal_sessions() {
+        let rotated = Uuid::new_v4();
+        let planning = Uuid::new_v4();
+        let (fixture, chain, _workspace, repaired, owners) =
+            repair_fixture_with(|index| match index {
+                1 => Some(rotated),
+                _ => Some(planning),
+            });
+        let root_supervisor = fixture
+            .backend
+            .boss
+            .employee(owners[0])
+            .unwrap()
+            .supervisor_id;
+        let mut journal = waku_boss::boss_rotation::RotationJournal {
+            active_session_id: Some(root_supervisor),
+            ..Default::default()
+        };
+        journal
+            .begin(Uuid::new_v4(), root_supervisor, rotated, 1)
+            .unwrap();
+        journal.commit(2).unwrap();
+        journal
+            .persist(&fixture.backend.boss_journal_path())
+            .unwrap();
+        fixture
+            .backend
+            .boss
+            .add_plan(waku_protocol::boss::BossPlan {
+                id: Uuid::new_v4(),
+                session_id: planning,
+                plan_file: "plans/repair.md".into(),
+                idea: "repair plan".into(),
+                finalized_at: None,
+                approved_revisions: Vec::new(),
+                items: Vec::new(),
+                outcome: None,
+                history: Vec::new(),
+            })
+            .unwrap();
+        let proof = fixture
+            .backend
+            .chain_retry_verification(chain.id, &repaired)
+            .unwrap()
+            .unwrap();
+        assert_eq!(proof.workspace_lineage.as_ref().unwrap().owners, owners);
+
+        // A supervisor outside the Boss principal still refuses.
+        let (fixture, chain, _workspace, repaired, _owners) =
+            repair_fixture_with(|index| (index == 1).then(Uuid::new_v4));
+        let error = fixture
+            .backend
+            .chain_retry_verification(chain.id, &repaired)
+            .err()
+            .unwrap();
+        assert!(
+            error.to_string().contains("different supervisor"),
+            "error: {error:#}"
+        );
+    }
+
+    #[test]
+    fn local_artifact_retry_reconciles_current_source_without_resetting_checkout() {
+        for explicit in [false, true] {
+            let fixture = Fixture::new();
+            let base = git(&fixture.repo, &["rev-parse", "HEAD"]);
+            let mut step = fixture.step(HandoffBoundary::ArtifactsReady);
+            step.workspace = AgentWorkspace::Local;
+            step.required_checks = vec!["P4 plan exit criteria".into()];
+            step.required_artifacts = vec!["P4 phase evidence and successor handoff".into()];
+            let chain = fixture.create(vec![step]);
+            let mut result = success_result();
+            result.disposition = ResultDisposition::Failed;
+            let chain = fixture.finish_attempt(&chain, &fixture.repo, result);
+            let chain = fixture.seal(&chain);
+            fixture.observe(
+                &chain,
+                ChainObservation::EffectsReconciled {
+                    source_revision: base.clone(),
+                },
+            );
+            let mut chain = fixture.show(chain.id);
+            if explicit {
+                // Reproduce recovery after the old dispatcher failed before
+                // binding an employee. Earlier workspace effects still matter.
+                chain = fixture
+                    .backend
+                    .boss
+                    .chain_operation(
+                        None,
+                        ChainOperation::Control {
+                            chain_id: chain.id,
+                            expected_revision: chain.revision,
+                            control: ChainControl::Retry,
+                            source_revision: None,
+                        },
+                    )
+                    .unwrap();
+                fixture.observe(
+                    &chain,
+                    ChainObservation::LaunchError {
+                        reason: "old local retry admission failed".into(),
+                    },
+                );
+                fixture.observe(
+                    &chain,
+                    ChainObservation::Released {
+                        execution: true,
+                        workspace: true,
+                    },
+                );
+                chain = fixture.seal(&fixture.show(chain.id));
+                fixture.observe(
+                    &chain,
+                    ChainObservation::EffectsReconciled {
+                        source_revision: base.clone(),
+                    },
+                );
+                chain = fixture.show(chain.id);
+                assert!(
+                    chain.steps[0]
+                        .attempts
+                        .last()
+                        .unwrap()
+                        .employee_id
+                        .is_none()
+                );
+            }
+            let source = if explicit {
+                fixture.commit(&fixture.repo, "repair.txt", "repair")
+            } else {
+                base.clone()
+            };
+            fs::write(fixture.repo.join("unrelated.txt"), "preserve me").unwrap();
+            let status = git(&fixture.repo, &["status", "--porcelain"]);
+            let mut unreleased = chain.steps[0].attempts.clone();
+            unreleased[0].execution_released = false;
+            assert!(
+                fixture
+                    .backend
+                    .verify_local_retry_source(&chain.steps[0], &unreleased, &source)
+                    .is_err()
+            );
+            let mut foreign = chain.steps[0].attempts.clone();
+            foreign[0].workspace = Some(fixture.root.display().to_string());
+            assert!(
+                fixture
+                    .backend
+                    .verify_local_retry_source(&chain.steps[0], &foreign, &source)
+                    .is_err()
+            );
+            let proof = if explicit {
+                Some(
+                    fixture
+                        .backend
+                        .chain_retry_verification(chain.id, &source)
+                        .unwrap()
+                        .unwrap(),
+                )
+            } else {
+                None
+            };
+            let retry = fixture
+                .backend
+                .boss
+                .chain_operation_with_retry_preflight(
+                    None,
+                    ChainOperation::Control {
+                        chain_id: chain.id,
+                        expected_revision: chain.revision,
+                        control: ChainControl::Retry,
+                        source_revision: explicit.then(|| ChainBaseSource::Bare(source.clone())),
+                    },
+                    None,
+                    None,
+                    proof,
+                )
+                .unwrap();
+            assert_eq!(
+                serde_json::to_value(&retry.steps[0].definition).unwrap(),
+                serde_json::to_value(&chain.steps[0].definition).unwrap()
+            );
+            assert_eq!(
+                retry.steps[0].attempts.len(),
+                chain.steps[0].attempts.len() + 1
+            );
+            assert_ne!(
+                retry.steps[0].attempts[0].dispatch_id,
+                retry.steps[0].attempts[1].dispatch_id
+            );
+            let inputs = fixture.backend.chain_successor_inputs(chain.id).unwrap();
+            assert_eq!(inputs.workspace, AgentWorkspace::Local);
+            assert!(inputs.adopt_worktree.is_none());
+            assert!(inputs.base_revision.is_none());
+            assert_eq!(inputs.expected_starting_revision, Some(source.clone()));
+            assert_eq!(git(&fixture.repo, &["rev-parse", "HEAD"]), source);
+            assert_eq!(git(&fixture.repo, &["status", "--porcelain"]), status);
+            assert_eq!(
+                fs::read_to_string(fixture.repo.join("unrelated.txt")).unwrap(),
+                "preserve me"
+            );
+            fixture.commit(&fixture.repo, "drift.txt", "drift");
+            assert!(fixture.backend.chain_successor_inputs(chain.id).is_err());
+        }
+    }
+
+    #[test]
+    fn explicit_retry_reconciles_only_clean_original_descendant_repairs() {
+        let fixture = Fixture::new();
+        let base = git(&fixture.repo, &["rev-parse", "HEAD"]);
+        let workspace = fixture.managed_worktree(&base);
+        let chain = fixture.create(vec![
+            fixture.step(HandoffBoundary::CommittedWorkspace),
+            fixture.step(HandoffBoundary::Landed),
+        ]);
+        let mut result = success_result();
+        result.disposition = ResultDisposition::Failed;
+        let chain = fixture.finish_attempt(&chain, &workspace, result);
+        let employee = chain.steps[0].attempts[0].employee_id.unwrap();
+        fixture
+            .backend
+            .task_state
+            .lock()
+            .sessions
+            .iter_mut()
+            .find(|s| s.workspace.path() == Some(workspace.as_path()))
+            .unwrap()
+            .id = employee;
+        let chain = fixture.seal(&chain);
+        fixture.observe(
+            &chain,
+            ChainObservation::EffectsReconciled {
+                source_revision: base.clone(),
+            },
+        );
+        let chain = fixture.show(chain.id);
+        let repaired = fixture.commit(&workspace, "repair.txt", "repair");
+        let action = || ChainOperation::Control {
+            chain_id: chain.id,
+            expected_revision: chain.revision,
+            control: ChainControl::Retry,
+            source_revision: Some(ChainBaseSource::Bare(repaired.clone())),
+        };
+        // The reducer alone still rejects unverified effects.
+        assert!(
+            fixture
+                .backend
+                .boss
+                .chain_operation(None, action())
+                .is_err()
+        );
+        fs::write(workspace.join("dirty.txt"), "dirty").unwrap();
+        assert!(
+            fixture
+                .backend
+                .chain_retry_verification(chain.id, &repaired)
+                .is_err()
+        );
+        fs::remove_file(workspace.join("dirty.txt")).unwrap();
+        assert!(
+            fixture
+                .backend
+                .chain_retry_verification(chain.id, &base)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            fixture
+                .backend
+                .chain_retry_verification(chain.id, &"0".repeat(40))
+                .is_err()
+        );
+        git(&workspace, &["checkout", "--orphan", "unrelated"]);
+        git(&workspace, &["commit", "--allow-empty", "-m", "unrelated root"]);
+        let unrelated = git(&workspace, &["rev-parse", "HEAD"]);
+        assert!(
+            fixture.backend.chain_retry_verification(chain.id, &unrelated)
+                .err().unwrap().to_string().contains("descend")
+        );
+        git(&workspace, &["checkout", "--detach", &repaired]);
+        let proof = fixture
+            .backend
+            .chain_retry_verification(chain.id, &repaired)
+            .unwrap()
+            .unwrap();
+        // Changed ownership invalidates verification before control is admitted.
+        fixture
+            .backend
+            .task_state
+            .lock()
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == employee)
+            .unwrap()
+            .id = Uuid::new_v4();
+        assert!(
+            fixture
+                .backend
+                .chain_retry_verification(chain.id, &repaired)
+                .is_err()
+        );
+        fixture
+            .backend
+            .task_state
+            .lock()
+            .sessions
+            .iter_mut()
+            .find(|s| s.workspace.path() == Some(workspace.as_path()))
+            .unwrap()
+            .id = employee;
+        // A stale control cannot consume a previously valid proof.
+        let mut stale = action();
+        if let ChainOperation::Control {
+            expected_revision, ..
+        } = &mut stale
+        {
+            *expected_revision -= 1;
+        }
+        assert!(
+            fixture
+                .backend
+                .boss
+                .chain_operation_with_retry_preflight(None, stale, None, None, Some(proof))
+                .is_err()
+        );
+        fixture
+            .backend
+            .handle_boss_operation(
+                None,
+                waku_protocol::boss::BossOperation::Chain { action: action() },
+                &crate::EventSink::detached(),
+            )
+            .unwrap();
+        let retried = fixture.show(chain.id);
+        assert_eq!(retried.steps[0].attempts.len(), 2);
+        assert_eq!(
+            retried.steps[0].attempts[0]
+                .reconciled_retry_revision
+                .as_deref(),
+            Some(repaired.as_str())
+        );
+        assert_eq!(
+            retried.steps[0].attempts[1].starting_revision.as_deref(),
+            Some(repaired.as_str())
+        );
+        assert!(
+            fixture
+                .backend
+                .handle_boss_operation(
+                    None,
+                    waku_protocol::boss::BossOperation::Chain { action: action() },
+                    &crate::EventSink::detached()
+                )
+                .is_err()
+        );
+        assert_eq!(fixture.show(chain.id).steps[0].attempts.len(), 2);
+        let inputs = fixture.backend.chain_successor_inputs(chain.id).unwrap();
+        assert_eq!(
+            inputs.adopt_worktree,
+            Some(dunce::canonicalize(&workspace).unwrap())
+        );
+        assert_eq!(inputs.expected_starting_revision, Some(repaired));
+    }
+
+    #[test]
+    fn committed_workspace_retry_preserves_original_commits_and_dirty_work() {
+        let mut fixture = Fixture::new();
+        let base = git(&fixture.repo, &["rev-parse", "HEAD"]);
+        let workspace = fixture.managed_worktree(&base);
+        let committed = fixture.commit(&workspace, "committed.txt", "retained");
+        fs::write(workspace.join("dirty.txt"), "uncommitted").unwrap();
+        let chain = fixture.create(vec![
+            fixture.step(HandoffBoundary::CommittedWorkspace),
+            fixture.step(HandoffBoundary::Landed),
+        ]);
+        let mut result = success_result();
+        result.disposition = ResultDisposition::Failed;
+        let chain = fixture.finish_attempt(&chain, &workspace, result);
+        let employee = chain.steps[0].attempts[0].employee_id.unwrap();
+        {
+            let mut state = fixture.backend.task_state.lock();
+            state
+                .sessions
+                .iter_mut()
+                .find(|s| s.workspace.path() == Some(workspace.as_path()))
+                .unwrap()
+                .id = employee;
+        }
+        let chain = fixture.seal(&chain);
+        fixture.observe(
+            &chain,
+            ChainObservation::EffectsReconciled {
+                source_revision: base,
+            },
+        );
+        // Re-open persisted daemon state before the public retry, as after
+        // a restart; no production runtime or provider is involved.
+        {
+            let mut state = fixture.backend.task_state.lock();
+            state
+                .sessions
+                .iter_mut()
+                .find(|session| session.id == employee)
+                .unwrap()
+                .provider_cursor = Some(crate::model::ProviderResumeCursor::Codex {
+                thread_id: "fixture-thread".into(),
+            });
+            state.mark_session_dirty(employee);
+            fixture.backend.task_store.save(&mut state).unwrap();
+        }
+        crate::Backend::shutdown(&fixture.backend);
+        fixture.backend = WakuBackend::new(
+            DaemonSettingsStore::open(fixture.root.join("settings.json")).unwrap(),
+            StateStore::daemon(fixture.root.join("app.db")),
+        )
+        .unwrap();
+        let chain = fixture.show(chain.id);
+        fixture
+            .backend
+            .handle_boss_operation(
+                None,
+                waku_protocol::boss::BossOperation::Chain {
+                    action: ChainOperation::Control {
+                        chain_id: chain.id,
+                        expected_revision: chain.revision,
+                        control: ChainControl::Retry,
+                        source_revision: None,
+                    },
+                },
+                &crate::EventSink::detached(),
+            )
+            .unwrap();
+        let retry = fixture.show(chain.id);
+        assert_ne!(retry.steps[0].attempts[0].id, retry.steps[0].attempts[1].id);
+        assert!(
+            fixture
+                .backend
+                .handle_boss_operation(
+                    None,
+                    waku_protocol::boss::BossOperation::Chain {
+                        action: ChainOperation::RecordResult {
+                            chain_id: chain.id,
+                            attempt_id: chain.steps[0].attempts[0].id,
+                            definition_version: chain.definition_version,
+                            result: success_result(),
+                        }
+                    },
+                    &crate::EventSink::detached()
+                )
+                .is_err()
+        );
+        let inputs = fixture.backend.chain_successor_inputs(chain.id).unwrap();
+        assert_eq!(inputs.workspace, AgentWorkspace::Adopt);
+        assert_eq!(
+            inputs.adopt_worktree,
+            Some(dunce::canonicalize(&workspace).unwrap())
+        );
+        assert_eq!(inputs.expected_starting_revision, Some(committed.clone()));
+        assert_eq!(git(&workspace, &["rev-parse", "HEAD"]), committed);
+        assert_eq!(
+            fs::read_to_string(workspace.join("dirty.txt")).unwrap(),
+            "uncommitted"
+        );
+        {
+            let mut state = fixture.backend.task_state.lock();
+            state
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == employee)
+                .unwrap()
+                .id = Uuid::new_v4();
+        }
+        assert!(
+            fixture
+                .backend
+                .chain_successor_inputs(chain.id)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("ownership changed")
+        );
     }
 
     #[test]
@@ -1626,18 +3213,157 @@ mod tests {
         let inputs = fixture.backend.chain_successor_inputs(chain.id).unwrap();
         assert!(inputs.brief.is_none());
         assert_eq!(inputs.workspace, AgentWorkspace::Worktree);
-        assert_eq!(
-            inputs.expected_starting_revision.as_deref(),
-            fixture
-                .step(HandoffBoundary::ArtifactsReady)
-                .base_revision
-                .as_deref()
-        );
+        let Some(ChainBaseSource::Bare(pinned)) =
+            fixture.step(HandoffBoundary::ArtifactsReady).base_revision
+        else {
+            panic!("fixture declares a bare base")
+        };
+        assert_eq!(inputs.expected_starting_revision.as_deref(), Some(&*pinned));
         assert!(
             fixture
                 .backend
                 .chain_successor_inputs(Uuid::new_v4())
                 .is_err()
+        );
+    }
+
+    /// A bare ref resolves against the project repo when the successor
+    /// inputs are computed — at admission — so a moving branch always
+    /// forks at its current head while a commit id stays pinned.
+    #[test]
+    fn declared_refs_resolve_at_admission_not_at_create() {
+        let fixture = Fixture::new();
+        let first = git(&fixture.repo, &["rev-parse", "HEAD"]);
+        let mut step = fixture.step(HandoffBoundary::ArtifactsReady);
+        step.base_revision = Some(ChainBaseSource::Bare("main".into()));
+        let chain = fixture.create(vec![step]);
+        let inputs = fixture.backend.chain_successor_inputs(chain.id).unwrap();
+        assert_eq!(inputs.base_revision.as_deref(), Some(first.as_str()));
+        assert_eq!(
+            inputs.expected_starting_revision.as_deref(),
+            Some(first.as_str())
+        );
+        // A later main commit moves the resolved base — intake pinned
+        // nothing, and the stored definition still names the ref.
+        let moved = fixture.commit(&fixture.repo, "moved.txt", "moved");
+        let chain = fixture.show(chain.id);
+        assert_eq!(
+            chain.steps[0].definition.base_revision,
+            Some(ChainBaseSource::Bare("main".into()))
+        );
+        let inputs = fixture.backend.chain_successor_inputs(chain.id).unwrap();
+        assert_eq!(inputs.base_revision.as_deref(), Some(moved.as_str()));
+        // A ref that resolves to nothing fails admission — the dispatch
+        // pauses on the error rather than cutting at a stale guess.
+        let mut bogus = fixture.step(HandoffBoundary::ArtifactsReady);
+        bogus.base_revision = Some(ChainBaseSource::Bare("no-such-branch".into()));
+        let chain = fixture.create(vec![bogus]);
+        let error = fixture
+            .backend
+            .chain_successor_inputs(chain.id)
+            .err()
+            .expect("an unresolvable ref cannot admit");
+        assert!(format!("{error:#}").contains("no-such-branch"));
+        // A full commit id stays pinned verbatim.
+        let mut pinned = fixture.step(HandoffBoundary::ArtifactsReady);
+        pinned.base_revision = Some(ChainBaseSource::Bare(first.clone()));
+        let chain = fixture.create(vec![pinned]);
+        let inputs = fixture.backend.chain_successor_inputs(chain.id).unwrap();
+        assert_eq!(inputs.base_revision.as_deref(), Some(first.as_str()));
+    }
+
+    /// `previousStepLanded` cuts the successor's worktree at the previous
+    /// step's accepted landing — carried through the sealed handoff —
+    /// rather than a revision pinned at chain create.
+    #[test]
+    fn previous_step_landed_bases_the_successor_on_the_landing() {
+        let fixture = Fixture::new();
+        let base = git(&fixture.repo, &["rev-parse", "HEAD"]);
+        let worktree = fixture.managed_worktree(&base);
+        let landed = fixture.commit(&worktree, "unit.txt", "work");
+        let mut result = success_result();
+        result.code = Some(ChainCodeEvidence {
+            workspace: worktree.display().to_string(),
+            source_revision: base.clone(),
+            committed_revision: Some(landed.clone()),
+            landed_revision: Some(landed.clone()),
+            qa_branch: None,
+            submission_id: None,
+        });
+        let chain = fixture.create(vec![fixture.step(HandoffBoundary::ArtifactsReady), {
+            let mut step = fixture.step(HandoffBoundary::ArtifactsReady);
+            step.base_revision = Some(ChainBaseSource::Kinded(ChainBaseKind::PreviousStepLanded));
+            step
+        }]);
+        let chain = fixture.finish_attempt(&chain, &fixture.repo, result);
+        let chain = fixture.seal(&chain);
+        assert_eq!(
+            chain.status,
+            ChainStatus::Waiting,
+            "reason: {:?}",
+            chain.reason
+        );
+        let inputs = fixture.backend.chain_successor_inputs(chain.id).unwrap();
+        assert_eq!(inputs.workspace, AgentWorkspace::Worktree);
+        assert_eq!(inputs.base_revision.as_deref(), Some(landed.as_str()));
+        assert_eq!(
+            inputs.expected_starting_revision.as_deref(),
+            Some(landed.as_str())
+        );
+        // A producer that never reported a landing gives the source
+        // nothing to resolve — admission errors instead of guessing.
+        let mut result = success_result();
+        result.code = Some(ChainCodeEvidence {
+            workspace: worktree.display().to_string(),
+            source_revision: base.clone(),
+            committed_revision: Some(landed.clone()),
+            landed_revision: None,
+            qa_branch: None,
+            submission_id: None,
+        });
+        let chain = fixture.create(vec![fixture.step(HandoffBoundary::ArtifactsReady), {
+            let mut step = fixture.step(HandoffBoundary::ArtifactsReady);
+            step.base_revision = Some(ChainBaseSource::Kinded(ChainBaseKind::PreviousStepLanded));
+            step
+        }]);
+        let chain = fixture.finish_attempt(&chain, &fixture.repo, result);
+        let chain = fixture.seal(&chain);
+        let error = fixture
+            .backend
+            .chain_successor_inputs(chain.id)
+            .err()
+            .expect("an unreported landing cannot admit");
+        assert_eq!(
+            format!("{error:#}"),
+            "the previous step reported no landed revision"
+        );
+    }
+
+    /// The kinded source needs a producer to resolve against — a first
+    /// step cannot declare it.
+    #[test]
+    fn previous_step_landed_needs_a_predecessor() {
+        let fixture = Fixture::new();
+        let mut step = fixture.step(HandoffBoundary::ArtifactsReady);
+        step.base_revision = Some(ChainBaseSource::Kinded(ChainBaseKind::PreviousStepLanded));
+        let error = fixture
+            .backend
+            .boss
+            .chain_operation(
+                None,
+                ChainOperation::Create {
+                    request_id: Uuid::new_v4(),
+                    definition: ChainDefinition {
+                        outcome_id: fixture.outcome_id,
+                        finishes_outcome: false,
+                        steps: vec![step],
+                    },
+                },
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "previousStepLanded requires a previous step"
         );
     }
 }

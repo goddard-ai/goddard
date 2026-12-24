@@ -1,0 +1,1 @@
+- Codex keeps optional MCP startup failures quiet until you mention the server. Expand the activity for details or retry the connection.

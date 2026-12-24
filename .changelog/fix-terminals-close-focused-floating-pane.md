@@ -1,0 +1,1 @@
+- Pressing Cmd+W in a split floating terminal closes the focused pane and keeps the other panes open.

@@ -1,0 +1,1 @@
+- Keep checkout status and new prompts responsive while archive previews inspect large worktrees.

@@ -1,0 +1,1 @@
+- Saving a wireframe comment attaches it to your draft as a context chip. Use **Add thread to message** to attach the full discussion.

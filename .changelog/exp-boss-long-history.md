@@ -1,0 +1,1 @@
+- Switching to or from Boss chat does less work when the conversation contains a long history of employee reports and replies.

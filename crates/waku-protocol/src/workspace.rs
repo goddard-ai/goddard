@@ -6,11 +6,59 @@ use uuid::Uuid;
 
 use crate::composer::{FileEntry, SlashCommand};
 use crate::git::{
-    AgentInvocation, ArchivePreview, BasePushState, BranchSnapshot, CheckoutStatus, CommitEntry,
-    CommitSnapshot, CreatedWorktree, GitPanelSnapshot, LandOutcome, PullOutcome, PullStrategy,
-    PushBaseOutcome, RebaseOutcome, RemoteFileRef, ReviewQueue,
+    AgentInvocation, ArchivePreview, BasePushState, BranchMetadata, BranchSnapshot,
+    BranchUpstreamSnapshot, CheckoutStatus, CommitEntry, CommitSnapshot, CreatedWorktree,
+    GitPanelSnapshot, LandOutcome, PullOutcome, PullStrategy, PushBaseOutcome, RebaseOutcome,
+    RemoteFileRef, ReviewQueue,
 };
 use crate::model::{Checkpoint, ProviderKind};
+
+/// The refs whose reachable commits are included in a search.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum CommitSearchScope {
+    Head,
+    Base { branch: Option<String> },
+    AllRefs,
+    File { path: String },
+}
+
+/// Confirmed commands for a project's local QA sessions.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct QaConfig {
+    #[serde(default)]
+    pub primary_checkout: bool,
+    #[serde(default)]
+    pub dependencies_ready: bool,
+    #[serde(default)]
+    pub server_url: String,
+    pub dev_command: String,
+    pub install_command: String,
+    pub branch: String,
+    /// None inherits the main window's last-used provider and model at start.
+    #[serde(default)]
+    pub provider: Option<crate::model::ProviderKind>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+/// Immutable identity of the checkout the human is testing.
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct QaCheckout {
+    #[serde(default)]
+    pub session_id: Option<Uuid>,
+    #[serde(default)]
+    pub original_head: Option<String>,
+    #[serde(default)]
+    pub original_branch: Option<String>,
+    pub base_branch: String,
+    pub base_sha: String,
+    pub qa_branch: String,
+    pub commit: crate::git::CommitEntry,
+    pub worktree: crate::git::CreatedWorktree,
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -621,9 +669,80 @@ impl ProjectFilesListing {
     }
 }
 
+/// A checkpoint belongs to one incarnation of a turn, never its reused number.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize, TS)]
+pub struct TurnCheckpointIdentity {
+    pub turn_id: Uuid,
+    #[ts(type = "number")]
+    pub history_generation: u64,
+}
+
+impl TurnCheckpointIdentity {
+    pub fn for_turn(session: &crate::model::AgentSession, turn_count: usize) -> Option<Self> {
+        session
+            .turns
+            .iter()
+            .find(|turn| turn.turn_count == turn_count)
+            .map(|turn| Self {
+                turn_id: turn.id,
+                history_generation: session.history_generation,
+            })
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum WorkspaceOperation {
+    /// Recover a task's assigned checkout; new checkouts require explicit repair.
+    RecoverTaskWorkspace {
+        session_id: Uuid,
+        #[ts(type = "string | null")]
+        path: Option<PathBuf>,
+        restore: bool,
+    },
+
+    StartLanding {
+        id: uuid::Uuid,
+        #[ts(type = "string")]
+        cwd: PathBuf,
+        base: Option<String>,
+        strategy: crate::git::PullStrategy,
+    },
+    LandingJob { id: uuid::Uuid },
+    LandingQueue {
+        #[ts(type = "string")]
+        cwd: PathBuf,
+    },
+    LandingSnapshot { queue_id: uuid::Uuid },
+    CancelQueuedLanding { id: uuid::Uuid },
+    QaDefaults {
+        #[ts(type = "string")]
+        cwd: PathBuf,
+        preferred_branch: String,
+    },
+    QaStart {
+        #[serde(default)]
+        primary_checkout: bool,
+        #[ts(type = "string")]
+        cwd: PathBuf,
+        branch: String,
+    },
+    QaFinish {
+        #[ts(type = "string")]
+        cwd: PathBuf,
+        checkout: QaCheckout,
+    },
+    QaCheck {
+        #[ts(type = "string")]
+        cwd: PathBuf,
+        checkout: QaCheckout,
+    },
+    QaPromote {
+        #[ts(type = "string")]
+        cwd: PathBuf,
+        checkout: QaCheckout,
+    },
+
     /// Resolve on the daemon host; a removed worktree falls back to its project.
     ResolveReferenceWorkspace {
         context: crate::model::ReferenceContext,
@@ -718,6 +837,20 @@ pub enum WorkspaceOperation {
         #[ts(type = "string")]
         path: PathBuf,
     },
+    /// Branch names and checkout identity without worktree or history scans.
+    InspectBranchMetadata {
+        #[ts(type = "string")]
+        cwd: PathBuf,
+        /// Only repository, current branch, and detached HEAD are needed.
+        #[serde(default, skip_serializing_if = "crate::model::is_false")]
+        identity_only: bool,
+    },
+    /// Checkout identity and upstream divergence without worktree scans.
+    InspectUpstreamStatus {
+        #[ts(type = "string")]
+        cwd: PathBuf,
+    },
+    /// Complete branch snapshot, including upstream and worktree change counts.
     InspectBranches {
         #[ts(type = "string")]
         cwd: PathBuf,
@@ -884,6 +1017,10 @@ pub enum WorkspaceOperation {
         cwd: PathBuf,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base: Option<String>,
+        /// Only the emptiness of both lists together is meaningful. The
+        /// daemon can return the first reason the worktree needs preserving.
+        #[serde(default, skip_serializing_if = "crate::model::is_false")]
+        eligibility_only: bool,
     },
     /// Reproducible-output directories (dependency installs, build
     /// artifacts) under `cwd` — git-ignored and on the daemon's
@@ -902,6 +1039,22 @@ pub enum WorkspaceOperation {
         cwd: PathBuf,
         #[ts(type = "string[]")]
         paths: Vec<PathBuf>,
+    },
+    /// On-disk size of the session's task scratch pool — the daemon-owned
+    /// `scratch/<root-task-id>` directory `agentScratch` hands out. Its
+    /// safety hinge is ownership rather than the git-ignored allowlist:
+    /// every byte under it is reproducible by contract. Returns
+    /// `TaskScratch` with zero bytes for unknown, archived, or empty
+    /// pools.
+    InspectTaskScratch {
+        session_id: Uuid,
+    },
+    /// Delete the session's task scratch pool and return the freed bytes —
+    /// the scratch counterpart of `ReclaimPaths`, resolving the session to
+    /// its root task server-side so a stale or foreign path can never be
+    /// targeted. Returns `Reclaim`.
+    ReclaimTaskScratch {
+        session_id: Uuid,
     },
     GenerateCommitMessage {
         #[ts(type = "string")]
@@ -989,6 +1142,15 @@ pub enum WorkspaceOperation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base: Option<String>,
     },
+    /// Whether the turn introduced a commit still available to land.
+    InspectTurnLand {
+        #[ts(type = "string")]
+        cwd: PathBuf,
+        session_id: Uuid,
+        turn_count: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+    },
     StageFile {
         #[ts(type = "string")]
         cwd: PathBuf,
@@ -1031,6 +1193,10 @@ pub enum WorkspaceOperation {
         #[ts(type = "string")]
         cwd: PathBuf,
         strategy: PullStrategy,
+        /// Manual suggestion: recheck a clean, strictly-behind checkout and
+        /// refuse any integration requiring a merge or rebase.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fast_forward_only: Option<bool>,
     },
     /// Abort whichever integration is mid-flight (`rebase --abort` or
     /// `merge --abort`). No-op when none is.
@@ -1084,6 +1250,14 @@ pub enum WorkspaceOperation {
         base: Option<String>,
         skip: usize,
         limit: usize,
+    },
+    /// Search commit metadata from the selected refs on the workspace host.
+    SearchCommits {
+        #[ts(type = "string")]
+        cwd: PathBuf,
+        scope: CommitSearchScope,
+        query: String,
+        offset: usize,
     },
     /// `git log` for `@{upstream} --not HEAD`, paged like `ListCommits`:
     /// the commits the tracking branch has that the checkout lacks.
@@ -1159,6 +1333,9 @@ pub enum WorkspaceOperation {
         cwd: PathBuf,
         session_id: Uuid,
         turn_count: usize,
+        #[serde(default)]
+        #[ts(type = "number | null")]
+        history_generation: Option<u64>,
     },
     CaptureTurn {
         #[ts(type = "string")]
@@ -1167,8 +1344,17 @@ pub enum WorkspaceOperation {
         turn_count: usize,
         #[serde(default)]
         untouched: bool,
+        #[serde(default)]
+        identity: Option<TurnCheckpointIdentity>,
     },
     CaptureRef {
+        #[ts(type = "string")]
+        cwd: PathBuf,
+        git_ref: String,
+    },
+    /// Archive only committed content, preserving HEAD as the snapshot's
+    /// parent. Uncommitted files are intentionally excluded.
+    CaptureCommittedRef {
         #[ts(type = "string")]
         cwd: PathBuf,
         git_ref: String,
@@ -1345,6 +1531,20 @@ pub enum WorkspaceOperation {
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum WorkspaceResult {
+    TaskWorkspace {
+        workspace: Option<crate::model::SessionWorkspace>,
+    },
+
+    LandingJob { job: Option<crate::landing::LandingJob> },
+    LandingQueue { snapshot: crate::landing::LandingQueueSnapshot },
+    LandingCanceled { outcome: crate::landing::CancelLandingOutcome },
+    QaDefaults {
+        config: QaConfig,
+    },
+    QaStarted {
+        checkout: QaCheckout,
+    },
+
     ReferenceWorkspace {
         #[ts(type = "string")]
         path: PathBuf,
@@ -1388,6 +1588,12 @@ pub enum WorkspaceResult {
         #[ts(type = "string")]
         cwd: PathBuf,
     },
+    BranchMetadata {
+        snapshot: Option<BranchMetadata>,
+    },
+    UpstreamStatus {
+        snapshot: Option<BranchUpstreamSnapshot>,
+    },
     Branches {
         snapshot: Option<BranchSnapshot>,
     },
@@ -1423,6 +1629,14 @@ pub enum WorkspaceResult {
     Reclaim {
         reclaimed_bytes: u64,
         failures: Vec<ReclaimFailure>,
+    },
+    /// A task scratch pool's location and on-disk size, as reported by
+    /// `InspectTaskScratch`. `bytes` is zero when the pool is absent or
+    /// its task no longer qualifies.
+    TaskScratch {
+        #[ts(type = "string")]
+        path: PathBuf,
+        bytes: u64,
     },
     CommitMessage {
         message: String,
@@ -1466,6 +1680,10 @@ pub enum WorkspaceResult {
     },
     Commits {
         entries: Vec<CommitEntry>,
+    },
+    CommitSearch {
+        entries: Vec<CommitEntry>,
+        next_offset: Option<usize>,
     },
     CommitEntry {
         entry: CommitEntry,

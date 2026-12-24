@@ -1,5 +1,49 @@
 use super::*;
+use crate::persistence::TerminalPaneLayout;
 use crate::ui::ActivationExt;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum TerminalCheckoutTarget {
+    Primary,
+    Previous,
+    DefaultBranch,
+}
+
+fn checkout_destination(
+    target: TerminalCheckoutTarget,
+    entries: &[waku_protocol::workspace::RepoWorktree],
+    metadata: &crate::git_branch::BranchMetadata,
+    previous: Option<PathBuf>,
+) -> anyhow::Result<PathBuf> {
+    match target {
+        TerminalCheckoutTarget::Previous => {
+            previous.ok_or_else(|| anyhow::anyhow!("no previous worktree for this terminal"))
+        }
+        TerminalCheckoutTarget::Primary => entries
+            .iter()
+            .find(|entry| entry.is_main)
+            .map(|entry| entry.path.clone())
+            .ok_or_else(|| anyhow::anyhow!("no primary checkout is available")),
+        TerminalCheckoutTarget::DefaultBranch => {
+            // `default_branch` falls back to the current feature branch. Only
+            // origin/HEAD or conventional local defaults identify this target.
+            let branch = metadata
+                .remote_default
+                .as_deref()
+                .or_else(|| {
+                    ["main", "master"]
+                        .into_iter()
+                        .find(|name| metadata.branches.iter().any(|branch| branch.name == *name))
+                })
+                .ok_or_else(|| anyhow::anyhow!("could not determine the default branch"))?;
+            entries
+                .iter()
+                .find(|entry| entry.branch.as_deref() == Some(branch))
+                .map(|entry| entry.path.clone())
+                .ok_or_else(|| anyhow::anyhow!("no existing checkout of default branch {branch}"))
+        }
+    }
+}
 
 /// One entry in the sidebar's Terminals group. `session` scopes the
 /// terminal to the task whose right-panel surfaces own it; `None` is a
@@ -31,13 +75,13 @@ pub(super) struct TerminalRecord {
     /// Ordered pane ids splitting this terminal beyond the anchor, which
     /// always lays out first. Empty unless this record anchors a group.
     pub panes: Vec<Uuid>,
+    /// Explicit split geometry; absent for legacy stack/grid groups.
+    pub pane_layout: Option<TerminalPaneLayout>,
 }
 
-/// A right-panel terminal tab splits into a vertical stack — at most
-/// three panes share the strip's full width.
+/// Maximum panes in a right-panel terminal tab.
 pub(super) const RIGHT_PANEL_TERMINAL_MAX_PANES: usize = 3;
-/// A standalone terminal filling the main area splits into a grid at
-/// most three columns wide — a 3x3 layout, nine panes.
+/// Maximum panes in a standalone or floating terminal group.
 pub(super) const STANDALONE_TERMINAL_MAX_PANES: usize = 9;
 /// Columns the standalone grid lays out across before wrapping rows.
 pub(super) const STANDALONE_TERMINAL_GRID_COLUMNS: usize = 3;
@@ -98,6 +142,115 @@ fn terminal_group_ids(records: &HashMap<Uuid, TerminalRecord>, anchor_id: Uuid) 
         .unwrap_or_default()
 }
 
+/// Retain surviving leaves, collapsing closed panes, and append panes added by
+/// drag and drop. Membership stays authoritative over saved layout metadata.
+fn terminal_pane_layout(
+    saved: Option<&TerminalPaneLayout>,
+    panes: &[Uuid],
+    down: bool,
+) -> Option<TerminalPaneLayout> {
+    fn retain(
+        layout: &TerminalPaneLayout,
+        remaining: &mut Vec<Uuid>,
+    ) -> Option<TerminalPaneLayout> {
+        match layout {
+            TerminalPaneLayout::Pane(id) => {
+                let index = remaining.iter().position(|pane| pane == id)?;
+                remaining.remove(index);
+                Some(TerminalPaneLayout::Pane(*id))
+            }
+            TerminalPaneLayout::Split {
+                down,
+                first,
+                second,
+            } => match (retain(first, remaining), retain(second, remaining)) {
+                (Some(first), Some(second)) => Some(terminal_layout_pair(first, second, *down)),
+                (first, second) => first.or(second),
+            },
+        }
+    }
+    let mut remaining = panes.to_vec();
+    let mut layout = saved.and_then(|saved| retain(saved, &mut remaining));
+    for id in remaining {
+        let pane = TerminalPaneLayout::Pane(id);
+        layout = Some(match layout {
+            Some(layout) => terminal_layout_pair(layout, pane, down),
+            None => pane,
+        });
+    }
+    layout
+}
+
+/// Remove group membership without touching shell identity or launch metadata.
+fn ungroup_terminal_records(
+    records: &mut HashMap<Uuid, TerminalRecord>,
+    anchor_id: Uuid,
+    detached: &[Uuid],
+) {
+    for id in detached {
+        if let Some(record) = records.get_mut(id) {
+            record.pane_of = None;
+            record.panes.clear();
+            record.pane_layout = None;
+        }
+    }
+    if let Some(record) = records.get_mut(&anchor_id) {
+        record.panes.retain(|id| !detached.contains(id));
+        let remaining = std::iter::once(anchor_id)
+            .chain(record.panes.iter().copied())
+            .collect::<Vec<_>>();
+        record.pane_layout = if record.panes.is_empty() {
+            None
+        } else {
+            terminal_pane_layout(record.pane_layout.as_ref(), &remaining, false)
+        };
+    }
+}
+
+fn terminal_group_layout(
+    records: &HashMap<Uuid, TerminalRecord>,
+    anchor_id: Uuid,
+    stack: bool,
+) -> Option<TerminalPaneLayout> {
+    let panes = terminal_group_ids(records, anchor_id);
+    let record = records.get(&anchor_id)?;
+    if record.pane_layout.is_some() || stack {
+        return terminal_pane_layout(record.pane_layout.as_ref(), &panes, stack);
+    }
+    // Preserve the old balanced grid until the first directional split.
+    let rows = panes.len().div_ceil(STANDALONE_TERMINAL_GRID_COLUMNS);
+    let columns = panes.len().div_ceil(rows.max(1));
+    panes
+        .chunks(columns.max(1))
+        .filter_map(|row| terminal_pane_layout(None, row, false))
+        .reduce(|first, second| terminal_layout_pair(first, second, true))
+}
+
+fn terminal_layout_pair(
+    first: TerminalPaneLayout,
+    second: TerminalPaneLayout,
+    down: bool,
+) -> TerminalPaneLayout {
+    TerminalPaneLayout::Split {
+        down,
+        first: Box::new(first),
+        second: Box::new(second),
+    }
+}
+
+fn split_terminal_layout(layout: &mut TerminalPaneLayout, target: Uuid, pane: Uuid, down: bool) {
+    match layout {
+        TerminalPaneLayout::Pane(id) if *id == target => {
+            *layout = terminal_layout_pair(layout.clone(), TerminalPaneLayout::Pane(pane), down);
+        }
+        TerminalPaneLayout::Split { first, second, .. } => {
+            split_terminal_layout(first, target, pane, down);
+            split_terminal_layout(second, target, pane, down);
+        }
+        _ => {}
+    }
+}
+
 fn visible_terminal_group_ids(panes: &[Uuid], maximized: Option<Uuid>) -> Vec<Uuid> {
     match maximized.filter(|terminal_id| panes.contains(terminal_id)) {
         Some(terminal_id) => vec![terminal_id],
@@ -138,6 +291,33 @@ fn new_terminal_split_target(
     }
 }
 
+/// What Escape does inside the floating card. `Hide` parks the shell
+/// under its sidebar row; `Arm` starts the second-press window and keeps
+/// the card; `ArmPassthrough` arms and also lets the keystroke through —
+/// Escape is real input to a program holding focus, so the arm claims
+/// only the deliberate follow-up press.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DockedTerminalEscape {
+    Hide,
+    Arm,
+    ArmPassthrough,
+}
+
+fn docked_terminal_escape(
+    group_busy: bool,
+    armed: bool,
+    focused_pane_busy: bool,
+) -> DockedTerminalEscape {
+    if !group_busy || armed {
+        return DockedTerminalEscape::Hide;
+    }
+    if focused_pane_busy {
+        DockedTerminalEscape::ArmPassthrough
+    } else {
+        DockedTerminalEscape::Arm
+    }
+}
+
 fn terminal_groups_fit(
     records: &HashMap<Uuid, TerminalRecord>,
     dragged_id: Uuid,
@@ -166,14 +346,29 @@ fn join_terminal_groups(
         return Vec::new();
     }
     let incoming = terminal_group_ids(records, dragged_id);
+    let directional = [anchor_id, dragged_id].iter().any(|id| {
+        records
+            .get(id)
+            .is_some_and(|record| record.pane_layout.is_some())
+    });
+    let down = limit == RIGHT_PANEL_TERMINAL_MAX_PANES;
+    let layout = directional.then(|| {
+        terminal_layout_pair(
+            terminal_group_layout(records, anchor_id, down).expect("existing target group"),
+            terminal_group_layout(records, dragged_id, down).expect("existing dragged group"),
+            down,
+        )
+    });
     for id in &incoming {
         if let Some(record) = records.get_mut(id) {
             record.pane_of = Some(anchor_id);
             record.panes.clear();
+            record.pane_layout = None;
         }
     }
     if let Some(record) = records.get_mut(&anchor_id) {
         record.panes.extend(incoming.iter().copied());
+        record.pane_layout = layout;
     }
     incoming
 }
@@ -552,6 +747,9 @@ impl Waku {
     /// pass. Rows read only the store — the ancestor walk is a filesystem
     /// probe, and a miss just means "not known yet".
     pub(super) fn ensure_sidebar_terminal_repo_roots(&self, cx: &mut Context<Self>) {
+        if self.sidebar_terminal_repo_scan_in_flight.get() {
+            return;
+        }
         let mut fingerprint = 0x7e0e_5a1d_1e0c_a710;
         let mut directories = HashSet::new();
         for terminal_id in self.sidebar_terminal_ids() {
@@ -578,6 +776,7 @@ impl Waku {
             return;
         }
         let workspace = waku_client::WorkspaceClient::new(self.daemons.local().client());
+        self.sidebar_terminal_repo_scan_in_flight.set(true);
         cx.spawn(async move |waku, cx| {
             let roots = cx
                 .background_executor()
@@ -590,11 +789,12 @@ impl Waku {
                                 package: nearest_package_name(&cwd),
                                 worktree: root.as_deref().and_then(terminal_worktree_name).or_else(
                                     || match workspace.request(
-                                        waku_client::WorkspaceOperation::InspectBranches {
+                                        waku_client::WorkspaceOperation::InspectBranchMetadata {
                                             cwd: cwd.clone(),
+                                            identity_only: true,
                                         },
                                     ) {
-                                        Ok(waku_client::WorkspaceResult::Branches {
+                                        Ok(waku_client::WorkspaceResult::BranchMetadata {
                                             snapshot: Some(snapshot),
                                         }) => {
                                             snapshot.current.and_then(|name| nonempty_name(&name))
@@ -609,6 +809,8 @@ impl Waku {
                 })
                 .await;
             let _ = waku.update(cx, |waku, cx| {
+                waku.sidebar_terminal_repo_scan_in_flight.set(false);
+                cx.notify();
                 if waku.sidebar_terminal_repo_scan_generation.get() != generation {
                     return;
                 }
@@ -621,7 +823,6 @@ impl Waku {
                     .map(|(cwd, (_, location))| (cwd, location))
                     .collect();
                 waku.sync_standalone_terminal_git_panel(cx);
-                cx.notify();
             });
         })
         .detach();
@@ -647,7 +848,7 @@ impl Waku {
                         && this.git_panel.is_none()
                         && this.standalone_git_panel_terminal().is_some()
                     {
-                        this.open_git_panel(window, cx, false);
+                        this.open_git_panel(window, cx);
                     }
                 });
             });
@@ -720,6 +921,7 @@ impl Waku {
                 custom_title: None,
                 pane_of: None,
                 panes: Vec::new(),
+                pane_layout: None,
             },
         );
         self.terminal_order.push(terminal_id);
@@ -741,11 +943,6 @@ impl Waku {
                 && let Some(anchor) = self.terminal_records.get_mut(&anchor_id)
             {
                 anchor.panes.retain(|pane| *pane != terminal_id);
-                if anchor.panes.is_empty()
-                    && let Some(view) = self.right_panel_terminals.get(&anchor_id)
-                {
-                    view.update(cx, |view, _| view.set_pane(false));
-                }
             }
             for pane in panes {
                 self.drop_terminal(pane, cx);
@@ -771,6 +968,9 @@ impl Waku {
         self.right_panel_terminal_programs.remove(&terminal_id);
         self.custom_command_runs.remove(&terminal_id);
         self.terminal_records.remove(&terminal_id);
+        if self.sidebar_hovered_terminal == Some(terminal_id) {
+            self.sidebar_hovered_terminal = None;
+        }
         self.terminal_order.retain(|id| *id != terminal_id);
         self.unseen_terminal_completions.remove(&terminal_id);
         self.session_navigation.remove_terminal(terminal_id);
@@ -828,6 +1028,10 @@ impl Waku {
     /// The record half of a detach: drop the session binding and pin the
     /// live directory so the shell keeps running where it is.
     fn detach_terminal_record(&mut self, terminal_id: Uuid, cx: &App) {
+        let directory = self
+            .terminal_records
+            .get(&terminal_id)
+            .and_then(|record| self.terminal_spawn_directory(record));
         let Some(record) = self.terminal_records.get_mut(&terminal_id) else {
             return;
         };
@@ -836,13 +1040,33 @@ impl Waku {
             record.working_directory = self
                 .right_panel_terminals
                 .get(&terminal_id)
-                .map(|terminal| terminal.read(cx).working_directory().to_path_buf());
+                .map(|terminal| terminal.read(cx).working_directory().to_path_buf())
+                .or(directory);
         }
         record.last_working_directory = record
             .working_directory
             .clone()
             .or_else(|| record.last_working_directory.clone());
         record.workspace_directory = None;
+    }
+
+    /// Pinned groups outlive their task, including panes without their own pin.
+    pub(super) fn detach_pinned_session_terminals(
+        &mut self,
+        session_id: Uuid,
+        cx: &mut Context<Self>,
+    ) {
+        let terminals = self
+            .terminal_records
+            .iter()
+            .filter_map(|(id, record)| {
+                (record.session == Some(session_id) && record.pinned && record.pane_of.is_none())
+                    .then_some(*id)
+            })
+            .collect::<Vec<_>>();
+        for terminal_id in terminals {
+            self.detach_terminal_to_group(terminal_id, cx);
+        }
     }
 
     /// Move a session-scoped terminal out of every session strip and into
@@ -871,21 +1095,7 @@ impl Waku {
         for pane in panes {
             self.detach_terminal_record(pane, cx);
         }
-        let Some(record) = self.terminal_records.get_mut(&terminal_id) else {
-            return;
-        };
-        record.session = None;
-        if record.working_directory.is_none() {
-            record.working_directory = self
-                .right_panel_terminals
-                .get(&terminal_id)
-                .map(|terminal| terminal.read(cx).working_directory().to_path_buf());
-        }
-        record.last_working_directory = record
-            .working_directory
-            .clone()
-            .or_else(|| record.last_working_directory.clone());
-        record.workspace_directory = None;
+        self.detach_terminal_record(terminal_id, cx);
         self.remove_terminal_surfaces(terminal_id, cx);
         self.sidebar_rows_fingerprint.set(None);
         // Reveal the terminal's new home — under a folded group the row
@@ -1013,6 +1223,7 @@ impl Waku {
                     terminal_id,
                     launch_directory.clone(),
                     owner,
+                    command.cloned(),
                     scrollback_path,
                     cx,
                 )
@@ -1150,15 +1361,6 @@ impl Waku {
         {
             view.update(cx, |view, cx| view.set_custom_title(Some(title), cx));
         }
-        // A group member's view sizes to its painted cell and carries the
-        // pane toolbar; a respawned view (workspace move) re-derives it here.
-        if self
-            .terminal_records
-            .get(&terminal_id)
-            .is_some_and(|record| record.pane_of.is_some() || !record.panes.is_empty())
-        {
-            view.update(cx, |view, _| view.set_pane(true));
-        }
         self.right_panel_terminals.insert(terminal_id, view);
     }
 
@@ -1268,6 +1470,73 @@ impl Waku {
         )
     }
 
+    pub(super) fn drain_task_terminal_events(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        while let Ok((key, session_id)) = self.task_terminal_events.try_recv() {
+            if self.daemons.session_owner(session_id) != key {
+                continue;
+            }
+            let Some(session) = self
+                .state
+                .sessions
+                .iter()
+                .find(|session| session.id == session_id && session.archived_at.is_none())
+            else {
+                continue;
+            };
+            // Side chats share their parent's strip.
+            let owner_id = session.side_chat_of.unwrap_or(session_id);
+            if !self
+                .state
+                .sessions
+                .iter()
+                .any(|owner| owner.id == owner_id && owner.archived_at.is_none())
+                || self.boss_ui.managed.contains(&owner_id)
+            {
+                continue;
+            }
+            let Some(directory) = self
+                .workspace_path_for_session(session)
+                .map(Path::to_path_buf)
+            else {
+                continue;
+            };
+            // The terminal spawner routes by path. A colliding checkout on
+            // another host must never cause a shell to open on that host.
+            if self.daemon_key_for_path(&directory) != key {
+                continue;
+            }
+
+            self.sync_right_panel_owner(cx);
+            let Some(terminal_id) = self.create_terminal(directory, Some(owner_id), None, cx)
+            else {
+                continue;
+            };
+            let owner = RightPanelOwner::Session(owner_id);
+            if self.right_panel_live_owner == owner {
+                if let Some(index) = self
+                    .right_panel_surfaces
+                    .iter()
+                    .position(|surface| surface.terminal_id() == Some(terminal_id))
+                {
+                    self.right_panel_active_surface = Some(index);
+                    self.reveal_right_panel_tab(index);
+                    self.set_right_panel_visible(true, cx);
+                }
+            } else if let Some(panel) = self.right_panel_states.get_mut(&owner) {
+                let index = panel.surfaces.len() - 1;
+                panel.active_surface = Some(index);
+                panel.pending_tab_reveal = Some(index);
+                panel.visible = true;
+            }
+            changed = true;
+        }
+        if changed {
+            self.save();
+        }
+        changed
+    }
+
     /// A terminal tab running a bare program rather than a shell or a
     /// custom-command script — the sandbox sign-in `shuru run` argv lands
     /// here.
@@ -1357,11 +1626,10 @@ impl Waku {
         pane_of: Option<Uuid>,
         cx: &mut Context<Self>,
     ) -> Option<Uuid> {
-        // A remote working directory hosts a plain shell on that host's
-        // daemon; commands and program launches carry local paths and
-        // scripts, so they stay local-only.
+        // Custom commands carry script text for the host to prepare.
+        // Arbitrary program launches still carry desktop-local paths.
         if self.is_remote_path(&working_directory)
-            && !matches!(launch, None | Some(TerminalLaunch::Shell))
+            && matches!(launch, Some(TerminalLaunch::Program { .. }))
         {
             return None;
         }
@@ -1695,6 +1963,24 @@ impl Waku {
         terminal_group_ids(&self.terminal_records, anchor_id)
     }
 
+    pub(super) fn focused_docked_terminal_pane(
+        &self,
+        anchor_id: Uuid,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Uuid> {
+        self.terminal_group_panes(anchor_id).into_iter().find(|id| {
+            self.right_panel_terminals
+                .get(id)
+                .is_some_and(|view| view.read(cx).focus_handle(cx).contains_focused(window, cx))
+                || self
+                    .transcript_control_focuses
+                    .borrow()
+                    .get(&format!("terminal-pane-close-{id}"))
+                    .is_some_and(|focus| focus.is_focused(window))
+        })
+    }
+
     /// Whether the terminal is the surface on screen — the full-width
     /// selection, or the visible right panel's active tab. An inactive tab
     /// or a background session's surface counts as unseen even when its
@@ -1723,10 +2009,30 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Uuid> {
+        self.split_terminal_in_direction(anchor_id, max_panes, false, window, cx)
+    }
+
+    fn split_terminal_in_direction(
+        &mut self,
+        anchor_id: Uuid,
+        max_panes: usize,
+        down: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Uuid> {
         let record = self.terminal_records.get(&anchor_id)?;
         if !terminal_group_can_add(record, 1, max_panes) {
             return None;
         }
+        let target = self
+            .focused_terminal_id(window, cx)
+            .filter(|id| self.terminal_group_anchor(*id) == anchor_id)
+            .unwrap_or(anchor_id);
+        let mut layout = terminal_group_layout(
+            &self.terminal_records,
+            anchor_id,
+            max_panes == RIGHT_PANEL_TERMINAL_MAX_PANES,
+        )?;
         let session = record.session;
         let growing_beyond_stack = record.panes.len() + 2 > RIGHT_PANEL_TERMINAL_MAX_PANES;
         let working_directory = self
@@ -1746,9 +2052,11 @@ impl Waku {
         }
         if let Some(record) = self.terminal_records.get_mut(&anchor_id) {
             record.panes.push(pane_id);
+            split_terminal_layout(&mut layout, target, pane_id, down);
+            record.pane_layout = Some(layout);
         }
-        if let Some(anchor) = self.right_panel_terminals.get(&anchor_id) {
-            anchor.update(cx, |view, _| view.set_pane(true));
+        if self.selected_terminal == Some(anchor_id) {
+            self.maximized_terminal_pane = None;
         }
         if let Some(view) = self.right_panel_terminals.get(&pane_id) {
             let focus = view.read(cx).focus_handle(cx);
@@ -1760,9 +2068,9 @@ impl Waku {
     }
 
     /// `secondary-alt-d` — split whichever terminal surface the user is
-    /// looking at. A focused member's group decides the surface — its
-    /// anchor as the active right-panel tab stacks (3 max), the
-    /// main-area terminal grids (3x3 max). With no terminal focused the
+    /// looking at. A focused member's group decides the surface and its
+    /// limit (3 panes in a right-panel tab, 9 in the main area).
+    /// With no terminal focused the
     /// main-area selection splits first, then the active panel tab.
     pub(super) fn split_terminal_action(
         &mut self,
@@ -1770,6 +2078,19 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.split_terminal_surface(false, window, cx);
+    }
+
+    pub(super) fn split_terminal_down_action(
+        &mut self,
+        _: &SplitTerminalDown,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.split_terminal_surface(true, window, cx);
+    }
+
+    fn split_terminal_surface(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_page = None;
         let focused_anchor = self
             .focused_terminal_id(window, cx)
@@ -1782,18 +2103,30 @@ impl Waku {
             } else {
                 RIGHT_PANEL_TERMINAL_MAX_PANES
             };
-            self.split_terminal(anchor_id, max_panes, window, cx);
+            self.split_terminal_in_direction(anchor_id, max_panes, down, window, cx);
             return;
         }
         if let Some(anchor_id) = self.selected_terminal {
-            self.split_terminal(anchor_id, STANDALONE_TERMINAL_MAX_PANES, window, cx);
+            self.split_terminal_in_direction(
+                anchor_id,
+                STANDALONE_TERMINAL_MAX_PANES,
+                down,
+                window,
+                cx,
+            );
             return;
         }
         if let Some(anchor_id) = self
             .active_right_panel_surface()
             .and_then(RightPanelSurface::terminal_id)
         {
-            self.split_terminal(anchor_id, RIGHT_PANEL_TERMINAL_MAX_PANES, window, cx);
+            self.split_terminal_in_direction(
+                anchor_id,
+                RIGHT_PANEL_TERMINAL_MAX_PANES,
+                down,
+                window,
+                cx,
+            );
         }
     }
 
@@ -1873,10 +2206,83 @@ impl Waku {
         cx.notify();
     }
 
+    pub(super) fn navigate_terminal_checkout(
+        &mut self,
+        id: Uuid,
+        target: TerminalCheckoutTarget,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.right_panel_terminals.get(&id).cloned() else {
+            return;
+        };
+        let cwd = view.read(cx).working_directory().to_path_buf();
+        let previous = view.read(cx).previous_checkout();
+        let Some(workspace) = self.workspace_client_for_path(&cwd) else {
+            self.show_toast(tr!("errors.daemon_disconnected"));
+            return;
+        };
+        let view = view.downgrade();
+        let requested_cwd = cwd.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    use waku_client::{WorkspaceOperation, WorkspaceResult};
+                    let WorkspaceResult::BranchMetadata {
+                        snapshot: Some(metadata),
+                    } = workspace
+                        .request(WorkspaceOperation::InspectBranchMetadata {
+                            cwd: cwd.clone(),
+                            identity_only: false,
+                        })?
+                    else {
+                        anyhow::bail!("terminal is not in a Git checkout");
+                    };
+                    let entries = if target == TerminalCheckoutTarget::Previous {
+                        Vec::new()
+                    } else {
+                        let WorkspaceResult::RepoWorktrees {
+                            entries: Some(entries),
+                        } = workspace.request(WorkspaceOperation::ListWorktrees {
+                            cwd,
+                            skip_status: true,
+                        })?
+                        else {
+                            anyhow::bail!("could not list repository checkouts");
+                        };
+                        entries
+                    };
+                    let destination = checkout_destination(target, &entries, &metadata, previous)?;
+                    Ok::<_, anyhow::Error>((metadata.repository, destination))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(view) = view.upgrade() else {
+                    return;
+                };
+                // A directory change while Git was resolving invalidates the
+                // request. Never redirect a terminal that has since moved.
+                if view.read(cx).working_directory() != requested_cwd {
+                    this.show_toast("Terminal directory changed; try again");
+                    return;
+                }
+                let result = result.and_then(|(source, destination)| {
+                    view.update(cx, |view, cx| {
+                        view.navigate_checkout(source, destination, cx)
+                    })
+                });
+                if let Err(error) = result {
+                    this.show_toast(format!("Could not switch terminal checkout: {error}"));
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Any terminal view holding keyboard focus — a pane or an anchor in
     /// either surface. The scan only walks the two groups that can be on
     /// screen: the main-area selection and the active panel tab.
-    fn focused_terminal_id(&self, window: &Window, cx: &App) -> Option<Uuid> {
+    pub(super) fn focused_terminal_id(&self, window: &Window, cx: &App) -> Option<Uuid> {
         let candidates = self
             .selected_terminal
             .into_iter()
@@ -1953,7 +2359,7 @@ impl Waku {
             .into_iter()
             .find(|id| *id != terminal_id);
         if record.pane_of.is_none() {
-            self.promote_terminal_pane(terminal_id, cx);
+            self.promote_terminal_pane(terminal_id);
         }
         self.drop_terminal(terminal_id, cx);
         if let Some(focus) = survivor
@@ -1973,11 +2379,39 @@ impl Waku {
         }
     }
 
+    pub(super) fn request_close_terminal_pane(
+        &mut self,
+        terminal_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(record) = self.terminal_records.get(&terminal_id) else {
+            return;
+        };
+        if record.pane_of.is_none() && record.panes.is_empty() {
+            self.close_main_terminal(terminal_id, window, cx);
+            return;
+        }
+        if self
+            .right_panel_terminals
+            .get(&terminal_id)
+            .is_some_and(|view| view.read(cx).command_running())
+        {
+            let focus = self.open_terminal_pane_close_dialog(terminal_id, cx);
+            // The deferred dialog must draw before it can receive key actions.
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |window, cx| window.focus(&focus, cx));
+            });
+        } else {
+            self.close_terminal_pane(terminal_id, cx);
+        }
+    }
+
     /// Move a group's surface identity from a closing anchor to its next
     /// pane — every reference (tabs, selection, panel owner, history)
     /// rekeys to the promoted terminal. The old anchor's record empties
     /// its pane list so `drop_terminal` treats it as ungrouped.
-    fn promote_terminal_pane(&mut self, anchor_id: Uuid, cx: &mut Context<Self>) {
+    fn promote_terminal_pane(&mut self, anchor_id: Uuid) {
         let Some(mut panes) = self
             .terminal_records
             .get(&anchor_id)
@@ -1998,26 +2432,28 @@ impl Waku {
         if let Some(index) = self.terminal_order.iter().position(|id| *id == anchor_id) {
             self.terminal_order.insert(index, new_anchor);
         }
-        if let Some(record) = self.terminal_records.get_mut(&anchor_id) {
-            record.panes.clear();
-        }
+        let pane_layout = self
+            .terminal_records
+            .get_mut(&anchor_id)
+            .and_then(|record| {
+                record.panes.clear();
+                record.pane_layout.take()
+            });
         if let Some(record) = self.terminal_records.get_mut(&new_anchor) {
             record.pinned |= pinned;
             record.pane_of = None;
             record.panes = panes.clone();
+            record.pane_layout = pane_layout;
         }
         for pane in &panes {
             if let Some(record) = self.terminal_records.get_mut(pane) {
                 record.pane_of = Some(new_anchor);
             }
         }
-        // A single survivor stops being a group — its view loses the
-        // pane chrome along with the membership.
-        if panes.is_empty()
-            && let Some(view) = self.right_panel_terminals.get(&new_anchor)
-        {
-            view.update(cx, |view, _| view.set_pane(false));
-        }
+        self.retarget_terminal_surface(anchor_id, new_anchor);
+    }
+
+    fn retarget_terminal_surface(&mut self, anchor_id: Uuid, new_anchor: Uuid) {
         let retarget = |surface: &mut RightPanelSurface| {
             if *surface == RightPanelSurface::Terminal(anchor_id) {
                 *surface = RightPanelSurface::Terminal(new_anchor);
@@ -2081,6 +2517,78 @@ impl Waku {
         {
             dialog.terminal_id = new_anchor;
         }
+    }
+
+    /// Separate live shells by changing membership only; PTYs and metadata stay put.
+    fn unsplit_terminal_group(
+        &mut self,
+        terminal_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let anchor_id = self.terminal_group_anchor(terminal_id);
+        let panes = self.terminal_group_panes(anchor_id);
+        if panes.len() < 2 {
+            return;
+        }
+        ungroup_terminal_records(&mut self.terminal_records, anchor_id, &panes);
+        if terminal_id != anchor_id {
+            self.retarget_terminal_surface(anchor_id, terminal_id);
+        }
+        // Keep the former panes adjacent in their displayed order.
+        let index = self
+            .terminal_order
+            .iter()
+            .take_while(|id| **id != anchor_id)
+            .filter(|id| !panes.contains(id))
+            .count();
+        self.terminal_order.retain(|id| !panes.contains(id));
+        self.terminal_order.splice(index..index, panes.iter().copied());
+        self.finish_terminal_ungroup(&panes, terminal_id, window, cx);
+    }
+
+    fn move_terminal_pane_out(
+        &mut self,
+        terminal_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let anchor_id = self.terminal_group_anchor(terminal_id);
+        let panes = self.terminal_group_panes(anchor_id);
+        if panes.len() < 2 {
+            return;
+        }
+        let remaining_anchor = if terminal_id == anchor_id {
+            self.promote_terminal_pane(anchor_id);
+            panes[1]
+        } else {
+            anchor_id
+        };
+        ungroup_terminal_records(&mut self.terminal_records, remaining_anchor, &[terminal_id]);
+        self.finish_terminal_ungroup(&panes, terminal_id, window, cx);
+        self.activate_terminal(terminal_id, true, window, cx);
+    }
+
+    fn finish_terminal_ungroup(
+        &mut self,
+        panes: &[Uuid],
+        terminal_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .maximized_terminal_pane
+            .is_some_and(|id| panes.contains(&id))
+        {
+            self.maximized_terminal_pane = None;
+        }
+        if let Some(view) = self.right_panel_terminals.get(&terminal_id) {
+            window.focus(&view.read(cx).focus_handle(cx), cx);
+        }
+        self.sidebar_rows_fingerprint.set(None);
+        self.set_sidebar_group_collapsed(SidebarGroup::Terminals, false, cx);
+        self.save();
+        cx.notify();
     }
 
     /// Hover uses the same floating-card selection as a normal sidebar open.
@@ -2201,11 +2709,6 @@ impl Waku {
         }
         let incoming =
             join_terminal_groups(&mut self.terminal_records, dragged_id, anchor_id, max_panes);
-        for terminal_id in std::iter::once(&anchor_id).chain(&incoming) {
-            if let Some(view) = self.right_panel_terminals.get(terminal_id) {
-                view.update(cx, |view, _| view.set_pane(true));
-            }
-        }
         // References pointing at the dragged terminal follow it into
         // the group — a selected terminal's main-area slot hands over
         // to its new anchor.
@@ -2404,6 +2907,57 @@ impl Waku {
         cx.notify();
     }
 
+    fn activate_sidebar_terminal(
+        &mut self,
+        terminal_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let terminal_id = self.terminal_group_anchor(terminal_id);
+        if let Some(session_id) = self
+            .terminal_records
+            .get(&terminal_id)
+            .and_then(|record| record.session)
+        {
+            self.settings_page = None;
+            self.sidebar_group_alt.set(None);
+            if self.navigation_location() != Some(NavigationLocation::Task(session_id))
+                || self.big_picture.rush_session_id().is_some()
+                || self
+                    .pending_session_activation
+                    .is_some_and(|pending| pending.session_id != session_id)
+            {
+                // Mount the owner's strip before selecting its terminal, even
+                // while the task's transcript is still loading.
+                self.request_session_activation(session_id, SessionActivationTransition::Visit, cx);
+            }
+            if self.state.selected_session == Some(session_id) {
+                self.dismiss_project_files_panel(cx);
+                if let Some(index) = self
+                    .right_panel_surfaces
+                    .iter()
+                    .position(|surface| surface.terminal_id() == Some(terminal_id))
+                {
+                    self.right_panel_active_surface = Some(index);
+                    self.reveal_right_panel_tab(index);
+                    self.set_right_panel_visible(true, cx);
+                    cx.notify();
+                    return;
+                }
+                if self
+                    .terminal_records
+                    .get(&terminal_id)
+                    .and_then(|record| record.session)
+                    == Some(session_id)
+                {
+                    self.open_right_panel_surface(RightPanelSurface::Terminal(terminal_id), cx);
+                    return;
+                }
+            }
+        }
+        self.select_terminal(terminal_id, window, cx);
+    }
+
     /// Show a terminal full-width in the main area. Entering terminal mode
     /// parks the session selection — composer draft, transcript scroll, and
     /// right-panel state are stored exactly as a session switch stores them.
@@ -2475,7 +3029,6 @@ impl Waku {
         // A terminal claims the main area too: open pages fold, keeping
         // their state for the next visit.
         self.projects_page = None;
-        self.drafts_page = false;
         self.automations_page = false;
         self.boss_ui.page = None;
         self.automations_detail = None;
@@ -2652,6 +3205,66 @@ impl Waku {
         cx.notify();
     }
 
+    /// The card's bare Escape: an idle group hides on one press, while a
+    /// pane mid-command earns the same second-press confirmation the
+    /// composer's stop uses — the card covers a program the user may have
+    /// meant to keep watching. When the busy pane itself holds focus the
+    /// first press still reaches the program — vim's Escape is real
+    /// input — and the arm claims only the follow-up inside the window.
+    fn dismiss_docked_terminal_action(
+        &mut self,
+        terminal_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut group_busy = false;
+        let mut focused_pane_busy = false;
+        for pane_id in self.terminal_group_panes(terminal_id) {
+            let Some(terminal) = self.right_panel_terminals.get(&pane_id) else {
+                continue;
+            };
+            if !terminal.read(cx).command_running() {
+                continue;
+            }
+            group_busy = true;
+            focused_pane_busy |= terminal
+                .read(cx)
+                .focus_handle(cx)
+                .contains_focused(window, cx);
+        }
+        let target = EscapeStopTarget::DockedTerminal(terminal_id);
+        let armed = self
+            .escape_stop_confirmation
+            .is_armed_for(target, Instant::now());
+        let escape = docked_terminal_escape(group_busy, armed, focused_pane_busy);
+        if matches!(escape, DockedTerminalEscape::Hide) {
+            self.escape_stop_confirmation.clear();
+            self.dismiss_docked_terminal(window, cx);
+            return;
+        }
+        // `armed` was just established false for this target — `press`
+        // cannot resolve to Stop here.
+        let EscapeStopPress::Arm(arm) = self.escape_stop_confirmation.press(target, Instant::now())
+        else {
+            return;
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(ESCAPE_STOP_CONFIRMATION_TIMEOUT)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.escape_stop_confirmation.expire(arm) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        if matches!(escape, DockedTerminalEscape::ArmPassthrough) {
+            cx.propagate();
+        }
+    }
+
     /// The standalone page's minimize: the terminal drops to the floating
     /// card and the main area returns to the page history came from — or,
     /// with no back entry recorded, the empty state below the card. The
@@ -2670,7 +3283,7 @@ impl Waku {
             &self.state.projects,
             self.state.projects_page_enabled,
             self.state.automations_enabled,
-            self.state.github_enabled,
+            self.state.github.inbox_enabled,
             &mut self.session_navigation.back,
         );
         self.docked_terminal = Some(terminal_id);
@@ -2863,6 +3476,72 @@ impl Waku {
         Some(pinned)
     }
 
+    fn can_close_idle_terminal(&self, terminal_id: Uuid, cx: &App) -> bool {
+        let Some(record) = self.terminal_records.get(&terminal_id) else {
+            return false;
+        };
+        !record.pinned
+            && record.pane_of.is_none()
+            && std::iter::once(terminal_id)
+                .chain(record.panes.iter().copied())
+                .all(|id| {
+                    self.right_panel_terminals
+                        .get(&id)
+                        .is_none_or(|terminal| !terminal.read(cx).command_running())
+                })
+    }
+
+    pub(super) fn request_close_idle_terminals(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut ids: Vec<_> = self
+            .sidebar_terminal_ids()
+            .filter(|&id| self.can_close_idle_terminal(id, cx))
+            .collect();
+        if ids.is_empty() {
+            self.show_toast(tr!("terminal.no_idle_terminals"));
+            return;
+        }
+        let message = tr!("terminal.close_idle_confirm", count = ids.len());
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &message,
+            Some(&tr!("terminal.close_idle_detail")),
+            &[
+                gpui::PromptButton::cancel(tr!("common.cancel")),
+                gpui::PromptButton::ok(tr!("terminal.close_idle_action")),
+            ],
+            cx,
+        );
+        cx.spawn(async move |waku, cx| {
+            if answer.await.ok().map(prompt_answer_index) != Some(1) {
+                return;
+            }
+            let _ = waku.update(cx, |waku, cx| {
+                // Closing the selected terminal activates a neighbor. Close
+                // it last so that neighbor won't be another cleanup candidate.
+                ids.sort_by_key(|id| Some(*id) == waku.selected_terminal);
+                let total = ids.len();
+                let mut closed = 0;
+                for id in ids {
+                    if waku.can_close_idle_terminal(id, cx) {
+                        waku.close_terminal(id, cx);
+                        closed += 1;
+                    }
+                }
+                waku.show_toast(tr!(
+                    "terminal.closed_idle_count",
+                    count = closed,
+                    skipped = total - closed
+                ));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Close a terminal wherever it lives — the active session's tab
     /// strip, a background session's stored surfaces, or the global list.
     /// An anchor takes its whole group down; a pane's own close is a
@@ -2885,7 +3564,7 @@ impl Waku {
                 &self.state.projects,
                 self.state.projects_page_enabled,
                 self.state.automations_enabled,
-                self.state.github_enabled,
+                self.state.github.inbox_enabled,
                 &mut self.session_navigation.back,
             );
             let current = NavigationLocation::Terminal(terminal_id);
@@ -2996,7 +3675,6 @@ impl Waku {
                         NavigationLocation::ProjectsPage(project_id) => {
                             this.show_projects_page(project_id, window, cx);
                         }
-                        NavigationLocation::DraftsPage => this.show_drafts_page(window, cx),
                         NavigationLocation::AutomationsPage => {
                             this.show_automations_page(window, cx);
                         }
@@ -3034,7 +3712,10 @@ impl Waku {
             });
         if busy {
             let focus = self.open_terminal_close_dialog(terminal_id, cx);
-            window.focus(&focus, cx);
+            // The deferred dialog must draw before it can receive key actions.
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |window, cx| window.focus(&focus, cx));
+            });
         } else {
             self.close_terminal(terminal_id, cx);
         }
@@ -3162,6 +3843,9 @@ impl Waku {
                     .items_center()
                     .child(self.render_terminal_location_for_id(terminal_id, cx))
                     .child(div().flex_1())
+                    .when(panes.len() == 1, |header| {
+                        header.child(self.render_terminal_actions(terminal_id, cx))
+                    })
                     .children(maximize_button)
                     .child(minimize_button),
             )
@@ -3192,43 +3876,24 @@ impl Waku {
             .into_any_element()
     }
 
-    /// The docked terminal card pinned to the top of the main column —
-    /// in flow, so the surface underneath shifts down rather than being
-    /// covered. The header carries the title and directory, the expand
-    /// affordance that promotes the card to the standalone page, and the
-    /// close that only dismisses the card — the shell keeps running.
-    pub(super) fn render_docked_terminal_card(
+    #[track_caller]
+    fn render_docked_terminal_controls(
         &self,
         terminal_id: Uuid,
-        width: f32,
-        window: &Window,
+        grouped: bool,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        self.ensure_sidebar_terminal_repo_roots(cx);
+    ) -> [AnyElement; 2] {
         let theme = Theme::current(cx);
-        let Some(terminal) = self.right_panel_terminals.get(&terminal_id).cloned() else {
-            return div().into_any_element();
-        };
-        // The view's column math needs its painted width — the card's
-        // margin, border, and inset mat shave the column's.
-        let inner_width =
-            (width - DOCKED_TERMINAL_MARGIN * 2.0 - 2.0 - DOCKED_TERMINAL_INSET * 2.0).max(0.0);
-        if (terminal.read(cx).panel_width() - inner_width).abs() > 0.5 {
-            terminal.update(cx, |terminal, _| terminal.set_panel_width(inner_width));
-        }
-        let card_height = (f32::from(window.viewport_size().height) * 0.4)
-            .clamp(DOCKED_TERMINAL_MIN_HEIGHT, DOCKED_TERMINAL_MAX_HEIGHT);
-        let record = self.terminal_records.get(&terminal_id);
-        let title = record
-            .and_then(|record| record.custom_title.clone())
-            .or_else(|| Some(single_line_label(terminal.read(cx).title())))
-            .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| tr!("right_panel.terminal"));
-        let location = self.render_terminal_location_for_id(terminal_id, cx);
         let expand_focus =
             self.transcript_control_focus(format!("docked-terminal-expand-{terminal_id}"), cx);
         let close_focus =
             self.transcript_control_focus(format!("docked-terminal-close-{terminal_id}"), cx);
+        // The armed second-press confirmation wears the composer's "Esc"
+        // badge — one more Escape inside the window hides the card.
+        let escape_armed = self.escape_stop_confirmation.is_armed_for(
+            EscapeStopTarget::DockedTerminal(terminal_id),
+            Instant::now(),
+        );
         let expand_button = div()
             .id(SharedString::from(format!(
                 "docked-terminal-expand-{terminal_id}"
@@ -3273,8 +3938,27 @@ impl Waku {
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .hover(|element| element.bg(theme.overlay))
             .active(|element| element.bg(theme.overlay_strong))
-            .child(icon("icons/x.svg", 13.0, theme.text_tertiary))
-            .tooltip(|window, cx| Tooltip::new(tr!("common.close")).build(window, cx))
+            .when(escape_armed, |element| {
+                element.bg(theme.inverse).child(
+                    div()
+                        .text_size(sp(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.on_inverse)
+                        .child("Esc"),
+                )
+            })
+            .when(!escape_armed, |element| {
+                element.child(icon(
+                    if grouped {
+                        "icons/minus.svg"
+                    } else {
+                        "icons/x.svg"
+                    },
+                    13.0,
+                    theme.text_tertiary,
+                ))
+            })
+            .tooltip(|window, cx| Tooltip::new(tr!("shortcuts.dismiss")).build(window, cx))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.dismiss_docked_terminal(window, cx);
@@ -3285,6 +3969,70 @@ impl Waku {
                     cx.stop_propagation();
                 }
             }));
+        [
+            expand_button.into_any_element(),
+            close_button.into_any_element(),
+        ]
+    }
+
+    /// The docked terminal card pinned to the top of the main column —
+    /// in flow, so the surface underneath shifts down rather than being
+    /// covered. A single terminal uses a card header. In a split group,
+    /// the anchor pane's toolbar carries the card controls.
+    pub(super) fn render_docked_terminal_card(
+        &self,
+        terminal_id: Uuid,
+        width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.ensure_sidebar_terminal_repo_roots(cx);
+        let theme = Theme::current(cx);
+        let Some(terminal) = self.right_panel_terminals.get(&terminal_id).cloned() else {
+            return div().into_any_element();
+        };
+        // The view's column math needs its painted width — the card's
+        // margin, border, and inset mat shave the column's.
+        let inner_width =
+            (width - DOCKED_TERMINAL_MARGIN * 2.0 - 2.0 - DOCKED_TERMINAL_INSET * 2.0).max(0.0);
+        if (terminal.read(cx).panel_width() - inner_width).abs() > 0.5 {
+            terminal.update(cx, |terminal, _| terminal.set_panel_width(inner_width));
+        }
+        let card_height = (f32::from(window.viewport_size().height) * 0.4)
+            .clamp(DOCKED_TERMINAL_MIN_HEIGHT, DOCKED_TERMINAL_MAX_HEIGHT);
+        let record = self.terminal_records.get(&terminal_id);
+        let grouped = record.is_some_and(|record| !record.panes.is_empty());
+        let header = (!grouped).then(|| {
+            let title = record
+                .and_then(|record| record.custom_title.clone())
+                .or_else(|| Some(single_line_label(terminal.read(cx).title())))
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| tr!("right_panel.terminal"));
+            div()
+                .h(px(DOCKED_TERMINAL_HEADER_HEIGHT))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .pl(px(10.0))
+                .pr(px(4.0))
+                .border_b(hairline())
+                .border_color(theme.border_subtle)
+                .child(icon("icons/terminal-square.svg", 13.0, theme.text_tertiary))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(sp(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .child(SharedString::from(title)),
+                )
+                .child(self.render_terminal_location_for_id(terminal_id, cx))
+                .child(div().flex_1())
+                .child(self.render_terminal_actions(terminal_id, cx))
+                .children(self.render_docked_terminal_controls(terminal_id, false, cx))
+        });
         div()
             .flex_none()
             .w_full()
@@ -3296,15 +4044,21 @@ impl Waku {
             .child(
                 div()
                     .id(SharedString::from(format!("docked-terminal-{terminal_id}")))
+                    .debug_selector(|| "docked-terminal-card".into())
                     .key_context("DockedTerminal")
                     .on_action(
                         cx.listener(move |this, _: &CloseDockedTerminal, window, cx| {
-                            this.close_main_terminal(terminal_id, window, cx);
+                            let pane_id = this
+                                .focused_docked_terminal_pane(terminal_id, window, cx)
+                                .unwrap_or(terminal_id);
+                            this.request_close_terminal_pane(pane_id, window, cx);
                         }),
                     )
-                    .on_action(cx.listener(|this, _: &DismissDockedTerminal, window, cx| {
-                        this.dismiss_docked_terminal(window, cx);
-                    }))
+                    .on_action(
+                        cx.listener(move |this, _: &DismissDockedTerminal, window, cx| {
+                            this.dismiss_docked_terminal_action(terminal_id, window, cx);
+                        }),
+                    )
                     .w_full()
                     .h(px(card_height))
                     .flex()
@@ -3314,82 +4068,71 @@ impl Waku {
                     .border_color(theme.border_subtle)
                     .bg(theme.raised)
                     .shadow_md()
+                    .children(header)
                     .child(
-                        div()
-                            .h(px(DOCKED_TERMINAL_HEADER_HEIGHT))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .pl(px(10.0))
-                            .pr(px(4.0))
-                            .border_b(hairline())
-                            .border_color(theme.border_subtle)
-                            .child(icon("icons/terminal-square.svg", 13.0, theme.text_tertiary))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(sp(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text)
-                                    .child(SharedString::from(title)),
-                            )
-                            .child(location)
-                            .child(div().flex_1())
-                            .child(self.render_terminal_split_button(
-                                "docked-terminal-split",
-                                terminal_id,
-                                STANDALONE_TERMINAL_MAX_PANES,
-                                cx,
-                            ))
-                            .child(expand_button)
-                            .child(close_button),
-                    )
-                    .child(
+                        // The group needs a flex parent to claim the card's remaining height.
                         div()
                             .flex_1()
                             .min_h_0()
+                            .flex()
+                            .flex_col()
                             .px(px(DOCKED_TERMINAL_INSET))
                             .pb(px(DOCKED_TERMINAL_INSET))
-                            .child(
-                                if self
-                                    .terminal_records
-                                    .get(&terminal_id)
-                                    .is_some_and(|record| !record.panes.is_empty())
-                                {
-                                    self.render_terminal_group(
-                                        terminal_id,
-                                        TerminalGroupLayout::Grid,
-                                        window,
-                                        cx,
-                                    )
-                                } else {
-                                    self.terminal_drop_target(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "terminal-body-drop-{terminal_id}"
-                                            )))
-                                            .flex_1()
-                                            .min_h_0()
-                                            .size_full()
-                                            .child(terminal),
-                                        terminal_id,
-                                        STANDALONE_TERMINAL_MAX_PANES,
-                                        cx,
-                                    )
-                                    .into_any_element()
-                                },
-                            ),
+                            .when(grouped, |body| body.pt(px(DOCKED_TERMINAL_INSET)))
+                            .child(if grouped {
+                                self.render_terminal_group(
+                                    terminal_id,
+                                    TerminalGroupLayout::Grid,
+                                    window,
+                                    cx,
+                                )
+                            } else {
+                                self.terminal_drop_target(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "terminal-body-drop-{terminal_id}"
+                                        )))
+                                        .flex_1()
+                                        .min_h_0()
+                                        .size_full()
+                                        .child(terminal),
+                                    terminal_id,
+                                    STANDALONE_TERMINAL_MAX_PANES,
+                                    cx,
+                                )
+                                .into_any_element()
+                            }),
                     ),
             )
             .into_any_element()
     }
 
-    /// A split group's panes laid out for its surface — the right
-    /// panel's tabs stack vertically, the main-area terminal tiles into
-    /// at most three columns. Each cell is a real terminal view with a
-    /// close control overlaid at its toolbar's right edge.
+    fn render_terminal_pane_layout(
+        &self,
+        layout: &TerminalPaneLayout,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match layout {
+            TerminalPaneLayout::Pane(id) => self.render_terminal_pane(*id, window, cx),
+            TerminalPaneLayout::Split {
+                down,
+                first,
+                second,
+            } => div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .flex()
+                .when(*down, |element| element.flex_col())
+                .child(self.render_terminal_pane_layout(first, window, cx))
+                .child(self.render_terminal_pane_layout(second, window, cx))
+                .into_any_element(),
+        }
+    }
+
+    /// Render saved directional splits, or the surface's legacy stack/grid
+    /// for groups created before directional splitting was available.
     pub(super) fn render_terminal_group(
         &self,
         anchor_id: Uuid,
@@ -3403,37 +4146,52 @@ impl Waku {
         .then_some(self.maximized_terminal_pane)
         .flatten();
         let panes = visible_terminal_group_ids(&panes, standalone_maximized);
-        let body = match layout {
-            TerminalGroupLayout::Stack => div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .flex()
-                .flex_col()
-                .children(
-                    panes
-                        .into_iter()
-                        .map(|pane_id| self.render_terminal_pane(pane_id, window, cx)),
+        let directional = self
+            .terminal_records
+            .get(&anchor_id)
+            .and_then(|record| record.pane_layout.as_ref());
+        let body =
+            if directional.is_some() {
+                terminal_pane_layout(
+                    directional,
+                    &panes,
+                    matches!(layout, TerminalGroupLayout::Stack),
                 )
-                .into_any_element(),
-            TerminalGroupLayout::Grid => {
-                // Balance the cells: rows cap the grid at three tall, so
-                // the column count floats with the pane count — 2 panes
-                // sit side by side, 4 make a 2x2, 9 fill the 3x3.
-                let rows = panes.len().div_ceil(STANDALONE_TERMINAL_GRID_COLUMNS);
-                let columns = panes.len().div_ceil(rows.max(1));
-                let mut grid = div().flex_1().min_h_0().w_full().flex().flex_col();
-                for row in panes.chunks(columns.max(1)) {
-                    grid = grid.child(
-                        div().flex_1().min_h_0().w_full().flex().children(
-                            row.iter()
-                                .map(|pane_id| self.render_terminal_pane(*pane_id, window, cx)),
-                        ),
-                    );
+                .map(|layout| self.render_terminal_pane_layout(&layout, window, cx))
+                .unwrap_or_else(|| div().into_any_element())
+            } else {
+                match layout {
+                    TerminalGroupLayout::Stack => div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .children(
+                            panes
+                                .into_iter()
+                                .map(|pane_id| self.render_terminal_pane(pane_id, window, cx)),
+                        )
+                        .into_any_element(),
+                    TerminalGroupLayout::Grid => {
+                        // Balance the cells: rows cap the grid at three tall, so
+                        // the column count floats with the pane count — 2 panes
+                        // sit side by side, 4 make a 2x2, 9 fill the 3x3.
+                        let rows = panes.len().div_ceil(STANDALONE_TERMINAL_GRID_COLUMNS);
+                        let columns = panes.len().div_ceil(rows.max(1));
+                        let mut grid = div().flex_1().min_h_0().w_full().flex().flex_col();
+                        for row in panes.chunks(columns.max(1)) {
+                            grid =
+                                grid.child(div().flex_1().min_h_0().w_full().flex().children(
+                                    row.iter().map(|pane_id| {
+                                        self.render_terminal_pane(*pane_id, window, cx)
+                                    }),
+                                ));
+                        }
+                        grid.into_any_element()
+                    }
                 }
-                grid.into_any_element()
-            }
-        };
+            };
         let limit = match layout {
             TerminalGroupLayout::Stack => RIGHT_PANEL_TERMINAL_MAX_PANES,
             TerminalGroupLayout::Grid => STANDALONE_TERMINAL_MAX_PANES,
@@ -3455,10 +4213,8 @@ impl Waku {
             .into_any_element()
     }
 
-    /// One cell of a split group — the terminal's view plus the kill
-    /// button overlaid at its toolbar's right edge, the convention the
-    /// embedded settings terminal established. The hairline frame
-    /// doubles as the cell separator and, tinted, as the focus marker.
+    /// One cell of a split group, with pane actions in its toolbar. The
+    /// border separates cells and highlights the focused terminal.
     fn render_terminal_pane(
         &self,
         terminal_id: Uuid,
@@ -3470,100 +4226,180 @@ impl Waku {
             return div().into_any_element();
         };
         let focused = view.read(cx).focus_handle(cx).is_focused(window);
-        let busy = view.read(cx).command_running();
         let close_focus =
             self.transcript_control_focus(format!("terminal-pane-close-{terminal_id}"), cx);
+        let controls = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .child(self.render_terminal_actions(terminal_id, cx))
+            .child(
+                icon_button(
+                    SharedString::from(format!("terminal-pane-close-{terminal_id}")),
+                    "icons/x.svg",
+                    theme,
+                )
+                .track_focus(&close_focus)
+                .tab_index(0)
+                .focus_visible(|style| style.bg(theme.focus_highlight()))
+                .tooltip(Tooltip::text(tr!("common.close")))
+                .on_activation(cx, move |this, window, cx| {
+                    this.request_close_terminal_pane(terminal_id, window, cx);
+                }),
+            )
+            .when(
+                self.docked_terminal == Some(terminal_id)
+                    && self.docked_terminal_visible(terminal_id),
+                |controls| {
+                    controls.children(self.render_docked_terminal_controls(terminal_id, true, cx))
+                },
+            );
+        let toolbar = view
+            .read(cx)
+            .render_toolbar(Some(controls.into_any_element()), cx);
         div()
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .relative()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
             .border(hairline())
             .border_color(if focused { theme.accent } else { theme.border })
-            .child(view)
-            .child(
-                div().absolute().top(px(6.0)).right(px(6.0)).child(
-                    icon_button(
-                        SharedString::from(format!("terminal-pane-close-{terminal_id}")),
-                        "icons/x.svg",
-                        theme,
-                    )
-                    .track_focus(&close_focus)
-                    .tab_index(0)
-                    .focus_visible(|style| style.bg(theme.focus_highlight()))
-                    .tooltip(Tooltip::text(tr!("common.close")))
-                    .on_activation(cx, move |this, window, cx| {
-                        // The same running-command guard a surface close
-                        // gets: a busy pane's shell dies with the cell,
-                        // so it asks first.
-                        if busy {
-                            let focus = this.open_terminal_pane_close_dialog(terminal_id, cx);
-                            window.focus(&focus, cx);
-                        } else {
-                            this.close_terminal_pane(terminal_id, cx);
-                        }
-                    }),
-                ),
-            )
+            .child(toolbar)
+            .child(div().flex_1().min_h_0().min_w_0().child(view))
             .into_any_element()
     }
 
-    /// The split control shared by the right-panel header's terminal tab
-    /// and the window header in terminal mode. At the surface's cap it
-    /// dims and stops answering — the history buttons' disabled
-    /// convention.
-    pub(super) fn render_terminal_split_button(
+    /// Pane-local actions use explicit ids because opening a menu moves keyboard focus.
+    pub(super) fn render_terminal_actions(
         &self,
-        id: &'static str,
-        anchor_id: Uuid,
-        max_panes: usize,
+        terminal_id: Uuid,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> AnyElement {
         let theme = Theme::current(cx);
-        let at_cap = self.terminal_group_panes(anchor_id).len() >= max_panes;
-        let label = if at_cap {
-            tr!("terminal.split_at_max", max = max_panes)
-        } else {
-            tr!("terminal.split")
-        };
-        let focus = self.transcript_control_focus(id, cx);
-        div()
-            .id(id)
-            .track_focus(&focus)
-            .when(!at_cap, |element| element.tab_index(0))
-            .size(px(26.0))
-            .rounded(px(8.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_default()
-            .tooltip(move |window, cx| {
-                Tooltip::new(label.clone())
-                    .action(&SplitTerminal)
-                    .build(window, cx)
-            })
-            .when(at_cap, |element| element.opacity(0.35))
-            .when(!at_cap, |element| {
-                element
-                    .focus_visible(|style| style.bg(theme.focus_highlight()))
-                    .hover(|element| element.bg(theme.overlay))
-                    .active(|element| element.bg(theme.overlay_strong))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.split_terminal(anchor_id, max_panes, window, cx);
-                    }))
-                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            this.split_terminal(anchor_id, max_panes, window, cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-            })
-            .child(icon("icons/split.svg", 13.0, theme.text_tertiary))
+        let menu = self.menu_handle(format!("terminal-actions-{terminal_id}"), cx);
+        let trigger = icon_button(
+            SharedString::from(format!("terminal-actions-trigger-{terminal_id}")),
+            "icons/ellipsis-vertical.svg",
+            theme,
+        )
+        .focus_visible(|style| style.bg(theme.focus_highlight()))
+        .tooltip(Tooltip::text(tr!("terminal.actions")));
+        let waku = cx.entity().downgrade();
+        dropdown_menu(
+            trigger,
+            SharedString::from(format!("terminal-actions-menu-{terminal_id}")),
+            &menu,
+            MenuAlign::BelowRight,
+            move |cx| {
+                let Some(waku) = waku.upgrade() else {
+                    return Vec::new();
+                };
+                let (grouped, at_cap, maximized, standalone) = {
+                    let this = waku.read(cx);
+                    let anchor = this.terminal_group_anchor(terminal_id);
+                    let limit = if this.selected_terminal == Some(anchor)
+                        || this.docked_terminal == Some(anchor)
+                    {
+                        STANDALONE_TERMINAL_MAX_PANES
+                    } else {
+                        RIGHT_PANEL_TERMINAL_MAX_PANES
+                    };
+                    (
+                        this.terminal_group_panes(anchor).len() > 1,
+                        this.terminal_group_panes(anchor).len() >= limit,
+                        this.maximized_terminal_pane == Some(terminal_id),
+                        this.selected_terminal == Some(anchor),
+                    )
+                };
+                let mut items = Vec::new();
+                for (down, label, icon_path) in [
+                    (false, tr!("terminal.split_right"), "icons/split.svg"),
+                    (true, tr!("terminal.split_down"), "icons/split-down.svg"),
+                ] {
+                    let waku = waku.clone();
+                    items.push(
+                        MenuItem::new(label, move |window, cx| {
+                            waku.update(cx, |this, cx| {
+                                let anchor = this.terminal_group_anchor(terminal_id);
+                                let limit = if this.selected_terminal == Some(anchor)
+                                    || this.docked_terminal == Some(anchor)
+                                {
+                                    STANDALONE_TERMINAL_MAX_PANES
+                                } else {
+                                    RIGHT_PANEL_TERMINAL_MAX_PANES
+                                };
+                                if let Some(view) = this.right_panel_terminals.get(&terminal_id) {
+                                    window.focus(&view.read(cx).focus_handle(cx), cx);
+                                }
+                                this.split_terminal_in_direction(anchor, limit, down, window, cx);
+                            })
+                        })
+                        .icon(icon_path)
+                        .disabled(at_cap),
+                    );
+                }
+                let maximize_waku = waku.clone();
+                items.push(
+                    MenuItem::new(
+                        if !grouped && standalone {
+                            tr!("terminal.minimize")
+                        } else if maximized {
+                            tr!("terminal.restore")
+                        } else {
+                            tr!("terminal.maximize")
+                        },
+                        move |window, cx| {
+                            maximize_waku.update(cx, |this, cx| {
+                                let anchor = this.terminal_group_anchor(terminal_id);
+                                if this.selected_terminal != Some(anchor) {
+                                    this.activate_terminal(anchor, true, window, cx);
+                                    if !grouped {
+                                        return;
+                                    }
+                                }
+                                if let Some(view) = this.right_panel_terminals.get(&terminal_id) {
+                                    window.focus(&view.read(cx).focus_handle(cx), cx);
+                                }
+                                this.toggle_terminal_maximize_action(
+                                    &ToggleTerminalMaximize,
+                                    window,
+                                    cx,
+                                );
+                            })
+                        },
+                    )
+                    .icon(if maximized || (!grouped && standalone) {
+                        "icons/minimize.svg"
+                    } else {
+                        "icons/maximize.svg"
+                    }),
+                );
+                if grouped {
+                    items.push(MenuItem::Separator);
+                    let extract_waku = waku.clone();
+                    items.push(
+                        MenuItem::new(tr!("terminal.move_pane_out"), move |window, cx| {
+                            extract_waku.update(cx, |this, cx| {
+                                this.move_terminal_pane_out(terminal_id, window, cx)
+                            })
+                        })
+                        .icon("icons/external-link.svg"),
+                    );
+                    items.push(
+                        MenuItem::new(tr!("terminal.unsplit_group"), move |window, cx| {
+                            waku.update(cx, |this, cx| {
+                                this.unsplit_terminal_group(terminal_id, window, cx)
+                            })
+                        })
+                        .icon("icons/ungroup.svg"),
+                    );
+                }
+                items
+            },
+        )
     }
 
     /// One terminal row in the Terminals group — also what a pinned
@@ -3680,7 +4516,7 @@ impl Waku {
         let row_focus = menu.trigger_focus_handle().clone();
         let keyboard_menu = menu.clone();
         let waku = cx.entity().downgrade();
-        let group_name = SharedString::from(format!("terminal-row-{terminal_id}"));
+        let hovered = self.sidebar_hovered_terminal == Some(terminal_id);
         let close_focus = self
             .sidebar_terminal_close_focuses
             .borrow_mut()
@@ -3709,7 +4545,7 @@ impl Waku {
             .justify_center()
             .cursor_default()
             .opacity(0.0)
-            .group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
+            .when(hovered, |element| element.w(px(20.0)).opacity(1.0))
             .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
             .hover(|style| style.bg(theme.overlay))
             .active(|style| style.bg(theme.overlay_strong))
@@ -3757,7 +4593,7 @@ impl Waku {
             .justify_center()
             .cursor_default()
             .opacity(0.0)
-            .group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
+            .when(hovered, |element| element.w(px(20.0)).opacity(1.0))
             .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
             .hover(|style| style.bg(theme.overlay))
             .active(|style| style.bg(theme.overlay_strong))
@@ -3778,7 +4614,16 @@ impl Waku {
             .id(SharedString::from(format!(
                 "sidebar-terminal-{terminal_id}"
             )))
-            .group(group_name.clone())
+            .debug_selector(|| format!("sidebar-terminal-{terminal_id}"))
+            // Hover changes after layout too, including when another row closes.
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.sidebar_hovered_terminal = Some(terminal_id);
+                } else if this.sidebar_hovered_terminal == Some(terminal_id) {
+                    this.sidebar_hovered_terminal = None;
+                }
+                cx.notify();
+            }))
             .w_full()
             .min_w_0()
             .h(px(SIDEBAR_TERMINAL_CARD_HEIGHT))
@@ -3855,7 +4700,7 @@ impl Waku {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .group_hover(group_name.clone(), |style| style.invisible())
+                                .when(hovered, |element| element.invisible())
                                 .child(status_icon),
                         )
                     })
@@ -3892,7 +4737,7 @@ impl Waku {
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                         let key = event.keystroke.key.as_str();
                         if matches!(key, "enter" | "space") {
-                            this.select_terminal(terminal_id, window, cx);
+                            this.activate_sidebar_terminal(terminal_id, window, cx);
                             cx.stop_propagation();
                         } else if key == "f10" && event.keystroke.modifiers.shift {
                             keyboard_menu.open_context_menu(window, cx);
@@ -3928,7 +4773,7 @@ impl Waku {
                         },
                     ))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.select_terminal(terminal_id, window, cx);
+                        this.activate_sidebar_terminal(terminal_id, window, cx);
                     }))
             });
 
@@ -4153,6 +4998,84 @@ mod tests {
     use super::*;
 
     #[test]
+    fn checkout_navigation_distinguishes_primary_default_and_previous() {
+        use waku_protocol::workspace::RepoWorktree;
+        let entry = |path: &str, branch: &str, is_main| RepoWorktree {
+            path: path.into(),
+            head: String::new(),
+            branch: Some(branch.into()),
+            is_main,
+            dirty_files: None,
+            ahead: None,
+            behind: None,
+            last_commit_at: None,
+        };
+        let entries = vec![
+            entry("/repo", "dev", true),
+            entry("/main checkout", "main", false),
+        ];
+        let mut metadata = crate::git_branch::BranchMetadata {
+            repository: "/feature".into(),
+            current: Some("feature".into()),
+            detached_head: None,
+            default_branch: Some("feature".into()),
+            remote_default: Some("main".into()),
+            origin_url: None,
+            branches: Vec::new(),
+        };
+        assert_eq!(
+            checkout_destination(TerminalCheckoutTarget::Primary, &entries, &metadata, None)
+                .unwrap(),
+            PathBuf::from("/repo")
+        );
+        assert_eq!(
+            checkout_destination(
+                TerminalCheckoutTarget::DefaultBranch,
+                &entries,
+                &metadata,
+                None
+            )
+            .unwrap(),
+            PathBuf::from("/main checkout")
+        );
+        assert_eq!(
+            checkout_destination(
+                TerminalCheckoutTarget::Previous,
+                &entries,
+                &metadata,
+                Some("/old".into())
+            )
+            .unwrap(),
+            PathBuf::from("/old")
+        );
+        assert!(
+            checkout_destination(TerminalCheckoutTarget::Previous, &entries, &metadata, None)
+                .is_err()
+        );
+        metadata.remote_default = Some("trunk".into());
+        assert!(
+            checkout_destination(
+                TerminalCheckoutTarget::DefaultBranch,
+                &entries,
+                &metadata,
+                None
+            )
+            .is_err()
+        );
+        metadata.remote_default = None;
+        // The display fallback to the current feature branch is not a default.
+        assert!(
+            checkout_destination(
+                TerminalCheckoutTarget::DefaultBranch,
+                &entries,
+                &metadata,
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn maximizing_a_standalone_split_keeps_the_group_available_for_restore() {
         let anchor = Uuid::from_u128(1);
         let second = Uuid::from_u128(2);
@@ -4215,6 +5138,39 @@ mod tests {
         assert_eq!(new_terminal_split_target(None, Some(floating), None), None);
     }
 
+    #[test]
+    fn escape_in_the_floating_card_hides_arms_and_passes_through() {
+        // An idle group hides on a single press — no arm stands between
+        // a quiet shell and the sidebar row.
+        assert_eq!(
+            docked_terminal_escape(false, false, false),
+            DockedTerminalEscape::Hide
+        );
+        assert_eq!(
+            docked_terminal_escape(false, true, false),
+            DockedTerminalEscape::Hide
+        );
+        // A busy group's first press only arms — unless it lands on the
+        // busy pane itself, where Escape is real input for the program.
+        assert_eq!(
+            docked_terminal_escape(true, false, false),
+            DockedTerminalEscape::Arm
+        );
+        assert_eq!(
+            docked_terminal_escape(true, false, true),
+            DockedTerminalEscape::ArmPassthrough
+        );
+        // The confirming second press inside the window always hides.
+        assert_eq!(
+            docked_terminal_escape(true, true, false),
+            DockedTerminalEscape::Hide
+        );
+        assert_eq!(
+            docked_terminal_escape(true, true, true),
+            DockedTerminalEscape::Hide
+        );
+    }
+
     fn split_record(id: Uuid) -> TerminalRecord {
         TerminalRecord {
             session: Some(id),
@@ -4226,7 +5182,101 @@ mod tests {
             custom_title: Some(id.to_string()),
             pane_of: None,
             panes: Vec::new(),
+            pane_layout: None,
         }
+    }
+
+    #[test]
+    fn ungrouping_preserves_shell_records_and_remaining_split_geometry() {
+        let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        let mut records = ids
+            .into_iter()
+            .map(|id| (id, split_record(id)))
+            .collect::<HashMap<_, _>>();
+        records.get_mut(&ids[0]).unwrap().panes = ids[1..].to_vec();
+        for id in &ids[1..] {
+            records.get_mut(id).unwrap().pane_of = Some(ids[0]);
+        }
+        records.get_mut(&ids[0]).unwrap().pane_layout = Some(terminal_layout_pair(
+            TerminalPaneLayout::Pane(ids[0]),
+            terminal_layout_pair(
+                TerminalPaneLayout::Pane(ids[1]),
+                TerminalPaneLayout::Pane(ids[2]),
+                true,
+            ),
+            false,
+        ));
+        ungroup_terminal_records(&mut records, ids[0], &[ids[1]]);
+        assert_eq!(terminal_group_ids(&records, ids[0]), [ids[0], ids[2]]);
+        assert_eq!(records[&ids[1]].pane_of, None);
+        assert_eq!(
+            records[&ids[0]].pane_layout,
+            Some(terminal_layout_pair(
+                TerminalPaneLayout::Pane(ids[0]),
+                TerminalPaneLayout::Pane(ids[2]),
+                false
+            ))
+        );
+        ungroup_terminal_records(&mut records, ids[0], &[ids[0], ids[2]]);
+        assert_eq!(records.len(), 3);
+        for id in ids {
+            let record = &records[&id];
+            assert!(
+                record.pane_of.is_none() && record.panes.is_empty() && record.pane_layout.is_none()
+            );
+            assert_eq!(record.session, Some(id));
+            assert_eq!(record.custom_title, Some(id.to_string()));
+            assert_eq!(record.working_directory, Some(PathBuf::from("/tmp")));
+            assert_eq!(record.opened_at, 42);
+        }
+    }
+
+    #[test]
+    fn terminal_split_directions_survive_closing_and_promoting_panes() {
+        let [anchor, right, down, dropped] = [1, 2, 3, 4].map(Uuid::from_u128);
+        let mut layout = TerminalPaneLayout::Pane(anchor);
+        split_terminal_layout(&mut layout, anchor, right, false);
+        split_terminal_layout(&mut layout, right, down, true);
+        assert_eq!(
+            layout,
+            terminal_layout_pair(
+                TerminalPaneLayout::Pane(anchor),
+                terminal_layout_pair(
+                    TerminalPaneLayout::Pane(right),
+                    TerminalPaneLayout::Pane(down),
+                    true
+                ),
+                false,
+            )
+        );
+        // Closing the original anchor promotes its surviving subtree intact.
+        let promoted = terminal_pane_layout(Some(&layout), &[right, down], false).unwrap();
+        assert_eq!(
+            promoted,
+            terminal_layout_pair(
+                TerminalPaneLayout::Pane(right),
+                TerminalPaneLayout::Pane(down),
+                true,
+            )
+        );
+        // Closing a nested pane collapses only that split; new dropped panes
+        // still render once alongside the surviving directional layout.
+        assert_eq!(
+            terminal_pane_layout(Some(&layout), &[anchor, down, dropped], false),
+            Some(terminal_layout_pair(
+                terminal_layout_pair(
+                    TerminalPaneLayout::Pane(anchor),
+                    TerminalPaneLayout::Pane(down),
+                    false
+                ),
+                TerminalPaneLayout::Pane(dropped),
+                false,
+            ))
+        );
+        assert_eq!(
+            terminal_pane_layout(Some(&layout), &[down], false),
+            Some(TerminalPaneLayout::Pane(down))
+        );
     }
 
     #[test]
@@ -4267,9 +5317,27 @@ mod tests {
         join_terminal_groups(&mut records, ids[3], ids[2], 9);
         assert!(!terminal_groups_fit(&records, ids[2], ids[0], 3));
         assert!(!terminal_groups_fit(&records, ids[1], ids[2], 9));
+        let dragged_layout = terminal_layout_pair(
+            TerminalPaneLayout::Pane(ids[2]),
+            TerminalPaneLayout::Pane(ids[3]),
+            true,
+        );
+        records.get_mut(&ids[2]).unwrap().pane_layout = Some(dragged_layout.clone());
         assert_eq!(
             join_terminal_groups(&mut records, ids[2], ids[0], 9),
             ids[2..]
+        );
+        assert_eq!(
+            records[&ids[0]].pane_layout,
+            Some(terminal_layout_pair(
+                terminal_layout_pair(
+                    TerminalPaneLayout::Pane(ids[0]),
+                    TerminalPaneLayout::Pane(ids[1]),
+                    false
+                ),
+                dragged_layout,
+                false,
+            ))
         );
         assert_eq!(terminal_group_ids(&records, ids[0]), ids);
         assert_eq!(records.len(), 4);
@@ -4291,11 +5359,18 @@ mod tests {
                 .expect("legacy terminal record");
         assert_eq!(record.pane_of, None);
         assert!(record.panes.is_empty());
+        assert!(record.pane_layout.is_none());
         record.panes.push(pane);
+        record.pane_layout = Some(terminal_layout_pair(
+            TerminalPaneLayout::Pane(id),
+            TerminalPaneLayout::Pane(pane),
+            true,
+        ));
         let saved = serde_json::to_value(&record).unwrap();
         let restored: PersistedTerminal = serde_json::from_value(saved).unwrap();
         assert_eq!(restored.id, id);
         assert_eq!(restored.panes, vec![pane]);
+        assert_eq!(restored.pane_layout, record.pane_layout);
         record.id = pane;
         record.panes.clear();
         record.pane_of = Some(id);
@@ -4609,6 +5684,7 @@ mod tests {
             custom_title: None,
             pane_of: None,
             panes: Vec::new(),
+            pane_layout: None,
         };
         let mut records = HashMap::new();
         records.insert(ids[0], record(false));
@@ -4641,6 +5717,7 @@ mod tests {
             custom_title: None,
             pane_of,
             panes: Vec::new(),
+            pane_layout: None,
         };
         let mut records = HashMap::new();
         records.insert(ids[0], record(false, None));

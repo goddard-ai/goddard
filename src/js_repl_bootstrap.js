@@ -372,6 +372,30 @@
           value: (arguments_ = {}) => callTool(name, arguments_),
         });
       }
+      if (api.verify_state && !api.wait_for_state) {
+        // Native verification owns the sampling loop. Keep intermediate state,
+        // accessibility values and images out of the model-facing result.
+        api.wait_for_state = async ({ pid, window_id, expect, session, timeout_ms = 2000 }) => {
+          if (!Number.isInteger(timeout_ms) || timeout_ms < 1 || timeout_ms > 10000) {
+            throw new RangeError("Window wait timeout must be 1–10000 ms");
+          }
+          const result = await api.verify_state({
+            pid, window_id, expect, session, timeout_ms,
+            stable_samples: 2, include_screenshot: false,
+          });
+          if (result.isError) throw new Error(result.content?.[0]?.text || "Window verification failed");
+          const state = result.structuredContent;
+          if (!state || !["satisfied", "unsatisfied", "unknown"].includes(state.status)) {
+            throw new Error("Invalid window verification result");
+          }
+          return {
+            verified: state.status === "satisfied" && state.stable === true,
+            status: state.status,
+            samples: state.samples,
+            elapsed_ms: state.elapsed_ms,
+          };
+        };
+      }
       cua = Object.freeze(api);
       Object.defineProperty(globalThis, computerUseRuntimeKey, { value: cua });
     }

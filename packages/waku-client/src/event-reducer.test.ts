@@ -19,6 +19,38 @@ const SUBMISSION = {
   messageId: '20000000-0000-4000-8000-000000000002',
 }
 
+test('Codex completion restores an interrupted message without overwriting the next item', () => {
+  let session = apply(runningSession(), 'turnStarted', null)
+  session = apply(session, 'textItem', { id: 'a', text: 'the file', complete: false })
+  session = apply(session, 'activity', { id: 'tool', title: 'Read file' })
+  session = apply(session, 'textItem', { id: 'a', text: '.', complete: false })
+  session = apply(session, 'textItem', { id: 'b', text: 'next step', complete: false })
+  session = apply(session, 'textItem', { id: 'a', text: 'Checking the file.', complete: true })
+  expect(session.messages.slice(-2).map((m) => [m.content, m.streaming])).toEqual([
+    ['Checking the file.', false],
+    ['next step', true],
+  ])
+})
+
+test('a remote Stop stays interrupted through its settle and the next prompt streams', () => {
+  const stopped = reduceRuntimeEvent(runningSession(), event('turnCancelled', null), clock)
+  expect(stopped.settled).toBe(false)
+  let session = stopped.session
+  expect(session.status).toBe('idle')
+  expect(session.turns.at(-1)).toMatchObject({ status: 'interrupted', interruption: 'you' })
+  expect(session.messages.at(-1)?.notice).toEqual({ type: 'status', kind: 'stopped' })
+  session = apply(session, 'turnStarted', null)
+  session = apply(session, 'textDelta', 'late output')
+  session = apply(session, 'turnFinished', { success: false })
+  expect(session.status).toBe('idle')
+  expect(session.messages.at(-1)?.content).toBe('Stopped')
+  session = apply(session, 'promptSubmitted', SUBMISSION)
+  session = apply(session, 'turnStarted', null)
+  session = apply(session, 'textDelta', 'next answer')
+  expect(session.status).toBe('working')
+  expect(session.messages.at(-1)).toMatchObject({ content: 'next answer', turn_id: SUBMISSION.turnId })
+})
+
 describe('promptSubmitted', () => {
   test('an employee submission preserves its reference checkout in the live projection', () => {
     const origin = { projectRoot: '/employee-project', worktree: '/employee-worktree' }
@@ -156,7 +188,34 @@ describe('promptSubmitted', () => {
       event('autoTitleUpdated', '<project-memory>\nThis project has persistent me'),
       clock,
     )
-    expect(truncated.session.auto_title).toBeNull()
+    expect(truncated.session.auto_title).toBe(session.auto_title)
+  })
+
+  test('provider updates replace prompt placeholders once and preserve generated or explicit titles', () => {
+    const generated = reduceRuntimeEvent(
+      idleSession(), event('autoTitleUpdated', 'Fix image attachment paths'), clock,
+    ).session
+    const inferred = reduceRuntimeEvent(
+      { ...idleSession(), messages: [], turns: [] },
+      event('promptSubmitted', { ...SUBMISSION, message: 'Fix image attachment paths' }),
+      clock,
+    ).session
+    const replacement = reduceRuntimeEvent(
+      inferred, event('autoTitleUpdated', 'Repair attachment rendering'), clock,
+    ).session
+    expect(replacement.auto_title).toBe('Repair attachment rendering')
+    const identical = reduceRuntimeEvent(
+      inferred, event('autoTitleUpdated', inferred.auto_title), clock,
+    ).session
+    expect(identical.auto_title_is_prompt).toBe(false)
+    const explicit = { ...inferred, title: 'My title' }
+    for (const session of [generated, replacement, identical, explicit]) {
+      for (const update of ['Proceed With Current Task', null]) {
+        const result = reduceRuntimeEvent(session, event('autoTitleUpdated', update), clock)
+        expect(result.session.title).toBe(session.title)
+        expect(result.session.auto_title).toBe(session.auto_title)
+      }
+    }
   })
 
   test('a delivered agent prompt drops its chip and carries provenance', () => {

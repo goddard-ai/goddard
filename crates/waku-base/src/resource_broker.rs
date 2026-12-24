@@ -11,9 +11,37 @@ use uuid::Uuid;
 use waku_protocol::boss::AdmissionBlocker;
 use waku_protocol::resources::*;
 
+use crate::request_timing::phase;
+
 #[derive(Default, Deserialize, Serialize)]
 struct Ledger {
     reservations: Vec<Reservation>,
+}
+
+struct LockedLedger {
+    authority: File,
+    ledger: Ledger,
+}
+
+impl Ledger {
+    fn observed_device_owners(&self) -> impl Iterator<Item = Reservation> + '_ {
+        self.reservations
+            .iter()
+            .filter(|row| {
+                row.granted_at.is_some()
+                    && row
+                        .resources
+                        .exclusive
+                        .iter()
+                        .any(|key| key.starts_with("ios:") || key.starts_with("android:"))
+            })
+            .cloned()
+            .map(|mut row| {
+                row.duration_seconds = 0;
+                row.waiting_on = None;
+                row
+            })
+    }
 }
 
 /// The answer to one daemon-owned admission try-grant: the model claim and
@@ -43,6 +71,16 @@ struct Observation {
     errors: Vec<String>,
 }
 
+impl Observation {
+    fn unprobed() -> Self {
+        Self {
+            blind: vec!["ios:".into(), "android:".into()],
+            errors: vec!["device inventory not probed".into()],
+            ..Self::default()
+        }
+    }
+}
+
 /// Exclusive keys that draw on the shared `resident_devices` pool:
 /// mobile simulators/emulators plus named Linux VMs. Other exclusive
 /// names remain plain locks that consume no resident capacity.
@@ -50,19 +88,15 @@ fn resident_device(key: &str) -> bool {
     key.starts_with("ios:") || key.starts_with("android:") || key.starts_with("linux:")
 }
 
-/// Resident classes the host inventory probe can report. A `linux:` VM
-/// is not observable: its residency is bounded by the reservation's own
-/// lifecycle rather than a retained idle-device observation.
-fn probed_device(key: &str) -> bool {
-    key.starts_with("ios:") || key.starts_with("android:")
-}
-
 /// Whether a resident key still proves live capacity after its
 /// reservation ends — the inventory still lists it, or its class's probe
 /// failed so it is conservatively retained.
 fn retained_device(key: &str, observation: &Observation) -> bool {
     observation.devices.iter().any(|device| device == key)
-        || (probed_device(key) && !observation.errors.is_empty())
+        || observation
+            .blind
+            .iter()
+            .any(|class| key.starts_with(class.as_str()))
 }
 
 impl Broker {
@@ -81,38 +115,62 @@ impl Broker {
     }
 
     pub fn operate(&self, task: Uuid, operation: ResourceOperation) -> Result<ResourceStatus> {
+        self.operate_for_turn(task, operation, None)
+    }
+
+    pub fn operate_for_turn(
+        &self,
+        task: Uuid,
+        operation: ResourceOperation,
+        turn_id: Option<Uuid>,
+    ) -> Result<ResourceStatus> {
         #[cfg(not(unix))]
         bail!("resource workload supervision currently requires a Unix host");
+        self.operate_with_inventory_policy(task, operation, turn_id)
+    }
+
+    fn operate_with_inventory_policy(
+        &self,
+        task: Uuid,
+        operation: ResourceOperation,
+        turn_id: Option<Uuid>,
+    ) -> Result<ResourceStatus> {
         // A live observation spawns xcrun+ps probes, so it is reserved for
         // the ops that decide from the device inventory: acquisitions that
         // claim devices get a fresh one, and Status polls share a short
         // cache — a waiter's 500 ms poll must not serialize the authority
         // lock behind probe latency. Every other op reports "not probed":
-        // an errored observation keeps resident-device claims
+        // an unknown observation keeps resident-device claims
         // conservatively and still blocks resident-device grants, which is
         // what `release_admission` already relies on.
-        let claims_devices = match &operation {
-            ResourceOperation::Acquire { resources, .. }
-            | ResourceOperation::Admission { resources, .. } => {
-                !resources.exclusive.is_empty() || resources.resident_devices > 0
-            }
-            _ => false,
-        };
-        if claims_devices {
-            self.with_observation(task, operation, observe)
-        } else if matches!(operation, ResourceOperation::Status { .. }) {
-            self.transaction(task, operation, cached_observation())
+        if operation.needs_fresh_inventory() {
+            self.with_fresh_inventory(task, operation, turn_id, observe)
         } else {
-            self.transaction(
-                task,
-                operation,
-                Observation {
-                    devices: Vec::new(),
-                    blind: vec!["ios:".into(), "android:".into()],
-                    errors: vec!["device inventory not probed".into()],
-                },
-            )
+            let observation = if matches!(operation, ResourceOperation::Status { .. }) {
+                phase("broker.cachedObservation", cached_observation)
+            } else {
+                Observation::unprobed()
+            };
+            self.reconcile(task, operation, None, turn_id, observation)
         }
+    }
+
+    /// Cancel an exact attached reservation on behalf of an authenticated
+    /// human client. The runner remains responsible for stopping its group.
+    #[cfg(unix)]
+    pub fn clear_lock(&self, id: Uuid) -> Result<ResourceStatus> {
+        self.reconcile(
+            Uuid::nil(),
+            ResourceOperation::Status { id: None },
+            Some(id),
+            None,
+            ready_observation(),
+        )
+    }
+
+    #[cfg(not(unix))]
+    pub fn clear_lock(&self, _id: Uuid) -> Result<ResourceStatus> {
+        bail!("resource workload supervision currently requires a Unix host")
     }
 
     fn transaction(
@@ -121,30 +179,102 @@ impl Broker {
         operation: ResourceOperation,
         observation: Observation,
     ) -> Result<ResourceStatus> {
-        self.with_observation(task, operation, || observation)
+        self.reconcile(task, operation, None, None, observation)
     }
 
-    fn with_observation(
+    fn with_fresh_inventory(
         &self,
         task: Uuid,
         operation: ResourceOperation,
-        observe: impl FnOnce() -> Observation,
+        turn_id: Option<Uuid>,
+        mut observe: impl FnMut() -> Observation,
     ) -> Result<ResourceStatus> {
+        // Keep fresh device claims ordered across daemons while the ledger
+        // remains open to other transactions. A cached status, attach, or
+        // release can change which workload owns an observed device.
+        let _inventory = self.lock_file("inventory.lock", "broker.inventoryLock")?;
+        let mut locked = self.lock_ledger()?;
+        for _ in 0..2 {
+            let owners: Vec<_> = locked.ledger.observed_device_owners().collect();
+            drop(locked);
+            let observation = observe();
+            locked = self.lock_ledger()?;
+            if locked.ledger.observed_device_owners().eq(owners) {
+                return self.reconcile_locked(locked, task, operation, None, turn_id, observation);
+            }
+        }
+        // Ownership kept changing. An Acquire can wait for its next status
+        // observation, and an Admission may retry through its normal queue.
+        self.reconcile_locked(
+            locked,
+            task,
+            operation,
+            None,
+            turn_id,
+            Observation::unprobed(),
+        )
+    }
+
+    fn lock_file(&self, name: &str, timing: &'static str) -> Result<File> {
         crate::fs_ext::create_private_dir_all(&self.root)?;
+        let path = self.root.join(name);
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(self.root.join("authority.lock"))?;
-        crate::fs_ext::restrict_to_owner(&self.root.join("authority.lock"))?;
-        lock.lock().context("lock host resource authority")?;
+            .open(&path)?;
+        crate::fs_ext::restrict_to_owner(&path)?;
+        phase(timing, || lock.lock()).with_context(|| format!("lock host resource file {name}"))?;
+        Ok(lock)
+    }
+
+    fn lock_ledger(&self) -> Result<LockedLedger> {
+        let authority = self.lock_file("authority.lock", "broker.authorityLock")?;
         let path = self.root.join("state.json");
-        let mut ledger: Ledger = read_json(&path)?.unwrap_or_default();
+        let ledger = phase("broker.ledgerRead", || read_json(&path))?.unwrap_or_default();
+        Ok(LockedLedger { authority, ledger })
+    }
+
+    fn reconcile(
+        &self,
+        task: Uuid,
+        operation: ResourceOperation,
+        clear_lock: Option<Uuid>,
+        turn_id: Option<Uuid>,
+        observation: Observation,
+    ) -> Result<ResourceStatus> {
+        self.reconcile_locked(
+            self.lock_ledger()?,
+            task,
+            operation,
+            clear_lock,
+            turn_id,
+            observation,
+        )
+    }
+
+    fn reconcile_locked(
+        &self,
+        LockedLedger {
+            authority,
+            mut ledger,
+        }: LockedLedger,
+        task: Uuid,
+        operation: ResourceOperation,
+        clear_lock: Option<Uuid>,
+        turn_id: Option<Uuid>,
+        observation: Observation,
+    ) -> Result<ResourceStatus> {
+        let path = self.root.join("state.json");
         let policy: ResourcePolicy = read_json(&self.root.join("policy.json"))?.unwrap_or_default();
-        let observation = observe();
+        let before_poll = matches!(
+            operation,
+            ResourceOperation::Status { .. } | ResourceOperation::LeaseStatus { .. }
+        )
+        .then(|| ledger.reservations.clone());
         let now = now();
-        // Observation failure retains all previously granted resident claims.
+        // A failed or skipped probe retains only that class's resident claims.
         ledger.reservations.retain_mut(|r| {
             // A reanchored lease answers liveness through its surviving
             // owner, never the transacting daemon. Holder anchors that were
@@ -190,6 +320,29 @@ impl Broker {
             }
             live_work || live_device || (!r.cancelled && !r.released && holder_alive)
         });
+        if let Some(id) = clear_lock {
+            if let Some(r) = ledger.reservations.iter_mut().find(|r| r.id == id) {
+                anyhow::ensure!(
+                    r.granted_at.is_some() && r.admission.is_none() && !r.resources.is_empty(),
+                    "this reservation cannot be cleared as an attached workload"
+                );
+                let pid = r
+                    .workload_pid
+                    .context("this lock has no attached workload to stop")?;
+                if group_alive(pid) {
+                    anyhow::ensure!(
+                        r.workload_started.is_some()
+                            && crate::process_identity::start_time(pid as i32)
+                                == r.workload_started,
+                        "the attached workload identity could not be verified"
+                    );
+                }
+                // The supervising runner observes this cancellation and stops
+                // its own group while the child PID is still fenced by wait().
+                r.cancelled = true;
+                r.released = true;
+            }
+        }
         let request_id;
         let mut borrowed = false;
         let mut denied_blockers = Vec::new();
@@ -222,7 +375,11 @@ impl Broker {
                         let r = ledger
                             .reservations
                             .iter()
-                            .find(|r| r.id == id && r.task == task)
+                            .find(|r| {
+                                r.id == id
+                                    && r.task == task
+                                    && (r.turn_id.is_none() || r.turn_id == turn_id)
+                            })
                             .context("parent reservation is not owned by this task")?;
                         if r.cancelled
                             || r.released
@@ -237,15 +394,35 @@ impl Broker {
                     }
                     None => None,
                 };
-                if let Some(id) = borrows {
+                // A completed command leaves an idle turn claim. Check it out
+                // for this caller so it gets its own supervised process group.
+                let idle = ledger.reservations.iter_mut().find(|r| {
+                    turn_id.is_some()
+                        && r.turn_id == turn_id
+                        && r.task == task
+                        && r.granted_at.is_some()
+                        && !r.cancelled
+                        && !r.released
+                        && r.holder_pid == r.daemon_pid
+                        && borrows.is_none_or(|id| id == r.id)
+                        && subset(&resources, &r.resources)
+                });
+                if let Some(r) = idle {
+                    r.holder_pid = holder_pid;
+                    r.purpose = purpose;
+                    request_id = Some(r.id);
+                } else if let Some(id) = borrows {
                     request_id = Some(id);
                     borrowed = true;
                 } else {
-                    // Explicit acquisitions by a task that already holds resources cannot wait for expansion.
+                    // A turn cannot queue behind its own request. A new turn
+                    // can wait for an earlier turn's cleanup to finish.
                     if ledger.reservations.iter().any(|r| {
                         r.task == task
-                            && r.granted_at.is_some()
+                            && (r.turn_id.is_none() || r.turn_id == turn_id)
+                            && (r.granted_at.is_some() || r.turn_id.is_some())
                             && !r.released
+                            && !r.cancelled
                             && !r.resources.is_empty()
                     }) {
                         bail!(
@@ -261,6 +438,7 @@ impl Broker {
                         resources,
                         holder_pid,
                         daemon_pid: std::process::id(),
+                        turn_id,
                         owner_pid: None,
                         workload_pid: None,
                         workload_started: None,
@@ -316,6 +494,7 @@ impl Broker {
                             resources,
                             holder_pid: std::process::id(),
                             daemon_pid: std::process::id(),
+                            turn_id: None,
                             owner_pid: None,
                             workload_pid: None,
                             workload_started: None,
@@ -341,7 +520,13 @@ impl Broker {
             }
             ResourceOperation::Attach { id, workload_pid } => {
                 let r = owned(&mut ledger, task, id)?;
-                if r.cancelled || r.released || r.granted_at.is_none() || r.workload_pid.is_some() {
+                if r.cancelled
+                    || r.released
+                    || r.granted_at.is_none()
+                    || r.workload_pid.is_some()
+                    || (r.turn_id.is_some()
+                        && (r.turn_id != turn_id || r.holder_pid == r.daemon_pid))
+                {
                     bail!("reservation is not available to attach a workload");
                 }
                 if workload_pid <= 1 || workload_pid > i32::MAX as u32 || !group_alive(workload_pid)
@@ -352,9 +537,29 @@ impl Broker {
                 r.workload_started = crate::process_identity::start_time(workload_pid as i32);
                 request_id = Some(id);
             }
+            ResourceOperation::Finish { id, holder_pid } => {
+                let r = owned(&mut ledger, task, id)?;
+                anyhow::ensure!(
+                    turn_id.is_some()
+                        && r.turn_id == turn_id
+                        && r.holder_pid == holder_pid
+                        && r.granted_at.is_some()
+                        && !r.cancelled
+                        && !r.released,
+                    "reservation is no longer held by this turn and caller"
+                );
+                anyhow::ensure!(
+                    !r.workload_pid.is_some_and(group_alive),
+                    "reservation still has a live workload"
+                );
+                r.workload_pid = None;
+                r.workload_started = None;
+                r.holder_pid = r.daemon_pid;
+                request_id = Some(id);
+            }
             ResourceOperation::Reanchor { id, owner_pid } => {
                 let r = owned(&mut ledger, task, id)?;
-                if r.cancelled || r.released {
+                if r.cancelled || r.released || r.turn_id.is_some() {
                     bail!("reservation is not live");
                 }
                 if owner_pid <= 1
@@ -379,10 +584,18 @@ impl Broker {
                 {
                     bail!("reservation is not owned by this task");
                 }
-                request_id = id;
+                request_id = id.or(clear_lock);
+            }
+            ResourceOperation::LeaseStatus { id } => {
+                let _ = owned(&mut ledger, task, id)?;
+                request_id = Some(id);
             }
         }
         schedule(&mut ledger, &policy, &observation, now);
+        // Polls can grant waiters, prune dead rows, or record orphan
+        // reaping. Persist those changes before replying. Polls that
+        // only refresh elapsed time and wait descriptions need no write.
+        let persist = before_poll.is_none_or(|before| before != ledger.reservations);
         for reservation in &mut ledger.reservations {
             reservation.duration_seconds =
                 now.saturating_sub(reservation.granted_at.unwrap_or(reservation.requested_at));
@@ -415,16 +628,31 @@ impl Broker {
                 });
             ledger.reservations[index].waiting_on = waiting_on;
         }
-        // Rename under a stable separate lock: a killed writer leaves either old or new complete JSON.
-        let temporary = self.root.join("state.next");
-        let bytes = serde_json::to_vec(&ledger)?;
-        fs::write(&temporary, bytes)?;
-        crate::fs_ext::restrict_to_owner(&temporary)?;
-        File::open(&temporary)?.sync_all()?;
-        fs::rename(&temporary, &path)?;
-        File::open(&self.root)?.sync_all()?;
-        drop(lock);
+        if persist {
+            // Rename under a stable separate lock: a killed writer leaves either old or new complete JSON.
+            phase("broker.ledgerFlush", || -> Result<()> {
+                let temporary = self.root.join("state.next");
+                let bytes = serde_json::to_vec(&ledger)?;
+                fs::write(&temporary, bytes)?;
+                crate::fs_ext::restrict_to_owner(&temporary)?;
+                // FlushFileBuffers needs GENERIC_WRITE on Windows.
+                OpenOptions::new()
+                    .write(true)
+                    .open(&temporary)?
+                    .sync_all()?;
+                fs::rename(&temporary, &path)?;
+                Ok(())
+            })?;
+        }
+        // Even an unchanged poll can be the first reader after a writer
+        // died between rename and directory sync. Make that rename
+        // durable before returning the state to a caller.
+        phase("broker.ledgerDirectorySync", || {
+            crate::fs_ext::sync_dir(&self.root)
+        })?;
+        drop(authority);
         Ok(ResourceStatus {
+            lease_status_supported: true,
             policy,
             reservations: ledger.reservations,
             external_devices,
@@ -466,9 +694,14 @@ impl Broker {
         let bytes = serde_json::to_vec(policy)?;
         fs::write(&temporary, bytes)?;
         crate::fs_ext::restrict_to_owner(&temporary)?;
-        File::open(&temporary)?.sync_all()?;
+        // FlushFileBuffers needs GENERIC_WRITE on Windows — a read-only
+        // File::open fails there with access denied.
+        OpenOptions::new()
+            .write(true)
+            .open(&temporary)?
+            .sync_all()?;
         fs::rename(&temporary, &path)?;
-        File::open(&self.root)?.sync_all()?;
+        crate::fs_ext::sync_dir(&self.root)?;
         drop(lock);
         Ok(())
     }
@@ -486,15 +719,7 @@ impl Broker {
         purpose: String,
         claim: AdmissionClaim,
     ) -> Result<AdmissionAttempt> {
-        // Device claims need the real inventory — an empty observation
-        // would hide user-owned devices and over-grant. Model-only and
-        // counted-pool tickets never consult it.
-        let observe = if resources.exclusive.is_empty() && resources.resident_devices == 0 {
-            Observation::default
-        } else {
-            observe
-        };
-        let status = self.with_observation(
+        let status = self.operate_with_inventory_policy(
             task,
             ResourceOperation::Admission {
                 id,
@@ -502,7 +727,7 @@ impl Broker {
                 purpose,
                 claim,
             },
-            observe,
+            None,
         )?;
         let granted = status
             .reservations
@@ -522,32 +747,22 @@ impl Broker {
         let _ = self.transaction(
             task,
             ResourceOperation::Release { id },
-            Observation {
-                devices: vec![],
-                blind: vec!["ios:".into(), "android:".into()],
-                errors: vec!["admission release".into()],
-            },
+            Observation::unprobed(),
         );
     }
 
-    /// Cancel exact request IDs captured at runtime exit. A new runtime of the
-    /// same task cannot be affected by this delayed worker.
-    pub fn cancel_owned_async(task: Uuid, ids: Vec<Uuid>) {
+    /// Cancel exact requests captured when a turn or runtime ended, so a
+    /// later turn of the same task is unaffected by this delayed worker.
+    pub fn cancel_owned_async(self, task: Uuid, ids: Vec<Uuid>) {
         let _ = std::thread::Builder::new()
             .name("resource-owner-exit".into())
             .spawn(move || {
-                if let Ok(broker) = Self::host() {
-                    for id in ids {
-                        let _ = broker.transaction(
-                            task,
-                            ResourceOperation::Cancel { id },
-                            Observation {
-                                devices: vec![],
-                                blind: vec!["ios:".into(), "android:".into()],
-                                errors: vec!["lifecycle cleanup".into()],
-                            },
-                        );
-                    }
+                for id in ids {
+                    let _ = self.transaction(
+                        task,
+                        ResourceOperation::Cancel { id },
+                        Observation::unprobed(),
+                    );
                 }
             });
     }
@@ -694,7 +909,16 @@ fn admission_blockers(
         blockers.push(AdmissionBlocker::HostResources {
             detail: "host capacity is occupied".into(),
         });
-    } else if !claim.skip_wait_order && starves_earlier_waiter(request, ledger) {
+    } else if !claim.skip_wait_order
+        && blocked(
+            request,
+            ledger,
+            policy,
+            observation,
+            Some(task),
+            ledger.reservations.len(),
+        )
+    {
         blockers.push(AdmissionBlocker::HostResources {
             detail: "an earlier resource request is waiting for the same capacity".into(),
         });
@@ -759,16 +983,6 @@ fn claimable_while_waiting(
     claimable
 }
 
-/// Whether granting `request` now would leapfrog a parked `Acquire` that
-/// needs the same capacity. A pending request counts as sharing when it
-/// names an identical exclusive key or draws on the same counted pool.
-fn starves_earlier_waiter(request: &ResourceSet, ledger: &Ledger) -> bool {
-    ledger
-        .reservations
-        .iter()
-        .filter(|r| r.granted_at.is_none() && !r.cancelled && !r.released)
-        .any(|waiting| shares_capacity(&waiting.resources, request))
-}
 fn schedule(ledger: &mut Ledger, policy: &ResourcePolicy, observation: &Observation, now: u64) {
     for index in 0..ledger.reservations.len() {
         let r = &ledger.reservations[index];
@@ -1070,13 +1284,14 @@ fn probe(program: &str, args: &[&str]) -> Result<Vec<u8>> {
 /// Status pollers share one fresh-enough probe per process — the cache is
 /// evaluated before the authority lock, so waiting callers cannot queue
 /// xcrun+ps subprocesses inside it.
+const OBSERVATION_TTL: Duration = Duration::from_secs(2);
+static OBSERVATION_CACHE: parking_lot::Mutex<Option<(Instant, Observation)>> =
+    parking_lot::Mutex::new(None);
+
 fn cached_observation() -> Observation {
-    const TTL: Duration = Duration::from_secs(2);
-    static CACHE: parking_lot::Mutex<Option<(Instant, Observation)>> =
-        parking_lot::Mutex::new(None);
-    let mut cache = CACHE.lock();
+    let mut cache = OBSERVATION_CACHE.lock();
     if let Some((probed_at, observation)) = cache.as_ref()
-        && probed_at.elapsed() < TTL
+        && probed_at.elapsed() < OBSERVATION_TTL
     {
         return observation.clone();
     }
@@ -1085,7 +1300,21 @@ fn cached_observation() -> Observation {
     observation
 }
 
+fn ready_observation() -> Observation {
+    OBSERVATION_CACHE
+        .try_lock()
+        .and_then(|cache| {
+            let (probed_at, observation) = cache.as_ref()?;
+            (probed_at.elapsed() < OBSERVATION_TTL).then(|| observation.clone())
+        })
+        .unwrap_or_else(Observation::unprobed)
+}
+
 fn observe() -> Observation {
+    phase("broker.deviceProbe", observe_devices)
+}
+
+fn observe_devices() -> Observation {
     let mut observation = Observation::default();
     #[cfg(target_os = "macos")]
     if Path::new("/usr/bin/xcrun").exists() {
@@ -1264,6 +1493,8 @@ mod tests {
         }
     }
 
+    // operate() is the supervised-workload entry point and is Unix-only.
+    #[cfg(unix)]
     #[test]
     fn operate_probes_devices_only_for_status_and_device_claims() {
         let h = Harness::new();
@@ -1272,6 +1503,12 @@ mod tests {
         // they report "not probed" instead of a live inventory.
         let status = h.broker.operate(task, acquisition(build(), None)).unwrap();
         assert_eq!(status.observation_errors, ["device inventory not probed"]);
+        let lease = ResourceOperation::LeaseStatus { id: id(&status) };
+        let supervised = h.broker.operate(task, lease.clone()).unwrap();
+        assert!(supervised.lease_status_supported);
+        assert!(granted(&supervised, id(&status)));
+        assert_eq!(supervised.observation_errors, ["device inventory not probed"]);
+        assert!(h.broker.operate(Uuid::new_v4(), lease).is_err());
         let status = h
             .broker
             .operate(task, ResourceOperation::Release { id: id(&status) })
@@ -1289,6 +1526,322 @@ mod tests {
                 .iter()
                 .any(|error| error == "device inventory not probed")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fresh_inventory_leaves_authority_open_and_retries_after_device_ownership_changes() {
+        let h = Harness::new();
+        let owner = Uuid::new_v4();
+        let device = id(&h.acquire(owner, ios()));
+        let build_task = Uuid::new_v4();
+        let build_id = id(&h.acquire(build_task, build()));
+        let waiter = Uuid::new_v4();
+        let (entered, entered_rx) = std::sync::mpsc::channel();
+        let (resume, resume_rx) = std::sync::mpsc::channel();
+        let (completed, completed_rx) = std::sync::mpsc::channel();
+
+        std::thread::scope(|scope| {
+            let broker = &h.broker;
+            let probe = scope.spawn(move || {
+                let mut calls = 0;
+                let status = broker
+                    .with_fresh_inventory(waiter, acquisition(ios(), None), None, || {
+                        calls += 1;
+                        if calls == 1 {
+                            entered.send(()).unwrap();
+                            resume_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                            // This sample predates cancellation and must not
+                            // retire the device that the next sample sees.
+                            Observation::default()
+                        } else {
+                            Observation {
+                                devices: ios().exclusive,
+                                ..Observation::default()
+                            }
+                        }
+                    })
+                    .unwrap();
+                (status, calls)
+            });
+            entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            let control = scope.spawn(move || {
+                let lease = broker
+                    .operate(build_task, ResourceOperation::LeaseStatus { id: build_id })
+                    .unwrap();
+                let cancelled = broker
+                    .operate(owner, ResourceOperation::Cancel { id: device })
+                    .unwrap();
+                completed.send((lease, cancelled)).unwrap();
+            });
+            let controls = completed_rx.recv_timeout(Duration::from_secs(2));
+            resume.send(()).unwrap();
+            let (lease, cancelled) = controls.expect("control requests waited for inventory");
+            assert!(granted(&lease, build_id));
+            assert!(
+                cancelled
+                    .reservations
+                    .iter()
+                    .any(|r| r.id == device && r.cancelled)
+            );
+            control.join().unwrap();
+            let (status, calls) = probe.join().unwrap();
+            assert_eq!(calls, 2);
+            assert!(!granted(&status, id(&status)));
+            assert!(status.reservations.iter().any(|r| r.id == device));
+        });
+    }
+
+    #[test]
+    fn status_refreshes_diagnostics_without_writing_and_persists_grants() {
+        let h = Harness::new();
+        let task = Uuid::new_v4();
+        let resources = ios();
+        let external = Observation {
+            devices: resources.exclusive.clone(),
+            ..Default::default()
+        };
+        let pending = h
+            .broker
+            .transaction(task, acquisition(resources, None), external.clone())
+            .unwrap();
+        let id = id(&pending);
+        assert!(!granted(&pending, id));
+
+        let path = h.broker.root.join("state.json");
+        h.mutate(|ledger| {
+            ledger.reservations[0].duration_seconds = u64::MAX;
+            ledger.reservations[0].waiting_on = None;
+        });
+        let unchanged = fs::read(&path).unwrap();
+        let status = h
+            .broker
+            .transaction(task, ResourceOperation::Status { id: Some(id) }, external)
+            .unwrap();
+        assert!(!granted(&status, id));
+        assert_ne!(status.reservations[0].duration_seconds, u64::MAX);
+        assert!(status.reservations[0].waiting_on.is_some());
+        assert_eq!(fs::read(&path).unwrap(), unchanged);
+
+        let status = h.op(task, ResourceOperation::Status { id: Some(id) });
+        assert!(granted(&status, id));
+        let persisted: Ledger = read_json(&path).unwrap().unwrap();
+        assert_eq!(persisted.reservations, status.reservations);
+    }
+
+    #[test]
+    fn failed_inventory_retains_only_its_own_device_class() {
+        for (stopped, unknown, blind) in
+            [(ios(), android(), "android:"), (android(), ios(), "ios:")]
+        {
+            let h = Harness::new();
+            h.broker
+                .set_policy(&ResourcePolicy {
+                    resident_devices: 2,
+                    ..Default::default()
+                })
+                .unwrap();
+            let a = Uuid::new_v4();
+            let b = Uuid::new_v4();
+            let stopped_id = id(&h.acquire(a, stopped.clone()));
+            let unknown_id = id(&h.acquire(b, unknown));
+            for (owner, id) in [(a, stopped_id), (b, unknown_id)] {
+                h.broker
+                    .transaction(
+                        owner,
+                        ResourceOperation::Release { id },
+                        Observation::unprobed(),
+                    )
+                    .unwrap();
+            }
+            let observation = || Observation {
+                devices: vec![],
+                blind: vec![blind.into()],
+                errors: vec!["one device inventory unavailable".into()],
+            };
+            let next = h
+                .broker
+                .transaction(Uuid::new_v4(), acquisition(stopped, None), observation())
+                .unwrap();
+            assert!(granted(&next, id(&next)));
+            assert!(next.reservations.iter().all(|r| r.id != stopped_id));
+            assert!(next.reservations.iter().any(|r| r.id == unknown_id));
+
+            // A later successful inventory also releases the unknown claim.
+            let recovered = h.op(a, ResourceOperation::Status { id: None });
+            assert!(recovered.reservations.iter().all(|r| r.id != unknown_id));
+        }
+    }
+
+    #[test]
+    fn unprobed_admissions_preserve_device_ownership_and_waiters() {
+        for resources in [ResourceSet::default(), build()] {
+            let h = Harness::new();
+            h.broker
+                .set_policy(&ResourcePolicy {
+                    resident_devices: 2,
+                    ..Default::default()
+                })
+                .unwrap();
+            let owner = Uuid::new_v4();
+            let retained = id(&h.acquire(owner, ios()));
+            h.broker.release_admission(owner, retained);
+            let waiter = Uuid::new_v4();
+            let queued = h
+                .broker
+                .transaction(
+                    waiter,
+                    acquisition(android(), None),
+                    Observation {
+                        devices: [ios().exclusive, android().exclusive].concat(),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let queued_id = id(&queued);
+            assert!(!granted(&queued, queued_id));
+            let admission = h
+                .broker
+                .try_admission(
+                    Uuid::new_v4(),
+                    Uuid::new_v4(),
+                    resources,
+                    "device-free admission".into(),
+                    AdmissionClaim {
+                        daemon: Uuid::new_v4(),
+                        provider: "codex".into(),
+                        model: "test".into(),
+                        live_limit: 1,
+                        hard_cap: 1,
+                        allow_burst: false,
+                        skip_wait_order: false,
+                    },
+                )
+                .unwrap();
+            assert!(admission.granted);
+            assert!(
+                admission
+                    .status
+                    .reservations
+                    .iter()
+                    .any(|r| r.id == retained)
+            );
+            assert!(!granted(&admission.status, queued_id));
+
+            // Only an actual observation that both devices stopped can
+            // release the retained device and grant the parked request.
+            let stopped = h.op(waiter, ResourceOperation::Status { id: None });
+            assert!(stopped.reservations.iter().all(|r| r.id != retained));
+            assert!(granted(&stopped, queued_id));
+        }
+    }
+
+    #[test]
+    fn cancelled_device_claim_does_not_block_its_tasks_next_build() {
+        let h = Harness::new();
+        let task = Uuid::new_v4();
+        let first = id(&h.acquire(
+            task,
+            ResourceSet {
+                native_builds: 1,
+                ..ios()
+            },
+        ));
+        h.mutate(|ledger| ledger.reservations[0].holder_pid = i32::MAX as u32);
+        let observation = || Observation {
+            devices: ios().exclusive,
+            ..Default::default()
+        };
+        let next = h
+            .broker
+            .transaction(task, acquisition(build(), None), observation())
+            .unwrap();
+        assert!(granted(&next, id(&next)));
+        let retained = next.reservations.iter().find(|r| r.id == first).unwrap();
+        assert!(retained.cancelled);
+        assert_eq!(retained.resources, ios());
+
+        // The old device still consumes capacity, even though it no
+        // longer prevents this task from acquiring unrelated resources.
+        let device = h
+            .broker
+            .transaction(Uuid::new_v4(), acquisition(ios(), None), observation())
+            .unwrap();
+        assert!(!granted(&device, id(&device)));
+    }
+
+    #[test]
+    fn admission_uses_spare_capacity_without_starving_a_device_waiter() {
+        let h = Harness::new();
+        h.broker
+            .set_policy(&ResourcePolicy {
+                native_builds: 3,
+                ..Default::default()
+            })
+            .unwrap();
+        let waiter = Uuid::new_v4();
+        let head = h
+            .broker
+            .transaction(
+                waiter,
+                acquisition(
+                    ResourceSet {
+                        native_builds: 1,
+                        ..ios()
+                    },
+                    None,
+                ),
+                Observation {
+                    devices: ios().exclusive,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let head_id = id(&head);
+        assert!(!granted(&head, head_id));
+        let claim = || AdmissionClaim {
+            daemon: Uuid::new_v4(),
+            provider: "codex".into(),
+            model: "test".into(),
+            live_limit: 1,
+            hard_cap: 1,
+            allow_burst: false,
+            skip_wait_order: false,
+        };
+        let spare = h
+            .broker
+            .try_admission(
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                ResourceSet {
+                    native_builds: 2,
+                    ..Default::default()
+                },
+                "use spare builds".into(),
+                claim(),
+            )
+            .unwrap();
+        assert!(spare.granted);
+        assert!(!granted(&spare.status, head_id));
+        let last_slot = h
+            .broker
+            .try_admission(
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                build(),
+                "must leave capacity for the head".into(),
+                claim(),
+            )
+            .unwrap();
+        assert!(!last_slot.granted);
+        assert!(last_slot.blockers.iter().any(|blocker| matches!(
+            blocker,
+            AdmissionBlocker::HostResources { detail } if detail.contains("earlier resource request")
+        )));
+        assert!(granted(
+            &h.op(waiter, ResourceOperation::Status { id: None }),
+            head_id,
+        ));
     }
 
     #[test]
@@ -1622,6 +2175,57 @@ mod tests {
             &h.op(b, ResourceOperation::Status { id: None }),
             id(&second)
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clear_lock_fences_workload_identity_and_preserves_queue_handoff() {
+        let h = Harness::new();
+        let owner = Uuid::new_v4();
+        let waiter = Uuid::new_v4();
+        let first = id(&h.acquire(owner, build()));
+        let mut workload = Workload::start();
+        let attached = h.op(
+            owner,
+            ResourceOperation::Attach {
+                id: first,
+                workload_pid: workload.0.id(),
+            },
+        );
+        let stamp = attached
+            .reservations
+            .iter()
+            .find(|row| row.id == first)
+            .unwrap()
+            .workload_started
+            .expect("workload identity");
+        let second = id(&h.acquire(waiter, build()));
+        let clear = || {
+            h.broker.reconcile(
+                Uuid::nil(),
+                ResourceOperation::Status { id: None },
+                Some(first),
+                None,
+                Observation::default(),
+            )
+        };
+
+        h.mutate(|ledger| ledger.reservations[0].workload_started = Some(stamp.wrapping_add(1)));
+        assert!(clear().is_err());
+        assert!(workload.0.try_wait().unwrap().is_none());
+
+        h.mutate(|ledger| ledger.reservations[0].workload_started = Some(stamp));
+        let stopping = clear().unwrap();
+        assert!(!granted(&stopping, second));
+        assert!(
+            stopping
+                .reservations
+                .iter()
+                .any(|row| row.id == first && row.cancelled)
+        );
+        assert!(workload.0.try_wait().unwrap().is_none());
+        workload.stop();
+        assert!(granted(&clear().unwrap(), second));
     }
 
     #[test]
@@ -2141,10 +2745,7 @@ mod tests {
             "a force claim leapfrogs the waiter: {:?}",
             forced.blockers
         );
-        let status = h
-            .broker
-            .operate(Uuid::new_v4(), ResourceOperation::Status { id: None })
-            .unwrap();
+        let status = h.op(Uuid::new_v4(), ResourceOperation::Status { id: None });
         let parked = status
             .reservations
             .iter()

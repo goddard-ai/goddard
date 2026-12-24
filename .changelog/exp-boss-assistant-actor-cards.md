@@ -1,0 +1,1 @@
+- Boss delegates questions to Assistants and outcome work to Actors. Answers, decisions, handoffs, and completed outcomes appear in the transcript as they happen.

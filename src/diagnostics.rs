@@ -8,6 +8,7 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// One feed row — the normalized shape every source maps into. `detail` is
 /// the raw record pretty-printed: what a row's Copy puts on the clipboard
@@ -67,7 +68,7 @@ fn errors_log_path() -> Option<PathBuf> {
 
 /// The folder the Diagnostics page's reveal button opens — home of
 /// `errors.jsonl`, `daemon-recovery.jsonl`, `daemon-stderr.jsonl`, and
-/// `sidebar-checkout-scans.jsonl`. `daemon-panics.jsonl` and
+/// the sidebar timing logs. `daemon-panics.jsonl` and
 /// `daemon-stats.jsonl` live in the daemon's own data directory instead.
 pub(crate) fn logs_directory() -> Option<PathBuf> {
     Some(dirs::home_dir()?.join(".goddard"))
@@ -88,6 +89,9 @@ pub(crate) struct SidebarCheckoutScanMetrics {
     pub(crate) timeout_count: usize,
     pub(crate) request_total_ms: u64,
     pub(crate) request_max_ms: u64,
+    pub(crate) cached_count: usize,
+    pub(crate) deferred_count: usize,
+    pub(crate) retry_count: usize,
 }
 
 /// Keep a bounded, path-free record of each completed sidebar checkout scan.
@@ -115,7 +119,30 @@ pub(crate) fn record_sidebar_checkout_scan(metrics: SidebarCheckoutScanMetrics) 
         "timeouts": metrics.timeout_count,
         "requestTotalMs": metrics.request_total_ms,
         "requestMaxMs": metrics.request_max_ms,
+        "cached": metrics.cached_count,
+        "deferred": metrics.deferred_count,
+        "retries": metrics.retry_count,
     });
+    let _ = append_capped_line(&path, &record.to_string());
+}
+
+/// First hover-reveal paint timings. The paint callback hands off numeric
+/// values so opening the sidebar never waits for its own diagnostics.
+pub(crate) fn record_sidebar_peek_frame(at: SystemTime, wait: Duration, paint: Duration) {
+    static LOG_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let Some(path) = logs_directory().map(|directory| directory.join("sidebar-peek-frames.jsonl"))
+    else {
+        return;
+    };
+    let record = serde_json::json!({
+        "atUnixMs": at.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
+        "app": app_build(),
+        "event": "sidebarPeekFirstPaint",
+        "waitMs": wait.as_secs_f64() * 1000.0,
+        "renderToPaintMs": paint.as_secs_f64() * 1000.0,
+        "totalMs": (wait + paint).as_secs_f64() * 1000.0,
+    });
+    let _guard = LOG_LOCK.lock();
     let _ = append_capped_line(&path, &record.to_string());
 }
 

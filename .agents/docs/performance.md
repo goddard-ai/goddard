@@ -36,3 +36,45 @@
   pump, the pulse clock (`crates/waku-ui/src/ui/motion.rs`), veils, overlay scrollbars, pane
   caching, or anything else a streaming frame reaches; it also records the
   counter-based measurement playbook that actually finds regressions.
+
+## Daemon request timing
+
+Read `requestPools` in the daemon's `daemon-stats.jsonl` to investigate slow
+requests from normal use. Samples are written about once a minute. Look at
+`workers`, `queued`, and `oldestWaitingMs` to identify a saturated pool. The
+oldest wait includes requests still trying to enter the execution queue.
+Optional pools report zero workers until their first submission starts them.
+The first submission's admission time includes worker startup.
+
+- `active` lists requests holding workers, with the current phase and elapsed
+  time when a phase is instrumented.
+- `recentSlow` keeps up to 16 records per pool for admission failures, panics,
+  and requests taking at least 250 ms. `admissionMs` measures time to queue
+  entry, `queueMs` measures time to worker pickup, and `workerMs` measures time
+  holding the worker. Correlate records across samples with boot, pool, and
+  sequence. Nested phase times can overlap.
+- Resource operations have their own labels, such as `agentResources:status`.
+  Broker timers cover authority lock wait, device observation, ledger reads,
+  and durable writes. Settings and task-view timers expose their lock waits and
+  persistence or hydration phases.
+
+The timing records contain operation names, times, and outcome codes. They
+carry no request payloads or error text. A `probeDeferred` sample has fresh
+request counters alongside older memory and session data when a daemon lock
+was busy.
+
+## Transcript persistence
+
+When tool detail, arguments, and output total at least 64 KiB, the daemon
+stores those fields only in `transcript_payloads` for sessions with unique
+activity IDs and valid anchors. `session_details.tool_text_fields` records
+how many fields hydration must restore. Inline rows from older versions are
+accepted and change layout on the next eligible save. The detail document,
+payloads, transcript index, and stable-runtime replay cursor commit together.
+Archive pruning clears the count and removes the payloads in one transaction.
+
+The writer compares tool text bytes before reusing a fingerprint for these
+rows. It can reuse an exact comparison from preparation only while the
+snapshot still matches the committed writer state. Otherwise SQLite compares
+the stored bytes. A daemon built before migration 0039 cannot hydrate the
+new layout, so use a pre-migration database copy when testing a downgrade.

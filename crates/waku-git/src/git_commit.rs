@@ -6,15 +6,15 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{ExitStatus, Stdio};
+use std::process::ExitStatus;
 use std::sync::{Mutex, OnceLock};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, anyhow, bail};
 use uuid::Uuid;
+
+use crate::process::CaptureError;
 
 pub use waku_base::ansi::strip_ansi;
 pub use waku_protocol::git::{
@@ -26,7 +26,6 @@ use waku_protocol::model::ProviderKind;
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 const CHECKOUT_STATUS_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const AGENT_TIMEOUT: Duration = Duration::from_secs(180);
-const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(40);
 const MAX_DIFF_BYTES: usize = 96 * 1024;
 const MAX_STDOUT_BYTES: usize = 1024 * 1024;
 const MAX_STDERR_BYTES: usize = 256 * 1024;
@@ -120,6 +119,15 @@ pub fn inspect(cwd: &Path) -> anyhow::Result<Snapshot> {
 /// base branch; [`checkout_only_subjects`] uses it to excuse commits whose
 /// patch already landed there under a rewritten SHA.
 pub fn checkout_status(cwd: &Path, base: Option<&str>) -> anyhow::Result<Option<CheckoutStatus>> {
+    checkout_status_with_history(cwd, |_| Ok(checkout_only_subjects(cwd, base)?.len() as u64))
+}
+
+/// Inspect the working tree afresh while letting the daemon reuse a verified
+/// history count. The callback shares this request's Git deadline.
+pub fn checkout_status_with_history(
+    cwd: &Path,
+    history: impl FnOnce(Instant) -> anyhow::Result<u64>,
+) -> anyhow::Result<Option<CheckoutStatus>> {
     let deadline = Instant::now() + CHECKOUT_STATUS_TIMEOUT;
     let previous = GIT_DEADLINE.with(|current| {
         let effective = current
@@ -129,45 +137,107 @@ pub fn checkout_status(cwd: &Path, base: Option<&str>) -> anyhow::Result<Option<
     });
     let _reset = GitDeadlineReset(previous);
 
-    if !git_optional_stdout(cwd, &["rev-parse", "--is-inside-work-tree"])?
-        .is_some_and(|answer| answer == "true")
-    {
+    if !is_checkout(cwd)? {
         return Ok(None);
     }
-    let status = git_stdout(cwd, &["status", "--porcelain=v1", "--untracked-files=all"])?;
-    let unpushed_commits = checkout_only_subjects(cwd, base)?.len() as u64;
+    // Only existence matters for this badge; collapsed untracked directories
+    // avoid enumerating every generated file just to answer a boolean.
+    let status = git_stdout(
+        cwd,
+        &["status", "--porcelain=v1", "--untracked-files=normal"],
+    )?;
+    let unpushed_commits = history(GIT_DEADLINE.with(|current| current.get().unwrap()))?;
     Ok(Some(CheckoutStatus {
         uncommitted_changes: !status.is_empty(),
         unpushed_commits,
     }))
 }
 
+fn is_checkout(cwd: &Path) -> anyhow::Result<bool> {
+    match fs::metadata(cwd) {
+        Ok(metadata) if !metadata.is_dir() => return Ok(false),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).context("could not inspect checkout directory"),
+    }
+    let output = git_capture(cwd, &["rev-parse", "--is-inside-work-tree"])?;
+    if output.status.success() {
+        return Ok(output.stdout.trim_ascii() == b"true");
+    }
+    // Exit 128 also means corruption, unsafe ownership, and permission errors.
+    // Only the ordinary repository-discovery miss may clear a cached badge.
+    if output.status.code() == Some(128)
+        && String::from_utf8_lossy(&output.stderr)
+            .starts_with("fatal: not a git repository (or any")
+    {
+        for ancestor in cwd.ancestors() {
+            match fs::symlink_metadata(ancestor.join(".git")) {
+                Ok(_) => bail!("Git command failed: {}", command_error(&output)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error).context("could not inspect repository marker"),
+            }
+        }
+        return Ok(false);
+    }
+    bail!("Git command failed: {}", command_error(&output))
+}
+
 /// What archiving a checkout would stash: every dirty working-tree file and
 /// the subjects of commits on HEAD no other ref has. `Ok(None)` outside a
-/// work tree. `base` is the worktree's recorded base branch.
+/// work tree. A deleted directory has an empty preview: there is nothing
+/// left to preserve. `base` is the worktree's recorded base branch.
 pub fn archive_preview(cwd: &Path, base: Option<&str>) -> anyhow::Result<Option<ArchivePreview>> {
+    inspect_archive(cwd, base, false)
+}
+
+/// Check whether both archive preview lists would be empty. A dirty checkout
+/// needs preserving regardless of what its commit history contains.
+pub fn archive_eligibility(cwd: &Path, base: Option<&str>) -> anyhow::Result<Option<ArchivePreview>> {
+    inspect_archive(cwd, base, true)
+}
+
+fn inspect_archive(
+    cwd: &Path,
+    base: Option<&str>,
+    eligibility_only: bool,
+) -> anyhow::Result<Option<ArchivePreview>> {
+    if !cwd
+        .try_exists()
+        .context("could not inspect archive directory")?
+    {
+        return Ok(Some(ArchivePreview::default()));
+    }
     if !git_optional_stdout(cwd, &["rev-parse", "--is-inside-work-tree"])?
         .is_some_and(|answer| answer == "true")
     {
         return Ok(None);
     }
-    let files = git_stdout(cwd, &["status", "--porcelain=v1", "--untracked-files=all"])?
-        .lines()
-        .filter_map(|line| {
-            // Porcelain v1 is "XY <path>"; renames append " -> <original>",
-            // which stays part of the shown path.
-            let (status, path) = line.split_at_checked(3)?;
-            Some(StatusEntry {
-                status: status.trim().to_owned(),
-                path: path.to_owned(),
-            })
+    let untracked = if eligibility_only {
+        "--untracked-files=normal"
+    } else {
+        "--untracked-files=all"
+    };
+    let status = git_stdout(cwd, &["status", "--porcelain=v1", untracked])?;
+    let mut files = status.lines().filter_map(|line| {
+        // Porcelain v1 is "XY <path>"; renames append " -> <original>",
+        // which stays part of the shown path.
+        let (status, path) = line.split_at_checked(3)?;
+        Some(StatusEntry {
+            status: status.trim().to_owned(),
+            path: path.to_owned(),
         })
-        .collect();
+    });
+    if eligibility_only && let Some(file) = files.next() {
+        return Ok(Some(ArchivePreview {
+            files: vec![file],
+            unpushed_commits: Vec::new(),
+        }));
+    }
     // Match `checkout_status`: commits only this checkout holds, and none at
     // all when the repository has no remote to push to.
     let unpushed_commits = checkout_only_subjects(cwd, base)?;
     Ok(Some(ArchivePreview {
-        files,
+        files: files.collect(),
         unpushed_commits,
     }))
 }
@@ -183,35 +253,131 @@ pub fn archive_preview(cwd: &Path, base: Option<&str>) -> anyhow::Result<Option<
 /// from no ref and every one of its commits would be listed. `git cherry`
 /// against the resolved base marks each such commit `-` — its patch already
 /// landed under a new SHA — and those are dropped.
-fn checkout_only_subjects(cwd: &Path, base: Option<&str>) -> anyhow::Result<Vec<String>> {
-    if git_stdout(cwd, &["remote"])?.is_empty() {
+pub(crate) fn checkout_only_subjects(
+    cwd: &Path,
+    base: Option<&str>,
+) -> anyhow::Result<Vec<String>> {
+    if complete_git_stdout(cwd, &["remote"])?.is_empty()
+        || complete_git_optional_stdout(cwd, &["rev-parse", "--verify", "--quiet", "HEAD"])?
+            .is_none()
+    {
         return Ok(Vec::new());
     }
-    let mut args = vec!["log", "--format=%H%x00%s", "HEAD", "--not"];
-    let exclude = git_optional_stdout(cwd, &["symbolic-ref", "-q", "--short", "HEAD"])?
+    checkout_only_subjects_at(
+        cwd,
+        "HEAD",
+        complete_git_optional_stdout(cwd, &["symbolic-ref", "-q", "HEAD"])?.as_deref(),
+        CheckoutHistoryBase::Resolve(base),
+    )
+}
+
+pub(crate) enum CheckoutHistoryBase<'a> {
+    Resolve(Option<&'a str>),
+    Resolved(Option<&'a str>),
+}
+
+pub(crate) fn checkout_only_subjects_at(
+    cwd: &Path,
+    head: &str,
+    head_ref: Option<&str>,
+    base: CheckoutHistoryBase<'_>,
+) -> anyhow::Result<Vec<String>> {
+    let mut args = vec!["log", "--format=%H%x00%s", head, "--not"];
+    // `--exclude` before `--branches` takes a name relative to refs/heads.
+    let exclude = head_ref
+        .and_then(|name| name.strip_prefix("refs/heads/"))
         .map(|branch| format!("--exclude={branch}"));
     if let Some(exclude) = &exclude {
         args.push(exclude.as_str());
     }
     args.extend(["--branches", "--tags", "--remotes"]);
-    let log = git_optional_stdout(cwd, &args)?.unwrap_or_default();
-    let mut commits: Vec<(String, String)> = log
+    let plain_log = |args: &[&str]| complete_git_stdout(cwd, args).map(|log| (log, false));
+    let (log, includes_parents) = if matches!(base, CheckoutHistoryBase::Resolved(Some(_))) {
+        args[1] = "--format=%H%x00%P%x00%s";
+        match complete_git_stdout(cwd, &args) {
+            Ok(log) => (log, true),
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<CaptureError>(),
+                    Some(CaptureError::OutputLimit {
+                        stream: "stdout",
+                        ..
+                    })
+                ) =>
+            {
+                args[1] = "--format=%H%x00%s";
+                plain_log(&args)?
+            }
+            Err(error) => return Err(error),
+        }
+    } else {
+        plain_log(&args)?
+    };
+    let mut base_is_ancestor = false;
+    let mut commits: Vec<(&str, &str)> = log
         .lines()
         .filter_map(|line| line.split_once('\0'))
+        .filter_map(|(sha, entry)| {
+            if !includes_parents {
+                return Some((sha, entry));
+            }
+            let (parents, subject) = entry.split_once('\0')?;
+            if let CheckoutHistoryBase::Resolved(Some(base)) = base {
+                base_is_ancestor |= parents
+                    .split_ascii_whitespace()
+                    .any(|parent| parent == base);
+            }
+            Some((sha, subject))
+        })
         .filter(|(_, subject)| !subject.trim().is_empty())
-        .map(|(sha, subject)| (sha.to_owned(), subject.to_owned()))
         .collect();
-    if !commits.is_empty()
-        && let Some(base) = crate::git_panel::land_base(cwd, base)?
-        && let Some(cherry) = git_optional_stdout(cwd, &["cherry", &base, "HEAD"])?
-    {
-        let landed: std::collections::HashSet<&str> = cherry
-            .lines()
-            .filter_map(|line| line.strip_prefix("- "))
-            .collect();
-        commits.retain(|(sha, _)| !landed.contains(sha.as_str()));
+    // An ancestor has no base-only patches for `git cherry` to match.
+    if !commits.is_empty() && !base_is_ancestor {
+        let resolved;
+        let base = match base {
+            CheckoutHistoryBase::Resolve(base) => {
+                resolved = crate::git_panel::land_base(cwd, base)?;
+                resolved.as_deref()
+            }
+            CheckoutHistoryBase::Resolved(base) => base,
+        };
+        if let Some(base) = base {
+            let cherry = complete_git_stdout(cwd, &["cherry", base, head])?;
+            let landed: std::collections::HashSet<&str> = cherry
+                .lines()
+                .filter_map(|line| line.strip_prefix("- "))
+                .collect();
+            commits.retain(|(sha, _)| !landed.contains(sha));
+        }
     }
-    Ok(commits.into_iter().map(|(_, subject)| subject).collect())
+    Ok(commits
+        .into_iter()
+        .map(|(_, subject)| subject.to_owned())
+        .collect())
+}
+
+/// Metadata and history must be complete before they can become cache keys or
+/// successful counts. Exact capture rejects overflow before a partial result
+/// can be interpreted as a valid count or cache key.
+pub(crate) fn complete_git_stdout(cwd: &Path, args: &[&str]) -> anyhow::Result<String> {
+    complete_git_optional_stdout(cwd, args)?
+        .ok_or_else(|| anyhow!("Git metadata command did not succeed"))
+}
+
+pub(crate) fn complete_git_optional_stdout(
+    cwd: &Path,
+    args: &[&str],
+) -> anyhow::Result<Option<String>> {
+    let output = git_capture_exact(cwd, args)?;
+    if !output.status.success() {
+        if output.status.code() == Some(1) {
+            return Ok(None);
+        }
+        bail!("Git command failed: {}", command_error(&output));
+    }
+    Ok(Some(
+        String::from_utf8(output.stdout)?.trim_end().to_owned(),
+    ))
 }
 
 pub fn generate_message(
@@ -239,9 +405,9 @@ pub fn generate_session_title(
     invocation: &AgentInvocation,
 ) -> anyhow::Result<String> {
     let prompt = format!(
-        "Write a clear, specific title for this completed task. Return exactly one line, at most 80 characters, without quotes, Markdown, or a trailing period. Do not call tools.\n\nCurrent title: {}\nUser request: {}\nOutcome: {}",
+        "Write a clear, specific title for this task's product goal. Name the capability, fix, or user outcome, preserving the current title's recognizable subject unless the user's goal has genuinely changed. Do not name routine implementation or delivery steps such as rebasing, merging, committing, pushing, running tests, or cleanup. Use the original request, current goal, and chronological recent requests as the primary context; the latest outcome is supporting evidence, not the task's identity. Return exactly one line, at most 80 characters, without quotes, Markdown, or a trailing period. Do not call tools.\n\nCurrent title: {}\nTask context: {}\nLatest outcome: {}",
         current_title.chars().take(160).collect::<String>(),
-        user_request.chars().take(2_000).collect::<String>(),
+        user_request.chars().take(30_000).collect::<String>(),
         completion.chars().take(2_000).collect::<String>(),
     );
     let output = agent_oneshot_with_model(cwd, &prompt, invocation, "a task title", true)?;
@@ -850,14 +1016,17 @@ pub(crate) fn push_target(cwd: &Path, branch: &str) -> anyhow::Result<Option<Str
 }
 
 pub fn git_stdout(cwd: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let output = git_success(cwd, args)?;
+    let output = git_capture_exact(cwd, args)?;
+    if !output.status.success() {
+        bail!("Git command failed: {}", command_error(&output));
+    }
     Ok(String::from_utf8_lossy(&output.stdout)
         .trim_end()
         .to_owned())
 }
 
 pub fn git_optional_stdout(cwd: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
-    let output = git_capture(cwd, args)?;
+    let output = git_capture_exact(cwd, args)?;
     if output.status.success() {
         return Ok(Some(
             String::from_utf8_lossy(&output.stdout).trim().to_owned(),
@@ -878,156 +1047,93 @@ pub fn git_success(cwd: &Path, args: &[&str]) -> anyhow::Result<CapturedOutput> 
     }
 }
 
+/// Status/diagnostic output for mutations and exit-code probes. Verbose
+/// diagnostics never stop a mutation before its ordinary completion.
 pub fn git_capture(cwd: &Path, args: &[&str]) -> anyhow::Result<CapturedOutput> {
-    let mut command = crate::command_env::command("git");
-    command
-        .args(args)
-        .current_dir(cwd)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_EDITOR", "true");
-    let timeout = GIT_DEADLINE.with(|deadline| {
-        deadline.get().map_or(GIT_TIMEOUT, |deadline| {
-            deadline
-                .saturating_duration_since(Instant::now())
-                .min(GIT_TIMEOUT)
-        })
-    });
-    if timeout.is_zero() {
-        bail!("checkout status Git deadline expired");
+    capture_git(
+        cwd,
+        args,
+        waku_exec::capture::OutputLimit::Prefix(MAX_STDOUT_BYTES),
+        GIT_TIMEOUT,
+    )
+}
+
+fn git_capture_exact(cwd: &Path, args: &[&str]) -> anyhow::Result<CapturedOutput> {
+    capture_git(
+        cwd,
+        args,
+        waku_exec::capture::OutputLimit::Exact(crate::process::MAX_METADATA_BYTES),
+        crate::process::READ_TIMEOUT,
+    )
+}
+
+fn capture_git(
+    cwd: &Path,
+    args: &[&str],
+    stdout: waku_exec::capture::OutputLimit,
+    timeout: Duration,
+) -> anyhow::Result<CapturedOutput> {
+    let mut command = crate::command_env::search_path_command("git");
+    command.args(args).current_dir(cwd);
+    if matches!(stdout, waku_exec::capture::OutputLimit::Exact(_)) {
+        command.env("GIT_OPTIONAL_LOCKS", "0");
     }
-    run_capture(&mut command, timeout)
+    let limit = Instant::now() + timeout;
+    let deadline =
+        GIT_DEADLINE.with(|deadline| deadline.get().map_or(limit, |parent| parent.min(limit)));
+    let output = crate::process::output(&mut command, deadline, stdout, None)?;
+    Ok(CapturedOutput {
+        status: output.status,
+        stdout: output.stdout,
+        stderr: output.stderr,
+    })
 }
 
 pub(crate) fn run_capture(
     command: &mut crate::command_env::Proc,
     timeout: Duration,
 ) -> anyhow::Result<CapturedOutput> {
-    run_capture_inner(command, timeout, None, MAX_STDOUT_BYTES, MAX_STDERR_BYTES)
-}
-
-pub(crate) fn run_capture_unbounded(
-    command: &mut crate::command_env::Proc,
-    timeout: Duration,
-) -> anyhow::Result<CapturedOutput> {
-    run_capture_inner(command, timeout, None, usize::MAX, usize::MAX)
-}
-
-pub(crate) fn run_capture_unbounded_with_input(
-    command: &mut crate::command_env::Proc,
-    timeout: Duration,
-    input: &[u8],
-) -> anyhow::Result<CapturedOutput> {
-    run_capture_inner(command, timeout, Some(input), usize::MAX, usize::MAX)
+    run_capture_inner(
+        command,
+        timeout,
+        None,
+        waku_exec::capture::OutputLimit::Prefix(MAX_STDOUT_BYTES),
+    )
 }
 
 fn run_capture_inner(
     command: &mut crate::command_env::Proc,
     timeout: Duration,
     input: Option<&[u8]>,
-    stdout_limit: usize,
-    stderr_limit: usize,
+    stdout: waku_exec::capture::OutputLimit,
 ) -> anyhow::Result<CapturedOutput> {
-    #[cfg(unix)]
-    {
-        // Agent CLIs can start helpers. Give the invocation its own group so
-        // a timeout does not leave those descendants running in the workspace.
-        command.process_group(0);
-    }
-    command
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn_bounded().context("could not start process")?;
-    let stdout = child.stdout().context("process stdout unavailable")?;
-    let stderr = child.stderr().context("process stderr unavailable")?;
-    let stdout_reader = thread::spawn(move || read_bounded(stdout, stdout_limit));
-    let stderr_reader = thread::spawn(move || read_bounded(stderr, stderr_limit));
-    let stdin_writer = input.map(|input| {
-        let mut stdin = child.stdin().expect("piped stdin requested");
-        let input = input.to_vec();
-        thread::spawn(move || stdin.write_all(&input))
-    });
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        if let Some(status) = child.try_wait().context("could not wait for process")? {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            terminate_process_tree(&mut child);
-            let _ = child.wait();
-            let _ = stdout_reader.join();
-            let _ = stderr_reader.join();
-            if let Some(writer) = stdin_writer {
-                let _ = writer.join();
-            }
+    let options = waku_exec::capture::CaptureOptions {
+        deadline: Instant::now() + timeout,
+        stdout,
+        stderr: waku_exec::capture::OutputLimit::Prefix(MAX_STDERR_BYTES),
+    };
+    let mut output = match waku_exec::capture::capture(command, options, input) {
+        Ok(output) => output,
+        Err(waku_exec::capture::CaptureError::Deadline) => {
             return Err(ProcessTimedOut(timeout).into());
         }
-        thread::sleep(PROCESS_POLL_INTERVAL);
+        Err(error) => return Err(error.into()),
     };
-    if let Some(writer) = stdin_writer {
-        writer
-            .join()
-            .map_err(|_| anyhow!("process stdin writer panicked"))?
-            .context("failed to write process stdin")?;
+    if output.stdout_truncated {
+        output
+            .stdout
+            .extend_from_slice(b"\n[diagnostic output truncated]\n");
+    }
+    if output.stderr_truncated {
+        output
+            .stderr
+            .extend_from_slice(b"\n[diagnostic output truncated]\n");
     }
     Ok(CapturedOutput {
-        status,
-        stdout: stdout_reader.join().unwrap_or_default(),
-        stderr: stderr_reader.join().unwrap_or_default(),
+        status: output.status,
+        stdout: output.stdout,
+        stderr: output.stderr,
     })
-}
-
-fn terminate_process_tree(child: &mut crate::command_env::BoundedChild) {
-    #[cfg(unix)]
-    unsafe {
-        libc::kill(-(child.id() as i32), libc::SIGKILL);
-    }
-    #[cfg(windows)]
-    {
-        let mut command = std::process::Command::new("taskkill");
-        command
-            .arg("/PID")
-            .arg(child.id().to_string())
-            .args(["/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if let Ok(mut killer) = crate::command_env::spawn(&mut command) {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            loop {
-                match killer.try_wait() {
-                    Ok(Some(_)) | Err(_) => break,
-                    Ok(None) if Instant::now() >= deadline => {
-                        let _ = killer.kill();
-                        let _ = killer.wait();
-                        break;
-                    }
-                    Ok(None) => thread::sleep(PROCESS_POLL_INTERVAL),
-                }
-            }
-        }
-    }
-    let _ = child.kill();
-}
-
-fn read_bounded(mut reader: impl Read, limit: usize) -> Vec<u8> {
-    let mut kept = Vec::new();
-    let mut chunk = [0u8; 8192];
-    loop {
-        let Ok(read) = reader.read(&mut chunk) else {
-            break;
-        };
-        if read == 0 {
-            break;
-        }
-        let remaining = limit.saturating_sub(kept.len());
-        kept.extend_from_slice(&chunk[..read.min(remaining)]);
-    }
-    kept
 }
 
 pub fn command_error(output: &CapturedOutput) -> String {
@@ -1045,7 +1151,7 @@ pub fn command_error(output: &CapturedOutput) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+mod host_tests {
     use super::*;
 
     fn run_git(cwd: &Path, args: &[&str]) {
@@ -1137,6 +1243,27 @@ mod tests {
             preview.files
         );
         assert_eq!(preview.unpushed_commits, ["add new.txt"]);
+
+        let eligibility = archive_eligibility(&root, None).unwrap().unwrap();
+        assert_eq!(eligibility.files.len(), 1);
+        assert!(eligibility.unpushed_commits.is_empty());
+
+        fs::remove_file(root.join("scratch.txt")).unwrap();
+        run_git(&root, &["restore", "README.md"]);
+        let eligibility = archive_eligibility(&root, None).unwrap().unwrap();
+        assert!(eligibility.files.is_empty());
+        assert_eq!(eligibility.unpushed_commits, ["add new.txt"]);
+
+        run_git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let eligibility = archive_eligibility(&root, None).unwrap().unwrap();
+        assert!(eligibility.files.is_empty());
+        assert!(eligibility.unpushed_commits.is_empty());
+
+        fs::create_dir(root.join("scratch")).unwrap();
+        fs::write(root.join("scratch").join("nested.txt"), "untracked\n").unwrap();
+        let eligibility = archive_eligibility(&root, None).unwrap().unwrap();
+        assert_eq!(eligibility.files.len(), 1);
+        assert_eq!(eligibility.files[0].status, "??");
     }
 
     #[test]
@@ -1235,10 +1362,41 @@ mod tests {
     }
 
     #[test]
+    fn archive_preview_tolerates_deleted_paths_but_preserves_file_deletions() {
+        let root = repository();
+        fs::remove_file(root.join("README.md")).unwrap();
+        let preview = archive_preview(&root, None).unwrap().unwrap();
+        assert!(
+            preview
+                .files
+                .iter()
+                .any(|file| file.path == "README.md" && file.status == "D")
+        );
+
+        fs::remove_dir_all(&root).unwrap();
+        let preview = archive_preview(&root, None).unwrap().unwrap();
+        assert!(preview.files.is_empty());
+        assert!(preview.unpushed_commits.is_empty());
+    }
+
+    #[test]
     fn checkout_status_is_none_outside_a_repository() {
         let root = std::env::temp_dir().join(format!("waku-status-test-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         assert!(checkout_status(&root, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn checkout_status_distinguishes_removed_paths_from_broken_git_metadata() {
+        let root = std::env::temp_dir().join(format!("waku-status-failure-{}", Uuid::new_v4()));
+        assert!(checkout_status(&root, None).unwrap().is_none());
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(".git"), "gitdir: missing-admin-directory\n").unwrap();
+        assert!(checkout_status(&root, None).is_err());
+        fs::remove_file(root.join(".git")).unwrap();
+        fs::create_dir(root.join(".git")).unwrap();
+        assert!(checkout_status(&root, None).is_err());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -1284,6 +1442,11 @@ mod tests {
         let all_prompt = commit_prompt(&root, true).unwrap();
         assert!(all_prompt.contains("unstaged line"));
     }
+}
+
+#[cfg(test)]
+mod logic_tests {
+    use super::*;
 
     #[test]
     fn normalizes_plain_or_wrapped_agent_output() {

@@ -15,6 +15,7 @@ export interface NewTaskExtras {
 }
 
 const EXTRAS_KEY = 'waku.mobile.new-task.v1';
+export const TASK_READ_DELAY_KEY = 'waku.mobile.task-read-delay';
 const DEFAULT_EXTRAS: NewTaskExtras = {
   runtimeMode: 'autoAcceptEdits',
   isolated: false,
@@ -29,6 +30,7 @@ const PERSISTED_KEYS = [
   'waku.composer-preferences.v1',
   'waku.provider-probes.v1',
   'waku.mobile.unseen-replies.v1',
+  TASK_READ_DELAY_KEY,
   EXTRAS_KEY,
 ];
 

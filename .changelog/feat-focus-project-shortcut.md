@@ -1,0 +1,1 @@
+- Open “Focus project…” with Cmd+Option+Shift+P on macOS or Ctrl+Alt+Shift+P elsewhere. Change the shortcut in Settings > Keybindings.

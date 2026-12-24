@@ -1,35 +1,45 @@
-//! Saved drafts and the Drafts page they live on.
-//!
-//! "Create draft" parks the composer's current payload — text, attachments,
-//! and annotations — as a [`SavedDraft`] in app state, separate from the
-//! automatic per-composer draft that silently reappears in its slot. The
-//! page lists them as cards: click or ⌘Z-undoable Use puts the payload back
-//! in its owning composer and consumes the draft, right-click offers Edit
-//! (inline), Delete, Hide, and Use. Hidden drafts leave the list and the
-//! composer's count badge; the top bar's dropdown is the way back to them.
+//! Project-scoped saved drafts and their composer picker.
 
-use gpui::KeyBinding;
+use super::composer::ComposerCard;
+use gpui::{Anchor, KeyBinding, actions, anchored, deferred};
 
 use super::*;
-use crate::persistence::{ComposerDraft, ComposerDraftKey, ComposerDraftTarget, SavedDraft};
+use crate::persistence::{ComposerDraft, ComposerDraftKey, SavedDraft};
 
-/// Key context the page declares; Escape peels it one layer at a time.
-const DRAFTS_PAGE_CONTEXT: &str = "DraftsPage";
 /// Cap on kept undo records — each holds a full draft payload.
-pub(super) const DRAFT_USE_UNDO_CAP: usize = 16;
+const DRAFT_UNDO_CAP: usize = 16;
+
+actions!(waku_draft_picker, [DeleteSavedDraft, UndoDraftDeletion]);
 
 pub fn init(cx: &mut App) {
+    let picker = Some("DraftPicker > TextInput");
     cx.bind_keys([
         // ⌘Z outside a field (or inside one whose own undo history is spent)
         // resolves to the same `Undo` action text fields dispatch — the
         // workspace handler below claims it to restore a used draft.
         KeyBinding::new("secondary-z", Undo, Some("Workspace")),
-        KeyBinding::new("escape", DismissDraftsLayer, Some(DRAFTS_PAGE_CONTEXT)),
+        KeyBinding::new("up", SelectPreviousEntry, Some("DraftReady > TextInput")),
+        KeyBinding::new("up", SelectPreviousEntry, picker),
+        KeyBinding::new("down", SelectNextEntry, picker),
+        KeyBinding::new("enter", ConfirmEntry, picker),
+        KeyBinding::new("backspace", DeleteSavedDraft, picker),
+        KeyBinding::new("delete", DeleteSavedDraft, picker),
+        KeyBinding::new(
+            "secondary-z",
+            UndoDraftDeletion,
+            Some("DraftDeletionPending > TextInput"),
+        ),
+        KeyBinding::new("escape", DismissMenu, picker),
     ]);
 }
 
+pub(super) enum DraftUndo {
+    Use(DraftUseUndo),
+    Delete { saved: SavedDraft, index: usize },
+}
+
 /// What one draft-landing operation staged, kept so ⌘Z can hand it all
-/// back: the payload applied to the composer's slot, the Drafts-page entry
+/// back: the payload applied to the composer's slot, the saved draft entry
 /// when one was consumed or parked, and what the slot held before.
 pub(super) struct DraftUseUndo {
     kind: DraftUndoKind,
@@ -38,7 +48,7 @@ pub(super) struct DraftUseUndo {
     /// ⌘Z acts only while the slot still holds exactly this.
     applied: ComposerDraft,
     /// The list entry a Use consumed or a Create parked. A recent-prompt
-    /// restore owns no Drafts-page row, so it carries none.
+    /// restore owns no saved draft row, so it carries none.
     saved: Option<SavedDraft>,
     index: usize,
     key: ComposerDraftKey,
@@ -46,7 +56,8 @@ pub(super) struct DraftUseUndo {
 }
 
 enum DraftUndoKind {
-    Use,
+    Pick,
+    PickSideChat(Uuid),
     Create,
     /// "Restore recent prompt" staged its pick into the slot — nothing
     /// returns to a list; ⌘Z just hands the previous payload back.
@@ -76,8 +87,7 @@ impl Waku {
     // ── Create ─────────────────────────────────────────────────────────────
 
     /// "Create draft": park the live composer's payload as a saved draft and
-    /// empty the composer. The draft records the slot it came from — the
-    /// chat, or the project's new-task draft — so Use lands it back there.
+    /// empty the composer.
     pub(super) fn create_saved_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(key) = self.composer_draft_key() else {
             self.show_toast(tr!("drafts.no_composer"));
@@ -90,8 +100,6 @@ impl Waku {
             cx.notify();
             return;
         }
-        // The card's context label and the fallback landing spot when the
-        // owning task no longer exists.
         let Some(project_id) = self.composer_draft_project() else {
             self.show_toast(tr!("drafts.no_composer"));
             cx.notify();
@@ -105,6 +113,7 @@ impl Waku {
             created_at: unix_time(),
             hidden: false,
         };
+        self.draft_picker = None;
         self.state.saved_drafts.insert(0, saved.clone());
         // Persist the parked copy before clearing the live composer. If this
         // write fails, leave the full payload in place for recovery.
@@ -167,28 +176,14 @@ impl Waku {
             .is_none_or(Project::is_projectless)
     }
 
-    /// Drafts the badge counts: visible ones in `project_id`'s own store —
-    /// the project's drafts, or the shared store "No project" tasks draw
-    /// from together. Hidden ones stay parked either way.
-    pub(super) fn visible_saved_draft_count(&self, project_id: Uuid) -> usize {
-        let no_project = self.no_project_draft_store(project_id);
-        self.state
-            .saved_drafts
-            .iter()
-            .filter(|draft| {
-                !draft.hidden
-                    && (draft.project_id == project_id
-                        || (no_project && self.no_project_draft_store(draft.project_id)))
-            })
-            .count()
+    pub(super) fn push_draft_use_undo(&mut self, undo: DraftUseUndo) {
+        self.push_draft_undo(DraftUndo::Use(undo));
     }
 
-    /// Push a draft-landing record onto the ⌘Z stack, dropping the oldest
-    /// once the cap is reached.
-    pub(super) fn push_draft_use_undo(&mut self, undo: DraftUseUndo) {
-        self.draft_use_undos.push(undo);
-        if self.draft_use_undos.len() > DRAFT_USE_UNDO_CAP {
-            self.draft_use_undos.remove(0);
+    fn push_draft_undo(&mut self, undo: DraftUndo) {
+        self.draft_undos.push(undo);
+        if self.draft_undos.len() > DRAFT_UNDO_CAP {
+            self.draft_undos.remove(0);
         }
     }
 
@@ -200,8 +195,10 @@ impl Waku {
         source: ComposerDraftKey,
         destination: ComposerDraftKey,
     ) {
-        for undo in self.draft_use_undos.iter_mut() {
-            if undo.key == source {
+        for undo in self.draft_undos.iter_mut() {
+            if let DraftUndo::Use(undo) = undo
+                && undo.key == source
+            {
                 undo.key = destination;
             }
         }
@@ -210,272 +207,43 @@ impl Waku {
     /// A removed project takes its parked drafts with it, including any
     /// ⌘Z-undoable Use records that could still hand one back.
     pub(super) fn remove_project_drafts(&mut self, project_id: Uuid) {
-        let mut removed = HashSet::new();
-        self.state.saved_drafts.retain(|draft| {
-            let keep = draft.project_id != project_id;
-            if !keep {
-                removed.insert(draft.id);
-            }
-            keep
-        });
-        self.draft_use_undos.retain(|undo| {
-            undo.saved
-                .as_ref()
-                .is_none_or(|saved| saved.project_id != project_id)
-        });
-        if self.drafts_editing.is_some_and(|id| removed.contains(&id)) {
-            self.drafts_editing = None;
-        }
-    }
-
-    // ── Page ───────────────────────────────────────────────────────────────
-
-    /// Open the page as a navigation destination; back returns to whatever
-    /// the main column showed before.
-    pub(super) fn open_drafts_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.session_navigation
-            .visit(self.navigation_location(), NavigationLocation::DraftsPage);
-        self.show_drafts_page(window, cx);
-    }
-
-    /// Put the page on screen. Recording the move is the caller's job, same
-    /// split as `show_projects_page`: opens `visit`, restores `go_back` /
-    /// `go_forward`.
-    pub(super) fn show_drafts_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_page = None;
-        self.projects_page = None;
-        self.automations_page = false;
-        self.boss_ui.page = None;
-        self.automations_detail = None;
-        self.notifications.open = false;
-        self.selected_terminal = None;
-        // An activation still in flight must not hand the area back once
-        // its hydration lands — same guard the Projects page takes.
-        self.pending_session_activation = None;
-        self.fold_terminals_group_for_navigation();
-        self.drafts_page = true;
-        // The composer leaves with the workspace — a hold bound to it
-        // cancels rather than recording under a replaced screen.
-        self.press_to_talk_navigation(cx);
-        // The page owns its own strip — whatever was mounted (a session's,
-        // a terminal's) parks until it comes back.
-        self.sync_right_panel_owner(cx);
-        let focus = self.drafts_search.read(cx).focus();
-        window.focus(&focus, cx);
-        cx.notify();
-    }
-
-    fn close_drafts_page(&mut self, cx: &mut Context<Self>) {
-        if !self.drafts_page {
-            return;
-        }
-        self.drafts_page = false;
-        // Closing is a location change too: the surface underneath comes
-        // back, and back returns to the page.
-        if let Some(location) = self.navigation_location() {
-            self.session_navigation
-                .visit(Some(NavigationLocation::DraftsPage), location);
-        }
-        self.sync_right_panel_owner(cx);
-        cx.notify();
-    }
-
-    /// Escape peels the innermost layer first — an in-progress edit — then
-    /// the page itself.
-    pub(super) fn dismiss_drafts_layer_action(
-        &mut self,
-        _: &DismissDraftsLayer,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.drafts_page {
-            return;
-        }
-        if self.drafts_editing.is_some() {
-            self.drafts_editing = None;
-            cx.notify();
-            return;
-        }
-        self.close_drafts_page(cx);
-        let focus = self.composer_focus(cx);
-        window.focus(&focus, cx);
-    }
-
-    // ── Card actions ───────────────────────────────────────────────────────
-
-    fn begin_draft_edit(&mut self, draft_id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(text) = self
-            .state
+        self.draft_picker = None;
+        self.state
             .saved_drafts
-            .iter()
-            .find(|draft| draft.id == draft_id)
-            .map(|draft| draft.draft.text.clone())
-        else {
-            return;
-        };
-        self.drafts_editing = Some(draft_id);
-        self.drafts_edit_input
-            .update(cx, |input, cx| input.set_content(text, cx));
-        let focus = self.drafts_edit_input.read(cx).focus();
-        window.focus(&focus, cx);
-        cx.notify();
-    }
-
-    /// Write the edit field back into the draft's text. Attachments and
-    /// annotations are untouched — the field edits the text only.
-    fn commit_draft_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(draft_id) = self.drafts_editing.take() else {
-            return;
-        };
-        let text = self.drafts_edit_input.read(cx).content().to_owned();
-        if let Some(draft) = self
-            .state
-            .saved_drafts
-            .iter_mut()
-            .find(|draft| draft.id == draft_id)
-        {
-            draft.draft.text = text;
-        }
-        self.save();
-        cx.notify();
-    }
-
-    fn set_draft_hidden(&mut self, draft_id: Uuid, hidden: bool, cx: &mut Context<Self>) {
-        if let Some(draft) = self
-            .state
-            .saved_drafts
-            .iter_mut()
-            .find(|draft| draft.id == draft_id)
-        {
-            draft.hidden = hidden;
-        } else {
-            return;
-        }
-        if self.drafts_editing == Some(draft_id) {
-            self.drafts_editing = None;
-        }
-        self.save();
-        cx.notify();
-    }
-
-    fn delete_saved_draft(&mut self, draft_id: Uuid, cx: &mut Context<Self>) {
-        self.state.saved_drafts.retain(|draft| draft.id != draft_id);
-        if self.drafts_editing == Some(draft_id) {
-            self.drafts_editing = None;
-        }
-        // A consumed-then-deleted draft has nothing left for ⌘Z to return.
-        self.draft_use_undos
-            .retain(|undo| undo.saved.as_ref().is_none_or(|saved| saved.id != draft_id));
-        self.save();
-        cx.notify();
-    }
-
-    // ── Use / undo ─────────────────────────────────────────────────────────
-
-    /// Put the draft's payload into its owning composer and consume it: a
-    /// started task's slot, or the project's new-task draft — which is also
-    /// the fallback when the task it was written in no longer exists.
-    fn use_saved_draft(&mut self, draft_id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self
-            .state
-            .saved_drafts
-            .iter()
-            .position(|draft| draft.id == draft_id)
-        else {
-            return;
-        };
-        let saved = &self.state.saved_drafts[index];
-        let session = match saved.target {
-            ComposerDraftTarget::Session { session_id }
-                if self
-                    .state
-                    .sessions
-                    .iter()
-                    .any(|session| session.id == session_id) =>
-            {
-                Some(session_id)
-            }
-            _ => None,
-        };
-        // The session the draft lands on: its own while it still exists,
-        // else — its project already gone, which only projectless and
-        // temporary rows can do to a parked draft — the shared "No
-        // project" store's waiting draft when there is one.
-        let landing = session.or_else(|| {
-            (!self
-                .state
-                .projects
-                .iter()
-                .any(|project| project.id == saved.project_id))
-            .then(|| self.reusable_projectless_draft())
-            .flatten()
+            .retain(|draft| draft.project_id != project_id);
+        self.draft_undos.retain(|undo| {
+            let saved = match undo {
+                DraftUndo::Use(undo) => undo.saved.as_ref(),
+                DraftUndo::Delete { saved, .. } => Some(saved),
+            };
+            saved.is_none_or(|saved| saved.project_id != project_id)
         });
-        let key = match landing {
-            Some(session_id) => self
-                .state
-                .sessions
-                .iter()
-                .find(|session| session.id == session_id)
-                .map(ComposerDraftKey::for_session)
-                .unwrap_or(ComposerDraftKey::Session(session_id)),
-            None => ComposerDraftKey::NewSession(saved.project_id),
-        };
-        let saved = self.state.saved_drafts.remove(index);
-        if self.drafts_editing == Some(draft_id) {
-            self.drafts_editing = None;
-        }
-        self.push_draft_use_undo(DraftUseUndo {
-            kind: DraftUndoKind::Use,
-            applied: saved.draft.clone(),
-            previous: self.composer_drafts.get(key).cloned(),
-            saved: Some(saved.clone()),
-            index,
-            key,
-        });
-        self.composer_drafts.set(key, saved.draft.clone());
-        match landing {
-            Some(session_id) => self.select_session(session_id, cx),
-            None if self
-                .state
-                .projects
-                .iter()
-                .any(|project| project.id == saved.project_id) =>
-            {
-                // The project pick handles both endings: an ordinary
-                // project's New task draft, or a projectless pick's
-                // retarget/provision carry of the staged payload.
-                self.select_project(saved.project_id, cx);
-            }
-            // The project is gone — necessarily a "No project" orphan —
-            // so the shared store's next draft takes the staged payload:
-            // a freshly provisioned scratch task.
-            None => self.create_projectless_session_inner(None, Some(key), false, cx),
-        }
-        // Activation restores the slot for us when the session changes;
-        // already on that composer (or waiting on a hydration) the payload
-        // goes in directly.
-        if self.composer_draft_key() == Some(key) {
-            self.apply_composer_draft(Some(key), saved.draft.clone(), cx);
-        }
-        self.schedule_composer_draft_save(cx);
-        self.save();
-        let focus = self.composer_focus(cx);
-        window.focus(&focus, cx);
-        cx.notify();
     }
 
-    /// ⌘Z claimed at the workspace level once the focused field's own undo
-    /// history is spent: return the last consumed draft to the list and go
-    /// back to where the page was left.
     pub(super) fn undo_draft_use_action(
         &mut self,
         _: &Undo,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(undo) = self.draft_use_undos.pop() else {
-            return;
+        let undo = match self.draft_undos.pop() {
+            Some(DraftUndo::Use(undo)) => undo,
+            Some(DraftUndo::Delete { saved, index }) => {
+                let id = saved.id;
+                let insert_at = index.min(self.state.saved_drafts.len());
+                self.state.saved_drafts.insert(insert_at, saved);
+                if self.save() {
+                    self.refresh_draft_picker(Some(id));
+                } else {
+                    let saved = self.state.saved_drafts.remove(insert_at);
+                    self.push_draft_undo(DraftUndo::Delete { saved, index });
+                }
+                cx.notify();
+                return;
+            }
+            None => return,
         };
+        self.draft_picker = None;
         if matches!(undo.kind, DraftUndoKind::RestorePrompt) {
             // The prompt stays in the history — nothing re-enters a list.
             // Hand the slot back only while it still holds exactly what the
@@ -514,10 +282,6 @@ impl Waku {
                     let focus = self.composer_focus(cx);
                     window.focus(&focus, cx);
                 }
-            } else {
-                // The slot has newer content, so leave the saved copy intact.
-                let index = undo.index.min(self.state.saved_drafts.len());
-                self.state.saved_drafts.insert(index, saved);
             }
             self.schedule_composer_draft_save(cx);
             self.save();
@@ -525,9 +289,35 @@ impl Waku {
             return;
         }
         let index = undo.index.min(self.state.saved_drafts.len());
-        let applied = undo.applied.clone();
+        let applied = undo.applied;
         if let Some(saved) = undo.saved {
             self.state.saved_drafts.insert(index, saved);
+        }
+        if let DraftUndoKind::PickSideChat(id) = undo.kind {
+            // Side chat fields live outside the main draft store. Never clear
+            // the main composer just because both point at the same task.
+            if let Some(chat) = self.side_chat_composers.get_mut(&id) {
+                let (text, atoms) = composer::composer_draft_content(
+                    chat.composer.read(cx).content(cx),
+                    &chat.atoms,
+                );
+                if text == applied.text
+                    && atoms == applied.inline_atoms
+                    && chat
+                        .attachments
+                        .iter()
+                        .map(crate::persistence::ComposerDraftAttachment::from)
+                        .eq(applied.attachments)
+                {
+                    chat.atoms.clear();
+                    chat.attachments.clear();
+                    chat.composer.update(cx, |field, cx| field.clear(cx));
+                    self.sync_side_chat_atoms(id, cx);
+                }
+            }
+            self.save();
+            cx.notify();
+            return;
         }
         // Hand the slot back only while it still holds exactly what Use put
         // there — text the user has typed since is theirs, not ours to move.
@@ -546,90 +336,8 @@ impl Waku {
         }
         self.schedule_composer_draft_save(cx);
         self.save();
-        self.session_navigation
-            .visit(self.navigation_location(), NavigationLocation::DraftsPage);
-        self.show_drafts_page(window, cx);
+        cx.notify();
     }
-
-    // ── Filtering ──────────────────────────────────────────────────────────
-
-    /// The card's context line: the task the draft belongs to, or the
-    /// project whose new-task composer it was written in.
-    fn draft_context_label(&self, saved: &SavedDraft) -> String {
-        let project_name = || {
-            self.state
-                .projects
-                .iter()
-                .find(|project| project.id == saved.project_id)
-                .map(|project| project.display_name())
-        };
-        match saved.target {
-            ComposerDraftTarget::Session { session_id } => self
-                .state
-                .sessions
-                .iter()
-                .find(|session| session.id == session_id)
-                .map(|session| session.title.clone())
-                .or_else(project_name)
-                // An orphan can only be a "No project" draft — an ordinary
-                // project's drafts die with their row.
-                .unwrap_or_else(|| tr!("project.no_project_name")),
-            ComposerDraftTarget::Deliverable { deliverable_id } => self
-                .boss_ui
-                .states
-                .values()
-                .find_map(|state| {
-                    state
-                        .deliverables
-                        .iter()
-                        .find(|deliverable| deliverable.id == deliverable_id)
-                })
-                .map(|deliverable| deliverable.name.clone())
-                .or_else(project_name)
-                .unwrap_or_else(|| tr!("project.no_project_name")),
-            ComposerDraftTarget::NewSession { .. } => {
-                let name = project_name().unwrap_or_else(|| tr!("project.no_project_name"));
-                tr!("drafts.new_task_in", project = name)
-            }
-        }
-    }
-
-    fn draft_matches(&self, saved: &SavedDraft, query: &str) -> bool {
-        saved.draft.text.to_lowercase().contains(query)
-            || saved
-                .draft
-                .attachments
-                .iter()
-                .any(|attachment| attachment.name.to_lowercase().contains(query))
-            || self
-                .draft_context_label(saved)
-                .to_lowercase()
-                .contains(query)
-    }
-
-    /// Keep the virtualized list in sync with the freshly filtered rows,
-    /// sharing the prefix so scroll position survives edits and keystrokes.
-    fn sync_drafts_rows(&self, rows: &[Uuid]) {
-        let mut cached = self.drafts_rows.borrow_mut();
-        if cached.as_slice() == rows {
-            return;
-        }
-        let prefix = cached
-            .iter()
-            .zip(rows.iter())
-            .take_while(|(cached, fresh)| cached == fresh)
-            .count();
-        let old_count = cached.len();
-        *cached = rows.to_vec();
-        if old_count == 0 {
-            self.drafts_list_state.reset(rows.len());
-        } else {
-            self.drafts_list_state
-                .splice(prefix..old_count, rows.len() - prefix);
-        }
-    }
-
-    // ── Render ─────────────────────────────────────────────────────────────
 
     /// The circular composer badge beside the access control: the visible
     /// draft count for the card's own store — its project's, or the
@@ -638,24 +346,16 @@ impl Waku {
     pub(super) fn render_drafts_count_button(
         &self,
         controls: &composer::ComposerControls,
-        has_draft: bool,
+        surface: &composer::ComposerCard,
+        count: usize,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if has_draft {
-            return None;
-        }
-        // The main card counts the store its draft slot files under; a
-        // side chat's copy counts its own session's project.
-        let project_id = if controls.interactive {
-            self.composer_draft_project()
-        } else {
-            controls.session.map(|session| session.project_id)
-        }?;
-        let count = self.visible_saved_draft_count(project_id);
         if count == 0 {
             return None;
         }
         let theme = Theme::current(cx);
+        let click = surface.clone();
+        let keyboard = surface.clone();
         let focus = self.transcript_control_focus(controls.chip_id("drafts-count").to_string(), cx);
         Some(
             div()
@@ -684,501 +384,450 @@ impl Waku {
                         .child(count.to_string()),
                 )
                 .tooltip(Tooltip::text(tr!("drafts.view_tooltip")))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.open_drafts_page(window, cx);
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_draft_picker(&click, false, window, cx);
                 }))
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        this.open_drafts_page(window, cx);
+                        this.open_draft_picker(&keyboard, false, window, cx);
                         cx.stop_propagation();
                     }
                 }))
                 .into_any_element(),
         )
     }
+}
 
-    pub(super) fn render_drafts_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = Theme::current(cx);
-        let query = self.drafts_search.read(cx).content().trim().to_lowercase();
-        let show_hidden = self.drafts_show_hidden;
-        let rows: Vec<Uuid> = self
-            .state
-            .saved_drafts
-            .iter()
-            .filter(|draft| draft.hidden == show_hidden)
-            .filter(|draft| query.is_empty() || self.draft_matches(draft, &query))
-            .map(|draft| draft.id)
-            .collect();
-        self.sync_drafts_rows(&rows);
+/// Snapshot identities on open. The saved payload stays in the store until
+/// confirmation, even when the highlighted row scrolls out of view.
+pub(super) struct DraftPicker {
+    surface: ComposerCard,
+    key: ComposerDraftKey,
+    hidden: bool,
+    rows: Vec<(usize, Uuid)>,
+    selected: usize,
+    list: ListState,
+    scrollbar: Rc<ScrollbarState>,
+    _blur: Subscription,
+}
 
-        let body: AnyElement = if rows.is_empty() {
-            let (title, hint) = if !query.is_empty() {
-                (tr!("drafts.no_match"), tr!("drafts.no_match_hint"))
-            } else if show_hidden {
-                (tr!("drafts.empty_hidden"), tr!("drafts.empty_hidden_hint"))
-            } else {
-                (tr!("drafts.empty_title"), tr!("drafts.empty_hint"))
-            };
-            drafts_status_row(&theme, title, hint).into_any_element()
+impl Waku {
+    pub(super) fn available_drafts(
+        &self,
+        surface: &ComposerCard,
+        hidden: bool,
+    ) -> impl DoubleEndedIterator<Item = (usize, &SavedDraft)> {
+        let side = matches!(surface, ComposerCard::SideChat { .. });
+        let project = if side {
+            self.surface_project_id(surface)
         } else {
-            let entity = cx.entity().downgrade();
-            div()
-                .flex_1()
-                .min_h_0()
-                .relative()
-                .child(
-                    list(self.drafts_list_state.clone(), move |index, _window, cx| {
-                        entity
-                            .upgrade()
-                            .map(|entity| entity.update(cx, |this, cx| this.drafts_row(index, cx)))
-                            .unwrap_or_else(|| div().into_any_element())
-                    })
-                    .size_full(),
-                )
-                .child(scrollbar::vertical(
-                    &self.drafts_list_state,
-                    &self.drafts_scrollbar,
-                ))
-                .into_any_element()
+            self.composer_draft_project()
         };
+        let shared = project.is_some_and(|id| self.no_project_draft_store(id));
+        self.state.saved_drafts.iter().enumerate().filter(move |(_, draft)| {
+            draft.hidden == hidden
+                // A side chat has no file or plan annotation store.
+                && (!side || draft.draft.annotations.is_empty())
+                && (Some(draft.project_id) == project || (shared && self.no_project_draft_store(draft.project_id)))
+        })
+    }
 
-        div()
-            .key_context(DRAFTS_PAGE_CONTEXT)
-            .flex_1()
-            .min_h_0()
-            .w_full()
+    pub(super) fn view_composer_drafts(
+        &mut self,
+        hidden: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.composer_mounted() && !self.big_picture.is_open() {
+            return;
+        }
+        let surface = match self.last_focused_composer_target() {
+            model_picker::ModelPickerTarget::SideChat(session_id) => ComposerCard::SideChat {
+                session_id,
+                composer: self.side_chat_composers[&session_id].composer.clone(),
+            },
+            _ => ComposerCard::Main,
+        };
+        self.open_draft_picker(&surface, hidden, window, cx);
+    }
+
+    fn draft_slot_empty(&self, surface: &ComposerCard, key: ComposerDraftKey, cx: &App) -> bool {
+        match surface {
+            ComposerCard::Main => {
+                self.composer.read(cx).content(cx).is_empty()
+                    && self.current_composer_draft(Some(key), cx).is_empty()
+                    && !self.voice_scratchpad_sendable()
+            }
+            ComposerCard::SideChat {
+                session_id,
+                composer,
+            } => {
+                composer.read(cx).content(cx).is_empty()
+                    && !self.side_chat_has_staged_content(*session_id)
+            }
+        }
+    }
+
+    fn open_draft_picker(
+        &mut self,
+        surface: &ComposerCard,
+        hidden: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.attachment_draft_key(surface) else {
+            return;
+        };
+        if !self.draft_slot_empty(surface, key, cx) {
+            return;
+        }
+        let rows: Vec<_> = self
+            .available_drafts(surface, hidden)
+            .rev()
+            .map(|(index, draft)| (index, draft.id))
+            .collect();
+        let Some(selected) = rows.len().checked_sub(1) else {
+            return;
+        };
+        let focus = self.surface_composer(surface).read(cx).focus();
+        window.focus(&focus, cx);
+        self.draft_picker = Some(DraftPicker {
+            surface: surface.clone(),
+            key,
+            selected,
+            hidden,
+            list: ListState::new(rows.len(), ListAlignment::Bottom, px(160.)),
+            scrollbar: ScrollbarState::new(),
+            rows,
+            _blur: cx.on_blur(&focus, window, |this, _, cx| this.dismiss_draft_picker(cx)),
+        });
+        cx.notify();
+    }
+
+    fn dismiss_draft_picker(&mut self, cx: &mut Context<Self>) {
+        self.draft_picker = None;
+        cx.notify();
+    }
+
+    fn step_draft_picker(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(picker) = &mut self.draft_picker else {
+            return;
+        };
+        let next = picker.selected.saturating_add_signed(delta);
+        if next >= picker.rows.len() {
+            self.dismiss_draft_picker(cx);
+            return;
+        }
+        picker.selected = next;
+        picker.list.scroll_to_reveal_item(next);
+        cx.notify();
+    }
+
+    fn delete_selected_draft(&mut self, cx: &mut Context<Self>) {
+        let Some(picker) = &self.draft_picker else {
+            return;
+        };
+        let Some(&(index, id)) = picker.rows.get(picker.selected) else {
+            return;
+        };
+        if self.attachment_draft_key(&picker.surface) != Some(picker.key)
+            || !self
+                .available_drafts(&picker.surface, picker.hidden)
+                .any(|(i, draft)| i == index && draft.id == id)
+        {
+            return;
+        }
+        let saved = self.state.saved_drafts.remove(index);
+        if self.save() {
+            self.push_draft_undo(DraftUndo::Delete { saved, index });
+            self.refresh_draft_picker(None);
+        } else {
+            self.state.saved_drafts.insert(index, saved);
+        }
+        cx.notify();
+    }
+
+    fn refresh_draft_picker(&mut self, selected_id: Option<Uuid>) {
+        let Some(mut picker) = self.draft_picker.take() else {
+            return;
+        };
+        picker.rows = self
+            .available_drafts(&picker.surface, picker.hidden)
+            .rev()
+            .map(|(index, draft)| (index, draft.id))
+            .collect();
+        picker.selected = picker
+            .rows
+            .iter()
+            .position(|&(_, id)| Some(id) == selected_id)
+            .unwrap_or_else(|| picker.selected.min(picker.rows.len().saturating_sub(1)));
+        picker.list.reset(picker.rows.len());
+        if !picker.rows.is_empty() {
+            picker.list.scroll_to_reveal_item(picker.selected);
+        }
+        self.draft_picker = Some(picker);
+    }
+
+    fn pick_draft(&mut self, row: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.draft_picker.take() else {
+            return;
+        };
+        cx.notify();
+        let key = picker.key;
+        let Some(&(index, id)) = picker.rows.get(row.unwrap_or(picker.selected)) else {
+            return;
+        };
+        if self.attachment_draft_key(&picker.surface) != Some(key)
+            || !self.draft_slot_empty(&picker.surface, key, cx)
+            || !self
+                .available_drafts(&picker.surface, picker.hidden)
+                .any(|(i, draft)| i == index && draft.id == id)
+        {
+            return;
+        }
+        let saved = self.state.saved_drafts.remove(index);
+        let draft = saved.draft.clone();
+        let input = self.surface_composer(&picker.surface);
+        let kind = match picker.surface {
+            ComposerCard::Main => DraftUndoKind::Pick,
+            ComposerCard::SideChat { session_id, .. } => DraftUndoKind::PickSideChat(session_id),
+        };
+        self.push_draft_use_undo(DraftUseUndo {
+            kind,
+            applied: draft.clone(),
+            previous: None,
+            saved: Some(saved),
+            index,
+            key,
+        });
+        match picker.surface {
+            ComposerCard::Main => {
+                self.composer_drafts.set(key, draft.clone());
+                self.apply_composer_draft(Some(key), draft, cx);
+                self.schedule_composer_draft_save(cx);
+            }
+            ComposerCard::SideChat { session_id, .. } => {
+                let (text, atoms) =
+                    composer::restore_inline_atoms(&draft.text, &draft.inline_atoms);
+                let chat = self.side_chat_composers.get_mut(&session_id).unwrap();
+                chat.atoms = atoms;
+                chat.attachments = draft
+                    .attachments
+                    .into_iter()
+                    .map(ComposerAttachment::from)
+                    .collect();
+                self.sync_side_chat_atoms(session_id, cx);
+                input.update(cx, |input, cx| input.set_content(text, cx));
+            }
+        }
+        self.save();
+        window.focus(&input.read(cx).focus(), cx);
+    }
+
+    pub(super) fn with_draft_picker(
+        &self,
+        card: Div,
+        surface: &ComposerCard,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let Some(picker) = self.draft_picker.as_ref().filter(|picker| {
+            self.surface_composer(surface) == self.surface_composer(&picker.surface)
+                && self.attachment_draft_key(surface) == Some(picker.key)
+        }) else {
+            let surface = surface.clone();
+            return card.key_context("DraftReady").on_action(cx.listener(
+                move |this, _: &SelectPreviousEntry, window, cx| {
+                    this.open_draft_picker(&surface, false, window, cx);
+                },
+            ));
+        };
+        let Some(bounds) = self
+            .surface_ui(surface)
+            .and_then(|ui| ui.card_bounds_cell().get())
+        else {
+            return card;
+        };
+        let theme = Theme::current(cx);
+        let anchor = point(bounds.origin.x, bounds.origin.y - px(6.));
+        let height = (sp(56.).to_pixels(window.rem_size()) * picker.rows.len() as f32)
+            .min(px(276.))
+            .min((anchor.y - px(52.)).max(px(0.)));
+        let entity = cx.entity().downgrade();
+        let can_undo_deletion = matches!(self.draft_undos.last(), Some(DraftUndo::Delete { .. }));
+        let navigation_hint_min_width = if can_undo_deletion {
+            px(535.)
+        } else {
+            px(450.)
+        };
+        let header = div()
+            .h(px(32.))
+            .px(px(10.))
             .flex()
-            .flex_col()
-            .on_action(cx.listener(Self::dismiss_drafts_layer_action))
-            .child(self.render_drafts_header(&theme, cx))
+            .items_center()
+            .gap(px(5.))
+            .text_size(sp(12.))
+            .text_color(theme.text_secondary)
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child(if picker.hidden {
+                        tr!("command_palette.hidden_drafts")
+                    } else {
+                        tr!("drafts.title")
+                    }),
+            )
+            .child(picker.rows.len().to_string())
+            .child(div().flex_1())
+            .when(!picker.rows.is_empty(), |header| {
+                header.child("⌫").child(tr!("common.delete"))
+            })
+            .when(can_undo_deletion, |header| {
+                header
+                    .child(if cfg!(target_os = "macos") {
+                        "⌘Z"
+                    } else {
+                        "Ctrl+Z"
+                    })
+                    .child(tr!("common.undo"))
+            })
+            .when(bounds.size.width > navigation_hint_min_width, |header| {
+                header
+                    .child(icon("icons/arrow-up.svg", 13., theme.text_secondary))
+                    .child(icon("icons/arrow-down.svg", 13., theme.text_secondary))
+                    .child(tr!("command_palette.hint_select"))
+                    .child(div().ml_2().child("Enter"))
+                    .child(tr!("drafts.menu.use"))
+                    .child(div().ml_2().child("Esc"))
+                    .child(tr!("common.close"))
+            });
+        let panel = div()
+            .occlude()
+            .w(bounds.size.width)
+            .p(px(5.))
+            .rounded(px(14.))
+            .border(hairline())
+            .border_color(theme.border_subtle)
+            .bg(theme.raised)
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss_draft_picker(cx)))
+            .child(header)
+            .child(
+                div()
+                    .relative()
+                    .h(height)
+                    .child(
+                        list(picker.list.clone(), move |index, _, cx| {
+                            entity
+                                .update(cx, |this, cx| this.draft_picker_row(index, cx))
+                                .unwrap_or_else(|_| div().into_any_element())
+                        })
+                        .size_full(),
+                    )
+                    .child(scrollbar::vertical(&picker.list, &picker.scrollbar)),
+            );
+        let context = if can_undo_deletion {
+            "DraftPicker DraftDeletionPending"
+        } else {
+            "DraftPicker"
+        };
+        card.key_context(context)
+            .on_action(cx.listener(|this, _: &DeleteSavedDraft, _, cx| {
+                this.delete_selected_draft(cx);
+            }))
+            .on_action(cx.listener(|this, _: &UndoDraftDeletion, window, cx| {
+                this.undo_draft_use_action(&Undo, window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &SelectPreviousEntry, _, cx| this.step_draft_picker(-1, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectNextEntry, _, cx| this.step_draft_picker(1, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ConfirmEntry, window, cx| this.pick_draft(None, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &DismissMenu, _, cx| this.dismiss_draft_picker(cx)))
+            .child(
+                deferred(
+                    anchored()
+                        .position(anchor)
+                        .anchor(Anchor::BottomLeft)
+                        .child(panel),
+                )
+                .with_priority(crate::ui::menu::MENU_PAINT_PRIORITY),
+            )
+    }
+
+    fn draft_picker_row(&self, row: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(picker) = &self.draft_picker else {
+            return div().into_any_element();
+        };
+        let Some(saved) = picker.rows.get(row).and_then(|&(index, id)| {
+            self.state
+                .saved_drafts
+                .get(index)
+                .filter(|saved| saved.id == id)
+        }) else {
+            return div().into_any_element();
+        };
+        let theme = Theme::current(cx);
+        let selected = picker.selected == row;
+        let draft = &saved.draft;
+        let preview = if !draft.text.trim().is_empty() {
+            // Leave wrapping and the two-line ellipsis to the text element.
+            draft
+                .text
+                .trim_start()
+                .chars()
+                .take(512)
+                .collect::<String>()
+        } else if draft.attachments.is_empty() {
+            if draft.annotations.len() == 1 {
+                tr!("annotations.count_one")
+            } else {
+                tr!("annotations.count_many", count = draft.annotations.len())
+            }
+        } else {
+            super::recent_prompts::recent_prompt_label(draft)
+        };
+        div()
+            .id(("draft-picker-row", row))
+            .h(sp(56.))
+            .px(px(10.))
+            .rounded(px(9.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .when(selected, |row| {
+                row.bg(theme.focus_highlight())
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
+            .when(!selected, |row| row.hover(|s| s.bg(theme.overlay)))
             .child(
                 div()
                     .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .max_w(px(CONTENT_MAX_WIDTH + 48.0))
-                    .mx_auto()
-                    .px(px(24.0))
-                    .flex()
-                    .flex_col()
-                    .child(body),
-            )
-            .into_any_element()
-    }
-
-    /// The page's top bar: title and count on the left, the shown/hidden
-    /// switch and the search field on the right.
-    fn render_drafts_header(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let weak = cx.entity().downgrade();
-        let show_hidden = self.drafts_show_hidden;
-        let hidden_count = self
-            .state
-            .saved_drafts
-            .iter()
-            .filter(|draft| draft.hidden)
-            .count();
-        let handle = self.menu_handle("drafts-view-filter", cx);
-        let view_switch = dropdown_menu(
-            MenuChip::new("drafts-view-filter")
-                .icon(
-                    if show_hidden {
-                        "icons/eye-off.svg"
-                    } else {
-                        "icons/compose.svg"
-                    },
-                    theme.text_tertiary,
-                )
-                .label(if show_hidden {
-                    tr!("drafts.view_hidden")
-                } else {
-                    tr!("drafts.view_drafts")
-                })
-                .outlined()
-                .background(theme.raised)
-                .selected(handle.is_open()),
-            "drafts-view-filter-menu",
-            &handle,
-            MenuAlign::BelowRight,
-            move |_| {
-                let mut items = Vec::new();
-                {
-                    let weak = weak.clone();
-                    items.push(
-                        MenuItem::new(tr!("drafts.view_drafts"), move |_, cx| {
-                            let _ = weak.update(cx, |this, cx| {
-                                this.drafts_show_hidden = false;
-                                cx.notify();
-                            });
-                        })
-                        .icon("icons/compose.svg")
-                        .selected(!show_hidden),
-                    );
-                }
-                let label = if hidden_count > 0 {
-                    format!("{} · {hidden_count}", tr!("drafts.view_hidden"))
-                } else {
-                    tr!("drafts.view_hidden")
-                };
-                let weak = weak.clone();
-                items.push(
-                    MenuItem::new(label, move |_, cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.drafts_show_hidden = true;
-                            cx.notify();
-                        });
-                    })
-                    .icon("icons/eye-off.svg")
-                    .selected(show_hidden),
-                );
-                items
-            },
-        );
-
-        div()
-            .flex_none()
-            .w_full()
-            // The page can reach the window's left edge while the sidebar is
-            // hidden. Keep its title clear of the macOS traffic lights, and
-            // ease that inset as the sidebar takes over during its animation.
-            .pl(px(if self.sidebar_visible {
-                24.0 + (TRAFFIC_LIGHT_CLEARANCE - self.sidebar_rendered_width).max(0.0)
-            } else {
-                TRAFFIC_LIGHT_CLEARANCE
-            }))
-            .pr(px(24.0))
-            .pt(px(16.0))
-            .pb(px(10.0))
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .text_size(sp(16.0))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .min_w_0()
+                    .text_size(sp(14.))
+                    .line_height(sp(19.))
                     .text_color(theme.text)
-                    .child(tr!("drafts.title")),
+                    .line_clamp(2)
+                    .child(preview),
             )
-            .child(div().flex_1())
-            .child(view_switch)
-            .child(
-                div().w(px(220.0)).flex_none().child(
-                    TextField::new("drafts-search-field", self.drafts_search.clone())
-                        .icon("icons/search.svg", 13.0)
-                        .w_full(),
-                ),
-            )
-            .into_any_element()
-    }
-
-    /// One card, built only while visible. Reads the per-frame id cache; a
-    /// stale index from a frame racing a mutation renders empty rather than
-    /// panicking.
-    fn drafts_row(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
-        let theme = Theme::current(cx);
-        let rows = self.drafts_rows.borrow();
-        let Some(draft_id) = rows.get(row).copied() else {
-            return div().into_any_element();
-        };
-        drop(rows);
-        let Some(saved) = self
-            .state
-            .saved_drafts
-            .iter()
-            .find(|draft| draft.id == draft_id)
-            .cloned()
-        else {
-            return div().into_any_element();
-        };
-        let editing = self.drafts_editing == Some(draft_id);
-        let context = self.draft_context_label(&saved);
-        let age = format_time_ago(unix_time().saturating_sub(saved.created_at));
-        let waku = cx.entity().downgrade();
-        let menu = self.menu_handle(format!("draft-{draft_id}"), cx);
-        let row_focus = menu.trigger_focus_handle().clone();
-        let keyboard_menu = menu.clone();
-
-        let body: AnyElement = if editing {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .w_full()
-                        .rounded(px(8.0))
-                        .border(hairline())
-                        .border_color(theme.accent)
-                        .bg(theme.inset)
-                        .px(px(8.0))
-                        .py(px(6.0))
-                        .child(self.drafts_edit_input.clone()),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .gap(px(6.0))
-                        .child(self.draft_edit_button(
-                            "draft-edit-cancel",
-                            tr!("drafts.edit_cancel"),
-                            false,
-                            &theme,
-                            cx,
-                        ))
-                        .child(self.draft_edit_button(
-                            "draft-edit-save",
-                            tr!("drafts.edit_save"),
-                            true,
-                            &theme,
-                            cx,
-                        )),
-                )
-                .into_any_element()
-        } else {
-            let text = saved.draft.text.trim();
-            let attachments = saved.draft.attachments.len();
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(3.0))
-                .when(!text.is_empty(), |element| {
-                    element.child(
-                        div()
-                            .w_full()
-                            .text_size(sp(12.5))
-                            .line_height(sp(17.0))
-                            .text_color(theme.text)
-                            .child(SharedString::from(truncate_draft_text(text))),
-                    )
-                })
-                .when(attachments > 0, |element| {
-                    element.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(5.0))
-                            .child(icon("icons/paperclip.svg", 11.0, theme.text_tertiary))
-                            .child(
-                                div()
-                                    .text_size(sp(11.5))
-                                    .text_color(theme.text_tertiary)
-                                    .child(tr!("drafts.attachments", count = attachments)),
-                            ),
-                    )
-                })
-                .into_any_element()
-        };
-
-        let card = div()
-            .id(SharedString::from(format!("draft-card-{draft_id}")))
-            .w_full()
-            .mb(px(8.0))
-            .px(px(12.0))
-            .py(px(10.0))
-            .rounded(px(10.0))
-            .border(hairline())
-            .border_color(theme.border)
-            .bg(theme.raised)
-            .cursor_default()
-            .hover(|element| element.bg(theme.overlay))
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
             .child(
                 div()
-                    .flex()
-                    .items_baseline()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(sp(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_tertiary)
-                            .child(SharedString::from(context)),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(sp(11.5))
-                            .text_color(theme.text_ghost)
-                            .child(age),
-                    ),
+                    .flex_none()
+                    .text_size(sp(12.))
+                    .text_color(theme.text_secondary)
+                    .child(format_time_ago(
+                        unix_time().saturating_sub(saved.created_at),
+                    )),
             )
-            .child(body);
-
-        let card = if editing {
-            // Clicking away commits the edit, like the sidebar's rename.
-            card.on_mouse_down_out(cx.listener(move |this, _, _, cx| {
-                if this.drafts_editing == Some(draft_id) {
-                    this.commit_draft_edit(cx);
-                }
-            }))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.pick_draft(Some(row), window, cx)),
+            )
             .into_any_element()
-        } else {
-            card.track_focus(&row_focus)
-                .tab_index(0)
-                .tab_stop(true)
-                .focus_visible(|style| style.bg(theme.focus_highlight()))
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                    let key = event.keystroke.key.as_str();
-                    if matches!(key, "enter" | "space") {
-                        this.use_saved_draft(draft_id, window, cx);
-                        cx.stop_propagation();
-                    } else if key == "f10" && event.keystroke.modifiers.shift {
-                        keyboard_menu.open_context_menu(window, cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.use_saved_draft(draft_id, window, cx);
-                }))
-                .into_any_element()
-        };
-
-        context_menu(
-            div().w_full().child(card),
-            SharedString::from(format!("draft-menu-{draft_id}")),
-            &menu,
-            move |cx| {
-                let Some(saved) = waku
-                    .update(cx, |this, _| {
-                        this.state
-                            .saved_drafts
-                            .iter()
-                            .find(|draft| draft.id == draft_id)
-                            .cloned()
-                    })
-                    .ok()
-                    .flatten()
-                else {
-                    return Vec::new();
-                };
-                let edit_waku = waku.clone();
-                let hide_waku = waku.clone();
-                let use_waku = waku.clone();
-                let delete_waku = waku.clone();
-                let hidden = saved.hidden;
-                vec![
-                    MenuItem::new(tr!("drafts.menu.edit"), move |window, cx| {
-                        let _ = edit_waku.update(cx, |this, cx| {
-                            this.begin_draft_edit(draft_id, window, cx);
-                        });
-                    })
-                    .icon("icons/pencil.svg"),
-                    MenuItem::new(
-                        if hidden {
-                            tr!("drafts.menu.unhide")
-                        } else {
-                            tr!("drafts.menu.hide")
-                        },
-                        move |_, cx| {
-                            let _ = hide_waku.update(cx, |this, cx| {
-                                this.set_draft_hidden(draft_id, !hidden, cx);
-                            });
-                        },
-                    )
-                    .icon(if hidden {
-                        "icons/eye.svg"
-                    } else {
-                        "icons/eye-off.svg"
-                    }),
-                    MenuItem::new(tr!("drafts.menu.use"), move |window, cx| {
-                        let _ = use_waku.update(cx, |this, cx| {
-                            this.use_saved_draft(draft_id, window, cx);
-                        });
-                    })
-                    .icon("icons/compose.svg"),
-                    MenuItem::Separator,
-                    MenuItem::new(tr!("drafts.menu.delete"), move |_, cx| {
-                        let _ = delete_waku.update(cx, |this, cx| {
-                            this.delete_saved_draft(draft_id, cx);
-                        });
-                    })
-                    .icon("icons/trash.svg"),
-                ]
-            },
-        )
     }
-
-    fn draft_edit_button(
-        &self,
-        id: &'static str,
-        label: String,
-        primary: bool,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let button = div()
-            .id(id)
-            .h(px(24.0))
-            .px(px(10.0))
-            .rounded(px(7.0))
-            .flex()
-            .items_center()
-            .cursor_default()
-            .text_size(sp(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .child(label);
-        if primary {
-            button
-                .bg(theme.inverse)
-                .text_color(theme.on_inverse)
-                .hover(|element| element.opacity(0.9))
-                .active(|element| element.opacity(0.8))
-                .on_click(cx.listener(|this, _, _, cx| this.commit_draft_edit(cx)))
-        } else {
-            button
-                .text_color(theme.text_secondary)
-                .hover(|element| element.bg(theme.overlay))
-                .active(|element| element.bg(theme.overlay_strong))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.drafts_editing = None;
-                    cx.notify();
-                }))
-        }
-    }
-}
-
-/// One screen's worth of preview: the first lines, whitespace flattened, so
-/// a card reads like a mail list row rather than a document.
-fn truncate_draft_text(text: &str) -> String {
-    const MAX: usize = 240;
-    let flattened = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flattened.len() <= MAX {
-        return flattened;
-    }
-    let mut end = MAX;
-    while end > 0 && !flattened.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…", &flattened[..end])
-}
-
-fn drafts_status_row(theme: &Theme, title: String, hint: String) -> Div {
-    div()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(6.0))
-        .child(icon("icons/compose.svg", 16.0, theme.text_tertiary))
-        .child(
-            div()
-                .text_size(sp(13.0))
-                .text_color(theme.text_secondary)
-                .child(title),
-        )
-        .child(
-            div()
-                .text_size(sp(12.0))
-                .text_color(theme.text_tertiary)
-                .child(hint),
-        )
 }

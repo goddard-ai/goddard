@@ -1,6 +1,8 @@
+import { landingStore } from '@waku/client';
 import type {
   AgentSession,
   AgentInvocation,
+  BranchMetadata,
   BranchSnapshot,
   Checkpoint,
   CommitSnapshot,
@@ -22,6 +24,7 @@ import type {
   ReviewDiffSource,
   ResponsePayload,
   RuntimeMode,
+  TurnCheckpointIdentity,
   SessionMessageMatch,
   SlashCommand,
   SkillsCatalog,
@@ -33,6 +36,7 @@ import type {
   WorkspaceResult,
 } from '@waku/client'
 import { attachmentPromptToken } from '@waku/client'
+import { reconcileSavedSession } from '@waku/client/session-state'
 
 export type TaskState = Extract<ResponsePayload, { type: 'taskState' }>
 export type DaemonDirectory = Extract<WorkspaceResult, { type: 'directory' }>
@@ -55,6 +59,8 @@ export const daemonKeys = {
     ['daemon', address, 'usage', JSON.stringify(window)] as const,
   workspace: (address: string, cwd: string) =>
     ['daemon', address, 'workspace', cwd] as const,
+  workspaceBranchMetadata: (address: string, cwd: string) =>
+    [...daemonKeys.workspace(address, cwd), 'branch-metadata'] as const,
   sessionTurnRefsRoot: (address: string) =>
     ['daemon', address, 'session-turn-refs'] as const,
   sessionTurnRefs: (address: string, cwd: string, sessionId: string) =>
@@ -289,12 +295,7 @@ export async function persistSession(
     }),
     'taskStateSaved',
   )
-  // A skeleton save is echoed as a skeleton — never let it replace the
-  // loaded session this client is holding.
-  return (
-    response.sessions.find((item) => item.id === session.id && item.detail_loaded !== false)
-    ?? session
-  )
+  return reconcileSavedSession(session, response.sessions.find((item) => item.id === session.id))
 }
 
 export async function removeSession(
@@ -365,6 +366,15 @@ export async function writeWorkspaceTextFile(
   if (result.type !== 'ack') throw new Error('The daemon returned an unexpected file response')
 }
 
+export async function inspectWorkspaceBranchMetadata(
+  client: WakuClient,
+  cwd: string,
+): Promise<BranchMetadata | null> {
+  const result = await workspaceRequest(client, { type: 'inspectBranchMetadata', cwd })
+  if (result.type !== 'branchMetadata') throw new Error('The daemon returned an unexpected Git response')
+  return result.snapshot
+}
+
 export async function inspectWorkspaceBranches(
   client: WakuClient,
   cwd: string,
@@ -395,12 +405,14 @@ export async function captureTurnStart(
   cwd: string,
   sessionId: string,
   turnCount: number,
+  historyGeneration: number,
 ): Promise<void> {
   const result = await workspaceRequest(client, {
     type: 'captureTurnStart',
     cwd,
     session_id: sessionId,
     turn_count: turnCount,
+    history_generation: historyGeneration,
   })
   if (result.type !== 'ack') {
     throw new Error('The daemon returned an unexpected checkpoint response')
@@ -413,6 +425,7 @@ export async function captureTurnCheckpoint(
   sessionId: string,
   turnCount: number,
   untouched: boolean,
+  identity: TurnCheckpointIdentity,
 ): Promise<Checkpoint> {
   const result = await workspaceRequest(client, {
     type: 'captureTurn',
@@ -420,6 +433,7 @@ export async function captureTurnCheckpoint(
     session_id: sessionId,
     turn_count: turnCount,
     untouched,
+    identity,
   })
   if (result.type !== 'checkpoint') {
     throw new Error('The daemon returned an unexpected checkpoint response')
@@ -545,7 +559,9 @@ export async function landWorkspace(
   client: WakuClient,
   cwd: string,
   base: string | null,
+  taskId?: string,
 ): Promise<LandOutcome> {
+  if (client.landingQueueAvailable && taskId) return landingStore(client).land(taskId, cwd, base);
   const result = await workspaceRequest(client, { type: 'land', cwd, base, strategy: 'rebase' })
   if (result.type !== 'land') throw new Error('The daemon returned an unexpected land response')
   return result.outcome
@@ -556,7 +572,12 @@ async function workspaceRequest(
   operation: WorkspaceOperation,
 ): Promise<WorkspaceResult> {
   const response = expectResponse(
-    await client.request({ type: 'workspace', operation }),
+    await client.request(
+      { type: 'workspace', operation },
+      undefined,
+      undefined,
+      operation.type === 'land' ? { timeoutMs: null } : {},
+    ),
     'workspace',
   )
   return response.result

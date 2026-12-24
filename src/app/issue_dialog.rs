@@ -344,7 +344,11 @@ impl Waku {
         self.open_created_issue(created.project, created.number, &created.url, window, cx);
     }
 
-    pub(super) fn render_issue_dialog(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_issue_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let dialog = self.issue_dialog.as_ref()?;
         let theme = Theme::current(cx);
         let submitting = dialog.submitting;
@@ -417,25 +421,15 @@ impl Waku {
                 } else {
                     tr!("issue.create")
                 }))
-                .child(
-                    div()
-                        .h(px(22.0))
-                        .min_w(px(34.0))
-                        .px(px(7.0))
-                        .rounded(px(13.0))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(theme.overlay_strong)
-                        .text_size(sp(12.5))
-                        .text_color(if create_active {
-                            theme.text_ghost
-                        } else {
-                            theme.text_secondary
-                        })
-                        .child(crate::platform::primary_shortcut("⌘↩", "Ctrl+Enter")),
-                )
+                .when(!submitting, |row| {
+                    row.children(super::modal_shortcut::hint(
+                        &ConfirmIssueDialog,
+                        DIALOG_CONTEXT,
+                        &theme,
+                        window,
+                        cx,
+                    ))
+                })
                 .when(!submitting, |row| {
                     row.on_click(move |_, window, cx| {
                         let _ =

@@ -19,6 +19,7 @@ use base64::Engine as _;
 use gpui::{AnyView, KeyBinding};
 
 use crate::input::Clear;
+use crate::persistence::ComposerDraftKey;
 
 mod paste_classification;
 
@@ -31,6 +32,44 @@ pub(super) const SESSION_DROP_GROUP: &str = "session-file-drop";
 /// stored as a durable `.txt` blob instead — a real file attachment the agent
 /// opens itself, rather than a block of bytes folded into every draft sync.
 const PASTED_TEXT_FILE_BYTES: usize = 64 * 1024;
+const PASTED_TEXT_FILE_NAME: &str = "paste.txt";
+const WIREFRAME_FEEDBACK_LABEL: &str = "Wireframe feedback";
+
+pub(super) fn configure_paste_submit(
+    input: &mut ComposerInput,
+    state: &PersistedState,
+    cx: &mut Context<ComposerInput>,
+) {
+    let parser = state
+        .composer_paste_submit_enabled
+        .then(|| paste_submit_parser(&state.composer_paste_submit_word));
+    input.set_paste_submit_parser(parser, cx);
+}
+
+fn paste_submit_parser(words: &str) -> impl for<'a> Fn(&'a str) -> Option<&'a str> + use<> {
+    let mut markers: Vec<String> = words
+        .split(',')
+        .map(str::trim)
+        .filter_map(|word| {
+            let mut chars = word.chars();
+            let first = chars.next()?;
+            let sentence_case = format!("{}{}", first.to_uppercase(), chars.as_str());
+            let with_period = format!("{sentence_case}.");
+            Some([word.to_owned(), sentence_case, with_period])
+        })
+        .flatten()
+        .collect();
+    // A phrase wins over an alias that matches only its last word.
+    markers.sort_unstable_by_key(|marker| std::cmp::Reverse(marker.len()));
+    move |text| {
+        let text = text.trim_end();
+        markers
+            .iter()
+            .filter_map(|marker| text.strip_suffix(marker.as_str()))
+            .find(|prefix| prefix.is_empty() || prefix.ends_with(char::is_whitespace))
+            .map(str::trim_end)
+    }
+}
 
 const DOUBLE_CHECK_PROMPT: &str = "Double check the parent task's current position. Read its relevant transcript and identify the strongest reasonable challenge to its assumptions, reasoning, or conclusion. Be cordial but firm, specific, and fair. If the human holds a strong belief, acknowledge its importance and apologize briefly if the challenge may feel uncomfortable; then explore the disagreement thoughtfully and respectfully without dismissing the belief. Distinguish evidence from interpretation, concede sound points, and explain what would change your mind. If the parent agent can be messaged, send it one focused challenge and consider its reply. Otherwise, present the challenge here. Do not edit files or take other actions beyond reading and this discussion. If there is no clear position yet, ask the human what they want checked.";
 
@@ -52,6 +91,7 @@ pub(super) struct PastedTextEditor {
 /// binding fills: without it, Escape under the card would fall through to
 /// the root context's `CancelTurn` and kill a running turn.
 pub fn init(cx: &mut App) {
+    crate::ui::project_picker::init(cx);
     cx.bind_keys([KeyBinding::new(
         "escape",
         DismissMenu,
@@ -148,6 +188,56 @@ impl ComposerInlineAtom {
             ComposerAtomKind::PastedText(_) => crate::input::ATOM_PASTED_ICON,
             ComposerAtomKind::SessionRef { .. } => crate::input::ATOM_SESSION_ICON,
             ComposerAtomKind::Ref(reference) => crate::input::atom_ref_icon(reference.kind),
+        }
+    }
+
+    fn clipboard_atom(&self) -> waku_ui::clipboard::ClipboardAtom {
+        use waku_ui::clipboard::ClipboardAtom;
+        match &self.kind {
+            ComposerAtomKind::PastedText(text) => ClipboardAtom::PastedText {
+                text: text.clone(),
+                category: self.paste_category.clone(),
+            },
+            ComposerAtomKind::SessionRef { session_id, title } => ClipboardAtom::SessionRef {
+                session_id: *session_id,
+                title: title.to_string(),
+            },
+            ComposerAtomKind::Ref(reference) => ClipboardAtom::Reference {
+                kind: reference.kind,
+                name: reference.name.to_string(),
+                target: reference.target.to_string(),
+            },
+        }
+    }
+
+    fn from_clipboard(marker: usize, atom: &waku_ui::clipboard::ClipboardAtom) -> Self {
+        use waku_ui::clipboard::ClipboardAtom;
+        let (kind, paste_category) = match atom {
+            ClipboardAtom::PastedText { text, category } => {
+                (ComposerAtomKind::PastedText(text.clone()), category.clone())
+            }
+            ClipboardAtom::SessionRef { session_id, title } => (
+                ComposerAtomKind::SessionRef {
+                    session_id: *session_id,
+                    title: title.clone().into(),
+                },
+                None,
+            ),
+            ClipboardAtom::Reference { kind, name, target } => (
+                ComposerAtomKind::Ref(ComposerRef {
+                    kind: *kind,
+                    name: name.clone().into(),
+                    target: target.clone().into(),
+                    detail: SharedString::default(),
+                }),
+                None,
+            ),
+        };
+        Self {
+            marker,
+            kind,
+            paste_category,
+            revision: Uuid::new_v4(),
         }
     }
 
@@ -324,7 +414,7 @@ pub(super) enum ComposerSubmitAction {
 /// session column's field is fully interactive; a side chat's panel copy
 /// renders the same card bound to the chat's own session and input —
 /// full typing, autocomplete, atoms, and drops, minus the main-only
-/// chrome (Big Picture chip, attachments, the pasted-text editor). Its
+/// chrome (Big Picture chip and the pasted-text editor). Its
 /// model pickers also stay live until the chat starts: there is no
 /// provider conversation to preserve yet, so provider, model, effort,
 /// and preset stay pickable until the first prompt locks the posture the
@@ -457,6 +547,7 @@ pub(super) fn undelivered_turn_resend(
         turn.id,
         message.id,
         ComposerSubmission {
+            configuration: None,
             prompt: message.content.clone(),
             display_content: message.display_content.clone(),
             human_content: None,
@@ -467,16 +558,18 @@ pub(super) fn undelivered_turn_resend(
             atoms: Vec::new(),
             annotations: Vec::new(),
             queued_id: None,
+            from_durable_queue: false,
             hidden: message.hidden,
         },
     ))
 }
 
-/// The parked "continue" nudge `hidden_continue` enqueues — the only hidden
-/// queue entry the client writes. Naming it lets repeat presses dedupe and
-/// lets the queue card label the row instead of dropping it.
+/// Hidden continuation requests the queue card can label for the user.
 pub(super) fn queued_message_is_continue(message: &QueuedMessage) -> bool {
-    message.hidden && message.content.trim() == CONTINUE_PROMPT
+    message.hidden
+        && (message.content.trim() == CONTINUE_PROMPT
+            || (!message.is_agent_owned()
+                && message.content == waku_protocol::counsel::COUNSEL_REVIEW_PROMPT))
 }
 
 /// What the no-draft submit affordance can do for a stopped turn: send the
@@ -489,17 +582,21 @@ pub(super) enum ContinueState {
     Covered,
 }
 
-pub(super) fn continue_state(session: &AgentSession) -> ContinueState {
-    if session
-        .queued_messages
-        .iter()
-        .any(queued_message_is_continue)
-    {
+pub(super) fn continue_state(
+    session: &AgentSession,
+    requested: Option<&HashSet<Uuid>>,
+) -> ContinueState {
+    let stopped = Waku::latest_turn_was_user_stopped(session);
+    if session.queued_messages.iter().any(|message| {
+        queued_message_is_continue(message)
+            && (!stopped || requested.is_some_and(|ids| ids.contains(&message.id)))
+    }) {
         ContinueState::Armed
-    } else if session
-        .queued_messages
-        .iter()
-        .any(|message| !message.hidden)
+    } else if !stopped
+        && session
+            .queued_messages
+            .iter()
+            .any(|message| !message.hidden)
     {
         ContinueState::Covered
     } else {
@@ -529,13 +626,78 @@ impl Waku {
     // ── Permission ─────────────────────────────────────────────────────────
 
     pub(super) fn render_permission(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if let Some(input) = self.selected_runtime()?.pending_user_input.clone() {
-            return Some(self.render_user_input(input, cx));
+        let session_id = self.attention_session_id()?;
+        let runtime = self.attention_runtime()?;
+        if let Some(input) = runtime.pending_user_input.clone() {
+            return Some(div().px(px(20.0)).pb(px(8.0)).child(self.render_user_input(
+                session_id,
+                input,
+                self.user_input_answer.clone(),
+                None,
+                cx,
+            )));
         }
-        if let Some(permission) = self.selected_runtime()?.pending_computer_approval.as_ref() {
-            return Some(self.render_computer_permission(permission, cx));
+        if let Some(permission) = runtime.pending_computer_approval.as_ref() {
+            return Some(
+                div()
+                    .px(px(20.0))
+                    .pb(px(8.0))
+                    .child(self.render_computer_permission(session_id, permission, None, cx)),
+            );
         }
-        let permission = self.selected_runtime()?.pending_permission.as_ref()?;
+        let permission = runtime.pending_permission.as_ref()?;
+        Some(
+            div()
+                .px(px(20.0))
+                .pb(px(8.0))
+                .child(self.permission_request_card(session_id, permission, None, cx)),
+        )
+    }
+
+    /// Who a supervisor-surfaced request belongs to — the employee's name
+    /// and job — rendered as a line above the card's own title so the
+    /// supervisor can tell which of its employees is asking.
+    pub(super) fn employee_attribution(
+        &self,
+        name: &str,
+        job_title: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = Theme::current(cx);
+        div()
+            .flex()
+            .items_center()
+            .gap(px(7.0))
+            .mb(px(8.0))
+            .child(icon("icons/bot.svg", 12.0, theme.text_tertiary))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(sp(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child(SharedString::from(name.to_owned())),
+            )
+            .children((!job_title.is_empty()).then(|| {
+                div()
+                    .text_size(sp(12.5))
+                    .text_color(theme.text_tertiary)
+                    .truncate()
+                    .child(SharedString::from(job_title.to_owned()))
+            }))
+    }
+
+    /// The permission option buttons and title/detail block shared by the
+    /// selected session's composer-lane card and a supervisor's inline
+    /// employee card. Every action carries the owning session and request
+    /// id so an answer always lands on the original request.
+    pub(super) fn permission_request_card(
+        &self,
+        session_id: Uuid,
+        permission: &PendingPermission,
+        attribution: Option<Div>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let theme = Theme::current(cx);
         let request_id = permission.request_id.clone();
         // Escape answers the request with the first deny option — a real
@@ -552,15 +714,24 @@ impl Waku {
             let option_id = option.id.clone();
             let allow = option.allow;
             let focus = self.transcript_control_focus(
-                format!("permission-{}-{}", permission.request_id, option.id),
+                format!(
+                    "permission-{session_id}-{}-{}",
+                    permission.request_id, option.id
+                ),
                 cx,
             );
             buttons = buttons.child(
                 div()
                     .id(SharedString::from(format!(
-                        "permission-{}-{}",
+                        "permission-{session_id}-{}-{}",
                         permission.request_id, option.id
                     )))
+                    .debug_selector(|| {
+                        format!(
+                            "permission-option-{session_id}-{}-{}",
+                            permission.request_id, option.id
+                        )
+                    })
                     .track_focus(&focus)
                     .tab_index(0)
                     .h(px(28.0))
@@ -598,82 +769,94 @@ impl Waku {
                             .unwrap_or_else(|| option.label.clone()),
                     ))
                     .on_activation(cx, move |this, _, cx| {
-                        this.respond_permission(request_id.clone(), option_id.clone(), cx);
+                        this.respond_permission(
+                            session_id,
+                            request_id.clone(),
+                            option_id.clone(),
+                            cx,
+                        );
                     }),
             );
         }
         let deny_request_id = request_id.clone();
-        Some(
-            div().px(px(20.0)).pb(px(8.0)).child(
+        div()
+            .w_full()
+            .max_w(px(CONTENT_MAX_WIDTH))
+            .mx_auto()
+            .p(px(12.0))
+            .rounded(px(15.0))
+            .border(hairline())
+            .border_color(theme.border_subtle)
+            .bg(theme.raised)
+            .shadow_md()
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape"
+                    && let Some(option_id) = deny_option.clone()
+                {
+                    this.respond_permission(session_id, deny_request_id.clone(), option_id, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .children(attribution)
+            .child(
                 div()
-                    .w_full()
-                    .max_w(px(CONTENT_MAX_WIDTH))
-                    .mx_auto()
-                    .p(px(12.0))
-                    .rounded(px(15.0))
-                    .border(hairline())
-                    .border_color(theme.border_subtle)
-                    .bg(theme.raised)
-                    .shadow_md()
-                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                        if event.keystroke.key == "escape"
-                            && let Some(option_id) = deny_option.clone()
-                        {
-                            this.respond_permission(deny_request_id.clone(), option_id, cx);
-                            cx.stop_propagation();
-                        }
-                    }))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icon("icons/alert.svg", 13.0, theme.warning))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(icon("icons/alert.svg", 13.0, theme.warning))
-                            .child(
-                                div()
-                                    .text_size(sp(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text)
-                                    .child(SharedString::from(
-                                        permission
-                                            .title_i18n
-                                            .as_ref()
-                                            .map(waku_client::WireTranslation::render)
-                                            .unwrap_or_else(|| permission.title.clone()),
-                                    )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("permission-detail")
-                            .mt(px(8.0))
-                            .max_h(px(92.0))
-                            .overflow_y_scroll()
-                            .p(px(8.0))
-                            .rounded(px(9.0))
-                            .bg(theme.inset)
-                            .font_family(crate::fonts::current(cx).code)
                             .text_size(sp(12.5))
-                            .line_height(sp(16.0))
-                            .text_color(theme.text_secondary)
-                            .whitespace_normal()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
                             .child(SharedString::from(
                                 permission
-                                    .detail_i18n
+                                    .title_i18n
                                     .as_ref()
                                     .map(waku_client::WireTranslation::render)
-                                    .unwrap_or_else(|| permission.detail.clone()),
+                                    .unwrap_or_else(|| permission.title.clone()),
                             )),
-                    )
-                    .child(buttons),
-            ),
-        )
+                    ),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!(
+                        "permission-detail-{session_id}-{}",
+                        permission.request_id
+                    )))
+                    .mt(px(8.0))
+                    .max_h(px(92.0))
+                    .overflow_y_scroll()
+                    .p(px(8.0))
+                    .rounded(px(9.0))
+                    .bg(theme.inset)
+                    .font_family(crate::fonts::current(cx).code)
+                    .text_size(sp(12.5))
+                    .line_height(sp(16.0))
+                    .text_color(theme.text_secondary)
+                    .whitespace_normal()
+                    .child(SharedString::from(
+                        permission
+                            .detail_i18n
+                            .as_ref()
+                            .map(waku_client::WireTranslation::render)
+                            .unwrap_or_else(|| permission.detail.clone()),
+                    )),
+            )
+            .child(buttons)
     }
 
-    fn render_user_input(&self, pending: PendingUserInput, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_user_input(
+        &self,
+        session_id: Uuid,
+        pending: PendingUserInput,
+        answer_input: Entity<TextInput>,
+        attribution: Option<Div>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let theme = Theme::current(cx);
         let Some(question) = pending.current_question().cloned() else {
-            return div();
+            return div().id("user-input-empty");
         };
         let selected = pending
             .selections
@@ -693,15 +876,22 @@ impl Waku {
             let is_selected = selected.iter().any(|answer| answer == &option.label);
             let click_label = option.label.clone();
             let key_label = option.label.clone();
+            let key_request_id = request_id.clone();
+            let click_request_id = request_id.clone();
             let focus = self.transcript_control_focus(
-                format!("user-input-{request_id}-{question_index}-option-{index}"),
+                format!("user-input-{session_id}-{request_id}-{question_index}-option-{index}"),
                 cx,
             );
             options = options.child(
                 div()
                     .id(SharedString::from(format!(
-                        "user-input-{request_id}-{question_index}-option-{index}"
+                        "user-input-{session_id}-{request_id}-{question_index}-option-{index}"
                     )))
+                    .debug_selector(|| {
+                        format!(
+                            "user-input-option-{session_id}-{request_id}-{question_index}-{index}"
+                        )
+                    })
                     .track_focus(&focus)
                     .tab_index(0)
                     .tab_stop(true)
@@ -754,11 +944,21 @@ impl Waku {
                         row.child(icon("icons/check.svg", 12.0, theme.accent))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_user_input_option(click_label.clone(), cx);
+                        this.select_user_input_option(
+                            session_id,
+                            click_request_id.clone(),
+                            click_label.clone(),
+                            cx,
+                        );
                     }))
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                         if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            this.select_user_input_option(key_label.clone(), cx);
+                            this.select_user_input_option(
+                                session_id,
+                                key_request_id.clone(),
+                                key_label.clone(),
+                                cx,
+                            );
                             cx.stop_propagation();
                         }
                     })),
@@ -766,7 +966,7 @@ impl Waku {
         }
 
         let next_focus = self.transcript_control_focus(
-            format!("user-input-{request_id}-{question_index}-continue"),
+            format!("user-input-{session_id}-{request_id}-{question_index}-continue"),
             cx,
         );
         // Daemon-owned `agent ask` requests always take the actions — the
@@ -774,16 +974,19 @@ impl Waku {
         // irrelevant. Provider-owned requests need the transport's support.
         let supports_actions = request_id.starts_with(waku_protocol::AGENT_ASK_REQUEST_PREFIX)
             || self
-                .selected_runtime()
+                .runtimes
+                .get(&session_id)
                 .is_some_and(|runtime| runtime.driver.supports_user_input_actions());
         let dismiss = supports_actions.then(|| {
             let focus = self.transcript_control_focus(
-                format!("user-input-{request_id}-{question_index}-dismiss"),
+                format!("user-input-{session_id}-{request_id}-{question_index}-dismiss"),
                 cx,
             );
+            let click_request_id = request_id.clone();
+            let key_request_id = request_id.clone();
             div()
                 .id(SharedString::from(format!(
-                    "user-input-{request_id}-{question_index}-dismiss"
+                    "user-input-{session_id}-{request_id}-{question_index}-dismiss"
                 )))
                 .track_focus(&focus)
                 .tab_index(0)
@@ -801,22 +1004,24 @@ impl Waku {
                 .hover(|style| style.bg(theme.overlay).text_color(theme.text_secondary))
                 .active(|style| style.opacity(0.8))
                 .child(tr!("user_input.dismiss"))
-                .on_click(cx.listener(|this, _, _, cx| this.dismiss_user_input(cx)))
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.dismiss_user_input(session_id, click_request_id.clone(), cx)
+                }))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                     if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        this.dismiss_user_input(cx);
+                        this.dismiss_user_input(session_id, key_request_id.clone(), cx);
                         cx.stop_propagation();
                     }
                 }))
         });
         let clarify = supports_actions.then(|| {
             let focus = self.transcript_control_focus(
-                format!("user-input-{request_id}-{question_index}-clarify"),
+                format!("user-input-{session_id}-{request_id}-{question_index}-clarify"),
                 cx,
             );
             div()
                 .id(SharedString::from(format!(
-                    "user-input-{request_id}-{question_index}-clarify"
+                    "user-input-{session_id}-{request_id}-{question_index}-clarify"
                 )))
                 .track_focus(&focus)
                 .tab_index(0)
@@ -841,14 +1046,18 @@ impl Waku {
                     theme.text_ghost
                 })
                 .when(has_custom, |button| {
+                    let click_request_id = request_id.clone();
+                    let key_request_id = request_id.clone();
                     button
                         .focus_visible(|style| style.bg(theme.focus_highlight()))
                         .hover(|style| style.bg(theme.overlay))
                         .active(|style| style.opacity(0.8))
-                        .on_click(cx.listener(|this, _, _, cx| this.clarify_user_input(cx)))
-                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.clarify_user_input(session_id, click_request_id.clone(), cx)
+                        }))
+                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                             if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                this.clarify_user_input(cx);
+                                this.clarify_user_input(session_id, key_request_id.clone(), cx);
                                 cx.stop_propagation();
                             }
                         }))
@@ -857,12 +1066,14 @@ impl Waku {
         });
         let back = (question_index > 0).then(|| {
             let focus = self.transcript_control_focus(
-                format!("user-input-{request_id}-{question_index}-back"),
+                format!("user-input-{session_id}-{request_id}-{question_index}-back"),
                 cx,
             );
+            let click_request_id = request_id.clone();
+            let key_request_id = request_id.clone();
             div()
                 .id(SharedString::from(format!(
-                    "user-input-{request_id}-{question_index}-back"
+                    "user-input-{session_id}-{request_id}-{question_index}-back"
                 )))
                 .track_focus(&focus)
                 .tab_index(0)
@@ -880,18 +1091,23 @@ impl Waku {
                 .hover(|style| style.bg(theme.overlay).text_color(theme.text_secondary))
                 .active(|style| style.opacity(0.8))
                 .child(tr!("user_input.back"))
-                .on_click(cx.listener(|this, _, _, cx| this.previous_user_input(cx)))
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.previous_user_input(session_id, click_request_id.clone(), cx)
+                }))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                     if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        this.previous_user_input(cx);
+                        this.previous_user_input(session_id, key_request_id.clone(), cx);
                         cx.stop_propagation();
                     }
                 }))
         });
         let continue_button = div()
             .id(SharedString::from(format!(
-                "user-input-{request_id}-{question_index}-continue"
+                "user-input-{session_id}-{request_id}-{question_index}-continue"
             )))
+            .debug_selector(|| {
+                format!("user-input-continue-{session_id}-{request_id}-{question_index}")
+            })
             .track_focus(&next_focus)
             .tab_index(0)
             .tab_stop(can_continue)
@@ -914,14 +1130,18 @@ impl Waku {
                 theme.text_ghost
             })
             .when(can_continue, |button| {
+                let click_request_id = request_id.clone();
+                let key_request_id = request_id.clone();
                 button
                     .focus_visible(|style| style.bg(theme.focus_highlight()))
                     .hover(|style| style.opacity(0.9))
                     .active(|style| style.opacity(0.8))
-                    .on_click(cx.listener(|this, _, _, cx| this.advance_user_input(cx)))
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.advance_user_input(session_id, click_request_id.clone(), cx)
+                    }))
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                         if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            this.advance_user_input(cx);
+                            this.advance_user_input(session_id, key_request_id.clone(), cx);
                             cx.stop_propagation();
                         }
                     }))
@@ -950,102 +1170,105 @@ impl Waku {
                 ))
         });
 
-        div().flex_none().px(px(20.0)).pb(px(8.0)).child(
-            div()
-                .id(SharedString::from(format!("user-input-{request_id}")))
-                .w_full()
-                .max_w(px(CONTENT_MAX_WIDTH))
-                .mx_auto()
-                .px(px(14.0))
-                .pt(px(12.0))
-                .pb(px(10.0))
-                .rounded(px(16.0))
-                .border(hairline())
-                .border_color(theme.border_subtle)
-                .bg(theme.composer)
-                .tab_index(0)
-                .tab_group()
-                .tab_stop(false)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(sp(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text_tertiary)
-                                .child(SharedString::from(question.header.clone())),
-                        )
-                        .children(progress),
-                )
-                .child(
-                    div()
-                        .mt(px(5.0))
-                        .text_size(sp(13.0))
-                        .line_height(sp(18.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .whitespace_normal()
-                        .child(SharedString::from(question.question.clone())),
-                )
-                .children((!question.options.is_empty()).then_some(options))
-                .child(
-                    div()
-                        .mt(px(if question.options.is_empty() {
-                            9.0
+        div()
+            .id(SharedString::from(format!(
+                "user-input-{session_id}-{request_id}"
+            )))
+            .w_full()
+            .max_w(px(CONTENT_MAX_WIDTH))
+            .mx_auto()
+            .px(px(14.0))
+            .pt(px(12.0))
+            .pb(px(10.0))
+            .rounded(px(16.0))
+            .border(hairline())
+            .border_color(theme.border_subtle)
+            .bg(theme.composer)
+            .tab_index(0)
+            .tab_group()
+            .tab_stop(false)
+            .children(attribution)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(sp(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text_tertiary)
+                            .child(SharedString::from(question.header.clone())),
+                    )
+                    .children(progress),
+            )
+            .child(
+                div()
+                    .mt(px(5.0))
+                    .text_size(sp(13.0))
+                    .line_height(sp(18.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text)
+                    .whitespace_normal()
+                    .child(SharedString::from(question.question.clone())),
+            )
+            .children((!question.options.is_empty()).then_some(options))
+            .child(
+                div()
+                    .mt(px(if question.options.is_empty() {
+                        9.0
+                    } else {
+                        4.0
+                    }))
+                    .h(px(34.0))
+                    .px(px(10.0))
+                    .rounded(px(10.0))
+                    .border(hairline())
+                    .border_color(if has_custom {
+                        theme.accent.opacity(0.34)
+                    } else {
+                        theme.border.opacity(0.0)
+                    })
+                    .bg(if has_custom {
+                        theme.accent.opacity(0.06)
+                    } else {
+                        theme.overlay
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .text_size(sp(12.5))
+                    .line_height(sp(16.0))
+                    .child(icon(
+                        "icons/pencil.svg",
+                        11.0,
+                        if has_custom {
+                            theme.accent
                         } else {
-                            4.0
-                        }))
-                        .h(px(34.0))
-                        .px(px(10.0))
-                        .rounded(px(10.0))
-                        .border(hairline())
-                        .border_color(if has_custom {
-                            theme.accent.opacity(0.34)
-                        } else {
-                            theme.border.opacity(0.0)
-                        })
-                        .bg(if has_custom {
-                            theme.accent.opacity(0.06)
-                        } else {
-                            theme.overlay
-                        })
-                        .flex()
-                        .items_center()
-                        .gap(px(7.0))
-                        .text_size(sp(12.5))
-                        .line_height(sp(16.0))
-                        .child(icon(
-                            "icons/pencil.svg",
-                            11.0,
-                            if has_custom {
-                                theme.accent
-                            } else {
-                                theme.text_ghost
-                            },
-                        ))
-                        .child(self.user_input_answer.clone()),
-                )
-                .child(
-                    div()
-                        .mt(px(8.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .children(back)
-                        .children(dismiss)
-                        .child(div().flex_1())
-                        .children(clarify)
-                        .child(continue_button),
-                ),
-        )
+                            theme.text_ghost
+                        },
+                    ))
+                    .child(answer_input),
+            )
+            .child(
+                div()
+                    .mt(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .children(back)
+                    .children(dismiss)
+                    .child(div().flex_1())
+                    .children(clarify)
+                    .child(continue_button),
+            )
     }
 
-    fn render_computer_permission(
+    pub(super) fn render_computer_permission(
         &self,
+        session_id: Uuid,
         permission: &PendingComputerApproval,
+        attribution: Option<Div>,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = Theme::current(cx);
@@ -1061,7 +1284,7 @@ impl Waku {
         for (decision, label, primary) in options {
             let focus = self.transcript_control_focus(
                 format!(
-                    "computer-permission-{}-{decision}",
+                    "computer-permission-{session_id}-{}-{decision}",
                     permission.request.call_id
                 ),
                 cx,
@@ -1069,9 +1292,15 @@ impl Waku {
             buttons = buttons.child(
                 div()
                     .id(SharedString::from(format!(
-                        "computer-permission-{}-{decision}",
+                        "computer-permission-{session_id}-{}-{decision}",
                         permission.request.call_id
                     )))
+                    .debug_selector(|| {
+                        format!(
+                            "computer-option-{session_id}-{}-{decision}",
+                            permission.request.call_id
+                        )
+                    })
                     .track_focus(&focus)
                     .tab_index(0)
                     .h(px(29.0))
@@ -1103,96 +1332,95 @@ impl Waku {
                     .focus_visible(|style| style.bg(theme.focus_highlight()))
                     .child(label)
                     .on_activation(cx, move |this, _, cx| {
-                        this.respond_computer_permission(decision, cx);
+                        this.respond_computer_permission(session_id, decision, cx);
                     }),
             );
         }
 
-        div().px(px(20.0)).pb(px(8.0)).child(
-            div()
-                .w_full()
-                .max_w(px(CONTENT_MAX_WIDTH))
-                .mx_auto()
-                .p(px(13.0))
-                .rounded(px(15.0))
-                .border(hairline())
-                .border_color(theme.warning.opacity(0.5))
-                .bg(theme.raised)
-                .shadow_md()
-                // Escape answers "deny" — a real rejection, not a hide, so
-                // the waiting tool call settles instead of hanging.
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" {
-                        this.respond_computer_permission("deny", cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(9.0))
-                        .child(icon("icons/globe.svg", 14.0, theme.warning))
-                        .child(
+        div()
+            .w_full()
+            .max_w(px(CONTENT_MAX_WIDTH))
+            .mx_auto()
+            .p(px(13.0))
+            .rounded(px(15.0))
+            .border(hairline())
+            .border_color(theme.warning.opacity(0.5))
+            .bg(theme.raised)
+            .shadow_md()
+            // Escape answers "deny" — a real rejection, not a hide, so
+            // the waiting tool call settles instead of hanging.
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.respond_computer_permission(session_id, "deny", cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .children(attribution)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(9.0))
+                    .child(icon("icons/globe.svg", 14.0, theme.warning))
+                    .child(
+                        div()
+                            .text_size(sp(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .child(tr!("computer_use.allow_control", app = &target.app_name)),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(7.0))
+                    .text_size(sp(12.5))
+                    .line_height(sp(14.0))
+                    .text_color(theme.text_secondary)
+                    .child(tr!("computer_use.screenshot_shared")),
+            )
+            .child(
+                div()
+                    .mt(px(8.0))
+                    .p(px(9.0))
+                    .rounded(px(10.0))
+                    .bg(theme.inset)
+                    .child(
+                        div()
+                            .text_size(sp(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .truncate()
+                            .child(SharedString::from(target.window_title.clone())),
+                    )
+                    .child(
+                        div()
+                            .mt(px(4.0))
+                            .text_size(sp(12.5))
+                            .text_color(theme.text_secondary)
+                            .child(SharedString::from(permission.request.summary())),
+                    )
+                    .when(permission.sensitive, |element| {
+                        element.child(
                             div()
+                                .mt(px(5.0))
                                 .text_size(sp(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .child(tr!("computer_use.allow_control", app = &target.app_name)),
-                        ),
-                )
-                .child(
-                    div()
-                        .mt(px(7.0))
-                        .text_size(sp(12.5))
-                        .line_height(sp(14.0))
-                        .text_color(theme.text_secondary)
-                        .child(tr!("computer_use.screenshot_shared")),
-                )
-                .child(
-                    div()
-                        .mt(px(8.0))
-                        .p(px(9.0))
-                        .rounded(px(10.0))
-                        .bg(theme.inset)
-                        .child(
-                            div()
-                                .text_size(sp(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .truncate()
-                                .child(SharedString::from(target.window_title.clone())),
+                                .text_color(theme.warning)
+                                .child(tr!("computer_use.sensitive_action")),
                         )
-                        .child(
-                            div()
-                                .mt(px(4.0))
-                                .text_size(sp(12.5))
-                                .text_color(theme.text_secondary)
-                                .child(SharedString::from(permission.request.summary())),
-                        )
-                        .when(permission.sensitive, |element| {
-                            element.child(
-                                div()
-                                    .mt(px(5.0))
-                                    .text_size(sp(12.5))
-                                    .text_color(theme.warning)
-                                    .child(tr!("computer_use.sensitive_action")),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .mt(px(7.0))
-                        .text_size(sp(12.5))
-                        .text_color(theme.text_tertiary)
-                        .child(if target.persistable() {
-                            tr!("computer_use.bundle_id", id = &target.bundle_id)
-                        } else {
-                            tr!("computer_use.no_bundle_id")
-                        }),
-                )
-                .child(buttons),
-        )
+                    }),
+            )
+            .child(
+                div()
+                    .mt(px(7.0))
+                    .text_size(sp(12.5))
+                    .text_color(theme.text_tertiary)
+                    .child(if target.persistable() {
+                        tr!("computer_use.bundle_id", id = &target.bundle_id)
+                    } else {
+                        tr!("computer_use.no_bundle_id")
+                    }),
+            )
+            .child(buttons)
     }
 
     pub(super) fn render_computer_use_overlay(
@@ -1484,21 +1712,23 @@ impl Waku {
         let theme = Theme::current(cx);
         let session = controls.session;
         let provider = session.map(|session| session.provider).unwrap_or_default();
-        let auto_route = session.is_some_and(|session| session.auto_route);
-        let routed = session.is_some_and(|session| session.route_decision.is_some());
+        let auto_route = session.is_some_and(routing::pending_auto_route);
+        let decision = session.and_then(|session| session.route_decision.as_ref());
         let selected_model = session.and_then(|session| self.catalog_model_id_for_session(session));
         let session_key = session
             .map(|session| self.daemons.session_owner(session.id))
             .unwrap_or(waku_client::DaemonKey::Local);
         let selected_model_name = if auto_route {
             tr!("models.auto")
-        } else if routed {
-            tr!(
-                "models.auto_routed",
-                model = self.model_display_name_on(session_key, provider, selected_model)
-            )
         } else {
-            self.model_display_name_on(session_key, provider, selected_model)
+            let model = self.model_display_name_on(session_key, provider, selected_model);
+            match decision {
+                Some(decision) if routing::is_start_fallback(decision) => {
+                    tr!("models.auto_fallback", model = model)
+                }
+                Some(_) => tr!("models.auto_routed", model = model),
+                None => model,
+            }
         };
         let picker_enabled = controls.model_pickers
             && session.is_some_and(|session| session.can_choose_model(provider));
@@ -1523,7 +1753,8 @@ impl Waku {
         let search = self.model_picker.search.clone();
         let search_focus = search.read(cx).focus_handle(cx);
         let empty_focus = self.model_picker.empty_focus.clone();
-        let no_providers = self.model_picker_has_no_providers();
+        let no_providers =
+            self.model_picker_has_no_providers() && !self.model_picker_offers_auto_route();
 
         let menu_id = controls.model_menu_id(MODEL_PICKER_MENU_ID);
         let pick_target = controls.model_pick_target();
@@ -1545,7 +1776,8 @@ impl Waku {
                             this.dismiss_keyboard_options(false, window, cx);
                         }
                         this.model_picker_target = pick_target;
-                        empty = this.model_picker_has_no_providers();
+                        empty = this.model_picker_has_no_providers()
+                            && !this.model_picker_offers_auto_route();
                         let locked_provider = this.model_picker_locked_provider();
                         let picker_key = this.model_picker_daemon_key();
                         // Opening re-runs catalog discovery for every provider
@@ -1556,7 +1788,6 @@ impl Waku {
                                 Self::probes_on(&this.probes, picker_key),
                                 this.disabled_providers_on(picker_key),
                                 locked_provider,
-                                this.daemon_key_is_remote(picker_key),
                                 kind,
                             ) {
                                 this.refresh_provider_model_discovery_on(picker_key, kind);
@@ -1648,7 +1879,7 @@ impl Waku {
         let theme = Theme::current(cx);
         let weak = weak.clone();
         let popover = popover.clone();
-        if self.model_picker_has_no_providers() {
+        if self.model_picker_has_no_providers() && !self.model_picker_offers_auto_route() {
             let empty_focus = self.model_picker.empty_focus.clone();
             return model_picker_empty_state(&theme, &empty_focus, popover, weak);
         }
@@ -1658,7 +1889,6 @@ impl Waku {
         let picker_key = self.model_picker_daemon_key();
         let probes = Self::probes_on(&self.probes, picker_key).to_vec();
         let disabled_providers = self.disabled_providers_on(picker_key).to_vec();
-        let remote = self.daemon_key_is_remote(picker_key);
         let pending_discoveries = self.provider_model_discoveries_pending.clone();
         let search = self.model_picker.search.clone();
         let locked_provider = self.model_picker_locked_provider();
@@ -1723,7 +1953,7 @@ impl Waku {
         let rail_providers = ProviderKind::ALL
             .into_iter()
             .filter(|kind| {
-                picker_lists_provider(&probes, &disabled_providers, locked_provider, remote, *kind)
+                picker_lists_provider(&probes, &disabled_providers, locked_provider, *kind)
                     && section_rows
                         .iter()
                         .any(|row| picker_row_section(row) == PickerSection::Provider(*kind))
@@ -1751,7 +1981,6 @@ impl Waku {
                     &probes,
                     &disabled_providers,
                     locked_provider,
-                    remote,
                     kind,
                 )
         }) {
@@ -1763,7 +1992,9 @@ impl Waku {
         let render_row = Rc::new({
             let weak = weak.clone();
             let session_selection = session_selection.clone();
-            let jev_credential_missing = self.jev_credential_missing();
+            let auto_available = self.auto_route_available() && !self.jev_credential_missing();
+            let jev_credential_missing = !auto_available;
+            let auto_favorite_position = self.state.auto_favorite_position;
             let render = move |_row_index: usize,
                                row: &PickerRow,
                                is_highlighted: bool,
@@ -1773,18 +2004,16 @@ impl Waku {
                   -> AnyElement {
                 let theme = Theme::current(cx);
                 if let PickerRow::Policy(policy) = row {
-                    // The router row: same hit target and highlight
-                    // treatment as a model row, but where a model
-                    // row carries its star this one carries a
-                    // shortcut to the Jev settings page — there is
-                    // no concrete model to favorite.
+                    // Auto keeps its Jev settings gear alongside its favorite controls.
                     let select_weak = weak.clone();
                     let select_popover = popover.clone();
                     let settings_weak = weak.clone();
                     let settings_popover = popover.clone();
-                    let auto = matches!(policy, PolicyRowId::Auto);
+                    let auto = matches!(policy, PolicyRowId::Auto | PolicyRowId::AutoFavorite(_));
                     let (mark, title, subtitle) = policy_row_parts(*policy, &theme);
-                    let element = model_picker_row_shell(
+                    let favorite_weak = weak.clone();
+                    let drop_weak = weak.clone();
+                    let mut element = model_picker_row_shell(
                         SharedString::from(format!("model-row-policy-{policy:?}")),
                         auto && auto_route,
                         is_highlighted,
@@ -1817,7 +2046,7 @@ impl Waku {
                                 .items_center()
                                 .justify_center()
                                 .focus_visible(|style| style.bg(theme.focus_highlight()))
-                                .tooltip(Tooltip::text(tr!("models.auto_missing_credential")))
+                                .tooltip(Tooltip::text(tr!("models.auto_unavailable")))
                                 .child(icon("icons/alert.svg", 13.0, theme.warning)),
                         )
                     })
@@ -1847,10 +2076,64 @@ impl Waku {
                     )
                     .on_click(move |_, window, cx| {
                         let _ = select_weak.update(cx, |this, cx| {
-                            this.choose_auto_route(cx);
+                            if auto_available {
+                                this.choose_auto_route(cx);
+                            }
                         });
-                        select_popover.close(window, cx);
+                        if auto_available {
+                            select_popover.close(window, cx);
+                        }
                     });
+                    if auto_available {
+                        element = element.child(model_picker::auto_favorite_star(
+                            auto_favorite_position.is_some(),
+                            favorite_weak,
+                            theme,
+                        ));
+                    }
+                    if let PolicyRowId::AutoFavorite(index) = policy {
+                        if let Some(chord) = favorite_chord_index(*index) {
+                            let hint =
+                                crate::ui::shortcut::ShortcutHint::action(&SelectFavoriteModel {
+                                    index: chord,
+                                })
+                                .resolve(window, cx)
+                                .unwrap_or_else(|| {
+                                    crate::ui::shortcut::sequence_label(&format!(
+                                        "secondary-alt-{}",
+                                        chord + 1
+                                    ))
+                                });
+                            element = element.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(sp(11.0))
+                                    .text_color(theme.text_ghost)
+                                    .child(SharedString::from(hint)),
+                            );
+                        }
+                        let target = *index;
+                        element = element
+                            .on_drag(
+                                FavoriteModelDrag {
+                                    index: target,
+                                    label: tr!("models.auto").into(),
+                                },
+                                |drag, _, _, cx| {
+                                    cx.new(|_| FavoriteModelDragView {
+                                        label: drag.label.clone(),
+                                    })
+                                },
+                            )
+                            .drag_over::<FavoriteModelDrag>(move |style, _, _, _| {
+                                style.bg(theme.overlay_strong)
+                            })
+                            .on_drop(move |drag: &FavoriteModelDrag, _, cx| {
+                                let _ = drop_weak.update(cx, |this, cx| {
+                                    this.move_favorite_model(drag.index, target, cx)
+                                });
+                            });
+                    }
                     return element.into_any_element();
                 }
                 if let PickerRow::ProviderDefault(provider) = row {
@@ -1896,27 +2179,30 @@ impl Waku {
                 let select_popover = popover.clone();
                 let favorite_weak = weak.clone();
                 let drop_weak = weak.clone();
-                let effort_label = row.effort.as_deref().and_then(|effort| {
-                    model
-                        .reasoning_efforts
-                        .iter()
-                        .find(|option| option.id == effort)
-                        .map(|option| {
-                            option
-                                .label_i18n
-                                .as_ref()
-                                .map(waku_client::WireTranslation::render)
-                                .unwrap_or_else(|| option.label.clone())
-                        })
-                });
+                let effort_label = row
+                    .effort
+                    .as_deref()
+                    .and_then(|effort| {
+                        model
+                            .reasoning_efforts
+                            .iter()
+                            .find(|option| option.id == effort)
+                            .map(|option| {
+                                option
+                                    .label_i18n
+                                    .as_ref()
+                                    .map(waku_client::WireTranslation::render)
+                                    .unwrap_or_else(|| option.label.clone())
+                            })
+                    })
+                    .or_else(|| row.effort.clone());
                 let sub_provider = model
                     .sub_provider
                     .as_deref()
                     .map(str::trim)
                     .filter(|name| !name.is_empty());
                 let detail = model_picker_subtitle(kind, sub_provider);
-                // ⌘⌥1 is reserved for Auto; ⌘⌥2–⌘⌥9 ride on the first
-                // eight starred rows.
+                // Shortcuts follow the first nine favorites in order.
                 // Resolve against the live keymap so a remapped chord
                 // still advertises itself; fall back to the default's
                 // label when the picker's own context path cannot see the
@@ -2051,7 +2337,7 @@ impl Waku {
                 )
                 .on_click(move |_, window, cx| {
                     let _ = select_weak.update(cx, |this, cx| {
-                        this.choose_model(kind, model_id.clone(), effort.clone(), fast, cx);
+                        this.choose_model(kind, model_id.clone(), effort.clone(), fast, window, cx);
                     });
                     select_popover.close(window, cx);
                 });
@@ -2099,8 +2385,8 @@ impl Waku {
                 on_move: Rc::new(|this, key, rows, cx| {
                     this.move_model_picker_highlight(key, rows, cx);
                 }),
-                on_confirm: Rc::new(|this, rows, cx| {
-                    this.choose_highlighted_model(rows, cx);
+                on_confirm: Rc::new(|this, rows, window, cx| {
+                    this.choose_highlighted_model(rows, window, cx);
                 }),
                 on_cycle_section: Some(Rc::new(|this, key, cx| {
                     this.cycle_model_picker_section(key, cx);
@@ -2121,9 +2407,11 @@ impl Waku {
         match self.model_picker_target {
             ModelPickerTarget::Composer | ModelPickerTarget::SideChat(_) => self
                 .model_picker_session()
-                .filter(|session| session.provider_locked() && !session.detail_loaded)
+                .filter(|session| {
+                    session.provider_locked() && !self.session_detail_is_ready(session)
+                })
                 .map(|session| session.provider),
-            ModelPickerTarget::AutomationEditor => None,
+            ModelPickerTarget::AutomationEditor | ModelPickerTarget::QaSetup => None,
         }
     }
 
@@ -2140,6 +2428,13 @@ impl Waku {
                         .map(|(model, effort, fast)| (session.provider, model, effort, fast))
                 })
             }
+            ModelPickerTarget::QaSetup => {
+                let setup = self.qa_setup.as_ref()?;
+                setup
+                    .model
+                    .clone()
+                    .map(|model| (setup.provider, model, None, false))
+            }
             ModelPickerTarget::AutomationEditor => {
                 let editor = self.automations_editor.as_ref()?;
                 let model = editor.model.read(cx).content().trim().to_owned();
@@ -2154,7 +2449,7 @@ impl Waku {
         matches!(
             self.model_picker_target,
             ModelPickerTarget::Composer | ModelPickerTarget::SideChat(_)
-        ) && self.auto_route_available()
+        )
     }
 
     /// Composer picks carry effort and tier; the editor's bare pair cannot.
@@ -2163,17 +2458,19 @@ impl Waku {
             ModelPickerTarget::Composer | ModelPickerTarget::SideChat(_) => {
                 PickerGranularity::Combos
             }
-            ModelPickerTarget::AutomationEditor => PickerGranularity::Models,
+            ModelPickerTarget::AutomationEditor | ModelPickerTarget::QaSetup => {
+                PickerGranularity::Models
+            }
         }
     }
 
-    /// The composer's row list: the Auto stance while the draft may route,
-    /// then favorites, recents, and provider blocks — combos for the
+    /// The composer's row list: Auto, favorites, recents, and provider blocks.
+    /// A starred Auto joins the favorites in their saved order — combos for the
     /// composer, bare models for the automation editor's provider/model
     /// pair.
     pub(super) fn composer_picker_rows(&self, normalized_query: &str) -> Vec<PickerRow> {
         let picker_key = self.model_picker_daemon_key();
-        picker_rows(
+        let mut rows = picker_rows(
             Self::probes_on(&self.probes, picker_key),
             &PickerRowSpec {
                 leading: if self.model_picker_offers_auto_route() {
@@ -2190,7 +2487,15 @@ impl Waku {
                 locked_provider: self.model_picker_locked_provider(),
                 normalized_query,
             },
-        )
+        );
+        if self.model_picker_offers_auto_route() {
+            model_picker::place_auto_favorite(
+                &mut rows,
+                self.state.auto_favorite_position,
+                &self.pinned_unfavorites,
+            );
+        }
+        rows
     }
 
     /// Whether the composer session is routed — the picker's selection and
@@ -2201,7 +2506,7 @@ impl Waku {
             ModelPickerTarget::Composer | ModelPickerTarget::SideChat(_)
         ) && self
             .model_picker_session()
-            .is_some_and(|session| session.auto_route)
+            .is_some_and(routing::pending_auto_route)
     }
 
     /// Move the picker's drawn selection. Nothing is focused: the filter field
@@ -2263,12 +2568,19 @@ impl Waku {
 
     /// Take the row the selection is on, defaulting to the first so `enter`
     /// works the moment the panel opens.
-    fn choose_highlighted_model(&mut self, rows: &[PickerRow], cx: &mut Context<Self>) {
+    fn choose_highlighted_model(
+        &mut self,
+        rows: &[PickerRow],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(row) = rows.get(self.model_picker.highlight.unwrap_or(0)) else {
             return;
         };
         match row {
-            PickerRow::Policy(PolicyRowId::Auto) => self.choose_auto_route(cx),
+            PickerRow::Policy(PolicyRowId::Auto | PolicyRowId::AutoFavorite(_)) => {
+                self.choose_auto_route(cx)
+            }
             PickerRow::Combo(row) => {
                 let (kind, model_id, effort, fast) = (
                     row.provider,
@@ -2276,7 +2588,7 @@ impl Waku {
                     row.effort.clone(),
                     row.fast,
                 );
-                self.choose_model(kind, model_id, effort, fast, cx);
+                self.choose_model(kind, model_id, effort, fast, window, cx);
             }
             // The composer spec lists neither stance.
             PickerRow::Policy(PolicyRowId::NoOverride) | PickerRow::ProviderDefault(_) => {}
@@ -2293,7 +2605,7 @@ impl Waku {
         let model = self.model_metadata_for_session(session)?;
         // Auto (Jev) chooses the effort for each turn, so don't offer a
         // manual effort control while that route is active.
-        let show_reasoning_effort = !session.auto_route;
+        let show_reasoning_effort = !routing::pending_auto_route(session);
         if (!show_reasoning_effort || model.reasoning_efforts.is_empty())
             && model.service_tiers.is_empty()
             && model.context_windows.is_empty()
@@ -2591,15 +2903,15 @@ impl Waku {
         &self,
         controls: &ComposerControls,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
+        let session = controls
+            .session
+            .filter(|session| self.session_detail_is_ready(session))?;
+        let selected_mode = session.runtime_mode;
         let theme = Theme::current(cx);
-        let session = controls.session;
-        let selected_mode = session
-            .map(|session| session.runtime_mode)
-            .unwrap_or_default();
-        let environment = session.map(AgentSession::environment).unwrap_or_default();
+        let environment = session.environment();
         let sandbox_enabled = self.state.sandbox_experiment_enabled;
-        let provider = session.map(|session| session.provider).unwrap_or_default();
+        let provider = session.provider;
         let provider_sandboxable = provider.supports_sandbox();
         let provider_cloud = provider.supports_cloud();
         let trigger = MenuChip::new(controls.chip_id("runtime-mode"))
@@ -2619,14 +2931,14 @@ impl Waku {
             .label(selected_mode.label())
             .caret(false);
         if !controls.interactive {
-            return trigger.disabled(true).into_any_element();
+            return Some(trigger.disabled(true).into_any_element());
         }
         // The environment is provisioned when the session boots — a started
         // task's section still shows where it runs, but no longer changes it.
-        let started = session.is_some_and(AgentSession::has_started);
+        let started = session.has_started();
         // Switching access posture restarts the driver, so the mode rows read
         // but don't pick while a turn is live — same gate as the model picker.
-        let busy = session.is_some_and(AgentSession::is_busy);
+        let busy = session.is_busy();
         let weak = cx.entity().downgrade();
         let handle = self.menu_handle(RUNTIME_MODE_MENU_ID, cx);
         // One row shape for both sections: leading icon, label over a
@@ -2683,7 +2995,7 @@ impl Waku {
                     .into_any_element()
             },
         );
-        dropdown_menu(
+        Some(dropdown_menu(
             trigger
                 .selected(handle.is_open())
                 .tooltip(tr!("mode.choose"))
@@ -2785,7 +3097,7 @@ impl Waku {
                 }
                 items
             },
-        )
+        ))
     }
 
     pub(super) fn render_agent_preset_control(
@@ -2978,20 +3290,27 @@ impl Waku {
         )
     }
 
-    /// Stage files dropped onto the composer as attachment chips. The mention
-    /// each chip will submit takes the autocomplete's form: relative to the
-    /// project root when the file is inside it, absolute otherwise,
-    /// directories with a trailing slash.
+    /// Stage files dropped onto the main task column.
     pub(super) fn stage_dropped_files(
         &mut self,
         paths: &ExternalPaths,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.stage_attachment_paths(paths.paths(), cx) {
+        self.stage_dropped_files_for(&ComposerCard::Main, paths, window, cx);
+    }
+
+    fn stage_dropped_files_for(
+        &mut self,
+        surface: &ComposerCard,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.stage_attachment_paths(surface, paths.paths(), cx) {
             return;
         }
-        let focus = self.composer.read(cx).focus();
+        let focus = self.surface_composer(surface).read(cx).focus();
         window.focus(&focus, cx);
     }
 
@@ -3180,25 +3499,160 @@ impl Waku {
         let Some(chat) = self.side_chat_composers.get_mut(&session_id) else {
             return;
         };
-        if chat.atoms.is_empty() {
+        if chat.atoms.is_empty() && splice.0.pasted_atoms.is_none() {
             return;
         }
         let composer = chat.composer.clone();
         remap_atoms_for_splice(&composer, &mut chat.atoms, splice, &planning, &avatars, cx);
     }
 
-    fn stage_attachment_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) -> bool {
+    pub(super) fn attachment_draft_key(&self, surface: &ComposerCard) -> Option<ComposerDraftKey> {
+        match surface {
+            ComposerCard::Main => self.composer_draft_key(),
+            ComposerCard::SideChat {
+                session_id,
+                composer,
+            } => self
+                .side_chat_composers
+                .get(session_id)
+                .filter(|chat| chat.composer == *composer)
+                .map(|_| ComposerDraftKey::Session(*session_id)),
+        }
+    }
+
+    fn pick_composer_attachment(
+        &self,
+        surface: ComposerCard,
+        directory: bool,
+        focus_restore: FocusHandle,
+        cx: &mut Context<Self>,
+    ) {
+        let draft_owner = self.attachment_draft_key(&surface);
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: !directory,
+            directories: directory,
+            multiple: !directory,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if draft_owner.is_some() && this.attachment_draft_key(&surface) == draft_owner {
+                    window.focus(&focus_restore, cx);
+                    if let Ok(Ok(Some(paths))) = result {
+                        this.stage_attachment_paths(&surface, &paths, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn render_attachment_control(
+        &self,
+        surface: &ComposerCard,
+        controls: &ComposerControls,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::current(cx);
+        let handle = self.menu_handle(controls.model_menu_id("composer-attachment"), cx);
+        let weak = cx.entity().downgrade();
+        let surface = surface.clone();
+        let focus_restore = controls.focus_restore.clone();
+        dropdown_menu_on_hover(
+            icon_button(
+                controls.chip_id("composer-attachment"),
+                "icons/paperclip.svg",
+                theme,
+            )
+            .size(px(28.0))
+            .tab_index(0)
+            .focus_visible(|style| style.bg(theme.focus_highlight()))
+            .aria_label(tr!("composer.attach")),
+            controls.chip_id("composer-attachment-menu"),
+            &handle,
+            MenuAlign::AboveLeft,
+            move |_| {
+                [false, true]
+                    .into_iter()
+                    .map(|directory| {
+                        let weak = weak.clone();
+                        let surface = surface.clone();
+                        let focus_restore = focus_restore.clone();
+                        MenuItem::new(
+                            if directory {
+                                tr!("composer.attach_folder")
+                            } else {
+                                tr!("composer.attach_files")
+                            },
+                            move |_, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.pick_composer_attachment(
+                                        surface.clone(),
+                                        directory,
+                                        focus_restore.clone(),
+                                        cx,
+                                    );
+                                });
+                            },
+                        )
+                        .icon(if directory {
+                            "icons/folder.svg"
+                        } else {
+                            "icons/file.svg"
+                        })
+                    })
+                    .collect()
+            },
+        )
+    }
+
+    pub(super) fn composer_attachments_mut(
+        &mut self,
+        surface: &ComposerCard,
+    ) -> Option<&mut Vec<ComposerAttachment>> {
+        match surface {
+            ComposerCard::Main => Some(&mut self.composer_attachments),
+            ComposerCard::SideChat {
+                session_id,
+                composer,
+            } => self
+                .side_chat_composers
+                .get_mut(session_id)
+                .filter(|chat| chat.composer == *composer)
+                .map(|chat| &mut chat.attachments),
+        }
+    }
+
+    pub(super) fn composer_attachments_edited(
+        &mut self,
+        surface: &ComposerCard,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(surface, ComposerCard::Main) {
+            self.schedule_composer_draft_save(cx);
+        }
+        cx.notify();
+    }
+
+    fn stage_attachment_paths(
+        &mut self,
+        surface: &ComposerCard,
+        paths: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) -> bool {
         if paths.is_empty() {
             return false;
         }
         let paths = paths.to_vec();
-        let draft_owner = self.composer_draft_key();
+        let draft_owner = self.attachment_draft_key(surface);
         let daemon = draft_owner.and_then(|key| self.daemon_for_draft_key(key));
         let Some(daemon) = daemon else {
             self.show_toast(tr!("errors.daemon_disconnected"));
             cx.notify();
             return false;
         };
+        let surface = surface.clone();
         cx.spawn(async move |waku, cx| {
             let result = cx
                 .background_executor()
@@ -3229,12 +3683,13 @@ impl Waku {
                 .await;
             let _ = waku.update(cx, |waku, cx| match result {
                 Ok(stored) => {
-                    if waku.composer_draft_key() != draft_owner {
+                    if waku.attachment_draft_key(&surface) != draft_owner {
                         return;
                     }
                     let mut changed = false;
                     for (attachment, preview_image, is_image) in stored {
                         changed |= waku.stage_daemon_attachment(
+                            &surface,
                             attachment.path,
                             attachment.name,
                             attachment.is_dir,
@@ -3245,8 +3700,7 @@ impl Waku {
                         );
                     }
                     if changed {
-                        waku.schedule_composer_draft_save(cx);
-                        cx.notify();
+                        waku.composer_attachments_edited(&surface, cx);
                     }
                 }
                 Err(error) => {
@@ -3261,6 +3715,7 @@ impl Waku {
 
     fn stage_daemon_attachment(
         &mut self,
+        surface: &ComposerCard,
         path: PathBuf,
         name: String,
         is_dir: bool,
@@ -3269,7 +3724,10 @@ impl Waku {
         client_preview_image: Option<Arc<gpui::Image>>,
         pasted_text_preview: Option<String>,
     ) -> bool {
-        if self.composer_attachments.iter().any(|attachment| {
+        let Some(attachments) = self.composer_attachments_mut(surface) else {
+            return false;
+        };
+        if attachments.iter().any(|attachment| {
             attachment.path == path
                 || attachment.blob_reference.as_deref() == Some(reference.as_str())
         }) {
@@ -3279,9 +3737,10 @@ impl Waku {
         if is_dir && !mention.ends_with('/') {
             mention.push('/');
         }
-        self.composer_attachments.push(ComposerAttachment {
+        attachments.push(ComposerAttachment {
             path,
             client_preview_image,
+            crop: None,
             mention,
             name: SharedString::from(name),
             is_dir,
@@ -3298,6 +3757,7 @@ impl Waku {
     /// durable blob store on the background executor before their chip appears.
     pub(super) fn stage_pasted_attachments(
         &mut self,
+        surface: &ComposerCard,
         entries: Vec<ClipboardEntry>,
         cx: &mut Context<Self>,
     ) {
@@ -3312,18 +3772,19 @@ impl Waku {
                 ClipboardEntry::String(_) | ClipboardEntry::Image(_) => {}
             }
         }
-        self.stage_attachment_paths(&paths, cx);
+        self.stage_attachment_paths(surface, &paths, cx);
         if images.is_empty() {
             return;
         }
 
-        let draft_owner = self.composer_draft_key();
+        let draft_owner = self.attachment_draft_key(surface);
         let daemon = draft_owner.and_then(|key| self.daemon_for_draft_key(key));
         let Some(daemon) = daemon else {
             self.show_toast(tr!("errors.daemon_disconnected"));
             cx.notify();
             return;
         };
+        let surface = surface.clone();
         cx.spawn(async move |waku, cx| {
             let stored = cx
                 .background_executor()
@@ -3367,12 +3828,13 @@ impl Waku {
                 .await;
             let _ = waku.update(cx, |waku, cx| match stored {
                 Ok(stored) => {
-                    if waku.composer_draft_key() != draft_owner {
+                    if waku.attachment_draft_key(&surface) != draft_owner {
                         return;
                     }
                     let mut staged = false;
                     for (path, name, reference, preview_image) in stored {
                         staged |= waku.stage_daemon_attachment(
+                            &surface,
                             path,
                             name,
                             false,
@@ -3383,8 +3845,7 @@ impl Waku {
                         );
                     }
                     if staged {
-                        waku.schedule_composer_draft_save(cx);
-                        cx.notify();
+                        waku.composer_attachments_edited(&surface, cx);
                     }
                 }
                 Err(error) => {
@@ -3402,20 +3863,93 @@ impl Waku {
     /// attachment; under it the paste folds into the field as an inline
     /// atom at the caret, and still joins the submission verbatim.
     pub(super) fn stage_pasted_text(&mut self, text: String, cx: &mut Context<Self>) {
+        self.stage_text_block(text, None, PASTED_TEXT_FILE_NAME, cx);
+    }
+
+    pub(super) fn stage_wireframe_feedback(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.composer_inline_atoms.iter().any(|atom| {
+            matches!(&atom.kind, ComposerAtomKind::PastedText(staged) if staged.trim() == text.trim())
+        }) {
+            return;
+        }
+        self.stage_text_block(
+            text,
+            Some(WIREFRAME_FEEDBACK_LABEL),
+            "wireframe-feedback.txt",
+            cx,
+        );
+    }
+
+    pub(super) fn stage_saved_wireframe_comment(
+        &mut self,
+        owner: crate::persistence::ComposerDraftKey,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = self.rotated_draft_key(owner);
+        if self.composer_draft_key() == Some(owner) {
+            self.stage_wireframe_feedback(text, cx);
+            return;
+        }
+        if self.draft_key_incognito(owner) {
+            return;
+        }
+        let mut draft = self.composer_drafts.get(owner).cloned().unwrap_or_default();
+        let payload = text.trim();
+        if draft.inline_atoms.iter().any(|atom| {
+            matches!(&atom.kind, crate::persistence::ComposerDraftInlineAtomKind::PastedText { text, .. } if text.trim() == payload)
+        }) {
+            return;
+        }
+        if !draft.text.is_empty() {
+            draft.text.push_str("\n\n");
+        }
+        let offset = draft.text.len();
+        draft.text.push_str(payload);
+        draft
+            .inline_atoms
+            .push(crate::persistence::ComposerDraftInlineAtom {
+                offset,
+                length: payload.len(),
+                revision: Uuid::new_v4(),
+                kind: crate::persistence::ComposerDraftInlineAtomKind::PastedText {
+                    text,
+                    paste_category: Some(WIREFRAME_FEEDBACK_LABEL.to_owned()),
+                },
+            });
+        self.composer_drafts.set(owner, draft);
+        self.schedule_composer_draft_save(cx);
+        cx.notify();
+    }
+
+    fn stage_text_block(
+        &mut self,
+        text: String,
+        label: Option<&str>,
+        file_name: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         if text.len() <= PASTED_TEXT_FILE_BYTES {
             let revision = Uuid::new_v4();
-            let marker = self
-                .composer
-                .update(cx, |composer, cx| composer.insert_inline_marker(cx));
+            let marker = self.composer.update(cx, |composer, cx| {
+                if label.is_some() {
+                    let end = composer.content(cx).len();
+                    composer.insert_inline_marker_at(end..end, cx)
+                } else {
+                    composer.insert_inline_marker(cx)
+                }
+            });
             self.composer_inline_atoms.push(ComposerInlineAtom {
                 marker,
                 revision,
-                paste_category: None,
+                paste_category: label.map(str::to_owned),
                 kind: ComposerAtomKind::PastedText(text),
             });
             self.composer_inline_atoms.sort_by_key(|atom| atom.marker);
             self.sync_inline_atoms(cx);
-            self.classify_pasted_atom(revision, cx);
+            if label.is_none() {
+                self.classify_pasted_atom(revision, cx);
+            }
             self.schedule_composer_draft_save(cx);
             cx.notify();
             return;
@@ -3456,8 +3990,9 @@ impl Waku {
                         return;
                     }
                     if waku.stage_daemon_attachment(
+                        &ComposerCard::Main,
                         path,
-                        "paste.txt".to_owned(),
+                        file_name.to_owned(),
                         false,
                         false,
                         reference,
@@ -3661,7 +4196,7 @@ impl Waku {
     /// [`remap_marker_seats`] for the seating rules — then keep the painted
     /// labels in step with the survivors.
     pub(super) fn remap_inline_atoms(&mut self, splice: &ComposerSplice, cx: &mut Context<Self>) {
-        if self.composer_inline_atoms.is_empty() {
+        if self.composer_inline_atoms.is_empty() && splice.0.pasted_atoms.is_none() {
             return;
         }
         // Capture the open paste editor's pre-filter seat — a splice that
@@ -3849,6 +4384,7 @@ impl Waku {
         // outside-Enter aim at — the last place a message actually went out.
         self.last_sent_composer = None;
         Some(ComposerSubmission {
+            configuration: None,
             prompt: submission,
             display_content,
             human_content,
@@ -3857,6 +4393,7 @@ impl Waku {
             atoms,
             annotations,
             queued_id: None,
+            from_durable_queue: false,
             hidden: false,
         })
     }
@@ -3870,39 +4407,40 @@ impl Waku {
             || self.execute_rename_composer_command(prompt, cx)
             || self.execute_land_composer_command(prompt, cx)
             || self.execute_compact_composer_command(prompt, cx)
-            || self.execute_clear_boss_command(prompt, cx)
+            || self.execute_clear_managed_command(prompt, cx)
+            || self.execute_counsel_composer_command(prompt, cx)
             || self.execute_side_composer_command(prompt, cx)
             || self.execute_incognito_composer_command(prompt, cx)
             || self.execute_fast_mode_toggle(prompt, cx)
             || self.execute_goal_composer_command(prompt, cx)
     }
 
-    /// `/clear` on the Boss chat — reset the session and remove the retired
-    /// boss-owned chat generations. Reserved on boss surfaces only: on any
-    /// other session the text resolves against the command catalog, so a
-    /// provider's own `/clear` still reaches it.
-    fn execute_clear_boss_command(&mut self, prompt: &str, cx: &mut Context<Self>) -> bool {
+    /// Reserve the local reset for the Boss and Counsel conversations.
+    fn execute_clear_managed_command(&mut self, prompt: &str, cx: &mut Context<Self>) -> bool {
         if prompt.trim() != "/clear" {
             return false;
         }
         let Some(session_id) = self.composer_session_id() else {
             return false;
         };
-        let Some(key) = self
-            .boss_ui
-            .states
-            .iter()
-            .find_map(|(key, state)| (state.session_id == Some(session_id)).then_some(*key))
-        else {
+        let Some((key, is_counsel)) = self.managed_chat_clear_target(session_id) else {
             return false;
         };
+        let (operation, reply) = if is_counsel {
+            (
+                waku_client::boss::BossOperation::Counsel {
+                    action: waku_protocol::counsel::CounselOperation::Clear { session_id },
+                },
+                boss::BossReply::CounselOpen(Some(session_id)),
+            )
+        } else {
+            (
+                waku_client::boss::BossOperation::Clear,
+                boss::BossReply::Clear,
+            )
+        };
         self.composer.update(cx, |input, cx| input.clear(cx));
-        self.boss_request(
-            key,
-            waku_client::boss::BossOperation::Clear,
-            boss::BossReply::Clear,
-            cx,
-        );
+        self.boss_request(key, operation, reply, cx);
         true
     }
 
@@ -3921,6 +4459,10 @@ impl Waku {
                 .session_mut(session_id)
                 .is_some_and(|session| session.set_title_from_user(title))
             {
+                self.record_task_metadata(
+                    session_id,
+                    waku_protocol::task_metadata::TaskMetadataField::Title,
+                );
                 self.save();
                 cx.notify();
             }
@@ -4011,11 +4553,21 @@ impl Waku {
         {
             return;
         }
-        let Some(runtime) = self.runtimes.get(&session_id) else {
-            self.show_toast(tr!("errors.daemon_disconnected"));
-            return;
-        };
-        runtime.driver.compact();
+        if let Some(runtime) = self.runtimes.get(&session_id) {
+            runtime.driver.compact();
+        } else {
+            let operations = self
+                .pending_runtime_operations
+                .entry(session_id)
+                .or_default();
+            if !operations
+                .iter()
+                .any(|operation| matches!(operation, runtime::PendingRuntimeOperation::Compact))
+            {
+                operations.push(runtime::PendingRuntimeOperation::Compact);
+            }
+            self.start_control_runtime(session_id, cx);
+        }
         cx.notify();
     }
 
@@ -4057,7 +4609,7 @@ impl Waku {
     /// A side chat prompt's routing: `/side` stays reserved since a lane
     /// cannot nest one, session-scoped Waku commands execute against the
     /// chat's own session, and the rest becomes a submission carrying the
-    /// lane's atoms and annotations. Both of the composer's submit routes
+    /// lane's attachments, atoms, and annotations. Both submit routes
     /// (Enter and the card's send button) funnel through here.
     pub(super) fn submit_side_chat_prompt(
         &mut self,
@@ -4065,6 +4617,68 @@ impl Waku {
         prompt: String,
         cx: &mut Context<Self>,
     ) {
+        self.send_side_chat_prompt(session_id, prompt, false, cx);
+    }
+
+    pub(super) fn send_side_chat_prompt(
+        &mut self,
+        session_id: Uuid,
+        prompt: String,
+        steer: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self
+            .state
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+        else {
+            return;
+        };
+        let is_side_chat = session.is_side_chat();
+        let ready = self.session_detail_is_ready(session);
+        let employee_command = (!is_side_chat && ready)
+            .then(|| self.employee_panel_command(session_id))
+            .flatten();
+        if let Some(command) = employee_command {
+            if let Some(submission) = self.side_chat_submission(session_id, prompt, cx) {
+                match self.composer_target(&command) {
+                    boss::ComposerTarget::Boss => {
+                        self.submit_boss_composer_command(command, submission, steer, cx);
+                    }
+                    target => self.submit_composer_employee_send(
+                        command,
+                        target,
+                        submission,
+                        if steer {
+                            waku_client::AgentPromptDelivery::Interrupt
+                        } else {
+                            waku_client::AgentPromptDelivery::Queue
+                        },
+                        cx,
+                    ),
+                }
+            }
+            return;
+        }
+        if !is_side_chat {
+            if let Some(chat) = self.side_chat_composers.get(&session_id) {
+                chat.composer
+                    .update(cx, |composer, cx| composer.set_content(prompt, cx));
+            }
+            if ready {
+                self.show_toast(tr!("boss.unreachable"));
+            } else {
+                self.ensure_session_loaded(session_id, cx);
+            }
+            return;
+        }
+        if steer {
+            if let Some(submission) = self.side_chat_submission(session_id, prompt, cx) {
+                self.steer_session_submission(session_id, submission, cx);
+            }
+            return;
+        }
         if crate::composer_complete::parse_side_submission(&prompt).is_some() {
             self.show_toast(tr!("side_chat.no_nesting"));
             return;
@@ -4106,12 +4720,17 @@ impl Waku {
             let (text, inline_atoms) = composer_draft_content(&prompt, &chat.atoms);
             crate::persistence::ComposerDraft {
                 text,
-                attachments: Vec::new(),
+                attachments: chat.attachments.iter().map(Into::into).collect(),
                 annotations: Vec::new(),
                 inline_atoms,
             }
         });
         let atoms = std::mem::take(&mut chat.atoms);
+        let attachments = chat
+            .attachments
+            .drain(..)
+            .map(MessageAttachment::from)
+            .collect::<Vec<_>>();
         let commands = chat.commands.clone();
         chat.composer
             .update(cx, |composer, cx| composer.set_inline_atoms(Vec::new(), cx));
@@ -4119,12 +4738,17 @@ impl Waku {
         // Markers splice back to their atoms in place — pasted text and
         // session tokens.
         let body = splice_inline_atoms(&prompt, &atoms);
-        let submission = if !body.trim().is_empty() {
+        let provider_body = if attachments.is_empty() {
+            (!body.trim().is_empty()).then(|| body.clone())
+        } else {
+            merged_submission(&body, &attachments)
+        };
+        let submission = if let Some(body) = provider_body {
             // Resolve command syntax while the body's leading `/` is still
             // visible — the annotation header would hide it from the
             // transport-boundary resolver.
             if annotations.is_empty() {
-                format!("{}{}", annotation_prompt_prefix(&annotations), body)
+                body
             } else {
                 let resolved = crate::composer_complete::resolved_submission(
                     session.provider,
@@ -4157,18 +4781,19 @@ impl Waku {
                 typed.to_owned()
             }
         });
-        let display_content = (!annotations.is_empty() || !atoms.is_empty()).then(|| {
-            let typed = if atoms.is_empty() {
-                body.clone()
-            } else {
-                atom_display_content(&prompt, &atoms)
-            };
-            if annotations.is_empty() {
-                typed
-            } else {
-                annotation_bubble_content(&annotations, &typed)
-            }
-        });
+        let display_content =
+            (!attachments.is_empty() || !annotations.is_empty() || !atoms.is_empty()).then(|| {
+                let typed = if atoms.is_empty() {
+                    body.clone()
+                } else {
+                    atom_display_content(&prompt, &atoms)
+                };
+                if annotations.is_empty() {
+                    typed
+                } else {
+                    annotation_bubble_content(&annotations, &typed)
+                }
+            });
         if let Some(draft) = history_draft {
             self.record_recent_prompt(draft);
         }
@@ -4176,16 +4801,25 @@ impl Waku {
         // at — the last place a message actually went out.
         self.last_sent_composer = Some(session_id);
         Some(ComposerSubmission {
+            configuration: None,
             prompt: submission,
             display_content,
             human_content,
-            attachments: Vec::new(),
+            attachments,
             message_atoms: atoms.iter().map(ComposerInlineAtom::message_atom).collect(),
             atoms,
             annotations,
             queued_id: None,
+            from_durable_queue: false,
             hidden: false,
         })
+    }
+
+    pub(super) fn side_chat_has_staged_content(&self, session_id: Uuid) -> bool {
+        self.side_chat_composers
+            .get(&session_id)
+            .is_some_and(|chat| !chat.atoms.is_empty() || !chat.attachments.is_empty())
+            || self.side_chat_has_annotations(session_id)
     }
 
     /// The lane's reserved-command executor: session-scoped commands
@@ -4264,6 +4898,10 @@ impl Waku {
             .session_mut(session_id)
             .is_some_and(|session| session.set_title_from_user(title))
         {
+            self.record_task_metadata(
+                session_id,
+                waku_protocol::task_metadata::TaskMetadataField::Title,
+            );
             self.save();
             cx.notify();
         }
@@ -4626,7 +5264,9 @@ impl Waku {
         {
             return;
         }
-        if self.side_chat_composers.contains_key(&session_id) {
+        if self.state.selected_session != Some(session_id)
+            && self.side_chat_composers.contains_key(&session_id)
+        {
             self.restore_side_chat_submission(session_id, submission, cx);
             return;
         }
@@ -4733,7 +5373,7 @@ impl Waku {
         cx.notify();
     }
 
-    /// The lane's restore: the chat's field, atoms, and annotation store get
+    /// The lane's restore: the chat's field, attachments, atoms, and annotation store get
     /// their draft back. Called only when the lane's composer still exists.
     fn restore_side_chat_submission(
         &mut self,
@@ -4779,6 +5419,15 @@ impl Waku {
         let Some(chat) = self.side_chat_composers.get_mut(&session_id) else {
             return;
         };
+        for attachment in submission.attachments {
+            if !chat
+                .attachments
+                .iter()
+                .any(|existing| existing.path == attachment.path)
+            {
+                chat.attachments.push(attachment.into());
+            }
+        }
         if !seated_atoms.is_empty() {
             chat.atoms = seated_atoms;
         }
@@ -4875,7 +5524,13 @@ impl Waku {
     /// The staged-attachment chips above the input: a thumbnail tile per
     /// image and a one-line file chip for everything else, each with a remove
     /// button — T3 Code's attachment row in graphite.
-    pub(super) fn render_composer_attachments(&self, cx: &mut Context<Self>) -> Div {
+    fn render_composer_attachments(
+        &self,
+        surface: &ComposerCard,
+        attachments: &[ComposerAttachment],
+        controls: &ComposerControls,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let theme = Theme::current(cx);
         let mut row = div()
             .px(px(14.0))
@@ -4884,13 +5539,16 @@ impl Waku {
             .flex()
             .flex_wrap()
             .gap(px(8.0));
-        for (index, attachment) in self.composer_attachments.iter().enumerate() {
+        for (index, attachment) in attachments.iter().enumerate() {
             if let Some(session_id) = attachment.session_id {
                 row = row
                     .child(self.render_session_attachment_chip(index, session_id, attachment, cx));
                 continue;
             }
-            let menu = self.menu_handle(format!("composer-attachment-{index}-menu"), cx);
+            let menu = self.menu_handle(
+                controls.chip_id(&format!("composer-attachment-{index}-menu")),
+                cx,
+            );
             if attachment.pasted_text_preview.is_some() {
                 row = row
                     .child(self.render_pasted_text_attachment_chip(index, attachment, &menu, cx));
@@ -4902,7 +5560,7 @@ impl Waku {
                 super::right_panel::file_icon_for_path(&attachment.mention)
             };
             let mut tile = div()
-                .id(SharedString::from(format!("composer-attachment-{index}")))
+                .id(controls.chip_id(&format!("composer-attachment-{index}")))
                 .relative()
                 .rounded(px(10.0))
                 .overflow_hidden()
@@ -4946,19 +5604,21 @@ impl Waku {
             if attachment.is_image {
                 if let Some(attachment_image) = attachment_image.as_ref() {
                     let preview_image = attachment_image.clone();
-                    let preview_name = attachment.name.clone();
                     let preview_path = attachment.path.clone();
+                    let preview_surface = surface.clone();
                     tile = tile.child(
                         div()
                             .id(SharedString::from(format!(
                                 "composer-attachment-{index}-preview"
                             )))
+                            .debug_selector(|| format!("composer-image-{index}"))
                             .size_full()
                             .cursor_default()
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_image_preview(
+                                this.open_attachment_preview(
+                                    preview_surface.clone(),
+                                    index,
                                     preview_image.clone(),
-                                    preview_name.clone(),
                                     preview_path.clone(),
                                     window,
                                     cx,
@@ -5011,7 +5671,7 @@ impl Waku {
             }
             let key_menu = menu.clone();
             let key_image = attachment_image.clone();
-            let key_name = attachment.name.clone();
+            let preview_surface = surface.clone();
             let key_path = attachment.path.clone();
             let is_image = attachment.is_image;
             tile = tile.on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
@@ -5019,9 +5679,10 @@ impl Waku {
                 if matches!(key, "enter" | "space") {
                     if is_image {
                         if let Some(key_image) = key_image.as_ref() {
-                            this.open_image_preview(
+                            this.open_attachment_preview(
+                                preview_surface.clone(),
+                                index,
                                 key_image.clone(),
-                                key_name.clone(),
                                 key_path.clone(),
                                 window,
                                 cx,
@@ -5037,11 +5698,11 @@ impl Waku {
                     cx.stop_propagation();
                 }
             }));
+            let click_surface = surface.clone();
+            let key_surface = surface.clone();
             let tile = tile.child(
                 div()
-                    .id(SharedString::from(format!(
-                        "composer-attachment-remove-{index}"
-                    )))
+                    .id(controls.chip_id(&format!("composer-attachment-remove-{index}")))
                     .absolute()
                     .when(attachment.is_image, |button| button.top(px(3.0)))
                     .when(!attachment.is_image, |button| button.top(px(6.0)))
@@ -5061,19 +5722,11 @@ impl Waku {
                     .child(icon("icons/x.svg", 9.0, theme.text_secondary))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        if index < this.composer_attachments.len() {
-                            this.composer_attachments.remove(index);
-                            this.schedule_composer_draft_save(cx);
-                            cx.notify();
-                        }
+                        this.remove_composer_attachment(&click_surface, index, cx);
                     }))
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                         if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            if index < this.composer_attachments.len() {
-                                this.composer_attachments.remove(index);
-                                this.schedule_composer_draft_save(cx);
-                                cx.notify();
-                            }
+                            this.remove_composer_attachment(&key_surface, index, cx);
                             cx.stop_propagation();
                         }
                     })),
@@ -5081,12 +5734,26 @@ impl Waku {
             let reveal_path = attachment.path.clone();
             row = row.child(context_menu(
                 tile,
-                SharedString::from(format!("composer-attachment-{index}-context-menu")),
+                controls.chip_id(&format!("composer-attachment-{index}-context-menu")),
                 &menu,
                 move |_| image_preview::attachment_menu_items(reveal_path.clone(), can_reveal),
             ));
         }
         row
+    }
+
+    fn remove_composer_attachment(
+        &mut self,
+        surface: &ComposerCard,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(attachments) = self.composer_attachments_mut(surface)
+            && index < attachments.len()
+        {
+            attachments.remove(index);
+            self.composer_attachments_edited(surface, cx);
+        }
     }
 
     /// A paste too large to stay inline, stored as a durable `.txt` blob: the
@@ -5144,7 +5811,11 @@ impl Waku {
                     .truncate()
                     .text_size(sp(12.5))
                     .text_color(theme.text_secondary)
-                    .child(tr!("composer.pasted_block")),
+                    .child(if attachment.name.as_ref() == PASTED_TEXT_FILE_NAME {
+                        SharedString::from(tr!("composer.pasted_block"))
+                    } else {
+                        attachment.name.clone()
+                    }),
             )
             .child(
                 div()
@@ -5326,11 +5997,13 @@ impl Waku {
         // The queue never shares the lane with a deliverable's page or a
         // visible VoicePad — the pad's card underlaps the lane the queue
         // would paint into.
-        if self.live_deliverable_page().is_some() || self.voice_scratchpad_visible() {
+        if self.big_picture.rush_session_id().is_none()
+            && (self.live_deliverable_page().is_some() || self.voice_scratchpad_visible())
+        {
             queue_bounds.set(None);
             return None;
         }
-        let Some(session) = self.selected_session() else {
+        let Some(session) = self.transcript_session() else {
             queue_bounds.set(None);
             return None;
         };
@@ -5358,25 +6031,56 @@ impl Waku {
     }
 
     pub(super) fn queued_messages_visible(&self) -> bool {
-        if self.live_deliverable_page().is_some() || self.voice_scratchpad_visible() {
+        if self.big_picture.rush_session_id().is_none()
+            && (self.live_deliverable_page().is_some() || self.voice_scratchpad_visible())
+        {
             return false;
         }
-        self.selected_session()
+        self.transcript_session()
             .is_some_and(|session| self.has_visible_queued_messages(session))
     }
 
     fn has_visible_queued_messages(&self, session: &AgentSession) -> bool {
-        let session_id = session.id;
-        let boss_chat = self.is_boss_chat_session(session_id);
-        session.queued_messages.iter().any(|message| {
-            // A steer parked mid-turn renders at the transcript's end, not
-            // in this card.
-            // Employee notifications stay in the durable queue, where the
-            // daemon waits behind user prompts; they are not Boss chat drafts.
-            (!boss_chat || !message.is_agent_owned())
-                && !super::runtime::queued_message_is_pending_steer(session, message)
-                && (!message.hidden || queued_message_is_continue(message))
-        })
+        self.visible_queued_messages(session).next().is_some()
+    }
+
+    /// Show pending writes in the card without adding them to the queue
+    /// that dispatch and edit actions operate on.
+    fn visible_queued_messages<'a>(
+        &'a self,
+        session: &'a AgentSession,
+    ) -> impl Iterator<Item = (&'a QueuedMessage, bool)> {
+        let boss_chat = self.is_boss_chat_session(session.id);
+        let pending = self.pending_desktop_queue_writes.get(&session.id);
+        session
+            .queued_messages
+            .iter()
+            .map(move |message| {
+                let optimistic =
+                    pending.is_some_and(|writes| writes.iter().any(|write| write.id == message.id));
+                (message, optimistic)
+            })
+            .chain(
+                pending
+                    .into_iter()
+                    .flatten()
+                    .filter(|message| {
+                        !session
+                            .queued_messages
+                            .iter()
+                            .any(|queued| queued.id == message.id)
+                    })
+                    .map(|message| (message, true)),
+            )
+            .filter(move |(message, _)| {
+                // A steer parked mid-turn renders at the transcript's end, not
+                // in this card.
+                // Employee notifications stay in the durable queue, where the
+                // daemon waits behind user prompts; they are not Boss chat drafts.
+                (!boss_chat || !message.is_agent_owned())
+                    && !super::runtime::queued_message_is_pending_steer(session, message)
+                    && (!message.hidden || queued_message_is_continue(message))
+            })
     }
 
     fn is_boss_chat_session(&self, session_id: Uuid) -> bool {
@@ -5395,24 +6099,20 @@ impl Waku {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let session_id = session.id;
-        if !self.has_visible_queued_messages(session) {
+        let mut messages = self.visible_queued_messages(session).peekable();
+        if messages.peek().is_none() {
             return None;
         }
-        let boss_chat = self.is_boss_chat_session(session_id);
         let theme = Theme::current(cx);
-        let steerable = self.session_can_steer(session)
-            || (session.is_busy()
-                && self
-                    .runtimes
-                    .get(&session.id)
-                    .is_some_and(|runtime| runtime.driver.supports_steer()));
+        let steerable = self.session_can_request_steer(session)
+            || (!session.is_busy() && Self::latest_turn_was_user_stopped(session));
         let mut list = div().flex().flex_col().py(px(4.0));
         // Painted rows, not message indices: hidden entries leave gaps, and
         // the card's overflow_hidden clips to a rectangle rather than its
         // rounded corners — so the first rendered row carries the card's top
         // radii itself and only later rows draw a separator.
         let mut rows = 0usize;
-        for message in &session.queued_messages {
+        for (message, optimistic) in messages {
             let message_id = message.id;
             // The parked continue nudge is client work too: it renders as a
             // labelled row with a remove control instead of hiding, so the
@@ -5457,17 +6157,6 @@ impl Waku {
                 rows += 1;
                 continue;
             }
-            if boss_chat && message.is_agent_owned() {
-                continue;
-            }
-            if message.hidden {
-                continue;
-            }
-            // A parked steer's preview trails the working indicator at the
-            // transcript's end — it is not a queue card row.
-            if super::runtime::queued_message_is_pending_steer(session, message) {
-                continue;
-            }
             // A daemon-owned agent prompt is a parked delivery, not a draft:
             // it renders with the agent badge, and the only local action is
             // cancelling it — edit and steer stay client-owned.
@@ -5482,7 +6171,9 @@ impl Waku {
             } else {
                 waku_protocol::model::atom_visible_text(message.visible_content())
             };
-            let steer_control = (steerable && !agent_owned).then(|| {
+            let retryable = !session.is_busy() && message.durable;
+            let interactive = !agent_owned && !optimistic;
+            let steer_control = ((steerable || retryable) && interactive).then(|| {
                 div()
                     .id(SharedString::from(format!(
                         "queued-message-steer-{message_id}"
@@ -5506,10 +6197,15 @@ impl Waku {
                         theme.text_secondary,
                     ))
                     .child(tr!("composer.steer"))
-                    .tooltip(Tooltip::text_with_action(
-                        tr!("composer.steer_current"),
-                        &crate::input::SubmitSteer,
-                    ))
+                    .when(session.is_busy(), |element| {
+                        element.tooltip(Tooltip::text_with_action(
+                            tr!("composer.steer_current"),
+                            &crate::input::SubmitSteer,
+                        ))
+                    })
+                    .when(!session.is_busy(), |element| {
+                        element.tooltip(Tooltip::text(tr!("composer.send_queued")))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.steer_queued_message(session_id, message_id, cx);
@@ -5585,7 +6281,7 @@ impl Waku {
                     .items_start()
                     .gap(px(9.0))
                     .cursor_default()
-                    .when(!agent_owned, |row| {
+                    .when(interactive, |row| {
                         row.tab_index(0)
                             .focus_visible(|style| style.bg(theme.focus_highlight()))
                             .hover(|element| element.bg(theme.overlay))
@@ -5606,21 +6302,21 @@ impl Waku {
                     // Three lines is enough to recognise a prompt without
                     // the queue becoming a second transcript.
                     .child(queued_preview_body(message, &content, &theme))
-                    .child(
-                        div()
-                            .h(px(30.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(2.0))
-                            .children(steer_control)
-                            .child(
-                                self.queued_message_remove_button(
+                    .when(!optimistic, |row| {
+                        row.child(
+                            div()
+                                .h(px(30.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(2.0))
+                                .children(steer_control)
+                                .child(self.queued_message_remove_button(
                                     session_id, message_id, &theme, cx,
-                                ),
-                            )
-                            .child(more_control),
-                    )
-                    .when(!agent_owned, |row| {
+                                ))
+                                .child(more_control),
+                        )
+                    })
+                    .when(interactive, |row| {
                         row.on_click(cx.listener(move |this, _, window, cx| {
                             this.edit_queued_message(session_id, message_id, window, cx);
                         }))
@@ -5728,15 +6424,15 @@ impl Waku {
     /// it (Big Picture remounts the same entity, so it stays mounted).
     pub(super) fn composer_mounted(&self) -> bool {
         self.selected_project().is_some()
+            && !self.git_commit_overview_visible()
             && self.selected_terminal.is_none()
             && self.projects_page.is_none()
             && !self.notifications.open
-            && !self.drafts_page
             && !self.automations_page
             && self.boss_ui.page.is_none()
-            && !self.selected_session().is_some_and(|session| {
-                session.provider == ProviderKind::Antigravity && session.has_started()
-            })
+            && !self
+                .selected_session()
+                .is_some_and(|session| session.uses_antigravity_terminal())
             && self.selected_friend_watch().is_none()
     }
 
@@ -5776,7 +6472,7 @@ impl Waku {
                 .sessions
                 .iter()
                 .find(|session| session.id == session_id),
-            ModelPickerTarget::AutomationEditor => None,
+            ModelPickerTarget::AutomationEditor | ModelPickerTarget::QaSetup => None,
         }
     }
 
@@ -5785,7 +6481,7 @@ impl Waku {
         let session_id = match self.model_picker_target {
             ModelPickerTarget::Composer => return self.composer_session_mut(),
             ModelPickerTarget::SideChat(session_id) => session_id,
-            ModelPickerTarget::AutomationEditor => return None,
+            ModelPickerTarget::AutomationEditor | ModelPickerTarget::QaSetup => return None,
         };
         self.state.session_mut(session_id)
     }
@@ -5860,11 +6556,12 @@ impl Waku {
 
     /// A submit click goes where Enter would: the overlay's own routing while
     /// Big Picture is open, the selected session otherwise.
-    pub(super) fn route_composer_submission(
+    fn route_composer_submission(
         &mut self,
         submission: ComposerSubmission,
+        navigate_after_send: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if !submission.hidden {
             let prompt = submission.human_prompt().trim().to_owned();
             if !prompt.is_empty() {
@@ -5872,9 +6569,10 @@ impl Waku {
             }
         }
         if self.big_picture.is_open() {
-            self.submit_big_picture_submission(submission, cx);
+            self.submit_big_picture_draft(submission, navigate_after_send, cx)
         } else {
             self.submit_composer_submission(submission, cx);
+            true
         }
     }
 
@@ -5942,12 +6640,20 @@ impl Waku {
         preparing: bool,
         has_draft: bool,
     ) -> ComposerSubmitAction {
-        if preparing || session.is_some_and(|session| !session.detail_loaded) {
-            return composer_submit_action(session, preparing, has_draft);
+        if !has_draft
+            && session
+                .is_some_and(|session| self.runtime_submission_checks.contains_key(&session.id))
+        {
+            return ComposerSubmitAction::Stop;
+        }
+        let refreshing = session.is_some_and(|session| !self.session_detail_is_ready(session));
+        if preparing || refreshing {
+            return composer_submit_action(session, preparing || refreshing, has_draft);
         }
         if !has_draft
             && session.is_some_and(|session| {
                 self.session_awaits_continue(session)
+                    || self.counsel_can_continue(session)
                     || self.quarantine_handoff_transfer(session).is_some()
             })
         {
@@ -6097,11 +6803,12 @@ impl Waku {
         // Accessory chips borrow the transcript's airspace without changing
         // its viewport. Anchor their bottom above the parked queue so wrapped
         // rows grow upward; only the queue reserves height in the lane.
-        let queue_height = if self.big_picture.is_open() {
-            0.0
-        } else {
-            self.composer_autocomplete.queue_card_height()
-        };
+        let queue_height =
+            if self.big_picture.is_open() && self.big_picture.rush_session_id().is_none() {
+                0.0
+            } else {
+                self.composer_autocomplete.queue_card_height()
+            };
         div()
             .w_full()
             .flex_none()
@@ -6198,9 +6905,7 @@ impl Waku {
     /// shared by the session column and a side chat's panel copy.
     /// `surface` decides which session the card reports and where its
     /// submit goes: a side chat's copy leaves out the affordances that
-    /// stage into the main draft (attachments, annotations, autocomplete,
-    /// drops) and renders its pickers disabled, so the chips are the
-    /// chat's inherited context rather than controls.
+    /// belong to the main draft and gives each side chat its own attachments.
     pub(super) fn render_composer_card(
         &self,
         surface: &ComposerCard,
@@ -6245,33 +6950,47 @@ impl Waku {
         // Stop — while a response fork has no abandon path at all.
         let preparing = session
             .is_some_and(|session| self.response_fork_preparations.contains_key(&session.id));
-        // Atoms and staged annotations count as draft on either surface —
-        // attachments stay main-only.
-        let (atom_count, annotation_count) = match surface {
-            ComposerCard::Main => (self.composer_inline_atoms.len(), self.annotation_count()),
-            ComposerCard::SideChat { session_id, .. } => (
-                self.side_chat_composers
-                    .get(session_id)
-                    .map_or(0, |chat| chat.atoms.len()),
-                self.side_chat_views
-                    .get(session_id)
-                    .map_or(0, |view| view.selection.annotations.borrow().items.len()),
+        let (has_staged_content, attachments) = match surface {
+            ComposerCard::Main => (
+                !self.composer_inline_atoms.is_empty() || self.annotation_count() != 0,
+                self.composer_attachments.as_slice(),
             ),
+            ComposerCard::SideChat { session_id, .. } => {
+                let chat = self.side_chat_composers.get(session_id);
+                (
+                    self.side_chat_has_staged_content(*session_id),
+                    chat.map(|chat| chat.attachments.as_slice()).unwrap_or_default(),
+                )
+            }
         };
         let has_draft = !composer.read(cx).content(cx).trim().is_empty()
-            || atom_count != 0
-            || annotation_count != 0
-            || (interactive && !self.composer_attachments.is_empty())
+            || has_staged_content
+            || !attachments.is_empty()
             // A scratchpad holding speech counts as draft — its send is
             // the same one Enter performs while the panel is up.
             || (interactive && self.voice_scratchpad_sendable());
+        let panel_employee = match surface {
+            ComposerCard::Main => None,
+            ComposerCard::SideChat { session_id, .. } => Some(*session_id),
+        };
+        let boss_command = match panel_employee {
+            Some(id) => self.employee_panel_command(id),
+            None => self.composer_boss_command(),
+        };
+        let employee_control = boss_command
+            .as_ref()
+            .and_then(|command| self.employee_prompt_control(command));
+        let prompt_blocked = employee_control
+            .as_ref()
+            .is_some_and(|control| control.reason.is_some());
         // A typed draft always means Send — the continue affordance exists
         // only while the composer is completely empty.
-        let submit_action = if interactive && self.live_deliverable_page().is_some() {
-            ComposerSubmitAction::Send
-        } else {
-            self.composer_submit_action_for(session, preparing, has_draft)
-        };
+        let submit_action =
+            if prompt_blocked || (interactive && self.live_deliverable_page().is_some()) {
+                ComposerSubmitAction::Send
+            } else {
+                self.composer_submit_action_for(session, preparing, has_draft)
+            };
         let escape_stop_armed = session.is_some_and(|session| {
             self.escape_stop_confirmation
                 .is_armed_for(EscapeStopTarget::for_session(session), Instant::now())
@@ -6280,17 +6999,29 @@ impl Waku {
         // reads as unavailable and the submission path refuses too, so
         // `enter` cannot slip past a disabled control.
         let no_providers = self.model_picker_has_no_providers();
-        let detail_ready = session.is_none_or(|session| session.detail_loaded);
-        let can_send = has_draft && !no_providers && detail_ready;
+        let detail_ready = session.is_none_or(|session| self.session_detail_is_ready(session));
+        let can_send = has_draft && !no_providers && detail_ready && !prompt_blocked;
         // Continue needs no draft — an interrupted session is exactly what
         // makes it available — but it still needs a provider to run.
-        let can_continue = !no_providers && detail_ready;
-        let (autocomplete, autocomplete_actionable) =
+        let can_continue = !no_providers && detail_ready && !prompt_blocked;
+        let (autocomplete, autocomplete_actionable) = if prompt_blocked {
+            (None, false)
+        } else {
             match self.render_composer_autocomplete_for(surface, window, cx) {
                 Some((element, actionable)) => (Some(element), actionable),
                 None => (None, false),
-            };
+            }
+        };
         let autocomplete_loading = autocomplete.is_some() && !autocomplete_actionable;
+        let draft_ready = !has_draft
+            && !prompt_blocked
+            && autocomplete.is_none()
+            && composer.read(cx).content(cx).is_empty();
+        let draft_count = if draft_ready {
+            self.available_drafts(surface, false).count()
+        } else {
+            0
+        };
         // Files dragged in from the OS light the card up as a drop target and
         // stage as attachment chips. The wash arrives pre-blended because a
         // drag-over refinement replaces the card's fill rather than
@@ -6304,10 +7035,9 @@ impl Waku {
         // along as context. A chip-picked employee leaves the boss path
         // entirely, so its send keeps the plain filled disc too.
         let boss_send = session.is_some_and(|session| self.session_is_boss_owned(session))
-            || (interactive
-                && self.composer_boss_command().is_some_and(|command| {
-                    matches!(self.composer_target(&command), boss::ComposerTarget::Boss)
-                }));
+            || boss_command.as_ref().is_some_and(|command| {
+                matches!(self.composer_target(command), boss::ComposerTarget::Boss)
+            });
         let send_route = surface.clone();
         let queue_route = surface.clone();
         let continue_route = surface.clone();
@@ -6349,13 +7079,19 @@ impl Waku {
                     this.stage_deliverable_reference_for(&surface, drag, window, cx);
                 })
             })
-            .when(interactive, |card| {
-                card.drag_over::<ExternalPaths>(move |style, _, _, _| {
-                    style.bg(drop_wash).border_color(drop_ring)
+            .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                style.bg(drop_wash).border_color(drop_ring)
+            })
+            .on_drop({
+                let surface = surface.clone();
+                cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+                    this.stage_dropped_files_for(&surface, paths, window, cx);
                 })
+            })
+            .when(interactive, |card| {
                 // The same highlight when the drag is anywhere over the
                 // session column — the card is where the chips will land.
-                .group_drag_over::<ExternalPaths>(SESSION_DROP_GROUP, move |style| {
+                card.group_drag_over::<ExternalPaths>(SESSION_DROP_GROUP, move |style| {
                     style.bg(drop_wash).border_color(drop_ring)
                 })
                 .group_drag_over::<SidebarSessionDrag>(SESSION_DROP_GROUP, move |style| {
@@ -6364,11 +7100,6 @@ impl Waku {
                 .group_drag_over::<SidebarDeliverableDrag>(SESSION_DROP_GROUP, move |style| {
                     style.bg(drop_wash).border_color(drop_ring)
                 })
-                .on_drop(cx.listener(
-                    |this, paths: &ExternalPaths, window, cx| {
-                        this.stage_dropped_files(paths, window, cx);
-                    },
-                ))
             })
             // Anchor for the bounds probe the autocomplete popup aligns to.
             .relative()
@@ -6412,13 +7143,17 @@ impl Waku {
                         this.dismiss_autocomplete(&surface, cx);
                     }))
             })
+            .when(
+                draft_ready && (draft_count > 0 || self.draft_picker.is_some()),
+                |card| self.with_draft_picker(card, surface, window, cx),
+            )
             .children(autocomplete)
             .when(interactive, |card| {
                 // Big Picture's "replying to" chip; absent everywhere else.
                 card.children(self.render_big_picture_target_chip(cx))
-                    .when(!self.composer_attachments.is_empty(), |card| {
-                        card.child(self.render_composer_attachments(cx))
-                    })
+            })
+            .when(!attachments.is_empty(), |card| {
+                card.child(self.render_composer_attachments(surface, attachments, &controls, cx))
             })
             .children(self.render_annotation_chip_for(surface, cx))
             // The `Voicepad · N lines` pill — and the clear's explicit
@@ -6440,7 +7175,62 @@ impl Waku {
             .when(interactive, |card| {
                 card.children(self.render_composer_float_chips(window, &theme, cx))
             })
-            .child(div().pt(px(2.0)).child(composer))
+            .child(
+                div()
+                    .pt(px(2.0))
+                    .when(prompt_blocked, |field| field.opacity(0.55))
+                    .child(composer),
+            )
+            .when_some(employee_control, |card, control| {
+                let message = control.reason;
+                card.when_some(message, |card, message| {
+                    card.child(
+                        div()
+                            .px(px(14.0))
+                            .pt(px(6.0))
+                            .text_size(sp(12.0))
+                            .text_color(theme.text_secondary)
+                            .child(message),
+                    )
+                })
+                .when_some(control.successor_id, |card, successor| {
+                    let key = boss_command
+                        .as_ref()
+                        .and_then(|command| self.composer_command_daemon(command));
+                    card.child(
+                        div().px(px(14.0)).pt(px(4.0)).child(
+                            div()
+                                .id("message-current-employee")
+                                .track_focus(
+                                    &self.transcript_control_focus("message-current-employee", cx),
+                                )
+                                .tab_index(0)
+                                .rounded(px(8.0))
+                                .focus_visible(|style| style.bg(theme.focus_highlight()))
+                                .child(
+                                    MenuChip::new("message-current-employee-label")
+                                        .label(tr!("boss.message_current_employee"))
+                                        .caret(false),
+                                )
+                                .on_activation(cx, move |this, _, cx| {
+                                    this.request_session_activation(
+                                        successor,
+                                        SessionActivationTransition::Inspect,
+                                        cx,
+                                    );
+                                    if let Some(key) = key {
+                                        this.set_composer_target_for(
+                                            key,
+                                            Some(successor),
+                                            panel_employee.map(|_| successor),
+                                            cx,
+                                        );
+                                    }
+                                }),
+                        ),
+                    )
+                })
+            })
             // The paste chip's floating editor, anchored below the
             // atom's painted label.
             .when(interactive, |card| {
@@ -6464,17 +7254,16 @@ impl Waku {
                     // An armed boss command names its destination before
                     // the model picker — the chips still describe the
                     // viewed session.
-                    .children(if interactive {
-                        self.render_boss_command_chip(cx)
-                    } else {
-                        None
-                    })
+                    .children(boss_command.as_ref().and_then(|command| {
+                        self.render_boss_command_chip(command, panel_employee, cx)
+                    }))
+                    .child(self.render_attachment_control(surface, &controls, cx))
                     .child(self.render_provider_model_control(&controls, cx))
                     .children(self.render_model_traits_control(&controls, cx))
                     .children(self.render_agent_preset_control(&controls, cx))
-                    .child(self.render_access_control(&controls, cx))
+                    .children(self.render_access_control(&controls, cx))
                     .children(self.render_composer_incognito_chip(&controls, cx))
-                    .children(self.render_drafts_count_button(&controls, has_draft, cx))
+                    .children(self.render_drafts_count_button(&controls, surface, draft_count, cx))
                     .children(self.render_goal_control(&controls, cx))
                     .when(
                         interactive
@@ -6741,8 +7530,9 @@ impl Waku {
                                 this.submit_composer_card_draft(&send_route, cx);
                             })),
                         ComposerSubmitAction::Continue => {
-                            let continue_state =
-                                session.map_or(ContinueState::Ready, continue_state);
+                            let continue_state = session.map_or(ContinueState::Ready, |session| {
+                                continue_state(session, self.stopped_queue_sends.get(&session.id))
+                            });
                             let armed = continue_state != ContinueState::Ready;
                             let live = !armed && can_continue;
                             let tooltip = match continue_state {
@@ -6819,8 +7609,7 @@ impl Waku {
     }
 
     /// Where a card's send button routes its draft. The session column's
-    /// send stages attachments and honors Big Picture's targeting; a side
-    /// chat's is a plain prompt to the chat's own session.
+    /// honors Big Picture's targeting; a side chat sends to its own session.
     fn submit_composer_card_draft(&mut self, surface: &ComposerCard, cx: &mut Context<Self>) {
         let session_id = match surface {
             ComposerCard::Main => self.composer_session().map(|session| session.id),
@@ -6830,7 +7619,7 @@ impl Waku {
             self.state
                 .sessions
                 .iter()
-                .any(|session| session.id == *id && !session.detail_loaded)
+                .any(|session| session.id == *id && !self.session_detail_is_ready(session))
         }) {
             self.ensure_session_loaded(session_id, cx);
             cx.notify();
@@ -6844,29 +7633,57 @@ impl Waku {
                     self.submit_voice_scratchpad(cx);
                     return;
                 }
-                let prompt = self.composer.read(cx).content(cx).to_owned();
-                if let Some(submission) = self.submission_with_attachments(&prompt, cx) {
-                    self.composer.update(cx, |input, cx| input.clear(cx));
-                    self.route_composer_submission(submission, cx);
-                }
+                self.send_main_composer_draft(false, cx);
             }
             ComposerCard::SideChat {
                 session_id,
                 composer,
             } => {
                 let prompt = composer.read(cx).content(cx).to_owned();
-                if prompt.trim().is_empty()
-                    && self
-                        .side_chat_composers
-                        .get(session_id)
-                        .is_none_or(|chat| chat.atoms.is_empty())
-                    && !self.side_chat_has_annotations(*session_id)
-                {
+                if prompt.trim().is_empty() && !self.side_chat_has_staged_content(*session_id) {
                     return;
                 }
                 composer.update(cx, |input, cx| input.clear(cx));
                 self.submit_side_chat_prompt(*session_id, prompt, cx);
             }
+        }
+    }
+
+    fn send_main_composer_draft(
+        &mut self,
+        navigate_after_send: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let prompt = self.composer.read(cx).content(cx).to_owned();
+        let Some(submission) = self.submission_with_attachments(&prompt, cx) else {
+            return false;
+        };
+        self.composer.update(cx, |input, cx| input.clear(cx));
+        self.route_composer_submission(submission, navigate_after_send, cx)
+    }
+
+    pub(super) fn submit_composer_marked_paste(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.composer_session() {
+            let session_id = session.id;
+            if !self.qa_accepts_submission(session_id)
+                || self.response_fork_preparations.contains_key(&session_id)
+            {
+                return;
+            }
+            if !self.session_detail_is_ready(session) {
+                self.ensure_session_loaded(session_id, cx);
+                cx.notify();
+                return;
+            }
+        } else if !self.big_picture.is_open() && self.composer_boss_command().is_none() {
+            return;
+        }
+        if self.send_main_composer_draft(true, cx) {
+            self.go_to_next_unread_completion_action(&GoToNextUnreadCompletion, window, cx);
         }
     }
 
@@ -6882,6 +7699,13 @@ impl Waku {
         let trash_focus = self.transcript_control_focus("pasted-text-remove", cx);
         let card = div()
             .occlude()
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                if matches!(event.button, MouseButton::Navigate(_)) {
+                    // Navigation clears the outgoing editor, so save its text first.
+                    this.commit_pasted_text_editor(cx);
+                    this.navigation_mouse_down(event, window, cx);
+                }
+            }))
             .key_context(PASTED_TEXT_CONTEXT)
             .on_action(cx.listener(|this, _: &DismissMenu, window, cx| {
                 this.discard_pasted_text_editor(window, cx);
@@ -7776,13 +8600,7 @@ impl Waku {
                 subject_session_id.map(|session_id| self.daemons.session_owner(session_id)),
                 subject_project.is_some_and(Project::is_projectless),
                 subject_project
-                    .map(|project| {
-                        if project.is_projectless() {
-                            tr!("project.choose_project")
-                        } else {
-                            project.display_name()
-                        }
-                    })
+                    .map(|project| self.composer_project_label(project))
                     .unwrap_or_else(|| tr!("project.choose_project")),
                 subject_project
                     .filter(|project| !project.is_projectless())
@@ -7813,33 +8631,16 @@ impl Waku {
         let can_pick_project = can_configure_workspace || subject_switchable;
         let moving_to_worktree = subject_moving;
 
-        let project_search = self.project_search.clone();
-        let project_search_focus = project_search.read(cx).focus_handle(cx);
-        let project_handle = {
-            let toggle_weak = cx.entity().downgrade();
-            let reset_search = project_search.clone();
-            let picker_focus = project_search_focus.clone();
-            self.menu_handle_with("workspace-project", cx, move |open, window, cx| {
-                let _ = toggle_weak.update(cx, |this, cx| {
-                    if open {
-                        this.project_picker_highlight = None;
-                        reset_search.update(cx, |input, cx| input.clear(cx));
-                    } else {
-                        let focus = this.composer_focus(cx);
-                        window.focus(&focus, cx);
-                    }
-                    cx.notify();
-                });
-                if open {
-                    let picker_focus = picker_focus.clone();
-                    window.on_next_frame(move |window, _| {
-                        window.on_next_frame(move |window, cx| window.focus(&picker_focus, cx));
-                    });
-                }
-            })
-        };
+        let project_handle = self.project_picker_handle("workspace-project", cx);
         let project_trigger = MenuChip::new("workspace-project")
-            .icon("icons/folder.svg", theme.text_tertiary)
+            .icon(
+                if subject_project_id.is_some_and(|id| self.is_remote_project(id)) {
+                    "icons/server.svg"
+                } else {
+                    "icons/folder.svg"
+                },
+                theme.text_tertiary,
+            )
             .label(project_name)
             .caret(false)
             .disabled(!can_pick_project)
@@ -7850,541 +8651,30 @@ impl Waku {
                     .shortcut_action(&SwitchProjectForward)
             });
         let project_selector = if can_pick_project {
-            let normalized_query = project_search
-                .read(cx)
-                .content()
-                .trim()
-                .to_ascii_lowercase();
-            let visible_projects = Rc::new(if project_handle.is_open() {
-                let tokens = normalized_query.split_whitespace().collect::<Vec<_>>();
-                let home = self.home_directory.as_deref();
-                let mut visible = self
-                    .state
+            let projects = if project_handle.is_open() {
+                self.state
                     .projects
                     .iter()
                     .filter(|project| !project.is_projectless())
-                    // A started task can only move to a project its own
-                    // daemon can run — a remote host's path means nothing
-                    // here.
                     .filter(|project| {
                         !subject_started
                             || Some(self.daemons.project_owner(project.id)) == subject_owner
                     })
-                    .filter(|project| {
-                        if tokens.is_empty() {
-                            return true;
-                        }
-                        let text = format!(
-                            "{} {}",
-                            project.display_name(),
-                            settings::abbreviate_home_path(&project.path, home)
-                        )
-                        .to_ascii_lowercase();
-                        tokens.iter().all(|token| text.contains(token))
-                    })
                     .cloned()
-                    .collect::<Vec<_>>();
-                project_picker_order(&mut visible, &self.state.sessions, subject_project_id);
-                visible
+                    .collect()
             } else {
                 Vec::new()
-            });
-            let star_focuses = visible_projects
-                .iter()
-                .map(|project| {
-                    self.transcript_control_focus(format!("project-picker-star-{}", project.id), cx)
-                })
-                .collect::<Vec<_>>();
-            let picker_rows = Rc::new(
-                visible_projects
-                    .iter()
-                    .enumerate()
-                    .map(|(index, project)| {
-                        (
-                            project.id,
-                            SharedString::from(project.display_name()),
-                            self.is_remote_project(project.id),
-                            match self.daemons.project_owner(project.id) {
-                                waku_client::DaemonKey::Remote(host) => {
-                                    self.remote_host_name(host).map(SharedString::from)
-                                }
-                                waku_client::DaemonKey::Local => None,
-                            },
-                            project.starred,
-                            star_focuses[index].clone(),
-                            project.is_friends() || project.friend_peer_id.is_some(),
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            );
-            // "No project" names a destination for a fresh draft — a started
-            // task cannot become projectless, so its list omits the row. Big
-            // Picture's chip stays a destination control and keeps it.
+            };
             let show_no_project = !on_projects_page && (!subject_started || big_picture_open);
-            let actions = Rc::new(
-                picker_rows
-                    .iter()
-                    .map(|(project_id, ..)| ProjectPickerAction::Project(*project_id))
-                    .chain(std::iter::once(ProjectPickerAction::NewProject))
-                    .chain(show_no_project.then_some(ProjectPickerAction::NoProject))
-                    .collect::<Vec<_>>(),
-            );
-            let highlight = self
-                .project_picker_highlight
-                .filter(|index| *index < actions.len());
-            if project_handle.is_open() {
-                self.sync_project_picker_rows(
-                    &picker_rows
-                        .iter()
-                        .map(|(project_id, ..)| *project_id)
-                        .collect::<Vec<_>>(),
-                );
-            }
-            let project_list = self.project_picker_list_state.clone();
-            let weak = cx.entity().downgrade();
-            let search = project_search.clone();
-            let search_focus = project_search_focus.clone();
-            popover(
+            self.render_task_project_picker(
                 project_trigger,
                 &project_handle,
                 MenuAlign::AboveLeft,
-                move |popover, _window, _cx| {
-                    let theme = Theme::current(_cx);
-                    let popover = popover.clone();
-                    let next_actions = actions.clone();
-                    let previous_actions = actions.clone();
-                    let confirm_actions = actions.clone();
-                    let next_weak = weak.clone();
-                    let previous_weak = weak.clone();
-                    let confirm_weak = weak.clone();
-                    let confirm_popover = popover.clone();
-
-                    let rows = if picker_rows.is_empty() {
-                        div()
-                            .id("project-picker-list-empty")
-                            .h(px(64.0))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(sp(12.5))
-                            .text_color(theme.text_ghost)
-                            .child(tr!("projects.none_found"))
-                            .into_any_element()
-                    } else {
-                        let list_rows = picker_rows.clone();
-                        let list_actions = actions.clone();
-                        let list_weak = weak.clone();
-                        let list_popover = popover.clone();
-                        let list_state = project_list.clone();
-                        let field_focus = search_focus.clone();
-                        let height = (picker_rows.len() as f32 * PICKER_ROW_HEIGHT).min(260.0);
-                        div()
-                            .id("project-picker-list")
-                            .w_full()
-                            .h(px(height))
-                            .flex_none()
-                            .px(px(4.0))
-                            .child(
-                                list(list_state.clone(), move |index, _window, _cx| {
-                                    let Some((
-                                        project_id,
-                                        name,
-                                        remote,
-                                        host_alias,
-                                        starred,
-                                        star_focus,
-                                        friend,
-                                    )) = list_rows.get(index)
-                                    else {
-                                        return div().into_any_element();
-                                    };
-                                    let project_id = *project_id;
-                                    let remote = *remote;
-                                    let host_alias = host_alias.clone();
-                                    let starred = *starred;
-                                    let friend = *friend;
-                                    let star_focus = star_focus.clone();
-                                    let selected = Some(project_id) == subject_project_id;
-                                    let highlighted = highlight
-                                        .and_then(|index| list_actions.get(index))
-                                        .is_some_and(|action| {
-                                            matches!(
-                                                action,
-                                                ProjectPickerAction::Project(id)
-                                                    if *id == project_id
-                                            )
-                                        });
-                                    let star_weak = list_weak.clone();
-                                    let star_key_weak = list_weak.clone();
-                                    let key_rows = list_rows.clone();
-                                    let key_list = list_state.clone();
-                                    let key_field = field_focus.clone();
-                                    let star_button = div()
-                                        .id(SharedString::from(format!(
-                                            "project-picker-star-{project_id}"
-                                        )))
-                                        .flex_none()
-                                        .size(px(20.0))
-                                        .rounded(px(6.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_default()
-                                        .track_focus(&star_focus)
-                                        .focus_visible(|element| {
-                                            element.bg(theme.focus_highlight())
-                                        })
-                                        .hover(|element| element.bg(theme.overlay_strong))
-                                        .tooltip(Tooltip::text(if starred {
-                                            tr!("common.unstar")
-                                        } else {
-                                            tr!("common.star")
-                                        }))
-                                        .child(icon(
-                                            if starred {
-                                                "icons/star-filled.svg"
-                                            } else {
-                                                "icons/star.svg"
-                                            },
-                                            12.0,
-                                            if starred {
-                                                theme.favorite
-                                            } else {
-                                                theme.text_ghost
-                                            },
-                                        ))
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .on_mouse_up(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .on_click(move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            let _ = star_weak.update(cx, |this, cx| {
-                                                this.toggle_project_starred(project_id, cx);
-                                            });
-                                        })
-                                        // The field owns the arrows while it
-                                        // holds focus, so the stars' cycle
-                                        // is driven by hand: Tab steps
-                                        // between stars with the field at
-                                        // both ends, and any arrow returns
-                                        // to the field's list navigation.
-                                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                                            match event.keystroke.key.as_str() {
-                                                "enter" | "space" => {
-                                                    cx.stop_propagation();
-                                                    let _ = star_key_weak.update(cx, |this, cx| {
-                                                        this.toggle_project_starred(project_id, cx);
-                                                    });
-                                                }
-                                                "tab" => {
-                                                    cx.stop_propagation();
-                                                    let target = if event.keystroke.modifiers.shift
-                                                    {
-                                                        index.checked_sub(1)
-                                                    } else {
-                                                        (index + 1 < key_rows.len())
-                                                            .then_some(index + 1)
-                                                    };
-                                                    if let Some(target) = target {
-                                                        window.focus(&key_rows[target].5, cx);
-                                                        key_list.scroll_to_reveal_item(target);
-                                                    } else {
-                                                        window.focus(&key_field, cx);
-                                                    }
-                                                }
-                                                "up" | "down" | "left" | "right" => {
-                                                    cx.stop_propagation();
-                                                    window.focus(&key_field, cx);
-                                                }
-                                                _ => {}
-                                            }
-                                        });
-                                    let select_weak = list_weak.clone();
-                                    let select_popover = list_popover.clone();
-                                    div()
-                                        .id(SharedString::from(format!("project-row-{project_id}")))
-                                        .w_full()
-                                        .h(px(PICKER_ROW_HEIGHT))
-                                        .px(px(8.0))
-                                        .rounded(px(8.0))
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .cursor_default()
-                                        .when(highlighted, |element| {
-                                            element.bg(theme.overlay_strong)
-                                        })
-                                        .hover(|element| element.bg(theme.overlay))
-                                        .active(|element| element.opacity(0.85))
-                                        .child(icon(
-                                            if remote {
-                                                "icons/server.svg"
-                                            } else if friend {
-                                                "icons/friends.svg"
-                                            } else {
-                                                "icons/folder.svg"
-                                            },
-                                            12.0,
-                                            theme.text,
-                                        ))
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .flex_1()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(4.0))
-                                                .text_size(sp(12.5))
-                                                .line_height(sp(15.0))
-                                                .text_color(theme.text)
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .flex_1()
-                                                        .truncate()
-                                                        .child(name.clone()),
-                                                )
-                                                .when_some(host_alias, |element, alias| {
-                                                    element.child(
-                                                        div()
-                                                            .flex_none()
-                                                            .text_color(theme.text_tertiary)
-                                                            .child(format!("· {alias}")),
-                                                    )
-                                                }),
-                                        )
-                                        .when(selected, |element| {
-                                            element.child(icon(
-                                                "icons/check.svg",
-                                                11.0,
-                                                theme.text_secondary,
-                                            ))
-                                        })
-                                        .child(star_button)
-                                        .on_click(move |_, window, cx| {
-                                            if Some(project_id) != subject_project_id {
-                                                let _ = select_weak.update(cx, |this, cx| {
-                                                    this.select_project_from_composer(
-                                                        project_id, window, cx,
-                                                    );
-                                                });
-                                            }
-                                            select_popover.close(window, cx);
-                                            window.refresh();
-                                        })
-                                        .into_any_element()
-                                })
-                                .size_full(),
-                            )
-                            .into_any_element()
-                    };
-
-                    let new_project_highlighted = highlight.and_then(|index| actions.get(index))
-                        == Some(&ProjectPickerAction::NewProject);
-                    let new_project_shortcut =
-                        crate::ui::shortcut::ShortcutHint::action(&NewProject)
-                            .resolve(_window, _cx);
-                    let new_project_weak = weak.clone();
-                    let new_project_popover = popover.clone();
-                    let new_project_row = div()
-                        .id("project-picker-new-project")
-                        .mx(px(4.0))
-                        .h(px(PICKER_ROW_HEIGHT))
-                        .px(px(8.0))
-                        .rounded(px(8.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .cursor_default()
-                        .when(new_project_highlighted, |element| {
-                            element.bg(theme.overlay_strong)
-                        })
-                        .hover(|element| element.bg(theme.overlay))
-                        .active(|element| element.opacity(0.85))
-                        .child(icon("icons/folder-new.svg", 12.0, theme.text_secondary))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .truncate()
-                                .text_size(sp(12.5))
-                                .line_height(sp(15.0))
-                                .text_color(theme.text)
-                                .child(tr!("project.new_project")),
-                        )
-                        .when_some(new_project_shortcut, |element, shortcut| {
-                            element.child(
-                                div()
-                                    .flex_none()
-                                    .text_size(sp(11.0))
-                                    .text_color(theme.text_ghost)
-                                    .child(shortcut),
-                            )
-                        })
-                        .on_click(move |_, window, cx| {
-                            new_project_popover.close(window, cx);
-                            let _ = new_project_weak.update(cx, |this, cx| this.add_project(cx));
-                            window.refresh();
-                        });
-
-                    let no_project_row = show_no_project.then(|| {
-                        let highlighted = highlight.and_then(|index| actions.get(index))
-                            == Some(&ProjectPickerAction::NoProject);
-                        let projectless_weak = weak.clone();
-                        let projectless_popover = popover.clone();
-                        div()
-                            .id("project-picker-no-project")
-                            .mx(px(4.0))
-                            .h(px(PICKER_ROW_HEIGHT))
-                            .px(px(8.0))
-                            .rounded(px(8.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .cursor_default()
-                            .when(highlighted, |element| element.bg(theme.overlay_strong))
-                            .hover(|element| element.bg(theme.overlay))
-                            .active(|element| element.opacity(0.85))
-                            .child(icon("icons/x.svg", 12.0, theme.text_secondary))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .truncate()
-                                    .text_size(sp(12.5))
-                                    .line_height(sp(15.0))
-                                    .text_color(theme.text)
-                                    .child(tr!("project.no_project")),
-                            )
-                            .when(projectless_selected, |element| {
-                                element.child(icon("icons/check.svg", 11.0, theme.text_secondary))
-                            })
-                            .on_click(move |_, window, cx| {
-                                projectless_popover.close(window, cx);
-                                let _ = projectless_weak.update(cx, |this, cx| {
-                                    let subject_projectless = {
-                                        let (_, project_id) = this.workspace_subject();
-                                        project_id.is_some_and(|project_id| {
-                                            this.state.projects.iter().any(|project| {
-                                                project.id == project_id && project.is_projectless()
-                                            })
-                                        })
-                                    };
-                                    if subject_projectless {
-                                        this.disable_composer_incognito(cx);
-                                    } else {
-                                        this.create_projectless_session_from_composer(cx);
-                                    }
-                                });
-                                window.refresh();
-                            })
-                    });
-
-                    div()
-                        .w(px(360.0))
-                        .max_h(px(420.0))
-                        .rounded(px(16.0))
-                        .overflow_hidden()
-                        .border(hairline())
-                        .border_color(theme.border_subtle)
-                        .bg(theme.raised)
-                        .shadow_lg()
-                        .flex()
-                        .flex_col()
-                        // `tab` reaches the card as an action while the
-                        // field holds focus — hand the stars the entry point
-                        // of the cycle they drive among themselves.
-                        .on_action({
-                            let star_focuses = star_focuses.clone();
-                            let list = project_list.clone();
-                            move |_: &SelectNextTab, window, cx| {
-                                if let Some(focus) = star_focuses.first() {
-                                    window.focus(focus, cx);
-                                    list.scroll_to_reveal_item(0);
-                                }
-                            }
-                        })
-                        .on_action({
-                            let star_focuses = star_focuses.clone();
-                            let list = project_list.clone();
-                            move |_: &SelectPreviousTab, window, cx| {
-                                if let Some(index) = star_focuses.len().checked_sub(1) {
-                                    window.focus(&star_focuses[index], cx);
-                                    list.scroll_to_reveal_item(index);
-                                }
-                            }
-                        })
-                        .on_action(move |_: &SelectNextEntry, _, cx| {
-                            let _ = next_weak.update(cx, |this, cx| {
-                                this.move_project_picker_highlight("down", &next_actions, cx);
-                            });
-                        })
-                        .on_action(move |_: &SelectPreviousEntry, _, cx| {
-                            let _ = previous_weak.update(cx, |this, cx| {
-                                this.move_project_picker_highlight("up", &previous_actions, cx);
-                            });
-                        })
-                        .on_action(move |_: &ConfirmEntry, window, cx| {
-                            let should_close = confirm_weak
-                                .update(cx, |this, cx| {
-                                    this.confirm_project_picker_action(&confirm_actions, window, cx)
-                                })
-                                .unwrap_or(false);
-                            if should_close {
-                                confirm_popover.close(window, cx);
-                                window.refresh();
-                            }
-                        })
-                        .child(
-                            div()
-                                .h(px(52.0))
-                                .px(px(12.0))
-                                .pt(px(10.0))
-                                .pb(px(8.0))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .h(px(34.0))
-                                        .px(px(10.0))
-                                        .rounded(px(11.0))
-                                        .bg(theme.surface)
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .child(icon("icons/search.svg", 15.0, theme.text_secondary))
-                                        .child(div().flex_1().min_w_0().child(search.clone())),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .px(px(14.0))
-                                .pt(px(3.0))
-                                .pb(px(7.0))
-                                .text_size(sp(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text_tertiary)
-                                .child(tr!("projects.title")),
-                        )
-                        .child(rows)
-                        .child(
-                            div()
-                                .mx(px(6.0))
-                                .my(px(4.0))
-                                .h(hairline())
-                                .bg(theme.separator),
-                        )
-                        .child(new_project_row)
-                        .when_some(no_project_row, |element, row| element.child(row))
-                        .child(div().h(px(4.0)))
-                        .into_any_element()
-                },
+                ProjectPickerVariant::TaskProject,
+                projects,
+                subject_project_id,
+                show_no_project,
+                cx,
             )
         } else {
             project_trigger.into_any_element()
@@ -8454,27 +8744,34 @@ impl Waku {
         // runs in its boss's workspace, so its resolved Boss project still
         // makes the same swap to the boss's own identity. An employee
         // working in a project keeps the same chips as any task.
-        let managed = subject_session_id
-            .and_then(|id| self.boss_session_identity(id))
-            .filter(|_| subject_project_path.is_none() || subject_planning)
-            .map(|identity| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .pl(px(2.0))
-                    .child(self.boss_avatar(&identity, 16.0, cx))
-                    .child(SharedString::from(identity.name))
-            })
-            .or_else(|| {
-                (subject_session_id.is_some() && subject_session_id == self.duo.session_id())
-                    .then(|| div().flex().items_center().child("Duo"))
-            });
+        let counsel = subject_session_id.and_then(|id| self.counsel_state_for_session(id));
+        let managed = if let Some((_, state)) = counsel {
+            state.identity.clone()
+        } else {
+            subject_session_id
+                .and_then(|id| self.boss_session_identity(id))
+                .filter(|_| subject_project_path.is_none() || subject_planning)
+        }
+        .map(|identity| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .pl(px(2.0))
+                .child(self.boss_avatar(&identity, 16.0, cx))
+                .child(SharedString::from(identity.name))
+        })
+        .or_else(|| {
+            (subject_session_id.is_some() && subject_session_id == self.duo.session_id())
+                .then(|| div().flex().items_center().child("Duo"))
+        });
+        let counsel = counsel.is_some();
         // With no workspace choice to make, the selector follows the branch
         // chip and drops out entirely. A bound worktree keeps it — "Local"
         // remains a way back to the checkout — and an open menu stays mounted
         // until its own dismissal runs.
-        let hide_workspace_selector = managed.is_some()
+        let hide_workspace_selector = counsel
+            || managed.is_some()
             || self.boss_chat_key().is_some()
             || (projectless_selected || project_gitless)
                 && !matches!(workspace, SessionWorkspace::Worktree { .. })
@@ -8796,7 +9093,7 @@ impl Waku {
 
         // The identity swap covers the branch too — the boss workspace's
         // branch is no more the session's to pick than its project.
-        let branch_selector = if managed.is_some() {
+        let branch_selector = if counsel || managed.is_some() {
             None
         } else {
             self.render_branch_selector(cx)
@@ -8829,9 +9126,10 @@ impl Waku {
                             .tab_index(0)
                             .tab_group()
                             .tab_stop(false)
-                            .when(managed.is_none() && self.boss_chat_key().is_none(), |row| {
-                                row.child(project_selector)
-                            })
+                            .when(
+                                !counsel && managed.is_none() && self.boss_chat_key().is_none(),
+                                |row| row.child(project_selector),
+                            )
                             .when_some(managed, |row, chip| row.child(chip))
                             .when(!hide_workspace_selector, |row| row.child(worktree_selector))
                             .children(branch_selector)
@@ -8870,11 +9168,17 @@ impl Waku {
             .cloned();
         let project_name = project
             .as_ref()
-            .filter(|project| !project.is_projectless())
-            .map(Project::display_name)
+            .map(|project| self.composer_project_label(project))
             .unwrap_or_else(|| tr!("project.choose_project"));
         let project_chip = MenuChip::new(format!("side-chat-{session_id}-workspace-project"))
-            .icon("icons/folder.svg", theme.text_tertiary)
+            .icon(
+                if self.is_remote_project(session.project_id) {
+                    "icons/server.svg"
+                } else {
+                    "icons/folder.svg"
+                },
+                theme.text_tertiary,
+            )
             .label(project_name)
             .caret(false)
             .disabled(true)
@@ -9101,11 +9405,13 @@ pub(super) fn visible_branch_entries(
 /// "recently used", with never-used projects falling back to when they
 /// were added. An unstarred current project still leads its tail like the
 /// branch picker's selected row; a starred one just takes its recency
-/// slot. Name breaks every tie.
+/// slot. Optional new-task usage scores precede recency within each tier.
+/// Name breaks every tie.
 pub(super) fn project_picker_order(
     projects: &mut [Project],
     sessions: &[AgentSession],
     subject_project_id: Option<Uuid>,
+    usage_scores: Option<&HashMap<Uuid, f64>>,
 ) {
     let mut last_task_created = HashMap::with_capacity(projects.len());
     for session in sessions {
@@ -9125,6 +9431,15 @@ pub(super) fn project_picker_order(
             .then_with(|| {
                 (!right.starred && Some(right.id) == subject_project_id)
                     .cmp(&(!left.starred && Some(left.id) == subject_project_id))
+            })
+            .then_with(|| {
+                let score = |id| {
+                    usage_scores
+                        .and_then(|scores| scores.get(&id))
+                        .copied()
+                        .unwrap_or(0.0)
+                };
+                score(right.id).total_cmp(&score(left.id))
             })
             .then_with(|| recency(right).cmp(&recency(left)))
             .then_with(|| left.display_name().cmp(&right.display_name()))
@@ -9392,6 +9707,13 @@ fn inline_atom_paints(
             };
             crate::input::InlineAtom {
                 label: SharedString::from(atom.label()),
+                clipboard_atom: Some(atom.clipboard_atom()),
+                copy_text: match &atom.kind {
+                    ComposerAtomKind::PastedText(text) => {
+                        Some(waku_protocol::model::pasted_text_blockquote(text).into())
+                    }
+                    _ => None,
+                },
                 icon: Some(icon),
                 avatar,
                 tooltip: match &atom.kind {
@@ -9427,7 +9749,24 @@ fn remap_atoms_for_splice(
         .map(|(index, _)| index)
         .collect();
     let markers = atoms.iter().map(|atom| atom.marker).collect::<Vec<_>>();
-    let seats = remap_marker_seats(&markers, &positions, &splice.0.removed, splice.0.inserted);
+    let seats = if splice.0.pasted_atoms.is_none() {
+        remap_marker_seats(&markers, &positions, &splice.0.removed, splice.0.inserted)
+    } else {
+        // Replacement chips own the inserted markers. Never rebind deleted
+        // atoms to them, even when the old and new offsets happen to match.
+        markers
+            .iter()
+            .map(|marker| {
+                if *marker < splice.0.removed.start {
+                    Some(*marker)
+                } else if *marker >= splice.0.removed.end {
+                    Some(*marker - splice.0.removed.len() + splice.0.inserted)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
     let mut live: Vec<ComposerInlineAtom> = std::mem::take(atoms)
         .into_iter()
         .zip(seats.iter())
@@ -9438,6 +9777,17 @@ fn remap_atoms_for_splice(
             })
         })
         .collect();
+    live.extend(
+        splice
+            .0
+            .pasted_atoms
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|(offset, atom)| {
+                ComposerInlineAtom::from_clipboard(splice.0.removed.start + offset, atom)
+            }),
+    );
     live.sort_by_key(|atom| atom.marker);
     *atoms = live;
     let painted = inline_atom_paints(atoms, planning, avatars);
@@ -10112,6 +10462,24 @@ pub(super) fn atom_marker_content(
     (content, seated)
 }
 
+/// Preserve sent chips when copying a whole message, with ordinary text for
+/// applications that do not understand Goddard's clipboard metadata.
+pub(super) fn message_clipboard_item(
+    display: &str,
+    atoms: &[waku_protocol::model::MessageAtom],
+) -> gpui::ClipboardItem {
+    let fallback = waku_protocol::model::message_copy_text(display, atoms);
+    let (text, atoms) = atom_marker_content(display, atoms);
+    waku_ui::clipboard::ChipContent {
+        text,
+        atoms: atoms
+            .iter()
+            .map(|atom| (atom.marker, atom.clipboard_atom()))
+            .collect(),
+    }
+    .clipboard_item(fallback)
+}
+
 /// The composer atom a queued message's span restores: the span's own
 /// header says what the chip was — a `REF` mark and kind nibble, a session
 /// id's selector run, or nothing for a folded paste — and the paired
@@ -10262,7 +10630,35 @@ fn composer_content_is_empty(
 
 #[cfg(test)]
 mod composer_content_tests {
-    use super::composer_content_is_empty;
+    use super::{composer_content_is_empty, paste_submit_parser};
+
+    #[test]
+    fn only_a_standalone_final_paste_marker_submits() {
+        let parse = paste_submit_parser("bo");
+        for marker in ["bo", "Bo.", "Bo"] {
+            assert_eq!(parse(marker), Some(""));
+            assert_eq!(
+                parse(&format!("Review the changes.\n{marker}\r\n")),
+                Some("Review the changes.")
+            );
+        }
+        for text in ["", "combo", "review bo first", "review bo.", "review BO"] {
+            assert_eq!(parse(text), None);
+        }
+    }
+
+    #[test]
+    fn comma_separated_paste_aliases_ignore_empty_entries_and_prefer_longer_matches() {
+        let parse = paste_submit_parser(" now, , go! , send now, bow, ");
+        assert_eq!(parse("Review this. Go!"), Some("Review this."));
+        assert_eq!(parse("Review this. send now"), Some("Review this."));
+        assert_eq!(parse("Review this. Send now."), Some("Review this."));
+        assert_eq!(parse("Review this. Bow."), Some("Review this."));
+        assert_eq!(parse("Review this. now"), Some("Review this."));
+        assert_eq!(parse("Review this. Bo."), None);
+        assert_eq!(parse("Review this."), None);
+        assert_eq!(paste_submit_parser(" , , ")("Review this."), None);
+    }
 
     #[test]
     fn suggestion_emptiness_includes_all_composer_content() {

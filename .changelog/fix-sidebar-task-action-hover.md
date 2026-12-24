@@ -1,0 +1,1 @@
+- Sidebar task actions appear when you hover over the row edges and when another task moves under the pointer after archiving.

@@ -14,21 +14,53 @@ use std::ffi::OsString;
 #[cfg(unix)]
 use std::os::unix::ffi::OsStringExt as _;
 
+use crate::process::GitCommand as _;
 use anyhow::{Context as _, anyhow, bail};
 const MAX_UNTRACKED_FILES: usize = 2_048;
 const MAX_UNTRACKED_FILE_BYTES: u64 = 8 * 1_024 * 1_024;
 const MAX_UNTRACKED_TOTAL_BYTES: u64 = 32 * 1_024 * 1_024;
 const BINARY_PROBE_BYTES: usize = 8_000;
 
-pub use waku_protocol::git::{BranchEntry, BranchSnapshot, RemoteFileRef, UpstreamStatus};
+pub use waku_protocol::git::{
+    BranchEntry, BranchMetadata, BranchSnapshot, BranchUpstreamSnapshot, RemoteFileRef,
+    UpstreamStatus,
+};
 
-/// Inspect local branches and which worktree, if any, currently owns each.
-/// `Ok(None)` means `cwd` is not inside a Git repository.
+/// Inspect branch metadata, upstream divergence, and worktree change counts.
+/// Use [`inspect_metadata`] for branch pickers that need no counts.
 pub fn inspect(cwd: &Path) -> anyhow::Result<Option<BranchSnapshot>> {
+    crate::process::with_deadline(
+        std::time::Instant::now() + crate::process::READ_TIMEOUT,
+        || inspect_inner(cwd),
+    )
+}
+
+fn inspect_inner(cwd: &Path) -> anyhow::Result<Option<BranchSnapshot>> {
+    let Some(metadata) = inspect_metadata(cwd)? else {
+        return Ok(None);
+    };
+    let upstream = upstream_status(cwd);
+    let (additions, deletions) = worktree_line_counts(&metadata.repository)?;
+    Ok(Some(BranchSnapshot {
+        repository: metadata.repository,
+        current: metadata.current,
+        detached_head: metadata.detached_head,
+        default_branch: metadata.default_branch,
+        remote_default: metadata.remote_default,
+        origin_url: metadata.origin_url,
+        upstream,
+        branches: metadata.branches,
+        additions,
+        deletions,
+        can_pull: crate::git_panel::can_pull_clean_behind(cwd).unwrap_or(false),
+    }))
+}
+
+fn repository_root(cwd: &Path) -> anyhow::Result<Option<PathBuf>> {
     let repository_output = crate::command_env::search_path_command("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(cwd)
-        .output()
+        .git_read_output()
         .context("failed to execute git")?;
     if !repository_output.status.success() {
         return Ok(None);
@@ -38,8 +70,10 @@ pub fn inspect(cwd: &Path) -> anyhow::Result<Option<BranchSnapshot>> {
             .trim()
             .to_owned(),
     );
-    let repository = dunce::canonicalize(&repository).unwrap_or(repository);
+    Ok(Some(dunce::canonicalize(&repository).unwrap_or(repository)))
+}
 
+fn branch_identity(cwd: &Path) -> anyhow::Result<(Option<String>, Option<String>)> {
     let current =
         optional_stdout(cwd, &["branch", "--show-current"])?.filter(|branch| !branch.is_empty());
     let detached_head = if current.is_none() {
@@ -47,6 +81,44 @@ pub fn inspect(cwd: &Path) -> anyhow::Result<Option<BranchSnapshot>> {
     } else {
         None
     };
+    Ok((current, detached_head))
+}
+
+/// Inspect local branches and which worktree, if any, currently owns each.
+/// Does not inspect worktree contents or traverse commit history.
+/// `Ok(None)` means `cwd` is not inside a Git repository.
+pub fn inspect_metadata(cwd: &Path) -> anyhow::Result<Option<BranchMetadata>> {
+    crate::process::with_deadline(
+        std::time::Instant::now() + crate::process::READ_TIMEOUT,
+        || inspect_metadata_inner(cwd, false),
+    )
+}
+
+/// Resolve the checkout identity for a label without enumerating refs or
+/// reading remotes. The other branch metadata fields are absent.
+pub fn inspect_identity(cwd: &Path) -> anyhow::Result<Option<BranchMetadata>> {
+    crate::process::with_deadline(
+        std::time::Instant::now() + crate::process::READ_TIMEOUT,
+        || inspect_metadata_inner(cwd, true),
+    )
+}
+
+fn inspect_metadata_inner(cwd: &Path, identity_only: bool) -> anyhow::Result<Option<BranchMetadata>> {
+    let Some(repository) = repository_root(cwd)? else {
+        return Ok(None);
+    };
+    let (current, detached_head) = branch_identity(cwd)?;
+    if identity_only {
+        return Ok(Some(BranchMetadata {
+            repository,
+            current,
+            detached_head,
+            default_branch: None,
+            remote_default: None,
+            origin_url: None,
+            branches: Vec::new(),
+        }));
+    }
 
     // `%(worktreepath)` is empty for an available branch and points at the
     // owning checkout otherwise. A NUL separates it from the branch name so
@@ -109,20 +181,36 @@ pub fn inspect(cwd: &Path) -> anyhow::Result<Option<BranchSnapshot>> {
         .filter(|branch| branches.iter().any(|entry| entry.name == *branch))
         .or_else(|| current.clone());
     let origin_url = remote_url(cwd, "origin")?;
-    let upstream = upstream_status(cwd);
-    let (additions, deletions) = worktree_line_counts(&repository);
 
-    Ok(Some(BranchSnapshot {
+    Ok(Some(BranchMetadata {
         repository,
         current,
         detached_head,
         default_branch,
         remote_default,
         origin_url,
-        upstream,
         branches,
-        additions,
-        deletions,
+    }))
+}
+
+/// Inspect upstream divergence and checkout identity without reading worktree
+/// changes or enumerating every local branch.
+pub fn inspect_upstream(cwd: &Path) -> anyhow::Result<Option<BranchUpstreamSnapshot>> {
+    crate::process::with_deadline(
+        std::time::Instant::now() + crate::process::READ_TIMEOUT,
+        || inspect_upstream_inner(cwd),
+    )
+}
+
+fn inspect_upstream_inner(cwd: &Path) -> anyhow::Result<Option<BranchUpstreamSnapshot>> {
+    if repository_root(cwd)?.is_none() {
+        return Ok(None);
+    }
+    let (current, detached_head) = branch_identity(cwd)?;
+    Ok(Some(BranchUpstreamSnapshot {
+        current,
+        detached_head,
+        upstream: upstream_status(cwd),
     }))
 }
 
@@ -137,7 +225,7 @@ fn upstream_name(cwd: &Path) -> Option<String> {
             "@{upstream}",
         ])
         .current_dir(cwd)
-        .output()
+        .git_read_output()
         .ok()
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
@@ -147,14 +235,14 @@ fn upstream_name(cwd: &Path) -> Option<String> {
 /// The checked-out branch's upstream and its divergence from it. `None` for
 /// a detached HEAD or a branch with no upstream configured; a probe failure
 /// also degrades to `None` rather than failing the whole inspect.
-fn upstream_status(cwd: &Path) -> Option<UpstreamStatus> {
+pub fn upstream_status(cwd: &Path) -> Option<UpstreamStatus> {
     let name = upstream_name(cwd)?;
     // `--left-right --count @{upstream}...HEAD` reports the upstream-only
     // count first — how far the checkout trails — then the HEAD-only count.
     let counts = crate::command_env::search_path_command("git")
         .args(["rev-list", "--left-right", "--count", "@{upstream}...HEAD"])
         .current_dir(cwd)
-        .output()
+        .git_read_output()
         .ok()
         .filter(|output| output.status.success())?;
     let counts = String::from_utf8_lossy(&counts.stdout);
@@ -188,7 +276,7 @@ pub fn remote_file(cwd: &Path, path: &str) -> anyhow::Result<Option<RemoteFileRe
             &format!(":(literal){path}"),
         ])
         .current_dir(cwd)
-        .output()
+        .git_read_output()
         .context("failed to execute git")?;
     if !listed.status.success() {
         return Ok(None);
@@ -225,7 +313,7 @@ pub fn remote_file(cwd: &Path, path: &str) -> anyhow::Result<Option<RemoteFileRe
             let exists = crate::command_env::search_path_command("git")
                 .args(["rev-parse", "--verify", "--quiet", &refname])
                 .current_dir(cwd)
-                .output()
+                .git_read_output()
                 .ok()?
                 .status
                 .success();
@@ -242,7 +330,7 @@ pub fn remote_file(cwd: &Path, path: &str) -> anyhow::Result<Option<RemoteFileRe
             let contained = crate::command_env::search_path_command("git")
                 .args(["for-each-ref", "--contains", "HEAD", "refs/remotes/origin"])
                 .current_dir(cwd)
-                .output()
+                .git_read_output()
                 .ok()
                 .filter(|output| output.status.success())
                 .map(|output| !output.stdout.is_empty())
@@ -265,7 +353,7 @@ pub fn remote_file(cwd: &Path, path: &str) -> anyhow::Result<Option<RemoteFileRe
     let object_type = crate::command_env::search_path_command("git")
         .args(["cat-file", "-t", &format!("{refname}:{repo_path}")])
         .current_dir(cwd)
-        .output()
+        .git_read_output()
         .context("failed to execute git")?;
     if !object_type.status.success()
         || String::from_utf8_lossy(&object_type.stdout).trim() != "blob"
@@ -286,7 +374,7 @@ pub fn remote_url(cwd: &Path, remote: &str) -> anyhow::Result<Option<String>> {
     let output = crate::command_env::search_path_command("git")
         .args(["remote", "get-url", remote])
         .current_dir(cwd)
-        .output()
+        .git_read_output()
         .context("failed to execute git")?;
     if !output.status.success() {
         return Ok(None);
@@ -297,18 +385,22 @@ pub fn remote_url(cwd: &Path, remote: &str) -> anyhow::Result<Option<String>> {
     )
 }
 
-fn worktree_line_counts(cwd: &Path) -> (u64, u64) {
-    let tracked = crate::command_env::search_path_command("git")
+fn worktree_line_counts(cwd: &Path) -> anyhow::Result<(u64, u64)> {
+    let output = crate::command_env::search_path_command("git")
         .args(["diff", "--numstat", "HEAD", "--"])
         .current_dir(cwd)
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map_or((0, 0), |output| numstat_line_counts(&output.stdout));
-    (
-        tracked.0.saturating_add(untracked_line_additions(cwd)),
+        .git_read_output()
+        .context("could not read worktree line counts")?;
+    // HEAD may not exist yet in a newly initialized checkout.
+    let tracked = if output.status.success() {
+        numstat_line_counts(&output.stdout)
+    } else {
+        (0, 0)
+    };
+    Ok((
+        tracked.0.saturating_add(untracked_line_additions(cwd)?),
         tracked.1,
-    )
+    ))
 }
 
 fn numstat_line_counts(output: &[u8]) -> (u64, u64) {
@@ -333,8 +425,8 @@ fn numstat_line_counts(output: &[u8]) -> (u64, u64) {
 /// lines as additions so the compact status agrees with the Uncommitted review
 /// source that opens when it is clicked. Bounds keep generated trees from
 /// turning a background metadata refresh into unbounded work.
-fn untracked_line_additions(repository: &Path) -> u64 {
-    let Ok(output) = crate::command_env::search_path_command("git")
+fn untracked_line_additions(repository: &Path) -> anyhow::Result<u64> {
+    let output = crate::command_env::search_path_command("git")
         .args([
             "ls-files",
             "--others",
@@ -344,12 +436,13 @@ fn untracked_line_additions(repository: &Path) -> u64 {
             "--",
         ])
         .current_dir(repository)
-        .output()
-    else {
-        return 0;
-    };
+        .git_read_output()
+        .context("could not list untracked files")?;
     if !output.status.success() {
-        return 0;
+        bail!(
+            "could not list untracked files: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     let mut remaining_bytes = MAX_UNTRACKED_TOTAL_BYTES;
@@ -369,7 +462,7 @@ fn untracked_line_additions(repository: &Path) -> u64 {
         additions = additions.saturating_add(lines);
         remaining_bytes = remaining_bytes.saturating_sub(bytes_read);
     }
-    additions
+    Ok(additions)
 }
 
 fn untracked_text_line_count(path: &Path, maximum_bytes: u64) -> (u64, u64) {
@@ -421,7 +514,7 @@ pub fn checkout(cwd: &Path, branch: &str) -> anyhow::Result<BranchSnapshot> {
         .args(["switch", "--"])
         .arg(branch)
         .current_dir(cwd)
-        .output()
+        .git_mutation_output()
         .context("failed to execute git switch")?;
     if !output.status.success() {
         bail!("{}", command_error(&output));
@@ -438,7 +531,7 @@ pub fn create_and_checkout(cwd: &Path, branch: &str) -> anyhow::Result<BranchSna
         .args(["check-ref-format", "--branch"])
         .arg(branch)
         .current_dir(cwd)
-        .output()
+        .git_read_output()
         .context("failed to validate the branch name")?;
     if !validation.status.success() {
         bail!("{}", command_error(&validation));
@@ -447,7 +540,7 @@ pub fn create_and_checkout(cwd: &Path, branch: &str) -> anyhow::Result<BranchSna
         .args(["switch", "-c"])
         .arg(branch)
         .current_dir(cwd)
-        .output()
+        .git_mutation_output()
         .context("failed to execute git switch")?;
     if !output.status.success() {
         bail!("{}", command_error(&output));
@@ -467,12 +560,12 @@ pub fn reset_to_base(cwd: &Path, base: &str) -> anyhow::Result<BranchSnapshot> {
     let detach = crate::command_env::search_path_command("git")
         .args(["switch", "--detach", "HEAD"])
         .current_dir(cwd)
-        .output()
+        .git_mutation_output()
         .context("failed to execute git switch")?;
     if !detach.status.success() {
         bail!("{}", command_error(&detach));
     }
-    git_stdout(cwd, &["reset", "--quiet", "--hard", base])?;
+    crate::git_commit::git_success(cwd, &["reset", "--quiet", "--hard", base])?;
     inspect(cwd)?.ok_or_else(|| anyhow!("the workspace is no longer a Git repository"))
 }
 
@@ -480,7 +573,7 @@ fn git_stdout(cwd: &Path, args: &[&str]) -> anyhow::Result<String> {
     let output = crate::command_env::search_path_command("git")
         .args(args)
         .current_dir(cwd)
-        .output()
+        .git_read_output()
         .context("failed to execute git")?;
     if !output.status.success() {
         bail!("{}", command_error(&output));
@@ -492,7 +585,7 @@ fn optional_stdout(cwd: &Path, args: &[&str]) -> anyhow::Result<Option<String>> 
     let output = crate::command_env::search_path_command("git")
         .args(args)
         .current_dir(cwd)
-        .output()
+        .git_read_output()
         .context("failed to execute git")?;
     if output.status.success() {
         return Ok(Some(
@@ -515,7 +608,7 @@ fn command_error(output: &Output) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+mod host_tests {
     use super::*;
     use uuid::Uuid;
 
@@ -562,7 +655,7 @@ mod tests {
             &["worktree", "add", "-b", "occupied", other.to_str().unwrap()],
         );
 
-        let snapshot = inspect(&repository).unwrap().unwrap();
+        let snapshot = inspect_metadata(&repository).unwrap().unwrap();
         assert_eq!(snapshot.current.as_deref(), Some("main"));
         assert_eq!(snapshot.branches[0].name, "main");
         assert!(
@@ -592,16 +685,139 @@ mod tests {
     #[test]
     fn captures_the_origin_remote_url() {
         let repository = repository();
-        assert_eq!(inspect(&repository).unwrap().unwrap().origin_url, None);
+        assert_eq!(
+            inspect_metadata(&repository).unwrap().unwrap().origin_url,
+            None
+        );
         run_git(
             &repository,
             &["remote", "add", "origin", "git@github.com:owner/repo.git"],
         );
-        let snapshot = inspect(&repository).unwrap().unwrap();
+        let snapshot = inspect_metadata(&repository).unwrap().unwrap();
         assert_eq!(
             snapshot.origin_url.as_deref(),
             Some("git@github.com:owner/repo.git")
         );
+    }
+
+    #[test]
+    fn metadata_handles_non_repositories_unborn_and_detached_heads() {
+        let root = std::env::temp_dir().join(format!("waku-branch-metadata-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        assert_eq!(inspect_metadata(&root).unwrap(), None);
+        assert_eq!(inspect_identity(&root).unwrap(), None);
+        run_git(&root, &["init", "-b", "main"]);
+        let unborn = inspect_metadata(&root).unwrap().unwrap();
+        assert_eq!(unborn.current.as_deref(), Some("main"));
+        assert_eq!(unborn.default_branch.as_deref(), Some("main"));
+        assert!(unborn.detached_head.is_none());
+        assert!(unborn.branches.is_empty());
+        let identity = inspect_identity(&root).unwrap().unwrap();
+        assert_eq!(identity.repository, unborn.repository);
+        assert_eq!(identity.display_branch(), unborn.display_branch());
+        fs::remove_dir_all(&root).unwrap();
+
+        let repository = repository();
+        run_git(&repository, &["checkout", "--detach", "HEAD"]);
+        let detached = inspect_metadata(&repository).unwrap().unwrap();
+        assert!(detached.current.is_none());
+        assert_eq!(detached.display_branch(), detached.detached_head.as_deref());
+        assert!(detached.detached_head.is_some());
+        let identity = inspect_identity(&repository).unwrap().unwrap();
+        assert_eq!(identity.display_branch(), detached.display_branch());
+        fs::remove_dir_all(repository).unwrap();
+    }
+
+    #[test]
+    fn focused_inspection_skips_worktree_scans() {
+        const CHILD_REPOSITORY: &str = "GODDARD_TEST_BRANCH_INSPECTION_REPOSITORY";
+        const CHILD_KIND: &str = "GODDARD_TEST_BRANCH_INSPECTION_KIND";
+        if let Some(repository) = std::env::var_os(CHILD_REPOSITORY) {
+            let repository = PathBuf::from(repository);
+            let kind = std::env::var(CHILD_KIND).unwrap();
+            if kind == "identity" {
+                let snapshot = inspect_identity(&repository).unwrap().unwrap();
+                assert_eq!(snapshot.display_branch(), Some("main"));
+                assert!(snapshot.branches.is_empty());
+            } else if kind == "metadata" {
+                let snapshot = inspect_metadata(&repository).unwrap().unwrap();
+                assert_eq!(snapshot.current.as_deref(), Some("main"));
+                assert!(
+                    snapshot
+                        .branches
+                        .iter()
+                        .any(|branch| branch.name == "feature")
+                );
+            } else {
+                let snapshot = inspect_upstream(&repository).unwrap().unwrap();
+                assert_eq!(snapshot.display_branch(), Some("main"));
+                let upstream = snapshot.upstream.unwrap();
+                assert_eq!(upstream.name, "feature");
+                assert_eq!((upstream.ahead, upstream.behind), (0, 0));
+            }
+            return;
+        }
+
+        let repository = repository();
+        run_git(
+            &repository,
+            &["branch", "--set-upstream-to=feature", "main"],
+        );
+        fs::write(repository.join("README.md"), "main\nmodified\n").unwrap();
+        fs::write(repository.join("untracked.txt"), "untracked\n").unwrap();
+        for kind in ["identity", "metadata", "upstream"] {
+            let trace = repository.join(format!(".git/{kind}-trace.jsonl"));
+            // Keep Git's tracing environment inside a child test process so
+            // parallel tests do not mutate or observe process-global state.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "git_branch::host_tests::focused_inspection_skips_worktree_scans",
+                    "--nocapture",
+                ])
+                .env(CHILD_REPOSITORY, &repository)
+                .env(CHILD_KIND, kind)
+                .env("GIT_TRACE2_EVENT", &trace)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let commands = fs::read_to_string(trace)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .filter(|event| event["event"] == "start")
+                .filter_map(|event| {
+                    event["argv"]
+                        .as_array()
+                        .and_then(|args| args.get(1))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                })
+                .collect::<Vec<_>>();
+            assert!(
+                !commands.is_empty(),
+                "Git trace must observe the inspection"
+            );
+            assert!(
+                !commands
+                    .iter()
+                    .any(|command| matches!(command.as_str(), "diff" | "ls-files" | "status")),
+                "{kind} inspected worktree contents: {commands:?}"
+            );
+            if kind == "identity" {
+                assert_eq!(commands, ["rev-parse", "branch"]);
+            } else if kind == "metadata" {
+                assert!(!commands.iter().any(|command| command == "rev-list"));
+            } else {
+                assert!(commands.iter().any(|command| command == "rev-list"));
+            }
+        }
+        fs::remove_dir_all(repository).unwrap();
     }
 
     #[test]

@@ -119,7 +119,7 @@ pub fn request_speech_recognition_access(done: Box<dyn Fn(bool) + Send + Sync + 
 
 /// Whether a lowercase, punctuation-normalized transcript contains the
 /// spoken consent — "go ahead" with any words around it.
-#[cfg(target_os = "macos")]
+#[cfg(any(test, target_os = "macos"))]
 fn hears_consent(text: &str) -> bool {
     let normalized: String = text
         .to_lowercase()
@@ -131,6 +131,28 @@ fn hears_consent(text: &str) -> bool {
         .collect::<Vec<_>>()
         .join(" ")
         .contains("go ahead")
+}
+
+#[cfg(any(test, target_os = "macos"))]
+/// Which attached device the engine binds to: the pinned UID
+/// resolved against the whole attached set — presence decides, not
+/// channel count, since a Bluetooth headset reports zero input
+/// channels through its profile switch — or the current default when
+/// unpinned. A pinned selection is never replaced by the default; a
+/// missing one binds nothing. Pure so the pinning rule is testable
+/// without hardware.
+fn target_device(
+    preferred_uid: Option<&str>,
+    attached: &[(u32, String, u32)],
+    default_input: Option<u32>,
+) -> Option<u32> {
+    match preferred_uid {
+        Some(uid) => attached
+            .iter()
+            .find(|(_, device_uid, _)| device_uid == uid)
+            .map(|(id, ..)| *id),
+        None => default_input,
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -163,7 +185,7 @@ mod voice_gate {
         SFSpeechRecognitionTaskHint, SFSpeechRecognizer,
     };
 
-    use super::ConsentSignal;
+    use super::{ConsentSignal, target_device};
 
     /// Loud input refreshes this many ~100 ms tap blocks of "someone is
     /// speaking" — an ~800 ms release tail so the gate does not flap on
@@ -428,27 +450,6 @@ mod voice_gate {
                 (device, uid, name)
             })
             .collect()
-    }
-
-    /// Which attached device the engine binds to: the pinned UID
-    /// resolved against the whole attached set — presence decides, not
-    /// channel count, since a Bluetooth headset reports zero input
-    /// channels through its profile switch — or the current default when
-    /// unpinned. A pinned selection is never replaced by the default; a
-    /// missing one binds nothing. Pure so the pinning rule is testable
-    /// without hardware.
-    fn target_device(
-        preferred_uid: Option<&str>,
-        attached: &[(AudioObjectID, String, u32)],
-        default_input: Option<AudioObjectID>,
-    ) -> Option<AudioObjectID> {
-        match preferred_uid {
-            Some(uid) => attached
-                .iter()
-                .find(|(_, device_uid, _)| device_uid == uid)
-                .map(|(id, ..)| *id),
-            None => default_input,
-        }
     }
 
     /// The device the engine should bind to right now: the pinned device,
@@ -931,47 +932,6 @@ mod voice_gate {
             }
         }
     }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        fn device(id: AudioObjectID, uid: &str, channels: u32) -> (AudioObjectID, String, u32) {
-            (id, uid.to_owned(), channels)
-        }
-
-        /// A pinned UID binds its own device or nothing — availability or
-        /// default-route moves must never substitute the system default.
-        #[test]
-        fn pinned_device_is_never_replaced_by_the_default() {
-            let inputs = vec![device(11, "airpods-uid", 2), device(22, "builtin-uid", 2)];
-            assert_eq!(
-                target_device(Some("airpods-uid"), &inputs, Some(22)),
-                Some(11)
-            );
-            assert_eq!(target_device(Some("gone-uid"), &inputs, Some(22)), None);
-            assert_eq!(target_device(Some("gone-uid"), &[], Some(22)), None);
-            assert_eq!(target_device(None, &inputs, Some(22)), Some(22));
-            assert_eq!(target_device(None, &inputs, None), None);
-        }
-
-        /// A pinned device reporting zero input channels is still
-        /// attached — a Bluetooth headset reads that way through its
-        /// whole profile switch, and channel gain is what opening the
-        /// input coaxes — so it resolves as the bind target rather than
-        /// reading as gone.
-        #[test]
-        fn pinned_device_with_no_input_channels_still_targets() {
-            let inputs = vec![device(11, "airpods-uid", 0), device(22, "builtin-uid", 2)];
-            assert_eq!(
-                target_device(Some("airpods-uid"), &inputs, Some(22)),
-                Some(11)
-            );
-            // Unpinned follows the default no matter what the attached
-            // set's channel counts say.
-            assert_eq!(target_device(None, &inputs, Some(11)), Some(11));
-        }
-    }
 }
 
 /// Start the local voice listener (ambient detection plus whatever consent
@@ -1423,7 +1383,7 @@ pub fn increase_contrast() -> bool {
     false
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(test, target_os = "linux"))]
 fn parse_boolean_setting(value: &str) -> Option<bool> {
     match value.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Some(true),
@@ -1508,21 +1468,6 @@ thread_local! {
     static BRIEFING_PLAYBACK_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// The bundled sounds' embedded MP3 payloads.
-#[cfg(target_os = "macos")]
-fn completion_sound_data(sound: waku_client::persistence::CompletionSound) -> &'static [u8] {
-    use waku_client::persistence::CompletionSound;
-
-    match sound {
-        CompletionSound::Bleep => include_bytes!("../assets/sounds/bleep.mp3").as_slice(),
-        CompletionSound::Gentle => include_bytes!("../assets/sounds/gentle.mp3").as_slice(),
-        CompletionSound::Bubble => include_bytes!("../assets/sounds/bubble.mp3").as_slice(),
-        CompletionSound::Chime => include_bytes!("../assets/sounds/chime.mp3").as_slice(),
-        CompletionSound::Retro => include_bytes!("../assets/sounds/retro.mp3").as_slice(),
-        CompletionSound::Crystal => include_bytes!("../assets/sounds/crystal.mp3").as_slice(),
-    }
-}
-
 /// Per-sound loudness compensation, multiplied with the user's volume so the
 /// bundled set lands at a comparable level. Retro and Crystal run hot.
 #[cfg(target_os = "macos")]
@@ -1542,15 +1487,9 @@ fn completion_sound_gain(sound: waku_client::persistence::CompletionSound) -> f3
 /// silent for now.
 #[cfg(target_os = "macos")]
 pub fn play_completion_sound(sound: waku_client::persistence::CompletionSound, volume: f32) {
-    use objc2::AnyThread;
-    use objc2_avf_audio::AVAudioPlayer;
-    use objc2_foundation::NSData;
-
     let volume = (volume * completion_sound_gain(sound))
         .clamp(0.0, waku_client::persistence::MAX_COMPLETION_SOUND_VOLUME);
-    let data = NSData::with_bytes(completion_sound_data(sound));
-    let Ok(player) = (unsafe { AVAudioPlayer::initWithData_error(AVAudioPlayer::alloc(), &data) })
-    else {
+    let Ok(player) = crate::completion_sound::decode(sound) else {
         return;
     };
     unsafe {
@@ -1735,7 +1674,7 @@ fn app_icon_for_application_path(
     let bytes = unsafe { png_data.as_bytes_unchecked() };
     (!bytes.is_empty()).then(|| {
         std::sync::Arc::new(gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
+            gpui::ImageFormat::PNG,
             bytes.to_vec(),
         ))
     })
@@ -1909,7 +1848,7 @@ pub fn open_path_in_app(path: &std::path::Path, bundle_id: &str) {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(test, target_os = "macos"))]
 fn termy_open_url(path: &std::path::Path) -> String {
     let mut url = url::Url::parse("termy://new").expect("static Termy URL should be valid");
     url.query_pairs_mut()
@@ -1995,16 +1934,17 @@ pub fn open_with_default_app(path: &std::path::Path, cx: &gpui::App) {
     cx.open_with_system(path);
 }
 
-/// Decode the embedded desktop icon once. X11 consumes the RGBA pixels from
+/// Decode the embedded desktop icon once. X11 consumes the BGRA icon from
 /// `WindowOptions`; Wayland associates the window through `app_id` and its
 /// installed desktop entry.
 #[cfg(target_os = "linux")]
-pub fn linux_app_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
-    static ICON: std::sync::LazyLock<Option<std::sync::Arc<image::RgbaImage>>> =
+pub fn linux_app_icon() -> Option<std::sync::Arc<gpui::BgraImage>> {
+    static ICON: std::sync::LazyLock<Option<std::sync::Arc<gpui::BgraImage>>> =
         std::sync::LazyLock::new(|| {
             image::load_from_memory(include_bytes!("../resources/linux/app-icon.png"))
                 .ok()
-                .map(|image| std::sync::Arc::new(image.into_rgba8()))
+                .and_then(|image| gpui::BgraImage::from_rgba(image.into_rgba8()).ok())
+                .map(std::sync::Arc::new)
         });
     ICON.clone()
 }
@@ -2022,9 +1962,9 @@ pub const fn primary_shortcut<'a>(macos: &'a str, other: &'a str) -> &'a str {
 pub fn hide_window(window: &mut Window) {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSView;
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use raw_window_handle::RawWindowHandle;
 
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+    let Some(handle) = native_window_handle(window) else {
         return;
     };
     let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
@@ -2111,11 +2051,11 @@ pub fn configure_sidebar_material(
         NSAutoresizingMaskOptions, NSColor, NSView, NSVisualEffectBlendingMode,
         NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowOrderingMode,
     };
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use raw_window_handle::RawWindowHandle;
 
     let transparent = transparent && !reduce_transparency();
     let glass_active = transparent && glass_effect_supported();
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+    let Some(handle) = native_window_handle(window) else {
         return;
     };
     let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
@@ -2223,6 +2163,20 @@ pub fn configure_sidebar_material(
     }
 }
 
+/// `Window`'s raw-handle query is `unimplemented!` on GPUI's headless test
+/// window — a panic, not an `Err` — so probe it under `catch_unwind`; a
+/// window with no real platform behind it takes the same early return a
+/// foreign toolkit handle would.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn native_window_handle(window: &Window) -> Option<raw_window_handle::WindowHandle<'_>> {
+    use raw_window_handle::HasWindowHandle;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        HasWindowHandle::window_handle(window).ok()
+    }))
+    .ok()
+    .flatten()
+}
+
 #[cfg(not(target_os = "macos"))]
 pub fn configure_sidebar_material(_: &Window, _: gpui::Hsla, _: bool, _: bool) {}
 
@@ -2230,9 +2184,9 @@ pub fn configure_sidebar_material(_: &Window, _: gpui::Hsla, _: bool, _: bool) {
 pub fn set_sidebar_material_width(window: &Window, width: f32) {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSView;
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use raw_window_handle::RawWindowHandle;
 
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+    let Some(handle) = native_window_handle(window) else {
         return;
     };
     let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
@@ -2271,9 +2225,9 @@ pub fn set_sidebar_material_width(_: &Window, _: f32) {}
 #[cfg(target_os = "macos")]
 pub fn window_capture_id(window: &Window) -> Option<u32> {
     use objc2_app_kit::NSView;
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use raw_window_handle::RawWindowHandle;
 
-    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let handle = native_window_handle(window)?;
     let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
         return None;
     };
@@ -2388,9 +2342,9 @@ pub fn set_window_appearance(window: &Window, dark: Option<bool>) {
         NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
         NSView,
     };
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use raw_window_handle::RawWindowHandle;
 
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+    let Some(handle) = native_window_handle(window) else {
         return;
     };
     let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
@@ -2419,9 +2373,11 @@ pub fn set_window_appearance(window: &Window, dark: Option<bool>) {
 #[cfg(not(target_os = "macos"))]
 pub fn set_window_appearance(_: &Window, _: Option<bool>) {}
 
-#[cfg(all(test, target_os = "linux"))]
-mod tests {
-    use super::parse_boolean_setting;
+#[cfg(test)]
+mod logic_tests {
+    use std::{borrow::Cow, path::Path};
+
+    use super::*;
 
     #[test]
     fn boolean_desktop_settings_are_parsed_case_insensitively() {
@@ -2430,19 +2386,13 @@ mod tests {
         assert_eq!(parse_boolean_setting("default"), None);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn embedded_linux_icon_decodes_at_desktop_size() {
         let icon = super::linux_app_icon().expect("embedded PNG should decode");
 
-        assert_eq!(icon.dimensions(), (256, 256));
+        assert_eq!(icon.size(), gpui::size(256u32.into(), 256u32.into()));
     }
-}
-
-#[cfg(all(test, target_os = "macos"))]
-mod macos_tests {
-    use std::{borrow::Cow, path::Path};
-
-    use super::{completion_sound_data, termy_open_url};
 
     #[test]
     fn termy_projects_use_the_new_tab_deeplink() {
@@ -2458,21 +2408,6 @@ mod macos_tests {
     }
 
     #[test]
-    fn every_bundled_completion_sound_decodes() {
-        use objc2::AnyThread;
-        use objc2_app_kit::NSSound;
-        use objc2_foundation::NSData;
-        use waku_client::persistence::CompletionSound;
-
-        for variant in CompletionSound::ALL {
-            let data = NSData::with_bytes(completion_sound_data(variant));
-            let sound = NSSound::initWithData(NSSound::alloc(), &data)
-                .unwrap_or_else(|| panic!("{} should decode", variant.label()));
-            assert!(sound.duration() > 0.0, "{}", variant.label());
-        }
-    }
-
-    #[test]
     fn hears_consent_matches_spoken_variants() {
         for text in [
             "Go ahead.",
@@ -2485,5 +2420,41 @@ mod macos_tests {
         for text in ["go", "hold on", "go-a", "gopher", "", "no thank you"] {
             assert!(!super::hears_consent(text), "{text} should not consent");
         }
+    }
+
+    fn device(id: u32, uid: &str, channels: u32) -> (u32, String, u32) {
+        (id, uid.to_owned(), channels)
+    }
+
+    /// A pinned UID binds its own device or nothing — availability or
+    /// default-route moves must never substitute the system default.
+    #[test]
+    fn pinned_device_is_never_replaced_by_the_default() {
+        let inputs = vec![device(11, "airpods-uid", 2), device(22, "builtin-uid", 2)];
+        assert_eq!(
+            target_device(Some("airpods-uid"), &inputs, Some(22)),
+            Some(11)
+        );
+        assert_eq!(target_device(Some("gone-uid"), &inputs, Some(22)), None);
+        assert_eq!(target_device(Some("gone-uid"), &[], Some(22)), None);
+        assert_eq!(target_device(None, &inputs, Some(22)), Some(22));
+        assert_eq!(target_device(None, &inputs, None), None);
+    }
+
+    /// A pinned device reporting zero input channels is still
+    /// attached — a Bluetooth headset reads that way through its
+    /// whole profile switch, and channel gain is what opening the
+    /// input coaxes — so it resolves as the bind target rather than
+    /// reading as gone.
+    #[test]
+    fn pinned_device_with_no_input_channels_still_targets() {
+        let inputs = vec![device(11, "airpods-uid", 0), device(22, "builtin-uid", 2)];
+        assert_eq!(
+            target_device(Some("airpods-uid"), &inputs, Some(22)),
+            Some(11)
+        );
+        // Unpinned follows the default no matter what the attached
+        // set's channel counts say.
+        assert_eq!(target_device(None, &inputs, Some(11)), Some(11));
     }
 }

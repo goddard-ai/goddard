@@ -52,9 +52,10 @@ impl WakuBackend {
         session_id: Uuid,
         runtime_id: Uuid,
         provider: ProviderKind,
-        options: DriverStartOptions,
+        mut options: DriverStartOptions,
         events: EventSink,
     ) -> anyhow::Result<(DriverHandle, bool)> {
+        let _admission = self.idle_shutdown.enter()?;
         let lifecycle = self.runtime_lifecycles.session(session_id);
         let owner = lifecycle.lock();
         let result = (|| {
@@ -70,6 +71,47 @@ impl WakuBackend {
                 !self.removed_session_ids.lock().contains(&session_id),
                 "task {session_id} was removed"
             );
+            // Older saves could pair a new provider with the outgoing
+            // provider's cursor. Open a fresh thread with transcript access.
+            if options
+                .provider_cursor
+                .as_ref()
+                .is_some_and(|cursor| cursor.provider() != provider)
+            {
+                options.provider_cursor = None;
+                options.read_own_transcript = true;
+            }
+            if provider == ProviderKind::Antigravity {
+                let mut state = self.task_state.lock();
+                if let Some(session) = state.sessions.iter_mut().find(|s| s.id == session_id) {
+                    self.task_store.hydrate(session)?;
+                    anyhow::ensure!(
+                        !session.uses_antigravity_terminal(),
+                        "this Antigravity task opens in the desktop terminal"
+                    );
+                }
+            }
+            if provider == ProviderKind::Codex {
+                let mut state = self.task_state.lock();
+                if let Some(session) = state.sessions.iter_mut().find(|s| s.id == session_id)
+                    && session.friend_peer_id.is_some()
+                {
+                    self.task_store.hydrate(session)?;
+                    if session.awaiting_first_friend_reply() {
+                        options.read_own_transcript = true;
+                        // A thread opened before its first turn may never have
+                        // written a rollout. Keep a thread with a saved goal.
+                        if session.thread_goal.is_none()
+                            && matches!(
+                                options.provider_cursor,
+                                Some(ProviderResumeCursor::Codex { .. })
+                            )
+                        {
+                            options.provider_cursor = None;
+                        }
+                    }
+                }
+            }
             drop_detached(self.remove_runtime(session_id, None, false));
             owner.set(Some(runtime_id));
             self.spawn_runtime_inner(session_id, runtime_id, provider, options, events.clone())
@@ -96,9 +138,25 @@ impl WakuBackend {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let event_sender = event_sender.with_process_anchor(self.memory_guard.anchor(runtime_id));
         let resumable = options.provider_cursor.is_some();
+        let timeline = (provider == ProviderKind::Devin).then(|| {
+            self.provider_timeline
+                .runtime(session_id, runtime_id, resumable)
+        });
+        let event_sender = match &timeline {
+            Some(timeline) => event_sender.with_timeline(timeline.clone()),
+            None => event_sender,
+        };
         let cwd = options.cwd.clone();
         let mut options = options;
         self.boss.require_active(session_id)?;
+        // The Counsel experiment gates its chat's runtime like its
+        // operations: off means no launch, and queued work stays parked.
+        if self.boss.is_counsel(session_id) {
+            anyhow::ensure!(
+                self.counsel_enabled(),
+                "Counsel is disabled by the experiment setting"
+            );
+        }
         anyhow::ensure!(
             !self.boss_fenced_chat(session_id),
             "task {session_id} is a fenced Boss generation; the active chat owns coordination"
@@ -116,6 +174,19 @@ impl WakuBackend {
             .find(|session| session.id == session_id)
             .map(|session| session.environment())
             .unwrap_or_default();
+        if employee_snapshot.is_some() && self.employee_requires_verification(session_id) {
+            anyhow::ensure!(
+                provider == ProviderKind::Codex
+                    && !environment.is_cloud()
+                    && !environment.is_sandbox(),
+                "Cannot verify Auto. Select a compatible local Codex provider"
+            );
+            anyhow::ensure!(
+                options.mode == crate::model::RuntimeMode::Auto,
+                "Employee access must be Auto. Resume through Boss"
+            );
+            options.allow_model_fallback = false;
+        }
         if managed {
             self.boss
                 .set_project_context(session_id, options.cwd.clone());
@@ -123,6 +194,7 @@ impl WakuBackend {
             // native service. Other employees retain the ordinary task cwd;
             // sandbox guests already have an isolated provider service.
             if self.boss.is_boss_principal(session_id)
+                || self.boss.is_counsel(session_id)
                 || (provider == ProviderKind::OpenCode && !environment.is_sandbox())
             {
                 options.cwd = self.boss.workspace(session_id)?;
@@ -385,6 +457,14 @@ impl WakuBackend {
         }
         // A launch that never came up keeps no credential.
         let sandboxed_launch = options.sandbox.is_some();
+        let mode = options.mode;
+        let initial_options = SessionOptions {
+            mode,
+            model: options.model.clone(),
+            reasoning_effort: options.reasoning_effort.clone(),
+            service_tier: options.service_tier.clone(),
+            context_window: options.context_window.clone(),
+        };
         let (handle, stable) = self.start_runtime_driver(
             session_id,
             runtime_id,
@@ -392,6 +472,7 @@ impl WakuBackend {
             options,
             event_sender,
             cloud_launch,
+            employee_snapshot.as_ref(),
         )?;
         if prepared_plan.is_some()
             && handle.agent_surface_delivery() == driver::AgentSurfaceDelivery::Absent
@@ -415,7 +496,20 @@ impl WakuBackend {
         let handle = plan_gate.as_ref().map_or(handle.clone(), |gate| {
             DriverHandle::from_control(gate.clone())
         });
-        let handle = self.boss_driver_boundary(session_id, runtime_id, handle);
+        let handle = self
+            .boss_driver_boundary(session_id, runtime_id, handle)
+            .with_timeline(timeline);
+        // Fresh admission or matching confirmed inventory can seed wrappers
+        // that deliberately prohibit retuning (such as a frozen plan).
+        let handle = if stable
+            .as_ref()
+            .is_none_or(|link| link.initial_configuration_confirmed())
+        {
+            handle.with_initial_options(initial_options)
+        } else {
+            handle
+        };
+        handle.trace(driver::timeline::Event::RuntimeCreated);
         let computer_use_available = handle.computer_use_available();
         if let Some(error) = computer_use_start_error {
             let error = format!("{error:#}");
@@ -436,6 +530,8 @@ impl WakuBackend {
         self.register_runtime_forwarder(
             session_id,
             RuntimeEntry {
+                mode,
+                _admission: Some(self.idle_shutdown.enter()?),
                 plan_gate,
                 runtime_id,
                 driver: handle.clone(),
@@ -460,15 +556,46 @@ impl WakuBackend {
         options: DriverStartOptions,
         sender: driver::DriverEventSender,
         cloud: bool,
+        employee: Option<&waku_protocol::boss::BossEmployee>,
     ) -> anyhow::Result<(DriverHandle, Option<crate::stable_runtime::StableLink>)> {
         #[cfg(test)]
         if let Some(start) = &self.runtime_test_start {
             return start(provider, options, sender).map(|handle| (handle, None));
         }
-        if let Some(root) = self.stable_runtime_root(provider) {
-            // The opt-in seam: this launch attaches through the surviving
-            // runtime host. Every other provider keeps the legacy
-            // in-process driver until Stage 4.
+        // Both launch paths hold the session lifecycle gate. Use the same
+        // ownership snapshot for routing and for the legacy launch guard.
+        let owner = self.task_store.stable_link(session_id)?;
+        let root = self.stable_runtime_root(provider);
+        #[cfg(unix)]
+        let root = if root.is_some() || provider != ProviderKind::Codex || cloud {
+            root
+        } else if let Some(owner) = &owner {
+            // Switching the experiment off stops new admissions. Only a
+            // matching default host may take back an existing attachment.
+            crate::stable_runtime::existing_default_root(&self.data_dir, owner)
+        } else if self.settings.stable_runtime_experiment_enabled()
+            && !crate::stable_runtime::configured(None)
+            && crate::stable_runtime::eligible_codex_launch(&options)
+            && self.task_state.lock().sessions.iter().any(|session| {
+                session.id == session_id && session.has_started() && !session.incognito
+            })
+        {
+            Some(crate::stable_runtime::default_root(&self.data_dir))
+        } else {
+            None
+        };
+        if let Some(employee) = employee
+            && self.employee_requires_verification(session_id)
+        {
+            anyhow::ensure!(
+                owner.is_none() && root.is_none(),
+                "Cannot verify employee Auto on the stable host. Use local Codex without a stable attachment"
+            );
+            return self
+                .verified_employee_driver(employee, runtime_id, options, sender)
+                .map(|handle| (handle, None));
+        }
+        if let Some(root) = root {
             #[cfg(not(unix))]
             anyhow::bail!(
                 "stable runtime requires a Unix host (requested {})",
@@ -476,6 +603,23 @@ impl WakuBackend {
             );
             #[cfg(unix)]
             {
+                // Stable replay owns the transcript. Admission must not create
+                // a provider whose output has no durable product session.
+                {
+                    let mut state = self.task_state.lock();
+                    let session = state
+                        .sessions
+                        .iter_mut()
+                        .find(|session| session.id == session_id)
+                        .ok_or_else(|| anyhow!("save the task before starting a stable runtime"))?;
+                    self.task_store.hydrate(session)?;
+                    anyhow::ensure!(
+                        session.has_started() && !session.incognito,
+                        "stable runtime requires a saved, persistent task"
+                    );
+                    state.mark_session_dirty(session_id);
+                    self.task_store.save(&mut state)?;
+                }
                 let (handle, stable) = crate::stable_runtime::start_link(
                     self,
                     &self.task_store,
@@ -490,6 +634,12 @@ impl WakuBackend {
                 return Ok((handle, Some(stable)));
             }
         }
+        // Opt-in controls new admissions. Losing it on restart cannot
+        // transfer a surviving task to a second, in-process provider.
+        anyhow::ensure!(
+            owner.is_none(),
+            "this task belongs to the stable runtime; restore its original runtime settings to reconnect before switching drivers"
+        );
         let handle = if cloud {
             driver::start_cloud(provider, options, sender)?
         } else {
@@ -525,6 +675,7 @@ impl WakuBackend {
         event_receiver: crossbeam_channel::Receiver<DriverEvent>,
         events: EventSink,
     ) -> anyhow::Result<std::thread::JoinHandle<()>> {
+        let _admission = self.idle_shutdown.enter()?;
         let lifecycle = self.runtime_lifecycles.session(session_id);
         let owner = lifecycle.lock();
         let runtime_id = entry.runtime_id;
@@ -552,6 +703,7 @@ impl WakuBackend {
         drop_detached(previous);
         let name = format!("goddard-daemon-events-{session_id}");
         let forward = move || {
+            let _admission = _admission;
             forward_driver_events(
                 session_id,
                 runtime_id,
@@ -604,10 +756,10 @@ impl WakuBackend {
         #[cfg(test)]
         let cli_path = match &self.runtime_test_cli {
             Some(path) => path.clone(),
-            None => crate::agent::agent_cli_path()?,
+            None => crate::agent::agent_cli_path(self.build_commit)?,
         };
         #[cfg(not(test))]
-        let cli_path = crate::agent::agent_cli_path()?;
+        let cli_path = crate::agent::agent_cli_path(self.build_commit)?;
         let shim_directory = self
             .task_store
             .path()
@@ -638,7 +790,7 @@ impl WakuBackend {
             settings_writes: settings.agent_settings_enabled
                 && !self.boss.is_managed(session_id)
                 && session_id != self.duo_session_id(),
-            boss: self.boss.is_boss_principal(session_id),
+            boss: self.boss.is_boss_principal(session_id) || self.boss.is_counsel(session_id),
             // `memory` rides the bucket store the Boss experiment owns, and
             // only a session with a real registered project has a shared
             // bucket to reach — Boss principals keep their own channel.

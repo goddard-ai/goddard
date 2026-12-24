@@ -1,0 +1,1 @@
+- Reduced the dotted underline beneath the project picker in the new task composer to 1 px.

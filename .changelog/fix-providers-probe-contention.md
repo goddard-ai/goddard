@@ -1,0 +1,1 @@
+- Git workspace actions stay responsive during provider discovery, and an unresponsive version check stops after ten seconds.

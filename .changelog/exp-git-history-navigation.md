@@ -1,0 +1,1 @@
+- The Git panel collapses the commit area on a clean worktree. Double-click the divider to maximize or restore history, and use Up and Down in an open commit to browse neighboring commits.

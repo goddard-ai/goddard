@@ -1,0 +1,1 @@
+- Running tasks stay in Today in the sidebar’s Date grouping, even across the day boundary, and accepted replies refresh their activity date.

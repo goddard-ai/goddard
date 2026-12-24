@@ -7,7 +7,7 @@ use super::*;
 /// queue in submission order, a `steerAccepted` echo is annotated with the
 /// sending task, and a dead runtime drops its credential and registry entry
 /// with it.
-/// Managed chats must remain readable without a connected UI. Streaming deltas
+/// Every task must remain readable without a connected UI. Streaming deltas
 /// update the resident projection; durable writes occur at semantic boundaries.
 pub(super) fn record_boss_event(
     task_state: &Mutex<PersistedState>,
@@ -15,8 +15,37 @@ pub(super) fn record_boss_event(
     session_id: Uuid,
     event: &DriverEvent,
 ) -> anyhow::Result<()> {
+    record_event_with_prompt(task_state, task_store, session_id, event, &[], None)
+}
+
+/// Persist composer presentation with the submission, before publishing it.
+pub(super) fn record_event_with_prompt(
+    task_state: &Mutex<PersistedState>,
+    task_store: &StateStore,
+    session_id: Uuid,
+    event: &DriverEvent,
+    attachments: &[crate::model::MessageAttachment],
+    presentation: Option<&waku_protocol::PromptPresentation>,
+) -> anyhow::Result<()> {
+    record_event_locked(
+        &mut task_state.lock(),
+        task_store,
+        session_id,
+        event,
+        attachments,
+        presentation,
+    )
+}
+
+fn record_event_locked(
+    state: &mut PersistedState,
+    task_store: &StateStore,
+    session_id: Uuid,
+    event: &DriverEvent,
+    attachments: &[crate::model::MessageAttachment],
+    presentation: Option<&waku_protocol::PromptPresentation>,
+) -> anyhow::Result<()> {
     use crate::model::{ActivityItem, MessageRole, ReasoningBlock, TranscriptBlock};
-    let mut state = task_state.lock();
     let Some(session) = state
         .sessions
         .iter_mut()
@@ -25,6 +54,51 @@ pub(super) fn record_boss_event(
         return Ok(());
     };
     task_store.hydrate(session)?;
+    let durable_submission = if let DriverEvent::PromptSubmitted { message_id, .. } = event
+        && presentation.is_some_and(|presentation| presentation.from_durable_queue)
+    {
+        anyhow::ensure!(
+            session
+                .queued_messages
+                .iter()
+                .any(|queued| queued.id == *message_id && queued.durable),
+            "the saved follow-up was already sent or removed"
+        );
+        if session.active_turn_id().is_some() {
+            return Err(waku_protocol::RpcError::configuration_rejected(
+                "the saved follow-up is no longer ready to send",
+            )
+            .into());
+        }
+        // Consumption and the transcript row commit together before an
+        // attempted provider call. A failed write leaves the chip parked.
+        Some(session.clone())
+    } else {
+        None
+    };
+    let user_stopped = session.turns.last().is_some_and(|turn| {
+        turn.status == TurnStatus::Interrupted
+            && turn.interruption == Some(crate::model::TurnInterruption::You)
+    });
+    // Output already in flight at Stop still belongs to the interrupted
+    // turn. A new PromptSubmitted opens the next turn.
+    if user_stopped
+        && matches!(
+            event,
+            DriverEvent::TurnStarted
+                | DriverEvent::TurnParked
+                | DriverEvent::TextItem(_)
+                | DriverEvent::TextDelta(_)
+                | DriverEvent::ReasoningDelta(_)
+                | DriverEvent::Activity { .. }
+                | DriverEvent::RichActivity(_)
+                | DriverEvent::Permission { .. }
+                | DriverEvent::UserInputRequested { .. }
+                | DriverEvent::TurnFinished { .. }
+        )
+    {
+        return Ok(());
+    }
     if matches!(
         event,
         DriverEvent::PromptSubmitted { .. } | DriverEvent::TurnStarted
@@ -34,8 +108,23 @@ pub(super) fn record_boss_event(
             "Boss chat is archived; reopen the active Boss chat"
         );
     }
+    let now = std::time::Instant::now();
+    let previous_hint = session.compaction_hint(now);
+    session.observe_compaction(event, now);
+    if session.compaction_hint(now) == Some(waku_protocol::compaction::CompactionHint::Likely)
+        && previous_hint != Some(waku_protocol::compaction::CompactionHint::Likely)
+    {
+        eprintln!(
+            "likely silent compaction in session {session_id}: delayed first activity and context usage drop (advisory only)"
+        );
+    }
     let mut activity = None;
     match event {
+        DriverEvent::AgentPresetSelected(preset) => session.agent_preset.clone_from(preset),
+        DriverEvent::AutoTitleUpdated(title) => {
+            session.set_provider_title(title.clone());
+        }
+        DriverEvent::AvailableCommands(commands) => session.available_commands.clone_from(commands),
         DriverEvent::PromptSubmitted {
             message,
             turn_id,
@@ -59,9 +148,41 @@ pub(super) fn record_boss_event(
                 .find(|message| message.id == *message_id)
             {
                 prompt.reference_context = reference_context.clone();
+                if let Some(presentation) = presentation {
+                    prompt
+                        .display_content
+                        .clone_from(&presentation.display_content);
+                    prompt.atoms.clone_from(&presentation.atoms);
+                }
+                if !attachments.is_empty() {
+                    prompt.attachments = attachments.to_vec();
+                    // The composer appends exact mention strings. Strip only
+                    // that suffix; whitespace within a filename is literal.
+                    let mut body = message.as_str();
+                    for attachment in attachments.iter().rev() {
+                        let mention = format!("@{}", attachment.mention);
+                        let Some(prefix) = body.strip_suffix(&mention) else {
+                            break;
+                        };
+                        if !prefix.is_empty()
+                            && !prefix.chars().next_back().is_some_and(char::is_whitespace)
+                        {
+                            break;
+                        }
+                        body = prefix.trim_end();
+                    }
+                    if prompt.display_content.is_none() && body != message.as_str() {
+                        prompt.display_content = Some(body.to_owned());
+                    }
+                }
             }
         }
         DriverEvent::TurnStarted => {
+            if session.pending_provider_context.is_some()
+                && super::prompt_delivery::has_provider_switch_handoff(session)
+            {
+                session.pending_provider_context = None;
+            }
             if session.active_turn_id().is_none() {
                 session.begin_provider_turn();
             }
@@ -69,22 +190,64 @@ pub(super) fn record_boss_event(
             session.status = SessionStatus::Working;
         }
         DriverEvent::TurnParked => session.status = SessionStatus::Background,
-        DriverEvent::TextDelta(text) => {
-            let turn = session.active_turn_id();
-            let boundary = session.transcript_blocks.last().is_some_and(|block| {
-                block.turn_id == turn && block.after_message == session.messages.len()
-            });
-            if !boundary
-                && session.messages.last().is_some_and(|message| {
-                    message.role == MessageRole::Assistant && message.turn_id == turn
+        DriverEvent::TurnCancelled => {
+            if let Some(turn) = session
+                .turns
+                .last()
+                .filter(|turn| turn.status == TurnStatus::Running)
+                && !session.messages.iter().any(|message| {
+                    message.turn_id == Some(turn.id) && message.role == MessageRole::Assistant
                 })
             {
-                session.messages.last_mut().unwrap().content.push_str(text);
-            } else {
-                session.push_message(MessageRole::Assistant, text);
+                let text = if turn.provider_turn_started {
+                    crate::tr!("session.stopped")
+                } else {
+                    crate::tr!("session.stopped_before_start")
+                };
+                session.push_notice_message(
+                    MessageRole::Assistant,
+                    text,
+                    crate::model::TranscriptNotice::Status {
+                        kind: crate::model::TranscriptNoticeStatus::Stopped,
+                    },
+                );
             }
+            for message in &mut session.messages {
+                message.streaming = false;
+            }
+            for block in &mut session.transcript_blocks {
+                for item in &mut block.activities {
+                    item.complete = true;
+                    if let Some(reasoning) = &mut item.reasoning {
+                        reasoning.finished_at_ms = crate::model::unix_time() * 1000;
+                    }
+                }
+            }
+            session.interrupt_active_turn(crate::model::TurnInterruption::You);
+            session.status = SessionStatus::Idle;
+        }
+        DriverEvent::TextItem(_) | DriverEvent::TextDelta(_) => {
+            if let Some(item) = session
+                .transcript_blocks
+                .last_mut()
+                .and_then(|block| block.activities.last_mut())
+                && item.reasoning.is_some()
+                && !item.complete
+            {
+                item.complete = true;
+                if let Some(reasoning) = &mut item.reasoning {
+                    reasoning.finished_at_ms = crate::model::unix_time_millis();
+                }
+            }
+            waku_protocol::streaming::apply_assistant_text(session, event, true);
         }
         DriverEvent::ReasoningDelta(text) => {
+            if text.is_empty() {
+                return Ok(());
+            }
+            if let Some(message) = session.messages.last_mut() {
+                message.streaming = false;
+            }
             let turn = session.active_turn_id();
             let reasoning = session
                 .transcript_blocks
@@ -96,6 +259,7 @@ pub(super) fn record_boss_event(
                 .and_then(|item| item.reasoning.as_mut());
             if let Some(reasoning) = reasoning {
                 reasoning.content.push_str(text);
+                reasoning.finished_at_ms = crate::model::unix_time_millis();
             } else {
                 activity = Some(ActivityItem::from_reasoning(
                     ReasoningBlock {
@@ -122,7 +286,18 @@ pub(super) fn record_boss_event(
                 *complete,
             ));
         }
-        DriverEvent::RichActivity(item) => activity = Some(item.clone()),
+        DriverEvent::RichActivity(item) => {
+            activity = Some(item.clone());
+        }
+        DriverEvent::GoalUpdated(goal) => {
+            if !session
+                .thread_goal
+                .as_ref()
+                .is_some_and(|goal| goal.managed_id.is_some())
+            {
+                session.thread_goal = goal.clone();
+            }
+        }
         DriverEvent::UsageUpdated {
             context_tokens,
             context_window,
@@ -141,6 +316,10 @@ pub(super) fn record_boss_event(
         DriverEvent::TurnFinished {
             success, summary, ..
         } => {
+            for message in &mut session.messages {
+                message.streaming = false;
+            }
+            session.last_reply_at = Some(crate::model::unix_time());
             session.finish_active_turn(if *success {
                 TurnStatus::Completed
             } else {
@@ -183,7 +362,7 @@ pub(super) fn record_boss_event(
             session
                 .transcript_blocks
                 .iter_mut()
-                .filter(|block| block.turn_id == turn)
+                .filter(|block| block.turn_id == turn || item.mcp_status_server().is_some())
                 .flat_map(|block| &mut block.activities)
                 .find(|stored| stored.source_id.as_ref() == Some(id))
         });
@@ -191,6 +370,11 @@ pub(super) fn record_boss_event(
             item.id = existing.id;
             *existing = item;
         } else {
+            if item.mcp_status_server().is_none()
+                && let Some(message) = session.messages.last_mut()
+            {
+                message.streaming = false;
+            }
             if !session.transcript_blocks.last().is_some_and(|block| {
                 block.turn_id == turn && block.after_message == session.messages.len()
             }) {
@@ -210,20 +394,38 @@ pub(super) fn record_boss_event(
     }
     session.updated_at = crate::model::unix_time();
     state.mark_session_dirty(session_id);
-    if !matches!(
-        event,
-        DriverEvent::TextDelta(_) | DriverEvent::ReasoningDelta(_)
-    ) {
-        task_store.save(&mut state)?;
+    if !stream_projection_event(event)
+        && let Err(error) = task_store.save(state)
+    {
+        if let Some(previous) = durable_submission
+            && let Some(session) = state.session_mut(session_id)
+        {
+            *session = previous;
+        }
+        return Err(error.into());
     }
     Ok(())
 }
 
-/// Settle a durable Boss steer into the active turn under the same message id
+fn stream_projection_event(event: &DriverEvent) -> bool {
+    matches!(
+        event,
+        DriverEvent::TextItem(_)
+            | DriverEvent::TextDelta(_)
+            | DriverEvent::ReasoningDelta(_)
+            | DriverEvent::UsageUpdated { .. }
+            | DriverEvent::Activity {
+                complete: false,
+                ..
+            }
+    ) || matches!(event, DriverEvent::RichActivity(item) if !item.complete)
+}
+
+/// Settle a durable user steer into the active turn under the same message id
 /// that identified its queued submission. A rotation that happens before the
 /// provider acknowledgement therefore carries the queue row; one that happens
 /// after acceptance carries the transcript message instead.
-fn record_accepted_boss_steer(
+fn record_accepted_user_steer(
     task_state: &Mutex<PersistedState>,
     task_store: &StateStore,
     session_id: Uuid,
@@ -297,9 +499,53 @@ fn record_accepted_boss_steer(
         }
     }
     session.updated_at = crate::model::unix_time();
+    session.last_reply_at = Some(session.updated_at);
+    session.record_steer_accepted();
     state.mark_session_dirty(session_id);
     task_store.save(&mut state)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod recency_tests {
+    use super::*;
+
+    #[test]
+    fn accepted_steer_refreshes_persisted_recency_with_or_without_a_preview() {
+        for preview in [false, true] {
+            let root = std::env::temp_dir().join(format!("steer-recency-{}", Uuid::new_v4()));
+            let store = StateStore::daemon(root.join("app.db"));
+            let mut state = PersistedState::fresh(root.join("repo"));
+            let session = &mut state.sessions[0];
+            let turn_id = session.begin_turn("first");
+            session.last_reply_at = Some(1);
+            let queued = crate::model::QueuedMessage::new("follow-up");
+            let submission_id = queued.id;
+            session.queued_messages.push(queued);
+            if preview {
+                let mut message =
+                    crate::model::Message::new(crate::model::MessageRole::User, "follow-up");
+                message.id = submission_id;
+                session.messages.push(message);
+            }
+            let session_id = session.id;
+            store.save(&mut state).unwrap();
+            let state = Mutex::new(state);
+
+            record_accepted_user_steer(&state, &store, session_id, submission_id, "follow-up")
+                .unwrap();
+
+            let restored = store.load_session_detail(session_id).unwrap().unwrap();
+            assert!(restored.last_reply_at.unwrap() > 1);
+            assert_eq!(restored.active_turn_id(), Some(turn_id));
+            assert!(restored.queued_messages.is_empty());
+            assert_eq!(restored.messages.len(), 2);
+            assert_eq!(restored.messages[1].id, submission_id);
+            assert_eq!(restored.messages[1].turn_id, Some(turn_id));
+            drop(store);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
 }
 
 /// The generation the rotation journal currently assigns a session, for
@@ -330,19 +576,14 @@ fn boss_journal_generation(boss: &crate::boss::BossService, session_id: Uuid) ->
     })
 }
 
-/// Reconcile the Boss continuity ledger with a real provider event.
-///
-/// `TurnStarted` is transport acceptance: the bound package the session
-/// carried is consumed — the ledger records `Accepted` and the durable
-/// `pending_provider_context` copy is finally cleared. A failed turn or a
-/// dead runtime without acceptance marks the still-`Submitted` delivery
-/// `Rejected` so the next outbound prompt reconciles the same delivery.
-/// Provider-side compaction on the Boss session is an incident: the
-/// generation is fenced and a safe refresh is requested.
+/// Compaction requests an ordinary refresh without revoking coordination.
+/// Reinstate canonical instructions on the next outbound prompt even if the
+/// current provider turn has not settled enough to rotate yet. Generic events
+/// cannot accept, reject or authorize replay of exact continuity packages.
 pub(super) fn boss_continuity_note_event(
     boss: &crate::boss::BossService,
-    _task_state: &Mutex<PersistedState>,
-    _task_store: &StateStore,
+    task_state: &Mutex<PersistedState>,
+    task_store: &StateStore,
     session_id: Uuid,
     event: &DriverEvent,
 ) {
@@ -357,19 +598,43 @@ pub(super) fn boss_continuity_note_event(
         // In particular process exit and failed turns leave acceptance unknown.
         DriverEvent::RichActivity(item) if crate::model::is_context_compaction(item) => {
             eprintln!(
-                "Boss compaction incident on session {session_id}: {}; the generation is fenced and a safe refresh was requested",
+                "Boss compaction on session {session_id}: {}; refresh requested without fencing coordination",
                 item.title,
             );
-            if let Err(error) = ContinuityLedger::update(&path, |ledger| {
+            boss.reset_context(session_id);
+            boss.router_defer_context(session_id);
+            let recorded = ContinuityLedger::update(&path, |ledger| {
                 if !ledger.has_incident(session_id) {
                     ledger.record_compaction_incident(
                         session_id,
                         now,
                         format!("provider compaction activity: {}", item.title),
                     );
+                    true
+                } else {
+                    false
                 }
-            }) {
-                eprintln!("could not record the Boss compaction incident: {error:#}");
+            });
+            match recorded {
+                Ok(true) => {
+                    let notice = (|| -> anyhow::Result<()> {
+                        let mut state = task_state.lock();
+                        if let Some(session) = state.session_mut(session_id) {
+                            task_store.hydrate(session)?;
+                            session.push_message(
+                                crate::model::MessageRole::System,
+                                "Boss context was compacted. Your instructions and active work are saved; a fresh session is pending.",
+                            );
+                            task_store.save(&mut state)?;
+                        }
+                        Ok(())
+                    })();
+                    if let Err(error) = notice {
+                        eprintln!("could not save the Boss compaction notice: {error:#}");
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => eprintln!("could not record the Boss compaction incident: {error:#}"),
             }
         }
         _ => {}
@@ -498,6 +763,214 @@ pub(super) fn record_daemon_interrupt(
     Ok(())
 }
 
+fn normalize_reasoning(event: &mut DriverEvent, pending_newlines: &mut usize) {
+    match event {
+        DriverEvent::ReasoningDelta(delta) => {
+            let mut text = String::new();
+            waku_protocol::streaming::push_reasoning_delta(&mut text, pending_newlines, delta);
+            *delta = text;
+        }
+        DriverEvent::TextItem(_)
+        | DriverEvent::TextDelta(_)
+        | DriverEvent::TurnStarted
+        | DriverEvent::TurnFinished { .. }
+        | DriverEvent::Activity { .. }
+        | DriverEvent::RichActivity(_) => *pending_newlines = 0,
+        _ => {}
+    }
+}
+
+fn transcript_only(event: &DriverEvent) -> bool {
+    matches!(
+        event,
+        DriverEvent::TextItem(_) | DriverEvent::TextDelta(_) | DriverEvent::ReasoningDelta(_)
+    )
+}
+
+/// A later unrelated save must never flush part of a failed page. Back up
+/// only what assistant text and reasoning can change, even on long tasks.
+fn stream_rollback(
+    session: &crate::model::AgentSession,
+    batch: &[DriverEvent],
+) -> impl FnOnce(&mut crate::model::AgentSession) + use<> {
+    let updated_at = session.updated_at;
+    let monitor = session.compaction_monitor.clone();
+    let message_count = session.messages.len();
+    let block_count = session.transcript_blocks.len();
+    let activity_count = session
+        .transcript_blocks
+        .last()
+        .map_or(0, |block| block.activities.len());
+    let reasoning = session
+        .transcript_blocks
+        .last()
+        .and_then(|block| block.activities.last())
+        .and_then(|item| {
+            let reasoning = item.reasoning.as_ref()?;
+            Some((
+                item.complete,
+                reasoning.content.len(),
+                reasoning.finished_at_ms,
+            ))
+        });
+    // TextItem can replace a previous item in the current turn. Plain
+    // deltas and reasoning can only touch the final message.
+    let mut items = HashMap::new();
+    for event in batch {
+        if let DriverEvent::TextItem(item) = event {
+            let replaces = items.entry(item.id.as_str()).or_insert(false);
+            *replaces |= item.complete && !item.text.is_empty();
+        }
+    }
+    let turn = session.active_turn_id();
+    let messages: Vec<_> = session
+        .messages
+        .iter()
+        .enumerate()
+        .rev()
+        .take_while(|(i, m)| {
+            *i + 1 == message_count
+                || (!items.is_empty() && (m.turn_id.is_none() || m.turn_id == turn))
+        })
+        .filter_map(|(i, m)| {
+            let changes = m.provider_item_id.as_deref().and_then(|id| items.get(id));
+            if i + 1 != message_count && changes.is_none() {
+                return None;
+            }
+            // Ordinary deltas are append-only. Copy old bytes only if an
+            // item completion can replace them.
+            let original = (changes == Some(&true)).then(|| m.content.clone());
+            Some((i, m.content.len(), original, m.streaming))
+        })
+        .collect();
+    move |session| {
+        session.updated_at = updated_at;
+        session.compaction_monitor = monitor;
+        session.messages.truncate(message_count);
+        for (i, len, original, streaming) in messages {
+            let message = &mut session.messages[i];
+            if let Some(original) = original {
+                message.content = original;
+            } else {
+                message.content.truncate(len);
+            }
+            message.streaming = streaming;
+        }
+        session.transcript_blocks.truncate(block_count);
+        if let Some(block) = session.transcript_blocks.last_mut() {
+            block.activities.truncate(activity_count);
+            if let Some((complete, len, finished_at)) = reasoning
+                && let Some(item) = block.activities.last_mut()
+                && let Some(reasoning) = &mut item.reasoning
+            {
+                item.complete = complete;
+                reasoning.content.truncate(len);
+                reasoning.finished_at_ms = finished_at;
+            }
+        }
+    }
+}
+
+fn checkpoint_stream(
+    state: &mut PersistedState,
+    store: &StateStore,
+    owner: &crate::persistence::StableLinkRow,
+    sequence: u64,
+    batch: &[DriverEvent],
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        batch.iter().all(transcript_only),
+        "unexpected non-transcript event"
+    );
+    let id = owner.session_id;
+    let was_dirty = state.is_session_dirty(id);
+    let session = state
+        .sessions
+        .iter_mut()
+        .find(|session| session.id == id)
+        .ok_or_else(|| anyhow::anyhow!("stable-runtime session is missing"))?;
+    store.hydrate(session)?;
+    let restore = stream_rollback(session, batch);
+    let result = batch
+        .iter()
+        .try_for_each(|event| record_event_locked(state, store, id, event, &[], None))
+        .and_then(|()| Ok(store.save_stable_stream(state, owner, sequence)?));
+    if result.is_err() {
+        restore(
+            state
+                .session_mut(id)
+                .expect("stream projection retains its session"),
+        );
+        if !was_dirty {
+            state.unmark_sessions_dirty(&std::collections::HashSet::from([id]));
+        }
+    }
+    result
+}
+
+#[test]
+fn stable_stream_rollback_survives_a_later_ordinary_save() {
+    use crate::model::TextItem;
+    let root = std::env::temp_dir().join(format!("stream-rollback-{}", Uuid::new_v4()));
+    let store = StateStore::daemon(root.join("app.db"));
+    let mut state = PersistedState::fresh(root.join("repo"));
+    let id = state.sessions[0].id;
+    state.sessions[0].begin_turn("first");
+    store.save(&mut state).unwrap();
+    let mut row =
+        crate::persistence::StableLinkRow::admit("goddard", id, Uuid::new_v4(), Uuid::new_v4());
+    store.stable_link_save(&row).unwrap();
+    let item = |text: &str, complete| {
+        DriverEvent::TextItem(TextItem {
+            id: "earlier".into(),
+            text: text.into(),
+            complete,
+        })
+    };
+    checkpoint_stream(
+        &mut state,
+        &store,
+        &row,
+        3,
+        &[
+            item("original", false),
+            DriverEvent::TextDelta("later".into()),
+            DriverEvent::ReasoningDelta("thinking".into()),
+        ],
+    )
+    .unwrap();
+    row.applied_seq = 3;
+    let original = serde_json::to_value(&state.sessions[0]).unwrap();
+    let batch = [
+        DriverEvent::ReasoningDelta(" more".into()),
+        item("replacement", true),
+        DriverEvent::TextDelta("another".into()),
+        DriverEvent::ReasoningDelta("new".into()),
+    ];
+    // Force a CAS failure after the entire page has been projected.
+    let mut stale = row.clone();
+    stale.applied_seq = 2;
+    assert!(checkpoint_stream(&mut state, &store, &stale, 7, &batch).is_err());
+    assert_eq!(serde_json::to_value(&state.sessions[0]).unwrap(), original);
+    assert!(!state.is_session_dirty(id));
+    state.mark_session_dirty(id);
+    store.save(&mut state).unwrap();
+    let saved = store.load_session_detail(id).unwrap().unwrap();
+    assert_eq!(saved.messages[1].content, "original");
+    assert_eq!(saved.messages[2].content, "later");
+    assert_eq!(
+        saved.transcript_blocks[0].activities[0]
+            .reasoning
+            .as_ref()
+            .unwrap()
+            .content,
+        "thinking"
+    );
+    assert_eq!(store.stable_link(id).unwrap().unwrap(), row);
+    assert!(checkpoint_stream(&mut state, &store, &row, 4, &[DriverEvent::TurnCancelled]).is_err());
+    std::fs::remove_dir_all(root).ok();
+}
+
 pub(super) fn forward_driver_events(
     session_id: Uuid,
     runtime_id: Uuid,
@@ -515,19 +988,28 @@ pub(super) fn forward_driver_events(
     repo_maps: Arc<(Mutex<RepoMaps>, Condvar)>,
     data_dir: std::path::PathBuf,
 ) {
-    while let Ok(event) = event_receiver.recv() {
+    let lifecycle = lifecycles.session(session_id);
+    let mut page_owner = None;
+    let mut pending_reasoning_newlines = 0;
+    let mut pending = std::collections::VecDeque::new();
+    let mut checkpoint: Option<(
+        crate::stable_runtime::StableLink,
+        crate::persistence::StableLinkRow,
+        crate::model::RuntimeEventCursor,
+    )> = None;
+    while let Some(event) = pending.pop_front().or_else(|| event_receiver.recv().ok()) {
         #[cfg(test)]
         if let Some(received) = lifecycles.event_received.lock().clone() {
             received(session_id, runtime_id);
         }
         // Registration and teardown use this same gate. Keep it through every
         // effect below so replacement cannot win a check/effect race.
-        let lifecycle = lifecycles.session(session_id);
         let owner = lifecycle.lock();
         let managed = boss.is_managed(session_id);
-        let stale = lifecycles
-            .shutting_down
-            .load(std::sync::atomic::Ordering::Acquire)
+        let stale = (checkpoint.is_none()
+            && lifecycles
+                .shutting_down
+                .load(std::sync::atomic::Ordering::Acquire))
             || !sessions
                 .lock()
                 .get(&session_id)
@@ -536,7 +1018,14 @@ pub(super) fn forward_driver_events(
                 && boss.employee_lifecycle(session_id)
                     == Some(waku_protocol::boss::EmployeeLifecycle::Queued));
         if stale {
-            if matches!(&event, DriverEvent::ProcessExited) {
+            let exited = match &event {
+                DriverEvent::ProcessExited => true,
+                DriverEvent::RuntimeEventBatch { events, .. } => events
+                    .iter()
+                    .any(|event| matches!(event, DriverEvent::ProcessExited)),
+                _ => false,
+            };
+            if exited {
                 // A queued employee can still own the dying entry. Retire
                 // that runtime, while preserving the queued session's state.
                 let removed = {
@@ -556,22 +1045,106 @@ pub(super) fn forward_driver_events(
                 drop_detached(removed);
                 break;
             }
+            if let Some((link, ..)) = checkpoint.take() {
+                link.fail_checkpoint();
+                break;
+            }
             continue;
         }
         owner.set(Some(runtime_id));
-        // A stable-runtime applied marker is not a client event: it is the
-        // link's ack boundary — every host event ordered before it has been
-        // applied by this loop, so the runtime's cursor may advance.
-        if let DriverEvent::RuntimeEventCursorAdvanced(cursor) = &event
-            && let Some(link) = sessions
-                .lock()
-                .get(&session_id)
-                .and_then(|entry| entry.stable.clone())
+        // The socket can signal this exact driver while its mailbox is busy.
+        // Record that intent before the provider's resulting event, under the
+        // same ownership gate as ordinary Stop. A retired driver's latch never
+        // reaches this point, so it cannot stop a replacement's turn.
+        if driver.take_user_cancel() {
+            agent.note_user_stop(session_id);
+            let cancelled = DriverEvent::TurnCancelled;
+            if let Err(error) = record_boss_event(&task_state, &task_store, session_id, &cancelled)
+            {
+                eprintln!("could not record user Stop {session_id}: {error:#}");
+            }
+            match event_to_wire(cancelled) {
+                Ok(event) => {
+                    let _ = events.send(event);
+                }
+                Err(error) => eprintln!("could not publish user Stop {session_id}: {error:#}"),
+            }
+        }
+        let stable = sessions
+            .lock()
+            .get(&session_id)
+            .and_then(|entry| entry.stable.clone());
+        if let DriverEvent::RuntimeEventBatch {
+            cursor,
+            events: mut batch,
+        } = event
         {
-            link.note_applied(cursor);
+            let Some(link) = stable else {
+                break;
+            };
+            // These events have no lifecycle effects. Keep the entire page
+            // private until its transcript and cursor commit together. A crash
+            // therefore leaves either the old live cursor or the new one.
+            if batch.iter().all(transcript_only) {
+                for event in &mut batch {
+                    normalize_reasoning(event, &mut pending_reasoning_newlines);
+                }
+                let committed = link.checkpoint_owner(&cursor).and_then(|row| {
+                    checkpoint_stream(
+                        &mut task_state.lock(),
+                        &task_store,
+                        &row,
+                        cursor.sequence,
+                        &batch,
+                    )
+                });
+                if let Err(error) = committed {
+                    report_stable_checkpoint_failure(&link, &events, session_id, runtime_id, error);
+                    break;
+                }
+                link.acknowledge_checkpoint(&cursor);
+                if let Some(entry) = sessions.lock().get_mut(&session_id) {
+                    entry.last_active = std::time::Instant::now();
+                }
+                for event in batch {
+                    let wire = event_to_wire(event).expect("text and reasoning serialize");
+                    if events.send_ephemeral(wire).is_err() {
+                        return;
+                    }
+                }
+                continue;
+            }
+            match link.begin_checkpoint(&cursor) {
+                Ok(applying) => {
+                    // Keep the reentrant lifecycle gate until this whole page
+                    // commits. Graceful replacement waits for the checkpoint
+                    // instead of abandoning a partially applied page.
+                    page_owner = Some(lifecycle.lock());
+                    checkpoint = Some((link, applying, cursor));
+                    pending.extend(batch);
+                    pending.push_back(DriverEvent::RuntimeEventCursorAdvanced(cursor));
+                }
+                Err(error) => {
+                    report_stable_checkpoint_failure(&link, &events, session_id, runtime_id, error);
+                    break;
+                }
+            }
+            continue;
+        }
+        if matches!(&event, DriverEvent::RuntimeEventCursorAdvanced(_)) && stable.is_some() {
+            if let Some((link, applying, cursor)) = checkpoint.take()
+                && let Err(error) =
+                    link.finish_checkpoint(&applying, &cursor, &mut task_state.lock())
+            {
+                report_stable_checkpoint_failure(&link, &events, session_id, runtime_id, error);
+                break;
+            }
+            page_owner.take();
             continue;
         }
 
+        let mut event = event;
+        normalize_reasoning(&mut event, &mut pending_reasoning_newlines);
         #[cfg(test)]
         if let Some(applying) = lifecycles.event_applying.lock().clone() {
             applying(session_id, runtime_id);
@@ -675,7 +1248,7 @@ pub(super) fn forward_driver_events(
         } else {
             None
         };
-        if (managed && !stale) || automation_settle {
+        if !stale || automation_settle || stable.is_some() {
             // A genuinely-completed turn keeps its verdict; only a
             // cancel-issued settle writes the intentional interruption.
             let interrupted =
@@ -687,14 +1260,37 @@ pub(super) fn forward_driver_events(
             };
             if let Err(error) = recorded {
                 eprintln!("could not record task settlement {session_id}: {error:#}");
+                if let Some(link) = &stable {
+                    report_stable_checkpoint_failure(link, &events, session_id, runtime_id, error);
+                    break;
+                }
             } else if !stale {
+                if stable.is_none() && stream_projection_event(&event) {
+                    let mut last = lifecycles.stream_checkpoint.lock();
+                    if last.is_none_or(|last| last.elapsed() >= std::time::Duration::from_secs(1)) {
+                        *last = Some(std::time::Instant::now());
+                        if let Err(error) = task_store.save(&mut task_state.lock()) {
+                            eprintln!("could not checkpoint task streams: {error:#}");
+                        }
+                    }
+                }
                 let _ = super::instruction_pins::capture_boss_instruction_event(
+                    &lifecycles.admission,
                     &boss,
                     &task_state,
                     &task_store,
                     session_id,
                     &event,
                 );
+                // A settled Counsel answer is what wakes the separate
+                // recommendation turn — Jev judges `answered` inside the
+                // hook, off the event pump.
+                if matches!(&event, DriverEvent::TurnFinished { success: true, .. })
+                    && boss.is_counsel(session_id)
+                    && let Some(backend) = auto_prompts.backend()
+                {
+                    backend.capture_counsel_answer_settled(session_id, events.clone());
+                }
             }
         }
         // A chain attempt whose session stopped for input — a permission
@@ -717,6 +1313,20 @@ pub(super) fn forward_driver_events(
             gate.interrupt_delivery();
         }
         let gate_consumed = plan_gate.as_ref().is_some_and(|gate| gate.observe(&event));
+        let rejected_counsel_handoff = match &event {
+            DriverEvent::SteerRejected { message, .. } if !stale && boss.is_boss(session_id) => {
+                boss.document().counsel.session_id.filter(|counsel| {
+                    agent.has_pending_steer_matching(session_id, |entry| {
+                        entry.sender == Some(*counsel)
+                            && entry
+                                .prompt
+                                .starts_with(super::counsel::DIRECT_HANDOFF_PREFIX)
+                            && entry.transport.as_deref() == Some(message.as_str())
+                    })
+                })
+            }
+            _ => None,
+        };
         let rejected_steer = if stale {
             None
         } else {
@@ -755,13 +1365,9 @@ pub(super) fn forward_driver_events(
                 model,
                 reasoning_effort,
             } => {
-                // The runtime's confirmed configuration is daemon-owned
-                // truth: write it inside this event's application so the
-                // applied marker that follows proves it durable. The
-                // activation mark rejects a stale or foreign-generation
-                // redelivery before its fields can resurrect a superseded
-                // selection.
-                record_effective_config(
+                // Preserve the effective event verbatim, and persist only
+                // its replay mark. User metadata owns the selected settings.
+                record_config_activation(
                     &task_state,
                     &task_store,
                     session_id,
@@ -769,9 +1375,6 @@ pub(super) fn forward_driver_events(
                         generation,
                         revision,
                     },
-                    provider.as_deref(),
-                    model.as_deref(),
-                    reasoning_effort.as_deref(),
                 );
                 DriverEvent::ConfigActivated {
                     generation,
@@ -807,6 +1410,7 @@ pub(super) fn forward_driver_events(
                         sender,
                         hidden,
                         report_trigger.clone(),
+                        steer.as_ref().and_then(|steer| steer.queued_id),
                     );
                 }
                 // The agent-surface instruction composes into every context
@@ -819,8 +1423,17 @@ pub(super) fn forward_driver_events(
                     agent.mark_parent_index_delivered(session_id);
                     agent.mark_memory_delivered(session_id);
                 }
-                if let Some(submission_id) = steer.as_ref().and_then(|steer| steer.submission_id)
-                    && let Err(error) = record_accepted_boss_steer(
+                let submission_id = steer.as_ref().and_then(|steer| {
+                    steer.submission_id.or_else(|| {
+                        // A human composer prompt drained into a parked turn
+                        // carries its identity on the daemon-owned queue entry.
+                        steer.queued_id.filter(|_| {
+                            !hidden && steer.sender.is_none() && steer.report_trigger.is_none()
+                        })
+                    })
+                });
+                if let Some(submission_id) = submission_id
+                    && let Err(error) = record_accepted_user_steer(
                         &task_state,
                         &task_store,
                         session_id,
@@ -856,6 +1469,7 @@ pub(super) fn forward_driver_events(
                     }
                 }
                 DriverEvent::SteerAccepted {
+                    submission_id,
                     message,
                     sent_by_task,
                     hidden,
@@ -877,6 +1491,33 @@ pub(super) fn forward_driver_events(
                 {
                     continue;
                 }
+                if let Some(counsel) = rejected_counsel_handoff {
+                    let notice = format!(
+                        "Boss's provider rejected the live handoff: {reason}. The instruction remains queued for delivery."
+                    );
+                    let saved = (|| -> anyhow::Result<()> {
+                        let mut state = task_state.lock();
+                        let session = state
+                            .session_mut(counsel)
+                            .ok_or_else(|| anyhow!("Counsel chat is unavailable"))?;
+                        task_store.hydrate(session)?;
+                        session.push_message(crate::model::MessageRole::System, notice);
+                        task_store.save(&mut state)?;
+                        Ok(())
+                    })();
+                    if let Err(error) = saved {
+                        eprintln!("could not record the rejected Counsel handoff: {error:#}");
+                    } else if let Some(backend) = auto_prompts.backend() {
+                        backend.notify_task_state();
+                    }
+                }
+                if rejected_steer
+                    .as_ref()
+                    .is_some_and(|steer| steer.queued_id.is_some())
+                {
+                    send_agent_queue_changed(&task_state, &events, session_id);
+                    continue;
+                }
                 // An enveloped steer echoes the envelope; a surfaced
                 // rejection names the sender's own words.
                 let message = rejected_steer
@@ -885,6 +1526,9 @@ pub(super) fn forward_driver_events(
                     .map(|steer| steer.prompt.clone())
                     .unwrap_or(message);
                 DriverEvent::SteerRejected {
+                    submission_id: rejected_steer
+                        .as_ref()
+                        .and_then(|steer| steer.submission_id),
                     message,
                     reason,
                     reason_i18n,
@@ -916,7 +1560,8 @@ pub(super) fn forward_driver_events(
         // subscriber that missed them reconciles from the session snapshot.
         let ephemeral = matches!(
             &event,
-            DriverEvent::TextDelta(_)
+            DriverEvent::TextItem(_)
+                | DriverEvent::TextDelta(_)
                 | DriverEvent::ReasoningDelta(_)
                 | DriverEvent::BackgroundWork(BackgroundWorkEvent::OutputDelta { .. })
         );
@@ -934,12 +1579,37 @@ pub(super) fn forward_driver_events(
         } else {
             None
         };
-        let wire = event_to_wire(event).unwrap_or_else(|error| {
+        let mut wire = event_to_wire(event).unwrap_or_else(|error| {
             WireDriverEvent::new(
                 "error",
                 Value::String(format!("could not encode daemon event: {error}")),
             )
         });
+        if wire.kind == "turnStarted" {
+            let state = task_state.lock();
+            if let Some(turn) = state
+                .sessions
+                .iter()
+                .find(|session| session.id == session_id)
+                .and_then(|session| session.turns.last())
+            {
+                wire.payload = serde_json::json!({ "turn": turn });
+            }
+        }
+        if settled && events.needs_settlement_snapshot() {
+            let state = task_state.lock();
+            if let Some(session) = state
+                .sessions
+                .iter()
+                .find(|session| session.id == session_id)
+            {
+                if !wire.payload.is_object() {
+                    wire.payload = serde_json::json!({});
+                }
+                wire.payload["taskSnapshot"] =
+                    serde_json::to_value(session).expect("task snapshots are serializable");
+            }
+        }
         let delivered = if ephemeral {
             events.send_ephemeral(wire)
         } else {
@@ -1035,6 +1705,13 @@ pub(super) fn forward_driver_events(
                         &task_store,
                         &automations,
                     )
+                    || automatic_counsel_waiting(
+                        session_id,
+                        &entry,
+                        &boss,
+                        &task_state,
+                        &task_store,
+                    )
                     || (entry.is_plan_finalization()
                         && agent.has_open_turn(session_id)
                         && !driver.supports_steer())
@@ -1073,6 +1750,15 @@ pub(super) fn forward_driver_events(
             }
         }
         if process_exited {
+            // The terminal event retires this forwarder before another marker
+            // can arrive. Commit its replay page before removing the runtime.
+            if let Some((link, applying, cursor)) = checkpoint.take()
+                && let Err(error) =
+                    link.finish_checkpoint(&applying, &cursor, &mut task_state.lock())
+            {
+                report_stable_checkpoint_failure(&link, &events, session_id, runtime_id, error);
+                break;
+            }
             // Remove and clear under the registration lock: a replacement
             // cannot register between the ownership check and cleanup.
             let removed = {
@@ -1095,5 +1781,125 @@ pub(super) fn forward_driver_events(
             drop_detached(removed);
             break;
         }
+    }
+}
+
+/// Leave the provider alive and its events unacknowledged on a local write
+/// failure. Only pages with possible external effects require reconciliation.
+fn report_stable_checkpoint_failure(
+    link: &crate::stable_runtime::StableLink,
+    events: &EventSink,
+    session_id: Uuid,
+    runtime_id: Uuid,
+    error: anyhow::Error,
+) {
+    link.fail_checkpoint();
+    let message = format!(
+        "Stable-runtime transcript checkpoint failed; event application is stopped: {error:#}"
+    );
+    eprintln!("goddard-daemon: {session_id}: {message}");
+    if let Ok(wire) = event_to_wire(DriverEvent::Error(message)) {
+        let _ = events.for_session(session_id, runtime_id).send(wire);
+    }
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+
+    #[test]
+    fn submitted_attachments_survive_reload_without_a_composer_save() {
+        use crate::model::MessageAttachment;
+        let root = std::env::temp_dir().join(format!("attachment reload {}", Uuid::new_v4()));
+        let (backend, session_id) = super::super::tests::surface_test_backend(&root);
+        let stored = backend
+            .attachments
+            .import(
+                "Screenshot 2026-11-06 at 11.49.19.png",
+                waku_protocol::attachments::AttachmentUpload::File {
+                    data_base64: "aW1hZ2UgYnl0ZXM=".to_owned(),
+                },
+            )
+            .unwrap();
+        let attachment = MessageAttachment {
+            mention: stored.path.to_string_lossy().into_owned(),
+            path: stored.path,
+            name: stored.name,
+            is_dir: false,
+            is_image: true,
+            blob_reference: Some(stored.reference),
+            pasted_text_preview: None,
+            session_id: None,
+        };
+        let message_id = Uuid::new_v4();
+        let prompt = format!("what changes do you propose? @{}", attachment.mention);
+        let submitted = DriverEvent::PromptSubmitted {
+            message: prompt.clone(),
+            turn_id: Uuid::new_v4(),
+            message_id,
+            sent_by_task: None,
+            hidden: false,
+            report_trigger: None,
+            reference_context: None,
+        };
+        record_event_with_prompt(
+            &backend.task_state,
+            &backend.task_store,
+            session_id,
+            &submitted,
+            std::slice::from_ref(&attachment),
+            None,
+        )
+        .unwrap();
+        // A later text-only echo must keep the durable attachment record.
+        record_boss_event(
+            &backend.task_state,
+            &backend.task_store,
+            session_id,
+            &submitted,
+        )
+        .unwrap();
+        let reopened = StateStore::daemon(root.join("app.db"));
+        let restored = reopened.load_session_detail(session_id).unwrap().unwrap();
+        let message = restored
+            .messages
+            .iter()
+            .find(|m| m.id == message_id)
+            .unwrap();
+        assert_eq!(message.content, prompt);
+        assert_eq!(message.visible_content(), "what changes do you propose?");
+        assert_eq!(message.attachments, vec![attachment.clone()]);
+        assert_eq!(
+            backend
+                .attachments
+                .read_file(
+                    attachment.blob_reference.as_deref().unwrap(),
+                    &message.attachments[0].path,
+                )
+                .unwrap(),
+            b"image bytes"
+        );
+
+        // A follower may have only text, with or without a display override.
+        for display_content in [None, Some("what changes do you propose?".to_owned())] {
+            let mut follower = restored.clone();
+            let message = follower
+                .messages
+                .iter_mut()
+                .find(|m| m.id == message_id)
+                .unwrap();
+            message.display_content = display_content;
+            message.attachments.clear();
+            preserve_task_view_projection(&restored, &mut follower);
+            assert_eq!(
+                follower.messages.last().unwrap().attachments,
+                vec![attachment.clone()]
+            );
+            assert_eq!(
+                follower.messages.last().unwrap().visible_content(),
+                "what changes do you propose?"
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 }

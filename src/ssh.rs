@@ -15,11 +15,17 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 use anyhow::{Context, bail};
+use parking_lot::Mutex;
 use uuid::Uuid;
+
+#[cfg(test)]
+#[path = "ssh/tests.rs"]
+mod tests;
 
 /// One pending password/passphrase request from an ssh child. The prompt
 /// text comes from ssh itself (for example `user@host's password:`), and
@@ -50,13 +56,16 @@ impl SshAskpassRequest {
 /// the queue fifo's absolute path when the script is written.
 const ASKPASS_SCRIPT: &str = r#"#!/bin/sh
 dir=$(mktemp -d "${TMPDIR:-/tmp}/goddard-askpass.XXXXXX") || exit 1
-mkfifo "$dir/in" "$dir/out" 2>/dev/null || { rm -rf "$dir"; exit 1; }
-printf '%s\n' "$dir" > "%QUEUE%"
-printf '%s\n' "$1" > "$dir/in"
-cat "$dir/out"
-status=$?
-rm -rf "$dir"
-exit $status
+trap 'rm -rf "$dir"' 0
+trap 'exit 1' HUP INT TERM
+mkfifo "$dir/in" "$dir/out" 2>/dev/null || exit 1
+# The app opens the response FIFO nonblocking. Establish its reader before
+# publishing the prompt so an immediate answer or cancellation cannot race it.
+exec 3<>"$dir/out" || exit 1
+printf '%s\n' "$dir" > "%QUEUE%" || exit 1
+printf '%s\n' "$1" > "$dir/in" || exit 1
+IFS= read -r answer <&3 || exit 1
+printf '%s\n' "$answer"
 "#;
 
 /// Provision and start the remote daemon, printing `token\nport\nprotocol`
@@ -191,7 +200,9 @@ if [ "$running" -eq 1 ]; then
     stop_daemon
     running=0
     if [ "$(cat "$version_file" 2>/dev/null || true)" != "$app_version" ]; then
-      install_daemon || true
+      install_daemon
+      rc=$?
+      if [ "$rc" -ne 0 ]; then exit "$rc"; fi
     fi
   fi
 fi
@@ -222,9 +233,39 @@ fi
 printf '%s\n%s\n%s\n' "$token" "$port" "$proto"
 "#;
 
-/// State directory shared by control sockets and the askpass queue.
+/// State directory for the askpass queue and helper.
 fn ssh_dir() -> PathBuf {
     waku_client::persistence::StateStore::default_path().with_file_name("ssh")
+}
+
+/// Keep socket paths short even with a long checkout or data-directory override.
+/// OpenSSH appends 17 bytes while binding; macOS allows only 103 path bytes.
+fn control_dir(state_dir: &Path) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    state_dir.hash(&mut hasher);
+    // SAFETY: geteuid has no preconditions and does not mutate process state.
+    let uid = unsafe { libc::geteuid() };
+    PathBuf::from(format!("/tmp/gd-ssh-{uid}-{:016x}", hasher.finish()))
+}
+
+fn prepare_control_dir(dir: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error).context("could not create SSH control directory"),
+    }
+    let metadata =
+        std::fs::symlink_metadata(dir).context("could not inspect SSH control directory")?;
+    // SAFETY: geteuid has no preconditions and does not mutate process state.
+    let uid = unsafe { libc::geteuid() };
+    anyhow::ensure!(
+        metadata.is_dir() && metadata.uid() == uid && metadata.permissions().mode() & 0o077 == 0,
+        "SSH control directory must be a private directory owned by the current user: {}",
+        dir.display()
+    );
+    Ok(())
 }
 
 /// The queue fifo askpass helpers write their request directories to.
@@ -302,6 +343,9 @@ pub(super) enum SshAuth {
 pub(super) struct SshTransport {
     host: Uuid,
     destination: String,
+    /// Clones used by the transport watcher share the currently installed
+    /// forward so a daemon restart can retarget it without changing the URL.
+    forward: Arc<Mutex<Option<(u16, u16)>>>,
 }
 
 impl SshTransport {
@@ -309,11 +353,12 @@ impl SshTransport {
         Self {
             host,
             destination: destination.to_owned(),
+            forward: Arc::new(Mutex::new(None)),
         }
     }
 
     fn control_path(&self) -> PathBuf {
-        ssh_dir().join(format!("{}.ctl", self.host))
+        control_dir(&ssh_dir()).join(format!("{}.ctl", self.host))
     }
 
     /// `ssh` with the control socket pinned and its authentication mode
@@ -331,6 +376,12 @@ impl SshTransport {
             .arg("ControlPersist=600")
             .arg("-o")
             .arg("ConnectTimeout=15")
+            // Keep idle tunnels active and let a silent network failure
+            // retire the master instead of stranding remote commands.
+            .arg("-o")
+            .arg("ServerAliveInterval=15")
+            .arg("-o")
+            .arg("ServerAliveCountMax=3")
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
             .stdout(Stdio::piped());
@@ -367,6 +418,7 @@ impl SshTransport {
     /// master to confirmation mode, where every later session and forward
     /// is refused with "Permission denied".
     fn ensure_master(&self, auth: SshAuth) -> anyhow::Result<()> {
+        prepare_control_dir(&control_dir(&ssh_dir()))?;
         if self.master_alive() {
             return Ok(());
         }
@@ -556,18 +608,31 @@ impl SshTransport {
     /// Point a local ephemeral port at the remote daemon's loopback port on
     /// the existing master. Fails fast when the forward cannot bind.
     fn add_forward(&self, auth: SshAuth, local_port: u16, remote_port: u16) -> anyhow::Result<()> {
+        let mut forward = self.forward.lock();
+        self.forward_command(auth, "forward", local_port, remote_port)?;
+        *forward = Some((local_port, remote_port));
+        Ok(())
+    }
+
+    fn forward_command(
+        &self,
+        auth: SshAuth,
+        operation: &str,
+        local_port: u16,
+        remote_port: u16,
+    ) -> anyhow::Result<()> {
         let output = self
             .command(auth)
             .arg("-O")
-            .arg("forward")
+            .arg(operation)
             .arg("-L")
             .arg(format!("127.0.0.1:{local_port}:127.0.0.1:{remote_port}"))
             .arg(&self.destination)
             .output()
-            .context("could not run ssh forward")?;
+            .with_context(|| format!("could not run ssh {operation}"))?;
         if !output.status.success() {
             bail!(
-                "ssh port forward to {} failed: {}",
+                "ssh port {operation} to {} failed: {}",
                 self.destination,
                 String::from_utf8_lossy(&output.stderr).trim()
             );
@@ -591,12 +656,31 @@ impl SshTransport {
         Ok((local_port, supervisor))
     }
 
-    /// Re-establish the forward after the master restarts. The local port
-    /// must stay stable so the supervisor's reconnect target never changes.
+    /// Re-establish the forward after the master or daemon restarts. The local
+    /// port stays stable so the supervisor's reconnect target never changes.
     pub(super) fn restore_forward(&self, auth: SshAuth, local_port: u16) -> anyhow::Result<()> {
+        let mut forward = self.forward.lock();
+        let master_was_alive = self.master_alive();
         self.ensure_master(auth)?;
+        if !master_was_alive {
+            // The old master's listeners disappeared with it. Clear this
+            // even if provisioning fails, since the new master has no forward.
+            *forward = None;
+        }
         let (_, remote_port) = self.provision(auth)?;
-        self.add_forward(auth, local_port, remote_port)
+        // Cancel only when the endpoint changed. OpenSSH accepts an identical
+        // forward request without replacing its listener; reissuing it also
+        // restores a missing forward if another client recreated the master.
+        if master_was_alive
+            && let Some((previous_local, previous_remote)) = *forward
+            && (previous_local, previous_remote) != (local_port, remote_port)
+        {
+            self.forward_command(auth, "cancel", previous_local, previous_remote)?;
+            *forward = None;
+        }
+        self.forward_command(auth, "forward", local_port, remote_port)?;
+        *forward = Some((local_port, remote_port));
+        Ok(())
     }
 
     /// Tear down the master connection, closing every forward on it.
@@ -644,23 +728,19 @@ pub(super) fn ssh_config_hosts() -> Vec<String> {
     config
         .lines()
         .flat_map(|line| {
-            let line = line.trim();
+            let mut fields = line.split_whitespace();
             // `Host` is case-insensitive and must be a whole word —
             // `HostName` is a different directive.
-            if line.len() <= 4
-                || !line[..4].eq_ignore_ascii_case("host")
-                || !line.as_bytes()[4].is_ascii_whitespace()
+            if !fields
+                .next()
+                .is_some_and(|field| field.eq_ignore_ascii_case("host"))
             {
                 return Vec::new();
             }
-            line[4..]
-                .split_whitespace()
+            fields
+                .take_while(|pattern| !pattern.starts_with('#'))
                 .filter(|pattern| {
-                    !pattern.is_empty()
-                        && !pattern.starts_with('!')
-                        && !pattern.starts_with('#')
-                        && !pattern.contains('*')
-                        && !pattern.contains('?')
+                    !pattern.starts_with('!') && !pattern.contains('*') && !pattern.contains('?')
                 })
                 .map(str::to_owned)
                 .collect()
@@ -674,4 +754,45 @@ pub(super) fn ssh_config_hosts() -> Vec<String> {
 fn free_local_port() -> anyhow::Result<u16> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     Ok(listener.local_addr()?.port())
+}
+
+#[cfg(test)]
+mod control_dir_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn control_socket_supports_long_state_paths_and_openssh_suffix() {
+        let state =
+            PathBuf::from("/very/long/checkout/".repeat(30)).join(Uuid::new_v4().to_string());
+        let dir = control_dir(&state);
+        assert_eq!(dir, control_dir(&state));
+        assert_ne!(dir, control_dir(&state.join("another-app")));
+        prepare_control_dir(&dir).unwrap();
+        prepare_control_dir(&dir).unwrap();
+        let socket = dir.join(format!("{}.ctl.0123456789abcdef", Uuid::new_v4()));
+        assert!(socket.as_os_str().len() <= 103);
+        let listener = UnixListener::bind(&socket).unwrap();
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        drop(listener);
+        std::fs::remove_file(socket).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn control_directory_rejects_shared_directories_and_symlinks() {
+        let dir = PathBuf::from(format!("/tmp/gd-ssh-test-{}", Uuid::new_v4()));
+        prepare_control_dir(&dir).unwrap();
+        let link = dir.with_extension("link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert!(prepare_control_dir(&link).is_err());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(prepare_control_dir(&dir).is_err());
+        std::fs::remove_file(link).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 }

@@ -1,0 +1,1 @@
+- Messages waiting for a task to reconnect can now send automatically after a brief daemon disconnect.

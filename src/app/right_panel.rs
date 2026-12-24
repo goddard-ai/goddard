@@ -40,7 +40,7 @@ pub(super) struct WorkingTreeEntry {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum TranscriptLinkRoute {
-    ProjectFile(String, Option<String>),
+    PanelFile(String, Option<String>),
     Finder(PathBuf),
     /// A `goddard://task/<id>` reference — `None` when the id is malformed.
     /// A `?message=<id>` query deep-links to that message's transcript row.
@@ -191,9 +191,71 @@ pub(super) fn markdown_file_link_path(target: &str) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
+fn markdown_preview_file_link(
+    source_path: &str,
+    target: &str,
+    workspace: Option<&Path>,
+) -> Option<(String, Option<(usize, usize)>, Option<String>)> {
+    if file_highlighter_language(source_path) != "markdown" {
+        return None;
+    }
+
+    let raw_target = target.trim();
+    let position = file_link_location(raw_target).map(|(line, column)| (line, column.unwrap_or(1)));
+    let fragment = raw_target.rsplit_once('#').map(|(_, fragment)| fragment);
+    let target = strip_file_location(raw_target);
+    let (path_target, _) = target.rsplit_once('#').unwrap_or((target, ""));
+    let path_target = path_target
+        .split_once('?')
+        .map_or(path_target, |(path, _)| path);
+    if path_target.is_empty() || path_target.starts_with("//") {
+        return None;
+    }
+
+    let linked_path = if path_target
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
+    {
+        url::Url::parse(path_target).ok()?.to_file_path().ok()?
+    } else {
+        let path = Path::new(path_target);
+        if !path.is_absolute() && url::Url::parse(path_target).is_ok() {
+            return None;
+        }
+        PathBuf::from(percent_decode_file_path(path_target))
+    };
+    if file_highlighter_language(&linked_path.to_string_lossy()) != "markdown" {
+        return None;
+    }
+
+    let source_path = Path::new(source_path);
+    let source_path = if source_path.is_absolute() {
+        source_path.to_path_buf()
+    } else {
+        workspace?.join(source_path)
+    };
+    let linked_path = if linked_path.is_absolute() {
+        linked_path
+    } else {
+        source_path.parent()?.join(linked_path)
+    };
+    let source_path = normalized_path(&source_path);
+    let linked_path = normalized_path(&linked_path);
+    if source_path == linked_path {
+        return None;
+    }
+
+    let linked_path = workspace
+        .and_then(|workspace| workspace_relative_file_path(workspace, &linked_path))
+        .unwrap_or_else(|| linked_path.to_string_lossy().into_owned());
+    let heading = fragment
+        .filter(|fragment| !fragment.is_empty() && !line_fragment(fragment))
+        .map(percent_decode_file_path);
+    Some((linked_path, position, heading))
+}
+
 /// Provider references may name a file relative to their captured workspace.
-/// Keep this permissive parser scoped to those references; ordinary Markdown
-/// links still require an absolute file path before they enter the file route.
+/// Ordinary Markdown links resolve relative paths using the active workspace.
 fn reference_file_link_path(target: &str) -> Option<PathBuf> {
     markdown_file_link_path_inner(target)
 }
@@ -203,7 +265,7 @@ fn markdown_file_link_path_inner(target: &str) -> Option<PathBuf> {
     let target = target
         .rsplit_once('#')
         .filter(|(path, fragment)| {
-            !line_fragment(fragment) && path.to_ascii_lowercase().ends_with(".md")
+            !line_fragment(fragment) && file_highlighter_language(path) == "markdown"
         })
         .map_or(target, |(path, _)| path);
     if target
@@ -221,10 +283,8 @@ fn markdown_file_link_heading(target: &str) -> Option<String> {
     if fragment.is_empty() || line_fragment(fragment) {
         return None;
     }
-    let path = markdown_file_link_path(path_target)?;
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+    let path = markdown_file_link_path_inner(path_target)?;
+    (file_highlighter_language(&path.to_string_lossy()) == "markdown")
         .then(|| percent_decode_file_path(fragment))
 }
 
@@ -323,15 +383,33 @@ fn transcript_link_route(target: &str, workspace: Option<&Path>) -> TranscriptLi
             .and_then(|value| Uuid::parse_str(value).ok());
         return TranscriptLinkRoute::Task(Uuid::parse_str(id.trim_end_matches('/')).ok(), message);
     }
-    let Some(path) = markdown_file_link_path(target) else {
-        return TranscriptLinkRoute::External;
+    let path = if let Some(path) = markdown_file_link_path(target) {
+        path
+    } else {
+        let raw = target.trim();
+        if raw.is_empty()
+            || raw.starts_with('#')
+            || raw.starts_with("//")
+            || url::Url::parse(strip_file_location(raw)).is_ok()
+        {
+            return TranscriptLinkRoute::External;
+        }
+        let Some(workspace) = workspace else {
+            return TranscriptLinkRoute::External;
+        };
+        let Some(path) = markdown_file_link_path_inner(raw) else {
+            return TranscriptLinkRoute::External;
+        };
+        workspace.join(path)
     };
     let heading = markdown_file_link_heading(target);
     let path = normalized_path(&path);
     if let Some(relative_path) =
         workspace.and_then(|workspace| workspace_relative_file_path(workspace, &path))
     {
-        TranscriptLinkRoute::ProjectFile(relative_path, heading)
+        TranscriptLinkRoute::PanelFile(relative_path, heading)
+    } else if file_highlighter_language(&path.to_string_lossy()) == "markdown" {
+        TranscriptLinkRoute::PanelFile(path.to_string_lossy().into_owned(), heading)
     } else {
         TranscriptLinkRoute::Finder(path)
     }
@@ -1318,14 +1396,14 @@ pub(super) fn transfer_file_is_previewable(path: &Path) -> bool {
     )
 }
 
-/// Stored deliverables use their own read root without re-rooting the
+/// Absolute file previews use their own read root without re-rooting the
 /// conversation's file tree. Workspace requests require a relative file name.
 fn panel_file_read_target(
     panel_root: Option<&Path>,
     file_path: &str,
     published_deliverable: bool,
 ) -> Option<(PathBuf, String)> {
-    if published_deliverable {
+    if published_deliverable || Path::new(file_path).is_absolute() {
         let path = Path::new(file_path);
         Some((
             path.parent()?.to_path_buf(),
@@ -1426,7 +1504,10 @@ fn is_wireframe_document(relative_path: &str) -> bool {
     Path::new(relative_path)
         .file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.to_ascii_lowercase().ends_with(".wireframe.json"))
+        .is_some_and(|name| {
+            let name = name.to_ascii_lowercase();
+            name.ends_with(".wireframe.json") || name.ends_with(".wireframe.html")
+        })
 }
 
 /// Whether the pane draws this `.wireframe.json` as themed elements
@@ -1473,7 +1554,10 @@ impl RightPanelSurface {
             Self::GitHub(_) => "github",
             Self::SideChat(_) => "side_chat",
             Self::Plan { .. } => "plan",
+            Self::Git => "git",
             Self::Goals => "goals",
+            Self::Resources => "resources",
+            Self::BossCommits => "boss_commits",
             Self::PastedText { .. } => "pasted_text",
         }
     }
@@ -1505,7 +1589,10 @@ impl RightPanelSurface {
             Self::Plan { plan_file, .. } => {
                 plan_file.rsplit('/').next().unwrap_or(plan_file).to_owned()
             }
+            Self::Git => "Git".to_string(),
             Self::Goals => tr!("right_panel.goals"),
+            Self::Resources => tr!("right_panel.resources"),
+            Self::BossCommits => tr!("boss.commits"),
             Self::PastedText { .. } => tr!("composer.pasted_block"),
         }
     }
@@ -1522,35 +1609,53 @@ impl RightPanelSurface {
             Self::GitHub(_) => "icons/github.svg",
             Self::SideChat(_) => "icons/chat.svg",
             Self::Plan { plan_file, .. } => file_icon_for_path(plan_file),
+            Self::Git => "icons/git-branch.svg",
             Self::Goals => "icons/target.svg",
+            Self::Resources => "icons/server.svg",
+            Self::BossCommits => "icons/git-commit-horizontal.svg",
             Self::PastedText { .. } => "icons/file.svg",
         }
     }
 }
 
-/// Add the runtime-only Tasks tab to a Boss chat's strip. When it is the
-/// first tab, select it; otherwise preserve the active user tab.
-fn ensure_boss_tasks_tab(
+/// Install the Boss chat's built-in tabs and keep any active user tab selected.
+fn ensure_boss_tabs(
     surfaces: &mut Vec<RightPanelSurface>,
     active_surface: &mut Option<usize>,
 ) -> Option<bool> {
-    if surfaces.contains(&RightPanelSurface::Goals) {
-        return None;
-    }
     let first_visit = surfaces.is_empty();
-    surfaces.insert(0, RightPanelSurface::Goals);
-    *active_surface = if first_visit {
-        Some(0)
-    } else {
-        active_surface.map(|active| active + 1).or(Some(1))
-    };
-    Some(first_visit)
+    let mut inserted = false;
+    for (index, tab) in [
+        RightPanelSurface::Goals,
+        RightPanelSurface::Resources,
+        RightPanelSurface::BossCommits,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if !surfaces.contains(&tab) {
+            surfaces.insert(index, tab);
+            *active_surface = active_surface.map(|active| active + usize::from(active >= index));
+            inserted = true;
+        }
+    }
+    if inserted && active_surface.is_none() {
+        *active_surface = Some(if first_visit {
+            0
+        } else {
+            3.min(surfaces.len() - 1)
+        });
+    }
+    inserted.then_some(first_visit)
 }
 
 fn right_panel_surface_is_closable(surface: &RightPanelSurface) -> bool {
     !matches!(
         surface,
-        RightPanelSurface::Plan { .. } | RightPanelSurface::Goals
+        RightPanelSurface::Plan { .. }
+            | RightPanelSurface::Goals
+            | RightPanelSurface::Resources
+            | RightPanelSurface::BossCommits
     )
 }
 
@@ -1595,7 +1700,10 @@ fn managed_panel_surface(surface: &RightPanelSurface) -> bool {
 }
 
 fn session_panel_surface(surface: &RightPanelSurface) -> bool {
-    !matches!(surface, RightPanelSurface::Goals)
+    !matches!(
+        surface,
+        RightPanelSurface::Goals | RightPanelSurface::Resources | RightPanelSurface::BossCommits
+    )
 }
 
 pub(super) fn reusable_surface_index(
@@ -1613,10 +1721,11 @@ pub(super) fn reusable_surface_index(
         RightPanelSurface::SideChat(session_id) => surfaces.iter().position(|surface| {
             matches!(surface, RightPanelSurface::SideChat(candidate) if candidate == session_id)
         }),
-        RightPanelSurface::Goals => surfaces
-            .iter()
-            .position(|surface| matches!(surface, RightPanelSurface::Goals)),
-        RightPanelSurface::Files
+        RightPanelSurface::Goals
+        | RightPanelSurface::Resources
+        | RightPanelSurface::BossCommits
+        | RightPanelSurface::Git
+        | RightPanelSurface::Files
         | RightPanelSurface::Diff
         | RightPanelSurface::File(_)
         | RightPanelSurface::FileAtRef { .. }
@@ -1859,8 +1968,8 @@ impl BossGoalStatus {
             | Self::UsageLimited
             | Self::Blocked
             | Self::Attention
-            | Self::FollowUp
             | Self::BudgetReached => ("icons/alert.svg", BossGoalTone::Warning, false),
+            Self::FollowUp => ("icons/bell.svg", BossGoalTone::Warning, false),
             Self::Paused => ("icons/pause.svg", BossGoalTone::Secondary, false),
             Self::Failed => ("icons/x-bold.svg", BossGoalTone::Danger, false),
             Self::Cancelled => ("icons/ban.svg", BossGoalTone::Secondary, false),
@@ -2063,10 +2172,10 @@ fn boss_wait_time_label(at: u64) -> String {
 fn boss_outcome_wait_label(outcome: &waku_protocol::boss::BossOutcome, now: u64) -> Option<String> {
     let until = |at: u64| tr!("boss.goals_wait_until", time = boss_wait_time_label(at));
     match &outcome.waiting {
-        Some(waku_protocol::boss::OutcomeWait::Dependency { note }) => {
+        Some(waku_protocol::boss::OutcomeWait::Dependency { note, .. }) => {
             Some(tr!("boss.goals_wait_note", note = note.clone()))
         }
-        Some(waku_protocol::boss::OutcomeWait::Until { at }) if *at > now => Some(until(*at)),
+        Some(waku_protocol::boss::OutcomeWait::Until { at, .. }) if *at > now => Some(until(*at)),
         _ => outcome.snoozed_until.filter(|at| *at > now).map(until),
     }
 }
@@ -2093,7 +2202,10 @@ fn boss_expiry_cause_label(cause: waku_protocol::boss::ExpiryCause) -> Option<St
 /// owed decisions land in Blocked; a healthy live member owns In progress
 /// even when queued work or a wait stands beside it; everything else
 /// lands in Pending with its honest label — queued, waiting with its
-/// recorded reason, not started, or simply open.
+/// recorded reason, not started, or simply open. A recorded wait the
+/// boss wrote after the attention evidence is the newer truth and reads
+/// Waiting instead of Blocked — evidence newer than the wait still
+/// surfaces, and an owed review always does.
 fn boss_outcome_status(
     row: &boss::BossOutcomeRow,
     sessions: &HashMap<Uuid, &AgentSession>,
@@ -2123,9 +2235,9 @@ fn boss_outcome_status(
         } else {
             status
         };
-        // Needs-attention work files under Blocked; genuinely running
-        // work stays In progress.
-        let bucket = if row.attention || status.attention() {
+        // The current live status decides the section. Attention retained
+        // from earlier attempts must not keep resumed work in Blocked.
+        let bucket = if status.attention() {
             BossGoalBucket::Blocked
         } else {
             BossGoalBucket::Running
@@ -2133,8 +2245,10 @@ fn boss_outcome_status(
         return (bucket, status);
     }
     // Nothing is running — the Blocked precedence names the needs-
-    // attention signal first, then the Pending labels' own order.
-    if row.attention {
+    // attention signal first, then the Pending labels' own order. A
+    // recorded wait the boss wrote after the evidence supersedes it;
+    // anything the wait predates still blocks.
+    if row.attention && !row.outcome.wait_supersedes(now, row.attention_at) {
         return (BossGoalBucket::Blocked, BossGoalStatus::Blocked);
     }
     if row.outcome.pending_handoffs().next().is_some() {
@@ -2167,8 +2281,8 @@ fn hide_archived_outcome_row(
         .is_some_and(|session| session.archived_at.is_some())
 }
 
-/// One expanded assignment entry's status — the durable settle verdict
-/// when the attempt resolved, else the live roster and session evidence.
+/// One expanded assignment entry's status — an owed follow-up first,
+/// then the durable settle verdict or live roster and session evidence.
 /// An unsettled row no roster covers can only read as unavailable: it is
 /// either still in flight somewhere the snapshot cannot see, or its
 /// settle was never recorded — inventing a result would be worse.
@@ -2178,6 +2292,11 @@ fn boss_outcome_entry_status(
     sessions: &HashMap<Uuid, &AgentSession>,
 ) -> BossGoalStatus {
     use waku_protocol::boss::AssignmentVerdict;
+    if row.outcome.pending_handoffs().any(|handoff| {
+        handoff.assignment == assignment.session && handoff.attempt == assignment.generation
+    }) {
+        return BossGoalStatus::FollowUp;
+    }
     if let Some(settle) = &assignment.settled {
         return match settle.verdict {
             AssignmentVerdict::Finished => BossGoalStatus::Finished,
@@ -2199,31 +2318,6 @@ fn boss_outcome_entry_status(
         sessions.get(&member.employee.session_id).copied(),
     )
     .1
-}
-
-/// Whether a recorded prerequisite still blocks an in-flight attempt:
-/// its sibling row is unsettled or settled without success. A
-/// prerequisite that failed or was cancelled shows the dependency as
-/// blocked rather than ordinary waiting.
-fn boss_outcome_prerequisite_failed(
-    row: &boss::BossOutcomeRow,
-    assignment: &waku_protocol::boss::OutcomeAssignment,
-) -> bool {
-    assignment.prerequisites.iter().any(|prerequisite| {
-        row.outcome
-            .assignments
-            .iter()
-            .filter(|sibling| sibling.session == *prerequisite)
-            .next_back()
-            .is_some_and(|sibling| {
-                sibling.settled.as_ref().is_some_and(|settle| {
-                    !matches!(
-                        settle.verdict,
-                        waku_protocol::boss::AssignmentVerdict::Finished
-                    )
-                })
-            })
-    })
 }
 
 /// The cause a Needs-attention row names — the unresolved member's own
@@ -2350,9 +2444,8 @@ enum BossOutcomeItem {
     /// An expanded outcome's current assignment — one per session,
     /// painted with the sidebar employee row's look.
     Employee(Arc<boss::BossEmployeeRow>),
-    /// A line nested under an expanded outcome — an earlier attempt's
-    /// history, the conflict, handoff, wait, or empty marker — the
-    /// item's own height keeps the list's uniform geometry.
+    /// A line nested under an expanded outcome — a conflict, wait, or
+    /// empty marker. The item's height keeps the list's uniform geometry.
     Entry(Arc<BossOutcomeEntry>),
     HistoryToggle {
         /// The section the toggle unfolds — one toggle trails each
@@ -2833,6 +2926,7 @@ fn boss_goal_employee_element(
             "boss-employee-row-{}-{session_id}",
             employee.slot
         )))
+        .debug_selector(|| format!("boss-goal-employee-{session_id}"))
         .when_some(employee.focus.clone(), |element, focus| {
             element.track_focus(&focus)
         })
@@ -3395,51 +3489,76 @@ mod tests {
             RightPanelSurface::File("README.md".into()),
             RightPanelSurface::GitHub(Uuid::nil()),
             RightPanelSurface::Goals,
+            RightPanelSurface::Resources,
+            RightPanelSurface::BossCommits,
         ];
         assert_eq!(
             session_surfaces
                 .iter()
                 .map(session_panel_surface)
                 .collect::<Vec<_>>(),
-            [true, true, true, true, true, true, true, false],
+            [
+                true, true, true, true, true, true, true, false, false, false
+            ],
         );
     }
 
     #[test]
-    fn boss_tasks_tab_is_added_by_default_and_survives_strip_restore() {
+    fn boss_tabs_are_added_by_default_and_survive_strip_restore() {
         let mut surfaces = Vec::new();
         let mut active_surface = None;
 
         assert_eq!(
-            ensure_boss_tasks_tab(&mut surfaces, &mut active_surface),
+            ensure_boss_tabs(&mut surfaces, &mut active_surface),
             Some(true)
         );
-        assert_eq!(surfaces, vec![RightPanelSurface::Goals]);
+        assert_eq!(
+            surfaces,
+            vec![
+                RightPanelSurface::Goals,
+                RightPanelSurface::Resources,
+                RightPanelSurface::BossCommits
+            ]
+        );
         assert_eq!(active_surface, Some(0));
 
-        // Syncing a restored strip keeps Tasks, while adding it to a strip
-        // with user tabs preserves the active user tab.
+        // Syncing a restored strip preserves the active tab.
+        assert_eq!(ensure_boss_tabs(&mut surfaces, &mut active_surface), None);
         assert_eq!(
-            ensure_boss_tasks_tab(&mut surfaces, &mut active_surface),
-            None
+            surfaces,
+            vec![
+                RightPanelSurface::Goals,
+                RightPanelSurface::Resources,
+                RightPanelSurface::BossCommits
+            ]
         );
-        assert_eq!(surfaces, vec![RightPanelSurface::Goals]);
         let mut restored = vec![RightPanelSurface::Files];
         let mut restored_active = Some(0);
         assert_eq!(
-            ensure_boss_tasks_tab(&mut restored, &mut restored_active),
+            ensure_boss_tabs(&mut restored, &mut restored_active),
             Some(false)
         );
         assert_eq!(
             restored,
-            vec![RightPanelSurface::Goals, RightPanelSurface::Files]
+            vec![
+                RightPanelSurface::Goals,
+                RightPanelSurface::Resources,
+                RightPanelSurface::BossCommits,
+                RightPanelSurface::Files
+            ]
         );
-        assert_eq!(restored_active, Some(1));
+        assert_eq!(restored_active, Some(3));
     }
 
     #[test]
-    fn boss_tasks_tab_cannot_be_closed_but_other_tabs_can() {
+    fn boss_tabs_cannot_be_closed() {
+        assert!(!right_panel_surface_is_closable(
+            &RightPanelSurface::BossCommits
+        ));
         assert!(!right_panel_surface_is_closable(&RightPanelSurface::Goals));
+        assert!(!right_panel_surface_is_closable(
+            &RightPanelSurface::Resources
+        ));
         assert!(!right_panel_surface_is_closable(&RightPanelSurface::Plan {
             session_id: Uuid::nil(),
             plan_file: "plans/plan.md".into(),
@@ -3461,18 +3580,18 @@ mod tests {
 
         assert_eq!(
             transcript_link_route(&project_file_with_line, Some(workspace)),
-            TranscriptLinkRoute::ProjectFile(relative_project_file.clone(), None)
+            TranscriptLinkRoute::PanelFile(relative_project_file.clone(), None)
         );
         assert_eq!(
             transcript_link_route(&project_file_with_column, Some(workspace)),
-            TranscriptLinkRoute::ProjectFile(relative_project_file, None)
+            TranscriptLinkRoute::PanelFile(relative_project_file, None)
         );
 
         let encoded_file_url =
             url::Url::from_file_path(workspace.join("My File.rs")).expect("absolute file path");
         assert_eq!(
             transcript_link_route(&format!("{encoded_file_url}#L12C4"), Some(workspace)),
-            TranscriptLinkRoute::ProjectFile("My File.rs".into(), None)
+            TranscriptLinkRoute::PanelFile("My File.rs".into(), None)
         );
 
         let outside_file = workspace.join("../kero/src/app.rs");
@@ -3487,6 +3606,52 @@ mod tests {
         );
     }
 
+    #[test]
+    fn markdown_links_outside_projects_open_in_the_panel() {
+        let root = std::env::temp_dir().join("goddard-markdown-links");
+        let path = root.join("Review Notes.MD");
+        let file_url = url::Url::from_file_path(&path).unwrap();
+        let workspace = root.join("project");
+        for target in [
+            path.to_string_lossy().into_owned(),
+            format!("{}:12:4", path.display()),
+            file_url.to_string(),
+        ] {
+            for workspace in [None, Some(workspace.as_path())] {
+                assert_eq!(
+                    transcript_link_route(&target, workspace),
+                    TranscriptLinkRoute::PanelFile(path.to_string_lossy().into_owned(), None),
+                );
+            }
+        }
+        assert_eq!(
+            transcript_link_route(&format!("{file_url}#review-notes"), None),
+            TranscriptLinkRoute::PanelFile(
+                path.to_string_lossy().into_owned(),
+                Some("review-notes".into()),
+            ),
+        );
+        for extension in ["md", "markdown", "mdx"] {
+            let path = root.join(format!("notes.{extension}"));
+            assert_eq!(
+                transcript_link_route(&format!("{}#summary", path.display()), None),
+                TranscriptLinkRoute::PanelFile(
+                    path.to_string_lossy().into_owned(),
+                    Some("summary".into()),
+                ),
+            );
+        }
+        let expected = Some((root, "Review Notes.MD".into()));
+        assert_eq!(
+            panel_file_read_target(None, path.to_str().unwrap(), false),
+            expected
+        );
+        assert_eq!(
+            panel_file_read_target(Some(&workspace), path.to_str().unwrap(), false),
+            expected,
+        );
+    }
+
     fn published_link_fixture() -> waku_client::boss::BossDeliverable {
         let root = std::env::temp_dir().join("goddard-deliverable-link-fixture");
         let filename = ".xplat-workaround-review.deliverable.md";
@@ -3494,7 +3659,8 @@ mod tests {
             id: Uuid::parse_str("6e72122c-db05-47c2-b582-0044fde480e7").unwrap(),
             name: "Opals review".into(),
             path: root
-                .join("published/6e72122c-db05-47c2-b582-0044fde480e7")
+                .join("published")
+                .join("6e72122c-db05-47c2-b582-0044fde480e7")
                 .join(filename)
                 .to_string_lossy()
                 .into_owned(),
@@ -3525,10 +3691,11 @@ mod tests {
             project_root: Path::new(source).parent().unwrap().to_path_buf(),
             worktree: None,
         };
-        // A published Boss review link used to take the Finder route.
+        // A published Boss review link used to take the Finder route; Markdown
+        // previews now open in the panel even without the deliverable match.
         assert_eq!(
             transcript_link_route(stored, None),
-            TranscriptLinkRoute::Finder(PathBuf::from(stored))
+            TranscriptLinkRoute::PanelFile(stored.clone(), None)
         );
         for target in [
             stored.clone(),
@@ -3595,16 +3762,16 @@ mod tests {
         }
         assert_eq!(
             transcript_link_route(&project.join("source.md").to_string_lossy(), Some(&project)),
-            TranscriptLinkRoute::ProjectFile("source.md".into(), None)
+            TranscriptLinkRoute::PanelFile("source.md".into(), None)
         );
         assert_eq!(
             transcript_link_route("https://example.com/review.md", None),
             TranscriptLinkRoute::External
         );
-        let unpublished = root.join("unpublished/review.md");
+        let unpublished = root.join("unpublished").join("review.md");
         assert_eq!(
             transcript_link_route(&unpublished.to_string_lossy(), None),
-            TranscriptLinkRoute::Finder(unpublished)
+            TranscriptLinkRoute::PanelFile(unpublished.to_string_lossy().into_owned(), None)
         );
     }
 
@@ -3650,8 +3817,20 @@ mod tests {
             Some(PathBuf::from("src/main.rs"))
         );
         assert_eq!(file_link_location(&target), Some((12, Some(4))));
-        // Plain relative Markdown links keep their existing external behavior.
+        // Without a workspace, relative links remain external.
         assert_eq!(markdown_file_link_path("src/main.rs"), None);
+        assert_eq!(
+            transcript_link_route("src/main.rs:12:4", Some(Path::new("/work/project"))),
+            TranscriptLinkRoute::PanelFile("src/main.rs".into(), None)
+        );
+        assert_eq!(
+            transcript_link_route("docs/guide.md#Setup", Some(Path::new("/work/project"))),
+            TranscriptLinkRoute::PanelFile("docs/guide.md".into(), Some("Setup".into()))
+        );
+        assert_eq!(
+            transcript_link_route("https://example.com/a", Some(Path::new("/work/project"))),
+            TranscriptLinkRoute::External
+        );
         assert_eq!(
             transcript_link_route("src/main.rs", None),
             TranscriptLinkRoute::External
@@ -4325,7 +4504,6 @@ mod tests {
             permissions: Default::default(),
             boss_authority: false,
             pinned_files: Vec::new(),
-            expired: lifecycle == waku_protocol::boss::EmployeeLifecycle::Expired,
             workspace_transition: false,
             expired_at: None,
             needs_attention: false,
@@ -4333,7 +4511,7 @@ mod tests {
             blocker: blocker.map(str::to_owned),
             cancelled: false,
             expiry: None,
-            state: lifecycle,
+            state: lifecycle.into(),
             ticket: None,
             queued_at: None,
             request_id: None,
@@ -4381,6 +4559,7 @@ mod tests {
                 })
                 .collect(),
             attention: false,
+            attention_at: None,
         }
     }
 
@@ -4622,6 +4801,15 @@ mod tests {
             (BossGoalBucket::Blocked, BossGoalStatus::Attention)
         );
 
+        // Resuming work moves the outcome back to In progress even when
+        // an earlier attempt still carries an attention flag.
+        row.attention = true;
+        row.members[0].employee.blocker = None;
+        assert_eq!(
+            boss_outcome_status(&row, &sessions, now),
+            (BossGoalBucket::Running, BossGoalStatus::Working)
+        );
+
         // Queued members with nothing running read Pending · Queued.
         let row = outcome_row(
             OutcomeState::Open,
@@ -4647,13 +4835,19 @@ mod tests {
                 assigned_at: Some(10),
                 settled: None,
             });
-        row.outcome.waiting = Some(waku_protocol::boss::OutcomeWait::Until { at: now + 600 });
+        row.outcome.waiting = Some(waku_protocol::boss::OutcomeWait::Until {
+            at: now + 600,
+            recorded_at: None,
+        });
         assert_eq!(
             boss_outcome_status(&row, &sessions, now),
             (BossGoalBucket::Pending, BossGoalStatus::Waiting)
         );
         // An elapsed defer no longer explains the pause.
-        row.outcome.waiting = Some(waku_protocol::boss::OutcomeWait::Until { at: now - 1 });
+        row.outcome.waiting = Some(waku_protocol::boss::OutcomeWait::Until {
+            at: now - 1,
+            recorded_at: None,
+        });
         assert_eq!(
             boss_outcome_status(&row, &sessions, now),
             (BossGoalBucket::Pending, BossGoalStatus::Open)
@@ -4720,6 +4914,89 @@ mod tests {
         );
     }
 
+    /// A recorded wait the boss wrote after the attention evidence is
+    /// the newer truth — the row reads Pending · Waiting rather than
+    /// Blocked. Evidence stamped after the wait still surfaces, an owed
+    /// review always does, and an elapsed defer supersedes nothing.
+    #[test]
+    fn outcome_status_wait_supersedes_only_older_attention() {
+        use waku_protocol::boss::OutcomeState;
+        let sessions: HashMap<Uuid, &AgentSession> = HashMap::new();
+        let now = 1_000u64;
+
+        let mut row = outcome_row(OutcomeState::Open, Vec::new());
+        row.outcome
+            .assignments
+            .push(outcome_assignment(Uuid::new_v4(), 1));
+        row.attention = true;
+        row.attention_at = Some(10);
+
+        // A wait stamped after the failure acknowledges it.
+        row.outcome.waiting = Some(waku_protocol::boss::OutcomeWait::Dependency {
+            note: "waiting on the human".into(),
+            recorded_at: Some(20),
+        });
+        assert_eq!(
+            boss_outcome_status(&row, &sessions, now),
+            (BossGoalBucket::Pending, BossGoalStatus::Waiting)
+        );
+
+        // A failure stamped after the wait still surfaces.
+        row.attention_at = Some(30);
+        assert_eq!(
+            boss_outcome_status(&row, &sessions, now),
+            (BossGoalBucket::Blocked, BossGoalStatus::Blocked)
+        );
+
+        // A wait persisted before the stamp existed stays the current
+        // truth over every record.
+        row.outcome.waiting = Some(waku_protocol::boss::OutcomeWait::Dependency {
+            note: "waiting on the human".into(),
+            recorded_at: None,
+        });
+        assert_eq!(
+            boss_outcome_status(&row, &sessions, now),
+            (BossGoalBucket::Pending, BossGoalStatus::Waiting)
+        );
+
+        // An elapsed defer supersedes nothing — the deferral already
+        // ended, and a reminder snooze is no acknowledgment either.
+        row.outcome.waiting = Some(waku_protocol::boss::OutcomeWait::Until {
+            at: now - 1,
+            recorded_at: Some(40),
+        });
+        assert_eq!(
+            boss_outcome_status(&row, &sessions, now),
+            (BossGoalBucket::Blocked, BossGoalStatus::Blocked)
+        );
+        row.outcome.waiting = None;
+        row.outcome.snoozed_until = Some(now + 600);
+        assert_eq!(
+            boss_outcome_status(&row, &sessions, now),
+            (BossGoalBucket::Blocked, BossGoalStatus::Blocked)
+        );
+
+        // An owed review never hides behind a superseding wait.
+        row.outcome.waiting = Some(waku_protocol::boss::OutcomeWait::Dependency {
+            note: "waiting on the human".into(),
+            recorded_at: Some(40),
+        });
+        row.outcome
+            .handoffs
+            .push(waku_protocol::boss::OutcomeHandoff {
+                id: Uuid::new_v4(),
+                assignment: Uuid::new_v4(),
+                attempt: 1,
+                intent: "Review the result".into(),
+                created_at: 10,
+                resolution: None,
+            });
+        assert_eq!(
+            boss_outcome_status(&row, &sessions, now),
+            (BossGoalBucket::Blocked, BossGoalStatus::FollowUp)
+        );
+    }
+
     fn outcome_assignment(
         session: Uuid,
         generation: u64,
@@ -4737,12 +5014,10 @@ mod tests {
         }
     }
 
-    /// An expanded outcome keeps every attempt distinct and honest,
-    /// newest summoned first: the structured fields retain recorded
-    /// causes, waits, and blockers, while only employees whose
-    /// conversation the snapshot knows become navigable.
+    /// Assignment rows retain their status and newest-first ordering;
+    /// only known conversations become navigable.
     #[test]
-    fn outcome_employees_track_each_attempt_and_its_cause() {
+    fn outcome_employees_track_status_order_and_navigation() {
         use waku_protocol::boss::{
             AssignmentSettle, AssignmentVerdict, EmployeeLifecycle, ExpiryCause, OutcomeState,
         };
@@ -4786,8 +5061,6 @@ mod tests {
         let mut session = AgentSession::new(dependent, ProviderKind::Codex);
         session.id = dependent;
         let sessions: HashMap<Uuid, &AgentSession> = HashMap::from([(dependent, &session)]);
-        let queued: HashMap<Uuid, String> =
-            HashMap::from([(dependent, "Waiting for earlier work".to_owned())]);
 
         // The flagged member's blocker is also the row's named cause.
         assert_eq!(
@@ -4795,7 +5068,7 @@ mod tests {
             Some("missing credentials")
         );
 
-        let employees = boss_outcome_employee_fields(&row, &sessions, &queued);
+        let employees = boss_outcome_employee_fields(&row, &sessions);
         assert_eq!(employees.len(), 3);
 
         // Newest summon first — the member's `created_at` stamp; the
@@ -4817,49 +5090,14 @@ mod tests {
         assert_eq!(waiting_entry.name, "Nina");
         assert!(waiting_entry.detail.is_empty());
         assert!(!waiting_entry.aria.contains("Reviewer"));
-        // The wait and the failed prerequisite each get their own line.
-        assert!(
-            waiting_entry
-                .reasons
-                .contains(&boss::BossEmployeeReason::Queued(
-                    "Waiting for earlier work".to_owned()
-                )),
-            "{:?}",
-            waiting_entry.reasons
-        );
-        assert!(
-            waiting_entry
-                .reasons
-                .contains(&boss::BossEmployeeReason::Blocked(tr!(
-                    "boss.goals_prereq_failed"
-                ))),
-            "{:?}",
-            waiting_entry.reasons
-        );
         assert!(waiting_entry.navigable);
         assert!(waiting_entry.aria.starts_with("Open conversation"));
 
-        let blocked_entry = &employees[1];
-        assert!(
-            blocked_entry
-                .reasons
-                .contains(&boss::BossEmployeeReason::Blocked(
-                    "missing credentials".to_owned()
-                )),
-            "{:?}",
-            blocked_entry.reasons
-        );
+        assert_eq!(employees[1].status, BossGoalStatus::Attention);
 
         let failure = &employees[2];
         assert_eq!(failure.key, format!("{}:{}:1", row.outcome.id, failed));
         assert_eq!(failure.status, BossGoalStatus::Failed);
-        assert!(
-            failure.reasons.contains(&boss::BossEmployeeReason::Detail(
-                "provider exited mid-turn".to_owned()
-            )),
-            "{:?}",
-            failure.reasons
-        );
         assert!(!failure.navigable);
         assert!(
             !failure.aria.starts_with("Open conversation"),
@@ -4868,13 +5106,11 @@ mod tests {
     }
 
     /// A session's retries collapse to one card: the newest generation —
-    /// and anything still in flight — keeps `current`; earlier settled
-    /// generations compress into quiet history lines that carry the
-    /// verdict and stamp without the blocked or mid-turn exit reason.
+    /// and anything still in flight — keeps `current`. Earlier settled
+    /// generations are omitted from the expanded outcome.
     #[test]
-    fn outcome_attempt_history_collapses_to_lines() {
+    fn outcome_retries_keep_only_current_employee_rows() {
         use waku_protocol::boss::{AssignmentSettle, AssignmentVerdict, ExpiryCause, OutcomeState};
-        let now = 1_000u64;
         let session_id = Uuid::new_v4();
         let other = Uuid::new_v4();
 
@@ -4900,8 +5136,7 @@ mod tests {
         row.outcome.assignments = vec![first, second, running];
 
         let sessions: HashMap<Uuid, &AgentSession> = HashMap::new();
-        let queued: HashMap<Uuid, String> = HashMap::new();
-        let fields = boss_outcome_employee_fields(&row, &sessions, &queued);
+        let fields = boss_outcome_employee_fields(&row, &sessions);
         assert_eq!(fields.len(), 3);
         let by_generation = |session: Uuid, generation: u64| {
             fields
@@ -4914,36 +5149,62 @@ mod tests {
         assert!(!by_generation(session_id, 1).current);
         assert!(by_generation(session_id, 2).current);
         assert!(by_generation(other, 1).current);
+    }
 
-        let history = boss_outcome_attempt_entry(by_generation(session_id, 1), now);
-        assert_eq!(
-            history.title,
-            format!(
-                "{} — {}",
-                tr!("boss.goals_entry_unavailable"),
-                tr!("boss.goals_status_failed")
-            )
-        );
+    #[test]
+    fn outcome_follow_up_belongs_to_the_employee_attempt_until_resolved() {
+        use waku_protocol::boss::{
+            AssignmentSettle, AssignmentVerdict, HandoffDecision, HandoffResolution,
+            OutcomeHandoff, OutcomeState,
+        };
+        let session = Uuid::new_v4();
+        let mut row = outcome_row(OutcomeState::Open, Vec::new());
+        let mut first = outcome_assignment(session, 1);
+        first.settled = Some(AssignmentSettle {
+            verdict: AssignmentVerdict::Finished,
+            cause: None,
+            blocked: false,
+            at: Some(20),
+        });
+        let mut retry = first.clone();
+        retry.generation = 2;
+        row.outcome.assignments = vec![first, retry];
+        row.outcome.handoffs.push(OutcomeHandoff {
+            id: Uuid::new_v4(),
+            assignment: session,
+            attempt: 1,
+            intent: "Review the result".into(),
+            created_at: 30,
+            resolution: None,
+        });
+        let sessions = HashMap::new();
+        let fields = boss_outcome_employee_fields(&row, &sessions);
+        assert_eq!(fields[0].status, BossGoalStatus::FollowUp);
         assert!(
-            !history.detail.contains("provider exited mid-turn"),
-            "{}",
-            history.detail
+            fields[0].current,
+            "an owed follow-up remains visible after a retry"
         );
-        assert!(
-            history
-                .detail
-                .contains(&sidebar::format_time_ago(now - 940)),
-            "{}",
-            history.detail
-        );
-        assert_eq!(history.session, Some(session_id));
-        assert!(!history.destination);
-        assert_eq!(history.icon, "icons/x-bold.svg");
+        assert!(fields[0].aria.contains(&BossGoalStatus::FollowUp.label()));
+        assert_eq!(fields[1].status, BossGoalStatus::Finished);
+        let (icon, tone, spin) = fields[0].status.marker();
+        assert_eq!(icon, "icons/bell.svg");
+        assert!(matches!(tone, BossGoalTone::Warning));
+        assert!(!spin);
+        assert!(boss_outcome_note_entries(&row, 40).is_empty());
+
+        row.outcome.handoffs[0].resolution = Some(HandoffResolution {
+            decision: HandoffDecision::Dismiss,
+            at: 40,
+        });
+        let fields = boss_outcome_employee_fields(&row, &sessions);
+        assert_eq!(fields[0].status, BossGoalStatus::Finished);
+        assert!(!fields[0].current);
+        assert!(fields[1].current);
     }
 
     /// The expanded view's member joins and note lines: two running
-    /// assignments share the outcome and both appear, owed handoffs and
-    /// recorded waits get their own lines, a settled row nobody can
+    /// assignments share the outcome and both appear, recorded waits
+    /// keep their notes without duplicating follow-ups, a settled row nobody can
     /// describe reads as unavailable, and an empty outcome says so rather
     /// than inventing history.
     #[test]
@@ -4979,8 +5240,7 @@ mod tests {
         second_session.status = SessionStatus::Working;
         let sessions: HashMap<Uuid, &AgentSession> =
             HashMap::from([(first, &first_session), (second, &second_session)]);
-        let queued: HashMap<Uuid, String> = HashMap::new();
-        let employees = boss_outcome_employee_fields(&row, &sessions, &queued);
+        let employees = boss_outcome_employee_fields(&row, &sessions);
         assert_eq!(employees.len(), 3);
         for employee in &employees[..2] {
             assert_eq!(employee.status, BossGoalStatus::Working);
@@ -4988,7 +5248,7 @@ mod tests {
         assert_eq!(employees[2].status, BossGoalStatus::UnavailableHistory);
         assert_eq!(employees[2].name, tr!("boss.goals_entry_unavailable"));
 
-        // Owed decisions and recorded pauses become their own lines.
+        // Follow-ups belong on employees; recorded pauses keep their notes.
         let mut row = outcome_row(OutcomeState::Open, Vec::new());
         row.outcome.assignments = vec![outcome_assignment(first, 1)];
         row.outcome
@@ -5003,20 +5263,10 @@ mod tests {
             });
         row.outcome.waiting = Some(waku_protocol::boss::OutcomeWait::Dependency {
             note: "upstream deploy".into(),
+            recorded_at: None,
         });
-        let entries = boss_outcome_note_entries(&row, &sessions, now);
-        assert!(
-            entries
-                .iter()
-                .any(|entry| entry.title == tr!("boss.goals_handoff_pending")
-                    && entry.detail.contains("Review the result")),
-            "{}",
-            entries
-                .iter()
-                .map(|entry| entry.title.as_str())
-                .collect::<Vec<_>>()
-                .join(" | ")
-        );
+        let entries = boss_outcome_note_entries(&row, now);
+        assert_eq!(entries.len(), 1, "follow-ups belong on employee rows");
         assert!(
             entries
                 .iter()
@@ -5043,7 +5293,7 @@ mod tests {
             reason: "evidence missing".into(),
             at: now - 30,
         });
-        let entries = boss_outcome_note_entries(&row, &sessions, now);
+        let entries = boss_outcome_note_entries(&row, now);
         let conflict = entries.last().unwrap();
         assert_eq!(conflict.title, tr!("boss.goals_conflict"));
         assert_eq!(conflict.detail, "evidence missing");
@@ -5059,7 +5309,7 @@ mod tests {
             at: None,
         });
         row.outcome.assignments = vec![recovered];
-        let employees = boss_outcome_employee_fields(&row, &sessions, &queued);
+        let employees = boss_outcome_employee_fields(&row, &sessions);
         assert_eq!(employees[0].status, BossGoalStatus::UnavailableHistory);
         assert_eq!(employees[0].name, tr!("boss.goals_entry_unavailable"));
     }
@@ -5071,7 +5321,6 @@ mod tests {
     fn outcome_waits_reopen_and_snoozes_stay_honest() {
         use waku_protocol::boss::{AssignmentSettle, AssignmentVerdict, OutcomeState};
         let sessions: HashMap<Uuid, &AgentSession> = HashMap::new();
-        let queued: HashMap<Uuid, String> = HashMap::new();
         let now = 1_000u64;
 
         // A snooze is the outcome's other recorded pause — it reads as
@@ -5086,10 +5335,7 @@ mod tests {
             (BossGoalBucket::Pending, BossGoalStatus::Waiting)
         );
         assert_eq!(
-            boss_outcome_note_entries(&row, &sessions, now)
-                .last()
-                .unwrap()
-                .key,
+            boss_outcome_note_entries(&row, now).last().unwrap().key,
             format!("{}:wait", row.outcome.id)
         );
         // An elapsed snooze stops explaining the pause.
@@ -5102,6 +5348,7 @@ mod tests {
         row.outcome.snoozed_until = Some(now + 600);
         row.outcome.waiting = Some(waku_protocol::boss::OutcomeWait::Dependency {
             note: "upstream deploy".into(),
+            recorded_at: None,
         });
         assert_eq!(
             boss_outcome_wait_label(&row.outcome, now).as_deref(),
@@ -5155,18 +5402,9 @@ mod tests {
             boss_outcome_attention_cause(&row).as_deref(),
             Some("interrupted by a daemon restart")
         );
-        let employees = boss_outcome_employee_fields(&row, &sessions, &queued);
+        let employees = boss_outcome_employee_fields(&row, &sessions);
         assert_eq!(employees.len(), 2);
         assert_eq!(employees[0].status, BossGoalStatus::Failed);
-        assert!(
-            employees[0]
-                .reasons
-                .contains(&boss::BossEmployeeReason::Detail(
-                    "interrupted by a daemon restart".to_owned()
-                )),
-            "{:?}",
-            employees[0].reasons
-        );
         assert_eq!(employees[1].status, BossGoalStatus::Finished);
     }
 }
@@ -5188,10 +5426,44 @@ impl Waku {
             && let Some(path) = self.pending_wireframes.remove(&session_id)
         {
             self.sync_right_panel_owner(cx);
+            let key = self.daemons.session_owner(session_id);
+            let companion_plan = self
+                .boss_ui
+                .states
+                .get(&key)
+                .and_then(|state| {
+                    state.planning.iter().find(|plan| {
+                        plan.session_id == session_id
+                            && plan.plan_file.strip_suffix(".md").is_some_and(|stem| {
+                                path == format!("{stem}.wireframe.html")
+                                    || path == format!("{stem}.wireframe.json")
+                            })
+                    })
+                })
+                .map(|plan| plan.plan_file.clone());
+            if let Some(plan_file) = companion_plan {
+                // Planning documents live under the Boss files root. Reuse
+                // its revision-bound reader instead of the project file tab.
+                self.plan_wireframes.remove(&session_id);
+                self.ensure_plan_wireframe(key, session_id, &plan_file, cx);
+                if let Some(preview) = self.plan_wireframes.get_mut(&session_id) {
+                    preview.selected = true;
+                }
+                self.open_right_panel_surface(
+                    RightPanelSurface::Plan {
+                        session_id,
+                        plan_file,
+                    },
+                    cx,
+                );
+                self.set_right_panel_visible(true, cx);
+                return true;
+            }
             if let Some(editor) = self.right_panel_file_editors.get_mut(&path) {
                 editor.show_source = false;
             }
-            self.open_right_panel_file(path, cx);
+            self.open_right_panel_file(path.clone(), cx);
+            self.reload_right_panel_file_if_clean(&path, cx);
             self.set_right_panel_visible(true, cx);
             changed = true;
         }
@@ -5252,6 +5524,9 @@ impl Waku {
             }
             self.mark_deliverable_viewed(DaemonKey::Local, deliverable.id, cx);
             let file_path = path.to_string_lossy().into_owned();
+            if let Some(editor) = self.right_panel_file_editors.get_mut(&file_path) {
+                editor.show_source = false;
+            }
             self.open_right_panel_file(file_path.clone(), cx);
             self.set_right_panel_visible(true, cx);
             let target = crate::model::ReferenceContext::decode_reference(target)
@@ -5321,8 +5596,12 @@ impl Waku {
         let files_root = self.resolve_right_panel_files_root(cx);
         let route = transcript_link_route(target, files_root.as_deref());
         let linked_path = match &route {
-            TranscriptLinkRoute::ProjectFile(relative_path, _) => {
-                files_root.as_ref().map(|root| root.join(relative_path))
+            TranscriptLinkRoute::PanelFile(relative_path, _) => {
+                if Path::new(relative_path).is_absolute() {
+                    Some(PathBuf::from(relative_path))
+                } else {
+                    files_root.as_ref().map(|root| root.join(relative_path))
+                }
             }
             TranscriptLinkRoute::Finder(path) => Some(path.clone()),
             TranscriptLinkRoute::Task(..) | TranscriptLinkRoute::External => None,
@@ -5336,15 +5615,19 @@ impl Waku {
             return true;
         }
         match route {
-            TranscriptLinkRoute::ProjectFile(relative_path, heading) => {
+            TranscriptLinkRoute::PanelFile(relative_path, heading) => {
                 // A `file:line` target rides the same pending slot the finder
                 // uses: the editor takes focus and the jump lands once the
                 // file's first read does.
                 let location = file_link_location(target);
+                if file_highlighter_language(&relative_path) == "markdown" {
+                    self.set_markdown_preview(true, cx);
+                    if let Some(editor) = self.right_panel_file_editors.get_mut(&relative_path) {
+                        editor.show_source = false;
+                    }
+                }
                 self.open_right_panel_surface(RightPanelSurface::Files, cx);
                 self.open_right_panel_file(relative_path.clone(), cx);
-                self.right_panel_file_tree_visible = false;
-                cx.notify();
                 if location.is_some() || heading.is_some() {
                     self.right_panel_pending_file_focus = Some(PendingFileFocus {
                         path: relative_path,
@@ -5612,6 +5895,16 @@ impl Waku {
     /// same flags `navigation_location` reads — a page beats the selection
     /// parked underneath it.
     pub(super) fn active_right_panel_owner(&self) -> RightPanelOwner {
+        let owner = self.main_right_panel_owner();
+        match self.project_files_panel {
+            Some((origin, project_id)) if origin == owner => {
+                RightPanelOwner::ProjectFiles(project_id)
+            }
+            _ => owner,
+        }
+    }
+
+    pub(super) fn main_right_panel_owner(&self) -> RightPanelOwner {
         if let Some((key, _)) = self.boss_ui.page {
             RightPanelOwner::Boss(key)
         } else if let Some(key) = self.boss_chat_key() {
@@ -5620,8 +5913,6 @@ impl Waku {
             RightPanelOwner::Inbox
         } else if self.automations_page {
             RightPanelOwner::Automations
-        } else if self.drafts_page {
-            RightPanelOwner::Drafts
         } else if let Some(project_id) = self.projects_page {
             RightPanelOwner::Projects(project_id)
         } else if let Some(session_id) = self.state.selected_session {
@@ -5644,6 +5935,9 @@ impl Waku {
             }
         }
         let owner = self.active_right_panel_owner();
+        if !matches!(owner, RightPanelOwner::ProjectFiles(_)) {
+            self.project_files_panel = None;
+        }
         if owner == self.right_panel_live_owner {
             self.sync_boss_tasks_panel(cx);
             return;
@@ -5657,11 +5951,12 @@ impl Waku {
         self.sync_boss_tasks_panel(cx);
     }
 
-    /// Ensure the Boss chat's Tasks tab exists. It is strip furniture that
-    /// is reconstructed on restore and remains present while user tabs come
-    /// and go. Boss pages do not claim the chat's strip.
+    /// Restore the Boss chat's built-in tabs when its strip mounts.
     pub(super) fn sync_boss_tasks_panel(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.boss_chat_key().filter(|_| self.boss_ui.page.is_none()) else {
+        let Some(key) = self.boss_chat_key().filter(|key| {
+            self.boss_ui.page.is_none()
+                && self.active_right_panel_owner() == RightPanelOwner::Boss(*key)
+        }) else {
             return;
         };
         // The queued backlog starts folded — seeded once per daemon before
@@ -5671,7 +5966,7 @@ impl Waku {
                 .goals_collapsed
                 .insert((key, boss::BossGoalSection::Pending));
         }
-        let Some(first_tab) = ensure_boss_tasks_tab(
+        let Some(first_tab) = ensure_boss_tabs(
             &mut self.right_panel_surfaces,
             &mut self.right_panel_active_surface,
         ) else {
@@ -5702,6 +5997,12 @@ impl Waku {
     /// strip otherwise follows the managed-session surface rules. The boss's
     /// own chat remains restricted to its managed panel surfaces.
     pub(super) fn git_panel_owner_allowed(&self) -> bool {
+        if matches!(
+            self.active_right_panel_owner(),
+            RightPanelOwner::ProjectFiles(_)
+        ) {
+            return false;
+        }
         if !self.managed_panel_owner() {
             return true;
         }
@@ -5757,6 +6058,15 @@ impl Waku {
         surface: &RightPanelSurface,
         commit_review: bool,
     ) -> bool {
+        match surface {
+            RightPanelSurface::PullRequest { .. }
+                if !self.state.github.task_pull_requests_enabled =>
+            {
+                return false;
+            }
+            RightPanelSurface::GitHub(_) if !self.state.github.details_enabled() => return false,
+            _ => {}
+        }
         let owner = self.active_right_panel_owner();
         if let RightPanelSurface::File(path) = surface
             && self.is_deliverable_panel_file(path)
@@ -5770,7 +6080,9 @@ impl Waku {
         }
         if self.managed_panel_owner() && !self.git_panel_owner_allowed() {
             return match surface {
-                RightPanelSurface::Goals => {
+                RightPanelSurface::Goals
+                | RightPanelSurface::Resources
+                | RightPanelSurface::BossCommits => {
                     self.boss_ui.page.is_none() && self.boss_chat_key().is_some()
                 }
                 RightPanelSurface::Diff => commit_review,
@@ -5788,13 +6100,22 @@ impl Waku {
                     | RightPanelSurface::File(_)
                     | RightPanelSurface::FileAtRef { .. }
             ),
+            RightPanelOwner::ProjectFiles(_) => matches!(
+                surface,
+                RightPanelSurface::Files | RightPanelSurface::File(_)
+            ),
             RightPanelOwner::Inbox => matches!(surface, RightPanelSurface::GitHub(_)),
             RightPanelOwner::Boss(key) => {
                 self.boss_ui.page.is_none()
                     && self.boss_chat_key() == Some(key)
-                    && matches!(surface, RightPanelSurface::Goals)
+                    && matches!(
+                        surface,
+                        RightPanelSurface::Goals
+                            | RightPanelSurface::Resources
+                            | RightPanelSurface::BossCommits
+                    )
             }
-            RightPanelOwner::Drafts | RightPanelOwner::Automations => false,
+            RightPanelOwner::Automations => false,
         }
     }
 
@@ -5855,7 +6176,7 @@ impl Waku {
         // in flight at park time failed their landing check. A relaunch
         // restore carries only the flag, so the panel rebuilds on the window
         // a tick out — without claiming focus like a user-opened one does.
-        if self.git_panel_visible {
+        if self.git_panel_visible || self.right_panel_surfaces.contains(&RightPanelSurface::Git) {
             if self.git_panel.is_some() {
                 if let Some(panel) = self.git_panel.as_mut() {
                     panel.snapshot_loading = false;
@@ -5873,8 +6194,11 @@ impl Waku {
                             // A faster second swap may have parked a real
                             // panel or closed the slot again — only rebuild
                             // when the flag still stands with none mounted.
-                            if this.git_panel_visible && this.git_panel.is_none() {
-                                this.open_git_panel(window, cx, false);
+                            if (this.git_panel_visible
+                                || this.right_panel_surfaces.contains(&RightPanelSurface::Git))
+                                && this.git_panel.is_none()
+                            {
+                                this.open_git_panel(window, cx);
                             }
                         });
                     });
@@ -5933,14 +6257,18 @@ impl Waku {
         if !matches!(
             self.right_panel_live_owner,
             RightPanelOwner::Boss(_)
-                | RightPanelOwner::Drafts
                 | RightPanelOwner::Automations
                 | RightPanelOwner::Inbox
+                | RightPanelOwner::ProjectFiles(_)
         ) {
             self.state.right_panel_visible = self.right_panel_visible;
         }
-        if self.active_right_panel_surface() == Some(&RightPanelSurface::Diff) {
-            self.refresh_right_panel_diff(cx);
+        match self.active_right_panel_surface() {
+            Some(RightPanelSurface::Diff) => self.refresh_right_panel_diff(cx),
+            Some(RightPanelSurface::BossCommits) if self.right_panel_visible => {
+                self.refresh_boss_commits(cx);
+            }
+            _ => {}
         }
         if matches!(
             self.active_right_panel_surface(),
@@ -6120,13 +6448,14 @@ impl Waku {
             // A restored-visible panel wins the slot back from the Git panel.
             self.close_git_panel_state();
         } else if self.state.git_panel_enabled {
-            // The slot's other tenant: this owner's parked Git panel comes
-            // back — flag, live state, and open commit view together.
+            // Older layouts can restore Git in its own slot.
             self.git_panel_visible = state.git_panel_open;
-            if state.git_panel_open {
-                self.git_panel = state.git_panel;
-                self.git_panel_commit_diff = state.git_panel_commit_diff;
-            }
+        }
+        if self.state.git_panel_enabled
+            && (self.git_panel_visible || state.surfaces.contains(&RightPanelSurface::Git))
+        {
+            self.git_panel = state.git_panel;
+            self.git_panel_commit_diff = state.git_panel_commit_diff;
         }
         self.right_panel_surfaces = state.surfaces;
         self.right_panel_active_surface = state.active_surface;
@@ -6436,6 +6765,11 @@ impl Waku {
         }
         self.right_panel_active_surface = Some(index);
         self.reveal_right_panel_tab(index);
+        if self.right_panel_visible
+            && self.active_right_panel_surface() == Some(&RightPanelSurface::BossCommits)
+        {
+            self.refresh_boss_commits(cx);
+        }
         if reveal {
             self.request_active_terminal_focus();
             self.request_active_browser_focus();
@@ -6475,17 +6809,134 @@ impl Waku {
     }
 
     pub(super) fn open_right_panel_file(&mut self, relative_path: String, cx: &mut Context<Self>) {
+        self.select_right_panel_file(relative_path, true, cx);
+    }
+
+    pub(super) fn project_file_search_root(&self, project_id: Uuid) -> Option<PathBuf> {
+        let project = self
+            .state
+            .projects
+            .iter()
+            .find(|project| project.id == project_id)?;
+        // File indexes and editors share path-based routing. If another
+        // host wins that lookup, the path cannot safely identify this project.
+        (self.daemon_key_for_path(&project.path) == self.daemons.project_owner(project_id))
+            .then(|| project.path.clone())
+    }
+
+    pub(super) fn dismiss_project_files_panel(&mut self, cx: &mut Context<Self>) {
+        if self.project_files_panel.take().is_some() {
+            self.sync_right_panel_owner(cx);
+        }
+    }
+
+    pub(super) fn show_project_files_panel(&mut self, project_id: Uuid, cx: &mut Context<Self>) {
+        self.project_files_panel = Some((self.main_right_panel_owner(), project_id));
+        self.sync_right_panel_owner(cx);
+    }
+
+    pub(super) fn open_file_finder_tab(&mut self, relative_path: String, cx: &mut Context<Self>) {
+        let surface = RightPanelSurface::File(relative_path.clone());
+        if !self.right_panel_owner_allows(&surface) {
+            return;
+        }
+        self.right_panel_file_tree_visible = false;
+        if self.right_panel_files_selected_path.as_deref() == Some(&relative_path)
+            && self
+                .right_panel_surfaces
+                .contains(&RightPanelSurface::Files)
+        {
+            self.open_right_panel_surface(RightPanelSurface::Files, cx);
+            return;
+        }
+        let is_new = reusable_surface_index(&self.right_panel_surfaces, &surface).is_none();
+        self.open_right_panel_surface(surface, cx);
+        if is_new && let Some(index) = self.right_panel_active_surface {
+            let surface = self.right_panel_surfaces.remove(index);
+            self.right_panel_surfaces.insert(0, surface);
+            self.right_panel_active_surface = Some(0);
+            self.reveal_right_panel_tab(0);
+        }
+    }
+
+    fn open_markdown_preview_file_link(
+        &mut self,
+        source_path: &str,
+        target: &str,
+        workspace: Option<&Path>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((path, position, heading)) =
+            markdown_preview_file_link(source_path, target, workspace)
+        else {
+            return false;
+        };
+        let surface = RightPanelSurface::File(path.clone());
+        if !self.right_panel_owner_allows(&surface) {
+            return false;
+        }
+
+        self.open_right_panel_surface(surface, cx);
+        if position.is_some() || heading.is_some() {
+            self.right_panel_pending_file_focus = Some(PendingFileFocus {
+                path,
+                position,
+                heading,
+            });
+        }
+        true
+    }
+
+    fn markdown_preview_link_handler(
+        &self,
+        source_path: Option<String>,
+        workspace: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> md::render::LinkHandler {
+        let waku = cx.entity().downgrade();
+        let link_handler = self.markdown_link_handler.clone();
+        Rc::new(move |url, window, cx| {
+            let opened = source_path.as_deref().is_some_and(|source_path| {
+                waku.update(cx, |this, cx| {
+                    this.open_markdown_preview_file_link(source_path, url, workspace.as_deref(), cx)
+                })
+                .unwrap_or(false)
+            });
+            if !opened {
+                link_handler(url, window, cx);
+            }
+            cx.stop_propagation();
+        })
+    }
+
+    fn select_right_panel_file(
+        &mut self,
+        relative_path: String,
+        hide_tree: bool,
+        cx: &mut Context<Self>,
+    ) {
         // The Files-active path below reuses the tab rather than opening a
         // surface, so the owner's admission check has to cover this entry
         // too — files can't open where the owner takes none.
         if !self.right_panel_owner_allows(&RightPanelSurface::File(relative_path.clone())) {
             return;
         }
+        if hide_tree {
+            self.right_panel_file_tree_visible = false;
+            cx.notify();
+        }
         self.ensure_initial_right_panel_file_editor_width();
         let Some(active) = self.right_panel_active_surface else {
             self.open_right_panel_surface(RightPanelSurface::File(relative_path), cx);
             return;
         };
+        // The maximized tab navigates inside itself when the tree picks its
+        // file: the layer follows the file rather than ending at the next
+        // `settle_panel_slides` reconcile.
+        let maximized_tab = self
+            .fullscreen_surface
+            .as_ref()
+            .is_some_and(|(surface, _)| self.active_right_panel_surface() == Some(surface));
         match self.right_panel_surfaces.get(active).cloned() {
             Some(RightPanelSurface::Files) => {
                 let dirty_file_would_be_replaced = self
@@ -6501,6 +6952,9 @@ impl Waku {
                 }
 
                 self.right_panel_files_selected_path = Some(relative_path);
+                if maximized_tab {
+                    self.retarget_panel_fullscreen();
+                }
                 self.set_right_panel_visible(true, cx);
                 cx.notify();
             }
@@ -6529,6 +6983,9 @@ impl Waku {
                     self.right_panel_surfaces[active] = requested;
                     self.reveal_right_panel_tab(active);
                 }
+                if maximized_tab {
+                    self.retarget_panel_fullscreen();
+                }
                 self.set_right_panel_visible(true, cx);
                 cx.notify();
             }
@@ -6553,7 +7010,7 @@ impl Waku {
         } else if let Some((session_id, message_id, _, _)) = self.selected_transfer_notice() {
             self.open_transfer_path(session_id, message_id, absolute_path, false, cx);
         } else {
-            self.open_right_panel_file(relative_path, cx);
+            self.select_right_panel_file(relative_path, false, cx);
         }
     }
 
@@ -6595,6 +7052,16 @@ impl Waku {
         self.right_panel_pending_tree_reveal = Some(relative_path.clone());
         self.right_panel_files_selected_path = Some(relative_path);
         self.open_right_panel_surface(RightPanelSurface::Files, cx);
+        // A reveal that lands on the already-maximized Files tab moves its
+        // selection — an in-tab navigation the layer follows. Landing from
+        // another tab is a surface switch and still ends the mode.
+        if self
+            .fullscreen_surface
+            .as_ref()
+            .is_some_and(|(surface, _)| self.active_right_panel_surface() == Some(surface))
+        {
+            self.retarget_panel_fullscreen();
+        }
     }
 
     /// The tree's next entries resolve the pending reveal to a row index —
@@ -6638,9 +7105,8 @@ impl Waku {
         ) {
             self.right_panel_pr_states.remove(&(session_id, *number));
         }
-        // A side-chat tab IS the session: closing it deletes the chat. The
-        // removal runs after the strip update so the re-entrant surface sweep
-        // in `remove_session_inner` finds this tab already gone.
+        // Closing a regular side chat deletes its session. An employee tab
+        // only closes the view, leaving the employee and any draft intact.
         let side_chat_id = match self.right_panel_surfaces[index] {
             RightPanelSurface::SideChat(id) => Some(id),
             _ => None,
@@ -6665,8 +7131,20 @@ impl Waku {
             self.right_panel_pending_terminal_focus = None;
             self.right_panel_pending_browser_focus = None;
             self.set_right_panel_visible(false, cx);
+            if matches!(
+                self.right_panel_live_owner,
+                RightPanelOwner::ProjectFiles(_)
+            ) {
+                self.dismiss_project_files_panel(cx);
+            }
         }
-        if let Some(id) = side_chat_id {
+        if let Some(id) = side_chat_id
+            && self
+                .state
+                .sessions
+                .iter()
+                .any(|session| session.id == id && session.is_side_chat())
+        {
             self.side_chat_views.remove(&id);
             self.side_chat_composers.remove(&id);
             self.remove_side_chat_session(id, cx);
@@ -6679,6 +7157,8 @@ impl Waku {
     /// caller owns that. The `close_terminal`/`remove_parked_github_surfaces`
     /// shape.
     pub(super) fn remove_side_chat_surface(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
+        self.side_chat_views.remove(&session_id);
+        self.side_chat_composers.remove(&session_id);
         if let Some(index) = self.right_panel_surfaces.iter().position(
             |surface| matches!(surface, RightPanelSurface::SideChat(id) if *id == session_id),
         ) {
@@ -6711,25 +7191,20 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.git_commit_overview_visible() {
+            self.close_git_commit_overview(window, cx);
+            return;
+        }
         // The floating terminal card is the lightest layer over the
-        // column. ⌘W with the card's terminal focused kills the shell —
+        // column. ⌘W with a pane focused closes that pane's shell —
         // asking first while a command runs, like the standalone page;
         // focused anywhere else it only dismisses the card and the shell
         // keeps running under its sidebar row.
         if let Some(terminal_id) = self.docked_terminal
             && self.docked_terminal_visible(terminal_id)
         {
-            let terminal_focused =
-                self.right_panel_terminals
-                    .get(&terminal_id)
-                    .is_some_and(|terminal| {
-                        terminal
-                            .read(cx)
-                            .focus_handle(cx)
-                            .contains_focused(window, cx)
-                    });
-            if terminal_focused {
-                self.close_main_terminal(terminal_id, window, cx);
+            if let Some(pane_id) = self.focused_docked_terminal_pane(terminal_id, window, cx) {
+                self.request_close_terminal_pane(pane_id, window, cx);
             } else {
                 self.dismiss_docked_terminal(window, cx);
             }
@@ -6752,30 +7227,20 @@ impl Waku {
             self.close_main_terminal(terminal_id, window, cx);
             return;
         }
-        if let Some(active) = self.right_panel_active_surface {
-            // The same running-command guard the main terminal gets: a
-            // busy tab's shell dies with the surface, so it asks first.
-            if let Some(terminal_id) = self
-                .right_panel_surfaces
-                .get(active)
-                .and_then(|surface| surface.terminal_id())
-                && self
-                    .terminal_group_panes(terminal_id)
-                    .iter()
-                    .any(|pane_id| {
-                        self.right_panel_terminals
-                            .get(pane_id)
-                            .is_some_and(|terminal| terminal.read(cx).command_running())
-                    })
-            {
-                let focus = self.open_terminal_close_dialog(terminal_id, cx);
-                window.focus(&focus, cx);
+        if self.right_panel_content_visible() {
+            if let Some(terminal_id) = self.focused_right_panel_terminal(window, cx) {
+                self.request_close_terminal_pane(terminal_id, window, cx);
                 return;
             }
-            self.close_right_panel_surface(active, cx);
-            if self.right_panel_surfaces.is_empty() {
-                let focus_handle = self.composer_focus(cx);
-                window.focus(&focus_handle, cx);
+            let panel_had_focus = self.right_panel_focus.contains_focused(window, cx);
+            self.set_right_panel_visible(false, cx);
+            if panel_had_focus {
+                let focus = if self.settings_page.is_some() {
+                    self.settings_focus.clone()
+                } else {
+                    self.composer_focus(cx)
+                };
+                window.focus(&focus, cx);
             }
         } else {
             self.request_window_close(window, cx);
@@ -6868,6 +7333,20 @@ impl Waku {
         if self.right_panel_visible
             && let Some(focus) = self.right_panel_pending_focus.take()
         {
+            let focus = if self.active_right_panel_surface() == Some(&RightPanelSurface::Git) {
+                if !self.git_commit_overview_visible()
+                    && !self.compact_git_panel(cx)
+                    && let Some(panel) = &self.git_panel
+                    && !panel.history_maximized
+                    && panel.snapshot.is_some()
+                {
+                    panel.message.read(cx).focus()
+                } else {
+                    self.git_tab_focus(cx)
+                }
+            } else {
+                focus
+            };
             // Deferred like the file-editor pending: render runs inside
             // prepaint, and moving focus here would let a second element
             // claim the frame's a11y focus after an earlier one already did.
@@ -6908,6 +7387,9 @@ impl Waku {
             }
         }
         let body = match self.active_right_panel_surface().cloned() {
+            Some(RightPanelSurface::Git) => {
+                self.render_git_panel(width, window, cx).into_any_element()
+            }
             None => self.render_right_panel_chooser(cx).into_any_element(),
             Some(RightPanelSurface::BackgroundWork { key, .. }) => self
                 .render_background_work_surface(&key, cx)
@@ -6972,7 +7454,11 @@ impl Waku {
                             div()
                                 .px(px(8.0))
                                 .py(px(4.0))
-                                .child(self.render_terminal_location_for_id(terminal_id, cx)),
+                                .flex()
+                                .items_center()
+                                .child(self.render_terminal_location_for_id(terminal_id, cx))
+                                .child(div().flex_1())
+                                .child(self.render_terminal_actions(terminal_id, cx)),
                         )
                         .child(terminal),
                     terminal_id,
@@ -7002,7 +7488,15 @@ impl Waku {
             }) => self
                 .render_plan_preview(session_id, &plan_file, window, cx)
                 .into_any_element(),
-            Some(RightPanelSurface::Goals) => self.render_boss_goals_panel(cx).into_any_element(),
+            Some(RightPanelSurface::Goals) => {
+                self.render_boss_goals_panel(window, cx).into_any_element()
+            }
+            Some(RightPanelSurface::BossCommits) => {
+                self.render_boss_commits_panel(cx).into_any_element()
+            }
+            Some(RightPanelSurface::Resources) => {
+                self.render_boss_resources(window, cx).into_any_element()
+            }
             Some(RightPanelSurface::PastedText { key }) => self
                 .render_pasted_text_panel(&key, window, cx)
                 .into_any_element(),
@@ -7031,7 +7525,31 @@ impl Waku {
             .flex_col()
             .min_w_0()
             .key_context("RightPanel")
+            .on_action(cx.listener(|this, _: &ToggleTerminalMaximize, _, cx| {
+                this.toggle_panel_fullscreen(cx);
+            }))
             .track_focus(&self.right_panel_focus)
+            .when(self.boss_chat_key().is_some(), |panel| {
+                panel.tab_group().on_key_down(cx.listener(
+                    |this, event: &KeyDownEvent, window, cx| {
+                        let modifiers = event.keystroke.modifiers;
+                        if event.keystroke.key == "tab"
+                            && !modifiers.control
+                            && !modifiers.alt
+                            && !modifiers.platform
+                        {
+                            if !this.focus_boss_commits_neighbor(modifiers.shift, window, cx) {
+                                if modifiers.shift {
+                                    window.focus_prev(cx);
+                                } else {
+                                    window.focus_next(cx);
+                                }
+                            }
+                            cx.stop_propagation();
+                        }
+                    },
+                ))
+            })
             .border_l(hairline())
             .border_color(theme.separator)
             .bg(theme.surface)
@@ -7074,12 +7592,8 @@ impl Waku {
             &composer,
             move |this: &mut Self, _, event: &ComposerEvent, cx| match event {
                 ComposerEvent::Submit(prompt) => {
-                    let empty_draft = prompt.trim().is_empty()
-                        && this
-                            .side_chat_composers
-                            .get(&session_id)
-                            .is_none_or(|chat| chat.atoms.is_empty())
-                        && !this.side_chat_has_annotations(session_id);
+                    let empty_draft =
+                        prompt.trim().is_empty() && !this.side_chat_has_staged_content(session_id);
                     if empty_draft {
                         // Same affordance as the session column's empty
                         // Enter over a stopped turn.
@@ -7089,30 +7603,27 @@ impl Waku {
                     }
                 }
                 ComposerEvent::SubmitSteer(prompt) => {
-                    let empty_draft = prompt.trim().is_empty()
-                        && this
-                            .side_chat_composers
-                            .get(&session_id)
-                            .is_none_or(|chat| chat.atoms.is_empty())
-                        && !this.side_chat_has_annotations(session_id);
-                    if !empty_draft
-                        && let Some(submission) =
-                            this.side_chat_submission(session_id, prompt.clone(), cx)
-                    {
-                        this.steer_session_submission(session_id, submission, cx);
+                    let empty_draft =
+                        prompt.trim().is_empty() && !this.side_chat_has_staged_content(session_id);
+                    if !empty_draft {
+                        this.send_side_chat_prompt(session_id, prompt.clone(), true, cx);
                     }
                 }
-                ComposerEvent::Edited => cx.notify(),
+                ComposerEvent::Edited => {
+                    this.draft_picker = None;
+                    cx.notify();
+                }
                 ComposerEvent::Focus => {
                     this.last_focused_side_chat_composer = Some(session_id);
                 }
                 ComposerEvent::BackspaceOnEmpty => {
-                    // Chat idiom: pop the last staged atom, the way the
-                    // session column pops attachments and atoms.
-                    if let Some(chat) = this.side_chat_composers.get_mut(&session_id)
-                        && chat.atoms.pop().is_some()
-                    {
+                    let Some(chat) = this.side_chat_composers.get_mut(&session_id) else {
+                        return;
+                    };
+                    if chat.atoms.pop().is_some() {
                         this.sync_side_chat_atoms(session_id, cx);
+                        cx.notify();
+                    } else if chat.attachments.pop().is_some() {
                         cx.notify();
                     }
                 }
@@ -7144,12 +7655,27 @@ impl Waku {
             },
         )
         .detach();
+        cx.subscribe(
+            &composer,
+            move |this: &mut Self, composer, event: &ComposerAttachmentPaste, cx| {
+                this.stage_pasted_attachments(
+                    &composer::ComposerCard::SideChat {
+                        session_id,
+                        composer,
+                    },
+                    event.0.clone(),
+                    cx,
+                );
+            },
+        )
+        .detach();
         self.side_chat_composers.insert(
             session_id,
             SideChatComposer {
                 composer: composer.clone(),
                 autocomplete: autocomplete::AutocompleteUi::new(),
                 atoms: Vec::new(),
+                attachments: Vec::new(),
                 commands: Rc::new(Vec::new()),
                 command_key: None,
                 commands_loading: false,
@@ -7189,6 +7715,25 @@ impl Waku {
         };
         self.ensure_session_loaded(session_id, cx);
         let composer = self.ensure_side_chat_composer(session_id, window, cx);
+        if let Some(command) = self.employee_panel_command(session_id) {
+            let blocked = self
+                .employee_prompt_control(&command)
+                .is_some_and(|control| control.reason.is_some());
+            let placeholder = self.boss_command_placeholder(&command);
+            composer.update(cx, |composer, cx| {
+                composer.set_read_only(blocked, cx);
+                composer.set_placeholder(placeholder, cx);
+            });
+        }
+        let search_message = self
+            .right_panel_pending_chat_match
+            .take_if(|pending| pending.session_id == session_id && session.detail_loaded)
+            .and_then(|pending| {
+                session
+                    .messages
+                    .iter()
+                    .position(|message| message.id == pending.message_id)
+            });
         self.refresh_side_chat_sources(session_id, cx);
         self.prune_side_chat_annotations(session_id, cx);
         let pending_side_chat_focus = if self
@@ -7208,6 +7753,9 @@ impl Waku {
         // The transcript's resolved-commit set is shared so SHAs underline
         // and hit-test in the lane the way they do in the session column.
         let resolved_commits = self.transcript_selection.resolved_commits.clone();
+        let mut pending_rows = Vec::new();
+        self.append_pending_prompt_rows(session_id, &mut pending_rows);
+        let pending_fingerprint = self.pending_prompt_fingerprint(session_id);
         let view = self
             .side_chat_views
             .entry(session_id)
@@ -7230,8 +7778,14 @@ impl Waku {
                     selection,
                 }
             });
+        if let Some(index) = search_message
+            && let Some(turn_id) = session.messages[index].turn_id
+        {
+            view.expanded_turns.insert(turn_id);
+        }
         let expanded_turns = view.expanded_turns.clone();
-        let fingerprint = transcript_rows_fingerprint(&session, &expanded_turns, pending_turn);
+        let fingerprint = transcript_rows_fingerprint(&session, &expanded_turns, pending_turn)
+            ^ pending_fingerprint.rotate_left(1);
         let previous_kinds = view.kinds.1.clone();
         let (kinds, refolded) = if view.kinds.0 != fingerprint {
             let mut folded = folded_transcript_row_kinds(&session, &expanded_turns, pending_turn);
@@ -7257,6 +7811,10 @@ impl Waku {
             {
                 folded.push(TranscriptRowKind::ChangedFiles(turn_id));
             }
+            if !pending_rows.is_empty() {
+                folded.retain(|kind| *kind != TranscriptRowKind::WorkingIndicator);
+                folded.extend(pending_rows);
+            }
             let kinds = Rc::new(folded);
             view.kinds = (fingerprint, kinds.clone());
             (kinds, true)
@@ -7281,6 +7839,22 @@ impl Waku {
         if session.status.is_busy() {
             view.rows
                 .remeasure_items(count.saturating_sub(STREAM_REMEASURE_TAIL_ROWS)..count);
+        }
+        if let Some(index) = search_message {
+            let turn_id = session.messages[index].turn_id;
+            let row = kinds
+                .iter()
+                .position(|kind| *kind == TranscriptRowKind::Message(index))
+                .or_else(|| {
+                    turn_id.and_then(|turn_id| {
+                        kinds.iter().position(|kind| {
+                            super::transcript::row_turn_id(&session, *kind) == Some(turn_id)
+                        })
+                    })
+                });
+            if let Some(row) = row {
+                view.rows.scroll_to_reveal_item(row);
+            }
         }
         let rows_state = view.rows.clone();
         let scrollbar = view.scrollbar.clone();
@@ -7803,9 +8377,8 @@ impl Waku {
             )
         };
         let inner = match kind {
-            TranscriptRowKind::Message(message_index) => session
-                .messages
-                .get(message_index)
+            TranscriptRowKind::Message(_) | TranscriptRowKind::PendingPrompt(_) => self
+                .transcript_prompt_message(session, kind)
                 .cloned()
                 .map(|message| {
                     let copied = self.copied_message_feedback.contains_key(&message.id);
@@ -7871,6 +8444,7 @@ impl Waku {
                         // not the panel surface.
                         ctx = ctx.with_surface(theme.raised);
                     }
+                    let ctx = self.message_atom_markdown_ctx(ctx, &message, cx);
                     let work_item_refs = (message.role == MessageRole::User)
                         .then(|| {
                             self.work_item_refs_for_content(
@@ -7889,10 +8463,11 @@ impl Waku {
                             let view = markdown
                                 .entry(message.id)
                                 .or_insert_with(MarkdownView::seeded);
-                            view.set_transcript_text(
+                            view.set_transcript_text_with_atom_links(
                                 message.visible_content(),
                                 message.streaming,
                                 message.role == MessageRole::User,
+                                !message.atoms.is_empty(),
                             );
                             &*view
                         });
@@ -7941,7 +8516,7 @@ impl Waku {
                         cx,
                     );
                     if animate_streaming && view.is_some_and(MarkdownView::is_fading) {
-                        motion::pulse_lease(window.current_view(), cx);
+                        motion::pulse_lease(window, cx);
                     }
                     rendered
                 })
@@ -7965,6 +8540,8 @@ impl Waku {
             }
             TranscriptRowKind::BossHistory(..)
             | TranscriptRowKind::BossHistoryBoundary(_)
+            | TranscriptRowKind::HistoryBoundary
+            | TranscriptRowKind::FutureBoundary
             // The queued card lives only on the selected employee's own
             // transcript — the fold for a side chat never emits it.
             | TranscriptRowKind::QueuedEmployee => {
@@ -8046,6 +8623,9 @@ impl Waku {
                         cx.entity().downgrade(),
                     ))
                     .into_any_element()
+            }
+            TranscriptRowKind::CounselRecommendation(id) => {
+                self.render_counsel_recommendation_row(session_id, id, &theme, cx)
             }
         };
         let response_turn_id = super::transcript::response_row_turn_id(session, kind);
@@ -8147,6 +8727,7 @@ impl Waku {
                         && preview.phase != ComputerUsePhase::AwaitingApproval
                 })
             })
+            || self.big_picture.is_open()
             || self.command_palette.is_open()
             || self.task_switcher.is_open()
             || self.project_switcher.is_open()
@@ -8155,6 +8736,7 @@ impl Waku {
             || self.full_access_dialog.is_some()
             || self.incognito_dialog.is_some()
             || self.provider_switch_dialog.is_some()
+            || self.weekly.dialog.is_some()
             || self.shortcuts_dialog.is_some()
             || self.image_preview.is_some()
             || self.composer.read(cx).context_menu_open(cx)
@@ -8169,10 +8751,7 @@ impl Waku {
     /// single authority — tab switches, panel toggles, session switches, the
     /// settings page and overlay menus all funnel through here, so a webview
     /// can never linger over unrelated UI.
-    pub(super) fn sync_browser_webviews(&mut self, cx: &mut Context<Self>) {
-        if self.right_panel_browsers.is_empty() {
-            return;
-        }
+    pub(super) fn sync_browser_webviews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // With the scene overlay compositing GPUI's deferred draws above
         // native views, open menus never occlude the webview — the snapshot
         // swap is purely the fallback for a window where enabling it failed.
@@ -8194,6 +8773,38 @@ impl Waku {
             browser.update(cx, |view, cx| {
                 view.sync_native_state(surface_visible, overlay_open, cx);
             });
+        }
+        if let Some(preview) = &self.html_wireframe_preview {
+            if let Some(view) = &preview.view {
+                let visible = self.html_wireframe_visible(&preview.path)
+                    && self.state.wireframes_experiment_enabled
+                    && self.settings_page.is_none()
+                    && self.right_panel_content_visible()
+                    && self.right_panel_slide.is_none();
+                let restore = view.update(cx, |view, cx| {
+                    let restore = if visible {
+                        None
+                    } else {
+                        view.cancel_wireframe_edit(window, cx)
+                    };
+                    view.sync_native_state(visible, overlay_open, cx);
+                    restore
+                });
+                let refresh = visible && !preview.was_visible;
+                if let Some(target) = restore {
+                    self.restore_html_wireframe_focus(target, window, cx);
+                }
+                if let Some(preview) = self.html_wireframe_preview.as_mut() {
+                    preview.was_visible = visible;
+                }
+                if refresh {
+                    let weak = cx.entity().downgrade();
+                    cx.defer(move |cx| {
+                        let _ =
+                            weak.update(cx, |this, cx| this.refresh_html_wireframe_comments(cx));
+                    });
+                }
+            }
         }
     }
 
@@ -8237,7 +8848,7 @@ impl Waku {
                 .insert(terminal_id, command.clone());
         }
         if cfg!(windows)
-            || self
+            && !self
                 .selected_workspace_path()
                 .is_some_and(|path| self.is_remote_path(path))
         {
@@ -8458,40 +9069,31 @@ impl Waku {
             self.right_panel_terminals.remove(&terminal_id);
             return;
         }
+        let Some(terminal) = self.right_panel_terminals.get(&terminal_id) else {
+            // The record keeps its workspace anchor when the view is removed
+            // while that directory is missing. Recreate the view once it returns.
+            self.spawn_terminal_entity(terminal_id, working_directory, cx);
+            return;
+        };
         let spawned_at = self
             .terminal_records
             .get(&terminal_id)
-            .and_then(|record| record.workspace_directory.clone())
-            .or_else(|| {
-                self.right_panel_terminals
-                    .get(&terminal_id)
-                    .map(|terminal| terminal.read(cx).spawn_directory().to_path_buf())
-            });
-        match spawned_at {
-            None => self.spawn_terminal_entity(terminal_id, working_directory, cx),
-            // A workspace-tracking terminal follows the workspace when it
-            // moves — its workspace anchor is the test, never the live cwd,
-            // so a `cd` inside the shell can't read as a move. A terminal
-            // spawned at a recorded directory stays where it was put.
-            Some(spawned_at) if workspace_bound && spawned_at != working_directory => {
-                // Respawning is invisible for a terminal that has only ever
-                // shown a prompt, but one that has run anything holds work
-                // the PTY kill would destroy — or a launch line it would
-                // re-run — so it detaches to the Terminals group instead.
-                let has_run = self
-                    .right_panel_terminals
-                    .get(&terminal_id)
-                    .is_some_and(|terminal| terminal.read(cx).last_command_started_at().is_some())
-                    || self
-                        .right_panel_terminal_programs
-                        .contains_key(&terminal_id);
-                if has_run {
-                    self.detach_terminal_to_group(terminal_id, cx);
-                } else {
-                    self.spawn_terminal_entity(terminal_id, working_directory, cx);
-                }
+            .and_then(|record| record.workspace_directory.as_deref())
+            .unwrap_or_else(|| terminal.read(cx).spawn_directory());
+        // A workspace-tracking terminal follows its workspace anchor. A
+        // shell's live cwd can change independently through `cd`.
+        if workspace_bound && spawned_at != working_directory {
+            // Keep a shell that has run commands alive. Detaching also
+            // avoids rerunning an explicitly launched program.
+            let has_run = terminal.read(cx).last_command_started_at().is_some()
+                || self
+                    .right_panel_terminal_programs
+                    .contains_key(&terminal_id);
+            if has_run {
+                self.detach_terminal_to_group(terminal_id, cx);
+            } else {
+                self.spawn_terminal_entity(terminal_id, working_directory, cx);
             }
-            Some(_) => {}
         }
     }
 
@@ -8603,14 +9205,39 @@ impl Waku {
                 && self.right_panel_files_selected_path.is_some();
             // A plan tab is the session's own document — it stays mounted
             // for the session's life, so the strip draws no close control.
-            let closable = right_panel_surface_is_closable(&surface);
+            let closable = right_panel_surface_is_closable(&surface)
+                && !(self.qa_window.is_some() && surface == RightPanelSurface::Diff);
+            let boss_tab = matches!(
+                surface,
+                RightPanelSurface::Goals
+                    | RightPanelSurface::Resources
+                    | RightPanelSurface::BossCommits
+            );
+            let tab_focus = self.transcript_control_focus(format!("right-panel-tab-{index}"), cx);
+            let close_focus =
+                self.transcript_control_focus(format!("close-right-panel-tab-{index}"), cx);
             let activate_weak = cx.entity().downgrade();
             let close_weak = cx.entity().downgrade();
             tabs = tabs.child(
                 div()
                     .id(SharedString::from(format!("right-panel-tab-{index}")))
+                    .when(surface == RightPanelSurface::BossCommits, |tab| {
+                        tab.debug_selector(|| "boss-commits-tab".into())
+                            .role(gpui::Role::Tab)
+                            .aria_label(tr!("boss.commits"))
+                            .aria_selected(active)
+                    })
+                    .when(surface == RightPanelSurface::Resources, |tab| {
+                        tab.debug_selector(|| "boss-resources-tab".into())
+                            .role(gpui::Role::Tab)
+                            .aria_label(tr!("right_panel.resources"))
+                            .aria_selected(active)
+                    })
+                    .track_focus(&tab_focus)
+                    .tab_index(0)
+                    .focus_visible(|style| style.bg(theme.focus_highlight()))
                     .h(px(28.0))
-                    .min_w(px(100.0))
+                    .min_w(px(if boss_tab { 80.0 } else { 100.0 }))
                     .max_w(px(176.0))
                     .px(px(8.0))
                     .rounded(px(8.0))
@@ -8666,6 +9293,9 @@ impl Waku {
                         element.child(
                             div()
                                 .id(SharedString::from(format!("close-right-panel-tab-{index}")))
+                                .track_focus(&close_focus)
+                                .tab_index(0)
+                                .focus_visible(|style| style.bg(theme.focus_highlight()))
                                 .w(px(16.0))
                                 .h(px(16.0))
                                 .rounded(px(4.0))
@@ -8674,7 +9304,7 @@ impl Waku {
                                 .justify_center()
                                 .hover(|element| element.bg(theme.overlay_strong))
                                 .child(icon("icons/x.svg", 10.0, theme.text_tertiary))
-                                .on_click(move |_, _, cx| {
+                                .on_activation_app(move |_, cx| {
                                     cx.stop_propagation();
                                     let _ = close_weak.update(cx, |this, cx| {
                                         this.close_right_panel_surface(index, cx);
@@ -8682,18 +9312,24 @@ impl Waku {
                                 }),
                         )
                     })
-                    .on_click(move |_, _, cx| {
+                    .on_activation_app(move |_, cx| {
                         let _ = activate_weak.update(cx, |this, cx| {
                             this.right_panel_active_surface = Some(index);
                             this.reveal_right_panel_tab(index);
-                            // A parked strip sheds its diff snapshot — the
-                            // first activation after restore refetches it.
+                            if let Some(session_id) = this.visible_side_chat_id() {
+                                this.attach_visible_panel_employee(session_id, cx);
+                            }
                             if this.right_panel_surfaces.get(index)
                                 == Some(&RightPanelSurface::Diff)
                                 && this.right_panel_diff_snapshot.is_none()
                                 && !this.right_panel_diff_loading
                             {
                                 this.refresh_right_panel_diff(cx);
+                            }
+                            if this.active_right_panel_surface()
+                                == Some(&RightPanelSurface::BossCommits)
+                            {
+                                this.refresh_boss_commits(cx);
                             }
                             this.request_active_terminal_focus();
                             cx.notify();
@@ -8703,7 +9339,7 @@ impl Waku {
         }
         // The add button trails the rightmost tab so it reads as part of the
         // strip; it scrolls with the tabs and opens its menu on a short hover.
-        if !self.right_panel_surfaces.is_empty() {
+        if !self.right_panel_surfaces.is_empty() && self.qa_window.is_none() {
             let weak = cx.entity().downgrade();
             let existing_surfaces = self.right_panel_surfaces.clone();
             // Managed sessions get no terminal, file-tree, or review tabs —
@@ -8813,19 +9449,16 @@ impl Waku {
                     )),
             );
 
-        if let Some(terminal_id) = self
-            .active_right_panel_surface()
-            .and_then(RightPanelSurface::terminal_id)
-        {
-            header = header.child(self.render_terminal_split_button(
-                "right-panel-terminal-split",
-                terminal_id,
-                RIGHT_PANEL_TERMINAL_MAX_PANES,
-                cx,
-            ));
+        if self.qa_window.is_some() {
+            return header.child(
+                div()
+                    .text_size(sp(11.0))
+                    .text_color(theme.text_secondary)
+                    .child(self.qa_server_status(cx)),
+            );
         }
 
-        if self.active_right_panel_surface().is_some() {
+        if self.active_right_panel_surface().is_some() && self.settings_page.is_none() {
             let maximized = self.fullscreen_surface.is_some();
             let focus = self.transcript_control_focus("right-panel-maximize-toggle", cx);
             let (icon_path, label) = if maximized {
@@ -9485,7 +10118,7 @@ impl Waku {
     fn file_viewer_modes(&self, relative_path: &str, deliverable_page: bool) -> FileViewerModes {
         let is_markdown = self.display_file_language(relative_path) == "markdown";
         let is_svg =
-            image_preview::image_format_for_name(relative_path) == Some(gpui::ImageFormat::Svg);
+            image_preview::image_format_for_name(relative_path) == Some(gpui::ImageFormat::SVG);
         let is_wireframe =
             self.state.wireframes_experiment_enabled && is_wireframe_document(relative_path);
         let image_mode = self
@@ -9745,7 +10378,14 @@ impl Waku {
         let body = if modes.image_mode {
             self.render_file_image_preview(&relative_path, cx)
         } else if modes.wireframe_mode {
-            self.render_file_wireframe_preview(&relative_path, &editor_state, cx)
+            if relative_path
+                .to_ascii_lowercase()
+                .ends_with(".wireframe.html")
+            {
+                self.render_html_wireframe(&relative_path, window, cx)
+            } else {
+                self.render_file_wireframe_preview(&relative_path, &editor_state, cx)
+            }
         } else if modes.preview {
             self.render_file_markdown_preview(
                 &relative_path,
@@ -10184,9 +10824,7 @@ impl Waku {
         .detach();
     }
 
-    /// The pasted-text surface: the ref editor's shape — a labeled bar over
-    /// a read-only field on a scroll handle — around whatever the tab
-    /// holds: the paste's text, a loading note, or the read's failure.
+    /// Shows the paste in a scrollable read-only field, with loading and error states.
     fn render_pasted_text_panel(
         &mut self,
         key: &PastedTextKey,
@@ -10249,41 +10887,13 @@ impl Waku {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .h(px(42.0))
-                    .flex_none()
-                    .px(px(16.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .border_b(hairline())
-                    .border_color(theme.separator)
-                    .child(file_icon("icons/file.svg", 13.0))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .text_size(sp(12.5))
-                            .text_color(theme.text_secondary)
-                            .child(tr!("composer.pasted_block")),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .bg(theme.surface)
-                    .font_family(crate::fonts::current(cx).code)
-                    .text_size(px(text_size))
-                    .line_height(px(line_height))
-                    .child(body)
-                    .child(scrollbar::vertical(&scroll, &scrollbar)),
-            )
+            .relative()
+            .bg(theme.surface)
+            .font_family(crate::fonts::current(cx).code)
+            .text_size(px(text_size))
+            .line_height(px(line_height))
+            .child(body)
+            .child(scrollbar::vertical(&scroll, &scrollbar))
     }
 
     fn ensure_right_panel_file_editor(
@@ -10406,6 +11016,13 @@ impl Waku {
                 }
                 // Any content change — typing, a replace, a reload from disk —
                 // moves the text out from under an open find's match list.
+                if let Some(preview) = this
+                    .html_wireframe_preview
+                    .as_mut()
+                    .filter(|p| p.path == subscribed_path)
+                {
+                    preview.stale = true;
+                }
                 this.refresh_file_search_for_edit(subscribed_path.as_str(), cx);
             },
         )
@@ -10609,10 +11226,14 @@ impl Waku {
             }
             return;
         };
+        let standalone_file = Path::new(&relative_path).is_absolute();
         let workspace = if published_deliverable {
             self.daemons
                 .supervisor(DaemonKey::Local)
                 .map(|daemon| waku_client::WorkspaceClient::new(daemon.client()))
+        } else if standalone_file && let Some(session) = self.selected_session() {
+            // Out-of-workspace references still belong to the transcript's host.
+            self.workspace_client_for_session(session.id)
         } else {
             self.workspace_client_for_path(&project_path)
         };
@@ -10651,7 +11272,7 @@ impl Waku {
                                     read_right_panel_file(&workspace, &project_path, &read_path);
                                 RightPanelFileRead::Text(
                                     content,
-                                    writable && !published_deliverable,
+                                    writable && !published_deliverable && !standalone_file,
                                 )
                             }
                         }
@@ -11067,10 +11688,10 @@ impl Waku {
                     .size_full()
                     .overflow_hidden()
                     .cursor_default()
-                    .on_scroll_wheel({
+                    .on_scroll({
                         let path = path.clone();
                         let weak = weak.clone();
-                        move |event: &gpui::ScrollWheelEvent, _, cx| {
+                        move |event: &gpui::ScrollEvent, _, cx| {
                             let _ = weak.update(cx, |this, cx| {
                                 this.handle_file_image_scroll(entity_id, &path, event, cx)
                             });
@@ -11176,7 +11797,7 @@ impl Waku {
         &mut self,
         entity_id: EntityId,
         relative_path: &str,
-        event: &gpui::ScrollWheelEvent,
+        event: &gpui::ScrollEvent,
         cx: &mut App,
     ) {
         cx.stop_propagation();
@@ -11227,8 +11848,8 @@ impl Waku {
     /// The maximized panel layer is on screen this frame — the mode is
     /// active or its exit slide is still traveling.
     pub(super) fn panel_fullscreen_active(&self) -> bool {
-        self.live_deliverable_page().is_none()
-            && self.boss_ui.page.is_none()
+        self.settings_page.is_none()
+            && self.right_panel_permitted_on_main_screen()
             && (self.fullscreen_surface.is_some() || self.panel_fullscreen_slide.is_some())
     }
 
@@ -11237,6 +11858,9 @@ impl Waku {
     /// the surface goes away (tab close, surface switch, panel hide) is
     /// reconciled per frame in `settle_panel_slides`.
     pub(super) fn toggle_panel_fullscreen(&mut self, cx: &mut Context<Self>) {
+        if self.settings_page.is_some() {
+            return;
+        }
         let entering = self.fullscreen_surface.is_none();
         self.fullscreen_surface = if entering {
             self.active_right_panel_surface()
@@ -11254,6 +11878,19 @@ impl Waku {
         };
         self.panel_fullscreen_slide = self.begin_panel_slide(from, cx);
         cx.notify();
+    }
+
+    /// Rebind the maximized layer to its tab's current surface and file.
+    /// An in-tab file navigation keeps the mode up this way; without the
+    /// retarget the next `settle_panel_slides` reconcile reads the changed
+    /// surface or path as a takeover and ends it.
+    fn retarget_panel_fullscreen(&mut self) {
+        if self.fullscreen_surface.is_some() {
+            self.fullscreen_surface = self
+                .active_right_panel_surface()
+                .cloned()
+                .map(|surface| (surface, self.visible_right_panel_file_path()));
+        }
     }
 
     /// Escape inside the maximized layer. The binding's PanelFullscreen
@@ -11621,6 +12258,13 @@ impl Waku {
         let reader_title = tr!("speed_reader.preview_title", path = "plan");
         let reader_waku = cx.entity().downgrade();
         let speed_reader_enabled = self.state.speed_reader_enabled;
+        let link_handler = self.markdown_preview_link_handler(
+            self.plan_docs
+                .get(&session_id)
+                .map(|document| document.path.clone()),
+            self.right_panel_files_root.clone(),
+            cx,
+        );
         let (block, count) = {
             let cache = self.plan_markdown.borrow();
             let Some((_, view)) = cache.as_ref().filter(|(id, _)| *id == session_id) else {
@@ -11658,7 +12302,7 @@ impl Waku {
                 )]
             }))
             .with_link_items(self.markdown_link_menu_items.clone())
-            .with_link_handler(self.markdown_link_handler.clone());
+            .with_link_handler(link_handler.clone());
             match md::render::markdown_block(view, &ctx, index) {
                 Some(block) => (block, view.block_count()),
                 None => return div().into_any_element(),
@@ -11694,7 +12338,7 @@ impl Waku {
                 .flex()
                 .flex_col()
                 .children(header)
-                .child(self.render_plan_wireframe(session_id, cx));
+                .child(self.render_plan_wireframe(session_id, window, cx));
         }
         let doc = self.plan_docs.get(&session_id);
         let document = match doc.and_then(|doc| doc.content.as_ref()) {
@@ -12029,6 +12673,11 @@ impl Waku {
         let reader_title = tr!("speed_reader.preview_title", path = relative_path);
         let reader_waku = cx.entity().downgrade();
         let speed_reader_enabled = self.state.speed_reader_enabled;
+        let link_handler = self.markdown_preview_link_handler(
+            Some(relative_path.to_owned()),
+            self.right_panel_files_root.clone(),
+            cx,
+        );
         let mut ctx = MarkdownCtx::new(
             format!("file-preview-{relative_path}"),
             &palette,
@@ -12060,7 +12709,7 @@ impl Waku {
             )]
         }))
         .with_link_items(self.markdown_link_menu_items.clone())
-        .with_link_handler(self.markdown_link_handler.clone());
+        .with_link_handler(link_handler);
         if let Some(highlights) = self.file_preview_search_highlights(relative_path) {
             ctx = ctx.with_search_highlights(highlights);
         }
@@ -13010,7 +13659,7 @@ impl Waku {
             detail,
             reason,
             updated_label,
-            attention: row.attention || status.attention(),
+            attention: status.attention(),
             expanded,
             aria: if expanded {
                 tr!(
@@ -13035,21 +13684,19 @@ impl Waku {
     /// supplies the derivable parts; this adds what only the view knows:
     /// the face, project, and the status marker's color. Only each
     /// session's current attempt keeps the sidebar-styled employee row;
-    /// every earlier attempt compresses into a one-line history entry so
-    /// a retried outcome cannot fill the panel with repeating cards.
+    /// older settled attempts stay in the durable history so a retried
+    /// outcome cannot fill the panel with repeating rows.
     fn prepare_boss_outcome_assignments(
         &self,
         row: &boss::BossOutcomeRow,
         sessions: &HashMap<Uuid, &AgentSession>,
         now: u64,
         cx: &App,
-    ) -> (Vec<boss::BossEmployeeRow>, Vec<BossOutcomeEntry>) {
+    ) -> Vec<boss::BossEmployeeRow> {
         let theme = Theme::current(cx);
         let mut employees = Vec::new();
-        let mut history = Vec::new();
-        for fields in boss_outcome_employee_fields(row, sessions, &self.boss_ui.queued) {
+        for fields in boss_outcome_employee_fields(row, sessions) {
             if !fields.current {
-                history.push(boss_outcome_attempt_entry(&fields, now));
                 continue;
             }
             let member = row
@@ -13118,13 +13765,12 @@ impl Waku {
                 aria: Some(fields.aria),
             });
         }
-        (employees, history)
+        employees
     }
 }
 
 /// One expanded-outcome assignment row's derivable fields — everything
-/// the shared card or the compressed history line paints that does not
-/// need the live view. `Waku`'s `prepare_boss_outcome_assignments` adds
+/// the employee row paints without the live view. `Waku`'s `prepare_boss_outcome_assignments` adds
 /// the avatar, project, and chip data only the view can resolve.
 struct BossOutcomeEmployeeFields {
     /// The entry's stable key — `{outcome}:{session}:{generation}` — the
@@ -13142,12 +13788,8 @@ struct BossOutcomeEmployeeFields {
     /// joined with " · " after the job title on the detail line.
     detail: String,
     status: BossGoalStatus,
-    /// Recorded blocked/queued/cause text; history presentation filters
-    /// blocked reasons and the mid-turn exit cause.
-    reasons: Vec<boss::BossEmployeeReason>,
-    /// Still in flight or the session's newest recorded attempt — the
-    /// only rows painted with the full employee card. Older attempts
-    /// compress into history lines.
+    /// The newest attempt, live work, or an attempt still owed a follow-up.
+    /// Earlier settled attempts stay in the durable history.
     current: bool,
     /// The settle or assignment stamp the card shows.
     stamp: Option<u64>,
@@ -13161,18 +13803,16 @@ struct BossOutcomeEmployeeFields {
 
 /// The expanded outcome's employee rows — every recorded assignment
 /// attempt with its live status or settle verdict, newest first.
-/// Attempts never drop off: retries and failures stay visible beside the
-/// latest work. Kept free of `Waku` so the panel's tests pin the
+/// Attempts remain in the durable record; `current` selects the visible
+/// employee rows. Kept free of `Waku` so the panel's tests pin the
 /// contract without building a view.
 fn boss_outcome_employee_fields(
     row: &boss::BossOutcomeRow,
     sessions: &HashMap<Uuid, &AgentSession>,
-    queued: &HashMap<Uuid, String>,
 ) -> Vec<BossOutcomeEmployeeFields> {
     // Each session's newest recorded generation is its current attempt —
-    // the one row that keeps the full employee card. Earlier generations
-    // compress into history lines, so the live plan chips and readiness
-    // can never repeat across a session's retries.
+    // one shown on its employee row. Earlier settled generations stay
+    // out of the expanded outcome.
     let mut latest_generation: HashMap<Uuid, u64> = HashMap::new();
     for assignment in &row.outcome.assignments {
         let latest = latest_generation.entry(assignment.session).or_default();
@@ -13233,45 +13873,6 @@ fn boss_outcome_employee_fields(
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()
                 .join(" · ");
-            // Retain each source reason so history rows can choose which
-            // details to present without changing the recorded status.
-            let mut reasons = Vec::new();
-            if let Some(blocker) = member
-                .and_then(|member| member.employee.blocker.as_deref())
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-            {
-                reasons.push(boss::BossEmployeeReason::Blocked(blocker.to_owned()));
-            }
-            if assignment.settled.is_none() {
-                if let Some(wait) =
-                    member.and_then(|member| queued.get(&member.employee.session_id))
-                {
-                    reasons.push(boss::BossEmployeeReason::Queued(wait.clone()));
-                }
-                if boss_outcome_prerequisite_failed(row, assignment) {
-                    reasons.push(boss::BossEmployeeReason::Blocked(tr!(
-                        "boss.goals_prereq_failed"
-                    )));
-                }
-            }
-            if let Some(cause) = assignment
-                .settled
-                .as_ref()
-                .and_then(|settle| settle.cause)
-                .and_then(boss_expiry_cause_label)
-            {
-                reasons.push(boss::BossEmployeeReason::Detail(cause));
-            } else if assignment
-                .settled
-                .as_ref()
-                .is_some_and(|settle| settle.blocked)
-                || member.is_some_and(|member| member.employee.blocker.is_some())
-            {
-                reasons.push(boss::BossEmployeeReason::Blocked(tr!(
-                    "boss.goals_status_blocked"
-                )));
-            }
             let stamp = assignment
                 .settled
                 .as_ref()
@@ -13298,8 +13899,8 @@ fn boss_outcome_employee_fields(
                 job,
                 detail,
                 status,
-                reasons,
                 current: assignment.settled.is_none()
+                    || status == BossGoalStatus::FollowUp
                     || latest_generation.get(&assignment.session) == Some(&assignment.generation),
                 stamp,
                 sort_key: member
@@ -13330,57 +13931,9 @@ fn boss_outcome_employee_fields(
     fields
 }
 
-/// An earlier attempt's history line — the status marker, name and
-/// verdict up front, then attempt context and age. Blocker text and the
-/// mid-turn exit cause stay out of Tasks rows. Only the current attempt
-/// keeps the full card, so retries read as one card plus quiet lines.
-fn boss_outcome_attempt_entry(fields: &BossOutcomeEmployeeFields, now: u64) -> BossOutcomeEntry {
-    let (icon, tone, spin) = fields.status.marker();
-    let mut detail = fields.detail.clone();
-    for reason in &fields.reasons {
-        let visible = match reason {
-            boss::BossEmployeeReason::Blocked(_) => false,
-            boss::BossEmployeeReason::Queued(_) => true,
-            boss::BossEmployeeReason::Detail(text) => {
-                text != &tr!("boss.goals_cause_exited_mid_turn")
-                    && text != &tr!("boss.goals_status_blocked")
-            }
-        };
-        if !visible {
-            continue;
-        }
-        if !detail.is_empty() {
-            detail.push_str(" · ");
-        }
-        detail.push_str(reason.text());
-    }
-    if let Some(stamp) = fields.stamp {
-        if !detail.is_empty() {
-            detail.push_str(" · ");
-        }
-        detail.push_str(&sidebar::format_time_ago(now.saturating_sub(stamp)));
-    }
-    BossOutcomeEntry {
-        focus: None,
-        key: fields.key.clone(),
-        session: Some(fields.session_id),
-        icon,
-        tone,
-        spin,
-        title: format!("{} — {}", fields.name, fields.status.label()),
-        detail,
-        aria: fields.aria.clone(),
-        destination: fields.navigable,
-    }
-}
-
-/// The expanded outcome's note lines — the owed-decision and wait
-/// records that explain the current state, below the employee rows.
-fn boss_outcome_note_entries(
-    row: &boss::BossOutcomeRow,
-    sessions: &HashMap<Uuid, &AgentSession>,
-    now: u64,
-) -> Vec<BossOutcomeEntry> {
+/// The expanded outcome's conflict and wait notes. Owed follow-ups
+/// appear as the corresponding employee's status.
+fn boss_outcome_note_entries(row: &boss::BossOutcomeRow, now: u64) -> Vec<BossOutcomeEntry> {
     let mut entries = Vec::new();
     if let Some(conflict) = &row.outcome.completion_conflict {
         entries.push(BossOutcomeEntry {
@@ -13394,53 +13947,6 @@ fn boss_outcome_note_entries(
             aria: conflict.reason.clone(),
             detail: conflict.reason.clone(),
             destination: false,
-        });
-    }
-    for handoff in row.outcome.pending_handoffs() {
-        let assignee = row
-            .outcome
-            .assignments
-            .iter()
-            .rev()
-            .find(|assignment| assignment.session == handoff.assignment)
-            .and_then(|assignment| assignment.identity.as_ref())
-            .map(|identity| identity.name.clone());
-        let title = match assignee {
-            Some(name) => format!("{} — {name}", tr!("boss.goals_handoff_pending")),
-            None => tr!("boss.goals_handoff_pending"),
-        };
-        let mut detail = handoff.intent.trim().to_owned();
-        let elapsed = now.saturating_sub(handoff.created_at);
-        if elapsed > 0 {
-            if !detail.is_empty() {
-                detail.push_str(" · ");
-            }
-            detail.push_str(&sidebar::format_time_ago(elapsed));
-        }
-        let destination = sessions.contains_key(&handoff.assignment);
-        entries.push(BossOutcomeEntry {
-            focus: None,
-            key: format!("{}:handoff:{}", row.outcome.id, handoff.id),
-            session: Some(handoff.assignment),
-            icon: "icons/bell.svg",
-            tone: BossGoalTone::Warning,
-            spin: false,
-            aria: if destination {
-                tr!(
-                    "boss.goals_open_assignment",
-                    label = title,
-                    status = detail.clone()
-                )
-            } else {
-                tr!(
-                    "boss.goals_assignment_status",
-                    label = title,
-                    status = detail.clone()
-                )
-            },
-            title,
-            detail,
-            destination,
         });
     }
     if let Some(wait) = boss_outcome_wait_label(&row.outcome, now) {
@@ -13501,7 +14007,11 @@ fn boss_goals_section_fold(
 }
 
 impl Waku {
-    fn render_boss_goals_panel(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_boss_goals_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let theme = Theme::current(cx);
         let Some(key) = self.boss_chat_key() else {
             let (title, description) = if self.boss_ui.states.is_empty() {
@@ -13539,8 +14049,8 @@ impl Waku {
             .map(|(_, name)| name.clone())
             .unwrap_or_else(|| tr!("boss.history_all_projects"));
         let weak = cx.entity().downgrade();
-        let handle = self.menu_handle("boss-goals-project", cx);
-        let project_menu = dropdown_menu(
+        let handle = self.project_picker_handle("boss-goals-project", cx);
+        let project_menu = project_dropdown_menu(
             MenuChip::new("boss-goals-project")
                 .icon("icons/folder.svg", theme.text_tertiary)
                 .label(project_label)
@@ -13548,9 +14058,9 @@ impl Waku {
                 .height(px(28.0))
                 .max_w(px(220.0))
                 .selected(handle.is_open()),
-            "boss-goals-project-menu",
             &handle,
             MenuAlign::BelowLeft,
+            ProjectPickerVariant::ListFilter,
             move |_| {
                 let mut items = vec![
                     MenuItem::new(tr!("boss.history_all_projects"), {
@@ -13582,6 +14092,38 @@ impl Waku {
                 items
             },
         );
+        let mut panel = div()
+            .id("boss-goals-panel")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .px(px(12.0))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .pb(px(8.0))
+                    .child(
+                        TextField::new("boss-goals-search", self.boss_goals_search.clone())
+                            .icon("icons/search.svg", 13.0)
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(project_menu),
+            );
+        self.schedule_task_handoff_refresh(key, window, cx);
+        panel = panel.child(self.render_task_handoff_toggle(key, project_filter, cx));
+        if self
+            .boss_ui
+            .task_handoffs
+            .get(&key)
+            .is_some_and(|view| view.selected)
+        {
+            return panel.child(self.render_task_handoff_list(key, project_filter, cx));
+        }
         let sessions: HashMap<Uuid, &AgentSession> = self
             .state
             .sessions
@@ -13649,12 +14191,10 @@ impl Waku {
             if prepared.expanded {
                 // Each session's current attempt paints the same card the
                 // Employees tab uses, newest summoned first, followed by
-                // the conflict/handoff notes; earlier attempts
-                // compress into quiet history lines at the end. Entries
+                // completion conflict notes. Entries
                 // that name a conversation the session snapshot knows get
                 // the list's persistent focus handle; the rest stay inert.
-                let (employees, attempt_history) =
-                    self.prepare_boss_outcome_assignments(row, &sessions, now, cx);
+                let employees = self.prepare_boss_outcome_assignments(row, &sessions, now, cx);
                 let mut detail_items: Vec<BossOutcomeItem> = employees
                     .into_iter()
                     .map(|mut employee| {
@@ -13683,12 +14223,11 @@ impl Waku {
                     BossOutcomeItem::Entry(Arc::new(entry))
                 };
                 detail_items.extend(
-                    boss_outcome_note_entries(row, &sessions, now)
+                    boss_outcome_note_entries(row, now)
                         .into_iter()
                         .filter(|entry| !entry.key.ends_with(":wait"))
                         .map(&mut entries_focus),
                 );
-                detail_items.extend(attempt_history.into_iter().map(&mut entries_focus));
                 if detail_items.is_empty() {
                     detail_items.push(BossOutcomeItem::Entry(Arc::new(boss_outcome_empty_entry(
                         row.outcome.id,
@@ -13872,30 +14411,17 @@ impl Waku {
             reset_boss_goals_list(&goals_list, &items, row_height);
         }
         self.boss_ui.goals_list_owner = Some(key);
+        if let Some((owner, outcome)) = self.boss_ui.goals_reveal
+            && owner == key
+            && let Some(index) = items.iter().position(
+                |item| matches!(item, BossOutcomeItem::Row(row) if row.outcome == outcome),
+            )
+        {
+            goals_list.scroll_to_reveal_item(index);
+            self.boss_ui.goals_reveal = None;
+        }
         let offline = matches!(key, waku_client::DaemonKey::Remote(host) if !self.remote_host_connected(host));
         let waku = cx.entity().downgrade();
-        let mut panel = div()
-            .id("boss-goals-panel")
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .px(px(12.0))
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .pb(px(8.0))
-                    .child(
-                        TextField::new("boss-goals-search", self.boss_goals_search.clone())
-                            .icon("icons/search.svg", 13.0)
-                            .flex_1()
-                            .min_w_0(),
-                    )
-                    .child(project_menu),
-            );
         if items.is_empty() {
             return panel.child(self.render_right_panel_empty_message(
                 if searching {
@@ -13983,7 +14509,7 @@ impl Waku {
                                         .flex_none()
                                         .h(px(28.0))
                                         .mt(px(4.0))
-                                        .pl(px(26.0))
+                                        .pl(px(8.0))
                                         .flex()
                                         .items_center()
                                         .cursor_default()
@@ -14314,6 +14840,7 @@ impl Waku {
     pub(super) fn refresh_workspace_surfaces(&mut self, cx: &mut Context<Self>) {
         match self.active_right_panel_surface() {
             Some(RightPanelSurface::Diff) => self.refresh_right_panel_diff(cx),
+            Some(RightPanelSurface::BossCommits) => self.refresh_boss_commits(cx),
             Some(RightPanelSurface::Files | RightPanelSurface::File(_)) => {
                 self.refresh_right_panel_working_tree(cx)
             }
@@ -14369,6 +14896,7 @@ impl Waku {
                 .iter()
                 .find(|project| project.id == project_id)
                 .map(|project| project.path.clone()),
+            RightPanelOwner::ProjectFiles(project_id) => self.project_file_search_root(project_id),
             RightPanelOwner::Boss(key) => {
                 // An armed sidebar deliverable roots the boss chat's file
                 // surfaces at the path the boss published — its preview
@@ -14405,10 +14933,7 @@ impl Waku {
                 let project = self.boss_ui.projects.get(&state.identity.id)?;
                 project.path.parent().map(|boss| boss.join("files"))
             }
-            RightPanelOwner::Inbox
-            | RightPanelOwner::Drafts
-            | RightPanelOwner::Automations
-            | RightPanelOwner::Bare => None,
+            RightPanelOwner::Inbox | RightPanelOwner::Automations | RightPanelOwner::Bare => None,
         }
     }
 
@@ -14649,6 +15174,10 @@ impl Waku {
         source: ReviewDiffSource,
         cx: &mut Context<Self>,
     ) {
+        if self.qa_window.is_some() && source != ReviewDiffSource::Commit {
+            return;
+        }
+
         if self.right_panel_diff_source != source {
             self.right_panel_diff_selection.clear();
             self.right_panel_diff_source = source;
@@ -14727,7 +15256,14 @@ impl Waku {
         self.right_panel_diff_error = None;
         cx.notify();
 
-        let Some(workspace) = self.workspace_client_for_path(&project_path) else {
+        let workspace = match commit.as_ref().and_then(|commit| commit.daemon) {
+            Some(key) => self
+                .daemons
+                .supervisor(key)
+                .map(|daemon| waku_client::WorkspaceClient::new(daemon.client())),
+            None => self.workspace_client_for_path(&project_path),
+        };
+        let Some(workspace) = workspace else {
             self.right_panel_diff_loading = false;
             self.right_panel_diff_error = Some(tr!("errors.daemon_disconnected"));
             cx.notify();
@@ -14785,6 +15321,7 @@ impl Waku {
                                 .is_some_and(|current| {
                                     current.sha == commit.sha
                                         && current.workspace == commit.workspace
+                                        && current.daemon == commit.daemon
                                 })
                         }
                         None => waku

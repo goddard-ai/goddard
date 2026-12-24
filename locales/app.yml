@@ -130,6 +130,16 @@ command_palette.suggested:
   en: Suggested
 command_palette.tasks:
   en: Tasks
+command_palette.search_history:
+  en: Search full history
+command_palette.history:
+  en: Conversation history
+command_palette.history_fallback:
+  en: No matching tasks. Showing conversation history.
+command_palette.searching_history:
+  en: Searching conversation history…
+command_palette.no_history:
+  en: No matching messages
 command_palette.sessions:
   en: Terminal sessions
 command_palette.providers:
@@ -172,6 +182,18 @@ command_palette.new_task_in:
   en: New task in…
 command_palette.new_terminal_in:
   en: New terminal in…
+command_palette.close_idle_terminals:
+  en: Close idle terminals
+terminal.no_idle_terminals:
+  en: No idle terminals to close.
+terminal.close_idle_confirm:
+  en: Close %{count} idle terminal(s)?
+terminal.close_idle_detail:
+  en: Terminal contents will be lost, and any background jobs may be stopped. Pinned terminals and terminals with a running command in any pane stay open.
+terminal.close_idle_action:
+  en: Close terminals
+terminal.closed_idle_count:
+  en: Closed %{count} idle terminal(s); skipped %{skipped}.
 command_palette.new_task_in_placeholder:
   en: Search directories to create a new task in…
 command_palette.directories:
@@ -214,6 +236,12 @@ command_palette.focus_project_placeholder:
   en: Select a project to focus…
 command_palette.run_script:
   en: Run project script…
+command_palette.custom_script:
+  en: Custom
+command_palette.custom_script_placeholder:
+  en: Enter a shell command…
+command_palette.run_custom_script:
+  en: Run in standalone terminal
 command_palette.run_script_remote:
   en: Project scripts need a local daemon
 command_palette.projects:
@@ -298,12 +326,60 @@ command_palette.no_branches_hint:
   en: Create another branch first
 command_palette.create_draft:
   en: Create draft
+command_palette.hidden_drafts:
+  en: View hidden drafts
 command_palette.view_drafts:
   en: View drafts
 command_palette.sync_branch:
   en: Sync branch…
 command_palette.sync_branch_project_placeholder:
   en: Select a project to sync…
+command_palette.configure_backup:
+  en: Configure Merge Submit Backup…
+command_palette.backup_projects:
+  en: Select a project to back up…
+command_palette.backup_remotes:
+  en: Select a backup remote…
+command_palette.backup_branch:
+  en: Type a remote backup branch name…
+command_palette.backup_review:
+  en: Review backup to %{target}
+command_palette.backup_confirm:
+  en: "Back up to %{target}?"
+command_palette.backup_confirm_detail:
+  en: |-
+    %{project} · %{source} → %{target}
+    %{repository}
+
+    After Merge Submit succeeds, Goddard will push the landed commit and any earlier commits the backup branch is missing. Use a dedicated backup branch.
+command_palette.backup_enable:
+  en: Enable backup
+command_palette.backup_enabled:
+  en: Merge Submit backup enabled
+command_palette.backup_disabled:
+  en: Merge Submit backup turned off
+command_palette.backup_complete:
+  en: Backed up %{sha}
+command_palette.backup_edit:
+  en: Edit backup to %{target}
+command_palette.backup_disable:
+  en: Turn off backup
+command_palette.backup_retry:
+  en: Retry backup of %{sha}
+command_palette.backup_last:
+  en: Last backed up %{sha}
+command_palette.backup_no_commit:
+  en: none yet
+command_palette.backup_reconfirm:
+  en: Destination changed · confirm again
+command_palette.backup_unfinished:
+  en: The previous attempt has no confirmed result
+command_palette.backup_unavailable:
+  en: Merge Submit backup is unavailable on this daemon
+command_palette.backup_no_remotes:
+  en: No backup remotes available
+command_palette.backup_no_remotes_hint:
+  en: Configure a Git remote with a single push URL
 command_palette.code_block_project_placeholder:
   en: Select a project to run in…
 command_palette.no_code_block_projects_hint:
@@ -372,6 +448,10 @@ command_palette.undo_archive:
   en: Undo last archive
 command_palette.undo_archive_count:
   en: "%{count} tasks"
+command_palette.enable_automatic_voice_briefings:
+  en: Enable automatic voice briefings
+command_palette.disable_automatic_voice_briefings:
+  en: Disable automatic voice briefings
 command_palette.generate_voice_briefing:
   en: Generate voice briefing for last turn
 command_palette.cancel_voice_briefing:
@@ -412,22 +492,8 @@ command_palette.no_results:
   en: No matching tasks or commands
 drafts.title:
   en: Drafts
-drafts.search:
-  en: Search drafts
-drafts.view_drafts:
-  en: Drafts
-drafts.view_hidden:
-  en: Hidden
 drafts.view_tooltip:
   en: View drafts
-drafts.new_task_in:
-  en: New task in %{project}
-drafts.missing_task:
-  en: Deleted task
-drafts.missing_project:
-  en: Deleted project
-drafts.missing_target:
-  en: The task this draft was written in no longer exists
 drafts.no_composer:
   en: No composer to save a draft from
 drafts.nothing_to_save:
@@ -436,36 +502,12 @@ drafts.save_action:
   en: Save draft
 drafts.saved_toast:
   en: Saved to drafts
-drafts.attachments:
-  en: "%{count} attachments"
-drafts.edit_placeholder:
-  en: Edit draft
-drafts.edit_cancel:
-  en: Cancel
-drafts.edit_save:
-  en: Save
-drafts.menu.edit:
-  en: Edit
-drafts.menu.hide:
-  en: Hide
-drafts.menu.unhide:
-  en: Unhide
 drafts.menu.use:
   en: Use
-drafts.menu.delete:
-  en: Delete
-drafts.empty_title:
-  en: No drafts
-drafts.empty_hint:
-  en: Use “Create draft” to park the composer’s contents here
-drafts.empty_hidden:
-  en: No hidden drafts
-drafts.empty_hidden_hint:
-  en: Hidden drafts stay parked here until you unhide or delete them
-drafts.no_match:
-  en: No matching drafts
-drafts.no_match_hint:
-  en: Try a different search
+drafts.delete_selected:
+  en: Delete selected draft
+drafts.undo_deletion:
+  en: Undo draft deletion
 recent_prompts.action:
   en: Restore recent prompt…
 recent_prompts.menu_header:
@@ -531,6 +573,12 @@ big_picture.empty_transcript:
   en: No messages yet
 project_switcher.recently_used:
   en: Recently used
+file_finder.project_placeholder:
+  en: Choose a project to search…
+file_finder.project_unavailable:
+  en: This project’s folder cannot be uniquely matched to its host.
+file_finder.no_projects:
+  en: Add a project to search its files
 project_switcher.terminal_placeholder:
   en: Search projects to open a terminal in…
 
@@ -575,7 +623,7 @@ settings.commands:
 settings.terminal:
   en: Terminal
 settings.general_keywords:
-  en: general local projects conversations privacy analytics telemetry anonymous sharing updates automatic sparkle version sound audio notification alert chime bleep bubble gentle completed turn volume trackpad swipe gesture three finger navigation back forward sidebar shortcut tags number command draft composer unsent preview dormant archive workspace default worktree branches branch merge sync conflicts land resolve rebase pull accent tint chip icon color theme agents agent tools permissions environment sandbox qa review train enter steer queue running turn chord key send submit scroll position transcript pin keep voice microphone mic input device airpods bluetooth dictation
+  en: general local projects conversations privacy analytics telemetry anonymous sharing updates automatic sparkle version sound audio notification alert chime bleep bubble gentle completed turn volume trackpad swipe gesture three finger navigation back forward sidebar day starts grouping midnight morning late night cutoff shortcut tags number command draft composer unsent preview dormant archive workspace default worktree branches branch merge sync conflicts land resolve rebase pull accent tint chip icon color theme agents agent tools permissions environment sandbox qa review train enter steer queue running turn chord key send submit scroll position transcript pin keep voice microphone mic input device airpods bluetooth dictation
 settings.appearance_keywords:
   en: appearance theme system light dark language english chinese simplified font family typeface monospace size text editor sidebar transparency vibrancy blur opaque solid border outline separator hairline thick thin pixel preview math latex formula expression markdown file rendered source transcript content token speed tokens per second rate footer guided reading fixation saccade opacity
 settings.terminal_keywords:
@@ -988,10 +1036,36 @@ experiments.git_panel_title:
   en: Git panel
 experiments.git_panel_description:
   en: A ⌘⌥G panel beside the session with the commit graph, expandable diffs, upstream tracking, and a /land command to land a worktree on its base.
-experiments.github_title:
-  en: GitHub integration
-experiments.github_description:
-  en: Browse a project's GitHub issues and pull requests, start tasks from them, and see check and review status on sidebar rows and in the right panel.
+experiments.git_worktree_management_title:
+  en: Git worktree management
+experiments.git_worktree_management_description:
+  en: Add a Git page to Settings for browsing worktrees and branches, starting tasks from them, and managing repository checkouts.
+experiments.qa_sessions_title:
+  en: QA sessions
+experiments.qa_sessions_description:
+  en: Add Command Palette actions to configure QA and test a project in an isolated worktree.
+experiments.github_references_title:
+  en: GitHub references
+experiments.github_references_description:
+  en: "Complete issue and pull request numbers with #, show linked references in chat, and include their context in agent prompts."
+experiments.github_task_pull_requests_title:
+  en: Task pull requests
+experiments.github_task_pull_requests_description:
+  en: Show linked pull requests on tasks, inspect checks and review comments, and prepare fixes from the PR panel.
+experiments.github_browser_title:
+  en: Issues & pull requests
+experiments.github_browser_description:
+  en: Browse, search, and comment on GitHub issues and pull requests on the Projects page, and start tasks from them.
+experiments.github_inbox_title:
+  en: GitHub inbox
+experiments.github_inbox_description:
+  en: Receive GitHub notifications, manage unread and done threads, and return to the task that owns a pull request.
+experiments.github_activity_title:
+  en: Repository activity
+experiments.github_activity_description:
+  en: Browse releases and workflow runs, including run details and logs, on the Projects page.
+projects.no_enabled_tabs:
+  en: Enable Issues & pull requests, Repository activity, or Dev review in Settings → Experiments.
 experiments.projects_page_title:
   en: Projects page
 experiments.projects_page_description:
@@ -1009,7 +1083,11 @@ experiments.computer_use_title:
 experiments.boss_title:
   en: Boss and employees
 experiments.boss_description:
-  en: Enable the Boss assistant, employee tasks, personas, and plans.
+  en: Enable the Boss assistant, employee tasks, personas, and plans. Configure sidebar grouping, avatars, and employee chat search in Settings → Boss.
+experiments.counsel_title:
+  en: Counsel
+experiments.counsel_description:
+  en: A persistent adviser chat that reviews your recent work, proposes recommendations you approve or reject, and relays accepted instructions to Boss. Requires the Boss experiment.
 experiments.employee_search_window:
   en: Employee chat search
 experiments.employee_search_off:
@@ -1043,9 +1121,9 @@ experiments.speed_reader_description:
 experiments.voice_briefing_title:
   en: Voice briefing
 experiments.voice_briefing_description:
-  en: Landing on a task whose latest reply is long speaks a ~45-second summary aloud — what the agent did, then any decision or action it needs from you. Runs on your configured inference provider with the models below.
+  en: Landing on a task whose latest reply is long speaks a ~45-second summary aloud — what the agent did, then any decision or action it needs from you.
 experiments.voice_briefing_caption:
-  en: The summary model writes the transcript and the voice model speaks it — both go through the selected inference provider unless the voice model is Piper, which runs offline. Credentials live under Inference providers on the Providers page.
+  en: The selected inference provider writes the transcript. Phonon speaks it on this device. Hosted voice models use the selected provider as well.
 experiments.voice_briefing_provider:
   en: Provider
 experiments.voice_briefing_needs_key:
@@ -1060,14 +1138,10 @@ experiments.voice_briefing_custom_model_placeholder:
   en: provider/model — e.g. openai/tts-1
 experiments.voice_briefing_tts:
   en: Voice model
-experiments.voice_briefing_piper_voice:
-  en: Piper voice
-experiments.voice_briefing_piper_speaker:
-  en: Speaker
-experiments.voice_briefing_piper_speaker_number:
-  en: "Speaker {number}"
-experiments.voice_briefing_piper_caption:
-  en: Piper runs offline — the voice model downloads once on first use, and Boss speech needs no credential at all.
+experiments.voice_briefing_phonon_voice:
+  en: Phonon voice
+experiments.voice_briefing_phonon_caption:
+  en: Phonon downloads its English model and selected voice on first use. Afterward, speech runs offline. Boss speech needs no provider credential.
 experiments.voice_briefing_instructions:
   en: Summary instructions
 experiments.voice_briefing_instructions_placeholder:
@@ -1156,6 +1230,10 @@ experiments.sandbox_title:
   en: Sandbox VM
 experiments.sandbox_description:
   en: Reveal the environment choice in the composer's access menu — run a task on this Mac or in an isolated Linux VM — and the Sandboxed badge on the session header. Applies to sessions started after turning it on.
+experiments.stable_runtime_title:
+  en: Keep Codex running during daemon restarts
+experiments.stable_runtime_description:
+  en: Start new local Codex tasks in a separate process. Tasks using Computer Use, MCP, a VM or unsupported settings keep their usual behavior. Turning this off leaves existing tasks running.
 experiments.wireframes_title:
   en: Wireframes
 experiments.wireframes_description:
@@ -1176,6 +1254,8 @@ status_markers.complete:
   en: Complete
 status_markers.answered:
   en: Answered
+status_markers.proposed:
+  en: Proposed
 status_markers.nothing_to_do:
   en: Nothing to do
 status_markers.pushed_back:
@@ -1192,8 +1272,6 @@ status_markers.action_needed:
   en: Help requested
 status_markers.aligned:
   en: Aligned
-status_markers.unverified:
-  en: Unverified
 status_markers.partial:
   en: Partial
 status_markers.needs_continuation:
@@ -1204,6 +1282,8 @@ status_markers.failed:
   en: Failed
 status_markers.errors_remain:
   en: Errors remain
+status_markers.bug_identified:
+  en: Bug identified
 status_markers.not_tested:
   en: Not tested
 status_markers.drifted:
@@ -1345,7 +1425,7 @@ routing.feature_paste_classification:
 routing.feature_evaluate_description:
   en: Calls logged without a feature tag
 routing.feature_turn_status_description:
-  en: Scores each settled turn's ending and flags issues like unverified work or drift
+  en: Scores how each turn ended and flags issues such as unresolved errors or drift
 routing.feature_route_description:
   en: Classifies a new task's first prompt into a routing class
 routing.feature_route_effort_description:
@@ -1412,10 +1492,14 @@ jev.auto_routing_default:
   en: Force as default model
 jev.auto_routing_disabled:
   en: Disabled
+jev.title_rewrites_title:
+  en: Automatic title rewrites
+jev.title_rewrites_description:
+  en: Let Jev review automatic task titles after completed turns and request clearer titles when needed. Custom titles are preserved. Provider title updates work independently of this setting.
 jev.status_markers_title:
   en: Turn status markers
 jev.status_markers_description:
-  en: When an assistant turn ends, the evaluation model scores it against a fixed marker set — complete, awaiting input, unverified, partial, blocked, failed, drifted — and markers that clear their threshold appear as chips under the response.
+  en: When an assistant turn ends, Jev evaluates the outcome. Status badges below the response can show whether work is complete, needs your help, or has unresolved errors.
 jev.suggested_actions_title:
   en: Suggested actions
 jev.suggested_actions_description:
@@ -1536,8 +1620,10 @@ daemon.restart:
   en: Restart daemon
 daemon.restart_pending:
   en: Restarting…
-daemon.degraded_banner:
-  en: The daemon is alive but not answering — Goddard keeps trying to reach it, so running tasks are left alone.
+daemon.unreachable_notice:
+  en: Can’t reach the daemon. Retrying…
+daemon.degraded_notice:
+  en: Daemon isn’t responding. Retrying…
 daemon.restart_confirm_title:
   en: Restart the daemon?
 daemon.restart_confirm_body:
@@ -1634,6 +1720,8 @@ daemon.remote_unreachable:
   en: That host is not connected
 sidebar.offline:
   en: Offline
+sidebar.land_rebase_conflict:
+  en: Landing stopped on rebase conflicts
 sidebar.needs_auth:
   en: Password required
 daemon.restart_failed:
@@ -1774,6 +1862,34 @@ settings.markdown_files_preview:
   en: Rendered preview
 settings.markdown_files_source:
   en: Source
+settings.sidebar_day_start:
+  en: Day starts at
+settings.sidebar_day_start_description:
+  en: Local time when Today and Yesterday roll over in the sidebar. A later start keeps late-night work together.
+settings.sidebar_day_start_midnight:
+  en: Midnight
+settings.sidebar_day_start_am:
+  en: "%{hour} AM"
+settings.sidebar_group_related_tasks:
+  en: Group related tasks
+settings.sidebar_group_related_tasks_description:
+  en: Keep tasks together in the sidebar when one agent creates another task.
+settings.sidebar_show_landed:
+  en: Show Landed group
+settings.sidebar_show_landed_description:
+  en: Group landed tasks in the sidebar and show the most recently updated or landed first.
+settings.task_read_delay:
+  en: Mark tasks as read after
+settings.task_read_delay_description:
+  en: Keep a task unread until you view it for this long or send a message.
+settings.task_read_delay_immediate:
+  en: Immediately
+settings.task_read_delay_short:
+  en: Short (1.5 seconds)
+settings.task_read_delay_long:
+  en: Long (3 seconds)
+settings.task_read_delay_seconds:
+  en: "%{count} seconds"
 settings.dormant_after:
   en: Dormant after
 settings.dormant_after_description:
@@ -1844,6 +1960,10 @@ settings.three_finger_swipe_navigation:
   en: Three-finger swipe navigation
 settings.three_finger_swipe_navigation_description:
   en: Swipe left or right with three fingers on the trackpad to move between tasks. Requires "Swipe between full-screen apps" to use four fingers in System Settings → Trackpad.
+settings.shortcut_selects_no_project:
+  en: Select No project with a shortcut
+settings.shortcut_selects_no_project_description:
+  en: Press %{keys} on the New Task page to select No project immediately. While the project switcher is open, the shortcut cycles backward.
 settings.sidebar_shortcut_tags:
   en: Sidebar shortcut tags
 settings.sidebar_shortcut_tags_description:
@@ -1856,10 +1976,26 @@ settings.composer_enter_steers:
   en: Enter steers the running turn
 settings.composer_enter_steers_description:
   en: In the composer, Enter steers the draft into the running turn and %{modifier}Enter queues it. Shift+Enter still inserts a line break
+settings.composer_paste_submit:
+  en: Send and navigate on paste
+settings.composer_paste_submit_description:
+  en: When pasted text ends with a trigger, send the draft without the trigger and run %{action}
+settings.composer_paste_submit_word:
+  en: Paste trigger words
+settings.composer_paste_submit_word_description:
+  en: Enter words or phrases separated by commas. Leave blank to pause the shortcut
+settings.transcript_prompt_position:
+  en: Sent prompt position
+settings.transcript_prompt_position_description:
+  en: Start at top reserves a screen for each new turn. Compact places the prompt above the composer and follows new activity immediately. Applies when you next send a prompt
+settings.transcript_prompt_position_top:
+  en: Start at top
+settings.transcript_prompt_position_compact:
+  en: Compact
 settings.transcript_keep_scroll_on_send:
   en: Keep scroll position when sending
 settings.transcript_keep_scroll_on_send_description:
-  en: Sending a prompt leaves the transcript where you scrolled it instead of jumping to the new message; scroll back to the bottom to follow the reply
+  en: Sending a prompt preserves your position while reading earlier turns and follows the new message when you are viewing the latest turn
 settings.composer_dictation:
   en: Composer dictation
 settings.composer_dictation_description:
@@ -2006,8 +2142,6 @@ a11y.pasted_text:
   en: Pasted text
 a11y.latest_voicepad_recording:
   en: Latest VoicePad recording
-a11y.draft_edit:
-  en: Draft text
 
 common.checking:
   en: Checking…
@@ -2028,6 +2162,10 @@ common.retry:
 common.creating:
   en: Creating…
 
+settings.recent_transcript_limit:
+  en: Keep recent task transcripts in memory
+settings.recent_transcript_limit_description:
+  en: "Reopen recent tasks faster and keep their running transcripts updated. Includes the current task; 0 disables recent-task retention. Higher values use more memory."
 settings.local_by_default:
   en: Local by default
 settings.local_by_default_description:
@@ -2282,6 +2420,14 @@ archive.confirm_description_busy:
   en: A turn is still in progress. Archiving stops it; unarchiving restores the task.
 archive.confirm_description_busy_worktree:
   en: A turn is still in progress and its checkout has work in progress. Archiving stops the turn, snapshots the checkout, and removes the worktree; unarchiving restores it.
+archive.clean_and_archive:
+  en: Clean worktree & archive
+archive.agent_clean_and_archive:
+  en: Ask agent to clean up & archive
+archive.clean_warning:
+  en: "Clean worktree & archive discards uncommitted changes. Unarchiving restores only committed work."
+archive.clean_failed:
+  en: Could not clean the archived worktree; its files were left on disk.
 archive.uncommitted:
   en: "%{count} uncommitted files"
 archive.unpushed:
@@ -2301,11 +2447,21 @@ dormant.confirm_description_busy_worktree:
 reclaim.title:
   en: Reclaim disk space
 reclaim.description:
-  en: Idle tasks keep their own copies of dependencies and build outputs. Deleting them frees disk space — they regenerate on the next install or build. Source changes and the tasks themselves stay untouched.
+  en: Idle tasks may keep dependencies, build outputs, and scratch files. Deleting them frees disk space. Source changes and the tasks themselves stay untouched.
 reclaim.scanning:
-  en: Scanning worktrees…
+  en: Scanning tasks…
+reclaim.scan_progress:
+  en: "Scanned %{done} of %{total} tasks"
+reclaim.scan_current:
+  en: "Scanning %{title}…"
+reclaim.scan_failures:
+  en: "%{count} tasks could not be fully scanned. Results may be incomplete."
+reclaim.incomplete:
+  en: No results available from completed scans.
+reclaim.retry:
+  en: Rescan tasks
 reclaim.empty:
-  en: No idle worktrees hold regenerable outputs.
+  en: No idle tasks hold reclaimable outputs or scratch space.
 reclaim.confirm:
   en: "Reclaim %{size}"
 reclaim.confirm_generic:
@@ -2357,12 +2513,20 @@ sidebar.ordering_last_created:
   en: Last created
 sidebar.show_more:
   en: Show more
+sidebar.show_one_older_task:
+  en: See 1 older task
+sidebar.show_older_tasks:
+  en: See %{count} older tasks
 sidebar.show_dormant:
   en: Show dormant
 sidebar.pinned:
   en: Pinned
+sidebar.rushed:
+  en: Rushed
 sidebar.terminals:
   en: Terminals
+sidebar.landed:
+  en: Landed
 sidebar.dormant:
   en: Dormant
 sidebar.chats:
@@ -2373,12 +2537,14 @@ sidebar.recent_deliverables:
   en: Deliverables
 sidebar.deliverables_view_all:
   en: View all deliverables
+sidebar.group_option_peek:
+  en: Hold Option for this group — hover to arm, click or Enter to pin
 sidebar.yesterday:
   en: Yesterday
-sidebar.this_week:
-  en: This Week
-sidebar.this_month:
-  en: This Month
+sidebar.last_7_days:
+  en: Last 7 days
+sidebar.last_30_days:
+  en: Last 30 days
 sidebar.this_year:
   en: This Year
 sidebar.more:
@@ -3329,6 +3495,10 @@ models.auto_hint:
   en: select the best provider
 models.auto_routed:
   en: "Auto (Jev) · %{model}"
+models.auto_fallback:
+  en: "%{model} · Fallback"
+models.auto_unavailable:
+  en: Auto routing is unavailable. Open Jev settings using the gear to configure it.
 models.auto_missing_credential:
   en: The selected Jev evaluation provider has no credential — routing falls back to the last used provider. Add one under Inference providers.
 models.favorite_hint:
@@ -3531,6 +3701,8 @@ commands.compact_description:
   en: Compact the conversation context
 commands.clear_description:
   en: Start a fresh Boss chat and remove its retired sessions
+commands.clear_counsel_description:
+  en: Start a fresh Counsel chat and remove the previous conversation
 commands.incognito_description:
   en: Start a temporary chat — in memory only, outside project memory
 commands.incognito_no_draft:
@@ -3628,6 +3800,12 @@ composer.prompt_placeholder:
   en: Ask Goddard to build something…
 composer.attach_daemon:
   en: Attach a file or folder from the daemon host
+composer.attach:
+  en: Attach files or a folder
+composer.attach_files:
+  en: Attach files…
+composer.attach_folder:
+  en: Attach folder…
 composer.attach_daemon_title:
   en: Attach from daemon host
 composer.stop:
@@ -3636,6 +3814,8 @@ composer.stop_confirm:
   en: Press Escape again to stop
 composer.steer_current:
   en: Steer current turn
+composer.send_queued:
+  en: Send queued prompt
 composer.continue:
   en: Continue
 composer.continue_queued:
@@ -3760,20 +3940,78 @@ suggestions.automatic_actions_title:
   en: Automatic suggested actions
 suggestions.automatic_action_description:
   en: Opt in to run this suggestion automatically when Jev reaches the required probability (80% minimum).
-suggestions.action_description:
-  en: Jev may offer this as the next step after a turn settles.
+suggestions.actions_description:
+  en: "Choose which next steps appear above the composer. Jev uses turn results and recent actions; Pull changes uses Git state. Suggestions wait for your click unless enabled under Automation. These switches also control status-based prompts."
+suggestions.actions_enabled_count:
+  en: "%{enabled} of %{total} actions enabled"
+suggestions.action_on:
+  en: "On"
+suggestions.action_off:
+  en: "Off"
+suggestions.action_disabled:
+  en: "Off — not suggested. When enabled: %{description}"
+suggestions.action_run_tests:
+  en: "After files change, Jev considers whether to suggest tests. Also offered when a turn names a relevant check the assistant can run."
+suggestions.action_fix_errors:
+  en: "After a command or tool fails, Jev considers whether to suggest a fix. Also offered when the assistant can work on an unresolved error."
+suggestions.action_fix_bug:
+  en: "When an enabled turn status marker identifies an unfixed bug, ask the assistant to fix it."
+suggestions.action_commit_changes:
+  en: "After files change, Jev considers whether to ask the agent to commit the work."
+suggestions.action_add_tests:
+  en: "After files change, Jev considers whether the next step is to ask the agent for tests."
+suggestions.action_review_changes:
+  en: "After files change, Jev considers whether to ask the agent to review the work."
+suggestions.action_open_pr:
+  en: "After files change and a PR can be opened, Jev considers whether to ask the agent to push and open one."
+suggestions.action_you_decide:
+  en: "Shown when Jev’s status verdict indicates a decision or input is needed. Asks the agent to choose how to proceed. Requires status markers to be enabled."
+suggestions.action_implement_plan:
+  en: "In a planning phase, Jev considers whether the plan is ready for the agent to implement."
+suggestions.action_diagnose:
+  en: "Shown when Jev’s status verdict indicates failure or a blocker. Asks the agent to investigate the cause. Requires status markers to be enabled."
+suggestions.action_whats_next:
+  en: "After a turn ends, Jev considers whether to ask the agent what to do next."
+suggestions.action_address_review:
+  en: "When a PR notification arrives, Jev weighs the review state and your recent actions before suggesting a follow-up."
+suggestions.action_fix_ci:
+  en: "When a PR check notification arrives, Jev weighs the check status and your recent actions before suggesting a fix."
+suggestions.action_commit:
+  en: "After files change, Jev considers whether opening the Git commit dialog is the likely next step."
+suggestions.action_push:
+  en: "After files change, Jev considers whether pushing the work to its remote is the likely next step."
+suggestions.action_sync:
+  en: "Offered for a clean branch strictly behind its last fetched upstream, with no Git operation running. Pulls with fast-forward only after you click; never runs automatically."
+suggestions.action_land:
+  en: "In a worktree task, Jev considers whether landing its commits onto the base branch is the likely next step."
 suggestions.edit_prompt:
   en: Edit
 suggestions.reset_prompt:
   en: Reset
 suggestions.prompt_text:
-  en: Suggested prompt text
+  en: Prompt
 suggestions.prompt_editor_description:
-  en: Clicking the suggestion sends this text.
+  en: Customize this suggestion. Existing eligibility rules still apply.
+suggestions.label:
+  en: Label
+suggestions.label_help:
+  en: Text shown above the composer when this prompt is suggested.
+suggestions.prompt_help:
+  en: Text sent to the agent when you choose this suggestion.
+suggestions.condition:
+  en: Condition
+suggestions.condition_help:
+  en: Instructions Jev uses to judge whether suggesting this prompt is appropriate.
+suggestions.workflow_condition_help:
+  en: This suggestion is controlled by its workflow. Its condition is informational and is not evaluated by Jev.
+suggestions.fields_invalid:
+  en: Enter a label of 1–96 characters and a condition of 1–2,000 characters.
 suggestions.prompt_invalid:
   en: Enter a prompt of at most 2,000 characters.
 suggestions.prompt_duplicate:
   en: Another suggested action already sends this prompt.
+suggestions.do_that:
+  en: Do that
 suggestions.proceed:
   en: Yes, proceed.
 suggestions.make_it_happen:
@@ -3783,13 +4021,19 @@ suggestions.add_details:
 suggestions.choose_manually:
   en: Choose an option
 suggestions.keep_going:
-  en: Keep going
+  en: Continue
 suggestions.done:
   en: Done — continue.
+suggestions.run_named_check:
+  en: "Run %{check}"
+suggestions.named_check_to_run:
+  en: "Run this specific check: `%{check}`"
 suggestions.run_tests:
   en: Run the tests
 suggestions.fix_errors:
   en: Fix the remaining errors
+suggestions.fix_bug:
+  en: Fix the bug
 suggestions.commit_changes:
   en: Commit these changes
 suggestions.add_tests:
@@ -3818,8 +4062,12 @@ suggestions.push_changes:
   en: Push changes
 suggestions.archive:
   en: Archive
+suggestions.archive_after_push:
+  en: Archive after push
+suggestions.cancel_queued_archive:
+  en: Archive queued · Cancel
 suggestions.sync:
-  en: Sync
+  en: Pull changes
 suggestions.land:
   en: Land
 suggestions.you_decide:
@@ -3887,6 +4135,10 @@ terminal.minimize:
   en: Minimize to floating terminal
 terminal.split:
   en: Split terminal
+terminal.split_right:
+  en: Split terminal right
+terminal.split_down:
+  en: Split terminal down
 terminal.split_at_max:
   en: "At most %{max} panes"
 
@@ -3930,6 +4182,8 @@ session.agent_stopped_reason:
 session.daemon_restarted_resuming:
   en: The Goddard daemon restarted — resuming the interrupted turn
 
+session.refreshing_codex_history:
+  en: Refreshing Codex history…
 errors.open_session:
   en: "Could not open that session: %{error}"
 errors.voice_briefing:
@@ -3950,8 +4204,6 @@ errors.capture_pre_turn_checkpoint:
   en: "Could not capture the pre-turn checkpoint: %{error}"
 errors.capture_turn_checkpoint:
   en: "Could not capture the turn checkpoint: %{error}"
-errors.save_local_state:
-  en: "Could not save local state: %{error}"
 errors.task_project_not_found:
   en: The task's project could not be found
 errors.task_link_unknown:
@@ -4004,14 +4256,21 @@ errors.task_not_loaded:
   en: This task is not loaded
 errors.task_already_forking:
   en: This task is already being forked
+errors.task_changed_during_prompt:
+  en: The task changed while preparing this prompt. Retry after its current changes finish.
 errors.task_already_rewinding:
   en: This task is already being rewound
 errors.no_live_runtime:
   en: This task has no live runtime
 errors.unexpected_daemon_response:
   en: "Expected %{expected}, received %{actual} from the daemon"
+errors.task_changes_retrying:
+  en: Could not save task changes; retrying.
+
 errors.daemon_disconnected:
   en: Goddard daemon is disconnected
+errors.runtime_request_queue_full:
+  en: The runtime request queue is full. Try again shortly.
 errors.remote_connect:
   en: "Could not connect to %{name}: %{error}"
 errors.path_outside_workspace:
@@ -4034,6 +4293,8 @@ errors.store_pasted_text:
   en: "Could not attach the pasted text: %{error}"
 errors.create_worktree:
   en: "Could not create the worktree: %{error}"
+errors.send_workspace_preparation:
+  en: "Your message was kept but couldn’t be sent. Workspace setup failed (%{error})."
 errors.move_to_worktree:
   en: "Could not move the task to a worktree: %{error}"
 errors.prepared_runtime_unavailable:
@@ -4347,6 +4608,8 @@ background.description:
   en: Inspect agent-started processes and subagents
 background.processes:
   en: Background processes
+background.exited_processes:
+  en: Exited processes
 background.agents:
   en: Subagents
 background.process:
@@ -4626,6 +4889,10 @@ git_panel.title:
   en: Git
 git_panel.sync_changes:
   en: Sync changes
+git_panel.pulling:
+  en: Pulling changes…
+git_panel.pulled:
+  en: Changes pulled
 git_panel.syncing_rebase:
   en: Rebasing…
 git_panel.syncing_merge:
@@ -4646,6 +4913,28 @@ git_panel.unstage:
   en: Unstage
 git_panel.commits:
   en: Commits
+git_panel.clean:
+  en: "Working tree clean"
+git_panel.resize_history:
+  en: "Double-click or press Enter to maximize or restore history"
+git_panel.file_history:
+  en: "Show File History"
+git_panel.search_commits:
+  en: Search commits
+git_panel.clear_search:
+  en: Clear commit search
+git_panel.search_default_base:
+  en: Default base
+git_panel.search_all_refs:
+  en: All branches and tags
+git_panel.searching_commits:
+  en: Searching commits…
+git_panel.search_failed:
+  en: Commit search failed
+git_panel.no_matching_commits:
+  en: No matching commits
+git_panel.search_more:
+  en: Load more matches
 git_panel.no_commits:
   en: No commits yet
 git_panel.up_to_date:
@@ -4717,9 +5006,9 @@ git_panel.already_landed_commit_prompt:
 git_panel.land_conflict_description:
   en: Landing onto %{base} stopped midway — the conflicts are still in the working tree.
 git_panel.resolve_land_rebase_prompt:
-  en: "The rebase of this worktree onto `%{base}` stopped on conflicts. Resolve the conflicts in the working tree and run `git rebase --continue` until the rebase completes. Then land the result by fast-forwarding `%{base}` to this HEAD: use `git worktree list` to find where `%{base}` is checked out and run `git -C <path> merge --ff-only HEAD` there — or `git branch -f %{base} HEAD` when it is not checked out anywhere. Do not switch branches in that other checkout."
+  en: "The rebase of this worktree onto `%{base}` stopped on conflicts. Resolve the conflicts in the working tree and run `git rebase --continue` until the rebase completes. Then run `goddard-agent land` to finish landing onto `%{base}`. If this landing stops on another conflict, resolve it in this worktree and retry the command. If the command is unavailable, ask the user to retry /land. This instruction applies only to the current landing attempt. Wait for an explicit request before automatically landing any future conflict resolution or commit."
 git_panel.resolve_land_merge_prompt:
-  en: "The merge of `%{base}` into this worktree stopped on conflicts. Resolve the conflicts in the working tree and complete the merge. Then land the result by fast-forwarding `%{base}` to this HEAD: use `git worktree list` to find where `%{base}` is checked out and run `git -C <path> merge --ff-only HEAD` there — or `git branch -f %{base} HEAD` when it is not checked out anywhere. Do not switch branches in that other checkout."
+  en: "The merge of `%{base}` into this worktree stopped on conflicts. Resolve the conflicts in the working tree and complete the merge. Then run `goddard-agent land --merge` to finish landing onto `%{base}`. If this landing stops on another conflict, resolve it in this worktree and retry the command. If the command is unavailable, ask the user to retry /land. This instruction applies only to the current landing attempt. Wait for an explicit request before automatically landing any future conflict resolution or commit."
 git_panel.auto_resolving_in_chat:
   en: "Landing onto %{base} stopped on conflicts — resolving in the task's chat"
 git_panel.rebasing:
@@ -4818,6 +5107,8 @@ find.bad_pattern:
   en: Bad pattern
 find.no_results:
   en: No results
+find.searching:
+  en: Searching…
 find.result_count:
   en: "%{current} of %{total}"
 find.match_case:
@@ -4850,6 +5141,16 @@ common.dismiss_notification:
 common.reveal_in_finder:
   en: Show in File Manager
 
+attachments.crop:
+  en: Crop
+attachments.apply_crop:
+  en: Apply
+attachments.crop_failed:
+  en: Could not crop image
+attachments.crop_keys:
+  en: Arrows move · Shift + arrows resize · Hold Shift while dragging to lock ratio
+attachments.saving_crop:
+  en: Saving…
 attachments.close_preview:
   en: Close image preview
 attachments.open_preview:
@@ -4861,14 +5162,30 @@ attachments.preview_unavailable:
 common.copy_named:
   en: Copy %{name}
 
+transcript.navigation_load_failed:
+  en: Could not load that turn. Select it to try again.
+transcript.jump_to_end_failed:
+  en: Could not load the latest messages. Select Jump to End to try again.
+transcript.history_loading:
+  en: Loading earlier messages…
+transcript.history_retry:
+  en: Retry loading earlier messages
+transcript.future_loading:
+  en: Loading newer messages…
 transcript.worked:
   en: Worked
+transcript.rewind_completed:
+  en: Rewind completed.
 transcript.worked_for:
   en: Worked for %{duration}
 transcript.you_stopped_after:
   en: You stopped after %{duration}
 transcript.interrupted_after:
   en: Interrupted after %{duration}
+transcript.sending_prompt:
+  en: Sending prompt…
+transcript.employee_prompt_unconfirmed:
+  en: Delivery could not be confirmed. Check the transcript before sending again.
 transcript.working_for:
   en: Working for %{duration}
 transcript.checking_changes:
@@ -5405,6 +5722,10 @@ shortcuts.submit:
   en: Submit
 shortcuts.newline:
   en: Insert Newline
+shortcuts.indent_bullet:
+  en: Indent Bullet
+shortcuts.outdent_bullet:
+  en: Outdent Bullet
 shortcuts.steer:
   en: Steer the Running Turn
 shortcuts.clear_field:
@@ -5596,6 +5917,12 @@ friends.your_code:
   en: Your friend code
 friends.code_hint:
   en: Share this code with someone running Goddard. Once they add you and you accept, either of you can send files.
+friends.actions:
+  en: Friend actions
+friends.edit_profile:
+  en: Edit name
+friends.copy_code:
+  en: Copy my code
 friends.add_friend:
   en: Add a friend
 friends.add_hint:
@@ -6216,6 +6543,10 @@ keyboard_options.fast:
   en: Fast
 keyboard_options.keyboard_hint:
   en: ↑ ↓ Move · Enter Select · Esc Close
+settings.prefer_starred_when_nothing_unread:
+  en: Prefer starred projects when nothing is unread
+settings.prefer_starred_when_nothing_unread_description:
+  en: "When no unread completions remain, %{action} visits idle tasks in starred projects before other idle tasks. Turn off to follow sidebar order across all projects."
 settings.starred_idle_before_unseen:
   en: Starred tasks first when jumping
 settings.starred_idle_before_unseen_description:
@@ -6467,8 +6798,40 @@ boss.goals_needs_attention:
   en: "%{count} needs attention"
 boss.goals_updated_ago:
   en: "%{ago} ago"
+boss.commits:
+  en: Commits
+boss.commits_search:
+  en: Search commit subjects
+boss.commits_loading:
+  en: Loading commits…
+boss.commits_empty:
+  en: No employee commits were submitted in the last 30 days.
+boss.commits_no_matches:
+  en: No commits match your filters in the last 30 days.
+boss.commits_unavailable:
+  en: Submitted commits from some projects are unavailable.
+boss.commits_source_task:
+  en: Go to Source Task
+boss.commits_open_in_browser:
+  en: Open Commit in Browser
+boss.handoff_all_tasks:
+  en: All tasks
+boss.handoff_filter:
+  en: Needs handoff
+boss.handoff_filter_count:
+  en: Needs handoff (%{count})
+boss.handoff_unverified:
+  en: Couldn’t verify
+boss.handoff_loading:
+  en: Checking employee work…
+boss.handoff_unavailable:
+  en: Couldn’t check employee work. Check the host connection.
+boss.handoff_empty:
+  en: No tasks need handoff
+boss.handoff_no_matches:
+  en: No matching tasks need handoff
 boss.goals_search:
-  en: Search outcome titles…
+  en: Search tasks…
 boss.goals_no_matches:
   en: No matching tasks
 boss.goals_no_matches_body:
@@ -6704,6 +7067,10 @@ deliverable.restore_many:
   en: "Restore %{count} deliverables"
 deliverable.archive_many:
   en: "Archive %{count} deliverables"
+deliverable.archived:
+  en: Deliverable archived.
+deliverable.archived_many:
+  en: "%{count} deliverables archived."
 deliverable.dismiss_many:
   en: "Remove %{count} deliverables"
 deliverable.pinned:
@@ -7321,3 +7688,527 @@ duo.open:
   en: 'Open Duo'
 duo.description:
   en: 'Global assistant: configure the shortcut, local Phonon voice, and speaking speed.'
+qa.start_action:
+  en: Start QA Session…
+qa.edit_action:
+  en: Edit QA Setup…
+qa.choose_project:
+  en: Choose a project for QA…
+qa.dev_command:
+  en: Dev server command
+qa.install_command:
+  en: Install command
+qa.install_optional:
+  en: Install command (optional)
+qa.branch:
+  en: QA branch
+qa.required:
+  en: Enter a dev server command and a QA branch.
+qa.preparing:
+  en: Preparing QA…
+qa.window_title:
+  en: Goddard — QA
+qa.server:
+  en: QA dev server
+qa.setup:
+  en: QA setup
+qa.start:
+  en: Start QA
+qa.wait_agent:
+  en: Wait for the agent to finish before discarding this QA checkout.
+qa.discarded:
+  en: QA review ended. The conversation is retained.
+qa.next:
+  en: Review next commit
+qa.pushing:
+  en: Working…
+qa.approve:
+  en: Approve & push to %{branch}
+qa.restart_server:
+  en: Restart server
+qa.discard:
+  en: Discard
+
+qa.promoted:
+  en: "Approved and pushed to %{branch}."
+
+qa.command_running:
+  en: "Install / server command running"
+qa.command_exited:
+  en: "Exited (%{code})"
+qa.command_stopped:
+  en: Server stopped
+
+qa.actions:
+  en: More
+
+command_palette.transcript_search_failed:
+  en: Transcript search failed. Edit the query to retry.
+command_palette.transcript_search_incomplete:
+  en: Some hosts could not be searched. Edit the query to retry.
+
+settings.boss:
+  en: Boss
+settings.boss_keywords:
+  en: boss employees personas planning sessions avatar style sidebar groups grouping outcomes errands waiting search history
+boss.project_context_shortcut:
+  en: Attach project context with the New Task shortcut
+boss.project_context_shortcut_description:
+  en: In Boss chat, use the New Task shortcut to pick a project to attach to your next message.
+boss.project_context_picker_placeholder:
+  en: Choose a project to attach…
+boss.project_context_no_projects:
+  en: Add a project to attach it to a Boss message
+boss.employee_defaults:
+  en: Employee defaults
+boss.employee_requirements:
+  en: Require verified Auto and a separate daemon-managed Git worktree. Block incompatible launches. Turning this off lets future Actors inherit access and use local checkouts. Assistants always require Auto and read-only worktrees.
+boss.employee_blocked:
+  en: Blocked
+boss.employee_checking:
+  en: Checking access
+boss.employee_chats_in_panel:
+  en: Open employee chats in the right panel
+boss.employee_chats_in_panel_description:
+  en: Show employee chats next to their Boss. Turn off to open each chat separately in navigation history.
+boss.employee_groups:
+  en: Group employees in sidebar
+boss.employee_groups_description:
+  en: Group employees by purpose and queue status. Turn off for one list without group headers, with planning sessions first.
+boss.employee_search_description:
+  en: How far back Search employee chats looks, including archived chats. Off hides the command.
+boss.chains:
+  en: Chains
+boss.chains_empty:
+  en: No employee chains yet.
+boss.chain_select:
+  en: Select a chain to inspect it.
+boss.chain_untitled:
+  en: Employee chain
+boss.chain_gates:
+  en: Approval gates
+boss.chain_steps:
+  en: Steps
+boss.chain_current:
+  en: Current
+boss.chain_revision:
+  en: revision %{revision}
+boss.chain_gate_pending:
+  en: Awaiting your decision
+boss.chain_gate_approved:
+  en: Approved
+boss.chain_gate_rejected:
+  en: Rejected
+boss.chain_approve:
+  en: Approve
+boss.chain_reject:
+  en: Reject
+boss.chain_resume:
+  en: Resume
+boss.chain_pause:
+  en: Pause
+boss.chain_retry:
+  en: Retry
+boss.chain_cancel:
+  en: Cancel chain
+boss.chain_accept:
+  en: Accept handoff
+boss.chain_status_active:
+  en: Active
+boss.chain_status_paused:
+  en: Paused
+boss.chain_status_pausing:
+  en: Pausing
+boss.chain_status_cancelling:
+  en: Cancelling
+boss.chain_status_cancelled:
+  en: Cancelled
+boss.chain_status_completed:
+  en: Completed
+boss.chain_step_pending:
+  en: Pending
+boss.chain_step_active:
+  en: Active
+boss.chain_step_succeeded:
+  en: Succeeded
+boss.chain_step_failed:
+  en: Failed
+boss.chain_step_cancelled:
+  en: Cancelled
+
+terminal.actions:
+  en: Terminal actions
+terminal.move_pane_out:
+  en: Move Pane Out of Group
+terminal.unsplit_group:
+  en: Unsplit Group
+
+boss.message_current_employee:
+  en: Message current employee
+
+command_palette.search_worktrees:
+  en: Search worktrees…
+command_palette.worktree_task_placeholder:
+  en: Select a task…
+command_palette.main_checkout:
+  en: Main checkout
+command_palette.worktree_task_count:
+  en: "%{count} tasks"
+command_palette.new_task_in_worktree:
+  en: New task in this worktree…
+command_palette.show_archived_tasks:
+  en: Show archived tasks
+command_palette.hide_archived_tasks:
+  en: Hide archived tasks
+command_palette.archived_task:
+  en: Archived
+command_palette.idle_task:
+  en: Idle
+command_palette.worktree_change_project:
+  en: Change project…
+
+sidebar.changes_still_saving:
+  en: Still saving…
+sidebar.changes_show_details:
+  en: Details
+sidebar.changes_hide_details:
+  en: Hide details
+sidebar.changes_syncing:
+  en: Syncing %{count} sidebar changes
+sidebar.changes_blocked:
+  en: '%{count} sidebar changes need attention'
+sidebar.changes_not_saved:
+  en: Sidebar changes aren't saved
+sidebar.changes_detail:
+  en: Your choices appear immediately and synchronize in the background.
+sidebar.changes_retry:
+  en: Apply my changes
+sidebar.changes_undo:
+  en: Undo archive
+sidebar.changes_adopt:
+  en: Use daemon state
+sidebar.archive_inspection_offline:
+  en: Archive needs a connection to inspect the workspace.
+sidebar.archive_inspection_failed:
+  en: Archive safety check failed. Retry from sidebar changes.
+sidebar.archive_undo_detail:
+  en: Undo restores archived items. It does not restart stopped turns or recover removed side chats.
+sidebar.changes_local_host:
+  en: This computer
+sidebar.changes_removed_host:
+  en: Removed host
+
+session.workspace_recovery_needed:
+  en: This task's workspace needs to be recovered. Your prompt has been kept.
+session.recover_workspace:
+  en: Recover workspace…
+session.workspace_recovery_detail:
+  en: Choose the existing checkout to keep all its files, or restore a workspace from this task's latest saved snapshot. Restoration cannot recover changes made after that snapshot. Pending prompts are kept until you continue.
+session.locate_worktree:
+  en: Choose existing worktree…
+session.restore_task_workspace:
+  en: Restore saved workspace
+session.more_recovery_worktrees:
+  en: More worktrees…
+session.workspace_recovered:
+  en: Workspace recovered. You can send your prompt again.
+session.workspace_recovery_failed:
+  en: "Workspace recovery failed: %{error}"
+
+command_palette.search_commits:
+  en: "Git: Search Commits…"
+command_palette.copy_branch_name:
+  en: "Git: Copy Branch Name"
+command_palette.copy_commit_link:
+  en: "Git: Copy Commit Link"
+command_palette.file_history:
+  en: "Git: Show File History"
+command_palette.git_commit:
+  en: "Git: Commit…"
+command_palette.git_push:
+  en: "Git: Push"
+command_palette.git_pull:
+  en: "Git: Pull"
+command_palette.git_pull_rebase:
+  en: "Git: Pull with Rebase"
+
+terminal.go_to_primary_checkout:
+  en: "Terminal: Go to primary .git checkout root"
+terminal.copy_scrollback:
+  en: "Terminal: Copy scrollback"
+terminal.go_to_previous_worktree:
+  en: "Terminal: Go to previous worktree"
+terminal.go_to_default_checkout:
+  en: "Terminal: Go to default branch checkout"
+
+command_palette.sync_to_host:
+  en: Sync to remote host...
+command_palette.sync_to_friend:
+  en: Sync to friend...
+command_palette.sync_host_placeholder:
+  en: Choose a remote host…
+command_palette.sync_friend_pending:
+  en: Sync pairing requested. Your friend can enable it in Friends → Shared with you.
+command_palette.sync_source_offline:
+  en: The source project's host is offline.
+command_palette.sync_host_offline:
+  en: The remote host is offline.
+command_palette.sync_running:
+  en: Pushing to origin, then pulling on the remote host…
+command_palette.sync_complete:
+  en: Project synced to remote host.
+command_palette.sync_failed:
+  en: "Project sync failed: %{error}"
+
+git_panel.land_requesting:
+  en: Requesting landing…
+git_panel.land_queued_next:
+  en: Queued · next
+git_panel.land_queued_position:
+  en: 'Queued · #%{position}'
+git_panel.land_cancel_queued:
+  en: Cancel queued landing
+git_panel.land_canceling:
+  en: Canceling queued landing…
+git_panel.land_canceled:
+  en: Landing canceled
+git_panel.land_status_unavailable:
+  en: Landing status unavailable
+git_panel.land_refresh_status:
+  en: Refresh status
+git_panel.land_queue:
+  en: Landing queue
+git_panel.land_queue_submit:
+  en: Employee submission
+git_panel.land_result_unknown:
+  en: Landing result expired or daemon restarted; inspect the worktree before retrying.
+
+git_panel.land_queue_more:
+  en: '%{count} more queued'
+
+
+rush.toggle:
+  en: Rush this
+rush.enabled:
+  en: Rush mode enabled
+rush.dismiss:
+  en: Dismiss
+rush.tooltip:
+  en: Enable fast service where available, briefly interrupting active work to apply it, and bring this task forward when it needs you or finishes a turn. Rush lasts until switched off or this window closes. Turning it off keeps your service tier.
+
+command_palette.rush_current_task:
+  en: Rush current task
+command_palette.stop_rushing_current_task:
+  en: Stop rushing current task
+
+command_palette.unarchive:
+  en: Unarchive...
+command_palette.unarchive_placeholder:
+  en: Search archived chats to restore…
+
+transcript.possible_compaction:
+  en: Waiting · provider may be compacting
+usage.likely_compaction:
+  en: Context likely compacted — an unusually long wait was followed by a large drop in context usage.
+usage.possible_compaction:
+  en: Context is nearly full and the provider is taking unusually long to respond. It may be compacting.
+
+counsel.title:
+  en: "Counsel"
+
+counsel.subtitle:
+  en: "Counsel"
+
+counsel.command_description:
+  en: "Open Counsel to discuss what to do next"
+
+counsel.recommendation:
+  en: "Recommendation"
+
+counsel.review:
+  en: "Review"
+
+counsel.collapse:
+  en: "Collapse"
+
+counsel.show_details:
+  en: "Show details"
+
+counsel.more:
+  en: "More"
+
+counsel.saved_later:
+  en: "Saved for later"
+
+counsel.dismissed:
+  en: "Dismissed"
+
+counsel.approved:
+  en: "Approved · Awaiting delivery"
+
+counsel.awaiting_delivery:
+  en: "Counsel will send the approved message to Boss."
+
+counsel.delivery_pending:
+  en: "Sending to Boss"
+
+counsel.delivery_failed:
+  en: "Delivery failed"
+
+counsel.approval_saved:
+  en: "Your approval is saved for this message."
+
+counsel.retry:
+  en: "Ask Counsel to retry"
+
+counsel.retry_prompt:
+  en: "Retry delivery of the approved recommendation to Boss with `goddard-agent boss counsel send %{id} --revision %{revision}`. Use the saved approval for this exact instruction."
+
+counsel.sent:
+  en: "Sent to Boss"
+
+counsel.completed:
+  en: "Completed"
+
+counsel.approve:
+  en: "Approve for Boss"
+
+counsel.later:
+  en: "Save for later"
+
+counsel.dismiss:
+  en: "Dismiss"
+
+counsel.revise:
+  en: "Request changes"
+
+counsel.revise_prompt:
+  en: "Revise the recommendation “%{title}” (ID %{id}). Use its ID as replaces when proposing the revision. My changes:"
+
+counsel.message_to_boss:
+  en: "Message to Boss"
+
+counsel.source:
+  en: "Source session"
+
+counsel.sources:
+  en: "Sources"
+
+counsel.open_boss:
+  en: "Open Boss"
+
+boss.intro_title:
+  en: Meet Boss
+boss.intro_description:
+  en: Give Boss a goal and say how you’ll know it’s done. Boss assigns work to AI employees and reports back.
+boss.intro_example:
+  en: “Fix the crash when opening Settings in the mobile app and show me how you verified the fix.”
+boss.intro_try:
+  en: Try asking
+boss.intro_start:
+  en: Start chatting
+counsel.intro_title:
+  en: Meet Counsel
+counsel.intro_description:
+  en: Counsel reviews your recent work and suggests what to do next. Approve a recommendation to send it to Boss.
+counsel.intro_example:
+  en: “Based on my recent work, what should I tackle next?”
+right_panel.resources:
+  en: Resources
+resources.native_builds:
+  en: Native builds
+resources.resident_devices:
+  en: Resident devices
+resources.desktop_input:
+  en: Desktop input
+resources.pending:
+  en: Pending reservations (%{count})
+resources.external:
+  en: Running outside Goddard
+resources.held_for:
+  en: Held for %{duration}
+resources.clear:
+  en: Clear lock…
+resources.confirm:
+  en: Clear the lock for %{purpose}?
+resources.confirm_detail:
+  en: "This stops the attached workload and releases its reservation for %{resources}. Capacity stays held while the workload or its devices are still running."
+resources.confirm_action:
+  en: Stop work and clear
+resources.loading:
+  en: Loading resources…
+resources.unavailable:
+  en: Resource status unavailable
+resources.stopping:
+  en: Stopping the workload…
+resources.cleared:
+  en: Lock cleared
+resources.handoff:
+  en: Lock cleared. %{purpose} now has a reservation.
+resources.still_held:
+  en: The reservation still holds capacity. Check whether its workload or device is still running.
+
+boss.assistant_role:
+  en: Assistant
+boss.actor_role:
+  en: Actor
+boss.answer_pending:
+  en: Answer pending
+boss.actor_in_progress:
+  en: In progress
+boss.answer_original_prompt:
+  en: View original question
+boss.answer_in_reply_to:
+  en: In reply to
+boss.outcome_completed_card:
+  en: Outcome completed
+boss.decision_card:
+  en: Boss decision
+boss.decision_blocker:
+  en: "Blocker · %{blocker}"
+boss.decision_instruction:
+  en: "Instruction sent · %{instruction}"
+transcript.mcp_unavailable:
+  en: "%{name} is unavailable"
+transcript.mcp_details:
+  en: View details
+transcript.mcp_open_sketch:
+  en: Open Sketch
+transcript.mcp_retry:
+  en: Retry
+transcript.mcp_connected:
+  en: "%{name} connected"
+friends.request_status:
+  en: Request status
+friends.confirm_status:
+  en: "Request a status update from %{name}?"
+friends.confirm_status_detail:
+  en: Their agent will summarize the last eight hours in projects they choose. The update will arrive as a new task if they share it.
+friends.status_requested:
+  en: Status requested. Your Friend may review it before sending.
+friends.update_settings:
+  en: Status updates
+friends.update_detail:
+  en: Requests use your Codex account to summarize task titles and recent assistant replies from selected projects over the last eight hours. Changing these settings discards pending updates.
+friends.update_off:
+  en: Off
+friends.update_review:
+  en: Review first
+friends.update_auto:
+  en: Automatic
+friends.update_selected:
+  en: "%{mode} (selected)"
+friends.update_choose:
+  en: Select at least one project.
+friends.confirm_auto:
+  en: "Send updates to %{name} without review?"
+friends.confirm_auto_detail:
+  en: Summaries may include sensitive details about work in the selected projects. Use Review first to check each update.
+friends.update_draft:
+  en: Status update for review
+friends.edit_update:
+  en: Edit
+friends.review_status:
+  en: A status update is ready for review in Settings → Friends.
+friends.preparing_status:
+  en: Preparing status update…

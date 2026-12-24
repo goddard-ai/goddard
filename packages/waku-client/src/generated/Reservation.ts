@@ -4,6 +4,10 @@ import type { ResourceSet } from "./ResourceSet";
 
 export type Reservation = { id: string, task: string, purpose: string, resources: ResourceSet, holder_pid: number, daemon_pid: number,
 /**
+ * Daemon-assigned turn scope for an agent acquisition.
+ */
+turn_id?: string | null,
+/**
  * When set, the surviving process that owns this reservation's
  * liveness instead of the transacting daemon — the runtime host for
  * runtime-owned sessions. `holder_pid` anchors that matched the old

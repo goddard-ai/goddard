@@ -43,50 +43,37 @@ pub(super) struct CloseDialogState {
 pub(super) struct BusyCloseCounts {
     /// Busy sessions on the app-spawned daemon — quitting kills it.
     local_sessions: usize,
-    /// Busy sessions on remote daemons — those outlive the app.
-    remote_sessions: usize,
     /// Terminals with a command still running — they die with the app.
     terminals: usize,
 }
 
 impl BusyCloseCounts {
     fn is_idle(self) -> bool {
-        self.local_sessions == 0 && self.remote_sessions == 0 && self.terminals == 0
+        self.local_sessions == 0 && self.terminals == 0
     }
 }
 
-/// Busy sessions the app owns, split by whose daemon runs them — friend
-/// watches are read-only views of a session on someone else's daemon, so
-/// a quit doesn't abandon them. Remote-host sessions run on a daemon the
-/// quit cannot touch; local ones die with the app-spawned daemon.
-pub(super) fn busy_owned_session_counts(
+/// Busy local sessions the app owns. Friend watches and remote-host sessions
+/// outlive this app, so neither belongs in the close warning.
+pub(super) fn busy_local_owned_session_count(
     sessions: &[AgentSession],
     is_watched: impl Fn(Uuid) -> bool,
     is_remote: impl Fn(Uuid) -> bool,
-) -> (usize, usize) {
-    let mut local = 0;
-    let mut remote = 0;
-    for session in sessions {
-        if !session.is_busy() || is_watched(session.id) {
-            continue;
-        }
-        if is_remote(session.id) {
-            remote += 1;
-        } else {
-            local += 1;
-        }
-    }
-    (local, remote)
+) -> usize {
+    sessions
+        .iter()
+        .filter(|session| session.is_busy() && !is_watched(session.id) && !is_remote(session.id))
+        .count()
 }
 
 impl Waku {
-    /// Live work the close confirmation warns about: busy sessions split
-    /// by owning daemon plus terminals with a command still running.
+    /// Live work the close confirmation warns about: busy local sessions
+    /// plus terminals with a command still running.
     fn busy_close_counts(&self, cx: &App) -> BusyCloseCounts {
-        let (local_sessions, remote_sessions) = busy_owned_session_counts(
+        let local_sessions = busy_local_owned_session_count(
             &self.state.sessions,
             |id| self.friend_sessions.contains_key(&id),
-            |id| self.daemons.is_remote_session(id),
+            |id| self.is_remote_session(id),
         );
         let terminals = self
             .right_panel_terminals
@@ -95,7 +82,6 @@ impl Waku {
             .count();
         BusyCloseCounts {
             local_sessions,
-            remote_sessions,
             terminals,
         }
     }
@@ -111,18 +97,31 @@ impl Waku {
         // back before asking.
         window.activate_window();
         let focus = self.open_close_dialog(CloseDialogIntent::Quit, window, cx);
-        window.focus(&focus, cx);
+        // The deferred dialog must draw before it can receive key actions.
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| window.focus(&focus, cx));
+        });
     }
 
     /// The last ⌘W step and the red close button share this gate: hiding
     /// the window while work runs gets the same confirmation quit does.
     pub(super) fn request_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.qa_window.is_some() {
+            self.stop_qa_server(cx);
+            self.capture_and_save_current_composer_draft(cx);
+            self.save();
+            window.remove_window();
+            return;
+        }
         if self.busy_close_counts(cx).is_idle() {
             crate::platform::hide_window(window);
             return;
         }
         let focus = self.open_close_dialog(CloseDialogIntent::HideWindow, window, cx);
-        window.focus(&focus, cx);
+        // The deferred dialog must draw before it can receive key actions.
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| window.focus(&focus, cx));
+        });
     }
 
     /// Opens the confirmation for `intent`, returning the handle to focus.
@@ -176,7 +175,11 @@ impl Waku {
         cx.notify();
     }
 
-    pub(super) fn render_close_dialog(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_close_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let dialog = self.close_dialog.as_ref()?;
         let theme = Theme::current(cx);
         let weak = cx.entity().downgrade();
@@ -186,7 +189,7 @@ impl Waku {
         };
 
         let mut lines: Vec<String> = Vec::new();
-        match dialog.counts.local_sessions + dialog.counts.remote_sessions {
+        match dialog.counts.local_sessions {
             1 => lines.push(tr!("app_close.busy_sessions_one")),
             n if n > 1 => lines.push(tr!("app_close.busy_sessions_many", count = n)),
             _ => {}
@@ -206,9 +209,6 @@ impl Waku {
             if dialog.counts.local_sessions > 0 {
                 lines.push(tr!("app_close.sessions_consequence_local", app = APP_NAME));
             }
-            if dialog.counts.remote_sessions > 0 {
-                lines.push(tr!("app_close.sessions_consequence_remote"));
-            }
             if dialog.counts.terminals > 0 {
                 lines.push(tr!("app_close.terminals_consequence"));
             }
@@ -226,7 +226,14 @@ impl Waku {
             weak.clone(),
             &theme,
             |waku, window, cx| waku.confirm_close_dialog(window, cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &ConfirmAppClose,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
         let cancel_row = render_close_dialog_row(
             "close-dialog-cancel",
             &dialog.cancel_focus,
@@ -235,7 +242,14 @@ impl Waku {
             weak,
             &theme,
             |waku, window, cx| waku.dismiss_close_dialog(window, cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &DismissAppClose,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
 
         let card = div()
             .id("close-dialog-card")

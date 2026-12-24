@@ -1,0 +1,1 @@
+- Keep new prompts and checkout status responsive while completed turns save checkpoints.

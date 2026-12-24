@@ -1519,3 +1519,50 @@ impl Waku {
         .detach();
     }
 }
+
+pub(super) fn unspoken_text<'a>(
+    session: &AgentSession,
+    item: &'a waku_protocol::model::TextItem,
+) -> &'a str {
+    let turn = session.active_turn_id();
+    let previous = session
+        .messages
+        .iter()
+        .rev()
+        .take_while(|message| message.turn_id.is_none() || message.turn_id == turn)
+        .find(|message| {
+            message.turn_id == turn
+                && message.role == MessageRole::Assistant
+                && !message.hidden
+                && message.notice.is_none()
+                && message.provider_item_id.as_deref() == Some(item.id.as_str())
+        });
+    match previous {
+        Some(message) => item.text.strip_prefix(&message.content).unwrap_or_default(),
+        None => &item.text,
+    }
+}
+
+#[test]
+fn duo_final_item_speaks_only_text_missing_from_the_stream() {
+    use waku_protocol::model::TextItem;
+
+    let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+    session.begin_turn_with_presentation("prompt", None, Vec::new(), Vec::new());
+    let mut item = TextItem {
+        id: "reply".into(),
+        text: "First.".into(),
+        complete: false,
+    };
+    waku_protocol::streaming::apply_assistant_text(
+        &mut session,
+        &DriverEvent::TextItem(item.clone()),
+        false,
+    );
+    item.complete = true;
+    assert_eq!(unspoken_text(&session, &item), "");
+    item.text.push_str(" Second.");
+    assert_eq!(unspoken_text(&session, &item), " Second.");
+    item.id = "other".into();
+    assert_eq!(unspoken_text(&session, &item), "First. Second.");
+}

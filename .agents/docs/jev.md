@@ -64,8 +64,8 @@ carry the information the judgment actually needs.
 | `route-effort` | `src/app/routing.rs` | Each turn → effort ladder pick (Choice), only while routing owns the session |
 | `route-handoff` | `src/app/routing.rs`, `crates/waku-client/src/routing.rs` | Before a follow-up prompt on an eligible Hard-started Auto task → `remaining_work` Choice between approved same-provider Medium/Hard models, batched with effort |
 | `route-class-suggest` | `src/app/settings.rs` | Jev page "suggest defaults" for the class map |
-| `turn-status` | `src/app/status_markers.rs` | Settled turn → ending Choice + flag Nouls (unverified, drifted, needs-review, thrash, assumed, failed, blocked) |
-| `title-quality` | `src/app/title_quality.rs` | Settled turn → Noul judging whether its automatic title needs a rewrite |
+| `turn-status` | `src/app/status_markers.rs` | Settled turn → ending Choice, failure Choice, flag Nouls, and a missing-check Choice when the turn names candidates |
+| `title-quality` | `src/app/title_quality.rs` | Opt-in (`title_rewrites_enabled`, default off): settled turn → Noul judging whether its automatic title needs a rewrite. Provider title updates only replace the default name or first-prompt placeholder once; explicit titles are never rewritten. |
 | `boss-instruction-pins` | `crates/waku-daemon/src/daemon/instruction_pins.rs` | Visible main Boss human prompt → nonbinding ongoing-instruction review candidate at Noul ≥ 0.85; conservative wording checks run without a backend. No generated text or automatic activation. |
 | `next-action` | `src/app/action_predictions.rs` | Settled turn → `taskType` + `nextAction` over a feasibility-gated candidate set |
 | `paste-classification` | `src/app/composer/paste_classification.rs` | Pasted composer text → content-category Choice for the block's label |
@@ -82,8 +82,9 @@ carry the information the judgment actually needs.
   chain; markers just don't render). The exception is permission review,
   which fails closed: anything but an explicit `clear` escalates to the
   user.
-- Gate the spend on whether the answer can act. Status markers and action
-  predictions evaluate only the selected session and queue the rest;
+- Gate the spend on whether the answer can act. Status markers and turn-based action
+  predictions evaluate only the latest settled turn of the selected idle session
+  when its prompt queue is empty; pending turns coalesce to the latest;
   model handoffs are opt-in (`phase_routing_enabled`, default off) and run
   only before a visible follow-up prompt on an Auto task that started on
   Hard, including legacy planning overrides. Both Medium and Hard must map
@@ -110,6 +111,10 @@ carry the information the judgment actually needs.
   a turn, 256 KiB / ~90k chars for bulk extraction batches. Keep raw tool
   `arguments` out of state — display subjects only; arguments can carry
   file contents or secrets into a third-party request.
+- Title review and its writer share bounded original-request, current-goal,
+  and chronological recent-request context. Judge changes in product purpose,
+  not routine rebasing, merging, testing, or delivery progress; preserve the
+  recognizable subject unless the goal has genuinely changed.
 - Calibrate before shipping UI. The established pattern is shadow mode:
   log predictions and resolve them against a local journal
   (`~/.goddard/actions.jsonl` vs `~/.goddard/action-predictions.jsonl`)

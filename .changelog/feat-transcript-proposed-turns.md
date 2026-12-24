@@ -1,0 +1,1 @@
+- With turn status markers enabled, replies that mainly propose a direction show **Proposed**. Choose **Make it happen** when the assistant recommends one concrete path it can carry out.

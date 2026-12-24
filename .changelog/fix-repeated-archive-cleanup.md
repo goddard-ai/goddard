@@ -1,0 +1,1 @@
+- Reduced desktop slowdowns and connection drops caused by repeating archived worktree cleanup.

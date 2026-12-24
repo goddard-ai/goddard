@@ -1,5 +1,61 @@
 use super::*;
 
+pub(super) fn handle_driver_prompt_with_gate(
+    driver: &DriverHandle,
+    command: Command,
+    cancellation: &crate::server::RuntimeCancellation,
+) -> anyhow::Result<ResponsePayload> {
+    let Command::Prompt {
+        prompt,
+        attachments,
+        ..
+    } = command
+    else {
+        bail!("expected a prompt at the native enqueue boundary");
+    };
+    let result = driver.prompt_with_gate(prompt, attachments, &|enqueue| {
+        cancellation.deliver(|| {
+            enqueue();
+            Ok(())
+        })
+    });
+    if let Err(error) = result {
+        if !user_stopped_enqueue(&error, cancellation) {
+            return Err(error);
+        }
+    }
+    // The request was accepted, then cancelled by the queued user Stop.
+    // Its ordered terminal event closes the turn; a failure reply would make
+    // request-based clients replace that interruption with a failed turn.
+    Ok(ResponsePayload::Ack)
+}
+
+pub(super) fn user_stopped_enqueue(
+    error: &anyhow::Error,
+    cancellation: &crate::server::RuntimeCancellation,
+) -> bool {
+    cancellation.is_cancelled() && error.is::<driver::EnqueueStopped>()
+}
+
+pub(super) fn handle_driver_options_with_cancellation(
+    driver: &DriverHandle,
+    options: &waku_protocol::WireSessionOptions,
+    cancellation: &crate::server::RuntimeCancellation,
+) -> anyhow::Result<ResponsePayload> {
+    Ok(ResponsePayload::OptionsApplied {
+        applied: driver.apply_options_with_cancellation(
+            SessionOptions {
+                mode: decode_enum(&options.mode)?,
+                model: options.model.clone(),
+                reasoning_effort: options.reasoning_effort.clone(),
+                service_tier: options.service_tier.clone(),
+                context_window: options.context_window.clone(),
+            },
+            &|| cancellation.is_cancelled(),
+        ),
+    })
+}
+
 pub(super) fn handle_driver_command(
     driver: &DriverHandle,
     command: Command,
@@ -18,6 +74,7 @@ pub(super) fn handle_driver_command(
         Command::CancelUserInput { request_id } => driver.cancel_user_input(request_id),
         Command::Cancel => driver.cancel(),
         Command::CancelComputerUse => driver.cancel_computer_use(),
+        Command::ReloadMcpServers => driver.reload_mcp_servers(),
         Command::RefreshBackgroundWork => driver.refresh_background_work(),
         Command::StopBackgroundWork { key, control_id } => {
             driver.stop_background_work(
@@ -76,7 +133,9 @@ pub(super) fn handle_driver_command(
             let cursor = Some(serde_json::to_value(driver.fork(turns_to_remove)?)?);
             return Ok(ResponsePayload::Cursor { cursor });
         }
-        Command::AttachSession
+        Command::PromptWithConfiguration { .. }
+        | Command::SetTaskView { .. }
+        | Command::AttachSession
         | Command::ClaimManagedGoalTurn { .. }
         | Command::Start { .. }
         | Command::GetSettings
@@ -104,8 +163,13 @@ pub(super) fn handle_driver_command(
         | Command::TrashSkills { .. }
         | Command::LoadTaskState
         | Command::SaveTaskState { .. }
+        | Command::SaveLandingReceipt { .. }
+        | Command::UpdateTaskMetadata { .. }
+        | Command::SwitchSessionProvider { .. }
+        | Command::ApplySidebarIntent { .. }
         | Command::RemoveSession
         | Command::RemoveProject { .. }
+        | Command::RefreshSessionHistory { .. }
         | Command::HydrateSession { .. }
         | Command::IndexSession
         | Command::SearchSessionMessages { .. }
@@ -125,20 +189,30 @@ pub(super) fn handle_driver_command(
         | Command::ForkProviderSession { .. }
         | Command::Workspace { .. }
         | Command::OpenTerminal { .. }
+        | Command::OpenCommandTerminal { .. }
         | Command::WriteTerminal { .. }
         | Command::ResizeTerminal { .. }
         | Command::CloseTerminal
         | Command::CloseSession
         | Command::AgentCreateSession { .. }
         | Command::AgentPrompt { .. }
+        | Command::AgentOpenTerminal
         | Command::AgentWireframe { .. }
+        | Command::WireframeComments { .. }
         | Command::AgentRenameSelf { .. }
+        | Command::AgentScratch { .. }
         | Command::AgentProposeArchive { .. }
+        | Command::ListSubmittedCommits
+        | Command::AgentLand { .. }
         | Command::AgentMergeSubmit
+        | Command::InspectMergeSubmitBackup { .. }
+        | Command::ConfigureMergeSubmitBackup { .. }
+        | Command::RetryMergeSubmitBackup { .. }
         | Command::AgentReadSession { .. }
         | Command::AgentSearchSessions { .. }
         | Command::AgentHistorySearch { .. }
         | Command::AgentProjectMap { .. }
+        | Command::AgentWorkspaceInspect { .. }
         | Command::AgentAsk { .. }
         | Command::AgentResources { .. }
         | Command::AgentListModels
@@ -146,6 +220,7 @@ pub(super) fn handle_driver_command(
         | Command::AgentComputerUseRun { .. }
         | Command::AgentComputerUseReset
         | Command::CancelQueuedPrompt { .. }
+        | Command::SetDesktopQueuedPrompt { .. }
         | Command::UpsertCustomCommand { .. }
         | Command::RemoveCustomCommand { .. }
         | Command::ListCustomCommands
@@ -163,6 +238,7 @@ pub(super) fn handle_driver_command(
         | Command::WithdrawFriendRequest { .. }
         | Command::RemoveFriend { .. }
         | Command::SendFileToFriend { .. }
+        | Command::FriendStatus { .. }
         | Command::SendMessageToFriend { .. }
         | Command::CancelTransfer { .. }
         | Command::ProbeFriend { .. }
@@ -175,6 +251,10 @@ pub(super) fn handle_driver_command(
         | Command::UpsertAutomation { .. }
         | Command::RemoveAutomation { .. }
         | Command::RunAutomationNow { .. }
+        | Command::GetProjectSyncInfo { .. }
+        | Command::PushProjectSync { .. }
+        | Command::PullProjectSync { .. }
+        | Command::SyncProjectWithFriend { .. }
         | Command::ShareProjectWithFriend { .. }
         | Command::UnshareProjectWithFriend { .. }
         | Command::EnableFriendSync { .. }
@@ -186,7 +266,10 @@ pub(super) fn handle_driver_command(
         | Command::SetFriendSessionSharing { .. }
         | Command::GetFriendSessions { .. }
         | Command::WatchFriendSession { .. }
-        | Command::UnwatchFriendSession { .. } => {
+        | Command::UnwatchFriendSession { .. }
+        | Command::ReadTranscriptWindow { .. }
+        | Command::ReadTranscriptPayload { .. }
+        | Command::FindTranscript { .. } => {
             bail!("daemon received a command in the wrong dispatch path")
         }
     }

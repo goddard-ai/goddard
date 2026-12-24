@@ -104,6 +104,51 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "resourceStatus"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "clearResourceLock"
+            },
+            "reservationId": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "type",
+            "reservationId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "counsel"
+            },
+            "action": {
+              "$ref": "#/definitions/CounselOperation"
+            }
+          },
+          "required": [
+            "type",
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "instructionPin"
             },
             "action": {
@@ -137,6 +182,18 @@
           "properties": {
             "type": {
               "const": "view"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "taskHandoffs"
             }
           },
           "required": [
@@ -459,6 +516,9 @@
                   "type": "null"
                 }
               ]
+            },
+            "serviceTier": {
+              "type": "string"
             },
             "workspace": {
               "anyOf": [
@@ -1062,6 +1122,22 @@
           },
           "required": [
             "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "setEmployeeDefaults"
+            },
+            "requireVerification": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "requireVerification"
           ],
           "additionalProperties": false
         },
@@ -1799,6 +1875,23 @@
             "kind",
             "text",
             "retryKey"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "confirm"
+            },
+            "proposalId": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "type",
+            "proposalId"
           ],
           "additionalProperties": false
         },
@@ -2723,7 +2816,7 @@
             "sourceRevision": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "$ref": "#/definitions/ChainBaseSource"
                 },
                 {
                   "type": "null"
@@ -2841,6 +2934,28 @@
         }
       ]
     },
+    "ChainBaseSource": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/definitions/ChainBaseKind"
+        }
+      ]
+    },
+    "ChainBaseKind": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "previousStepLanded"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
     "ChainControl": {
       "anyOf": [
         {
@@ -2854,6 +2969,9 @@
         },
         {
           "const": "cancel"
+        },
+        {
+          "const": "accept"
         }
       ]
     },
@@ -3095,6 +3213,9 @@
             }
           ]
         },
+        "serviceTier": {
+          "type": "string"
+        },
         "permissions": {
           "$ref": "#/definitions/PersonaPermissions"
         },
@@ -3107,7 +3228,7 @@
         "baseRevision": {
           "anyOf": [
             {
-              "type": "string"
+              "$ref": "#/definitions/ChainBaseSource"
             },
             {
               "type": "null"
@@ -3262,6 +3383,247 @@
       "required": [],
       "additionalProperties": false
     },
+    "CounselOperation": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "open"
+            },
+            "provider": {
+              "$ref": "#/definitions/ProviderKind"
+            },
+            "model": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "mode": {
+              "$ref": "#/definitions/RuntimeMode"
+            }
+          },
+          "required": [
+            "type",
+            "provider",
+            "model",
+            "mode"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "clear"
+            },
+            "sessionId": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "type",
+            "sessionId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "view"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "propose"
+            },
+            "title": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "instruction": {
+              "type": "string"
+            },
+            "sources": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "replaces": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "title",
+            "reason",
+            "instruction",
+            "sources"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "decide"
+            },
+            "id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            },
+            "decision": {
+              "$ref": "#/definitions/CounselDecision"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "expectedRevision",
+            "decision"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "send"
+            },
+            "id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "expectedRevision"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "handoff"
+            },
+            "instruction": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "instruction"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "rename"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "regenerateAvatar"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "complete"
+            },
+            "id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            },
+            "evidence": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "expectedRevision",
+            "evidence"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "CounselDecision": {
+      "anyOf": [
+        {
+          "const": "approve"
+        },
+        {
+          "const": "later"
+        },
+        {
+          "const": "dismiss"
+        }
+      ]
+    },
     "CustomCommandIcon": {
       "anyOf": [
         {
@@ -3384,6 +3746,12 @@
         },
         {
           "const": "goal"
+        },
+        {
+          "const": "assistant"
+        },
+        {
+          "const": "actor"
         }
       ]
     },
@@ -3761,6 +4129,9 @@
             },
             "at": {
               "type": "integer"
+            },
+            "recordedAt": {
+              "type": "integer"
             }
           },
           "required": [
@@ -3777,6 +4148,9 @@
             },
             "note": {
               "type": "string"
+            },
+            "recordedAt": {
+              "type": "integer"
             }
           },
           "required": [
@@ -4195,6 +4569,38 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "resources"
+            },
+            "status": {
+              "protocolType": "ResourceStatus"
+            }
+          },
+          "required": [
+            "type",
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "counsel"
+            },
+            "state": {
+              "protocolType": "CounselState"
+            }
+          },
+          "required": [
+            "type",
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "instructionPins"
             },
             "pins": {
@@ -4259,6 +4665,25 @@
           "required": [
             "type",
             "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "taskHandoffs"
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "protocolType": "BossTaskHandoff"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "rows"
           ],
           "additionalProperties": false
         },
@@ -4409,6 +4834,26 @@
           },
           "required": [
             "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "deliverablePublished"
+            },
+            "deliverable": {
+              "protocolType": "BossDeliverable"
+            },
+            "reference": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "deliverable",
+            "reference"
           ],
           "additionalProperties": false
         },
@@ -4672,6 +5117,16 @@
               ]
             },
             "recorded": {
+              "anyOf": [
+                {
+                  "protocolType": "JsonValue"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "proposal": {
               "anyOf": [
                 {
                   "protocolType": "JsonValue"

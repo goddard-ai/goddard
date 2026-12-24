@@ -119,32 +119,33 @@ impl Waku {
     }
 
     pub(super) fn open_commit_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.commit_operation.is_some() {
-            return;
-        }
-        let Some((workspace, provider, model, reasoning_effort, session_id)) =
-            self.selected_session().and_then(|session| {
-                Some((
-                    self.workspace_path_for_session(session)?.to_path_buf(),
-                    session.provider,
-                    self.model_for_session(session).map(str::to_owned),
-                    session.reasoning_effort.clone(),
-                    session.id,
-                ))
-            })
-        else {
+        let Some(workspace) = self.selected_workspace_path().map(Path::to_path_buf) else {
             self.show_toast(tr!("commit.no_task"));
             cx.notify();
             return;
         };
+        self.open_commit_dialog_in(workspace, window, cx);
+    }
 
+    pub(super) fn open_commit_dialog_in(
+        &mut self,
+        workspace: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.commit_operation.is_some() || self.git_panel_operation.is_some() {
+            return;
+        }
         let invocation = self
-            .provider_binary_for_session(session_id, provider)
-            .map(|binary| crate::git_commit::AgentInvocation {
-                provider,
-                binary,
-                model,
-                reasoning_effort,
+            .selected_session()
+            .filter(|session| self.workspace_path_for_session(session) == Some(workspace.as_path()))
+            .and_then(|session| {
+                Some(crate::git_commit::AgentInvocation {
+                    provider: session.provider,
+                    binary: self.provider_binary_for_session(session.id, session.provider)?,
+                    model: self.model_for_session(session).map(str::to_owned),
+                    reasoning_effort: session.reasoning_effort.clone(),
+                })
             });
         let cached_branch = self
             .visible_branch_snapshot
@@ -590,7 +591,11 @@ impl Waku {
         .detach();
     }
 
-    pub(super) fn render_commit_dialog(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_commit_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let dialog = self.commit_dialog.as_ref()?;
         let theme = Theme::current(cx);
         let branch = dialog.snapshot.branch.clone();
@@ -729,7 +734,17 @@ impl Waku {
             },
             can_generate,
             generate_active,
-            Some(crate::platform::primary_shortcut("⌘G", "Ctrl+G")),
+            can_generate
+                .then(|| {
+                    super::modal_shortcut::hint(
+                        &GenerateCommitDialog,
+                        DIALOG_CONTEXT,
+                        &theme,
+                        window,
+                        cx,
+                    )
+                })
+                .flatten(),
             CommitRowTarget::Generate,
             weak.clone(),
             &theme,
@@ -748,7 +763,17 @@ impl Waku {
             },
             can_commit,
             commit_active,
-            Some(crate::platform::primary_shortcut("⌘↩", "Ctrl+Enter")),
+            can_commit
+                .then(|| {
+                    super::modal_shortcut::hint(
+                        &ConfirmCommitDialog,
+                        DIALOG_CONTEXT,
+                        &theme,
+                        window,
+                        cx,
+                    )
+                })
+                .flatten(),
             CommitRowTarget::Action(CommitAction::Commit),
             weak.clone(),
             &theme,
@@ -912,7 +937,7 @@ fn render_commit_action_row(
     label: String,
     enabled: bool,
     active: bool,
-    shortcut: Option<&'static str>,
+    shortcut: Option<Div>,
     target: CommitRowTarget,
     weak: WeakEntity<Waku>,
     theme: &Theme,
@@ -951,27 +976,7 @@ fn render_commit_action_row(
         })
         .child(indicator)
         .child(div().min_w_0().flex_1().truncate().child(label))
-        .when_some(shortcut, |row, shortcut| {
-            row.child(
-                div()
-                    .h(px(22.0))
-                    .min_w(px(34.0))
-                    .px(px(7.0))
-                    .rounded(px(13.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(theme.overlay_strong)
-                    .text_size(sp(12.5))
-                    .text_color(if enabled {
-                        theme.text_secondary
-                    } else {
-                        theme.text_ghost
-                    })
-                    .child(shortcut),
-            )
-        })
+        .children(shortcut)
         .when(enabled, |row| {
             row.on_click(move |_, window, cx| {
                 let _ = click_weak.update(cx, |waku, cx| match target {

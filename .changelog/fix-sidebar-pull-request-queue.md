@@ -1,0 +1,1 @@
+- A stalled GitHub lookup in the sidebar no longer holds up Git status or other workspace commands.

@@ -1,0 +1,1 @@
+- The Land suggestion above the composer disappears as soon as landing is requested.

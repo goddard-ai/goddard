@@ -1,0 +1,1 @@
+- Press ⌘W to hide the right panel before closing the window, keeping its tabs open.

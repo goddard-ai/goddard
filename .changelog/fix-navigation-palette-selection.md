@@ -1,0 +1,1 @@
+- Cmd+K selects the first result when you edit the query and keeps the selected result when delayed matches reorder the list.

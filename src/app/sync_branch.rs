@@ -32,8 +32,8 @@ use super::command_palette::{
 use super::git_panel::GitPanelPending;
 use super::*;
 
-/// List navigation lives beneath the focused one-line input; escape lives on
-/// the card so the field's own clear-on-escape outranks it while it has text.
+/// List navigation lives beneath the focused one-line input; Escape bubbles
+/// from the field to the card's dismiss action without clearing the query.
 const SEARCH_CONTEXT: &str = "SyncBranch > TextInput";
 const CARD_CONTEXT: &str = "SyncBranch";
 
@@ -401,6 +401,18 @@ impl Waku {
             })
             .map(|(index, _)| index)
             .collect();
+        let now = waku_protocol::model::unix_time();
+        self.sync_branch.results.sort_by_cached_key(|&index| {
+            let target = &self.sync_branch.targets[index];
+            let score = self
+                .state
+                .sync_branch_uses
+                .get(target.cwd.to_str().unwrap_or_default())
+                .and_then(|branches| branches.get(&target.branch))
+                .map(|usage| usage.rank_key(now))
+                .unwrap_or_default();
+            (!target.current, score)
+        });
         self.sync_branch.selected = self
             .sync_branch
             .selected
@@ -475,6 +487,16 @@ impl Waku {
         else {
             return;
         };
+        if let Some(path) = workspace.to_str() {
+            self.state
+                .sync_branch_uses
+                .entry(path.to_owned())
+                .or_default()
+                .entry(branch.clone())
+                .or_default()
+                .record(waku_protocol::model::unix_time());
+            self.save();
+        }
         let toast_id = self.show_progress_toast(
             tr!("sync_branch.syncing", branch = branch.clone()),
             PROGRESS_TOAST_DURATION,
@@ -500,6 +522,7 @@ impl Waku {
                     client.request(WorkspaceOperation::PullUpstream {
                         cwd: workspace,
                         strategy,
+                        fast_forward_only: None,
                     })
                 })
                 .await;

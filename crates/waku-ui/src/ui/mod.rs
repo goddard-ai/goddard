@@ -8,6 +8,7 @@ use gpui::{
 pub mod column_resize;
 pub mod menu;
 pub mod motion;
+pub mod project_picker;
 pub mod scrollbar;
 pub mod shortcut;
 pub mod slider;
@@ -119,12 +120,19 @@ pub fn file_icon(path: &'static str, size: f32) -> Img {
 /// accent — frozen in every scheme.
 #[track_caller]
 pub fn goddard_logo(theme: &Theme) -> Svg {
+    goddard_logo_tinted(theme.accent)
+}
+
+/// `goddard_logo` in an explicit tint — the task-loading placeholder flashes
+/// the mark in a muted text color rather than the accent.
+#[track_caller]
+pub fn goddard_logo_tinted(color: Hsla) -> Svg {
     svg()
         .path("icons/goddard-logo.svg")
         .w(sp(54.0))
         .h(sp(42.3))
         .flex_none()
-        .text_color(theme.accent)
+        .text_color(color)
 }
 
 /// A compact ghost icon button: the only button shape outside the composer's
@@ -265,14 +273,6 @@ impl Element for RemScale {
                 cx,
             )
         })
-    }
-}
-
-impl IntoElement for RemScale {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 
@@ -765,9 +765,9 @@ impl RenderOnce for ProjectNameSelector {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = Theme::current(cx);
         let underline_color = if self.selected {
-            theme.text_secondary
+            theme.text
         } else {
-            theme.text_tertiary
+            theme.text_secondary
         };
 
         self.base
@@ -782,7 +782,7 @@ impl RenderOnce for ProjectNameSelector {
                     move |bounds, _, window, _| {
                         let y = bounds.origin.y + bounds.size.height - px(0.5);
                         let mut builder =
-                            PathBuilder::stroke(hairline()).dash_array(&[px(1.0), px(2.0)]);
+                            PathBuilder::stroke(px(1.0)).dash_array(&[px(2.0), px(2.0)]);
                         builder.move_to(point(bounds.origin.x, y));
                         builder.line_to(point(bounds.origin.x + bounds.size.width, y));
                         if let Ok(line) = builder.build() {

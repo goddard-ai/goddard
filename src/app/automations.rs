@@ -140,12 +140,10 @@ impl Waku {
         self.show_automations_page(window, cx);
     }
 
-    /// Put the page on screen. Recording the move is the caller's job, same
-    /// split as `show_drafts_page`: opens `visit`, restores `go_back`.
+    /// Put the page on screen. The caller records the navigation.
     pub(super) fn show_automations_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_page = None;
         self.projects_page = None;
-        self.drafts_page = false;
         self.notifications.open = false;
         self.selected_terminal = None;
         // An activation still in flight must not hand the area back once
@@ -828,7 +826,11 @@ impl Waku {
 
     // ── Render ───────────────────────────────────────────────────────────
 
-    pub(super) fn render_automations_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_automations_page(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = Theme::current(cx);
         let query = self
             .automations_search
@@ -846,6 +848,7 @@ impl Waku {
             }
         };
 
+        let header = self.render_automations_header(&theme, cx);
         div()
             .key_context(PAGE_CONTEXT)
             .flex_1()
@@ -854,7 +857,7 @@ impl Waku {
             .flex()
             .flex_col()
             .on_action(cx.listener(Self::dismiss_automations_layer_action))
-            .child(self.render_automations_header(&theme, cx))
+            .child(self.render_header_frame(header, window, cx))
             .child(
                 div()
                     .flex_1()
@@ -931,8 +934,8 @@ impl Waku {
 
         div()
             .flex_none()
-            .h(px(52.0))
-            .px(px(20.0))
+            .h(px(HEADER_HEIGHT))
+            .px(px(10.0))
             .flex()
             .items_center()
             .gap(px(12.0))
@@ -2008,7 +2011,7 @@ impl Waku {
         );
 
         // Project picker: the daemon's projects by display path.
-        let project_handle = self.menu_handle("automation-editor-project", cx);
+        let project_handle = self.project_picker_handle("automation-editor-project", cx);
         let project_label = editor
             .project_path
             .as_ref()
@@ -2024,15 +2027,15 @@ impl Waku {
             .map(|project| project.path.clone())
             .collect();
         let current_path = editor.project_path.clone();
-        let project_menu = dropdown_menu(
+        let project_menu = project_dropdown_menu(
             MenuChip::new("automation-editor-project")
                 .label(project_label)
                 .outlined()
                 .background(theme.raised)
                 .selected(project_handle.is_open()),
-            "automation-editor-project-menu",
             &project_handle,
             MenuAlign::BelowRight,
+            ProjectPickerVariant::ProjectSelection,
             move |_| {
                 projects
                     .iter()
@@ -2125,7 +2128,6 @@ impl Waku {
                                     Self::probes_on(&this.probes, waku_client::DaemonKey::Local),
                                     &this.state.disabled_providers,
                                     None,
-                                    this.daemon.is_remote(),
                                     kind,
                                 ) {
                                     this.refresh_provider_model_discovery(kind);
@@ -2762,7 +2764,7 @@ fn automation_matches(automation: &Automation, needle: &str) -> bool {
             .contains(needle)
 }
 
-/// Empty/loading state — same shape as the Drafts page's status row.
+/// Empty/loading state.
 fn automations_status_row(theme: &Theme, title: String, hint: String) -> Div {
     div()
         .flex_1()

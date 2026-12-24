@@ -1,0 +1,1 @@
+- Git status stays responsive while opening tasks that need to refresh their Codex history.

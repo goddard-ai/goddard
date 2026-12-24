@@ -11,6 +11,7 @@ use super::usage_page::format_tokens_compact;
 use super::*;
 use crate::theme::{ThemeName, ThemeSettings};
 use crate::ui::ActivationExt;
+use crate::ui::shortcut::ShortcutHint;
 use gpui::{ElementId, HighlightStyle, KeyBinding, StyledText, Svg, actions};
 use waku_protocol::auto_prompts::{AutoPromptQuestion, AutoPromptRule};
 use waku_protocol::boss::AvatarStyle;
@@ -88,12 +89,18 @@ pub(super) struct DaemonQrCode {
 
 /// The sidebar's rows in display order, each with the keyword haystack the
 /// search field filters against.
-const SETTINGS_PAGES: [(SettingsPage, &str, &str, &str); 17] = [
+const SETTINGS_PAGES: [(SettingsPage, &str, &str, &str); 18] = [
     (
         SettingsPage::General,
         "settings.general",
         "icons/settings.svg",
         "settings.general_keywords",
+    ),
+    (
+        SettingsPage::Boss,
+        "settings.boss",
+        "icons/brain.svg",
+        "settings.boss_keywords",
     ),
     (
         SettingsPage::Appearance,
@@ -226,6 +233,8 @@ pub(super) struct CustomCommandEditor {
 
 pub(super) struct SuggestedPromptEditor {
     id: &'static str,
+    label: Entity<TextInput>,
+    condition: Entity<TextInput>,
     input: Entity<TextInput>,
     error: Option<String>,
 }
@@ -301,14 +310,16 @@ pub(super) struct RemoteHostEditor {
 
 /// The sidebar rows the query leaves visible, in display order. `query` must
 /// already be trimmed and lowercased; when it is empty every page matches.
-/// Friends and Integrations are experiments — their rows only appear while
-/// the opt-in is on; Jev's stays while any eval-backed experiment is on.
+/// Experimental pages appear while their opt-in is on; Jev's stays while
+/// any eval-backed experiment is on.
 pub(super) fn visible_settings_pages(
     query: &str,
     computer_use_experiment_enabled: bool,
     friends_enabled: bool,
     jev_in_use: bool,
     integrations_enabled: bool,
+    git_worktree_management_enabled: bool,
+    boss_experiment_enabled: bool,
 ) -> impl Iterator<Item = (SettingsPage, String, &'static str)> + '_ {
     SETTINGS_PAGES
         .into_iter()
@@ -318,6 +329,8 @@ pub(super) fn visible_settings_pages(
                 friends_enabled,
                 jev_in_use,
                 integrations_enabled,
+                git_worktree_management_enabled,
+                boss_experiment_enabled,
             )
         })
         .filter_map(move |(page, label_key, icon, keywords_key)| {
@@ -327,12 +340,181 @@ pub(super) fn visible_settings_pages(
         })
 }
 
+/// Localized row titles offered by Cmd+K. Keep these beside the searchable
+/// settings renderers; palette search must never construct settings UI to index it.
+pub(super) const SETTINGS_SEARCH_TITLES: &[(SettingsPage, &[&str])] = &[
+    (
+        SettingsPage::General,
+        &[
+            "settings.local_by_default",
+            "settings.share_anonymous_usage_data",
+            "settings.automatic_updates",
+            "settings.check_for_updates",
+            "settings.update_channel",
+            "settings.default_workspace",
+            "settings.shortcut_selects_no_project",
+            "settings.sidebar_group_related_tasks",
+            "settings.sidebar_show_landed",
+            "settings.task_read_delay",
+            "settings.dormant_after",
+            "settings.starred_idle_before_unseen",
+            "settings.prefer_starred_when_nothing_unread",
+            "settings.sidebar_shortcut_tags",
+            "settings.sidebar_composer_drafts",
+            "settings.composer_enter_steers",
+            "settings.composer_paste_submit",
+            "settings.composer_paste_submit_word",
+            "settings.transcript_keep_scroll_on_send",
+            "settings.composer_dictation",
+            "settings.three_finger_swipe_navigation",
+            "settings.new_worktree_base",
+            "settings.sync_strategy",
+            "settings.auto_fetch_remotes",
+            "settings.sync_conflict_handling",
+            "settings.land_conflict_handling",
+            "settings.land_commit_reminder",
+            "settings.finished_turn_notification",
+            "settings.waiting_input_notification",
+            "settings.completion_sound",
+            "settings.completion_sound_starred",
+            "settings.new_worktree_sync_default_branch",
+            "settings.completion_sound_name",
+            "settings.completion_sound_volume",
+            "settings.microphone",
+            "daemon.agent_tools_title",
+            "daemon.agent_settings_title",
+            "daemon.new_task_environment",
+        ],
+    ),
+    (
+        SettingsPage::Boss,
+        &[
+            "boss.avatar_style",
+            "boss.employee_groups",
+            "experiments.employee_search_window",
+        ],
+    ),
+    (
+        SettingsPage::Appearance,
+        &[
+            "settings.sidebar_transparency",
+            "settings.appearance",
+            "settings.light_theme",
+            "settings.dark_theme",
+            "settings.local_workspace_accent",
+            "settings.sidebar_draft_preview_color",
+            "language.title",
+            "settings.ui_font",
+            "settings.code_font",
+            "settings.ui_font_size",
+            "settings.code_font_size",
+            "settings.terminal_font_size",
+            "settings.border_weight",
+            "settings.border_intensity",
+            "settings.high_contrast",
+            "settings.guided_reading_title",
+            "settings.transcript_prompt_position",
+            "settings.math_rendering",
+            "settings.show_response_token_speed",
+            "settings.markdown_files",
+            "settings.preview",
+            "settings.sidebar_transparency_amount",
+        ],
+    ),
+    (
+        SettingsPage::Terminal,
+        &[
+            "settings.terminal_font_size",
+            "settings.terminal_mouse_mode_click",
+            "settings.terminal_link_modifier",
+            "settings.terminal_copy_on_select",
+        ],
+    ),
+    (
+        SettingsPage::Providers,
+        &["providers.coding_agents", "inference.providers"],
+    ),
+    (SettingsPage::Commands, &["commands.title"]),
+    (
+        SettingsPage::Daemon,
+        &[
+            "daemon.external_title",
+            "daemon.expose_title",
+            "daemon.connection_title",
+            "daemon.port",
+            "daemon.allowed_origins",
+            "daemon.credentials_title",
+            "daemon.websocket_url",
+            "daemon.token",
+            "daemon.qr_code",
+            "daemon.build_title",
+            "daemon.remote_hosts_title",
+            "daemon.keep_awake_title",
+        ],
+    ),
+    (
+        SettingsPage::ComputerUse,
+        &[
+            "computer_use.allow_apps",
+            "computer_use.macos_access",
+            "computer_use.screen_recording",
+            "computer_use.accessibility",
+            "computer_use.desktop_access",
+            "computer_use.always_allowed_apps",
+        ],
+    ),
+    (
+        SettingsPage::Jev,
+        &[
+            "routing.backend",
+            "routing.credential",
+            "suggestions.move_fast_title",
+            "auto_prompts.title",
+        ],
+    ),
+    (
+        SettingsPage::Experiments,
+        &[
+            "experiments.subagents_title",
+            #[cfg(unix)]
+            "experiments.stable_runtime_title",
+            "experiments.automations_title",
+            "experiments.boss_title",
+            "experiments.counsel_title",
+            "experiments.wireframes_title",
+            "settings.composer_dictation",
+            "experiments.composer_drafts_title",
+            "experiments.phase_routing_title",
+            "experiments.computer_use_title",
+            "experiments.integrations_title",
+            "experiments.sandbox_title",
+            "experiments.voice_briefing_title",
+            "experiments.voice_scratchpad_title",
+            "experiments.git_panel_title",
+            "experiments.git_worktree_management_title",
+            "experiments.github_references_title",
+            "experiments.github_task_pull_requests_title",
+            "experiments.github_browser_title",
+            "experiments.github_inbox_title",
+            "experiments.github_activity_title",
+            "experiments.projects_page_title",
+            "experiments.review_queue_title",
+            "daemon.qa_branch_title",
+            "experiments.big_picture_title",
+            "experiments.friends_title",
+            "experiments.sidebar_dock_title",
+            "experiments.speed_reader_title",
+        ],
+    ),
+];
+
 /// The pages whose render functions carry searchable setting rows, in
 /// sidebar order. The other pages are self-contained surfaces (tables,
 /// master/detail panes) with their own filters — they never appear in
 /// search results rather than rendering degenerate inside a section.
-const SEARCHABLE_SETTINGS_PAGES: [SettingsPage; 10] = [
+const SEARCHABLE_SETTINGS_PAGES: [SettingsPage; 11] = [
     SettingsPage::General,
+    SettingsPage::Boss,
     SettingsPage::Appearance,
     SettingsPage::Providers,
     SettingsPage::Commands,
@@ -409,6 +591,23 @@ struct ExperimentDef {
     tuning: Option<fn(&Waku, Theme, &mut Context<Waku>) -> AnyElement>,
 }
 
+/// Search results are ordered by the most specific source of a matching
+/// word. Every word must still match somewhere in the row's search context.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum SettingMatchSource {
+    Setting,
+    Group,
+    Page,
+}
+
+impl SettingMatchSource {
+    const ORDERED: [Self; 3] = [Self::Setting, Self::Group, Self::Page];
+
+    fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
 /// The query state shared by every settings row built in one render pass.
 /// `hits` counts the rows a page keeps under the query so the content column
 /// can tell whether a whole section rendered empty without diffing trees.
@@ -417,9 +616,13 @@ pub(super) struct SettingSearch {
     /// Trimmed, lowercased field content; empty means "not searching".
     query: Rc<str>,
     hits: Rc<Cell<usize>>,
-    /// Set when the query matched the section's own title: every row in the
-    /// section stays visible instead of only the ones matching the query.
-    force: bool,
+    /// Keep inherited names separate so group matches outrank page matches.
+    page_keywords: Rc<str>,
+    group_keywords: Rc<str>,
+    /// Search rendering keeps one source at a time; normal pages keep all.
+    source_filter: Option<SettingMatchSource>,
+    /// Sources found, including rows excluded by the current source filter.
+    sources: Rc<Cell<u8>>,
     /// `matched` calls so far this pass. A row's ordinal is stable between
     /// the results column and its natural page because both run the same
     /// render function in the same order.
@@ -453,9 +656,12 @@ pub(super) struct SettingRowMatch {
 impl SettingSearch {
     fn new(query: &str) -> Self {
         Self {
-            query: Rc::from(query),
+            query: Rc::from(query.trim().to_lowercase()),
             hits: Rc::new(Cell::new(0)),
-            force: false,
+            page_keywords: Rc::from(""),
+            group_keywords: Rc::from(""),
+            source_filter: None,
+            sources: Rc::new(Cell::new(0)),
             rows: Rc::new(Cell::new(0)),
             anchor_page: None,
             scroll: ScrollHandle::new(),
@@ -469,12 +675,18 @@ impl SettingSearch {
         Self::new("")
     }
 
-    /// The section-forced mode, used when the query matched the section's
-    /// own title — the whole section renders rather than an empty shell.
-    fn forced(query: &str) -> Self {
-        let mut search = Self::new(query);
-        search.force = true;
+    /// Add a group name to each row's searchable keywords while
+    /// sharing hit counts, row ordinals, and navigation context.
+    fn for_group(&self, title: &str) -> Self {
+        let mut search = self.clone();
+        search.group_keywords =
+            Rc::from(format!("{} {}", self.group_keywords, title.to_lowercase()));
         search
+    }
+
+    fn with_page_name(mut self, title: &str) -> Self {
+        self.page_keywords = Rc::from(title.to_lowercase());
+        self
     }
 
     /// Point this pass at `page`'s natural render: rows get ordinals and
@@ -512,22 +724,43 @@ impl SettingSearch {
         self.rows.get()
     }
 
-    /// The title and description match ranges when the row stays visible —
-    /// every row when `force` is on or the query is empty — else `None`.
+    fn match_source(&self, title: &str, description: &str) -> Option<SettingMatchSource> {
+        let title = title.to_lowercase();
+        let description = description.to_lowercase();
+        let mut source = SettingMatchSource::Page;
+        for word in self.query.split_whitespace() {
+            let word_source = if title.contains(word) || description.contains(word) {
+                SettingMatchSource::Setting
+            } else if self.group_keywords.contains(word) {
+                SettingMatchSource::Group
+            } else if self.page_keywords.contains(word) {
+                SettingMatchSource::Page
+            } else {
+                return None;
+            };
+            source = source.min(word_source);
+        }
+        Some(source)
+    }
+
+    /// Keep a row when every query word appears in its title, description,
+    /// or inherited keywords. Return highlight ranges for the visible text.
     /// Each kept row counts toward the page's hit total while searching.
     /// Every call consumes an ordinal, kept or not, so ordinals match the
     /// natural page's render order exactly.
     pub(super) fn matched(&self, title: &str, description: &str) -> Option<SettingRowMatch> {
         let ordinal = self.rows.get();
         self.rows.set(ordinal + 1);
-        let title_ranges = settings_match_ranges(title, &self.query);
-        let description_ranges = settings_match_ranges(description, &self.query);
         if self.active() {
-            if !self.force && title_ranges.is_empty() && description_ranges.is_empty() {
+            let source = self.match_source(title, description)?;
+            self.sources.set(self.sources.get() | source.bit());
+            if self.source_filter.is_some_and(|filter| filter != source) {
                 return None;
             }
             self.hits.set(self.hits.get() + 1);
         }
+        let title_ranges = settings_match_ranges(title, &self.query);
+        let description_ranges = settings_match_ranges(description, &self.query);
         let key = self.anchor_page.map(|page| (page, ordinal));
         let anchor = key.map(|key| {
             self.anchors
@@ -548,26 +781,41 @@ impl SettingSearch {
     }
 }
 
-/// Every occurrence of `query` inside `text` as byte ranges, matched
-/// case-insensitively. `StyledText` slices the original on these offsets, so
-/// when lowercasing changes the text's length (rare, e.g. İ) the whole
-/// string counts as one match rather than risking a misaligned range.
+/// Every query word's occurrences in `text`, case-insensitively, with
+/// overlapping ranges merged for highlighting. When lowercasing changes
+/// byte lengths (e.g. İ), highlight the whole text to avoid invalid offsets.
 pub(super) fn settings_match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     if query.is_empty() {
         return Vec::new();
     }
     let lowered = text.to_lowercase();
     if lowered.len() != text.len() {
-        return if lowered.contains(query) {
+        return if query.split_whitespace().any(|word| lowered.contains(word)) {
             vec![0..text.len()]
         } else {
             Vec::new()
         };
     }
-    lowered
-        .match_indices(query)
-        .map(|(index, hit)| index..index + hit.len())
-        .collect()
+    let mut ranges: Vec<Range<usize>> = query
+        .split_whitespace()
+        .flat_map(|word| {
+            lowered
+                .match_indices(word)
+                .map(|(index, hit)| index..index + hit.len())
+        })
+        .collect();
+    ranges.sort_unstable_by_key(|range| range.start);
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for range in ranges {
+        if let Some(last) = merged.last_mut()
+            && range.start <= last.end
+        {
+            last.end = last.end.max(range.end);
+        } else {
+            merged.push(range);
+        }
+    }
+    merged
 }
 
 /// The marker a search match gets inside a settings row — a warning-tinted
@@ -883,7 +1131,14 @@ impl Waku {
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
-                this.request_window_close(window, cx)
+                if this.right_panel_content_visible() {
+                    this.set_right_panel_visible(false, cx);
+                    window.focus(&this.settings_focus, cx);
+                } else if this.git_panel_visible {
+                    this.set_git_panel_visible(false, window, cx);
+                } else {
+                    this.request_window_close(window, cx);
+                }
             }))
             .on_action(cx.listener(Self::new_session_action))
             .on_action(cx.listener(Self::new_project_action))
@@ -950,19 +1205,22 @@ impl Waku {
         let searching = !query.is_empty();
         let mut navigation = div().flex().flex_col().gap(px(3.0));
 
-        // While searching the sidebar mirrors the results column: only the
-        // sections that actually rendered, in scroll order, and none drawn
-        // as selected — clicking one scrolls to it instead of switching
-        // pages.
-        let pages: Vec<(SettingsPage, String, &'static str)> = if searching {
+        // While searching, list each page once in first-result order.
+        // Clicking it scrolls to that page's highest-ranked section.
+        let mut seen_pages = HashSet::new();
+        let pages: Vec<(SettingsPage, String, &'static str, usize)> = if searching {
             self.settings_search_sections
                 .iter()
-                .filter_map(|page| {
+                .enumerate()
+                .filter_map(|(index, page)| {
+                    if !seen_pages.insert(*page) {
+                        return None;
+                    }
                     SETTINGS_PAGES
                         .into_iter()
                         .find(|(candidate, ..)| *candidate == *page)
                         .map(|(page, label_key, icon, _)| {
-                            (page, crate::i18n::translate(label_key), icon)
+                            (page, crate::i18n::translate(label_key), icon, index)
                         })
                 })
                 .collect()
@@ -973,17 +1231,22 @@ impl Waku {
                 self.state.friends_enabled,
                 self.jev_in_use(),
                 self.state.integrations_enabled,
+                self.state.git_worktree_management_enabled,
+                self.state.boss_experiment_enabled,
             )
+            .enumerate()
+            .map(|(index, (page, label, icon))| (page, label, icon, index))
             .collect()
         };
 
-        for (page, label, icon_path) in pages {
+        for (page, label, icon_path, index) in pages {
             let selected = !searching && current_page == page;
             navigation = navigation.child(
                 div()
                     .id(SharedString::from(format!(
-                        "settings-tab-{}",
-                        label.to_lowercase()
+                        "settings-tab-{}-{}",
+                        label.to_lowercase(),
+                        index
                     )))
                     .h(px(36.0))
                     .px(px(11.0))
@@ -1015,7 +1278,7 @@ impl Waku {
                     .child(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if searching {
-                            this.scroll_to_settings_section(page, cx);
+                            this.scroll_to_settings_section(index, cx);
                         } else {
                             this.open_settings_page(page, window, cx);
                         }
@@ -1129,17 +1392,12 @@ impl Waku {
             .to_lowercase()
     }
 
-    /// Scroll the results column so `page`'s section lands at the top. The
-    /// sections are the scroll element's direct children, so its index in
-    /// `settings_search_sections` is the item index the handle understands.
-    fn scroll_to_settings_section(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
-        if let Some(index) = self
-            .settings_search_sections
-            .iter()
-            .position(|candidate| *candidate == page)
-        {
+    /// Each ranked section is a direct child of the scroll element. A page
+    /// can appear in multiple tiers, so navigation uses the section index.
+    fn scroll_to_settings_section(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.settings_search_sections.len() {
             self.settings_scroll.scroll_to_top_of_item(index);
-            self.settings_search_target = Some(page);
+            self.settings_search_target = Some(index);
             cx.notify();
         }
     }
@@ -1189,14 +1447,15 @@ impl Waku {
     fn cycle_settings_page(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.settings_search_query(cx);
         if !query.is_empty() {
-            let pages = self.settings_search_sections.clone();
             let current = self
                 .settings_search_target
-                .and_then(|target| pages.iter().position(|page| *page == target));
-            let Some(next) = next_picker_highlight(current, pages.len(), key) else {
+                .filter(|index| *index < self.settings_search_sections.len());
+            let Some(next) =
+                next_picker_highlight(current, self.settings_search_sections.len(), key)
+            else {
                 return;
             };
-            self.scroll_to_settings_section(pages[next], cx);
+            self.scroll_to_settings_section(next, cx);
             return;
         }
         let pages = visible_settings_pages(
@@ -1205,6 +1464,8 @@ impl Waku {
             self.state.friends_enabled,
             self.jev_in_use(),
             self.state.integrations_enabled,
+            self.state.git_worktree_management_enabled,
+            self.state.boss_experiment_enabled,
         )
         .map(|(page, ..)| page)
         .collect::<Vec<_>>();
@@ -1402,6 +1663,7 @@ impl Waku {
                     .text_color(theme.text)
                     .child(match page {
                         SettingsPage::General => tr!("settings.general"),
+                        SettingsPage::Boss => tr!("settings.boss"),
                         SettingsPage::Providers => tr!("settings.providers"),
                         SettingsPage::Skills => tr!("settings.skills"),
                         SettingsPage::Friends => tr!("settings.friends"),
@@ -1421,7 +1683,8 @@ impl Waku {
                     }),
             )
             .child(match page {
-                SettingsPage::General => self.render_general_settings(&search, cx),
+                SettingsPage::General => self.render_general_settings(&search, window, cx),
+                SettingsPage::Boss => self.render_boss_settings(&search, cx),
                 SettingsPage::Providers => self.render_providers_settings(&search, cx),
                 SettingsPage::Skills => self.render_skills_settings(cx),
                 SettingsPage::Friends => self.render_friends_settings(&search, cx),
@@ -1497,7 +1760,8 @@ impl Waku {
     }
 
     /// The search results column: every section that has a matching setting
-    /// renders its heading plus only the matched rows, in sidebar order.
+    /// renders its heading plus matched rows, ordered by setting, group,
+    /// then page matches. Sidebar order breaks ties within each tier.
     /// Each section is a direct child of the scroll element so the sidebar
     /// and arrow keys can `scroll_to_top_of_item` straight to it.
     fn render_settings_search_results(
@@ -1516,96 +1780,115 @@ impl Waku {
 
         self.settings_search_sections.clear();
         let mut sections: Vec<Div> = Vec::new();
-        for page in SEARCHABLE_SETTINGS_PAGES {
-            if !page.is_visible_in_navigation(
-                self.state.computer_use_experiment_enabled,
-                self.state.friends_enabled,
-                self.jev_in_use(),
-                self.state.integrations_enabled,
-            ) {
-                continue;
+        let mut page_sources: HashMap<SettingsPage, u8> = HashMap::new();
+        for source in SettingMatchSource::ORDERED {
+            for page in SEARCHABLE_SETTINGS_PAGES {
+                // The first pass discovers all sources. Only revisit pages with
+                // lower-tier matches, keeping the common direct-only search to
+                // one render per page.
+                if source != SettingMatchSource::Setting
+                    && !page_sources
+                        .get(&page)
+                        .is_some_and(|sources| *sources & source.bit() != 0)
+                {
+                    continue;
+                }
+                if !page.is_visible_in_navigation(
+                    self.state.computer_use_experiment_enabled,
+                    self.state.friends_enabled,
+                    self.jev_in_use(),
+                    self.state.integrations_enabled,
+                    self.state.git_worktree_management_enabled,
+                    self.state.boss_experiment_enabled,
+                ) {
+                    continue;
+                }
+                let Some((_, label_key, _, _)) = SETTINGS_PAGES
+                    .into_iter()
+                    .find(|(candidate, ..)| *candidate == page)
+                else {
+                    continue;
+                };
+                let label = crate::i18n::translate(label_key);
+                // Page names are keywords too, so a query can combine a page,
+                // a group, and words from the setting itself.
+                let label_ranges = settings_match_ranges(&label, query);
+                let mut search = SettingSearch::new(query)
+                    .with_page_name(&label)
+                    .for_page(page, &self.settings_scroll, &self.settings_row_anchors)
+                    .visiting(cx.entity().downgrade());
+                search.source_filter = Some(source);
+                let content = match page {
+                    SettingsPage::General => self.render_general_settings(&search, window, cx),
+                    SettingsPage::Boss => self.render_boss_settings(&search, cx),
+                    SettingsPage::Appearance => self.render_appearance_settings(&search, cx),
+                    SettingsPage::Providers => self.render_providers_settings(&search, cx),
+                    SettingsPage::Friends => self.render_friends_settings(&search, cx),
+                    SettingsPage::Commands => self.render_commands_settings(&search, cx),
+                    SettingsPage::Terminal => self.render_terminal_settings(&search, cx),
+                    SettingsPage::Daemon => self.render_daemon_settings(&search, cx),
+                    SettingsPage::ComputerUse => self.render_computer_use_settings(&search, cx),
+                    SettingsPage::Jev => self.render_jev_settings(&search, cx),
+                    SettingsPage::Experiments => self.render_experiments_settings(&search, cx),
+                    _ => continue,
+                };
+                if source == SettingMatchSource::Setting {
+                    page_sources.insert(page, search.sources.get());
+                }
+                if search.hits() == 0 {
+                    continue;
+                }
+                self.settings_search_sections.push(page);
+                let first = sections.is_empty();
+                sections.push(
+                    div()
+                        .when(!first, |element| element.mt(px(28.0)))
+                        .px(px(32.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .max_w(px(SETTINGS_CONTENT_MAX_WIDTH))
+                                .mx_auto()
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "settings-section-{}-{}",
+                                            page as usize, source as u8
+                                        )))
+                                        .tab_index(0)
+                                        .pt(px(2.0))
+                                        .pl(px(6.0))
+                                        .flex_none()
+                                        .cursor_pointer()
+                                        .text_size(sp(18.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                        .hover(|element| element.text_color(theme.accent))
+                                        .focus_visible(|element| {
+                                            element.bg(theme.focus_highlight())
+                                        })
+                                        .child(settings_search_text(label, label_ranges, theme))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.visit_setting(page, None, window, cx);
+                                        }))
+                                        .on_key_down(cx.listener(
+                                            move |this, event: &KeyDownEvent, window, cx| {
+                                                if !event.keystroke.modifiers.modified()
+                                                    && matches!(
+                                                        event.keystroke.key.as_str(),
+                                                        "enter" | "space"
+                                                    )
+                                                {
+                                                    this.visit_setting(page, None, window, cx);
+                                                    cx.stop_propagation();
+                                                }
+                                            },
+                                        )),
+                                )
+                                .child(content),
+                        ),
+                );
             }
-            let Some((_, label_key, _, _)) = SETTINGS_PAGES
-                .into_iter()
-                .find(|(candidate, ..)| *candidate == page)
-            else {
-                continue;
-            };
-            let label = crate::i18n::translate(label_key);
-            // A query matching the section's own title keeps every row in
-            // it — the match is on the heading, not on any one setting.
-            let label_ranges = settings_match_ranges(&label, query);
-            let search = if label_ranges.is_empty() {
-                SettingSearch::new(query)
-            } else {
-                SettingSearch::forced(query)
-            }
-            .for_page(page, &self.settings_scroll, &self.settings_row_anchors)
-            .visiting(cx.entity().downgrade());
-            let content = match page {
-                SettingsPage::General => self.render_general_settings(&search, cx),
-                SettingsPage::Appearance => self.render_appearance_settings(&search, cx),
-                SettingsPage::Providers => self.render_providers_settings(&search, cx),
-                SettingsPage::Friends => self.render_friends_settings(&search, cx),
-                SettingsPage::Commands => self.render_commands_settings(&search, cx),
-                SettingsPage::Terminal => self.render_terminal_settings(&search, cx),
-                SettingsPage::Daemon => self.render_daemon_settings(&search, cx),
-                SettingsPage::ComputerUse => self.render_computer_use_settings(&search, cx),
-                SettingsPage::Jev => self.render_jev_settings(&search, cx),
-                SettingsPage::Experiments => self.render_experiments_settings(&search, cx),
-                _ => continue,
-            };
-            if search.hits() == 0 {
-                continue;
-            }
-            self.settings_search_sections.push(page);
-            let first = sections.is_empty();
-            sections.push(
-                div()
-                    .when(!first, |element| element.mt(px(28.0)))
-                    .px(px(32.0))
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(SETTINGS_CONTENT_MAX_WIDTH))
-                            .mx_auto()
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!(
-                                        "settings-section-{}",
-                                        page as usize
-                                    )))
-                                    .tab_index(0)
-                                    .pt(px(2.0))
-                                    .pl(px(6.0))
-                                    .flex_none()
-                                    .cursor_pointer()
-                                    .text_size(sp(18.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text)
-                                    .hover(|element| element.text_color(theme.accent))
-                                    .focus_visible(|element| element.bg(theme.focus_highlight()))
-                                    .child(settings_search_text(label, label_ranges, theme))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.visit_setting(page, None, window, cx);
-                                    }))
-                                    .on_key_down(cx.listener(
-                                        move |this, event: &KeyDownEvent, window, cx| {
-                                            if !event.keystroke.modifiers.modified()
-                                                && matches!(
-                                                    event.keystroke.key.as_str(),
-                                                    "enter" | "space"
-                                                )
-                                            {
-                                                this.visit_setting(page, None, window, cx);
-                                                cx.stop_propagation();
-                                            }
-                                        },
-                                    )),
-                            )
-                            .child(content),
-                    ),
-            );
         }
 
         let scroll = div()
@@ -1714,8 +1997,17 @@ impl Waku {
     fn render_general_settings(
         &self,
         search: &SettingSearch,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let unread_action = tr!("command_palette.go_to_next_unread_completion");
+        let unread_action = ShortcutHint::action(&GoToNextUnreadCompletion)
+            .resolve(window, cx)
+            .map_or_else(
+                || unread_action.clone(),
+                |keys| format!("{unread_action} ({keys})"),
+            );
+        let page_search = search;
         let theme = Theme::current(cx);
         let updater_available = cx
             .try_global::<crate::updater::UpdaterState>()
@@ -1840,6 +2132,7 @@ impl Waku {
             }
         }
 
+        let search = &page_search.for_group(&tr!("settings.group_sessions"));
         let mut session_cards: Vec<AnyElement> = [
             {
                 let default_workspace = self.state.default_workspace;
@@ -1880,6 +2173,145 @@ impl Waku {
                 )
             },
             self.sandbox_default_card(theme, search, cx),
+            setting_card(
+                "icons/folder-clock.svg",
+                tr!("settings.recent_transcript_limit"),
+                tr!("settings.recent_transcript_limit_description"),
+                self.setting_selector(
+                    "recent-transcript-limit-selector",
+                    (0..=20)
+                        .chain([50, 100])
+                        .chain([self.state.recent_transcript_limit])
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .into_iter()
+                        .map(|count| (count, count.to_string()))
+                        .collect(),
+                    self.state.recent_transcript_limit,
+                    100.0,
+                    cx,
+                    |this, count, _, cx| this.set_recent_transcript_limit(count, cx),
+                ),
+                theme,
+                search,
+            ),
+            setting_card(
+                "icons/hourglass.svg",
+                tr!("settings.sidebar_day_start"),
+                tr!("settings.sidebar_day_start_description"),
+                self.setting_selector(
+                    "sidebar-day-start-selector",
+                    (0..=6)
+                        .map(|hour| {
+                            let label = if hour == 0 {
+                                tr!("settings.sidebar_day_start_midnight")
+                            } else {
+                                tr!("settings.sidebar_day_start_am", hour = hour)
+                            };
+                            (hour, label)
+                        })
+                        .collect(),
+                    self.state.sidebar_day_start_hour.min(6),
+                    220.0,
+                    cx,
+                    |this, hour, _window, cx| this.set_sidebar_day_start_hour(hour, cx),
+                ),
+                theme,
+                search,
+            ),
+            setting_card(
+                "icons/fork.svg",
+                tr!("settings.sidebar_group_related_tasks"),
+                tr!("settings.sidebar_group_related_tasks_description"),
+                toggle_switch(
+                    "sidebar-group-related-tasks-toggle",
+                    self.state.sidebar_group_related_tasks,
+                    false,
+                    theme,
+                    cx,
+                    {
+                        let enabled = self.state.sidebar_group_related_tasks;
+                        move |this, _, cx| this.set_sidebar_group_related_tasks(!enabled, cx)
+                    },
+                ),
+                theme,
+                search,
+            ),
+            setting_card(
+                "icons/check.svg",
+                tr!("settings.sidebar_show_landed"),
+                tr!("settings.sidebar_show_landed_description"),
+                toggle_switch(
+                    "sidebar-show-landed-toggle",
+                    self.state.sidebar_show_landed,
+                    false,
+                    theme,
+                    cx,
+                    {
+                        let enabled = self.state.sidebar_show_landed;
+                        move |this, _, cx| {
+                            this.state.sidebar_show_landed = !enabled;
+                            this.save();
+                            cx.notify();
+                        }
+                    },
+                ),
+                theme,
+                search,
+            ),
+            {
+                let delay = self.state.task_read_delay;
+                let label = |choice: TaskReadDelay| match choice {
+                    TaskReadDelay::Immediately => tr!("settings.task_read_delay_immediate"),
+                    TaskReadDelay::Short => tr!("settings.task_read_delay_short"),
+                    TaskReadDelay::Long => tr!("settings.task_read_delay_long"),
+                    _ => tr!(
+                        "settings.task_read_delay_seconds",
+                        count = choice.duration().as_secs()
+                    ),
+                };
+                let weak = cx.entity().downgrade();
+                let handle = self.menu_handle("task-read-delay", cx);
+                let selector = dropdown_menu(
+                    MenuChip::new("task-read-delay")
+                        .label(label(delay))
+                        .outlined()
+                        .selected(handle.is_open()),
+                    "task-read-delay-menu",
+                    &handle,
+                    MenuAlign::BelowRight,
+                    move |_| {
+                        [
+                            TaskReadDelay::Immediately,
+                            TaskReadDelay::Short,
+                            TaskReadDelay::TwoSeconds,
+                            TaskReadDelay::Long,
+                            TaskReadDelay::EightSeconds,
+                            TaskReadDelay::FifteenSeconds,
+                        ]
+                        .into_iter()
+                        .map(|choice| {
+                            let weak = weak.clone();
+                            MenuItem::new(label(choice), move |_, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.state.task_read_delay = choice;
+                                    this.save();
+                                    cx.notify();
+                                });
+                            })
+                            .selected(choice == delay)
+                        })
+                        .collect()
+                    },
+                );
+                setting_card(
+                    "icons/hourglass.svg",
+                    tr!("settings.task_read_delay"),
+                    tr!("settings.task_read_delay_description"),
+                    selector,
+                    theme,
+                    search,
+                )
+            },
             {
                 let dormant_after = self.state.dormant_after_days;
                 let weak = cx.entity().downgrade();
@@ -1923,7 +2355,7 @@ impl Waku {
                 tr!("settings.starred_idle_before_unseen"),
                 tr!(
                     "settings.starred_idle_before_unseen_description",
-                    keys = crate::platform::primary_shortcut("⌘D", "Ctrl+D")
+                    keys = unread_action.clone()
                 ),
                 toggle_switch(
                     "starred-idle-before-unseen-toggle",
@@ -1934,6 +2366,27 @@ impl Waku {
                     {
                         let enabled = self.state.starred_idle_before_unseen;
                         move |this, _, cx| this.set_starred_idle_before_unseen(!enabled, cx)
+                    },
+                ),
+                theme,
+                search,
+            ),
+            setting_card(
+                "icons/star.svg",
+                tr!("settings.prefer_starred_when_nothing_unread"),
+                tr!(
+                    "settings.prefer_starred_when_nothing_unread_description",
+                    action = unread_action
+                ),
+                toggle_switch(
+                    "prefer-starred-when-nothing-unread-toggle",
+                    self.state.prefer_starred_when_nothing_unread,
+                    false,
+                    theme,
+                    cx,
+                    {
+                        let enabled = self.state.prefer_starred_when_nothing_unread;
+                        move |this, _, cx| this.set_prefer_starred_when_nothing_unread(!enabled, cx)
                     },
                 ),
                 theme,
@@ -1980,6 +2433,29 @@ impl Waku {
                 search,
             ),
             setting_card(
+                "icons/keyboard.svg",
+                tr!("settings.shortcut_selects_no_project"),
+                tr!(
+                    "settings.shortcut_selects_no_project_description",
+                    keys = crate::platform::primary_shortcut("⌘⇧N", "Ctrl+Shift+N")
+                ),
+                toggle_switch(
+                    "shortcut-selects-no-project-toggle",
+                    self.state.shortcut_selects_no_project,
+                    false,
+                    theme,
+                    cx,
+                    |this, _, cx| {
+                        this.state.shortcut_selects_no_project =
+                            !this.state.shortcut_selects_no_project;
+                        this.save();
+                        cx.notify();
+                    },
+                ),
+                theme,
+                search,
+            ),
+            setting_card(
                 "icons/corner-down-right.svg",
                 tr!("settings.composer_enter_steers"),
                 tr!(
@@ -1997,6 +2473,39 @@ impl Waku {
                         move |this, _, cx| this.set_composer_enter_steers(!enabled, cx)
                     },
                 ),
+                theme,
+                search,
+            ),
+            setting_card(
+                "icons/corner-down-right.svg",
+                tr!("settings.composer_paste_submit"),
+                tr!(
+                    "settings.composer_paste_submit_description",
+                    action = unread_action.clone()
+                ),
+                toggle_switch(
+                    "composer-paste-submit-toggle",
+                    self.state.composer_paste_submit_enabled,
+                    false,
+                    theme,
+                    cx,
+                    |this, _, cx| {
+                        this.state.composer_paste_submit_enabled =
+                            !this.state.composer_paste_submit_enabled;
+                        this.update_composer_paste_submit(cx);
+                    },
+                ),
+                theme,
+                search,
+            ),
+            setting_card(
+                "icons/corner-down-right.svg",
+                tr!("settings.composer_paste_submit_word"),
+                tr!("settings.composer_paste_submit_word_description"),
+                div().w(px(160.0)).flex_shrink_0().child(TextField::new(
+                    "composer-paste-submit-word",
+                    self.composer_paste_submit_word_input.clone(),
+                )),
                 theme,
                 search,
             ),
@@ -2092,6 +2601,7 @@ impl Waku {
 
         // What agents running inside tasks may do — daemon-owned so every
         // attached client honors the same switches.
+        let search = &page_search.for_group(&tr!("settings.group_agents"));
         let agent_cards: Vec<AnyElement> = [
             self.agent_tools_card(theme, search, cx),
             self.agent_settings_card(theme, search, cx),
@@ -2100,6 +2610,7 @@ impl Waku {
         .flatten()
         .collect();
 
+        let search = &page_search.for_group(&tr!("settings.group_git"));
         let git_cards: Vec<AnyElement> = [
             setting_card(
                 "icons/git-branch.svg",
@@ -2252,12 +2763,12 @@ impl Waku {
                 theme,
                 search,
             ),
-            self.qa_branch_card(theme, search),
         ]
         .into_iter()
         .flatten()
         .collect();
 
+        let search = &page_search.for_group(&tr!("settings.group_notifications"));
         let notification_cards: Vec<AnyElement> = [
             settings_row_card(
                 vec![
@@ -2471,6 +2982,7 @@ impl Waku {
         .flatten()
         .collect();
 
+        let search = &page_search.for_group(&tr!("settings.group_voice"));
         let voice_cards: Vec<AnyElement> = [self.microphone_row(theme, search, cx)]
             .into_iter()
             .flatten()
@@ -3328,6 +3840,13 @@ impl Waku {
             let Some(matched) = search.matched(&label, "") else {
                 continue;
             };
+            if search.active()
+                && let Some(editor) = &self.custom_command_editor
+                && editor.id == Some(id)
+            {
+                column = column.child(self.render_custom_command_editor(editor, theme, cx));
+                continue;
+            }
             column = column.child(
                 div()
                     .w_full()
@@ -4771,16 +5290,13 @@ impl Waku {
                     ),
                 theme,
             ));
-        // The editor form and the add button are chrome, not matches — a
-        // search renders the card's saved rows only.
-        if !search.active() {
-            if let Some(editor) = &self.remote_host_editor {
-                card = card.child(self.render_remote_host_editor(editor, theme, cx));
-            } else {
-                card = card.child(div().mt(px(12.0)).flex().justify_end().child(add_button));
-            }
+        // The matched card owns its editor, including while searching.
+        if let Some(editor) = &self.remote_host_editor {
+            card = card.child(self.render_remote_host_editor(editor, theme, cx));
+        } else if !search.active() {
+            card = card.child(div().mt(px(12.0)).flex().justify_end().child(add_button));
         }
-        if self.remote_host_editor.is_none() || search.active() {
+        if self.remote_host_editor.is_none() {
             card = card.when(!self.state.remote_hosts.is_empty(), |card| {
                 card.child(div().mt(px(6.0)).child(rows))
             });
@@ -5443,6 +5959,18 @@ impl Waku {
                 eval_backed: false,
                 tuning: None,
             },
+            #[cfg(unix)]
+            ExperimentDef {
+                group: ExperimentGroup::Sessions,
+                id: "stable-runtime-experiment-toggle",
+                icon: "icons/server.svg",
+                title_key: "experiments.stable_runtime_title",
+                description_key: "experiments.stable_runtime_description",
+                enabled: self.state.stable_runtime_experiment_enabled,
+                set: Self::set_stable_runtime_experiment_enabled,
+                eval_backed: false,
+                tuning: None,
+            },
             ExperimentDef {
                 group: ExperimentGroup::Sessions,
                 id: "automations-experiment-toggle",
@@ -5463,7 +5991,18 @@ impl Waku {
                 enabled: self.state.boss_experiment_enabled,
                 set: Self::set_boss_experiment_enabled,
                 eval_backed: false,
-                tuning: Some(Self::boss_tuning),
+                tuning: None,
+            },
+            ExperimentDef {
+                group: ExperimentGroup::Sessions,
+                id: "counsel-experiment-toggle",
+                icon: "icons/compass.svg",
+                title_key: "experiments.counsel_title",
+                description_key: "experiments.counsel_description",
+                enabled: self.state.counsel_experiment_enabled,
+                set: Self::set_counsel_experiment_enabled,
+                eval_backed: false,
+                tuning: None,
             },
             ExperimentDef {
                 group: ExperimentGroup::Sessions,
@@ -5577,12 +6116,78 @@ impl Waku {
             },
             ExperimentDef {
                 group: ExperimentGroup::Git,
-                id: "github-experiment-toggle",
+                id: "git-worktree-management-experiment-toggle",
+                icon: "icons/git-branch.svg",
+                title_key: "experiments.git_worktree_management_title",
+                description_key: "experiments.git_worktree_management_description",
+                enabled: self.state.git_worktree_management_enabled,
+                set: Self::set_git_worktree_management_enabled,
+                eval_backed: false,
+                tuning: None,
+            },
+            ExperimentDef {
+                group: ExperimentGroup::Git,
+                id: "qa-sessions-experiment-toggle",
+                icon: "icons/git-branch.svg",
+                title_key: "experiments.qa_sessions_title",
+                description_key: "experiments.qa_sessions_description",
+                enabled: self.state.qa_sessions_enabled,
+                set: Self::set_qa_sessions_enabled,
+                eval_backed: false,
+                tuning: None,
+            },
+            ExperimentDef {
+                group: ExperimentGroup::Git,
+                id: "github-references-experiment-toggle",
                 icon: "icons/github.svg",
-                title_key: "experiments.github_title",
-                description_key: "experiments.github_description",
-                enabled: self.state.github_enabled,
-                set: Self::set_github_enabled,
+                title_key: "experiments.github_references_title",
+                description_key: "experiments.github_references_description",
+                enabled: self.state.github.references_enabled,
+                set: Self::set_github_references_enabled,
+                eval_backed: false,
+                tuning: None,
+            },
+            ExperimentDef {
+                group: ExperimentGroup::Git,
+                id: "github-task-pull-requests-experiment-toggle",
+                icon: "icons/github.svg",
+                title_key: "experiments.github_task_pull_requests_title",
+                description_key: "experiments.github_task_pull_requests_description",
+                enabled: self.state.github.task_pull_requests_enabled,
+                set: Self::set_github_task_pull_requests_enabled,
+                eval_backed: false,
+                tuning: None,
+            },
+            ExperimentDef {
+                group: ExperimentGroup::Git,
+                id: "github-browser-experiment-toggle",
+                icon: "icons/github.svg",
+                title_key: "experiments.github_browser_title",
+                description_key: "experiments.github_browser_description",
+                enabled: self.state.github.browser_enabled,
+                set: Self::set_github_browser_enabled,
+                eval_backed: false,
+                tuning: None,
+            },
+            ExperimentDef {
+                group: ExperimentGroup::Git,
+                id: "github-inbox-experiment-toggle",
+                icon: "icons/github.svg",
+                title_key: "experiments.github_inbox_title",
+                description_key: "experiments.github_inbox_description",
+                enabled: self.state.github.inbox_enabled,
+                set: Self::set_github_inbox_enabled,
+                eval_backed: false,
+                tuning: None,
+            },
+            ExperimentDef {
+                group: ExperimentGroup::Git,
+                id: "github-activity-experiment-toggle",
+                icon: "icons/github.svg",
+                title_key: "experiments.github_activity_title",
+                description_key: "experiments.github_activity_description",
+                enabled: self.state.github.activity_enabled,
+                set: Self::set_github_activity_enabled,
                 eval_backed: false,
                 tuning: None,
             },
@@ -5654,10 +6259,17 @@ impl Waku {
             },
         ];
         let groups = ExperimentGroup::ALL.into_iter().filter_map(|group| {
+            let search = &search.for_group(&tr!(group.title_key()));
             let cards: Vec<AnyElement> = experiments
                 .iter()
                 .filter(|experiment| experiment.group == group)
-                .filter_map(|experiment| self.experiment_card(experiment, theme, search, cx))
+                .flat_map(|experiment| {
+                    let card = self.experiment_card(experiment, theme, search, cx);
+                    let qa_branch = (experiment.id == "review-queue-experiment-toggle")
+                        .then(|| self.qa_branch_card(theme, search))
+                        .flatten();
+                    card.into_iter().chain(qa_branch)
+                })
                 .collect();
             settings_group(tr!(group.title_key()), cards, theme)
         });
@@ -5873,8 +6485,10 @@ impl Waku {
         search: &SettingSearch,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let search = &search.for_group(&tr!("jev.group_prompts"));
         let theme = Theme::current(cx);
         let mut rows = Vec::new();
+        let mut editor_visible = !search.active();
         for rule in &self.state.auto_prompts {
             let id = rule.id;
             let enabled = rule.enabled;
@@ -5916,14 +6530,23 @@ impl Waku {
                     cx,
                     move |this, _, cx| this.remove_auto_prompt(id, cx),
                 ));
-            rows.push(settings_row(
+            let row = settings_row(
                 "icons/zap.svg",
                 rule.name.clone(),
                 rule.prompt.clone(),
                 controls,
                 theme,
                 search,
-            ));
+            );
+            if row.is_some()
+                && self
+                    .auto_prompt_editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.id == id)
+            {
+                editor_visible = true;
+            }
+            rows.push(row);
         }
         if rows.is_empty() {
             rows.push(settings_row(
@@ -5954,8 +6577,18 @@ impl Waku {
             )
         });
         let mut cards = Vec::new();
+        // Add is available on the matched list, so a new rule's editor
+        // belongs to that list before the rule has a saved row of its own.
+        let creating_rule = self.auto_prompt_editor.as_ref().is_some_and(|editor| {
+            !self
+                .state
+                .auto_prompts
+                .iter()
+                .any(|rule| rule.id == editor.id)
+        });
+        editor_visible |= list.is_some() && creating_rule;
         cards.extend(list.map(|card| card.into_any_element()));
-        if !search.active() {
+        if editor_visible {
             cards.extend(self.render_auto_prompt_editor(cx));
         }
         settings_group(tr!("jev.group_prompts"), cards, theme)
@@ -6731,7 +7364,7 @@ impl Waku {
         };
         let input = cx.new(|cx| {
             let mut input = TextInput::new(window, cx)
-                .tab_index(0)
+                .tab_index(1)
                 .multi_line()
                 .auto_height()
                 .max_lines(10)
@@ -6739,9 +7372,43 @@ impl Waku {
             input.set_content(prompt, cx);
             input
         });
-        let focus = input.read(cx).focus_handle(cx);
+        let label = cx.new(|cx| {
+            let mut input = TextInput::new(window, cx)
+                .tab_index(0)
+                .accessibility_label(tr!("suggestions.label"));
+            input.set_content(
+                self.state
+                    .suggested_prompt_labels
+                    .get(id)
+                    .cloned()
+                    .or_else(|| action_predictions::suggested_action_title(id))
+                    .unwrap_or_default(),
+                cx,
+            );
+            input
+        });
+        let condition = cx.new(|cx| {
+            let mut input = TextInput::new(window, cx)
+                .tab_index(2)
+                .multi_line()
+                .auto_height()
+                .max_lines(10)
+                .accessibility_label(tr!("suggestions.condition"));
+            input.set_content(
+                self.state
+                    .suggested_prompt_conditions
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| action_predictions::default_prompt_condition(id).to_owned()),
+                cx,
+            );
+            input
+        });
+        let focus = label.read(cx).focus_handle(cx);
         self.suggested_prompt_editor = Some(SuggestedPromptEditor {
             id,
+            label,
+            condition,
             input,
             error: None,
         });
@@ -6755,6 +7422,19 @@ impl Waku {
         };
         let id = editor.id;
         let prompt = editor.input.read(cx).content().trim().to_owned();
+        let label = editor.label.read(cx).content().trim().to_owned();
+        let condition = editor.condition.read(cx).content().trim().to_owned();
+        if label.is_empty()
+            || label.chars().count() > 96
+            || condition.is_empty()
+            || condition.chars().count() > 2_000
+        {
+            self.suggested_prompt_editor.as_mut().unwrap().error =
+                Some(tr!("suggestions.fields_invalid"));
+            cx.notify();
+            return;
+        }
+
         if !action_predictions::valid_suggested_prompt(id, &prompt) {
             self.suggested_prompt_editor.as_mut().unwrap().error =
                 Some(tr!("suggestions.prompt_invalid"));
@@ -6776,6 +7456,20 @@ impl Waku {
         } else {
             self.state.suggested_prompts.insert(id.to_owned(), prompt);
         }
+        if action_predictions::suggested_action_title(id).as_deref() == Some(label.as_str()) {
+            self.state.suggested_prompt_labels.remove(id);
+        } else {
+            self.state
+                .suggested_prompt_labels
+                .insert(id.to_owned(), label);
+        }
+        if action_predictions::default_prompt_condition(id) == condition {
+            self.state.suggested_prompt_conditions.remove(id);
+        } else {
+            self.state
+                .suggested_prompt_conditions
+                .insert(id.to_owned(), condition);
+        }
         self.suggested_prompt_editor = None;
         self.save();
         cx.notify();
@@ -6783,6 +7477,8 @@ impl Waku {
 
     fn reset_suggested_prompt(&mut self, id: &'static str, cx: &mut Context<Self>) {
         self.state.suggested_prompts.remove(id);
+        self.state.suggested_prompt_labels.remove(id);
+        self.state.suggested_prompt_conditions.remove(id);
         if self
             .suggested_prompt_editor
             .as_ref()
@@ -6800,9 +7496,11 @@ impl Waku {
         search: &SettingSearch,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let search = &search.for_group(&tr!("jev.group_prompts"));
         let entries = action_predictions::CANNED_PROMPTS.iter().copied();
-        let rows = entries
-            .map(|(id, _label_key)| {
+        let mut cards = Vec::new();
+        for (id, _label_key) in entries {
+            let row = (|| {
                 let (_, chip_label) = self.suggestion_parts(id)?;
                 let title = action_predictions::visible_suggestion_label(&chip_label);
                 let prompt =
@@ -6830,29 +7528,35 @@ impl Waku {
                     .child(settings_button(
                         format!("reset-suggested-prompt-{id}"),
                         tr!("suggestions.reset_prompt"),
-                        self.state.suggested_prompts.contains_key(id),
+                        self.state.suggested_prompts.contains_key(id)
+                            || self.state.suggested_prompt_labels.contains_key(id)
+                            || self.state.suggested_prompt_conditions.contains_key(id),
                         false,
                         true,
                         theme,
                         cx,
                         move |this, _, cx| this.reset_suggested_prompt(id, cx),
                     ));
-                settings_row(
+                let row = settings_row(
                     "icons/sparkle.svg",
                     title,
                     description,
                     controls,
                     theme,
                     search,
-                )
-            })
-            .collect::<Vec<_>>();
-        let mut cards = Vec::new();
-        if let Some(rows) = settings_row_card(rows, theme) {
-            cards.push(rows.into_any_element());
-        }
-        if !search.active() {
-            if let Some(editor) = &self.suggested_prompt_editor {
+                );
+                row
+            })();
+            let visible = row.is_some();
+            if let Some(row) = row {
+                cards.push(row);
+            }
+            if visible
+                && let Some(editor) = self
+                    .suggested_prompt_editor
+                    .as_ref()
+                    .filter(|editor| editor.id == id)
+            {
                 let form = div()
                     .w_full()
                     .px(px(20.0))
@@ -6875,18 +7579,54 @@ impl Waku {
                             .text_color(theme.text_tertiary)
                             .child(tr!("suggestions.prompt_editor_description")),
                     )
-                    .child(
-                        div()
-                            .w_full()
-                            .px(px(8.0))
-                            .py(px(6.0))
-                            .rounded(px(8.0))
-                            .border(hairline())
-                            .border_color(theme.border_strong)
-                            .bg(theme.inset)
-                            .text_size(sp(12.5))
-                            .line_height(sp(17.0))
-                            .child(editor.input.clone()),
+                    .children(
+                        [
+                            (
+                                tr!("suggestions.label"),
+                                tr!("suggestions.label_help"),
+                                editor.label.clone(),
+                            ),
+                            (
+                                tr!("suggestions.prompt_text"),
+                                tr!("suggestions.prompt_help"),
+                                editor.input.clone(),
+                            ),
+                            (
+                                tr!("suggestions.condition"),
+                                if matches!(editor.id, "approve-plan" | "address-review" | "fix-ci")
+                                {
+                                    tr!("suggestions.workflow_condition_help")
+                                } else {
+                                    tr!("suggestions.condition_help")
+                                },
+                                editor.condition.clone(),
+                            ),
+                        ]
+                        .into_iter()
+                        .map(|(title, help, input)| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(5.0))
+                                .child(div().text_color(theme.text).child(title))
+                                .child(
+                                    div()
+                                        .text_size(sp(12.0))
+                                        .text_color(theme.text_tertiary)
+                                        .child(help),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .px(px(8.0))
+                                        .py(px(6.0))
+                                        .rounded(px(8.0))
+                                        .border(hairline())
+                                        .border_color(theme.border_strong)
+                                        .bg(theme.inset)
+                                        .child(input),
+                                )
+                        }),
                     )
                     .when_some(editor.error.as_ref(), |card, error| {
                         card.child(
@@ -6928,6 +7668,9 @@ impl Waku {
                 cards.push(form.into_any_element());
             }
         }
+        let cards = settings_row_card(cards.into_iter().map(Some).collect(), theme)
+            .map(|card| vec![card.into_any_element()])
+            .unwrap_or_default();
         settings_group(tr!("jev.group_prompts"), cards, theme)
             .map(|group| div().mt(px(15.0)).child(group).into_any_element())
     }
@@ -6943,6 +7686,9 @@ impl Waku {
     ) {
         if enabled {
             self.state.disabled_suggested_actions.remove(id);
+            if id == "land" {
+                self.refresh_turn_land_suggestion(cx);
+            }
         } else {
             self.state.disabled_suggested_actions.insert(id.to_owned());
             if self
@@ -7008,38 +7754,102 @@ impl Waku {
         search: &SettingSearch,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let search = &search.for_group(&tr!("jev.group_actions"));
+        let enabled_count = action_predictions::ACTIONABLE_SUGGESTIONS
+            .iter()
+            .filter(|id| !self.state.disabled_suggested_actions.contains(**id))
+            .count();
         let rows = action_predictions::ACTIONABLE_SUGGESTIONS
             .iter()
             .map(|&id| {
                 let enabled = !self.state.disabled_suggested_actions.contains(id);
-                let controls = settings_button(
-                    format!("suggested-action-toggle-{id}"),
-                    if enabled {
-                        tr!("auto_prompts.disable")
-                    } else {
-                        tr!("auto_prompts.enable")
-                    },
-                    true,
-                    false,
-                    true,
-                    theme,
-                    cx,
-                    move |this, _, cx| this.set_suggested_action_enabled(id, !enabled, cx),
-                );
+                let description_key = match id {
+                    "run-tests" => "suggestions.action_run_tests",
+                    "fix-bug" => "suggestions.action_fix_bug",
+                    "fix-errors" => "suggestions.action_fix_errors",
+                    "commit-changes" => "suggestions.action_commit_changes",
+                    "add-tests" => "suggestions.action_add_tests",
+                    "review-changes" => "suggestions.action_review_changes",
+                    "open-pr" => "suggestions.action_open_pr",
+                    "you-decide" => "suggestions.action_you_decide",
+                    "implement-plan" => "suggestions.action_implement_plan",
+                    "diagnose" => "suggestions.action_diagnose",
+                    "whats-next" => "suggestions.action_whats_next",
+                    "address-review" => "suggestions.action_address_review",
+                    "fix-ci" => "suggestions.action_fix_ci",
+                    "commit" => "suggestions.action_commit",
+                    "push" => "suggestions.action_push",
+                    "sync" => "suggestions.action_sync",
+                    "land" => "suggestions.action_land",
+                    _ => return None,
+                };
+                let description = tr!(description_key);
+                let description = if enabled {
+                    description
+                } else {
+                    tr!("suggestions.action_disabled", description = description)
+                };
+                let title = action_predictions::suggested_action_title(id)?;
+                let controls = div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(sp(12.0))
+                            .text_color(theme.text_secondary)
+                            .child(if enabled {
+                                tr!("suggestions.action_on")
+                            } else {
+                                tr!("suggestions.action_off")
+                            }),
+                    )
+                    .child(toggle_switch(
+                        format!("suggested-action-toggle-{id}"),
+                        enabled,
+                        false,
+                        theme,
+                        cx,
+                        move |this, _, cx| this.set_suggested_action_enabled(id, !enabled, cx),
+                    ));
+                // Keep the theme's contrast guarantees; mute the title rather
+                // than reducing opacity on the text or interactive control.
+                let mut row_theme = theme;
+                if !enabled {
+                    row_theme.text = theme.text_secondary;
+                }
                 settings_row(
                     "icons/zap.svg",
-                    action_predictions::suggested_action_title(id)?,
-                    tr!("suggestions.action_description"),
+                    title,
+                    description,
                     controls,
-                    theme,
+                    row_theme,
                     search,
                 )
             })
             .collect();
         let card = settings_row_card(rows, theme)?;
+        let introduction = div()
+            .px(px(4.0))
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(div().text_size(sp(12.5)).text_color(theme.text).child(tr!(
+                "suggestions.actions_enabled_count",
+                enabled = enabled_count,
+                total = action_predictions::ACTIONABLE_SUGGESTIONS.len()
+            )))
+            .child(
+                div()
+                    .text_size(sp(12.5))
+                    .line_height(sp(18.0))
+                    .text_color(theme.text_secondary)
+                    .child(tr!("suggestions.actions_description")),
+            );
         settings_group(
             tr!("jev.group_actions"),
-            vec![card.into_any_element()],
+            vec![introduction.into_any_element(), card.into_any_element()],
             theme,
         )
         .map(|group| div().mt(px(15.0)).child(group).into_any_element())
@@ -7071,6 +7881,7 @@ impl Waku {
         search: &SettingSearch,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let search = &search.for_group(&tr!("jev.group_suggested_actions"));
         let rows = action_predictions::AUTOMATIC_ACTIONS
             .iter()
             .filter(|id| !self.state.disabled_suggested_actions.contains(**id))
@@ -7254,10 +8065,41 @@ impl Waku {
         )
     }
 
-    /// The Boss card's tuning block: how far back the command palette's
-    /// "Search employee chats" view reaches — archived records included —
-    /// or Off to hide the command.
-    fn boss_tuning(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_boss_settings(&self, search: &SettingSearch, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::current(cx);
+        let mut cards = Vec::new();
+        let key = self
+            .selected_surface_boss_key()
+            .unwrap_or(waku_client::DaemonKey::Local);
+        let selected_style = self
+            .boss_ui
+            .states
+            .get(&key)
+            .map(|state| state.identity.avatar_style)
+            .unwrap_or_default();
+        let avatar_style_row = settings_row(
+            "icons/user-round.svg",
+            tr!("boss.avatar_style"),
+            tr!("boss.avatar_style_description"),
+            self.setting_selector(
+                "boss-avatar-style-selector",
+                vec![
+                    (AvatarStyle::Gaze, tr!("boss.avatar_style_gaze")),
+                    (AvatarStyle::DiceBear, tr!("boss.avatar_style_dicebear")),
+                    (AvatarStyle::LineFace, tr!("boss.avatar_style_line_face")),
+                    (AvatarStyle::AgentAvatars, tr!("boss.avatar_style_agent")),
+                    (AvatarStyle::Avvvatars, tr!("boss.avatar_style_avvvatars")),
+                    (AvatarStyle::Mascots, tr!("boss.avatar_style_mascots")),
+                ],
+                selected_style,
+                160.0,
+                cx,
+                move |this, style, _, cx| this.set_boss_avatar_style(key, style, cx),
+            ),
+            theme,
+            search,
+        );
+
         let days = self.state.employee_chat_search_days;
         let handle = self.menu_handle("employee-chat-search-days".to_owned(), cx);
         let weak = cx.entity().downgrade();
@@ -7286,20 +8128,114 @@ impl Waku {
                     .collect()
             },
         );
+        let require_verification = self
+            .boss_ui
+            .states
+            .get(&key)
+            .is_none_or(|state| state.require_verified_employees);
+        cards.extend(setting_card(
+            "icons/folder.svg",
+            tr!("boss.employee_defaults"),
+            tr!("boss.employee_requirements"),
+            toggle_switch(
+                "boss-require-verified-employees",
+                require_verification,
+                !self.boss_ui.states.contains_key(&key),
+                theme,
+                cx,
+                move |this, _, cx| {
+                    this.boss_request(
+                        key,
+                        waku_protocol::boss::BossOperation::SetEmployeeDefaults {
+                            require_verification: !require_verification,
+                        },
+                        super::boss::BossReply::List,
+                        cx,
+                    );
+                },
+            ),
+            theme,
+            search,
+        ));
+        let project_context_shortcut = self.state.boss_project_context_shortcut;
+        cards.extend(setting_card(
+            "icons/folder.svg",
+            tr!("boss.project_context_shortcut"),
+            tr!("boss.project_context_shortcut_description"),
+            toggle_switch(
+                "boss-project-context-shortcut",
+                project_context_shortcut,
+                false,
+                theme,
+                cx,
+                move |this, _, cx| {
+                    this.state.boss_project_context_shortcut = !project_context_shortcut;
+                    this.save();
+                    cx.notify();
+                },
+            ),
+            theme,
+            search,
+        ));
+
+        let in_panel = self.state.employee_chats_in_boss_panel;
+        cards.extend(setting_card(
+            "icons/chat.svg",
+            tr!("boss.employee_chats_in_panel"),
+            tr!("boss.employee_chats_in_panel_description"),
+            toggle_switch(
+                "employee-chats-in-boss-panel-toggle",
+                in_panel,
+                false,
+                theme,
+                cx,
+                move |this, _, cx| {
+                    this.state.employee_chats_in_boss_panel = !in_panel;
+                    this.save();
+                    cx.notify();
+                },
+            ),
+            theme,
+            search,
+        ));
+
+        let grouped = self.state.sidebar_employee_groups;
+        cards.extend(setting_card(
+            "icons/panel-left.svg",
+            tr!("boss.employee_groups"),
+            tr!("boss.employee_groups_description"),
+            toggle_switch(
+                "sidebar-employee-groups-toggle",
+                grouped,
+                false,
+                theme,
+                cx,
+                move |this, _, cx| {
+                    this.state.sidebar_employee_groups = !grouped;
+                    this.save();
+                    cx.notify();
+                },
+            ),
+            theme,
+            search,
+        ));
+        if let Some(card) = settings_row_card(vec![avatar_style_row], theme) {
+            cards.push(card.into_any_element());
+        }
+        cards.extend(setting_card(
+            "icons/search.svg",
+            tr!("experiments.employee_search_window"),
+            tr!("boss.employee_search_description"),
+            selector,
+            theme,
+            search,
+        ));
         div()
-            .mt(px(10.0))
+            .mt(px(15.0))
             .flex()
-            .items_center()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .w(px(110.0))
-                    .flex_none()
-                    .text_size(sp(12.5))
-                    .text_color(theme.text_secondary)
-                    .child(tr!("experiments.employee_search_window")),
-            )
-            .child(selector)
+            .flex_col()
+            .gap(px(10.0))
+            .children(cards)
             .into_any_element()
     }
 
@@ -7468,11 +8404,77 @@ impl Waku {
         cx.notify();
     }
 
-    fn set_github_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+    fn set_git_worktree_management_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.state.git_worktree_management_enabled = enabled;
+        if !enabled {
+            self.settings_navigation.remove(SettingsPage::Git);
+            self.git_page_refresh_pending = false;
+            if self.settings_page == Some(SettingsPage::Git) {
+                self.settings_page = Some(SettingsPage::General);
+            }
+        }
+        self.save();
+        cx.notify();
+    }
+
+    fn set_qa_sessions_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.state.qa_sessions_enabled = enabled;
+        self.save();
+        cx.notify();
+    }
+
+    fn set_github_references_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.state.github.references_enabled = enabled;
+        self.github_features_changed(cx);
+    }
+
+    fn set_github_task_pull_requests_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.state.github.task_pull_requests_enabled = enabled;
+        self.github_features_changed(cx);
+    }
+
+    fn set_github_browser_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.state.github.browser_enabled = enabled;
+        self.github_features_changed(cx);
+    }
+
+    fn set_github_inbox_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if !enabled {
             self.notifications.reset();
         }
-        self.state.github_enabled = enabled;
+        self.state.github.inbox_enabled = enabled;
+        self.github_features_changed(cx);
+    }
+
+    fn set_github_activity_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.state.github.activity_enabled = enabled;
+        self.github_features_changed(cx);
+    }
+
+    fn github_features_changed(&mut self, cx: &mut Context<Self>) {
+        // Invalidate pending discoveries when both consumers are disabled.
+        self.sidebar_pull_request_scan_fingerprint.set(None);
+        if !self.state.github.task_discovery_enabled() {
+            self.sidebar_pull_request_scan_generation.set(
+                self.sidebar_pull_request_scan_generation
+                    .get()
+                    .wrapping_add(1),
+            );
+            self.sidebar_pull_requests.borrow_mut().clear();
+        }
+        self.sync_right_panel_owner(cx);
+        for index in (0..self.right_panel_surfaces.len()).rev() {
+            let disabled = match self.right_panel_surfaces[index] {
+                RightPanelSurface::PullRequest { .. } => {
+                    !self.state.github.task_pull_requests_enabled
+                }
+                RightPanelSurface::GitHub(_) => !self.state.github.details_enabled(),
+                _ => false,
+            };
+            if disabled {
+                self.close_right_panel_surface(index, cx);
+            }
+        }
         self.save();
         cx.notify();
     }
@@ -7498,6 +8500,13 @@ impl Waku {
             }
         }
         self.state.review_queue_enabled = enabled;
+        self.save();
+        cx.notify();
+    }
+
+    #[cfg(unix)]
+    fn set_stable_runtime_experiment_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.state.stable_runtime_experiment_enabled = enabled;
         self.save();
         cx.notify();
     }
@@ -7528,6 +8537,9 @@ impl Waku {
         self.state.boss_experiment_enabled = enabled;
         self.sync_duo_enabled(cx);
         if !enabled {
+            if self.settings_page == Some(SettingsPage::Boss) {
+                self.settings_page = Some(SettingsPage::General);
+            }
             self.boss_ui.page = None;
             self.boss_ui.command_deliverable = None;
             self.boss_ui.pending_deliverable = None;
@@ -7540,6 +8552,17 @@ impl Waku {
             // waits for a restart or task-state revision to show its rows.
             self.refresh_boss_states(cx);
         }
+        cx.notify();
+    }
+
+    /// Counsel's opt-in rides on the Boss experiment — the combined gate
+    /// lives in `counsel_enabled_on`. Its state is pull-only inside the
+    /// Boss document, so toggling needs no fetch or unmount of its own;
+    /// the sidebar row drops out through the fingerprint and a running
+    /// Counsel chat stays in history untouched.
+    fn set_counsel_experiment_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.state.counsel_experiment_enabled = enabled;
+        self.save();
         cx.notify();
     }
 
@@ -7625,7 +8648,20 @@ impl Waku {
             self.clear_action_predictions();
         }
         self.state.action_predictions_enabled = enabled;
+        if enabled {
+            self.refresh_turn_land_suggestion(cx);
+        }
         self.close_jev_page_if_unused();
+        self.save();
+        cx.notify();
+    }
+
+    fn set_title_rewrites_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.state.title_rewrites_enabled = enabled;
+        self.close_jev_page_if_unused();
+        if enabled {
+            self.seed_inference_inputs(cx);
+        }
         self.save();
         cx.notify();
     }
@@ -7818,34 +8854,30 @@ impl Waku {
             },
         );
 
-        // Show the voice that would actually render — a stale or
-        // out-of-catalog setting resolves to the default rather than
-        // displaying a voice the engine will never use.
-        let piper_voice =
-            super::piper::piper_voice_or_default(&self.state.voice_briefing_piper_voice).to_owned();
-        let piper_handle = self.menu_handle("voice-briefing-piper-voice".to_owned(), cx);
-        let piper_weak = cx.entity().downgrade();
-        let piper_selector = dropdown_menu(
-            MenuChip::new("voice-briefing-piper-voice")
-                .label(super::piper::piper_voice_label(&piper_voice))
+        let phonon_voice = super::phonon::voice_or_default(&self.state.voice_briefing_phonon_voice);
+        let phonon_handle = self.menu_handle("voice-briefing-phonon-voice".to_owned(), cx);
+        let phonon_weak = cx.entity().downgrade();
+        let phonon_selector = dropdown_menu(
+            MenuChip::new("voice-briefing-phonon-voice")
+                .label(phonon_voice.label)
                 .outlined()
-                .selected(piper_handle.is_open())
+                .selected(phonon_handle.is_open())
                 .w(px(280.0))
                 .justify_between(),
-            "voice-briefing-piper-voice-menu",
-            &piper_handle,
+            "voice-briefing-phonon-voice-menu",
+            &phonon_handle,
             MenuAlign::BelowRight,
             move |_| {
-                super::piper::PIPER_VOICES
+                super::phonon::VOICES
                     .iter()
                     .map(|option| {
-                        let weak = piper_weak.clone();
+                        let weak = phonon_weak.clone();
                         MenuItem::new(option.label, move |_, cx| {
                             let _ = weak.update(cx, |this, cx| {
-                                this.set_voice_briefing_piper_voice(option.id, cx)
+                                this.set_voice_briefing_phonon_voice(option.id, cx)
                             });
                         })
-                        .selected(option.id == piper_voice)
+                        .selected(option.id == phonon_voice.id)
                     })
                     .collect()
             },
@@ -8014,7 +9046,7 @@ impl Waku {
                     .into_any_element(),
                 ))
             })
-            .when(!tts.is_piper(), |card| {
+            .when(!tts.is_local(), |card| {
                 card.child(row(
                     tr!("experiments.voice_briefing_tts_voice"),
                     TextField::new(
@@ -8034,30 +9066,19 @@ impl Waku {
                         )),
                 )
             })
-            .when(tts.is_piper(), |card| {
+            .when(tts.is_local(), |card| {
                 card.child(row(
-                    tr!("experiments.voice_briefing_piper_voice"),
-                    piper_selector.into_any_element(),
+                    tr!("experiments.voice_briefing_phonon_voice"),
+                    phonon_selector.into_any_element(),
                 ))
                 .child(
                     div()
                         .text_size(sp(11.5))
                         .line_height(sp(15.0))
                         .text_color(theme.text_tertiary)
-                        .child(tr!("experiments.voice_briefing_piper_caption")),
+                        .child(tr!("experiments.voice_briefing_phonon_caption")),
                 )
             })
-            .when(
-                tts.is_piper()
-                    && super::piper::piper_speaker_count(&self.state.voice_briefing_piper_voice)
-                        > 1,
-                |card| {
-                    card.child(row(
-                        tr!("experiments.voice_briefing_piper_speaker"),
-                        self.piper_speaker_selector(theme, cx),
-                    ))
-                },
-            )
             .child(row(
                 tr!("experiments.voice_briefing_volume"),
                 volume_control.into_any_element(),
@@ -8376,7 +9397,7 @@ impl Waku {
         cx.notify();
     }
 
-    fn set_voice_briefing_autoplay(&mut self, autoplay: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_voice_briefing_autoplay(&mut self, autoplay: bool, cx: &mut Context<Self>) {
         self.state.voice_briefing_autoplay = autoplay;
         if !autoplay {
             self.voice_briefing_sleep_slider.cancel();
@@ -8457,9 +9478,9 @@ impl Waku {
         // served model — the picker's own list does the same filtering, and
         // the local and custom entries ride every provider.
         let tts = self.state.voice_briefing_tts_model;
-        if !tts.is_custom() && !tts.is_piper() && tts.model_id_for(provider).is_none() {
+        if !tts.is_custom() && !tts.is_local() && tts.model_id_for(provider).is_none() {
             self.state.voice_briefing_tts_model = VoiceBriefingTtsModel::for_provider(provider)
-                .find(|model| !model.is_custom() && !model.is_piper())
+                .find(|model| !model.is_custom() && !model.is_local())
                 .unwrap_or_default();
         }
         self.retire_stale_briefing_voices();
@@ -8528,173 +9549,11 @@ impl Waku {
     /// LibriTTS has hundreds of speakers: render only the visible rows, using
     /// the same popover/list conventions as the Appearance font pickers.
     #[track_caller]
-    fn piper_speaker_selector(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
-        let count = super::piper::piper_speaker_count(&self.state.voice_briefing_piper_voice);
-        let selected = super::piper::piper_speaker_or_default(
-            &self.state.voice_briefing_piper_voice,
-            self.state.voice_briefing_piper_speaker,
-        );
-        let weak = cx.entity().downgrade();
-        let handle = self.menu_handle_with("voice-briefing-piper-speaker", cx, {
-            let weak = weak.clone();
-            move |open, window, cx| {
-                if open {
-                    let focus = weak
-                        .update(cx, |this, cx| {
-                            let selected = super::piper::piper_speaker_or_default(
-                                &this.state.voice_briefing_piper_voice,
-                                this.state.voice_briefing_piper_speaker,
-                            );
-                            let count = super::piper::piper_speaker_count(
-                                &this.state.voice_briefing_piper_voice,
-                            );
-                            this.piper_speaker_highlight = selected;
-                            this.piper_speaker_list
-                                .reset_with_uniform_height(count as usize, px(30.0));
-                            this.piper_speaker_list
-                                .scroll_to_reveal_item(selected as usize);
-                            cx.notify();
-                            this.menu_handle("voice-briefing-piper-speaker", cx)
-                                .focus_handle()
-                                .clone()
-                        })
-                        .ok();
-                    if let Some(focus) = focus {
-                        window.on_next_frame(move |window, _| {
-                            window.on_next_frame(move |window, cx| window.focus(&focus, cx));
-                        });
-                    }
-                }
-            }
-        });
-        let focus = handle.focus_handle().clone();
-        let list_state = self.piper_speaker_list.clone();
-        let scrollbar_state = self.piper_speaker_scrollbar.clone();
-        let highlighted = self.piper_speaker_highlight;
-        popover(
-            MenuChip::new("voice-briefing-piper-speaker")
-                .label(tr!(
-                    "experiments.voice_briefing_piper_speaker_number",
-                    number = selected + 1
-                ))
-                .outlined()
-                .selected(handle.is_open())
-                .w(px(280.0))
-                .justify_between(),
-            &handle,
-            MenuAlign::BelowRight,
-            move |popover, _, _| {
-                let key_weak = weak.clone();
-                let key_popover = popover.clone();
-                let row_weak = weak.clone();
-                let row_popover = popover.clone();
-                div()
-                    .track_focus(&focus)
-                    .w(px(280.0))
-                    .h(px(300.0))
-                    .p(px(4.0))
-                    .rounded(px(11.0))
-                    .border(hairline())
-                    .border_color(theme.border_subtle)
-                    .bg(theme.raised)
-                    .shadow_lg()
-                    .relative()
-                    .on_key_down(move |event, window, cx| {
-                        let key = event.keystroke.key.as_str();
-                        if !matches!(
-                            key,
-                            "up" | "down" | "home" | "end" | "enter" | "space" | "escape"
-                        ) {
-                            return;
-                        }
-                        cx.stop_propagation();
-                        if key == "escape" {
-                            key_popover.close(window, cx);
-                            return;
-                        }
-                        let _ = key_weak.update(cx, |this, cx| {
-                            if matches!(key, "enter" | "space") {
-                                this.set_voice_briefing_piper_speaker(
-                                    this.piper_speaker_highlight,
-                                    cx,
-                                );
-                            } else {
-                                this.piper_speaker_highlight = match key {
-                                    "up" => this.piper_speaker_highlight.saturating_sub(1),
-                                    "down" => (this.piper_speaker_highlight + 1).min(count - 1),
-                                    "home" => 0,
-                                    "end" => count - 1,
-                                    _ => unreachable!(),
-                                };
-                                this.piper_speaker_list
-                                    .scroll_to_reveal_item(this.piper_speaker_highlight as usize);
-                                cx.notify();
-                            }
-                        });
-                        if matches!(key, "enter" | "space") {
-                            key_popover.close(window, cx);
-                        }
-                        window.refresh();
-                    })
-                    .child(
-                        list(list_state.clone(), move |index, _, _| {
-                            let weak = row_weak.clone();
-                            let popover = row_popover.clone();
-                            div()
-                                .id(SharedString::from(format!("piper-speaker-{index}")))
-                                .w_full()
-                                .h(px(30.0))
-                                .px(px(8.0))
-                                .rounded(px(8.0))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .text_size(sp(12.5))
-                                .text_color(theme.text)
-                                .when(highlighted as usize == index, |row| {
-                                    row.bg(theme.focus_highlight())
-                                })
-                                .hover(|row| row.bg(theme.overlay))
-                                .child(tr!(
-                                    "experiments.voice_briefing_piper_speaker_number",
-                                    number = index + 1
-                                ))
-                                .when(selected as usize == index, |row| {
-                                    row.child(icon("icons/check.svg", 11.0, theme.text_secondary))
-                                })
-                                .on_click(move |_, window, cx| {
-                                    let _ = weak.update(cx, |this, cx| {
-                                        this.set_voice_briefing_piper_speaker(index as u32, cx);
-                                    });
-                                    popover.close(window, cx);
-                                    window.refresh();
-                                })
-                                .into_any_element()
-                        })
-                        .size_full(),
-                    )
-                    .child(scrollbar::vertical(&list_state, &scrollbar_state))
-                    .into_any_element()
-            },
-        )
-    }
-
-    fn set_voice_briefing_piper_speaker(&mut self, speaker: u32, cx: &mut Context<Self>) {
-        let speaker =
-            super::piper::piper_speaker_or_default(&self.state.voice_briefing_piper_voice, speaker);
-        if self.state.voice_briefing_piper_speaker != speaker {
-            self.state.voice_briefing_piper_speaker = speaker;
-            self.retire_stale_briefing_voices();
-            self.save();
-            cx.notify();
-        }
-    }
-
-    fn set_voice_briefing_piper_voice(&mut self, voice: &str, cx: &mut Context<Self>) {
-        if self.state.voice_briefing_piper_voice.trim() == voice {
+    fn set_voice_briefing_phonon_voice(&mut self, voice: &str, cx: &mut Context<Self>) {
+        if self.state.voice_briefing_phonon_voice.trim() == voice {
             return;
         }
-        self.state.voice_briefing_piper_voice = voice.to_owned();
+        self.state.voice_briefing_phonon_voice = voice.to_owned();
         self.retire_stale_briefing_voices();
         self.save();
         cx.notify();
@@ -8732,7 +9591,7 @@ impl Waku {
             .content()
             .trim()
             .to_owned();
-        if !self.state.voice_briefing_tts_model.is_piper() {
+        if !self.state.voice_briefing_tts_model.is_local() {
             let key = self
                 .state
                 .voice_briefing_tts_model
@@ -8941,7 +9800,7 @@ impl Waku {
         }
         if let Err(error) = self.daemon.update_settings(document) {
             // The fields keep their contents so a retry only needs Apply.
-            self.show_toast(tr!("errors.save_local_state", error = error.to_string()));
+            eprintln!("could not save inference settings: {error}");
             cx.notify();
             return;
         }
@@ -8964,7 +9823,7 @@ impl Waku {
         let mut document = self.state.daemon_settings();
         document.inference.entry(provider).or_default().api_key = Some(String::new());
         if let Err(error) = self.daemon.update_settings(document) {
-            self.show_toast(tr!("errors.save_local_state", error = error.to_string()));
+            eprintln!("could not clear inference credential: {error}");
             cx.notify();
             return;
         }
@@ -9274,6 +10133,7 @@ impl Waku {
         // providers. Each provider gets its own card led by its mark and
         // name; an entirely unmapped provider leaves its sessions on the
         // provider default.
+        let provider_search = &search.for_group(&tr!("routing.provider_classes"));
         let provider_class_cards: Vec<AnyElement> = self
             .route_class_probes()
             .into_iter()
@@ -9298,7 +10158,7 @@ impl Waku {
                             }),
                             self.route_class_controls(*class, Some(provider), cx),
                             theme,
-                            search,
+                            provider_search,
                         )
                     })
                     .collect();
@@ -9368,9 +10228,11 @@ impl Waku {
         let needs_credential = credential_missing
             && (mode != AutoModelRouting::Disabled
                 || self.state.status_markers_enabled
-                || self.state.action_predictions_enabled);
+                || self.state.action_predictions_enabled
+                || self.state.title_rewrites_enabled);
         let markers_enabled = self.state.status_markers_enabled;
         let actions_enabled = self.state.action_predictions_enabled;
+        let title_rewrites_enabled = self.state.title_rewrites_enabled;
         let rows = vec![
             settings_row(
                 "icons/fork.svg",
@@ -9418,6 +10280,27 @@ impl Waku {
                     theme,
                     cx,
                     move |this, _, cx| this.set_action_predictions_enabled(!actions_enabled, cx),
+                ),
+                theme,
+                search,
+            ),
+            settings_row(
+                "icons/file-text.svg",
+                tr!("jev.title_rewrites_title"),
+                tr!("jev.title_rewrites_description"),
+                settings_button(
+                    "title-rewrites-toggle",
+                    if title_rewrites_enabled {
+                        tr!("auto_prompts.disable")
+                    } else {
+                        tr!("auto_prompts.enable")
+                    },
+                    true,
+                    false,
+                    true,
+                    theme,
+                    cx,
+                    move |this, _, cx| this.set_title_rewrites_enabled(!title_rewrites_enabled, cx),
                 ),
                 theme,
                 search,
@@ -9608,7 +10491,6 @@ impl Waku {
                                 Self::probes_on(&this.probes, waku_client::DaemonKey::Local),
                                 &this.state.disabled_providers,
                                 None,
-                                this.daemon.is_remote(),
                                 kind,
                             ) {
                                 this.refresh_provider_model_discovery(kind);
@@ -9657,7 +10539,6 @@ impl Waku {
             .trim()
             .to_ascii_lowercase();
         let searching = !normalized_query.is_empty();
-        let remote = self.daemon.is_remote();
         let probes = Self::probes_on(&self.probes, waku_client::DaemonKey::Local).to_vec();
         let disabled_providers = self.state.disabled_providers.clone();
         let current = current.cloned();
@@ -9754,7 +10635,7 @@ impl Waku {
                     ProviderKind::ALL
                         .into_iter()
                         .filter(|kind| {
-                            picker_lists_provider(&probes, &disabled_providers, None, remote, *kind)
+                            picker_lists_provider(&probes, &disabled_providers, None, *kind)
                                 && section_rows.iter().any(|row| {
                                     picker_row_section(row) == PickerSection::Provider(*kind)
                                 })
@@ -9888,7 +10769,7 @@ impl Waku {
                                 cx.notify();
                             }
                         }),
-                        on_confirm: Rc::new(move |this, rows, cx| {
+                        on_confirm: Rc::new(move |this, rows, _, cx| {
                             if let Some(row) = rows
                                 .get(this.route_class_picker.highlight.unwrap_or(0))
                                 .cloned()
@@ -9992,7 +10873,7 @@ impl Waku {
                 }
             }
             // The class spec never lists the route row.
-            PickerRow::Policy(PolicyRowId::Auto) => {}
+            PickerRow::Policy(PolicyRowId::Auto | PolicyRowId::AutoFavorite(_)) => {}
         }
         self.save();
         cx.notify();
@@ -10456,8 +11337,8 @@ impl Waku {
                         .map(|(_, name)| name.clone())
                 })
                 .unwrap_or_else(|| tr!("settings.archived_all_projects"));
-            let menu_handle = self.menu_handle("archived-project-selector", cx);
-            toolbar = toolbar.child(dropdown_menu(
+            let menu_handle = self.project_picker_handle("archived-project-selector", cx);
+            toolbar = toolbar.child(project_dropdown_menu(
                 MenuChip::new("archived-project-selector")
                     .icon("icons/folder.svg", theme.text_tertiary)
                     .label(selected_label)
@@ -10465,9 +11346,9 @@ impl Waku {
                     .selected(menu_handle.is_open())
                     .max_w(px(220.0))
                     .flex_none(),
-                "archived-project-selector-menu",
                 &menu_handle,
                 MenuAlign::BelowRight,
+                ProjectPickerVariant::ListFilter,
                 move |_| {
                     let mut items = Vec::with_capacity(project_options.len() + 1);
                     items.push(
@@ -11150,44 +12031,6 @@ impl Waku {
                 .map(|matched| self.render_theme_preview(preview_open, matched, cx))
         };
 
-        let avatar_style_row = self
-            .state
-            .boss_experiment_enabled
-            .then(|| {
-                let key = self
-                    .selected_surface_boss_key()
-                    .unwrap_or(waku_client::DaemonKey::Local);
-                let selected_style = self
-                    .boss_ui
-                    .states
-                    .get(&key)
-                    .map(|state| state.identity.avatar_style)
-                    .unwrap_or_default();
-                settings_row(
-                    "icons/user-round.svg",
-                    tr!("boss.avatar_style"),
-                    tr!("boss.avatar_style_description"),
-                    self.setting_selector(
-                        "boss-avatar-style-selector",
-                        vec![
-                            (AvatarStyle::Gaze, tr!("boss.avatar_style_gaze")),
-                            (AvatarStyle::DiceBear, tr!("boss.avatar_style_dicebear")),
-                            (AvatarStyle::LineFace, tr!("boss.avatar_style_line_face")),
-                            (AvatarStyle::AgentAvatars, tr!("boss.avatar_style_agent")),
-                            (AvatarStyle::Avvvatars, tr!("boss.avatar_style_avvvatars")),
-                            (AvatarStyle::Mascots, tr!("boss.avatar_style_mascots")),
-                        ],
-                        selected_style,
-                        160.0,
-                        cx,
-                        move |this, style, _, cx| this.set_boss_avatar_style(key, style, cx),
-                    ),
-                    theme,
-                    search,
-                )
-            })
-            .flatten();
-
         // Vibrancy is a macOS-only effect; on other platforms the sidebar is
         // already a solid fill and there is nothing to switch.
         let transparency_rows = if cfg!(target_os = "macos") {
@@ -11281,7 +12124,6 @@ impl Waku {
                 theme,
                 search,
             ),
-            avatar_style_row,
             settings_row(
                 "icons/sun.svg",
                 tr!("settings.light_theme"),
@@ -11468,6 +12310,7 @@ impl Waku {
             ),
         ]);
 
+        let search = &search.for_group(&tr!("settings.group_transcript"));
         let guided_reading_row = settings_row(
             "icons/book-open.svg",
             tr!("settings.guided_reading_title"),
@@ -11509,6 +12352,24 @@ impl Waku {
         // card rather than joining its hairline-separated rows.
         let transcript_card = settings_row_card(
             vec![
+                settings_row(
+                    "icons/pin.svg",
+                    tr!("settings.transcript_prompt_position"),
+                    tr!("settings.transcript_prompt_position_description"),
+                    self.setting_selector(
+                        "transcript-prompt-position-selector",
+                        vec![
+                            (false, tr!("settings.transcript_prompt_position_top")),
+                            (true, tr!("settings.transcript_prompt_position_compact")),
+                        ],
+                        self.state.transcript_compact_on_send,
+                        160.0,
+                        cx,
+                        |this, value, _, cx| this.set_transcript_compact_on_send(value, cx),
+                    ),
+                    theme,
+                    search,
+                ),
                 settings_row(
                     "icons/sigma.svg",
                     tr!("settings.math_rendering"),
@@ -12190,6 +13051,19 @@ impl Waku {
         cx.notify();
     }
 
+    pub(super) fn set_recent_transcript_limit(&mut self, count: usize, cx: &mut Context<Self>) {
+        self.state.recent_transcript_limit = count.min(100);
+        if let Some(id) = self.state.selected_session {
+            self.remember_transcript_visit(id);
+        }
+        self.viewed_transcripts
+            .truncate(self.state.recent_transcript_limit);
+        self.sync_task_views();
+        self.save();
+        self.trim_resident_transcripts();
+        cx.notify();
+    }
+
     fn set_render_math(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.state.render_math == enabled {
             return;
@@ -12236,6 +13110,25 @@ impl Waku {
         cx.notify();
     }
 
+    fn set_sidebar_day_start_hour(&mut self, hour: u32, cx: &mut Context<Self>) {
+        let hour = hour.min(6);
+        if self.state.sidebar_day_start_hour == hour {
+            return;
+        }
+        self.state.sidebar_day_start_hour = hour;
+        self.save();
+        cx.notify();
+    }
+
+    fn set_sidebar_group_related_tasks(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.state.sidebar_group_related_tasks == enabled {
+            return;
+        }
+        self.state.sidebar_group_related_tasks = enabled;
+        self.save();
+        cx.notify();
+    }
+
     fn set_dormant_after_days(&mut self, days: Option<u32>, cx: &mut Context<Self>) {
         if self.state.dormant_after_days == days {
             return;
@@ -12252,6 +13145,15 @@ impl Waku {
             return;
         }
         self.state.employee_chat_search_days = days;
+        self.save();
+        cx.notify();
+    }
+
+    fn set_prefer_starred_when_nothing_unread(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.state.prefer_starred_when_nothing_unread == enabled {
+            return;
+        }
+        self.state.prefer_starred_when_nothing_unread = enabled;
         self.save();
         cx.notify();
     }
@@ -12322,6 +13224,25 @@ impl Waku {
         }
         self.state.composer_enter_steers = enabled;
         crate::input::install_composer_enter_swap(enabled, cx);
+        self.save();
+        cx.notify();
+    }
+
+    pub(super) fn update_composer_paste_submit(&mut self, cx: &mut Context<Self>) {
+        self.composer.update(cx, |input, cx| {
+            composer::configure_paste_submit(input, &self.state, cx);
+        });
+        if let Err(error) = self.store.save_app_settings(&self.state) {
+            eprintln!("could not save the composer paste shortcut: {error}");
+        }
+        cx.notify();
+    }
+
+    fn set_transcript_compact_on_send(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.state.transcript_compact_on_send == enabled {
+            return;
+        }
+        self.state.transcript_compact_on_send = enabled;
         self.save();
         cx.notify();
     }
@@ -12906,7 +13827,7 @@ impl Waku {
                     .flex()
                     .flex_col()
                     .child(header)
-                    .when(expanded && !search.active(), |element| {
+                    .when(expanded, |element| {
                         element.child(self.render_provider_expanded_settings(kind, theme, cx))
                     })
                     .into_any_element(),
@@ -13103,7 +14024,7 @@ impl Waku {
                     .flex()
                     .flex_col()
                     .child(header)
-                    .when(expanded && !search.active(), |element| {
+                    .when(expanded, |element| {
                         element.child(self.render_inference_expanded(provider, theme, cx))
                     })
                     .into_any_element(),
@@ -13702,7 +14623,7 @@ impl Waku {
                                     cx.notify();
                                 }
                             }),
-                            on_confirm: Rc::new(move |this, rows, cx| {
+                            on_confirm: Rc::new(move |this, rows, _, cx| {
                                 if let Some(row) =
                                     rows.get(this.route_class_picker.highlight.unwrap_or(0))
                                 {
@@ -15005,6 +15926,10 @@ impl Waku {
             input.set_accessibility_label(tr!("settings.search"), cx);
             input.set_placeholder(tr!("settings.search"), cx)
         });
+        self.composer_paste_submit_word_input
+            .update(cx, |input, cx| {
+                input.set_accessibility_label(tr!("settings.composer_paste_submit_word"), cx);
+            });
         self.archived_search.update(cx, |input, cx| {
             input.set_accessibility_label(tr!("settings.archived_search"), cx);
             input.set_placeholder(tr!("settings.archived_search"), cx)
@@ -15015,6 +15940,10 @@ impl Waku {
                 input.set_placeholder(tr!("input.search_fonts"), cx)
             });
         }
+        self.boss_commits_search.update(cx, |input, cx| {
+            input.set_accessibility_label(tr!("boss.commits_search"), cx);
+            input.set_placeholder(tr!("boss.commits_search"), cx)
+        });
         self.boss_goals_search.update(cx, |input, cx| {
             input.set_accessibility_label(tr!("boss.goals_search"), cx);
             input.set_placeholder(tr!("boss.goals_search"), cx)
@@ -17504,6 +18433,10 @@ mod tests {
         assert!(super::settings_match_ranges("anything", "").is_empty());
         // A query that occurs past the end of a shorter text reports nothing.
         assert!(super::settings_match_ranges("ab", "abc").is_empty());
+        assert_eq!(
+            super::settings_match_ranges("Font size and FONT family", "family font fon"),
+            vec![0..4, 14..18, 19..25]
+        );
     }
 
     #[test]
@@ -17517,12 +18450,98 @@ mod tests {
     }
 
     #[test]
-    fn setting_search_forced_keeps_every_row() {
-        let search = super::SettingSearch::forced("appearance");
+    fn setting_search_inherits_page_and_group_keywords() {
+        let search = super::SettingSearch::new("appearance").with_page_name("Appearance");
         assert!(search.matched("Theme", "ignored").is_some());
         // Rows with no hit stay too — the match was on the section title.
         assert!(search.matched("ignored", "also ignored").is_some());
         assert_eq!(search.hits(), 2);
+        assert!(
+            search
+                .for_group("Transcript")
+                .matched("Theme", "")
+                .is_some()
+        );
+
+        let search = super::SettingSearch::new("sessions");
+        let group = search.for_group("Sessions");
+        assert!(group.matched("Default workspace", "").is_some());
+        assert!(group.matched("Dormancy", "").is_some());
+        // The group shares page totals and ordinals without forcing siblings.
+        assert_eq!(search.hits(), 2);
+        assert_eq!(search.ordinal(), 2);
+        assert!(search.for_group("Git").matched("Base branch", "").is_none());
+        assert!(search.matched("Other", "").is_none());
+        assert!(search.for_group("Git").matched("Sessions", "").is_some());
+        assert_eq!(search.hits(), 3);
+
+        let search = super::SettingSearch::new("  MARKDOWN transcript appearance  ")
+            .with_page_name("Appearance");
+        let group = search.for_group("Transcript");
+        let matched = group.matched("Markdown files", "Preview files").unwrap();
+        assert_eq!(matched.title_ranges, vec![0..8]);
+        assert!(group.matched("Theme", "Color scheme").is_none());
+        assert!(
+            search
+                .for_group("General")
+                .matched("Markdown files", "")
+                .is_none()
+        );
+        assert!(
+            super::SettingSearch::new("font style")
+                .matched("Font family", "Text style")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn setting_search_ranks_setting_then_group_then_page_without_duplicates() {
+        use super::SettingMatchSource;
+
+        // The page and group deliberately have the same name: a word that
+        // appears in more than one source must use the most specific one.
+        let rows = [
+            ("", "Page setting", "Colors"),
+            ("Transcript", "Group setting", "Preview"),
+            ("Transcript", "Description setting", "Transcript styling"),
+            ("Transcript", "Transcript layout", "Spacing"),
+        ];
+        let mut ordered = Vec::new();
+        for source in SettingMatchSource::ORDERED {
+            let mut search = super::SettingSearch::new("transcript").with_page_name("Transcript");
+            search.source_filter = Some(source);
+            for (group, title, description) in rows {
+                if search
+                    .for_group(group)
+                    .matched(title, description)
+                    .is_some()
+                {
+                    ordered.push(title);
+                }
+            }
+            // Filtering a tier must still discover lower tiers and consume
+            // every ordinal, preserving navigation to the natural page.
+            assert_eq!(search.ordinal(), rows.len());
+            assert_eq!(search.sources.get(), 0b111);
+        }
+        assert_eq!(
+            ordered,
+            vec![
+                "Description setting",
+                "Transcript layout",
+                "Group setting",
+                "Page setting"
+            ]
+        );
+
+        let search = super::SettingSearch::new("transcript markdown")
+            .with_page_name("Appearance")
+            .for_group("Transcript");
+        assert_eq!(
+            search.match_source("Markdown files", "Preview"),
+            Some(SettingMatchSource::Setting)
+        );
+        assert_eq!(search.match_source("Theme", "Colors"), None);
     }
 
     #[test]

@@ -1,0 +1,1 @@
+- Sidebar branch labels refresh faster in repositories with many local branches.

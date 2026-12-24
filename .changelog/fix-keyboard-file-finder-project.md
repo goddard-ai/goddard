@@ -1,0 +1,1 @@
+- When the current view has no workspace, Cmd+P lets you pick a project and open a file beside that view without creating a draft.

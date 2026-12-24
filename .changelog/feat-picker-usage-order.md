@@ -1,0 +1,1 @@
+- The Sync Branch picker and slash command menu favor entries you use often and recently.

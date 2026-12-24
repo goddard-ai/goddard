@@ -1,0 +1,1 @@
+- The Sync Branch project picker favors frequently and recently selected projects within each ahead or behind group.

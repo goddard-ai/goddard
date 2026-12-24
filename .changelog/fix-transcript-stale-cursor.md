@@ -1,0 +1,1 @@
+- Scrolling through a transcript recovers the reading position if history changes while a page is loading.

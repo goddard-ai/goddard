@@ -1,0 +1,1 @@
+- Idle sidebar tasks show a checkmark after a successful landing, including `merge submit`, or when `/land` stops on rebase conflicts. The working spinner takes precedence during an active turn.

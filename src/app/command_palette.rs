@@ -2,9 +2,10 @@
 //!
 //! The search field keeps real focus while the list cursor is drawn, matching
 //! native pickers and Zed's command palette. Metadata results rebuild when the
-//! query changes; persisted transcript matches join from a debounced background
-//! SQLite scan. Caret blinks therefore repaint one in-memory snapshot instead
-//! of re-fuzzy-matching history or touching storage every frame.
+//! query changes. A debounced background SQLite scan supplies transcript matches
+//! when task titles do not match. Caret blinks repaint the in-memory snapshot.
+
+use std::cmp::Reverse;
 
 use gpui::{Action, KeyBinding, StyledText, TextRun, actions};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
@@ -12,8 +13,12 @@ use nucleo_matcher::{Matcher, Utf32Str};
 use waku_protocol::workspace::{GitHubAvailability, GitHubRepoRef, RepoWorktree};
 
 use super::*;
-use crate::git_branch::BranchSnapshot;
+
+mod merge_submit_backup;
+mod worktree_search;
+use crate::git_branch::BranchUpstreamSnapshot;
 use crate::ui::shortcut::ShortcutHint;
+use worktree_search::WorktreeSearch;
 
 actions!(
     waku_command_palette,
@@ -25,6 +30,7 @@ actions!(
         SelectPageDown,
         SelectPageUp,
         Confirm,
+        SearchHistory,
         ConfirmKeepOpen,
         Dismiss
     ]
@@ -32,7 +38,8 @@ actions!(
 
 const SEARCH_CONTEXT: &str = "CommandPalette > TextInput";
 const MAX_TASK_RESULTS: usize = 12;
-const MIN_EXACT_COMMAND_SUBSTRING_CHARS: usize = 3;
+const MAX_UNARCHIVE_RESULTS: usize = 20;
+const MIN_LITERAL_PALETTE_SUBSTRING_CHARS: usize = 3;
 const MAX_RESUME_RESULTS: usize = 30;
 const PROVIDER_SESSION_CATALOG_LIMIT: usize = 250;
 const MESSAGE_SEARCH_LIMIT: usize = 50;
@@ -76,14 +83,18 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("end", SelectLast, Some(SEARCH_CONTEXT)),
         KeyBinding::new("pagedown", SelectPageDown, Some(SEARCH_CONTEXT)),
         KeyBinding::new("pageup", SelectPageUp, Some(SEARCH_CONTEXT)),
+        KeyBinding::new(
+            crate::platform::primary_shortcut("cmd-enter", "ctrl-enter"),
+            SearchHistory,
+            Some(SEARCH_CONTEXT),
+        ),
         KeyBinding::new("enter", Confirm, Some(SEARCH_CONTEXT)),
         // The "Sync branch…" project step alone acts on it — everywhere else
         // the chord is a no-op. This context outranks the input's own
         // shift-enter newline binding.
         KeyBinding::new("shift-enter", ConfirmKeepOpen, Some(SEARCH_CONTEXT)),
-        // Bound at the palette, not the field: the query field's own
-        // clear-on-escape outranks this (deeper context) while it has text,
-        // and an empty field propagates the keystroke down to it.
+        // The query field propagates Escape without clearing its contents,
+        // so the palette closes on the first press.
         KeyBinding::new("escape", Dismiss, Some("CommandPalette")),
     ]);
 }
@@ -216,11 +227,19 @@ impl PaletteIdentifier {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum PaletteAction {
     OpenDuo,
+    StartQa,
+    EditQaSetup,
+    ChooseQaProject(Uuid),
     NewTask,
     NewTaskIn,
     /// "New terminal in…" — the project picker; the pick floats a fresh
     /// terminal rooted at the project.
     NewTerminalIn,
+    CloseIdleTerminals,
+    SplitTerminalRight,
+    SplitTerminalDown,
+    NavigateTerminal(Uuid, terminals::TerminalCheckoutTarget),
+    CopyTerminalScrollback(Uuid),
     NewTaskInDirectory(PathBuf, bool),
     NewTaskProjectless(bool),
     NewTaskInSameWorktree,
@@ -247,6 +266,7 @@ enum PaletteAction {
     FocusComposer,
     CreateDraft,
     ViewDrafts,
+    HiddenDrafts,
     OpenRecentPrompts,
     RestoreRecentPrompt(usize),
     CopyIdentifier(PaletteIdentifier),
@@ -265,24 +285,44 @@ enum PaletteAction {
         branch: String,
         onto: Option<String>,
     },
+    GitHistory(Option<String>),
+    CopyBranchName(PathBuf),
+    CopyCommitLink(String),
+    GitCommit(PathBuf),
+    GitPush(PathBuf),
+    GitPull(PathBuf),
+    GitPullRebase(PathBuf),
+    OpenBackup,
+    ChooseBackupProject(Uuid),
+    ChooseBackupRemote(waku_protocol::landing::MergeSubmitBackupRemote),
+    ConfirmBackup(waku_protocol::landing::MergeSubmitBackupTarget),
+    RetryBackup(Uuid),
+    DisableBackup(Uuid),
     SyncBranch,
     /// The "Sync branch…" fallback picker's pick: open the branch picker
     /// rooted at this project's path.
     ChooseSyncBranchProject(Uuid),
     ChooseCodeBlockProject(Uuid),
     CompactContext,
+    ToggleRush(Uuid),
     GenerateVoiceBriefing,
     CancelVoiceBriefing,
+    ToggleAutomaticVoiceBriefings,
     ToggleUsage,
     CheckForUpdates,
     CollapseSidebarGroups,
     GoToNextUnreadCompletion,
+    WeeklyInsights,
     MarkAllSessionsRead,
     UndoArchive,
+    OpenUnarchive,
+    UnarchiveTask(Uuid),
     ToggleSidebar,
     ToggleRightPanel,
     ToggleBigPicture,
     OpenSettings(SettingsPage),
+    FindSetting(SettingsPage, String),
+    SearchHistory,
     SelectTask(Uuid),
     RunCustomCommand(Uuid),
     NewCustomCommand,
@@ -302,7 +342,15 @@ enum PaletteAction {
     InspectElements,
     InspectColors,
     ToggleAutoRestart,
+    SearchWorktrees,
+    SearchWorktreeProject(Uuid),
+    SearchWorktree(PathBuf),
+    WorktreeNewTask,
+    WorktreeToggleArchived,
+    WorktreeChangeProject,
     OpenRunScript,
+    OpenCustomScript,
+    RunCustomScript(Uuid, String),
     ChooseRunScriptProject(Uuid),
     /// Script picked — advance to the where-to-run step, or run straight
     /// through when it would offer a single location.
@@ -324,6 +372,10 @@ enum PaletteAction {
     CopyFriendCode,
     ShareFileOrFolder,
     ShareFileWithFriend(String),
+    SyncTo(bool),
+    ChooseSyncProject(Uuid, bool),
+    SyncToHost(Uuid, Uuid),
+    SyncToFriend(Uuid, String),
     ShareProject,
     ChooseShareProject(Uuid),
     ShareProjectWithFriend {
@@ -338,7 +390,11 @@ enum CommandPaletteView {
     Commands,
     Resume,
     ResumeProviders,
+    WorktreeProjects,
+    WorktreeSearch,
+    WorktreeTasks,
     RunScriptProjects,
+    CustomScript,
     RunScripts,
     /// The run-script flow's where-to-run step: the task's workspace, the
     /// local checkout, and the repo's foreign worktrees.
@@ -347,12 +403,18 @@ enum CommandPaletteView {
     RemoveProject,
     /// The "Focus project…" project picker.
     FocusProject,
+    Unarchive,
     ShareFileFriends,
+    SyncProjects(bool),
+    SyncTargets(Uuid, bool),
     ShareProjects,
     ShareProjectFriends(Uuid),
     /// The "New task in…" directory picker.
     NewTaskIn,
     IssueProjects,
+    BackupProjects,
+    BackupRemotes,
+    BackupBranch,
     /// The "Sync branch…" fallback's project picker — shown when neither a
     /// session workspace nor a selected project supplied a repository.
     SyncBranchProjects,
@@ -437,11 +499,11 @@ struct ScoredPaletteItem {
     item: CommandPaletteItem,
 }
 
-/// Sync priority over the "Sync branch…" project step's MRU sequence:
+/// Sync priority over the "Sync branch…" project step's usage order:
 /// checkouts ahead of their upstream lead — there is work waiting to
 /// publish — then checkouts behind, then everything else (untracked,
 /// repo-less, or still probing). Each band keeps the order it came in
-/// with, so recency still ranks within a band. `counts` holds `(ahead,
+/// with, so usage still ranks within a band. `counts` holds `(ahead,
 /// behind)` per project, probed snapshots only.
 fn sync_branch_project_order(ordered: Vec<Uuid>, counts: &HashMap<Uuid, (u64, u64)>) -> Vec<Uuid> {
     let mut ahead = Vec::new();
@@ -487,6 +549,38 @@ fn order_sections_by_best_score(scored_results: &mut [ScoredPaletteItem]) {
     });
 }
 
+fn insert_transcript_matches_after_selection(
+    results: &mut Vec<CommandPaletteItem>,
+    selected: &PaletteAction,
+) {
+    if !results.iter().any(|item| &item.action == selected)
+        || !results.iter().any(|item| item.content_match.is_some())
+    {
+        return;
+    }
+
+    let (remaining, matches): (Vec<_>, Vec<_>) = std::mem::take(results)
+        .into_iter()
+        .partition(|item| &item.action == selected || item.content_match.is_none());
+    *results = remaining;
+    if let Some(index) = results.iter().position(|item| &item.action == selected) {
+        results.splice(index + 1..index + 1, matches);
+    }
+}
+
+/// Background results may reorder rows, but never override a surviving selection.
+fn palette_selection_index(
+    results: &[CommandPaletteItem],
+    selected: Option<&PaletteAction>,
+    preferred: Option<&PaletteAction>,
+) -> usize {
+    [selected, preferred]
+        .into_iter()
+        .flatten()
+        .find_map(|action| results.iter().position(|item| &item.action == action))
+        .unwrap_or(0)
+}
+
 fn palette_labels_match_exactly(normalized_query: &str, label: &str) -> bool {
     normalized_query == label.trim().to_lowercase()
 }
@@ -499,8 +593,40 @@ fn palette_label_contains_literal_query(normalized_query: &str, label: &str) -> 
                 .chars()
                 .filter(|character| !character.is_whitespace())
                 .count()
-                >= MIN_EXACT_COMMAND_SUBSTRING_CHARS
+                >= MIN_LITERAL_PALETTE_SUBSTRING_CHARS
                 && label.contains(normalized_query)))
+}
+
+fn filter_palette_tasks(
+    candidates: &[CommandPaletteItem],
+    search: &crate::persistence::SessionMessageSearchQuery,
+    pins: &HashMap<Uuid, u64>,
+) -> Vec<ScoredPaletteItem> {
+    let terms = search
+        .terms
+        .iter()
+        .map(|term| term.to_lowercase())
+        .collect::<Vec<_>>();
+    let mut matches = candidates
+        .iter()
+        .filter(|item| {
+            let metadata = item.search_text.to_lowercase();
+            terms.iter().all(|term| metadata.contains(term))
+        })
+        // Keep the task section ahead of fuzzy commands without ranking individual tasks.
+        .map(|item| ScoredPaletteItem {
+            score: u32::MAX,
+            item: item.clone(),
+        })
+        .collect::<Vec<_>>();
+    matches.sort_by_key(|row| {
+        let pinned = match row.item.action {
+            PaletteAction::SelectTask(id) => pins.get(&id).copied(),
+            _ => None,
+        };
+        (Reverse(pinned), Reverse(row.item.recency), row.item.order)
+    });
+    matches
 }
 
 /// The user-level template directory — scanned into the composer's command
@@ -574,19 +700,8 @@ pub(super) fn palette_content_match_text(
         strikethrough: None,
     }];
 
-    // The highlight needle is the parsed free text — `status:idle retry`
-    // should emphasize "retry" in the excerpt, not hunt for the filter.
-    let query = crate::persistence::parse_session_message_search(query).text;
-    let query = query.trim();
-    let match_range = (!query.is_empty())
-        .then(|| {
-            matched
-                .snippet
-                .to_ascii_lowercase()
-                .find(&query.to_ascii_lowercase())
-                .map(|start| start..start + query.len())
-        })
-        .flatten();
+    let terms = crate::persistence::parse_session_message_search(query).terms;
+    let match_ranges = crate::persistence::session_message_match_ranges(&matched.snippet, &terms);
     let mut push = |len: usize, font, color| {
         if len > 0 {
             runs.push(TextRun {
@@ -599,17 +714,21 @@ pub(super) fn palette_content_match_text(
             });
         }
     };
-    if let Some(range) = match_range {
-        push(range.start, normal_font.clone(), theme.text_tertiary);
-        push(range.len(), emphasized_font, theme.text_secondary);
+    let mut offset = 0;
+    for range in match_ranges {
         push(
-            matched.snippet.len().saturating_sub(range.end),
-            normal_font,
+            range.start - offset,
+            normal_font.clone(),
             theme.text_tertiary,
         );
-    } else {
-        push(matched.snippet.len(), normal_font, theme.text_tertiary);
+        push(range.len(), emphasized_font.clone(), theme.text_secondary);
+        offset = range.end;
     }
+    push(
+        matched.snippet.len() - offset,
+        normal_font,
+        theme.text_tertiary,
+    );
     StyledText::new(text).with_runs(runs)
 }
 
@@ -623,14 +742,6 @@ fn command_palette_row_height(item: &CommandPaletteItem) -> f32 {
 
 fn should_show_command_palette_empty_state(result_count: usize, search_pending: bool) -> bool {
     result_count == 0 && !search_pending
-}
-
-fn should_keep_previous_command_palette_results(
-    next_result_count: usize,
-    search_pending: bool,
-    previous_result_count: usize,
-) -> bool {
-    next_result_count == 0 && search_pending && previous_result_count > 0
 }
 
 /// The `after` bound an employee-chat lookup sends — `days` back from
@@ -681,6 +792,8 @@ fn employee_chat_hit_item(
             message_id: hit.message_id,
             source: hit.role,
             snippet: hit.excerpt.clone(),
+            relevance: None,
+            session_updated_at: Some(hit.updated_at),
         });
     CommandPaletteItem {
         section: PaletteSection::EmployeeChats,
@@ -750,13 +863,18 @@ pub(super) struct CommandPaletteUi {
     opened_at: Option<Instant>,
     focus_generation: u64,
     previous_focus: Option<FocusHandle>,
+    focused_terminal: Option<Uuid>,
     view: CommandPaletteView,
+    backup: merge_submit_backup::BackupPicker,
+    sync_workspace: Option<(Uuid, PathBuf)>,
     results: Vec<CommandPaletteItem>,
     message_searches: QueryCache<String, Vec<crate::persistence::SessionMessageMatch>>,
     active_message_query: Option<String>,
     message_matches_query: Option<String>,
     message_matches: HashMap<Uuid, crate::persistence::SessionMessageMatch>,
     message_search_pending: bool,
+    explicit_history: bool,
+    message_search_error: Option<String>,
     provider_sessions: Vec<(waku_client::DaemonKey, ProviderSessionSummary)>,
     resume_provider: ProviderKind,
     provider_sessions_pending: bool,
@@ -764,6 +882,7 @@ pub(super) struct CommandPaletteUi {
     provider_session_error: Option<String>,
     provider_session_status: ProviderSessionCatalogStatus,
     provider_session_generation: u64,
+    worktree_search: WorktreeSearch,
     /// The project the run-script drill-in scoped to, and the scan it
     /// produced.
     run_script_project: Option<Uuid>,
@@ -798,11 +917,11 @@ pub(super) struct CommandPaletteUi {
     rebase_base: Option<RebaseBasePicker>,
     rebase_generation: u64,
     /// The "Sync branch…" project step's per-project checkout probes, keyed
-    /// by project — the `InspectBranches` snapshot behind each row's
+    /// by project — the upstream snapshot behind each row's
     /// ahead/behind counts and the picker's sync-priority order. Projects
     /// whose probe is in flight or found no repository have no entry, and
     /// `sync_branch_generation` drops a probe superseded by a newer scan.
-    sync_branch_divergence: HashMap<Uuid, BranchSnapshot>,
+    sync_branch_divergence: HashMap<Uuid, BranchUpstreamSnapshot>,
     sync_branch_generation: u64,
     /// The transcript code-block run parked behind its project picker, and
     /// the candidates the block's inference already surfaced — the picker's
@@ -837,13 +956,18 @@ impl CommandPaletteUi {
             opened_at: None,
             focus_generation: 0,
             previous_focus: None,
+            focused_terminal: None,
             view: CommandPaletteView::Commands,
+            backup: merge_submit_backup::BackupPicker::default(),
+            sync_workspace: None,
             results: Vec::new(),
             message_searches: QueryCache::new(MESSAGE_SEARCH_CACHE_CAPACITY),
             active_message_query: None,
             message_matches_query: None,
             message_matches: HashMap::new(),
             message_search_pending: false,
+            explicit_history: false,
+            message_search_error: None,
             provider_sessions: Vec::new(),
             resume_provider: ProviderKind::default(),
             provider_sessions_pending: false,
@@ -851,6 +975,7 @@ impl CommandPaletteUi {
             provider_session_error: None,
             provider_session_status: ProviderSessionCatalogStatus::Ready,
             provider_session_generation: 0,
+            worktree_search: WorktreeSearch::default(),
             run_script_project: None,
             run_scripts: Vec::new(),
             run_scripts_pending: false,
@@ -903,6 +1028,70 @@ impl Waku {
     ) {
         self.open_command_palette(window, cx);
         self.open_command_palette_save_prompt_view(cx);
+    }
+
+    pub(super) fn open_focus_project_action(
+        &mut self,
+        _: &crate::OpenFocusProject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_focus_project() {
+            return;
+        }
+        if !self.command_palette.open {
+            self.open_command_palette(window, cx);
+        }
+        self.open_command_palette_focus_project_view(cx);
+    }
+
+    fn can_focus_project(&self) -> bool {
+        self.state
+            .projects
+            .iter()
+            .any(|project| !project.is_projectless())
+    }
+
+    pub(super) fn unfocus_project_action(
+        &mut self,
+        _: &crate::UnfocusProject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_command_palette(window, cx);
+        self.unfocus_project(cx);
+    }
+
+    pub(super) fn create_draft_action(
+        &mut self,
+        _: &crate::CreateDraft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_command_palette(window, cx);
+        self.create_saved_draft(window, cx);
+    }
+
+    pub(super) fn view_drafts_action(
+        &mut self,
+        _: &crate::ViewDrafts,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_command_palette(window, cx);
+        self.view_composer_drafts(false, window, cx);
+    }
+
+    pub(super) fn unarchive_action(
+        &mut self,
+        _: &crate::OpenUnarchive,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.command_palette.open {
+            self.open_command_palette(window, cx);
+        }
+        self.open_command_palette_unarchive_view(cx);
     }
 
     pub(super) fn open_resume_picker_action(
@@ -992,6 +1181,7 @@ impl Waku {
             .collect::<Vec<_>>();
         // A focused picker input disappears when its menu closes. Restore to a
         // durable surface instead of remembering that soon-detached handle.
+        self.command_palette.focused_terminal = self.focused_terminal_id(window, cx);
         self.command_palette.previous_focus = if open_menus.is_empty() {
             window.focused(cx)
         } else if self.settings_page.is_some() {
@@ -1001,11 +1191,13 @@ impl Waku {
         };
 
         self.command_palette.open = true;
+        self.command_palette.explicit_history = false;
         self.command_palette.opened_at = Some(Instant::now());
         self.command_palette.view = CommandPaletteView::Commands;
         self.command_palette.focus_generation =
             self.command_palette.focus_generation.wrapping_add(1);
         self.command_palette.message_searches.clear();
+        self.command_palette.message_search_error = None;
         self.command_palette.active_message_query = None;
         self.command_palette.message_matches_query = None;
         self.command_palette.message_matches.clear();
@@ -1092,6 +1284,11 @@ impl Waku {
             return;
         }
         self.command_palette.open = false;
+        self.command_palette.worktree_search.generation = self
+            .command_palette
+            .worktree_search
+            .generation
+            .wrapping_add(1);
         self.command_palette.opened_at = None;
         self.command_palette.focus_generation =
             self.command_palette.focus_generation.wrapping_add(1);
@@ -1158,6 +1355,7 @@ impl Waku {
     }
 
     fn open_command_palette_run_script_projects_view(&mut self, cx: &mut Context<Self>) {
+        self.qa_project_picker = None;
         self.command_palette.view = CommandPaletteView::RunScriptProjects;
         self.command_palette.run_script_project = None;
         self.command_palette.run_scripts.clear();
@@ -1185,6 +1383,16 @@ impl Waku {
         cx.notify();
     }
 
+    fn open_command_palette_unarchive_view(&mut self, cx: &mut Context<Self>) {
+        self.command_palette.view = CommandPaletteView::Unarchive;
+        self.command_palette.search.update(cx, |input, cx| {
+            input.set_placeholder(tr!("command_palette.unarchive_placeholder"), cx);
+            input.clear(cx);
+        });
+        self.refresh_command_palette_results("", false, cx);
+        cx.notify();
+    }
+
     fn open_command_palette_focus_project_view(&mut self, cx: &mut Context<Self>) {
         self.command_palette.view = CommandPaletteView::FocusProject;
         self.command_palette.search.update(cx, |input, cx| {
@@ -1204,8 +1412,10 @@ impl Waku {
         self.command_palette.search.update(cx, |input, cx| {
             input.set_placeholder(
                 tr!(match view {
-                    CommandPaletteView::ShareProjects =>
+                    CommandPaletteView::SyncProjects(_) | CommandPaletteView::ShareProjects =>
                         "command_palette.share_project_placeholder",
+                    CommandPaletteView::SyncTargets(_, false) =>
+                        "command_palette.sync_host_placeholder",
                     _ => "command_palette.share_friend_placeholder",
                 }),
                 cx,
@@ -1269,7 +1479,7 @@ impl Waku {
                 waku.command_palette.run_scripts = scripts;
                 if waku.command_palette.view == CommandPaletteView::RunScripts {
                     let query = waku.command_palette.search.read(cx).content().to_owned();
-                    waku.refresh_command_palette_results(&query, false, cx);
+                    waku.refresh_command_palette_results(&query, true, cx);
                 }
                 cx.notify();
             });
@@ -1473,8 +1683,9 @@ impl Waku {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    client.request(waku_client::WorkspaceOperation::InspectBranches {
+                    client.request(waku_client::WorkspaceOperation::InspectBranchMetadata {
                         cwd: workspace,
+                        identity_only: false,
                     })
                 })
                 .await;
@@ -1490,7 +1701,7 @@ impl Waku {
                 };
                 picker.pending = false;
                 match result {
-                    Ok(waku_client::WorkspaceResult::Branches {
+                    Ok(waku_client::WorkspaceResult::BranchMetadata {
                         snapshot: Some(snapshot),
                     }) => {
                         picker.current_branch = snapshot.current;
@@ -2204,8 +2415,8 @@ impl Waku {
     }
 
     /// Probe every listed project's checkout for the upstream counts the
-    /// "Sync branch…" project step rows and bands are built from — one
-    /// `InspectBranches` per project on its own daemon, each answer landing
+    /// "Sync branch…" project step rows and bands are built from. Each
+    /// project gets one probe on its own daemon, with the answer landing
     /// in `sync_branch_divergence` and rebuilding the picker while it is
     /// still up. A landed Git operation re-runs this so a keep-open sync's
     /// post-sync counts replace the stale ones.
@@ -2228,8 +2439,9 @@ impl Waku {
                 let result = cx
                     .background_executor()
                     .spawn(async move {
-                        client
-                            .request(waku_client::WorkspaceOperation::InspectBranches { cwd: path })
+                        client.request(waku_client::WorkspaceOperation::InspectUpstreamStatus {
+                            cwd: path,
+                        })
                     })
                     .await;
                 let _ = waku.update(cx, |waku, cx| {
@@ -2237,14 +2449,14 @@ impl Waku {
                         return;
                     }
                     match result {
-                        Ok(waku_client::WorkspaceResult::Branches {
+                        Ok(waku_client::WorkspaceResult::UpstreamStatus {
                             snapshot: Some(snapshot),
                         }) => {
                             waku.command_palette
                                 .sync_branch_divergence
                                 .insert(project_id, snapshot);
                         }
-                        Ok(waku_client::WorkspaceResult::Branches { snapshot: None }) => {
+                        Ok(waku_client::WorkspaceResult::UpstreamStatus { snapshot: None }) => {
                             waku.command_palette
                                 .sync_branch_divergence
                                 .remove(&project_id);
@@ -2347,18 +2559,19 @@ impl Waku {
 
     pub(super) fn dismiss_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.command_palette.view {
+            CommandPaletteView::WorktreeProjects
+            | CommandPaletteView::WorktreeSearch
+            | CommandPaletteView::WorktreeTasks => self.back_worktree_search(cx),
+            CommandPaletteView::Commands if self.command_palette.explicit_history => {
+                self.set_palette_history(false, cx)
+            }
             CommandPaletteView::Commands => self.close_command_palette(window, cx),
             CommandPaletteView::Resume => self.leave_command_palette_resume_view(cx),
             CommandPaletteView::ResumeProviders => {
                 self.leave_command_palette_resume_provider_view(cx)
             }
             CommandPaletteView::RunScriptProjects => self.leave_command_palette_drill_in_view(cx),
-            // Esc on the scripts step backs up to the project step.
-            CommandPaletteView::RunScripts => {
-                self.open_command_palette_run_script_projects_view(cx)
-            }
-            // Esc on the where-to-run step backs up to the script step.
-            CommandPaletteView::RunScriptWorktrees => {
+            CommandPaletteView::CustomScript | CommandPaletteView::RunScriptWorktrees => {
                 match self.command_palette.run_script_project {
                     Some(project_id) => {
                         self.open_command_palette_run_scripts_view(project_id, window, cx)
@@ -2366,16 +2579,28 @@ impl Waku {
                     None => self.leave_command_palette_drill_in_view(cx),
                 }
             }
-            CommandPaletteView::RemoveProject => self.leave_command_palette_drill_in_view(cx),
-            CommandPaletteView::FocusProject => self.leave_command_palette_drill_in_view(cx),
-            CommandPaletteView::ShareFileFriends | CommandPaletteView::ShareProjects => {
-                self.leave_command_palette_drill_in_view(cx)
+            // Esc on the scripts step backs up to the project step.
+            CommandPaletteView::RunScripts => {
+                self.open_command_palette_run_script_projects_view(cx)
             }
+            CommandPaletteView::RemoveProject => self.leave_command_palette_drill_in_view(cx),
+            CommandPaletteView::FocusProject | CommandPaletteView::Unarchive => {
+                self.leave_command_palette_drill_in_view(cx);
+            }
+            CommandPaletteView::ShareFileFriends
+            | CommandPaletteView::SyncProjects(_)
+            | CommandPaletteView::SyncTargets(_, _)
+            | CommandPaletteView::ShareProjects => self.leave_command_palette_drill_in_view(cx),
             CommandPaletteView::ShareProjectFriends(_) => {
                 self.open_command_palette_friends_view(CommandPaletteView::ShareProjects, cx)
             }
             CommandPaletteView::NewTaskIn => self.leave_command_palette_new_task_view(cx),
             CommandPaletteView::IssueProjects => self.leave_command_palette_drill_in_view(cx),
+            CommandPaletteView::BackupProjects => self.leave_command_palette_drill_in_view(cx),
+            CommandPaletteView::BackupRemotes => self.open_backup_projects(cx),
+            CommandPaletteView::BackupBranch => {
+                self.set_backup_view(CommandPaletteView::BackupRemotes, cx);
+            }
             CommandPaletteView::SyncBranchProjects => self.leave_command_palette_drill_in_view(cx),
             CommandPaletteView::CodeBlockProjects => self.leave_command_palette_drill_in_view(cx),
             // Esc on the templates step backs up to the project step —
@@ -2390,20 +2615,36 @@ impl Waku {
 
     pub(super) fn refresh_command_palette_localized_text(&mut self, cx: &mut Context<Self>) {
         let placeholder = match self.command_palette.view {
+            CommandPaletteView::WorktreeProjects
+            | CommandPaletteView::WorktreeSearch
+            | CommandPaletteView::WorktreeTasks => self.worktree_search_placeholder(),
             CommandPaletteView::Commands => tr!("command_palette.placeholder"),
             CommandPaletteView::Resume => tr!("command_palette.resume_placeholder"),
             CommandPaletteView::ResumeProviders => {
                 tr!("command_palette.resume_provider_placeholder")
             }
             CommandPaletteView::RunScriptProjects => {
-                tr!("command_palette.run_script_project_placeholder")
+                if self.qa_project_picker.is_some() {
+                    tr!("qa.choose_project")
+                } else {
+                    tr!("command_palette.run_script_project_placeholder")
+                }
             }
+            CommandPaletteView::CustomScript => tr!("command_palette.custom_script_placeholder"),
             CommandPaletteView::RunScripts => tr!("command_palette.run_script_placeholder"),
             CommandPaletteView::RunScriptWorktrees => {
                 tr!("command_palette.run_script_worktree_placeholder")
             }
             CommandPaletteView::RemoveProject => tr!("command_palette.remove_project_placeholder"),
             CommandPaletteView::FocusProject => tr!("command_palette.focus_project_placeholder"),
+            CommandPaletteView::Unarchive => tr!("command_palette.unarchive_placeholder"),
+            CommandPaletteView::SyncProjects(_) => tr!("command_palette.share_project_placeholder"),
+            CommandPaletteView::SyncTargets(_, true) => {
+                tr!("command_palette.share_friend_placeholder")
+            }
+            CommandPaletteView::SyncTargets(_, false) => {
+                tr!("command_palette.sync_host_placeholder")
+            }
             CommandPaletteView::ShareProjects => tr!("command_palette.share_project_placeholder"),
             CommandPaletteView::ShareFileFriends | CommandPaletteView::ShareProjectFriends(_) => {
                 tr!("command_palette.share_friend_placeholder")
@@ -2412,6 +2653,9 @@ impl Waku {
             CommandPaletteView::IssueProjects => {
                 tr!("command_palette.issue_project_placeholder")
             }
+            CommandPaletteView::BackupProjects
+            | CommandPaletteView::BackupRemotes
+            | CommandPaletteView::BackupBranch => self.command_palette.view.backup_placeholder(),
             CommandPaletteView::SyncBranchProjects => {
                 tr!("command_palette.sync_branch_project_placeholder")
             }
@@ -2453,6 +2697,24 @@ impl Waku {
         }
     }
 
+    fn set_palette_history(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.command_palette.view != CommandPaletteView::Commands {
+            return;
+        }
+        let query = self.command_palette.search.read(cx).content().to_owned();
+        if enabled
+            && crate::persistence::parse_session_message_search(&query)
+                .text
+                .trim()
+                .is_empty()
+        {
+            return;
+        }
+        self.command_palette.explicit_history = enabled;
+        self.refresh_command_palette_results(&query, false, cx);
+        cx.notify();
+    }
+
     pub(super) fn command_palette_query_edited(&mut self, query: &str, cx: &mut Context<Self>) {
         if !self.command_palette.open {
             return;
@@ -2465,70 +2727,69 @@ impl Waku {
             cx.notify();
             return;
         }
-        if matches!(
-            self.command_palette.view,
-            CommandPaletteView::Resume
-                | CommandPaletteView::ResumeProviders
-                | CommandPaletteView::RunScriptProjects
-                | CommandPaletteView::RunScripts
-                | CommandPaletteView::RunScriptWorktrees
-                | CommandPaletteView::RemoveProject
-                | CommandPaletteView::FocusProject
-                | CommandPaletteView::ShareFileFriends
-                | CommandPaletteView::ShareProjects
-                | CommandPaletteView::ShareProjectFriends(_)
-                | CommandPaletteView::NewTaskIn
-                | CommandPaletteView::IssueProjects
-                | CommandPaletteView::SyncBranchProjects
-                | CommandPaletteView::CodeBlockProjects
-                | CommandPaletteView::IssueTemplates
-                | CommandPaletteView::RebaseBase
-                | CommandPaletteView::SavePrompt
-                | CommandPaletteView::RecentPrompts
-        ) {
-            self.refresh_command_palette_results(query, false, cx);
-            cx.notify();
+        self.refresh_command_palette_results(query, false, cx);
+        cx.notify();
+    }
+
+    fn update_command_palette_message_search(
+        &mut self,
+        query: Option<&str>,
+        candidates: &[CommandPaletteItem],
+        sidebar_sessions: &HashSet<Uuid>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.command_palette.active_message_query.as_deref() == query {
             return;
         }
-        let query = query.trim().to_owned();
-        self.command_palette.active_message_query = (!query.is_empty()).then(|| query.clone());
-        let fetch = if query.is_empty() {
+        self.command_palette.active_message_query = query.map(str::to_owned);
+        self.command_palette.message_search_error = None;
+        let Some(query) = query.map(str::to_owned) else {
             self.command_palette.message_matches_query = None;
             self.command_palette.message_matches.clear();
             self.command_palette.message_search_pending = false;
-            None
-        } else {
-            match self.command_palette.message_searches.read(&query) {
-                Query::Ready(matches) => {
-                    self.command_palette.message_matches_query = Some(query.clone());
-                    self.command_palette.message_matches = matches
-                        .iter()
-                        .cloned()
-                        .map(|matched| (matched.session_id, matched))
-                        .collect();
-                    self.command_palette.message_search_pending = false;
-                    None
-                }
-                Query::Pending => {
-                    self.command_palette.message_search_pending = true;
-                    None
-                }
-                Query::Missing(token) => {
-                    self.command_palette.message_search_pending = true;
-                    Some(token)
-                }
+            return;
+        };
+        let fetch = match self.command_palette.message_searches.read(&query) {
+            Query::Ready(matches) => {
+                self.command_palette.message_matches_query = Some(query.clone());
+                self.command_palette.message_matches = matches
+                    .iter()
+                    .cloned()
+                    .map(|matched| (matched.session_id, matched))
+                    .collect();
+                self.command_palette.message_search_pending = false;
+                None
+            }
+            Query::Pending => {
+                self.command_palette.message_search_pending = true;
+                None
+            }
+            Query::Missing(token) => {
+                self.command_palette.message_search_pending = true;
+                Some(token)
             }
         };
-        self.refresh_command_palette_results(&query, false, cx);
-        cx.notify();
-
         let Some(token) = fetch else {
             return;
         };
-        let search = self.store.session_message_search(
+        let session_ids = candidates
+            .iter()
+            .filter_map(|item| match item.action {
+                PaletteAction::SelectTask(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        let focus_generation = self.command_palette.focus_generation;
+        let (updates_tx, updates_rx) = smol::channel::unbounded();
+        let search = self.store.session_message_search_with_priority(
             query.clone(),
             MESSAGE_SEARCH_LIMIT,
             crate::persistence::SessionMessageSearchScope::Active,
+            Some(session_ids),
+            sidebar_sessions.clone(),
+            move |update| {
+                let _ = updates_tx.try_send(update);
+            },
         );
         cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -2537,6 +2798,8 @@ impl Waku {
             let current = this
                 .update(cx, |this, _| {
                     this.command_palette.open
+                        && this.command_palette.focus_generation == focus_generation
+                        && this.command_palette.view == CommandPaletteView::Commands
                         && this.command_palette.active_message_query.as_deref()
                             == Some(query.as_str())
                 })
@@ -2548,45 +2811,127 @@ impl Waku {
                 return;
             }
 
-            let matches = cx
+            let search_task = cx.background_executor().spawn(async move {
+                // Progress carries failures separately; never turn an error into
+                // a successful, cacheable empty result.
+                let _ = search();
+            });
+            while let Ok(update) = updates_rx.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    if update.pending == 0 {
+                        if update.failed == 0 {
+                            if !this
+                                .command_palette
+                                .message_searches
+                                .fulfill(token.clone(), update.matches.clone())
+                            {
+                                return;
+                            }
+                        } else {
+                            this.command_palette.message_searches.abandon(token.clone());
+                        }
+                    }
+                    if !this.command_palette.open
+                        || this.command_palette.focus_generation != focus_generation
+                        || this.command_palette.view != CommandPaletteView::Commands
+                        || this.command_palette.active_message_query.as_deref()
+                            != Some(query.as_str())
+                    {
+                        return;
+                    }
+                    this.command_palette.message_matches_query = Some(query.clone());
+                    this.command_palette.message_matches = update
+                        .matches
+                        .into_iter()
+                        .map(|matched| (matched.session_id, matched))
+                        .collect();
+                    this.command_palette.message_search_pending = update.pending > 0;
+                    this.command_palette.message_search_error = (update.failed > 0).then(|| {
+                        tr!(if update.failed == update.total {
+                            "command_palette.transcript_search_failed"
+                        } else {
+                            "command_palette.transcript_search_incomplete"
+                        })
+                    });
+                    this.refresh_command_palette_results(&query, true, cx);
+                    cx.notify();
+                });
+            }
+            search_task.await;
+        })
+        .detach();
+    }
+
+    fn copy_workspace_branch_name(&mut self, workspace: PathBuf, cx: &mut Context<Self>) {
+        let Some(client) = self.workspace_client_for_path(&workspace) else {
+            self.show_toast(tr!("errors.daemon_disconnected"));
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
                 .background_executor()
-                .spawn(async move { search().unwrap_or_default() })
+                .spawn(async move {
+                    client.request(waku_client::WorkspaceOperation::InspectBranchMetadata {
+                        cwd: workspace,
+                        identity_only: true,
+                    })
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if !this
-                    .command_palette
-                    .message_searches
-                    .fulfill(token, matches)
-                {
-                    return;
+                match result {
+                    Ok(waku_client::WorkspaceResult::BranchMetadata {
+                        snapshot: Some(snapshot),
+                    }) => {
+                        if let Some(name) = snapshot.current {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(name));
+                            this.show_toast(tr!("common.copied"));
+                        } else {
+                            this.show_toast(tr!("branches.detached_head"));
+                        }
+                    }
+                    Ok(_) => this.show_toast(tr!("git_panel.not_a_repository")),
+                    Err(error) => this.show_toast(error.to_string()),
                 }
-                if !this.command_palette.open
-                    || this.command_palette.active_message_query.as_deref() != Some(query.as_str())
-                {
-                    return;
-                }
-                let Query::Ready(matches) = this.command_palette.message_searches.read(&query)
-                else {
-                    return;
-                };
-                this.command_palette.message_matches_query = Some(query.clone());
-                this.command_palette.message_matches = matches
-                    .iter()
-                    .cloned()
-                    .map(|matched| (matched.session_id, matched))
-                    .collect();
-                this.command_palette.message_search_pending = false;
-                this.refresh_command_palette_results(&query, false, cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
+    /// Resolve only the visible surface's context; a terminal must never
+    /// fall back to a remembered task when its cwd is unavailable.
+    fn command_palette_git_workspace(&self, cx: &App) -> Option<PathBuf> {
+        if self.big_picture.is_open() {
+            return self.workspace_subject_path();
+        }
+        if let Some(id) = self.standalone_git_panel_terminal() {
+            return self.terminal_cwd(id, cx);
+        }
+        match self.main_screen(self.live_deliverable_page().is_some()) {
+            render::MainScreen::Terminal(id) => self.terminal_cwd(id, cx),
+            render::MainScreen::Session
+            | render::MainScreen::GitCommitOverview
+            | render::MainScreen::Deliverable
+            | render::MainScreen::VoiceScratchpad => self.workspace_subject_path(),
+            render::MainScreen::Projects => self
+                .projects_page
+                .and_then(|id| self.state.projects.iter().find(|project| project.id == id))
+                .filter(|project| !project.is_projectless())
+                .map(|project| project.path.clone()),
+            _ => self
+                .focused_project_id()
+                .and_then(|id| self.state.projects.iter().find(|project| project.id == id))
+                .or_else(|| self.selected_project())
+                .filter(|project| !project.is_projectless())
+                .map(|project| project.path.clone()),
+        }
+    }
+
     fn command_palette_commands(
         &self,
         searching: bool,
         updater_available: bool,
+        cx: &App,
     ) -> Vec<CommandPaletteItem> {
         let display_section = |suggested| {
             if searching {
@@ -2602,6 +2947,42 @@ impl Waku {
             current
         };
         let mut commands = vec![
+            CommandPaletteItem::command(
+                PaletteSection::Commands,
+                tr!("command_palette.sync_to_host"),
+                "icons/git-branch.svg",
+                None,
+                PaletteAction::SyncTo(false),
+                "sync push pull remote host origin project",
+                next(),
+            ),
+            CommandPaletteItem::command(
+                PaletteSection::Commands,
+                tr!("command_palette.sync_to_friend"),
+                "icons/git-branch.svg",
+                None,
+                PaletteAction::SyncTo(true),
+                "sync friend pairing iroh project origin",
+                next(),
+            ),
+            CommandPaletteItem::command(
+                display_section(PaletteSection::Suggested),
+                tr!("qa.start_action"),
+                "icons/git-branch.svg",
+                None,
+                PaletteAction::StartQa,
+                "qa review test dev server isolated worktree resume",
+                next(),
+            ),
+            CommandPaletteItem::command(
+                display_section(PaletteSection::Commands),
+                tr!("qa.edit_action"),
+                "icons/settings.svg",
+                None,
+                PaletteAction::EditQaSetup,
+                "qa setup install command development server branch",
+                next(),
+            ),
             CommandPaletteItem::command(
                 display_section(PaletteSection::Suggested),
                 tr!("command_palette.new_task"),
@@ -2630,6 +3011,33 @@ impl Waku {
                 next(),
             ),
             CommandPaletteItem::command(
+                PaletteSection::Commands,
+                tr!("command_palette.close_idle_terminals"),
+                "icons/terminal-square.svg",
+                None,
+                PaletteAction::CloseIdleTerminals,
+                "close idle terminals shell console cleanup",
+                next(),
+            ),
+            CommandPaletteItem::command(
+                PaletteSection::Commands,
+                tr!("terminal.split_right"),
+                "icons/split.svg",
+                Some(ShortcutHint::action(&SplitTerminal)),
+                PaletteAction::SplitTerminalRight,
+                "split terminal right horizontal pane shell console",
+                next(),
+            ),
+            CommandPaletteItem::command(
+                PaletteSection::Commands,
+                tr!("terminal.split_down"),
+                "icons/split-down.svg",
+                Some(ShortcutHint::action(&SplitTerminalDown)),
+                PaletteAction::SplitTerminalDown,
+                "split terminal down vertical pane shell console",
+                next(),
+            ),
+            CommandPaletteItem::command(
                 display_section(PaletteSection::Suggested),
                 tr!("command_palette.new_incognito_task"),
                 "icons/ghost.svg",
@@ -2651,7 +3059,7 @@ impl Waku {
                 display_section(PaletteSection::Suggested),
                 tr!("command_palette.resume"),
                 "icons/rotate-cw.svg",
-                None,
+                Some(ShortcutHint::action(&crate::OpenResumePicker)),
                 PaletteAction::Resume,
                 "resume continue restore import external terminal cli session conversation",
                 next(),
@@ -2663,6 +3071,15 @@ impl Waku {
                 Some(ShortcutHint::action(&NewProject)),
                 PaletteAction::OpenProject,
                 "open add folder project workspace repository repo",
+                next(),
+            ),
+            CommandPaletteItem::command(
+                display_section(PaletteSection::Suggested),
+                tr!("command_palette.search_worktrees"),
+                "icons/folder.svg",
+                None,
+                PaletteAction::SearchWorktrees,
+                "search find browse worktrees branches checkout task",
                 next(),
             ),
             CommandPaletteItem::command(
@@ -2685,12 +3102,22 @@ impl Waku {
             ),
         ];
 
+        commands.push(CommandPaletteItem::command(
+            display_section(PaletteSection::Suggested),
+            tr!("command_palette.unarchive"),
+            "icons/archive.svg",
+            Some(ShortcutHint::action(&crate::OpenUnarchive)),
+            PaletteAction::OpenUnarchive,
+            "unarchive restore archived chats tasks sessions conversations",
+            next(),
+        ));
+
         // The toast's Undo survives dismissal here: the most recent archive
         // — a batch counts as one — stays restorable until it's used or the
         // app restarts.
         let undoable_archive =
             still_archived_sessions(&self.state.sessions, &self.undoable_archive);
-        if !undoable_archive.is_empty() {
+        if !undoable_archive.is_empty() || self.sidebar_archive_available() {
             let mut item = CommandPaletteItem::command(
                 display_section(PaletteSection::Suggested),
                 tr!("command_palette.undo_archive"),
@@ -2715,6 +3142,9 @@ impl Waku {
             commands.push(item);
         }
 
+        if !self.state.friends_enabled {
+            commands.retain(|item| item.action != PaletteAction::SyncTo(true));
+        }
         if self.state.friends_enabled {
             commands.extend([
                 CommandPaletteItem::command(
@@ -2772,7 +3202,7 @@ impl Waku {
             .state
             .sessions
             .iter()
-            .any(|session| self.session_reclaim_eligible(session))
+            .any(|session| self.session_reclaimable(session))
         {
             commands.push(CommandPaletteItem::command(
                 display_section(PaletteSection::Suggested),
@@ -2897,15 +3327,123 @@ impl Waku {
             commands.push(incognito_item);
         }
 
+        if let Some(workspace) = self.command_palette_git_workspace(cx)
+            && !self.workspace_path_confirmed_non_git(&workspace)
+        {
+            let mut item = CommandPaletteItem::command(
+                PaletteSection::Commands,
+                tr!("command_palette.copy_branch_name"),
+                "icons/copy.svg",
+                None,
+                PaletteAction::CopyBranchName(workspace.clone()),
+                "git branch name clipboard",
+                next(),
+            );
+            item.detail = Some(workspace.display().to_string());
+            commands.push(item);
+        }
+        if self.state.git_panel_enabled
+            && self.git_panel_owner_allowed()
+            && !self.big_picture.is_open()
+            && self.resolve_git_panel_workspace(cx).is_some()
+        {
+            commands.push(CommandPaletteItem::command(
+                PaletteSection::Commands,
+                tr!("command_palette.search_commits"),
+                "icons/search.svg",
+                None,
+                PaletteAction::GitHistory(None),
+                "git log history author hash sha",
+                next(),
+            ));
+            if self.right_panel_content_visible()
+                && let Some(path) = self.visible_right_panel_file_path()
+            {
+                let mut item = CommandPaletteItem::command(
+                    PaletteSection::Commands,
+                    tr!("command_palette.file_history"),
+                    "icons/git-branch.svg",
+                    None,
+                    PaletteAction::GitHistory(Some(path.clone())),
+                    "git log file history changes",
+                    next(),
+                );
+                item.detail = Some(path);
+                commands.push(item);
+            }
+        }
+        if self.git_commit_overview_visible()
+            && let Some(diff) = self.git_panel_commit_diff.as_ref()
+            && let Some(panel) = self
+                .git_panel
+                .as_ref()
+                .filter(|panel| panel.workspace == diff.workspace)
+            && let Some(base) = panel
+                .snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.origin_url.as_deref())
+                .and_then(branches::github_remote_base)
+        {
+            let mut item = CommandPaletteItem::command(
+                PaletteSection::Commands,
+                tr!("command_palette.copy_commit_link"),
+                "icons/copy.svg",
+                None,
+                PaletteAction::CopyCommitLink(format!("{base}/commit/{}", diff.sha)),
+                "git github url clipboard",
+                next(),
+            );
+            item.detail = Some(diff.subject.clone());
+            commands.push(item);
+        }
+
+        if self.git_panel_operation.is_none() && self.commit_operation.is_none() {
+            if let Some(workspace) = self.command_palette_git_workspace(cx) {
+                for (label, icon, action, keywords) in [
+                    (
+                        tr!("command_palette.git_commit"),
+                        "icons/git-branch.svg",
+                        PaletteAction::GitCommit(workspace.clone()),
+                        "git commit changes message staged",
+                    ),
+                    (
+                        tr!("command_palette.git_push"),
+                        "icons/cloud-upload.svg",
+                        PaletteAction::GitPush(workspace.clone()),
+                        "git push publish upstream remote",
+                    ),
+                    (
+                        tr!("command_palette.git_pull"),
+                        "icons/download.svg",
+                        PaletteAction::GitPull(workspace.clone()),
+                        "git pull fetch fast forward upstream remote",
+                    ),
+                    (
+                        tr!("command_palette.git_pull_rebase"),
+                        "icons/git-branch.svg",
+                        PaletteAction::GitPullRebase(workspace.clone()),
+                        "git pull fetch rebase sync upstream remote",
+                    ),
+                ] {
+                    let mut item = CommandPaletteItem::command(
+                        PaletteSection::Commands,
+                        label,
+                        icon,
+                        None,
+                        action,
+                        keywords,
+                        next(),
+                    );
+                    item.detail = Some(workspace.display().to_string());
+                    commands.push(item);
+                }
+            }
+        }
+
         // Same gate as the composer's `/land`: the session the composer
         // answers to runs in a worktree — local checkouts have no base to
         // land on — and no panel operation is already running.
-        if self.git_panel_operation.is_none()
-            && self.composer_session().is_some_and(|session| {
-                matches!(&session.workspace, SessionWorkspace::Worktree { .. })
-                    && self.workspace_path_for_session(session).is_some()
-            })
-        {
+        if self.can_land_composer_session() {
             let mut item = CommandPaletteItem::command(
                 display_section(PaletteSection::Suggested),
                 tr!("command_palette.land_changes"),
@@ -3013,6 +3551,23 @@ impl Waku {
             ));
         }
 
+        if self
+            .state
+            .projects
+            .iter()
+            .any(|project| !project.is_projectless() && !project.temporary)
+        {
+            commands.push(CommandPaletteItem::command(
+                display_section(PaletteSection::Commands),
+                tr!("command_palette.configure_backup"),
+                "icons/git-branch.svg",
+                None,
+                PaletteAction::OpenBackup,
+                "git remote push backup merge submit project qa branch",
+                next(),
+            ));
+        }
+
         // Same gate as the composer's `/compact`: the session has a compact
         // path — the reserved Waku entry or a provider-reported builtin.
         if self.composer_session().is_some_and(|session| {
@@ -3026,6 +3581,38 @@ impl Waku {
                 None,
                 PaletteAction::CompactContext,
                 "compact compress context window tokens reduce shrink summarize",
+                next(),
+            ));
+        }
+
+        if let Some(session) = self.selected_session() {
+            commands.push(CommandPaletteItem::command(
+                display_section(PaletteSection::Suggested),
+                tr!(if self.session_is_rushed(session.id) {
+                    "command_palette.stop_rushing_current_task"
+                } else {
+                    "command_palette.rush_current_task"
+                }),
+                "icons/zap.svg",
+                None,
+                PaletteAction::ToggleRush(session.id),
+                "rush current task fast priority attention stop disable",
+                next(),
+            ));
+        }
+
+        if self.state.voice_briefing_enabled {
+            commands.push(CommandPaletteItem::command(
+                PaletteSection::Commands,
+                tr!(if self.state.voice_briefing_autoplay {
+                    "command_palette.disable_automatic_voice_briefings"
+                } else {
+                    "command_palette.enable_automatic_voice_briefings"
+                }),
+                "icons/headphones.svg",
+                None,
+                PaletteAction::ToggleAutomaticVoiceBriefings,
+                "toggle enable disable automatic voice briefings autoplay audio speech",
                 next(),
             ));
         }
@@ -3094,7 +3681,7 @@ impl Waku {
             PaletteSection::Commands,
             tr!("command_palette.create_draft"),
             "icons/compose.svg",
-            None,
+            Some(ShortcutHint::action(&crate::CreateDraft)),
             PaletteAction::CreateDraft,
             "create save draft park stash composer message text",
             next(),
@@ -3103,18 +3690,22 @@ impl Waku {
             PaletteSection::Commands,
             tr!("command_palette.view_drafts"),
             "icons/compose.svg",
-            None,
+            Some(ShortcutHint::action(&crate::ViewDrafts)),
             PaletteAction::ViewDrafts,
-            "view open drafts list page saved",
+            "view open drafts list saved",
             next(),
         ));
-        if self.state.projects_page_enabled
-            && self
-                .state
-                .projects
-                .iter()
-                .any(|project| !project.is_projectless())
-        {
+        commands.push(CommandPaletteItem::command(
+            PaletteSection::Commands,
+            tr!("command_palette.hidden_drafts"),
+            "icons/compose.svg",
+            None,
+            PaletteAction::HiddenDrafts,
+            "view hidden drafts",
+            next(),
+        ));
+        let can_focus_project = self.can_focus_project();
+        if self.state.projects_page_enabled && can_focus_project {
             commands.push(CommandPaletteItem::command(
                 PaletteSection::Commands,
                 tr!("command_palette.go_to_projects"),
@@ -3125,32 +3716,29 @@ impl Waku {
                 next(),
             ));
         }
-        if self
-            .state
-            .projects
-            .iter()
-            .any(|project| !project.is_projectless())
-        {
-            let focused = self.focused_project_id().is_some();
+        if can_focus_project {
             commands.push(CommandPaletteItem::command(
                 PaletteSection::Commands,
-                if focused {
-                    tr!("command_palette.unfocus_project")
-                } else {
-                    tr!("command_palette.focus_project")
-                },
+                tr!("command_palette.focus_project"),
                 "icons/target.svg",
-                None,
-                if focused {
-                    PaletteAction::UnfocusProject
-                } else {
-                    PaletteAction::OpenFocusProject
-                },
-                "focus project filter sidebar only tasks unfocus show all projects",
+                Some(ShortcutHint::action(&crate::OpenFocusProject)),
+                PaletteAction::OpenFocusProject,
+                "focus project filter sidebar only tasks switch",
                 next(),
             ));
+            if self.focused_project_id().is_some() {
+                commands.push(CommandPaletteItem::command(
+                    PaletteSection::Commands,
+                    tr!("command_palette.unfocus_project"),
+                    "icons/target.svg",
+                    Some(ShortcutHint::action(&crate::UnfocusProject)),
+                    PaletteAction::UnfocusProject,
+                    "unfocus project filter sidebar tasks show all projects",
+                    next(),
+                ));
+            }
         }
-        if self.state.github_enabled {
+        if self.state.github.inbox_enabled {
             commands.push(CommandPaletteItem::command(
                 PaletteSection::Commands,
                 tr!("command_palette.go_to_inbox"),
@@ -3245,7 +3833,7 @@ impl Waku {
             "collapse close fold all sidebar groups projects dates history",
             next(),
         ));
-        let rows = self.sidebar_rows_cached(Local::now().date_naive());
+        let rows = self.sidebar_rows_cached();
         let selected = self.state.selected_session;
         let pending = self
             .pending_session_activation
@@ -3264,6 +3852,7 @@ impl Waku {
             None,
             None,
             self.state.starred_idle_before_unseen,
+            self.state.prefer_starred_when_nothing_unread,
         )
         .is_some()
         {
@@ -3277,6 +3866,15 @@ impl Waku {
                 next(),
             ));
         }
+        commands.push(CommandPaletteItem::command(
+            PaletteSection::Commands,
+            "Weekly insights".to_owned(),
+            "icons/chart-column.svg",
+            None,
+            PaletteAction::WeeklyInsights,
+            "weekly recap activity time statistics insights",
+            next(),
+        ));
         if !self.state.unseen_completions.is_empty() {
             commands.push(CommandPaletteItem::command(
                 PaletteSection::Commands,
@@ -3494,6 +4092,12 @@ impl Waku {
                 "settings preferences general local privacy updates",
             ),
             (
+                SettingsPage::Boss,
+                "settings.boss",
+                "icons/brain.svg",
+                "settings preferences boss employees planning sidebar groups avatar search",
+            ),
+            (
                 SettingsPage::Appearance,
                 "settings.appearance",
                 "icons/appearance.svg",
@@ -3583,6 +4187,8 @@ impl Waku {
                 self.state.friends_enabled,
                 self.jev_in_use(),
                 self.state.integrations_enabled,
+                self.state.git_worktree_management_enabled,
+                self.state.boss_experiment_enabled,
             ) {
                 continue;
             }
@@ -3596,8 +4202,135 @@ impl Waku {
                 next(),
             ));
         }
+        if searching {
+            for &(page, titles) in settings::SETTINGS_SEARCH_TITLES {
+                if !page.is_visible_in_navigation(
+                    self.state.computer_use_experiment_enabled,
+                    self.state.friends_enabled,
+                    self.jev_in_use(),
+                    self.state.integrations_enabled,
+                    self.state.git_worktree_management_enabled,
+                    self.state.boss_experiment_enabled,
+                ) {
+                    continue;
+                }
+                let Some(group) = commands
+                    .iter()
+                    .find(|item| item.action == PaletteAction::OpenSettings(page))
+                else {
+                    continue;
+                };
+                let group_label = group.label.clone();
+                let icon = group.icon.clone();
+                for &title in titles {
+                    let available = match title {
+                        "settings.automatic_updates"
+                        | "settings.check_for_updates"
+                        | "settings.update_channel" => updater_available,
+                        "settings.composer_dictation" if page == SettingsPage::General => {
+                            self.state.composer_dictation_experiment_enabled
+                                && cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                        }
+                        "settings.three_finger_swipe_navigation"
+                        | "settings.sidebar_transparency"
+                        | "settings.sidebar_transparency_amount" => cfg!(target_os = "macos"),
+                        "settings.sidebar_draft_preview_color" => {
+                            self.state.sidebar_composer_drafts
+                        }
+                        "boss.avatar_style"
+                        | "boss.employee_groups"
+                        | "experiments.employee_search_window" => {
+                            self.state.boss_experiment_enabled
+                        }
+                        "daemon.new_task_environment" => self.state.sandbox_experiment_enabled,
+                        "daemon.external_title" => self.daemon.is_externally_managed(),
+                        "daemon.expose_title"
+                        | "daemon.connection_title"
+                        | "daemon.port"
+                        | "daemon.allowed_origins"
+                        | "daemon.credentials_title"
+                        | "daemon.websocket_url"
+                        | "daemon.token"
+                        | "daemon.qr_code" => !self.daemon.is_externally_managed(),
+                        "computer_use.macos_access"
+                        | "computer_use.screen_recording"
+                        | "computer_use.accessibility" => cfg!(target_os = "macos"),
+                        "computer_use.desktop_access" => !cfg!(target_os = "macos"),
+                        _ => true,
+                    };
+                    if !available {
+                        continue;
+                    }
+                    let label = if title == "settings.terminal_mouse_mode_click" {
+                        tr!(
+                            "settings.terminal_mouse_mode_click",
+                            modifier = crate::platform::primary_shortcut("⌘", "Ctrl")
+                        )
+                    } else {
+                        crate::i18n::translate(title)
+                    };
+                    let mut item = CommandPaletteItem::command(
+                        PaletteSection::Settings,
+                        label.clone(),
+                        "icons/settings.svg",
+                        None,
+                        PaletteAction::FindSetting(page, label),
+                        "settings preferences",
+                        next(),
+                    );
+                    item.search_text.push(' ');
+                    item.search_text.push_str(&group_label);
+                    item.detail = Some(group_label.clone());
+                    item.icon = icon.clone();
+                    commands.push(item);
+                }
+            }
+        }
         if !self.resume_available() {
             commands.retain(|item| item.action != PaletteAction::Resume);
+        }
+        if !self.state.qa_sessions_enabled {
+            commands.retain(|item| {
+                item.action != PaletteAction::StartQa && item.action != PaletteAction::EditQaSetup
+            });
+        }
+        if let Some(id) = self.command_palette.focused_terminal {
+            commands.push(CommandPaletteItem::command(
+                PaletteSection::Commands,
+                tr!("terminal.copy_scrollback"),
+                "icons/copy.svg",
+                None,
+                PaletteAction::CopyTerminalScrollback(id),
+                "terminal copy scrollback history output clipboard text",
+                next(),
+            ));
+            for (target, label, keywords) in [
+                (
+                    terminals::TerminalCheckoutTarget::Primary,
+                    tr!("terminal.go_to_primary_checkout"),
+                    "terminal cd git repository root primary checkout",
+                ),
+                (
+                    terminals::TerminalCheckoutTarget::Previous,
+                    tr!("terminal.go_to_previous_worktree"),
+                    "terminal cd previous last worktree checkout back",
+                ),
+                (
+                    terminals::TerminalCheckoutTarget::DefaultBranch,
+                    tr!("terminal.go_to_default_checkout"),
+                    "terminal cd default branch main master checkout worktree",
+                ),
+            ] {
+                commands.push(CommandPaletteItem::command(
+                    PaletteSection::Commands,
+                    label,
+                    "icons/terminal-square.svg",
+                    None,
+                    PaletteAction::NavigateTerminal(id, target),
+                    keywords,
+                    next(),
+                ));
+            }
         }
         commands
     }
@@ -3618,6 +4351,7 @@ impl Waku {
     fn command_palette_task_candidates(
         &self,
         search: &crate::persistence::SessionMessageSearchQuery,
+        scope_to_focused_project: bool,
     ) -> Vec<CommandPaletteItem> {
         let projects = self
             .state
@@ -3653,12 +4387,14 @@ impl Waku {
             .iter()
             .filter(|session| {
                 session.has_started()
+                    && !session.boss_managed
                     && !session.is_side_chat()
                     // A focused project scopes the palette's task results to
                     // it — the sidebar already shows nothing else.
-                    && self
-                        .focused_project_id()
-                        .is_none_or(|focused| session.project_id == focused)
+                    && (!scope_to_focused_project
+                        || self
+                            .focused_project_id()
+                            .is_none_or(|focused| session.project_id == focused))
                     && match scope {
                         crate::persistence::SessionMessageSearchScope::Active => {
                             session.archived_at.is_none()
@@ -3697,25 +4433,24 @@ impl Waku {
                 if let Some(label) = workspace_label {
                     details.push(format!("#{label}"));
                 }
+                if session.pinned_at.is_some() {
+                    details.push(tr!("sidebar.pinned"));
+                }
                 if Some(session.id) == self.state.selected_session {
                     details.push(tr!("command_palette.current"));
                 }
                 let detail = details.join(" · ");
                 let label = session.display_title().to_owned();
-                let content_match = self
-                    .command_palette
-                    .message_matches
-                    .get(&session.id)
-                    .cloned();
                 CommandPaletteItem {
                     section: PaletteSection::Tasks,
                     search_text: format!(
-                        "{label} {project} {project_path} {workspace_path} {} {} {} {} {} task session chat conversation",
+                        "{label} {project} {project_path} {workspace_path} {} {} {} {} {} {}",
                         workspace_label.unwrap_or_default(),
                         branch.unwrap_or_default(),
                         session.provider.short_name(),
                         session.provider.display_name(),
                         session.model.as_deref().unwrap_or_default(),
+                        session.id,
                     ),
                     label,
                     detail: (!detail.is_empty()).then_some(detail),
@@ -3725,7 +4460,7 @@ impl Waku {
                     },
                     shortcut: None,
                     action: PaletteAction::SelectTask(session.id),
-                    content_match,
+                    content_match: None,
                     order,
                     recency: session.updated_at,
                 }
@@ -3871,7 +4606,11 @@ impl Waku {
                     detail: Some(detail),
                     icon: PaletteIcon::Asset("icons/folder.svg"),
                     shortcut: None,
-                    action: PaletteAction::ChooseRunScriptProject(project_id),
+                    action: if self.qa_project_picker.is_some() {
+                        PaletteAction::ChooseQaProject(project_id)
+                    } else {
+                        PaletteAction::ChooseRunScriptProject(project_id)
+                    },
                     content_match: None,
                     order,
                     recency: 0,
@@ -3975,13 +4714,157 @@ impl Waku {
             .collect()
     }
 
+    fn sync_project_to_host(&mut self, project: Uuid, host: Uuid, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .state
+            .projects
+            .iter()
+            .find(|item| item.id == project)
+            .map(|item| item.path.clone())
+        else {
+            return;
+        };
+        let path = self
+            .command_palette
+            .sync_workspace
+            .as_ref()
+            .filter(|(id, _)| *id == project)
+            .map(|(_, path)| path.clone())
+            .unwrap_or(path);
+        let Some(source) = self
+            .daemons
+            .daemon_for_project(project)
+            .map(|daemon| daemon.client())
+        else {
+            self.show_toast(tr!("command_palette.sync_source_offline"));
+            return;
+        };
+        let Some(target) = self
+            .daemons
+            .supervisor(waku_client::DaemonKey::Remote(host))
+            .map(|daemon| daemon.client())
+        else {
+            self.show_toast(tr!("command_palette.sync_host_offline"));
+            return;
+        };
+        self.show_toast(tr!("command_palette.sync_running"));
+        cx.spawn(async move |this, cx| {
+            let result: anyhow::Result<()> = cx
+                .background_executor()
+                .spawn(async move {
+                    use waku_client::{Command, ResponsePayload};
+                    let ResponsePayload::ProjectSyncInfo {
+                        origin_url, branch, ..
+                    } = source.request(
+                        Uuid::nil(),
+                        Uuid::nil(),
+                        Command::GetProjectSyncInfo {
+                            project_path: path.clone(),
+                        },
+                    )?
+                    else {
+                        anyhow::bail!("unexpected project sync response");
+                    };
+                    target.request(
+                        Uuid::nil(),
+                        Uuid::nil(),
+                        Command::PullProjectSync {
+                            origin_url: origin_url.clone(),
+                            branch: branch.clone(),
+                            check_only: true,
+                        },
+                    )?;
+                    source.request(
+                        Uuid::nil(),
+                        Uuid::nil(),
+                        Command::PushProjectSync {
+                            project_path: path,
+                            origin_url: origin_url.clone(),
+                            branch: branch.clone(),
+                        },
+                    )?;
+                    target
+                        .request(
+                            Uuid::nil(),
+                            Uuid::nil(),
+                            Command::PullProjectSync {
+                                origin_url,
+                                branch,
+                                check_only: false,
+                            },
+                        )
+                        .map_err(|error| {
+                            anyhow::anyhow!(
+                                "push to origin succeeded, but remote pull failed: {error:#}"
+                            )
+                        })?;
+                    Ok(())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => this.show_success_toast(tr!("command_palette.sync_complete")),
+                    Err(error) => this.show_toast(tr!(
+                        "command_palette.sync_failed",
+                        error = format!("{error:#}")
+                    )),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn command_palette_share_candidates(&self) -> Vec<CommandPaletteItem> {
         match self.command_palette.view {
-            CommandPaletteView::ShareProjects => self
+            CommandPaletteView::SyncTargets(project, friend) => {
+                if friend {
+                    self.friends_state
+                        .friends
+                        .iter()
+                        .enumerate()
+                        .map(|(order, friend)| {
+                            CommandPaletteItem::command(
+                                PaletteSection::Commands,
+                                friends::friend_display_name(friend).to_owned(),
+                                "icons/folder.svg",
+                                None,
+                                PaletteAction::SyncToFriend(project, friend.node_id.clone()),
+                                "friend sync pair",
+                                order,
+                            )
+                        })
+                        .collect()
+                } else {
+                    let owner = self.daemons.project_owner(project);
+                    self.state
+                        .remote_hosts
+                        .iter()
+                        .filter(|host| owner != waku_client::DaemonKey::Remote(host.id))
+                        .enumerate()
+                        .map(|(order, host)| {
+                            CommandPaletteItem::command(
+                                PaletteSection::Commands,
+                                host.name.clone(),
+                                "icons/folder.svg",
+                                None,
+                                PaletteAction::SyncToHost(project, host.id),
+                                "remote host sync",
+                                order,
+                            )
+                        })
+                        .collect()
+                }
+            }
+            CommandPaletteView::ShareProjects | CommandPaletteView::SyncProjects(_) => self
                 .state
                 .projects
                 .iter()
                 .filter(|project| !project.temporary && !project.is_projectless())
+                .filter(|project| {
+                    self.command_palette.view != CommandPaletteView::SyncProjects(true)
+                        || !self.daemons.is_remote_project(project.id)
+                })
                 .enumerate()
                 .map(|(order, project)| {
                     let label = project.display_name();
@@ -3998,7 +4881,12 @@ impl Waku {
                         )),
                         icon: PaletteIcon::Asset("icons/folder.svg"),
                         shortcut: None,
-                        action: PaletteAction::ChooseShareProject(project.id),
+                        action: match self.command_palette.view {
+                            CommandPaletteView::SyncProjects(friend) => {
+                                PaletteAction::ChooseSyncProject(project.id, friend)
+                            }
+                            _ => PaletteAction::ChooseShareProject(project.id),
+                        },
                         content_match: None,
                         order,
                         recency: 0,
@@ -4216,11 +5104,23 @@ impl Waku {
         let mut candidates = self.command_palette_run_script_project_candidates();
         if !query.is_empty() {
             candidates = self.score_run_script_items(candidates, query);
+            if self.qa_project_picker.is_none()
+                && let Some(session) = self.selected_session()
+                && let Some(index) = candidates.iter().position(|item| {
+                    item.action == PaletteAction::ChooseRunScriptProject(session.project_id)
+                })
+            {
+                candidates[..=index].rotate_right(1);
+            }
         }
         self.command_palette.results = candidates;
         self.finish_drill_in_refresh(
             selected_action.flatten(),
-            Some(PaletteAction::ChooseRunScriptProject),
+            Some(if self.qa_project_picker.is_some() {
+                PaletteAction::ChooseQaProject
+            } else {
+                PaletteAction::ChooseRunScriptProject
+            }),
         );
     }
 
@@ -4245,6 +5145,43 @@ impl Waku {
             selected_action.flatten(),
             Some(PaletteAction::RemoveProject),
         );
+    }
+
+    fn refresh_command_palette_unarchive_results(&mut self, query: &str, preserve_selection: bool) {
+        let selected = preserve_selection
+            .then(|| {
+                self.command_palette
+                    .results
+                    .get(self.command_palette.selected)
+            })
+            .flatten()
+            .map(|item| item.action.clone());
+        let search = crate::persistence::parse_session_message_search("archived:true");
+        let mut candidates = self.command_palette_task_candidates(&search, false);
+        let archived_at = self
+            .state
+            .sessions
+            .iter()
+            .filter_map(|session| session.archived_at.map(|at| (session.id, at)))
+            .collect::<HashMap<_, _>>();
+        for item in &mut candidates {
+            if let PaletteAction::SelectTask(id) = item.action {
+                item.action = PaletteAction::UnarchiveTask(id);
+                item.recency = archived_at.get(&id).copied().unwrap_or_default();
+            }
+            item.content_match = None;
+        }
+        candidates.sort_by_key(|item| std::cmp::Reverse(item.recency));
+        for (order, item) in candidates.iter_mut().enumerate() {
+            item.order = order;
+        }
+        let query = query.trim();
+        if !query.is_empty() {
+            candidates = self.score_run_script_items(candidates, query);
+        }
+        candidates.truncate(MAX_UNARCHIVE_RESULTS);
+        self.command_palette.results = candidates;
+        self.finish_drill_in_refresh(selected, None);
     }
 
     fn refresh_command_palette_focus_project_results(
@@ -4292,6 +5229,18 @@ impl Waku {
         });
         let query = query.trim();
         let mut candidates = self.command_palette_run_script_candidates();
+        candidates.insert(
+            0,
+            CommandPaletteItem::command(
+                PaletteSection::Scripts,
+                tr!("command_palette.custom_script"),
+                "icons/terminal.svg",
+                None,
+                PaletteAction::OpenCustomScript,
+                "custom shell command",
+                0,
+            ),
+        );
         if !query.is_empty() {
             candidates = self.score_run_script_items(candidates, query);
         }
@@ -4569,7 +5518,15 @@ impl Waku {
                     .map(|upstream| (*id, (upstream.ahead, upstream.behind)))
             })
             .collect::<HashMap<Uuid, (u64, u64)>>();
-        let ordered = run_script::run_script_project_order(current, &recent, &projects);
+        let mut ordered = run_script::run_script_project_order(current, &recent, &projects);
+        let now = waku_protocol::model::unix_time();
+        ordered.sort_by_cached_key(|id| {
+            self.state
+                .sync_branch_project_uses
+                .get(id)
+                .map(|usage| usage.rank_key(now))
+                .unwrap_or_default()
+        });
         sync_branch_project_order(ordered, &counts)
             .into_iter()
             .enumerate()
@@ -4665,7 +5622,17 @@ impl Waku {
             .get(&project_id)
             .and_then(|snapshot| snapshot.display_branch().map(str::to_owned))
             .unwrap_or_else(|| project.display_name());
+        self.record_sync_branch_project_pick(project_id);
         self.start_sync_branch_pull(workspace, branch, cx);
+    }
+
+    fn record_sync_branch_project_pick(&mut self, project_id: Uuid) {
+        self.state
+            .sync_branch_project_uses
+            .entry(project_id)
+            .or_default()
+            .record(waku_protocol::model::unix_time());
+        self.save();
     }
 
     /// The code-block picker's projects — every local-daemon project a
@@ -4997,8 +5964,23 @@ impl Waku {
         self.refresh_command_palette_results(&query, true, cx);
     }
 
-    fn refresh_command_palette_results(&mut self, query: &str, preserve_selection: bool, cx: &App) {
+    fn refresh_command_palette_results(
+        &mut self,
+        query: &str,
+        preserve_selection: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.command_palette.view != CommandPaletteView::Commands {
+            self.update_command_palette_message_search(None, &[], &HashSet::new(), cx);
+        }
         match self.command_palette.view {
+            CommandPaletteView::WorktreeProjects
+            | CommandPaletteView::WorktreeSearch
+            | CommandPaletteView::WorktreeTasks => {
+                self.refresh_worktree_search(query, preserve_selection);
+                return;
+            }
+
             CommandPaletteView::Resume => {
                 self.refresh_command_palette_resume_results(query, preserve_selection);
                 return;
@@ -5009,6 +5991,27 @@ impl Waku {
             }
             CommandPaletteView::RunScriptProjects => {
                 self.refresh_command_palette_run_script_project_results(query, preserve_selection);
+                return;
+            }
+            CommandPaletteView::CustomScript => {
+                self.command_palette.results = if let Some(project_id) = self
+                    .command_palette
+                    .run_script_project
+                    .filter(|_| !query.trim().is_empty())
+                {
+                    vec![CommandPaletteItem::command(
+                        PaletteSection::Scripts,
+                        tr!("command_palette.run_custom_script"),
+                        "icons/terminal.svg",
+                        None,
+                        PaletteAction::RunCustomScript(project_id, query.to_owned()),
+                        "",
+                        0,
+                    )]
+                } else {
+                    Vec::new()
+                };
+                self.finish_drill_in_refresh(None, None);
                 return;
             }
             CommandPaletteView::RunScripts => {
@@ -5023,11 +6026,17 @@ impl Waku {
                 self.refresh_command_palette_remove_project_results(query, preserve_selection);
                 return;
             }
+            CommandPaletteView::Unarchive => {
+                self.refresh_command_palette_unarchive_results(query, preserve_selection);
+                return;
+            }
             CommandPaletteView::FocusProject => {
                 self.refresh_command_palette_focus_project_results(query, preserve_selection);
                 return;
             }
             CommandPaletteView::ShareFileFriends
+            | CommandPaletteView::SyncProjects(_)
+            | CommandPaletteView::SyncTargets(_, _)
             | CommandPaletteView::ShareProjects
             | CommandPaletteView::ShareProjectFriends(_) => {
                 self.refresh_command_palette_share_results(query, preserve_selection);
@@ -5039,6 +6048,12 @@ impl Waku {
             }
             CommandPaletteView::IssueProjects => {
                 self.refresh_command_palette_issue_project_results(query, preserve_selection);
+                return;
+            }
+            CommandPaletteView::BackupProjects
+            | CommandPaletteView::BackupRemotes
+            | CommandPaletteView::BackupBranch => {
+                self.refresh_backup_results(query, preserve_selection);
                 return;
             }
             CommandPaletteView::SyncBranchProjects => {
@@ -5074,71 +6089,128 @@ impl Waku {
         let updater_available = cx
             .try_global::<crate::updater::UpdaterState>()
             .is_some_and(|state| state.0.is_some());
+        let selected_action = preserve_selection
+            .then(|| {
+                self.command_palette
+                    .results
+                    .get(self.command_palette.selected)
+                    .map(|item| item.action.clone())
+            })
+            .flatten();
         let query = query.trim();
         if query.is_empty() {
-            self.command_palette.results = self.command_palette_commands(false, updater_available);
-            self.command_palette.selected = 0;
-            self.command_palette.scroll.scroll_to_item(0);
+            self.command_palette.explicit_history = false;
+            self.update_command_palette_message_search(None, &[], &HashSet::new(), cx);
+            self.command_palette.results =
+                self.command_palette_commands(false, updater_available, cx);
+            self.command_palette.selected = palette_selection_index(
+                &self.command_palette.results,
+                selected_action.as_ref(),
+                None,
+            );
+            let scroll_index = self.command_palette_scroll_index(self.command_palette.selected);
+            self.command_palette.scroll.scroll_to_item(scroll_index);
             return;
         }
 
-        // `field:value` filters lift out of the free text — the fuzzy pattern
-        // scores titles and excerpts against the remaining needle only.
         let search = crate::persistence::parse_session_message_search(query);
-        let needle = search.text.as_str();
-        let normalized_needle = needle.trim().to_lowercase();
+        let needle = search.text.trim();
+        if needle.is_empty() {
+            self.command_palette.explicit_history = false;
+        }
+        let normalized_needle = needle.to_lowercase();
         let pattern = Pattern::parse(needle, CaseMatching::Ignore, Normalization::Smart);
-        let message_matches_are_current =
-            self.command_palette.message_matches_query.as_deref() == Some(query);
+        let sidebar_sessions = self
+            .sidebar_rows_cached()
+            .iter()
+            .filter_map(super::sidebar::sidebar_row_session_id)
+            .collect::<HashSet<_>>();
+        let candidates = self.command_palette_task_candidates(&search, true);
         let mut utf32 = Vec::new();
-        let mut tasks = self
-            .command_palette_task_candidates(&search)
-            .into_iter()
-            .filter_map(|mut item| {
-                if needle.is_empty() {
-                    // A filters-only query lists the surviving tasks verbatim.
-                    return Some(ScoredPaletteItem { score: 0, item });
-                }
-                let metadata_score = pattern.score(
-                    Utf32Str::new(&item.search_text, &mut utf32),
-                    &mut self.command_palette.matcher,
-                );
-                let content_score = item.content_match.as_ref().and_then(|matched| {
-                    pattern.score(
-                        Utf32Str::new(&matched.snippet, &mut utf32),
-                        &mut self.command_palette.matcher,
-                    )
-                });
-                let current_content_match =
-                    message_matches_are_current && item.content_match.is_some();
-                if content_score.is_none() && !current_content_match {
-                    // Pending queries retain the last resolved transcript
-                    // snapshot, but an unrelated old excerpt should neither
-                    // keep a row alive nor be displayed under the new query.
-                    item.content_match = None;
-                }
-                metadata_score
-                    .into_iter()
-                    .chain(content_score)
-                    .max()
-                    .or_else(|| current_content_match.then_some(0))
-                    .map(|score| ScoredPaletteItem { score, item })
-            })
-            .collect::<Vec<_>>();
-        tasks.sort_by(|a, b| {
-            b.score
-                .cmp(&a.score)
-                .then(b.item.recency.cmp(&a.item.recency))
-                .then(a.item.order.cmp(&b.item.order))
-        });
+        let pins = self
+            .state
+            .sessions
+            .iter()
+            .filter(|s| s.pinned_at.is_some())
+            .map(|s| (s.id, super::sidebar::sidebar_session_timestamp(s)))
+            .collect();
+        let mut tasks = if self.command_palette.explicit_history {
+            Vec::new()
+        } else {
+            filter_palette_tasks(&candidates, &search, &pins)
+        };
+        let history = !needle.is_empty() && tasks.is_empty();
+        self.update_command_palette_message_search(
+            (history && !candidates.is_empty()).then_some(query),
+            &candidates,
+            &sidebar_sessions,
+            cx,
+        );
+        if history && self.command_palette.message_matches_query.as_deref() == Some(query) {
+            tasks = candidates
+                .into_iter()
+                .filter_map(|mut item| {
+                    let PaletteAction::SelectTask(id) = item.action else {
+                        return None;
+                    };
+                    let hit = self.command_palette.message_matches.get(&id)?;
+                    item.content_match = Some(hit.clone());
+                    Some(ScoredPaletteItem {
+                        score: pattern
+                            .score(
+                                Utf32Str::new(&hit.snippet, &mut utf32),
+                                &mut self.command_palette.matcher,
+                            )
+                            .unwrap_or_default(),
+                        item,
+                    })
+                })
+                .collect();
+            tasks.sort_by_key(|row| {
+                (
+                    Reverse(
+                        row.item
+                            .content_match
+                            .as_ref()
+                            .and_then(|hit| hit.relevance)
+                            .unwrap_or_default(),
+                    ),
+                    Reverse(row.score),
+                    Reverse(row.item.recency),
+                )
+            });
+        }
+        if tasks
+            .first()
+            .is_some_and(|task| task.item.content_match.is_some())
+            && let Some(selected) = selected_action.as_ref()
+            && let Some(index) = tasks.iter().position(|task| &task.item.action == selected)
+            && index >= MAX_TASK_RESULTS
+        {
+            tasks.swap(MAX_TASK_RESULTS - 1, index);
+        }
         tasks.truncate(MAX_TASK_RESULTS);
+        if !history && !needle.is_empty() {
+            tasks.push(ScoredPaletteItem {
+                score: 0,
+                item: CommandPaletteItem::command(
+                    PaletteSection::Tasks,
+                    tr!("command_palette.search_history"),
+                    "icons/search.svg",
+                    Some(ShortcutHint::action(&SearchHistory)),
+                    PaletteAction::SearchHistory,
+                    "",
+                    usize::MAX,
+                ),
+            });
+        }
 
         // A filters-only query is a task search — matching every command
         // against an empty needle would bury it.
-        let mut commands = if needle.is_empty() {
+        let mut commands = if needle.is_empty() || self.command_palette.explicit_history {
             Vec::new()
         } else {
-            self.command_palette_commands(true, updater_available)
+            self.command_palette_commands(true, updater_available, cx)
                 .into_iter()
                 .filter_map(|item| {
                     pattern
@@ -5183,12 +6255,6 @@ impl Waku {
             });
         }
 
-        let selected_action = preserve_selection.then(|| {
-            self.command_palette
-                .results
-                .get(self.command_palette.selected)
-                .map(|item| item.action.clone())
-        });
         let mut scored_results = tasks;
         scored_results.extend(commands);
         order_sections_by_best_score(&mut scored_results);
@@ -5200,28 +6266,17 @@ impl Waku {
             .map(|scored| scored.item)
             .collect::<Vec<_>>();
         next_results.extend(scored_results.into_iter().map(|scored| scored.item));
-        // This is the palette equivalent of TanStack Query's
-        // `keepPreviousData`: never replace useful rows with a transient blank
-        // frame while the transcript query is still in flight.
-        if should_keep_previous_command_palette_results(
-            next_results.len(),
-            self.command_palette.message_search_pending,
-            self.command_palette.results.len(),
-        ) {
-            self.command_palette.selected = 0;
-            self.command_palette.scroll.scroll_to_item(0);
-            return;
+        if !self.command_palette.explicit_history
+            && let Some(selected) = selected_action.as_ref()
+        {
+            insert_transcript_matches_after_selection(&mut next_results, selected);
         }
+        self.command_palette.selected = palette_selection_index(
+            &next_results,
+            selected_action.as_ref(),
+            preferred_action.as_ref(),
+        );
         self.command_palette.results = next_results;
-        self.command_palette.selected = preferred_action
-            .or_else(|| selected_action.flatten())
-            .and_then(|action| {
-                self.command_palette
-                    .results
-                    .iter()
-                    .position(|item| item.action == action)
-            })
-            .unwrap_or(0);
         let scroll_index = self.command_palette_scroll_index(self.command_palette.selected);
         self.command_palette.scroll.scroll_to_item(scroll_index);
     }
@@ -5535,6 +6590,108 @@ impl Waku {
         };
 
         match action {
+            PaletteAction::SearchHistory => {
+                self.set_palette_history(true, cx);
+                return;
+            }
+            PaletteAction::SyncTo(friend) => {
+                self.command_palette.sync_workspace = None;
+                let ambient_path = self.command_palette_git_workspace(cx);
+                let ambient = ambient_path
+                    .as_ref()
+                    .and_then(|path| {
+                        match self.main_screen(self.live_deliverable_page().is_some()) {
+                            render::MainScreen::Session
+                            | render::MainScreen::GitCommitOverview
+                            | render::MainScreen::Deliverable
+                            | render::MainScreen::VoiceScratchpad => self.workspace_subject().1,
+                            render::MainScreen::Projects => self.projects_page,
+                            _ => self.focused_project_id(),
+                        }
+                        .or_else(|| {
+                            let mut matches = self
+                                .state
+                                .projects
+                                .iter()
+                                .filter(|project| path.starts_with(&project.path));
+                            let first = matches.next()?;
+                            matches.next().is_none().then_some(first.id)
+                        })
+                    })
+                    .filter(|id| {
+                        self.state.projects.iter().any(|project| {
+                            project.id == *id && !project.is_projectless() && !project.temporary
+                        })
+                    });
+                let ambient = ambient.filter(|id| !friend || !self.daemons.is_remote_project(*id));
+                self.command_palette.sync_workspace = ambient.zip(ambient_path);
+                self.open_command_palette_friends_view(
+                    match ambient {
+                        Some(project) => CommandPaletteView::SyncTargets(project, friend),
+                        None => CommandPaletteView::SyncProjects(friend),
+                    },
+                    cx,
+                );
+                return;
+            }
+            PaletteAction::ChooseSyncProject(project, friend) => {
+                self.command_palette.sync_workspace = None;
+                self.open_command_palette_friends_view(
+                    CommandPaletteView::SyncTargets(project, friend),
+                    cx,
+                );
+                return;
+            }
+            PaletteAction::SearchWorktrees => {
+                self.start_worktree_search(cx);
+                return;
+            }
+            PaletteAction::SearchWorktreeProject(project) => {
+                self.remember_worktree_search(cx);
+                self.load_search_worktrees(project, cx);
+                return;
+            }
+            PaletteAction::SearchWorktree(path) => {
+                self.remember_worktree_search(cx);
+                self.command_palette.worktree_search.path = Some(path);
+                self.set_worktree_search_view(CommandPaletteView::WorktreeTasks, cx);
+                return;
+            }
+            PaletteAction::WorktreeToggleArchived => {
+                self.command_palette.worktree_search.archived =
+                    !self.command_palette.worktree_search.archived;
+                let query = self.command_palette.search.read(cx).content().to_owned();
+                self.refresh_worktree_search(&query, true);
+                cx.notify();
+                return;
+            }
+            PaletteAction::WorktreeChangeProject => {
+                self.back_worktree_search(cx);
+                return;
+            }
+            PaletteAction::WorktreeNewTask => {
+                self.create_task_in_search_worktree(window, cx);
+                return;
+            }
+            PaletteAction::StartQa | PaletteAction::EditQaSetup => {
+                if !self.state.qa_sessions_enabled {
+                    return;
+                }
+                let edit = action == PaletteAction::EditQaSetup;
+                self.open_command_palette_run_script_projects_view(cx);
+                self.qa_project_picker = Some(edit);
+                self.command_palette.search.update(cx, |input, cx| {
+                    input.set_placeholder(tr!("qa.choose_project"), cx)
+                });
+                self.refresh_command_palette_results("", false, cx);
+                return;
+            }
+            PaletteAction::ChooseQaProject(project_id) => {
+                let edit = self.qa_project_picker.take().unwrap_or(false);
+                self.close_command_palette(window, cx);
+                self.begin_qa(project_id, edit, window, cx);
+                return;
+            }
             PaletteAction::Resume => {
                 self.open_command_palette_resume_view(None, cx);
                 return;
@@ -5551,12 +6708,69 @@ impl Waku {
                 self.load_command_palette_provider_session(key, summary, window, cx);
                 return;
             }
+            PaletteAction::OpenBackup => {
+                self.open_backup_projects(cx);
+                return;
+            }
+            PaletteAction::ChooseBackupProject(project) => {
+                self.inspect_backup(project, cx);
+                return;
+            }
+            PaletteAction::ChooseBackupRemote(remote) => {
+                if !self.command_palette.backup.pending {
+                    self.pick_backup_remote(remote, cx);
+                }
+                return;
+            }
+            PaletteAction::ConfirmBackup(target) => {
+                if !self.command_palette.backup.pending {
+                    self.confirm_backup(target, window, cx);
+                }
+                return;
+            }
+            PaletteAction::RetryBackup(project_id) => {
+                if !self.command_palette.backup.pending {
+                    self.backup_request(
+                        project_id,
+                        waku_protocol::Command::RetryMergeSubmitBackup { project_id },
+                        cx,
+                    );
+                }
+                return;
+            }
+            PaletteAction::DisableBackup(project_id) => {
+                if !self.command_palette.backup.pending {
+                    self.backup_request(
+                        project_id,
+                        waku_protocol::Command::ConfigureMergeSubmitBackup {
+                            project_id,
+                            target: None,
+                        },
+                        cx,
+                    );
+                }
+                return;
+            }
             PaletteAction::OpenRunScript => {
                 self.open_command_palette_run_script_projects_view(cx);
                 return;
             }
+            PaletteAction::OpenCustomScript => {
+                self.command_palette.view = CommandPaletteView::CustomScript;
+                self.command_palette.search.update(cx, |input, cx| {
+                    input.set_placeholder(tr!("command_palette.custom_script_placeholder"), cx);
+                    input.clear(cx);
+                });
+                self.refresh_command_palette_results("", false, cx);
+                cx.notify();
+                return;
+            }
             PaletteAction::OpenRemoveProject => {
                 self.open_command_palette_remove_project_view(cx);
+                return;
+            }
+            PaletteAction::OpenUnarchive => {
+                self.open_command_palette_unarchive_view(cx);
                 return;
             }
             PaletteAction::OpenFocusProject => {
@@ -5655,6 +6869,23 @@ impl Waku {
                     self.new_terminal_action(&NewTerminal, window, cx);
                 }
             }
+            PaletteAction::CloseIdleTerminals => {
+                self.request_close_idle_terminals(window, cx);
+            }
+            PaletteAction::NavigateTerminal(id, target) => {
+                self.navigate_terminal_checkout(id, target, cx);
+            }
+            PaletteAction::CopyTerminalScrollback(id) => {
+                if let Some(terminal) = self.right_panel_terminals.get(&id) {
+                    terminal.update(cx, |terminal, cx| terminal.copy_scrollback(cx));
+                }
+            }
+            PaletteAction::SplitTerminalRight => {
+                self.split_terminal_action(&SplitTerminal, window, cx)
+            }
+            PaletteAction::SplitTerminalDown => {
+                self.split_terminal_down_action(&SplitTerminalDown, window, cx)
+            }
             PaletteAction::NewTaskInDirectory(path, incognito) => {
                 self.create_task_in_directory(path, incognito, window, cx)
             }
@@ -5698,6 +6929,42 @@ impl Waku {
                     self.pick_and_send_file(node_id, cx);
                 }
             }
+            PaletteAction::SyncToHost(project, host) => {
+                self.sync_project_to_host(project, host, cx)
+            }
+            PaletteAction::SyncToFriend(project, friend) => {
+                if let Some(project) = self.state.projects.iter().find(|item| item.id == project) {
+                    let project_path = project.path.clone();
+                    let client = self.daemon.client();
+                    cx.spawn(async move |this, cx| {
+                        let result = cx
+                            .background_executor()
+                            .spawn(async move {
+                                client.request(
+                                    Uuid::nil(),
+                                    Uuid::nil(),
+                                    waku_client::Command::SyncProjectWithFriend {
+                                        node_id: friend,
+                                        project_path,
+                                    },
+                                )
+                            })
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            match result {
+                                Ok(_) => this
+                                    .show_success_toast(tr!("command_palette.sync_friend_pending")),
+                                Err(error) => this.show_toast(tr!(
+                                    "friends.command_failed",
+                                    error = format!("{error:#}")
+                                )),
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            }
             PaletteAction::ShareProjectWithFriend { project, friend } => {
                 if let Some(project) =
                     self.state.projects.iter().find(|item| {
@@ -5724,7 +6991,8 @@ impl Waku {
             PaletteAction::FocusComposer => self.focus_composer_action(&FocusComposer, window, cx),
             PaletteAction::CreateDraft => self.create_saved_draft(window, cx),
             PaletteAction::DoubleCheck => self.start_double_check(cx),
-            PaletteAction::ViewDrafts => self.open_drafts_page(window, cx),
+            PaletteAction::ViewDrafts => self.view_composer_drafts(false, window, cx),
+            PaletteAction::HiddenDrafts => self.view_composer_drafts(true, window, cx),
             PaletteAction::CopyIdentifier(identifier) => {
                 if let Some(value) = identifier.value(self.selected_session()) {
                     cx.write_to_clipboard(ClipboardItem::new_string(value));
@@ -5736,8 +7004,10 @@ impl Waku {
             PaletteAction::GoToNextUnreadCompletion => {
                 self.go_to_next_unread_completion_action(&GoToNextUnreadCompletion, window, cx)
             }
+            PaletteAction::WeeklyInsights => self.open_weekly(window, cx),
             PaletteAction::MarkAllSessionsRead => self.mark_all_sessions_read(cx),
             PaletteAction::UndoArchive => self.undo_last_archive(cx),
+            PaletteAction::UnarchiveTask(id) => self.unarchive_session(id, true, cx),
             PaletteAction::CheckForUpdates => {
                 window.dispatch_action(CheckForUpdates.boxed_clone(), cx)
             }
@@ -5752,6 +7022,19 @@ impl Waku {
             PaletteAction::OpenSettings(page) => {
                 self.open_settings_action(&OpenSettings, window, cx);
                 self.open_settings_page(page, window, cx);
+            }
+            PaletteAction::FindSetting(page, title) => {
+                self.open_settings_action(&OpenSettings, window, cx);
+                self.open_settings_page(page, window, cx);
+                // Keep the experiments acknowledgement gate intact.
+                if !matches!(page, SettingsPage::Experiments | SettingsPage::Boss)
+                    || self.state.experiments_warning_acknowledged
+                {
+                    self.settings_search
+                        .update(cx, |input, cx| input.set_content(title, cx));
+                } else {
+                    self.settings_search.update(cx, |input, cx| input.clear(cx));
+                }
             }
             PaletteAction::NewCustomCommand => {
                 self.open_settings_action(&OpenSettings, window, cx);
@@ -5783,8 +7066,7 @@ impl Waku {
                             .command_palette
                             .message_matches_query
                             .as_deref()
-                            .map(crate::persistence::parse_session_message_search)
-                            .map(|parsed| parsed.text)
+                            .map(str::to_owned)
                             .unwrap_or_default(),
                     });
                 }
@@ -5813,8 +7095,7 @@ impl Waku {
                 }
             }
             PaletteAction::LandChanges => {
-                self.settings_page = None;
-                self.land_composer_session(waku_client::git::PullStrategy::Rebase, cx);
+                self.land_changes_action(&crate::LandChanges, window, cx);
             }
             PaletteAction::RebaseWorktree { workspace, base } => {
                 self.settings_page = None;
@@ -5850,6 +7131,22 @@ impl Waku {
                     );
                 }
             }
+            PaletteAction::GitHistory(file) => self.show_git_history(file, window, cx),
+            PaletteAction::CopyCommitLink(url) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+                self.show_toast(tr!("common.copied"));
+            }
+            PaletteAction::CopyBranchName(workspace) => {
+                self.copy_workspace_branch_name(workspace, cx);
+            }
+            PaletteAction::GitCommit(workspace) => {
+                self.open_commit_dialog_in(workspace, window, cx);
+            }
+            PaletteAction::GitPush(workspace) => self.start_workspace_push(workspace, cx),
+            PaletteAction::GitPull(workspace) => self.start_workspace_pull_changes(workspace, cx),
+            PaletteAction::GitPullRebase(workspace) => {
+                self.start_workspace_sync(workspace, waku_client::git::PullStrategy::Rebase, cx);
+            }
             PaletteAction::SyncBranch => {
                 self.settings_page = None;
                 self.open_sync_branch(window, cx);
@@ -5863,6 +7160,7 @@ impl Waku {
                     .find(|project| project.id == project_id)
                     .map(|project| project.path.clone())
                 {
+                    self.record_sync_branch_project_pick(project_id);
                     self.open_sync_branch_in(path, None, window, cx);
                 }
             }
@@ -5874,6 +7172,10 @@ impl Waku {
                 if let Some(session_id) = self.composer_session_id() {
                     self.compact_session(session_id, cx);
                 }
+            }
+            PaletteAction::ToggleRush(session_id) => self.toggle_rush(session_id, cx),
+            PaletteAction::ToggleAutomaticVoiceBriefings => {
+                self.set_voice_briefing_autoplay(!self.state.voice_briefing_autoplay, cx);
             }
             PaletteAction::GenerateVoiceBriefing => {
                 if let Some(session_id) = self.state.selected_session
@@ -5963,6 +7265,25 @@ impl Waku {
                 element_inspector::start(element_inspector::InspectorMode::Colors, window, cx);
             }
             PaletteAction::ToggleAutoRestart => self.toggle_auto_restart(cx),
+            PaletteAction::RunCustomScript(project_id, script) => {
+                let working_directory = self
+                    .state
+                    .projects
+                    .iter()
+                    .find(|project| project.id == project_id && !self.is_remote_project(project_id))
+                    .map(|project| project.path.clone());
+                if let Some(working_directory) = working_directory
+                    && let Some(terminal_id) = self.create_terminal(
+                        working_directory,
+                        None,
+                        Some(CustomCommand::new(script)),
+                        cx,
+                    )
+                {
+                    self.settings_page = None;
+                    self.select_terminal(terminal_id, window, cx);
+                }
+            }
             PaletteAction::RunScript {
                 project,
                 script,
@@ -5989,16 +7310,36 @@ impl Waku {
             PaletteAction::NewBlankIssue => {
                 self.open_issue_dialog_from_palette(None, window, cx);
             }
-            PaletteAction::Resume
+            PaletteAction::SearchHistory
+            | PaletteAction::Resume
             | PaletteAction::ChooseResumeProvider
             | PaletteAction::SelectResumeProvider(_)
             | PaletteAction::ResumeProviderSession(..)
+            | PaletteAction::StartQa
+            | PaletteAction::EditQaSetup
+            | PaletteAction::ChooseQaProject(_)
+            | PaletteAction::SearchWorktrees
+            | PaletteAction::SearchWorktreeProject(_)
+            | PaletteAction::SearchWorktree(_)
+            | PaletteAction::WorktreeToggleArchived
+            | PaletteAction::WorktreeChangeProject
+            | PaletteAction::WorktreeNewTask
+            | PaletteAction::OpenBackup
+            | PaletteAction::ChooseBackupProject(_)
+            | PaletteAction::ChooseBackupRemote(_)
+            | PaletteAction::ConfirmBackup(_)
+            | PaletteAction::RetryBackup(_)
+            | PaletteAction::DisableBackup(_)
             | PaletteAction::OpenRunScript
+            | PaletteAction::OpenCustomScript
             | PaletteAction::ChooseRunScriptProject(_)
             | PaletteAction::ChooseRunScriptLocation { .. }
             | PaletteAction::OpenRemoveProject
             | PaletteAction::OpenFocusProject
+            | PaletteAction::OpenUnarchive
             | PaletteAction::ShareFileOrFolder
+            | PaletteAction::SyncTo(_)
+            | PaletteAction::ChooseSyncProject(_, _)
             | PaletteAction::ShareProject
             | PaletteAction::ChooseShareProject(_)
             | PaletteAction::NewTaskIn
@@ -6069,6 +7410,8 @@ impl Waku {
             .filter(|item| matches!(&item.action, PaletteAction::ResumeProviderSession(..)))
             .count();
         let results_pending = match view {
+            CommandPaletteView::WorktreeSearch => self.command_palette.worktree_search.pending,
+            CommandPaletteView::WorktreeProjects | CommandPaletteView::WorktreeTasks => false,
             CommandPaletteView::Resume => self.command_palette.provider_sessions_pending,
             CommandPaletteView::Commands => self.command_palette.message_search_pending,
             CommandPaletteView::RunScripts => self.command_palette.run_scripts_pending,
@@ -6082,31 +7425,58 @@ impl Waku {
                 .rebase_base
                 .as_ref()
                 .is_some_and(|picker| picker.pending),
+            CommandPaletteView::BackupRemotes | CommandPaletteView::BackupBranch => {
+                self.command_palette.backup.pending
+            }
             CommandPaletteView::EmployeeChats => self.command_palette.employee_search_pending,
             CommandPaletteView::ResumeProviders
             | CommandPaletteView::RunScriptProjects
+            | CommandPaletteView::CustomScript
             | CommandPaletteView::RemoveProject
             | CommandPaletteView::FocusProject
+            | CommandPaletteView::Unarchive
             | CommandPaletteView::ShareFileFriends
+            | CommandPaletteView::SyncProjects(_)
+            | CommandPaletteView::SyncTargets(_, _)
             | CommandPaletteView::ShareProjects
             | CommandPaletteView::ShareProjectFriends(_)
             | CommandPaletteView::IssueProjects
+            | CommandPaletteView::BackupProjects
             | CommandPaletteView::SyncBranchProjects
             | CommandPaletteView::CodeBlockProjects
             | CommandPaletteView::SavePrompt => false,
             CommandPaletteView::RecentPrompts => false,
         };
-        let show_empty_state = should_show_command_palette_empty_state(
-            if resume_view {
-                resume_session_count
-            } else {
-                self.command_palette.results.len()
-            },
-            results_pending,
-        );
-        let show_loading_state = (resume_view
-            && resume_session_count == 0
-            && self.command_palette.provider_sessions_pending)
+        let search_error = if view == CommandPaletteView::WorktreeSearch {
+            self.command_palette.worktree_search.error.as_ref()
+        } else if matches!(
+            view,
+            CommandPaletteView::BackupRemotes | CommandPaletteView::BackupBranch
+        ) {
+            self.command_palette.backup.error.as_ref()
+        } else {
+            (view == CommandPaletteView::Commands)
+                .then(|| self.command_palette.message_search_error.as_ref())
+                .flatten()
+        };
+        let search_status_height = if search_error.is_some() { 40.0 } else { 0.0 };
+        let show_empty_state = view != CommandPaletteView::CustomScript
+            && search_error.is_none()
+            && should_show_command_palette_empty_state(
+                if resume_view {
+                    resume_session_count
+                } else {
+                    self.command_palette.results.len()
+                },
+                results_pending,
+            );
+        let show_loading_state = (view == CommandPaletteView::Commands
+            && results_pending
+            && self.command_palette.results.is_empty())
+            || (view == CommandPaletteView::WorktreeSearch && results_pending)
+            || (resume_view
+                && resume_session_count == 0
+                && self.command_palette.provider_sessions_pending)
             || (run_scripts_view
                 && self.command_palette.results.is_empty()
                 && self.command_palette.run_scripts_pending)
@@ -6132,8 +7502,11 @@ impl Waku {
         let show_placeholder_state = show_empty_state || show_loading_state;
         let results_height =
             command_palette_results_height(&self.command_palette.results, show_placeholder_state)
-                .min((card_max_height - SEARCH_ROW_HEIGHT - FOOTER_HEIGHT).max(0.0));
-        let card_height = SEARCH_ROW_HEIGHT + results_height + FOOTER_HEIGHT;
+                .min(
+                    (card_max_height - SEARCH_ROW_HEIGHT - FOOTER_HEIGHT - search_status_height)
+                        .max(0.0),
+                );
+        let card_height = SEARCH_ROW_HEIGHT + results_height + FOOTER_HEIGHT + search_status_height;
 
         let mut results = div()
             .id("command-palette-results")
@@ -6151,9 +7524,14 @@ impl Waku {
             let (icon_path, title, hint, spinning) = if show_loading_state {
                 (
                     "icons/loader-circle.svg",
-                    if run_scripts_view {
+                    if view == CommandPaletteView::Commands {
+                        tr!("command_palette.searching_history")
+                    } else if run_scripts_view {
                         tr!("command_palette.loading_scripts")
-                    } else if view == CommandPaletteView::RunScriptWorktrees {
+                    } else if matches!(
+                        view,
+                        CommandPaletteView::RunScriptWorktrees | CommandPaletteView::WorktreeSearch
+                    ) {
                         tr!("command_palette.loading_worktrees")
                     } else if view == CommandPaletteView::NewTaskIn {
                         tr!("command_palette.loading_directories")
@@ -6230,6 +7608,13 @@ impl Waku {
                     Some(tr!("command_palette.no_sync_projects_hint")),
                     false,
                 )
+            } else if view == CommandPaletteView::BackupRemotes && search_query.is_empty() {
+                (
+                    "icons/git-branch.svg",
+                    tr!("command_palette.backup_no_remotes"),
+                    Some(tr!("command_palette.backup_no_remotes_hint")),
+                    false,
+                )
             } else if view == CommandPaletteView::CodeBlockProjects {
                 (
                     "icons/folder.svg",
@@ -6284,6 +7669,15 @@ impl Waku {
                         false,
                     )
                 }
+            } else if view == CommandPaletteView::Commands
+                && self.command_palette.active_message_query.is_some()
+            {
+                (
+                    "icons/search.svg",
+                    tr!("command_palette.no_history"),
+                    None,
+                    false,
+                )
             } else {
                 (
                     "icons/search.svg",
@@ -6400,7 +7794,19 @@ impl Waku {
                                 .text_size(sp(12.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text_tertiary)
-                                .child(item.section.label()),
+                                .child(
+                                    if item.content_match.is_some()
+                                        && view == CommandPaletteView::Commands
+                                    {
+                                        if self.command_palette.explicit_history {
+                                            tr!("command_palette.history")
+                                        } else {
+                                            tr!("command_palette.history_fallback")
+                                        }
+                                    } else {
+                                        item.section.label()
+                                    },
+                                ),
                         );
                     }
                     previous_section = Some(item.section);
@@ -6444,6 +7850,7 @@ impl Waku {
                         .is_some_and(|cursor| same_provider_session(cursor, &summary.cursor)),
                     _ => false,
                 };
+                let is_script = matches!(item.section, PaletteSection::Scripts);
                 let detail = if importing {
                     Some(tr!("command_palette.loading_selected_session"))
                 } else {
@@ -6488,10 +7895,8 @@ impl Waku {
                         .when(highlighted, |row| row.bg(theme.overlay_strong))
                         .hover(|row| row.bg(theme.overlay))
                         .active(|row| row.opacity(0.82))
-                        .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
-                            if *hovering {
-                                this.set_command_palette_selection(index, cx);
-                            }
+                        .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                            this.set_command_palette_selection(index, cx);
                         }))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.execute_command_palette_selection(Some(index), window, cx);
@@ -6523,11 +7928,18 @@ impl Waku {
                                         .min_w_0()
                                         .flex()
                                         .items_baseline()
+                                        // Flex layout does not measure text baselines. Center
+                                        // matching text metrics so the folder icon cannot shift
+                                        // the project's baseline relative to the other labels.
+                                        .when(session_project.is_some(), |row| {
+                                            row.items_center().line_height(sp(20.0))
+                                        })
                                         .gap(px(7.0))
                                         .child(
                                             div()
                                                 .min_w_0()
-                                                .flex_1()
+                                                .when(is_script, |label| label.flex_initial())
+                                                .when(!is_script, |label| label.flex_1())
                                                 .truncate()
                                                 .text_size(sp(14.0))
                                                 .font_weight(if highlighted {
@@ -6571,8 +7983,15 @@ impl Waku {
                                             row.child(
                                                 div()
                                                     .min_w_0()
+                                                    .when(is_script, |detail| {
+                                                        detail.flex_1().text_right()
+                                                    })
                                                     .truncate()
-                                                    .text_size(sp(12.5))
+                                                    .text_size(sp(if session_project.is_some() {
+                                                        14.0
+                                                    } else {
+                                                        12.5
+                                                    }))
                                                     .text_color(theme.text_tertiary)
                                                     .child(detail),
                                             )
@@ -6594,7 +8013,7 @@ impl Waku {
                                                         div()
                                                             .min_w_0()
                                                             .truncate()
-                                                            .text_size(sp(12.5))
+                                                            .text_size(sp(14.0))
                                                             .text_color(theme.text_tertiary)
                                                             .child(project),
                                                     ),
@@ -6697,6 +8116,11 @@ impl Waku {
                 .on_action(cx.listener(|this, _: &SelectPageUp, _, cx| {
                     this.move_command_palette_selection(-PAGE_STEP, cx)
                 }))
+                .on_action(
+                    cx.listener(|this, _: &SearchHistory, _, cx| {
+                        this.set_palette_history(true, cx)
+                    }),
+                )
                 .on_action(cx.listener(|this, _: &Confirm, window, cx| {
                     if confirm_within_open_grace(this.command_palette.opened_at, Instant::now()) {
                         return;
@@ -6739,6 +8163,19 @@ impl Waku {
                         ),
                 )
                 .child(results)
+                .when_some(search_error, |card, error| {
+                    card.child(
+                        div()
+                            .h(px(search_status_height))
+                            .flex_none()
+                            .px(px(19.0))
+                            .flex()
+                            .items_center()
+                            .text_size(sp(12.5))
+                            .text_color(theme.text_secondary)
+                            .child(error.clone()),
+                    )
+                })
                 .child(
                     div()
                         .h(px(FOOTER_HEIGHT))
@@ -6760,7 +8197,13 @@ impl Waku {
                                 {
                                     hints.push(("⇧↵", tr!("command_palette.hint_sync")));
                                 }
-                                hints.push(("esc", tr!("command_palette.hint_close")));
+                                if view == CommandPaletteView::Commands
+                                    && self.command_palette.explicit_history
+                                {
+                                    hints.push(("esc", tr!("navigation.back")));
+                                } else {
+                                    hints.push(("esc", tr!("command_palette.hint_close")));
+                                }
                                 hints
                             }
                             .into_iter()
@@ -6813,10 +8256,128 @@ mod tests {
     }
 
     #[test]
+    fn arriving_transcript_results_preserve_the_selected_task() {
+        let selected = PaletteAction::SelectTask(Uuid::new_v4());
+        let preferred = PaletteAction::NewTask;
+        let item = |action| {
+            CommandPaletteItem::command(
+                PaletteSection::Tasks,
+                "task".into(),
+                "icons/search.svg",
+                None,
+                action,
+                "",
+                0,
+            )
+        };
+        let reranked = vec![item(preferred.clone()), item(selected.clone())];
+        assert_eq!(
+            palette_selection_index(&reranked, Some(&selected), Some(&preferred)),
+            1
+        );
+        // A new query still chooses its best match; a removed selection falls back.
+        assert_eq!(
+            palette_selection_index(&reranked, None, Some(&preferred)),
+            0
+        );
+        assert_eq!(
+            palette_selection_index(&reranked[..1], Some(&selected), Some(&preferred)),
+            0
+        );
+    }
+
+    #[test]
+    fn transcript_matches_follow_selection_in_rank_order() {
+        let task = |is_match| {
+            let id = Uuid::new_v4();
+            let mut item = CommandPaletteItem::command(
+                PaletteSection::Tasks,
+                "task".into(),
+                "icons/search.svg",
+                None,
+                PaletteAction::SelectTask(id),
+                "",
+                0,
+            );
+            if is_match {
+                item.content_match = Some(crate::persistence::SessionMessageMatch {
+                    session_id: id,
+                    message_id: Uuid::new_v4(),
+                    source: MessageRole::Assistant,
+                    snippet: "match".into(),
+                    relevance: None,
+                    session_updated_at: None,
+                });
+            }
+            item
+        };
+        let best = task(true);
+        let next = task(true);
+        let before = task(false);
+        let selected = task(false);
+        let after = task(false);
+        let expected = [&before, &selected, &best, &next, &after].map(|item| item.action.clone());
+        let selected_action = selected.action.clone();
+        let mut results = vec![best, next, before, selected, after];
+
+        insert_transcript_matches_after_selection(&mut results, &selected_action);
+
+        assert_eq!(
+            results
+                .into_iter()
+                .map(|item| item.action)
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    #[test]
     fn fuzzy_search_matches_command_words_and_initials() {
         assert!(score("open proj", "Open project folder repository").is_some());
         assert!(score("cmptr use", "Computer Use settings accessibility").is_some());
         assert!(score("totally absent", "Open project folder repository").is_none());
+    }
+
+    #[test]
+    fn task_filter_combines_metadata_and_preserves_pin_and_activity_order() {
+        let task = |id, title: &str, recency| {
+            let mut item = CommandPaletteItem::command(
+                PaletteSection::Tasks,
+                title.into(),
+                "icons/search.svg",
+                None,
+                PaletteAction::SelectTask(Uuid::from_u128(id)),
+                "",
+                id as usize,
+            );
+            item.recency = recency;
+            item
+        };
+        let candidates = [
+            task(1, "Release checklist", 10),
+            task(2, " Release Checklist ", 20),
+            task(3, "Release checklist", 100),
+            task(4, "Release checklist follow-ups", 200),
+            task(5, "Release checklist follow-ups", 300),
+            task(6, "Release the checklist", 400),
+        ];
+        let pins = HashMap::from([(Uuid::from_u128(1), 5), (Uuid::from_u128(2), 10)]);
+        let mut candidates = candidates;
+        candidates[2].search_text.push_str(" Goddard");
+        let orders = |query| {
+            filter_palette_tasks(
+                &candidates,
+                &crate::persistence::parse_session_message_search(query),
+                &pins,
+            )
+            .into_iter()
+            .map(|row| row.item.order)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(orders("re check"), [2, 1, 6, 5, 4, 3]);
+        assert_eq!(orders("GODD check"), [3]);
+        assert_eq!(orders("\"release checklist\""), [2, 1, 5, 4, 3]);
+        assert!(orders("godd unrelated").is_empty());
     }
 
     #[test]
@@ -7008,9 +8569,6 @@ mod tests {
         assert!(!should_show_command_palette_empty_state(0, true));
         assert!(should_show_command_palette_empty_state(0, false));
         assert!(!should_show_command_palette_empty_state(1, false));
-        assert!(should_keep_previous_command_palette_results(0, true, 1));
-        assert!(!should_keep_previous_command_palette_results(0, false, 1));
-        assert!(!should_keep_previous_command_palette_results(1, true, 1));
     }
 
     #[test]

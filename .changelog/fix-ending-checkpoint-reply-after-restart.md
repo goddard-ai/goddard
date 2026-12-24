@@ -1,0 +1,1 @@
+- Return the saved turn checkpoint on the first capture after restarting the daemon.

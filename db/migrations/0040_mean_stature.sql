@@ -1,0 +1,2 @@
+CREATE INDEX `messages_by_visible_prompt` ON `messages` (`session_id`,`position`) WHERE role = 'user' AND hidden = 0;--> statement-breakpoint
+CREATE INDEX `transcript_turns_by_position` ON `transcript_turns` (`session_id`,`position`,`turn_id`);

@@ -1,0 +1,1 @@
+- Keep prompt preparation and checkout status responsive during slow GitHub inbox polls, and time out stalled credential checks so polling can resume.

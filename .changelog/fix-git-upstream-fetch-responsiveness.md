@@ -1,0 +1,1 @@
+- Git status stays responsive while automatic upstream fetches wait for a remote.

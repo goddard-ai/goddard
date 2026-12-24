@@ -1,0 +1,1 @@
+- Agent tasks keep host resource reservations until the turn ends, so later builds or device commands can reuse them. Use `goddard-agent resource release` to free capacity sooner.

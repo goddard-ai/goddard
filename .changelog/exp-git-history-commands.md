@@ -1,0 +1,1 @@
+- Search commits, copy the open commit’s GitHub link, or show the active file’s history from the command palette. File history follows renames and is also available on tracked changes in the Git panel.

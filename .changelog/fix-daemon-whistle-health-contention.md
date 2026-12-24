@@ -1,0 +1,1 @@
+- Daemon settings stay responsive while Whistle checks its dictation model.

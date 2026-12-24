@@ -1,0 +1,1 @@
+- Turn on **Group related tasks** in General settings to keep agent-spawned tasks together in the sidebar. The newest task in your chosen sort order determines where the group appears.

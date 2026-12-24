@@ -15,10 +15,11 @@ actions!(
 const DIALOG_CONTEXT: &str = "TerminalCloseDialog";
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("enter", ConfirmTerminalClose, Some(DIALOG_CONTEXT)),
-        KeyBinding::new("escape", DismissTerminalClose, Some(DIALOG_CONTEXT)),
-    ]);
+    cx.bind_keys([KeyBinding::new(
+        "escape",
+        DismissTerminalClose,
+        Some(DIALOG_CONTEXT),
+    )]);
 }
 
 pub(super) struct TerminalCloseDialogState {
@@ -41,7 +42,7 @@ impl Waku {
             && dialog.terminal_id == terminal_id
         {
             dialog.pane_only = false;
-            return dialog.kill_focus.clone();
+            return dialog.cancel_focus.clone();
         }
         let title = self
             .terminal_records
@@ -54,16 +55,16 @@ impl Waku {
                     .filter(|title| !title.is_empty())
             })
             .unwrap_or_else(|| tr!("right_panel.terminal"));
-        let kill_focus = cx.focus_handle();
+        let cancel_focus = cx.focus_handle();
         self.terminal_close_dialog = Some(TerminalCloseDialogState {
             terminal_id,
             title,
             pane_only: false,
-            cancel_focus: cx.focus_handle(),
-            kill_focus: kill_focus.clone(),
+            cancel_focus: cancel_focus.clone(),
+            kill_focus: cx.focus_handle(),
         });
         cx.notify();
-        kill_focus
+        cancel_focus
     }
 
     pub(super) fn open_terminal_pane_close_dialog(
@@ -120,6 +121,7 @@ impl Waku {
 
     pub(super) fn render_terminal_close_dialog(
         &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let dialog = self.terminal_close_dialog.as_ref()?;
@@ -139,7 +141,14 @@ impl Waku {
             weak.clone(),
             &theme,
             |waku, window, cx| waku.confirm_terminal_close_dialog(window, cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &ConfirmTerminalClose,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
         let cancel_row = render_terminal_close_action_row(
             "terminal-close-dialog-cancel",
             &dialog.cancel_focus,
@@ -148,7 +157,14 @@ impl Waku {
             weak,
             &theme,
             |waku, window, cx| waku.dismiss_terminal_close_dialog(window, cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &DismissTerminalClose,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
 
         let card = div()
             .id("terminal-close-dialog-card")

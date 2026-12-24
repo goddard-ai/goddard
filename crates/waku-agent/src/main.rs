@@ -19,10 +19,13 @@
 //! user.
 
 mod boss_contract;
+mod counsel;
 mod help;
 mod instruction_pins;
 mod resources;
 mod transport;
+mod wireframe;
+mod workspace;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -65,6 +68,8 @@ gate for ordinary task/settings writes; role grants and human-review requirement
 still apply. Employees report actionable blockers with boss report-blocker and
 results at turn end; task prompts and steer-supervisor are unavailable to them.
 Find code context with goddard-agent map --text QUESTION.
+Open a shell for the user with goddard-agent terminal open.
+Inspect workspace files and Git changes with goddard-agent workspace --help.
 Run goddard-agent boss --help for usage, authority, outcomes and recovery.";
 
 const VALUE_OPTIONS: &[&str] = &[
@@ -79,7 +84,6 @@ const VALUE_OPTIONS: &[&str] = &[
     "--provider",
     "--model",
     "--effort",
-    "--work-goal",
     "--assignment-kind",
     "--purpose",
     "--workspace",
@@ -102,6 +106,8 @@ const VALUE_OPTIONS: &[&str] = &[
     "--name",
     "--id",
     "--path",
+    "--glob",
+    "--lines",
     "--reason",
     "--url",
     "--permissions-json",
@@ -112,7 +118,6 @@ const VALUE_OPTIONS: &[&str] = &[
     "--new-outcome-json-file",
     "--prerequisites-json",
     "--prerequisites-json-file",
-    "--group-id",
     "--priority",
     "--outcome-id",
     "--after-success",
@@ -139,7 +144,9 @@ static HELP_JSON_OUTPUT: AtomicBool = AtomicBool::new(false);
 /// leaf in `schema()` must resolve through one of these. Regression guard:
 /// the tests assert every schema leaf's action is listed here.
 const BOSS_ACTIONS: &[&str] = &[
-    "summon",
+    "counsel",
+    "assist",
+    "act",
     "prompt",
     "transcript",
     "roster",
@@ -321,6 +328,10 @@ fn discovery(args: &[String]) -> anyhow::Result<bool> {
     Ok(true)
 }
 
+fn employee_launch_output() -> serde_json::Value {
+    json!({"json":{"id":"employee UUID","decision":"queued|checking|running|blocked|stopped","state":"employee lifecycle","admission":{"provider":"resolved provider","model":"resolved model","reasoningEffort":"resolved effort or null","queuePosition":"optional queue position","blockedBy":"capacity blockers","checks":"ordered access checks with verified runtime evidence or a blocked reason"}}})
+}
+
 fn leaf_schema(path: &str) -> serde_json::Value {
     let providers = ProviderKind::ALL
         .iter()
@@ -336,6 +347,26 @@ fn leaf_schema(path: &str) -> serde_json::Value {
         .filter_map(|icon| serde_json::to_value(icon).ok()?.as_str().map(str::to_owned))
         .collect::<Vec<_>>();
     let (inputs, output, example) = match path {
+        "boss counsel view" => (
+            json!({}),
+            json!({"json":{"type":"counsel","state":"persistent Counsel conversation and recommendation decisions"}}),
+            "goddard-agent boss counsel view".to_owned(),
+        ),
+        "boss counsel propose" => (
+            json!({"--json|--json-file":{"required":true,"exactlyOne":true,"type":"object: title, reason, instruction, sources (session UUIDs), optional replaces (pending recommendation UUID)"}}),
+            json!({"json":{"type":"counsel","state":"recommendations awaiting human approval; never sends to Boss"}}),
+            "goddard-agent boss counsel propose --json-file proposal.json".to_owned(),
+        ),
+        "boss counsel handoff" => (
+            json!({"--text|--file":{"required":true,"exactlyOne":true,"type":"human-directed message for Boss"}}),
+            json!({"json":{"type":"saved","meaning":"Boss handoff accepted for delivery"}}),
+            "goddard-agent boss counsel handoff --text 'Check the build and report the result'".to_owned(),
+        ),
+        "boss counsel complete" => (
+            json!({"ID":{"positional":true,"required":true,"type":"recommendation UUID"},"--revision":{"required":true,"type":"integer"},"--evidence":{"required":true,"type":"concrete reported completion evidence"}}),
+            json!({"json":{"type":"counsel","state":"recommendation completion with reported evidence"}}),
+            "goddard-agent boss counsel complete ID --revision 2 --evidence 'Boss reported the remaining check passed'".to_owned(),
+        ),
         "boss instructions list" => (
             json!({"--all":{"optional":true,"type":"boolean flag","notes":"include retired and superseded pins"}}),
             json!({"json":{"type":"instructionPins","pins":"source-backed instruction records, states and revisions"}}),
@@ -396,10 +427,15 @@ fn leaf_schema(path: &str) -> serde_json::Value {
             json!({"json":"AgentSessionTranscript for the addressed task or current task"}),
             "goddard-agent read TASK_ID --turn 3".to_owned(),
         ),
-        "boss summon" => (
-            json!({"--persona":{"type":"exact visible persona name or UUID — an employee role layered on the canonical Employee base (a shipped specialist or custom persona); omit for the base alone","optional":true},"--title":{"required":true,"type":"job title"},"--text|--file":{"required":true,"exactlyOne":true,"type":"raw UTF-8 prompt"},"--icon":{"enum":employee_icons,"optional":true},"--workspace":{"enum":["local","worktree","adopt"],"default":"local"},"--base-branch":{"requiredWhen":"workspace=worktree"},"--adopt-worktree":{"requiredWhen":"workspace=adopt; worktree address"},"--work-goal":{"enum":["errand","goal"],"default":"errand"},"--assignment-kind":{"enum":["implementation","research"],"optional":true,"notes":"Research is read-only; explicit implementation defaults purpose to Building, explicit research to Helping"},"--purpose":{"enum":["building","helping"],"requiredUnless":"a selected persona default or --assignment-kind","notes":"Lasting changes are Building; research, reviews, checks, monitoring and chores are Helping. Explicit purpose overrides the persona default, then assignment kind fallback without changing access"},"--plan":{"type":"plan id, planning-session id, or plans/<file>.md; otherwise inherit the outcome attached plan","optional":true},"--item":{"type":"work item UUID inside the explicit or outcome attached plan","optional":true},"--project":{"type":"absolute path","default":"current project; required if none is assigned"},"--provider":{"enum":providers,"optional":"inherits current provider"},"--model":"optional; inherits current model","--effort":"optional; inherits current reasoning effort","--request-id":"optional UUID idempotency key","--needs-attention":{"type":"boolean flag","notes":"flag the employee for user attention: its sidebar entry stays unread once finished and is never swept by roster retirement"},"--boss-authority":{"type":"boolean flag","notes":"grant Boss-level operation authority for this admission — boss or human callers only; fixed at summon, ends with the assignment, cannot be passed on"}}),
-            json!({"json":{"type":"summoned","sessionId":"employee UUID","state":"queued|dispatching|working","admission":{"provider":"resolved provider","model":"resolved model","reasoningEffort":"resolved effort or null","queuePosition":"optional queue position","blockedBy":"admission blockers"}}}),
-            "goddard-agent boss summon --persona Researcher --title 'Review diff' --file brief.md"
+        "boss assist" => (
+            json!({"--title":{"required":true,"type":"job title"},"--text|--file":{"required":true,"exactlyOne":true,"type":"raw UTF-8 prompt"},"--persona":{"type":"exact visible persona name or UUID","optional":true},"--icon":{"enum":employee_icons,"optional":true},"--project":{"type":"absolute project path","default":"CLI current working directory"},"--workspace":{"enum":["worktree"],"default":"worktree"},"--base-branch":{"type":"Git branch or revision","default":"repository default"},"--model":"optional Codex model","--effort":"optional reasoning effort","--service-tier":"optional Codex service tier","--request-id":"optional UUID idempotency key","--needs-attention":{"type":"boolean flag","default":false}}),
+            employee_launch_output(),
+            "goddard-agent boss assist --title 'Explain the task filter' --file question.md".to_owned(),
+        ),
+        "boss act" => (
+            json!({"--persona":{"type":"exact visible persona name or UUID — an employee role layered on the canonical Employee base (a shipped specialist or custom persona); omit for the base alone","optional":true},"--title":{"required":true,"type":"job title"},"--text|--file":{"required":true,"exactlyOne":true,"type":"raw UTF-8 prompt"},"--icon":{"enum":employee_icons,"optional":true},"--workspace":{"enum":["worktree","adopt","local"],"default":"worktree","notes":"Local is blocked under the default verification requirements."},"--base-branch":{"type":"Git branch or revision","default":"repository default"},"--adopt-worktree":{"requiredWhen":"workspace=adopt; worktree address"},"--assignment-kind":{"enum":["implementation","research"],"optional":true,"notes":"Research is read-only; explicit implementation defaults purpose to Building, explicit research to Helping"},"--purpose":{"enum":["building","helping"],"requiredUnless":"a selected persona default or --assignment-kind","notes":"Lasting changes are Building; research, reviews, checks, monitoring and chores are Helping. Explicit purpose overrides the persona default, then assignment kind fallback without changing access"},"--plan":{"type":"plan id, planning-session id, or plans/<file>.md; otherwise inherit the outcome attached plan","optional":true},"--item":{"type":"work item UUID inside the explicit or outcome attached plan","optional":true},"--project":{"type":"absolute path","default":"current project; required if none is assigned"},"--provider":{"enum":providers,"optional":"inherits current provider"},"--model":"optional; inherits current model","--effort":"optional; inherits current reasoning effort","--service-tier":{"type":"string","optional":true,"notes":"Provider tier ID. Omit to inherit when compatible, or use default to override it."},"--request-id":"optional UUID idempotency key","--needs-attention":{"type":"boolean flag","notes":"flag the employee for user attention: its sidebar entry stays unread once finished and is never swept by roster retirement"},"--boss-authority":{"type":"boolean flag","notes":"grant Boss-level operation authority for this admission — boss or human callers only; fixed at summon, ends with the assignment, cannot be passed on"}}),
+            employee_launch_output(),
+            "goddard-agent boss act --outcome-id OUTCOME_ID --purpose building --title 'Apply the fix' --file brief.md"
                 .to_owned(),
         ),
         "boss prompt" => (
@@ -429,13 +465,13 @@ fn leaf_schema(path: &str) -> serde_json::Value {
         ),
         "boss chain" => (
             json!({"--json|--json-file":{"required":true,"exactlyOne":true,"schema":{"$ref":"#/definitions/ChainOperation"}},"notes":"Create/revise steps require exactly one of projectId (registered UUID), project.name (exact ASCII case-insensitive name), or project.path (absolute registered root). Run boss projects list or boss projects resolve for discovery. Selectors bind canonical IDs before acceptance; duplicate matches reject with candidates. Retry an unchanged create with the same requestId and supervisor after a lost response. Changed definitions conflict. Controls require expectedRevision."}),
-            json!({"json":"BossResult::State with durable chains, canonical projectId and current projectMetadata (null when missing); RecordResult returns Saved; project selection errors return ProjectRejected with stable code, selector, step, nextAction and candidates"}),
+            json!({"json":"compact acknowledgement {type:accepted,chainId,requestId,revision,definitionVersion,status,reason}; show returns {type:chain,chain} with canonical projectId and current projectMetadata (null when missing); RecordResult returns Saved; project selection errors return ProjectRejected with stable code, selector, step, nextAction and candidates"}),
             "goddard-agent boss chain --json-file chain.json".to_owned(),
         ),
         "boss view" => (
-            json!({}),
-            json!({"json":{"type":"state","state":"BossState including identity, employees, personas, deliverables, plans, and resource policy"}}),
-            "goddard-agent boss view".to_owned(),
+            json!({"SECTION":{"positional":true,"optional":true,"enum":["identity","employees","retired-employees","personas","planning","outcomes","deliverables","chains","waves","instruction-pins","outbox","resource-policy"],"notes":"prints only that slice of BossState"},"--full":{"type":"boolean flag","notes":"prints the complete BossState — the historical default; large for established bosses"}}),
+            json!({"json":{"type":"stateDigest","digest":"revision, sessionId, per-collection counts, and the selectable sections"},"notes":"a SECTION returns that collection keyed by its BossState field name; --full returns {type:state,state:BossState}"}),
+            "goddard-agent boss view outcomes".to_owned(),
         ),
         "boss context" => (
             json!({}),
@@ -585,7 +621,7 @@ fn leaf_schema(path: &str) -> serde_json::Value {
         "boss memory create" => (
             json!({"--json|--json-file":{"required":true,"exactlyOne":true,"object":{"name":{"required":true},"purpose":{"optional":true}}}}),
             json!({"json":{"type":"memory","buckets":"created bucket metadata"}}),
-            "goddard-agent boss memory create --json '{\"name\":\"Operating rules\",\"purpose\":\"Boss-owned guidance\"}'".to_owned(),
+            "goddard-agent boss memory create --json '{\"name\":\"Decision context\",\"purpose\":\"Concise rationale costly to rediscover\"}'".to_owned(),
         ),
         "boss memory overview" => (
             json!({"BUCKET":{"positional":true,"required":"optional — omit with --project or to use the caller's project bucket","type":"named bucket ID"},"--project":{"optional":true,"type":"registered project name/id or absolute project root; resolves to the project's shared bucket"}}),
@@ -594,8 +630,13 @@ fn leaf_schema(path: &str) -> serde_json::Value {
         ),
         "boss memory record" => (
             json!({"--json|--json-file":{"required":true,"exactlyOne":true,"object":{"bucket":{"optional":"bucket id; omit with project or to use the caller's project bucket"},"project":{"optional":true,"type":"registered project name/id or absolute project root"},"kind":{"required":true,"enum":["fact","observation","question"]},"text":{"required":true,"notes":waku_protocol::boss::MEMORY_RECORDING_GUIDANCE},"retryKey":{"required":true}}},"--project":{"optional":true,"type":"registered project name/id or absolute project root; injected as the payload's project"}}),
-            json!({"json":{"type":"memory","recorded":"original note","compression":"optional agent-written summary request"}}),
+            json!({"json":{"type":"memory","proposal":"not saved: exact proposed text, reconsideration instructions, proposal id and confirm command; expires after ten minutes or daemon restart"}}),
             "goddard-agent boss memory record --project octane --json-file note.json".to_owned(),
+        ),
+        "boss memory confirm" => (
+            json!({"PROPOSAL_ID":{"positional":true,"required":true,"type":"UUID returned by record to this caller; fixes exact text and bucket"}}),
+            json!({"json":{"type":"memory","recorded":"confirmed original note","compression":"optional agent-written summary request"}}),
+            "goddard-agent boss memory confirm PROPOSAL_ID".to_owned(),
         ),
         "boss memory summary" => (
             json!({"--json|--json-file":{"required":true,"exactlyOne":true,"object":{"bucket":{"optional":"bucket id; omit with project or to use the caller's project bucket"},"project":{"optional":true,"type":"registered project name/id or absolute project root"},"start":{"required":true,"type":"integer note index"},"end":{"required":true,"type":"integer note index"},"text":{"required":true,"type":"agent-written summary"}}},"--project":{"optional":true,"type":"registered project name/id or absolute project root; injected as the payload's project"}}),
@@ -618,7 +659,7 @@ fn leaf_schema(path: &str) -> serde_json::Value {
             "goddard-agent boss memory retract --project octane 3-a1b2c3".to_owned(),
         ),
         "boss memory migrate" => (
-            json!({"BUCKET":{"positional":true,"required":true,"type":"existing named bucket ID"},"SOURCE":{"positional":true,"required":true,"type":"'boss' or absolute project root"},"--dry-run":{"type":"boolean","default":true,"notes":"false appends candidates; source files are never modified"}}),
+            json!({"BUCKET":{"positional":true,"required":true,"type":"existing named bucket ID"},"SOURCE":{"positional":true,"required":true,"type":"'boss' or absolute project root"},"--dry-run":{"type":"boolean","default":true,"notes":"false is human-only; agents must propose and confirm individual notes; source files are never modified"}}),
             json!({"json":{"type":"memory","migration":{"dryRun":"candidate list when true; imported count when false","candidates":"inspectable source paths and original note text"}}}),
             "goddard-agent boss memory migrate project-abc boss".to_owned(),
         ),
@@ -634,8 +675,13 @@ fn leaf_schema(path: &str) -> serde_json::Value {
         ),
         "memory record" => (
             json!({"--json|--json-file":{"required":true,"exactlyOne":true,"object":{"bucket":{"optional":"bucket id; omit with project or to use this session's project bucket"},"project":{"optional":true,"type":"registered project name/id or absolute project root"},"kind":{"required":true,"enum":["fact","observation","question"]},"text":{"required":true,"notes":waku_protocol::boss::MEMORY_RECORDING_GUIDANCE},"retryKey":{"required":true}}},"--project":{"optional":true,"type":"registered project name/id or absolute project root; injected as the payload's project"}}),
-            json!({"json":{"type":"memory","recorded":"original note","compression":"optional agent-written summary request"}}),
+            json!({"json":{"type":"memory","proposal":"not saved: exact proposed text, reconsideration instructions, proposal id and confirm command; expires after ten minutes or daemon restart"}}),
             "goddard-agent memory record --json-file note.json".to_owned(),
+        ),
+        "memory confirm" => (
+            json!({"PROPOSAL_ID":{"positional":true,"required":true,"type":"UUID returned by record to this caller; fixes exact text and bucket"}}),
+            json!({"json":{"type":"memory","recorded":"confirmed original note","compression":"optional agent-written summary request"}}),
+            "goddard-agent memory confirm PROPOSAL_ID".to_owned(),
         ),
         "memory summary" => (
             json!({"--json|--json-file":{"required":true,"exactlyOne":true,"object":{"bucket":{"optional":"bucket id; omit with project or to use this session's project bucket"},"project":{"optional":true,"type":"registered project name/id or absolute project root"},"start":{"required":true,"type":"integer note index"},"end":{"required":true,"type":"integer note index"},"text":{"required":true,"type":"agent-written summary"}}},"--project":{"optional":true,"type":"registered project name/id or absolute project root; injected as the payload's project"}}),
@@ -684,7 +730,7 @@ fn leaf_schema(path: &str) -> serde_json::Value {
         ),
         "boss deliverable publish" => (
             json!({"PATH":{"positional":true,"required":true,"type":"absolute file or directory path","notes":"Publishes to the human-facing Deliverables UI; use only for artifacts the human explicitly or implicitly requested. Internal reports belong in employee transcripts."},"--name":{"type":"optional descriptive title for the human"},"--reference":{"type":"flag; keep a live path instead of copying the file into the daemon's store"}}),
-            json!({"json":{"type":"saved"}}),
+            json!({"json":{"type":"deliverablePublished","deliverable":"the stored BossDeliverable record — id is durable and stable across re-publish","reference":"deliverable:<id> — the artifact-reference form chain results accept"}}),
             "goddard-agent boss deliverable publish /abs/report.md --name Report".to_owned(),
         ),
         "boss deliverable dismiss" => (
@@ -774,7 +820,7 @@ fn leaf_schema(path: &str) -> serde_json::Value {
         ),
         "resource run" => (
             json!({"--json|--json-file":{"required":true,"exactlyOne":true,"object":{"resources":{"required":true,"type":"ResourceSet; exclusive string[] and resident_devices/native_builds/desktop_input unsigned counts, each default 0 — ios:<UDID>/android:<AVD>/linux:<name> exclusive keys are resident devices and must equal the resident_devices count"},"purpose":{"required":true,"type":"string"},"wait_seconds":{"type":"integer 0..86400","default":600},"parent":{"type":"reservation UUID","optional":true}}},"--":{"required":true,"type":"terminates reservation input; followed by executable and arguments"},"COMMAND":{"required":true,"type":"executable and arguments"}}),
-            json!({"stdout":"subprocess stdout, passed through","stderr":"subprocess stderr, passed through","exitStatus":"subprocess exit code; reservation released on completion"}),
+            json!({"stdout":"subprocess stdout, passed through","stderr":"subprocess stderr, passed through","exitStatus":"subprocess exit code; reservation stays held until the turn ends, or until command completion outside a turn"}),
             "goddard-agent resource run --json '{\"resources\":{\"native_builds\":1},\"purpose\":\"native build\"}' -- mbx build".to_owned(),
         ),
         "resource release" | "resource cancel" => (
@@ -802,15 +848,55 @@ fn leaf_schema(path: &str) -> serde_json::Value {
             json!({"json":"updated CustomCommand[]"}),
             "goddard-agent command remove --name Check".to_owned(),
         ),
+        "land" => (
+            json!({"--merge":{"optional":true,"description":"Merge if the base advanced during conflict resolution"}}),
+            json!({"json":"LandOutcome; conflicts return a nonzero exit status"}),
+            "goddard-agent land".to_owned(),
+        ),
         "merge submit" => (
             json!({}),
             json!({"json":{"landed":"true after the worktree is rebased, verified, and landed","sha":"landed commit SHA"}}),
             "goddard-agent merge submit".to_owned(),
         ),
+        "scratch" => (
+            json!({"NAME":{"positional":true,"optional":true,"type":"folder name, 1–64 of [A-Za-z0-9._-]; omitted selects the task's scratch root"},"--name":{"optional":true,"type":"same as positional NAME"},"description":"Returns the absolute path of a daemon-owned folder that survives machine restarts and is deleted when this task is archived or removed. Contents are reproducible by contract — the daemon drops them without the worktree's uncommitted-work check, so keep anything worth keeping in git. Reclaim Disk Space may also delete an idle task's pool."}),
+            json!({"json":{"path":"absolute scratch directory path"}}),
+            "goddard-agent scratch fixtures".to_owned(),
+        ),
+        "scratch list" => (
+            json!({}),
+            json!({"json":{"path":"this task's scratch pool root","entries":"named scratch folders that already exist"}}),
+            "goddard-agent scratch list".to_owned(),
+        ),
+        "terminal open" => (
+            json!({}),
+            json!({"json":{"ok":"true when the display request is accepted"}}),
+            "goddard-agent terminal open".to_owned(),
+        ),
         "wireframe" => (
-            json!({"PATH":{"positional":true,"required":true,"type":"workspace-relative .wireframe.json file"},"description":"Write the JSON file, then invoke this command to validate it and request a right-panel preview in this task. Requires Settings → Experiments → Wireframes. See the formatGuide reference for the complete JSON format."}),
+            json!({"PATH":{"positional":true,"required":true,"type":"workspace-relative .wireframe.html or .wireframe.json file"},"description":"Save task wireframes under temp/wireframes/ by default. Only commit them if the user explicitly asks to version them. Validate the document and request a right-panel preview. HTML previews use the active Goddard theme on macOS and Windows. Requires Settings → Experiments → Wireframes. See formatGuide for authoring and anchored comments."}),
             json!({"accepted":{"ok":true},"meaning":"document validated and preview request broadcast; does not confirm a client opened it"}),
-            "goddard-agent wireframe designs/main.wireframe.json".to_owned(),
+            "goddard-agent wireframe temp/wireframes/main.wireframe.json".to_owned(),
+        ),
+        "wireframe comment add" => (
+            json!({"PATH":{"positional":true,"required":true,"type":"workspace-relative .wireframe.html file"},"--screen":{"required":true,"type":"stable screen ID"},"--anchor":{"type":"stable element ID; omit for screen-level comment"},"--text|--file":{"required":true,"exactlyOne":true,"type":"plain text or file path; - reads stdin"},"--idempotency-key":{"required":true,"type":"stable retry key, 1–128 bytes"}}),
+            json!({"json":"WireframeCommentsPage; author is the authenticated agent; discussion persists independently of HTML"}),
+            "goddard-agent wireframe comment add temp/wireframes/main.wireframe.html --screen tasks --anchor sidebar --idempotency-key sidebar-v1 --text 'Keep navigation visible.'".to_owned(),
+        ),
+        "wireframe comment reply" => (
+            json!({"PATH":{"positional":true,"required":true,"type":"workspace-relative .wireframe.html file"},"--thread":{"required":true,"type":"thread UUID"},"--text|--file":{"required":true,"exactlyOne":true,"type":"plain text or file path; - reads stdin"},"--idempotency-key":{"required":true,"type":"stable retry key, 1–128 bytes"}}),
+            json!({"json":"WireframeCommentsPage; replies append without replacing earlier comments"}),
+            "goddard-agent wireframe comment reply temp/wireframes/main.wireframe.html --thread THREAD_UUID --idempotency-key answer-v1 --text 'The sidebar stays fixed.'".to_owned(),
+        ),
+        "wireframe comment read" => (
+            json!({"PATH":{"positional":true,"required":true,"type":"workspace-relative .wireframe.html file"},"--thread":{"required":true,"type":"thread UUID"}}),
+            json!({"json":"WireframeCommentsPage containing the requested thread; does not change the user's unread state"}),
+            "goddard-agent wireframe comment read temp/wireframes/main.wireframe.html --thread THREAD_UUID".to_owned(),
+        ),
+        "wireframe comment list" => (
+            json!({"PATH":{"positional":true,"required":true,"type":"workspace-relative .wireframe.html file"},"--offset":{"type":"unsigned page offset","default":0}}),
+            json!({"json":"WireframeCommentsPage; follow nextOffset until null"}),
+            "goddard-agent wireframe comment list temp/wireframes/main.wireframe.html".to_owned(),
         ),
         "rename" => (
             json!({"TITLE":{"positional":true,"required":true,"type":"this task's new title; inspect read first and preserve its unique purpose"}}),
@@ -837,6 +923,7 @@ fn leaf_schema(path: &str) -> serde_json::Value {
             json!({"text":"Ranked source context followed by a compact map status footer (default, including pipes)","json":"AgentProjectMapResult with ranked source locations and map status; select with --output json"}),
             "goddard-agent map --text 'What controls session expiry?'".to_owned(),
         ),
+        path if path.starts_with("workspace ") => workspace::contract(path),
         _ => unreachable!("missing input schema for executable leaf `{path}`"),
     };
     let mut help = format!(
@@ -871,12 +958,23 @@ fn schema() -> serde_json::Value {
         "search",
         "history search",
         "map",
+        "workspace files",
+        "workspace grep",
+        "workspace read",
+        "workspace status",
+        "workspace diff",
+        "terminal open",
         "wireframe",
+        "wireframe comment add",
+        "wireframe comment list",
+        "wireframe comment read",
+        "wireframe comment reply",
         "rename",
         "archive",
         "ask",
         "models",
-        "boss summon",
+        "boss assist",
+        "boss act",
         "boss prompt",
         "boss transcript",
         "boss roster",
@@ -885,6 +983,10 @@ fn schema() -> serde_json::Value {
         "boss projects resolve",
         "boss view",
         "boss context",
+        "boss counsel view",
+        "boss counsel propose",
+        "boss counsel handoff",
+        "boss counsel complete",
         "boss instructions list",
         "boss instructions show",
         "boss instructions pin",
@@ -920,6 +1022,7 @@ fn schema() -> serde_json::Value {
         "boss memory create",
         "boss memory overview",
         "boss memory record",
+        "boss memory confirm",
         "boss memory summary",
         "boss memory scan",
         "boss memory zoom",
@@ -928,6 +1031,7 @@ fn schema() -> serde_json::Value {
         "memory buckets",
         "memory overview",
         "memory record",
+        "memory confirm",
         "memory summary",
         "memory scan",
         "memory zoom",
@@ -966,7 +1070,10 @@ fn schema() -> serde_json::Value {
         "command list",
         "command upsert",
         "command remove",
+        "land",
         "merge submit",
+        "scratch",
+        "scratch list",
     ];
     let commands = paths
         .into_iter()
@@ -1242,6 +1349,13 @@ fn run() -> anyhow::Result<()> {
         Ordering::Relaxed,
     );
     reject_retired_payloads(&raw_args)?;
+    if raw_args.first().is_some_and(|arg| arg == "boss")
+        && raw_args.get(1).is_some_and(|arg| arg == "summon")
+    {
+        bail!(
+            "boss summon is retired. Use goddard-agent boss assist for an answer or goddard-agent boss act for outcome work."
+        );
+    }
     if discovery(&raw_args)? {
         return Ok(());
     }
@@ -1268,6 +1382,7 @@ fn run() -> anyhow::Result<()> {
         "prompt" | "read" | "steer-supervisor" => task_everyday(&subcommand, arguments.collect()),
         "create" => task_create(arguments.collect()),
         "map" => task_map(arguments.collect()),
+        "workspace" => workspace::run(arguments.collect()),
         "search" => task_search(arguments.collect()),
         "history" => {
             let action = arguments.next().unwrap_or_default();
@@ -1298,6 +1413,33 @@ fn run() -> anyhow::Result<()> {
         }
         "memory" => task_memory(arguments.collect()),
         "computer" => computer(arguments.collect()),
+        "land" => {
+            use waku_protocol::git::{LandOutcome, PullStrategy};
+            use waku_protocol::workspace::WorkspaceResult;
+
+            let strategy = match (arguments.next().as_deref(), arguments.next()) {
+                (None, None) => PullStrategy::Rebase,
+                (Some("--merge"), None) => PullStrategy::Merge,
+                _ => bail!("usage: goddard-agent land [--merge]"),
+            };
+            match connect()?.request_with_timeout(
+                request_session_id(),
+                Uuid::nil(),
+                Command::AgentLand { strategy },
+                None,
+            )? {
+                ResponsePayload::Workspace {
+                    result: WorkspaceResult::Land { outcome },
+                } => {
+                    println!("{}", serde_json::to_string(&outcome)?);
+                    if matches!(outcome, LandOutcome::Conflict { .. }) {
+                        bail!("landing stopped on conflicts");
+                    }
+                    Ok(())
+                }
+                other => bail!("daemon returned an unexpected response: {other:?}"),
+            }
+        }
         "merge" => {
             if arguments.next().as_deref() != Some("submit") || arguments.next().is_some() {
                 bail!("usage: goddard-agent merge submit");
@@ -1308,8 +1450,12 @@ fn run() -> anyhow::Result<()> {
                 Command::AgentMergeSubmit,
                 None,
             )? {
-                ResponsePayload::AgentMergeSubmitted { sha } => {
-                    println!("{}", json!({ "landed": true, "sha": sha }));
+                ResponsePayload::AgentMergeSubmitted { sha, backup } => {
+                    let mut result = json!({ "landed": true, "sha": sha });
+                    if let Some(backup) = backup {
+                        result["backup"] = serde_json::to_value(backup)?;
+                    }
+                    println!("{result}");
                     Ok(())
                 }
                 other => bail!("daemon returned an unexpected response: {other:?}"),
@@ -1319,18 +1465,36 @@ fn run() -> anyhow::Result<()> {
         #[cfg(unix)]
         "__resource_exec" => resources::exec_child(arguments),
         "command" => command_flags(arguments.collect()),
-        "wireframe" | "rename" | "archive" | "ask" => {
+        "scratch" => {
+            let operation = scratch_operation(arguments.collect())?;
+            let list = matches!(operation, waku_protocol::scratch::ScratchOperation::List);
+            match connect()?.request(
+                request_session_id(),
+                Uuid::nil(),
+                Command::AgentScratch { operation },
+            )? {
+                ResponsePayload::AgentScratch { path, entries } => {
+                    let output = if list {
+                        json!({ "path": path, "entries": entries })
+                    } else {
+                        json!({ "path": path })
+                    };
+                    println!("{}", serde_json::to_string_pretty(&output)?);
+                    Ok(())
+                }
+                other => bail!("daemon returned an unexpected response: {other:?}"),
+            }
+        }
+        "terminal" | "wireframe" | "rename" | "archive" | "ask" => {
             let args: Vec<String> = arguments.collect();
             let command = match subcommand.as_str() {
-                "wireframe" => {
-                    let (pos, _) = flags(args, &[], true)?;
-                    if pos.len() != 1 {
-                        bail!("usage: goddard-agent wireframe PATH.wireframe.json");
+                "terminal" => {
+                    if args.len() != 1 || args[0] != "open" {
+                        bail!("usage: goddard-agent terminal open");
                     }
-                    Command::AgentWireframe {
-                        path: pos[0].clone(),
-                    }
+                    Command::AgentOpenTerminal
                 }
+                "wireframe" => wireframe::command(args)?,
                 "rename" => {
                     let (pos, _) = flags(args, &[], true)?;
                     if pos.len() != 1 {
@@ -1372,6 +1536,9 @@ fn run() -> anyhow::Result<()> {
                 client.request(request_session_id(), Uuid::nil(), command)?
             };
             match response {
+                ResponsePayload::WireframeComments { page } => {
+                    println!("{}", serde_json::to_string_pretty(&page)?);
+                }
                 ResponsePayload::Boss { result } => {
                     println!("{}", serde_json::to_string_pretty(&result)?);
                 }
@@ -1415,7 +1582,10 @@ fn run() -> anyhow::Result<()> {
 }
 
 fn reject_retired_payloads(args: &[String]) -> anyhow::Result<()> {
-    if args.first().is_some_and(|arg| arg == "__resource_exec") {
+    if args
+        .first()
+        .is_some_and(|arg| matches!(arg.as_str(), "__resource_exec" | "workspace"))
+    {
         return Ok(());
     }
     let mut content = false;
@@ -1500,6 +1670,7 @@ fn flags(
                 "all"
                     | "new"
                     | "clear"
+                    | "full"
                     | "reference"
                     | "allow-burst"
                     | "finishes-outcome"
@@ -1578,18 +1749,41 @@ fn read_content_file(path: &str) -> anyhow::Result<String> {
 fn boss_everyday(action: &str, args: Vec<String>) -> anyhow::Result<()> {
     use waku_protocol::boss::BossOperation;
     match action {
+        "counsel" => counsel::run(args),
         "chain" => {
             let (_, opts) = flags(args, &["json", "json-file"], false)?;
-            let action = serde_json::from_str(&json_input(&opts)?)
-                .context("invalid typed chain operation; provide exactly one of projectId (registered UUID), project.name, or project.path; memory bucket IDs are not project IDs; run `goddard-agent boss projects list`; older daemons need an upgrade or projectId")?;
-            print_boss(boss_request(BossOperation::Chain { action })?)
+            let payload = json_input(&opts)?;
+            let mut deserializer = serde_json::Deserializer::from_str(&payload);
+            let action: waku_protocol::chains::ChainOperation =
+                serde_path_to_error::deserialize(&mut deserializer).context(
+                    "invalid typed chain operation; provide exactly one of projectId (registered UUID), project.name, or project.path; memory bucket IDs are not project IDs; run `goddard-agent boss projects list`; older daemons need an upgrade or projectId",
+                )?;
+            let result = boss_request(BossOperation::Chain {
+                action: action.clone(),
+            })?;
+            print_chain_result(&action, result)
         }
         "view" | "context" | "roster" => {
             if action == "view" {
-                if !args.is_empty() {
-                    bail!("boss view takes no arguments");
+                let (pos, opts) = flags(args, &["full"], true)?;
+                if pos.len() > 1 {
+                    bail!("usage: boss view [SECTION] [--full]");
                 }
-                print_boss(boss_request(BossOperation::View)?)
+                if opts.contains_key("full") && !pos.is_empty() {
+                    bail!("boss view --full takes no section");
+                }
+                let waku_protocol::boss::BossResult::State { state } =
+                    boss_request(BossOperation::View)?
+                else {
+                    bail!("unexpected Boss view result")
+                };
+                if opts.contains_key("full") {
+                    print_boss(waku_protocol::boss::BossResult::State { state })
+                } else if let Some(section) = pos.first() {
+                    print_view_section(&state, section)
+                } else {
+                    print_view_digest(&state)
+                }
             } else if action == "context" {
                 if !args.is_empty() {
                     bail!("boss context takes no arguments");
@@ -1663,7 +1857,7 @@ fn boss_everyday(action: &str, args: Vec<String>) -> anyhow::Result<()> {
             )?;
             print_boss(boss_request(op)?)
         }
-        "summon" => boss_summon(args),
+        "assist" | "act" => boss_delegate(action, args),
         "instructions" | "file" | "persona" | "memory" | "plan" | "deliverable" | "speak"
         | "automation" | "resource-policy" | "open" | "browse" | "terminal" | "rename"
         | "avatar" | "report-blocker" | "employee" | "projects" | "stop" | "resume" => {
@@ -1913,7 +2107,7 @@ fn boss_admin(group: &str, mut args: Vec<String>) -> anyhow::Result<()> {
         }
         (
             "memory",
-            "buckets" | "create" | "overview" | "record" | "summary" | "scan" | "zoom" | "retract",
+            "buckets" | "create" | "overview" | "record" | "confirm" | "summary" | "scan" | "zoom" | "retract",
         ) => {
             let memory = memory_leaf("boss memory", &operation, args)?;
             print_boss(boss_request(Op::Memory { operation: memory })?)
@@ -2273,6 +2467,12 @@ fn memory_leaf(
         let project = opts.get("project");
         let value = match operation {
             "buckets" if pos.is_empty() && project.is_none() => json!({"type":kind}),
+            "confirm" => {
+                if pos.len() != 1 || project.is_some() {
+                    bail!("usage: {command} confirm PROPOSAL_ID");
+                }
+                json!({"type":kind,"proposalId":pos[0].parse::<Uuid>().context("invalid memory proposal id")?})
+            }
             "overview" => match (pos.len(), project) {
                 (0, Some(project)) => json!({"type":kind,"project":project}),
                 (0, None) => json!({"type":kind}),
@@ -2441,54 +2641,64 @@ fn json_input(opts: &std::collections::BTreeMap<String, String>) -> anyhow::Resu
     Ok(body)
 }
 
-fn boss_summon(args: Vec<String>) -> anyhow::Result<()> {
+fn boss_delegate(action: &str, args: Vec<String>) -> anyhow::Result<()> {
     use waku_protocol::boss::BossOperation;
-    let (_, opts) = flags(
-        args,
-        &[
-            "persona",
-            "title",
-            "icon",
-            "project",
-            "provider",
-            "model",
-            "effort",
-            "work-goal",
-            "assignment-kind",
-            "purpose",
-            "plan",
-            "item",
-            "workspace",
-            "base-branch",
-            "adopt-worktree",
-            "request-id",
-            "permissions-json",
-            "permissions-json-file",
-            "resources-json",
-            "resources-json-file",
-            "new-outcome-json",
-            "new-outcome-json-file",
-            "prerequisites-json",
-            "prerequisites-json-file",
-            "allow-burst",
-            "finishes-outcome",
-            "group-id",
-            "priority",
-            "outcome-id",
-            "after-success",
-            "needs-attention",
-            "boss-authority",
-            "file",
-            "text",
-        ],
-        false,
-    )?;
+    let assist = action == "assist";
+    let work_goal = if assist { "assistant" } else { "actor" };
+    let common = [
+        "workspace",
+        "base-branch",
+        "persona",
+        "title",
+        "icon",
+        "project",
+        "model",
+        "effort",
+        "service-tier",
+        "request-id",
+        "needs-attention",
+        "file",
+        "text",
+    ];
+    let actor_options = [
+        "provider",
+        "assignment-kind",
+        "purpose",
+        "plan",
+        "item",
+        "adopt-worktree",
+        "permissions-json",
+        "permissions-json-file",
+        "resources-json",
+        "resources-json-file",
+        "new-outcome-json",
+        "new-outcome-json-file",
+        "prerequisites-json",
+        "prerequisites-json-file",
+        "allow-burst",
+        "finishes-outcome",
+        "priority",
+        "outcome-id",
+        "after-success",
+        "boss-authority",
+    ];
+    let mut options = common.to_vec();
+    if !assist {
+        options.extend(actor_options);
+    }
+    let (_, opts) = flags(args, &options, false)?;
     if !opts.contains_key("title") {
-        bail!("boss summon requires --title");
+        bail!("boss {action} requires --title");
     }
     let prompt = raw_input(&opts)?;
     if prompt.trim().is_empty() {
         bail!("prompt must not be empty");
+    }
+    let existing_outcome = opts.contains_key("outcome-id");
+    let new_outcome =
+        opts.contains_key("new-outcome-json") || opts.contains_key("new-outcome-json-file");
+    if !assist && existing_outcome == new_outcome {
+        bail!("boss act requires exactly one of --outcome-id or --new-outcome-json[-file]");
     }
     // `--persona` names the employee role layered on the canonical Employee
     // base — omitted assigns the base alone.
@@ -2523,12 +2733,14 @@ fn boss_summon(args: Vec<String>) -> anyhow::Result<()> {
         }
         None => None,
     };
-    let workspace = opts.get("workspace").map(String::as_str).unwrap_or("local");
-    if !matches!(workspace, "local" | "worktree" | "adopt") {
-        bail!("--workspace must be local, worktree, or adopt");
-    }
-    if workspace == "worktree" && !opts.contains_key("base-branch") {
-        bail!("--base-branch is required with --workspace worktree");
+    let workspace = opts
+        .get("workspace")
+        .map(String::as_str)
+        .unwrap_or("worktree");
+    if workspace != "worktree" && (assist || !matches!(workspace, "adopt" | "local")) {
+        bail!(
+            "Employees require a managed worktree. Use --workspace worktree and optionally --base-branch"
+        );
     }
     if workspace == "adopt" && !opts.contains_key("adopt-worktree") {
         bail!("--adopt-worktree is required with --workspace adopt");
@@ -2564,11 +2776,6 @@ fn boss_summon(args: Vec<String>) -> anyhow::Result<()> {
                 .context("--priority must be a signed 64-bit integer")
         })
         .transpose()?;
-    if opts.contains_key("outcome-id")
-        && (opts.contains_key("new-outcome-json") || opts.contains_key("new-outcome-json-file"))
-    {
-        bail!("--outcome-id and --new-outcome-json[-file] are mutually exclusive");
-    }
     if opts.contains_key("item") && !opts.contains_key("plan") && !opts.contains_key("outcome-id") {
         bail!("--item requires --plan or an --outcome-id with an attached plan");
     }
@@ -2579,20 +2786,25 @@ fn boss_summon(args: Vec<String>) -> anyhow::Result<()> {
     } else {
         json!([])
     };
-    if !opts.contains_key("purpose") && !opts.contains_key("assignment-kind") && persona.is_none() {
+    if !assist
+        && !opts.contains_key("purpose")
+        && !opts.contains_key("assignment-kind")
+        && persona.is_none()
+    {
         bail!(
-            "summon requires --purpose building|helping or a persona default or explicit --assignment-kind implementation|research"
+            "boss act requires --purpose building|helping or a persona default or explicit --assignment-kind implementation|research"
         );
     }
     let operation: BossOperation = serde_json::from_value(json!({
         "type":"summon", "personaId":persona.as_ref().map(|persona| persona.0), "jobTitle":opts["title"], "prompt":prompt,
-        "project":project, "provider":opts.get("provider"), "model":opts.get("model"),
-        "reasoningEffort":opts.get("effort"), "workspace":workspace, "baseBranch":opts.get("base-branch"),
-        "adoptWorktree":opts.get("adopt-worktree"), "workGoal":opts.get("work-goal").map(String::as_str).unwrap_or("errand"),
+        "project":project, "provider":if assist { Some("codex") } else { opts.get("provider").map(String::as_str) }, "model":opts.get("model"),
+        "reasoningEffort":opts.get("effort"), "serviceTier":opts.get("service-tier"),
+        "workspace":workspace, "baseBranch":opts.get("base-branch"),
+        "adoptWorktree":opts.get("adopt-worktree"), "workGoal":work_goal,
         "icon":icon, "plan":opts.get("plan"), "item":opts.get("item"), "requestId":opts.get("request-id"),
         "assignmentKind":opts.get("assignment-kind"), "purpose":opts.get("purpose"),
         "permissions":structured("permissions")?, "resources":structured("resources")?,
-        "allowBurst":opts.contains_key("allow-burst"), "groupId":opts.get("group-id"), "priority":priority,
+        "allowBurst":opts.contains_key("allow-burst"), "priority":priority,
         "outcomeId":opts.get("outcome-id"), "newOutcome":structured("new-outcome")?,
         "afterSuccess":opts.get("after-success"), "finishesOutcome":opts.contains_key("finishes-outcome"),
         "prerequisites":prerequisites, "needsAttention":opts.contains_key("needs-attention"),
@@ -2605,16 +2817,32 @@ fn boss_summon(args: Vec<String>) -> anyhow::Result<()> {
             state,
             admission,
         } => {
-            let admission_json = admission.as_ref().map(|a| json!({"provider":a.provider,"model":a.model,"reasoningEffort":a.reasoning_effort,"queuePosition":a.queue_position,"blockedBy":a.blocked_by}));
+            use waku_protocol::boss::EmployeeLifecycle;
+            let blocked = admission
+                .as_ref()
+                .and_then(|a| a.checks.last())
+                .and_then(|check| check.blocked.as_deref())
+                .filter(|_| state == EmployeeLifecycle::Expired);
+            let decision = match state {
+                EmployeeLifecycle::Queued => "queued",
+                EmployeeLifecycle::Dispatching => "checking",
+                EmployeeLifecycle::Working => "running",
+                EmployeeLifecycle::Expired if blocked.is_some() => "blocked",
+                EmployeeLifecycle::Finishing | EmployeeLifecycle::Expired => "stopped",
+            };
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json!({
+                    "decision":decision,
                     "name":persona.as_ref().map(|persona| persona.1.as_str()),"id":session_id,"provider":admission.as_ref().map(|a|a.provider),
                     "model":admission.as_ref().map(|a|a.model.as_str()),"effort":admission.as_ref().and_then(|a|a.reasoning_effort.as_deref()),
-                    "workGoal":opts.get("work-goal").map(String::as_str).unwrap_or("errand"),
-                    "project":project,"workspace":workspace,"state":state,"admission":admission_json
+                    "workGoal":work_goal,
+                    "project":project,"workspace":workspace,"state":state,"admission":admission
                 }))?
             );
+            if let Some(reason) = blocked {
+                bail!("Employee blocked. {reason}");
+            }
             Ok(())
         }
         other => print_boss(other),
@@ -2938,13 +3166,13 @@ fn task_memory(args: Vec<String>) -> anyhow::Result<()> {
     use waku_protocol::boss::BossOperation;
     let operation = args.first().cloned().unwrap_or_default();
     match operation.as_str() {
-        "buckets" | "overview" | "record" | "summary" | "scan" | "zoom" | "retract" => {
+        "buckets" | "overview" | "record" | "confirm" | "summary" | "scan" | "zoom" | "retract" => {
             let memory = memory_leaf("memory", &operation, args[1..].to_vec())?;
             print_boss(boss_request(BossOperation::Memory { operation: memory })?)
         }
         "create" | "migrate" => bail!("`memory {operation}` is a Boss-only operation"),
         _ => bail!(
-            "usage: goddard-agent memory buckets|overview|record|summary|scan|zoom|retract; each leaf documents its flags under --help"
+            "usage: goddard-agent memory buckets|overview|record|confirm|summary|scan|zoom|retract; each leaf documents its flags under --help"
         ),
     }
 }
@@ -2998,8 +3226,163 @@ fn project_selector(
 }
 
 fn print_boss(result: waku_protocol::boss::BossResult) -> anyhow::Result<()> {
-    println!("{}", serde_json::to_string_pretty(&result)?);
+    if !JSON_OUTPUT.load(Ordering::Relaxed)
+        && let waku_protocol::boss::BossResult::Memory {
+            proposal: Some(proposal),
+            bucket_name,
+            ..
+        } = &result
+    {
+        println!(
+            "Proposed note for {}:\n\n{}\n\n{}\n\nTo confirm after reconsidering: {}\nExpires in {} seconds; proposing a different note replaces this proposal.",
+            bucket_name.as_deref().unwrap_or("this bucket"),
+            proposal["text"].as_str().unwrap_or_default(),
+            proposal["review"].as_str().unwrap_or_default(),
+            proposal["confirmCommand"].as_str().unwrap_or_default(),
+            proposal["expiresInSeconds"],
+        );
+    } else {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+    }
     Ok(())
+}
+
+/// Chain operations get a compact acknowledgement — the full BossState the
+/// daemon returns is megabytes for established bosses. `show` prints only
+/// the requested chain; mutations print the accepted marker plus ids and
+/// status, mirroring the script `op` projection.
+fn print_chain_result(
+    action: &waku_protocol::chains::ChainOperation,
+    result: waku_protocol::boss::BossResult,
+) -> anyhow::Result<()> {
+    use waku_protocol::chains::ChainOperation;
+    let state = match result {
+        waku_protocol::boss::BossResult::State { state } => state,
+        other => return print_boss(other),
+    };
+    let chain = state.chains.iter().find(|chain| match &action {
+        ChainOperation::Create { request_id, .. } => chain.request_id == *request_id,
+        ChainOperation::Show { chain_id }
+        | ChainOperation::Control { chain_id, .. }
+        | ChainOperation::Revise { chain_id, .. }
+        | ChainOperation::Approve { chain_id, .. }
+        | ChainOperation::RecordResult { chain_id, .. } => chain.id == *chain_id,
+    });
+    let value = if matches!(action, ChainOperation::Show { .. }) {
+        json!({"type": "chain", "chain": chain})
+    } else {
+        json!({
+            "type": "accepted", "accepted": true,
+            "chainId": chain.map(|chain| chain.id),
+            "requestId": chain.map(|chain| chain.request_id),
+            "revision": chain.map(|chain| chain.revision),
+            "definitionVersion": chain.map(|chain| chain.definition_version),
+            "status": chain.map(|chain| chain.status),
+            "reason": chain.and_then(|chain| chain.reason.clone()),
+        })
+    };
+    println!("{}", serde_json::to_string_pretty(&value)?);
+    Ok(())
+}
+
+/// Selectable `boss view` slices — kebab-case positional names.
+const VIEW_SECTIONS: &[&str] = &[
+    "identity",
+    "employees",
+    "retired-employees",
+    "personas",
+    "planning",
+    "outcomes",
+    "deliverables",
+    "chains",
+    "waves",
+    "instruction-pins",
+    "outbox",
+    "resource-policy",
+];
+
+fn print_view_digest(state: &waku_protocol::boss::BossState) -> anyhow::Result<()> {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "type": "stateDigest",
+            "digest": {
+                "revision": state.revision,
+                "sessionId": state.session_id,
+                "requireVerifiedEmployees": state.require_verified_employees,
+                "counts": {
+                    "chains": state.chains.len(),
+                    "personas": state.personas.len(),
+                    "employees": state.employees.len(),
+                    "retiredEmployees": state.retired_employees.len(),
+                    "outcomes": state.outcomes.len(),
+                    "planning": state.planning.len(),
+                    "deliverables": state.deliverables.len(),
+                    "waves": state.waves.len(),
+                    "instructionPins": state.instruction_pins.len(),
+                    "outbox": state.outbox.len() + state.wave_outbox.len(),
+                },
+            },
+            "sections": VIEW_SECTIONS,
+            "notes": "boss view SECTION prints that slice; boss view --full prints the complete BossState",
+        }))?
+    );
+    Ok(())
+}
+
+fn print_view_section(state: &waku_protocol::boss::BossState, section: &str) -> anyhow::Result<()> {
+    let value = match section {
+        "identity" => json!({
+            "identity": state.identity,
+            "personaId": state.persona_id,
+            "employeePersonaId": state.employee_persona_id,
+            "specialistPersonaIds": state.specialist_persona_ids,
+            "sessionId": state.session_id,
+            "rotation": state.rotation,
+            "personaDefaultNotice": state.persona_default_notice,
+            "goalsViewedAt": state.goals_viewed_at,
+            "nextSequence": state.next_sequence,
+            "nextEventId": state.next_event_id,
+            "revision": state.revision,
+        }),
+        "employees" => json!({"requireVerifiedEmployees": state.require_verified_employees, "employees": state.employees}),
+        "retired-employees" => json!({"retiredEmployees": state.retired_employees}),
+        "personas" => json!({"personas": state.personas}),
+        "planning" => json!({"planning": state.planning}),
+        "outcomes" => json!({"outcomes": state.outcomes}),
+        "deliverables" => json!({"deliverables": state.deliverables}),
+        "chains" => json!({"chains": state.chains}),
+        "waves" => json!({"waves": state.waves}),
+        "instruction-pins" => json!({"instructionPins": state.instruction_pins}),
+        "outbox" => json!({"outbox": state.outbox, "waveOutbox": state.wave_outbox}),
+        "resource-policy" => json!({"resourcePolicy": state.resource_policy}),
+        _ => bail!(
+            "unknown section `{section}` — expected one of: {}",
+            VIEW_SECTIONS.join(", ")
+        ),
+    };
+    println!("{}", serde_json::to_string_pretty(&value)?);
+    Ok(())
+}
+
+/// `scratch [NAME | --name NAME] | scratch list` — the daemon owns the
+/// folder and its lifecycle; this only chooses which operation to ask for.
+fn scratch_operation(
+    args: Vec<String>,
+) -> anyhow::Result<waku_protocol::scratch::ScratchOperation> {
+    if args.first().is_some_and(|arg| arg == "list") {
+        if args.len() > 1 {
+            bail!("usage: goddard-agent scratch list");
+        }
+        return Ok(waku_protocol::scratch::ScratchOperation::List);
+    }
+    let (pos, opts) = flags(args, &["name"], true)?;
+    if pos.len() > 1 {
+        bail!("usage: goddard-agent scratch [NAME | --name NAME] | scratch list");
+    }
+    Ok(waku_protocol::scratch::ScratchOperation::Get {
+        name: opts.get("name").cloned().or_else(|| pos.into_iter().next()),
+    })
 }
 
 fn computer_command(arguments: &[String]) -> anyhow::Result<Command> {
@@ -3048,7 +3431,24 @@ fn computer_command(arguments: &[String]) -> anyhow::Result<Command> {
 
 fn computer(arguments: Vec<String>) -> anyhow::Result<()> {
     let command = computer_command(&arguments)?;
-    match connect()?.request_with_timeout(request_session_id(), Uuid::nil(), command, None)? {
+    // Bound the caller too: an unhealthy daemon must not strand the shell or
+    // its resource supervisor. The service owns cancellation and action safety;
+    // a lost wire response remains ambiguous and must never be replayed.
+    let budget_ms = match &command {
+        Command::AgentComputerUse { timeout_ms, .. } => timeout_ms.unwrap_or(300_000).min(300_000),
+        // The bounded browser runner has a separate 10-second cleanup call.
+        Command::AgentComputerUseRun { request } => {
+            request.timeout_ms.unwrap_or(60_000).min(120_000) + 10_000
+        }
+        Command::AgentComputerUseReset => 10_000,
+        _ => unreachable!(),
+    };
+    match connect()?.request_with_timeout(
+        request_session_id(),
+        Uuid::nil(),
+        command,
+        Some(std::time::Duration::from_millis(budget_ms + 2_000)),
+    )? {
         ResponsePayload::AgentComputerUseResult { result } => {
             println!("{}", serde_json::to_string_pretty(&result)?);
             if result["isError"] == true {
@@ -3889,8 +4289,10 @@ mod tests {
         );
         assert!(build_command("boss", r#"{"type":"pinDeliverable","id":"00000000-0000-0000-0000-000000000001","pinned":true}"#).is_err());
         let exported = schema();
-        assert!(exported["commands"]["boss summon"].is_object());
-        let summon_help = help::guide(&exported, "boss summon");
+        assert!(exported["commands"]["boss summon"].is_null());
+        assert!(exported["commands"]["boss assist"]["inputs"]["--outcome-id"].is_null());
+        assert!(exported["commands"]["boss act"]["inputs"]["--work-goal"].is_null());
+        let summon_help = help::guide(&exported, "boss act");
         let summon_syntax = summon_help["cards"][0]["syntax"].as_str().unwrap();
         assert!(summon_syntax.contains("--needs-attention"));
         assert!(!summon_syntax.contains("--needs-attention VALUE"));
@@ -3952,7 +4354,41 @@ mod tests {
                 .0;
             let document = waku_protocol::wireframe::Wireframe::parse(example).unwrap();
             assert!(!document.screens.is_empty());
+            let html = reference
+                .split_once("```html")
+                .unwrap()
+                .1
+                .split_once("```")
+                .unwrap()
+                .0;
+            let document = waku_protocol::wireframe_html::HtmlWireframe::parse(html).unwrap();
+            assert!(document.anchor("tasks", "sidebar").is_some());
         }
+    }
+
+    #[test]
+    fn memory_confirmation_requires_only_the_returned_proposal_id() {
+        let id = Uuid::new_v4();
+        for command in ["memory", "boss memory"] {
+            assert!(
+                matches!(memory_leaf(command, "confirm", vec![id.to_string()]).unwrap(),
+                waku_protocol::boss::MemoryOperation::Confirm { proposal_id } if proposal_id == id)
+            );
+            for args in [
+                vec![id.to_string(), "--yes".into()],
+                vec![id.to_string(), "--project".into(), "other".into()],
+                vec!["invented".into()],
+            ] {
+                assert!(memory_leaf(command, "confirm", args).is_err());
+            }
+            assert!(!leaf_schema(&format!("{command} confirm")).is_null());
+        }
+        assert!(
+            serde_json::from_value::<waku_protocol::boss::MemoryOperation>(
+                json!({"type":"confirm","proposalId":id,"text":"replacement"})
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -4143,5 +4579,34 @@ mod tests {
         assert_eq!(aggregate["contractFormat"], boss_contract::FORMAT);
         let _: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&aggregate).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn scratch_args_map_to_get_or_list() {
+        use waku_protocol::scratch::ScratchOperation;
+        assert!(matches!(
+            super::scratch_operation(vec![]).unwrap(),
+            ScratchOperation::Get { name: None }
+        ));
+        assert!(matches!(
+            super::scratch_operation(vec!["fixtures".into()]).unwrap(),
+            ScratchOperation::Get { name: Some(ref name) } if name == "fixtures"
+        ));
+        assert!(matches!(
+            super::scratch_operation(vec!["--name".into(), "cache".into()]).unwrap(),
+            ScratchOperation::Get { name: Some(ref name) } if name == "cache"
+        ));
+        assert!(matches!(
+            super::scratch_operation(vec!["list".into()]).unwrap(),
+            ScratchOperation::List
+        ));
+        // The daemon validates the name itself — the CLI only rejects
+        // malformed invocations.
+        for args in [
+            vec!["list".into(), "extra".into()],
+            vec!["a".into(), "b".into()],
+        ] {
+            assert!(super::scratch_operation(args).is_err());
+        }
     }
 }

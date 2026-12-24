@@ -1,0 +1,1 @@
+- Resolve in Chat now finishes landing through Goddard and marks the task as Landed once the changes reach the base branch.

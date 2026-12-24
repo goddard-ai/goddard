@@ -1,11 +1,300 @@
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+use waku_protocol::TurnCheckpointIdentity;
+
+#[derive(Default)]
+pub(super) struct CheckpointCaptureLane {
+    serial: Arc<Mutex<()>>,
+    cancellation: Mutex<Arc<AtomicBool>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CheckpointKind {
+    Start(Option<u64>),
+    End {
+        untouched: bool,
+        identity: Option<TurnCheckpointIdentity>,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum PreparedCheckpoint {
+    Start(Option<u64>),
+    End {
+        untouched: bool,
+        identity: TurnCheckpointIdentity,
+        waiting_since: Instant,
+    },
+}
+
+pub(super) struct CheckpointMutation<'a> {
+    // Release serialization before letting a new background token escape.
+    _serial: parking_lot::MutexGuard<'a, ()>,
+    cancellation: parking_lot::MutexGuard<'a, Arc<AtomicBool>>,
+}
+
+impl Drop for CheckpointMutation<'_> {
+    fn drop(&mut self) {
+        *self.cancellation = Arc::new(AtomicBool::new(false));
+    }
+}
+
+impl CheckpointCaptureLane {
+    pub(super) fn preempt(&self) -> CheckpointMutation<'_> {
+        let cancellation = self.cancellation.lock();
+        cancellation.store(true, Ordering::Release);
+        // Existing captures hold no cancellation lock. They finish owned-child
+        // cleanup before releasing serial; new captures cannot obtain a token.
+        let serial = self.serial.lock();
+        CheckpointMutation {
+            _serial: serial,
+            cancellation,
+        }
+    }
+}
 
 impl WakuBackend {
+    pub(super) fn checkpoint_capture_lane(
+        &self,
+        cwd: &Path,
+    ) -> anyhow::Result<Arc<CheckpointCaptureLane>> {
+        crate::checkpoint::remaining_capture_time()?;
+        let cwd = dunce::canonicalize(cwd).context("could not resolve checkpoint worktree")?;
+        self.checkpoint_capture_lane_at(cwd)
+    }
+
+    fn checkpoint_capture_lane_at(&self, cwd: PathBuf) -> anyhow::Result<Arc<CheckpointCaptureLane>> {
+        crate::checkpoint::remaining_capture_time()?;
+        let mut lanes = crate::checkpoint::lock_capture_mutex(&self.checkpoint_capture_locks)?;
+        Ok(lanes
+            .entry(cwd)
+            .or_insert_with(|| Arc::new(CheckpointCaptureLane::default()))
+            .clone())
+    }
+
+    fn checkpoint_target(
+        &self,
+        session_id: Uuid,
+        turn_count: usize,
+    ) -> anyhow::Result<Option<(u64, Option<Uuid>)>> {
+        let mut skeleton = {
+            let state = crate::checkpoint::lock_capture_mutex(&self.task_state)?;
+            let Some(session) = state
+                .sessions
+                .iter()
+                .find(|session| session.id == session_id)
+            else {
+                return Ok(None);
+            };
+            if session.detail_loaded {
+                return Ok(Some((
+                    session.history_generation,
+                    session
+                        .turns
+                        .iter()
+                        .find(|turn| turn.turn_count == turn_count)
+                        .map(|turn| turn.id),
+                )));
+            }
+            session.clone()
+        };
+        self.task_store.hydrate(&mut skeleton)?;
+        Ok(Some((
+            skeleton.history_generation,
+            skeleton
+                .turns
+                .iter()
+                .find(|turn| turn.turn_count == turn_count)
+                .map(|turn| turn.id),
+        )))
+    }
+
+    fn resolve_checkpoint_identity(
+        &self,
+        session_id: Uuid,
+        turn_count: usize,
+        requested: Option<TurnCheckpointIdentity>,
+    ) -> anyhow::Result<TurnCheckpointIdentity> {
+        let (generation, turn_id) = self
+            .checkpoint_target(session_id, turn_count)?
+            .ok_or_else(|| anyhow!("checkpoint task is unavailable"))?;
+        let turn_id = turn_id.ok_or_else(|| anyhow!("checkpoint turn is unavailable"))?;
+        let current = TurnCheckpointIdentity {
+            turn_id,
+            history_generation: generation,
+        };
+        match requested {
+            Some(requested) => anyhow::ensure!(
+                requested == current,
+                "checkpoint belongs to obsolete task history"
+            ),
+            None => anyhow::ensure!(
+                generation == 0,
+                "checkpoint identity is required after rewind; refresh this client"
+            ),
+        }
+        Ok(current)
+    }
+
+    pub(super) fn capture_turn_start_checkpoint(
+        &self,
+        cwd: PathBuf,
+        session_id: Uuid,
+        turn_count: usize,
+        history_generation: Option<u64>,
+    ) -> anyhow::Result<()> {
+        crate::checkpoint::with_turn_capture_deadline(|| {
+            let lane = self.checkpoint_capture_lane(&cwd)?;
+            let cancellation = crate::checkpoint::lock_capture_mutex(&lane.cancellation)?.clone();
+            crate::checkpoint::with_capture_cancellation(cancellation, || {
+                let _serial = crate::checkpoint::lock_capture_mutex(&lane.serial)?;
+                self.capture_turn_start_locked(&cwd, session_id, turn_count, history_generation)
+            })
+        })
+    }
+
+    fn capture_turn_start_locked(
+        &self,
+        cwd: &Path,
+        session_id: Uuid,
+        turn_count: usize,
+        history_generation: Option<u64>,
+    ) -> anyhow::Result<()> {
+        let current_generation = crate::checkpoint::lock_capture_mutex(&self.task_state)?
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .map_or(0, |session| session.history_generation);
+        anyhow::ensure!(
+            history_generation.unwrap_or(0) == current_generation,
+            "starting checkpoint belongs to obsolete task history; refresh this client"
+        );
+        crate::checkpoint::capture_turn_start(cwd, session_id, turn_count)
+    }
+
+    pub(super) fn prepare_turn_checkpoint(
+        self: Arc<Self>,
+        cwd: &Path,
+        session_id: Uuid,
+        turn_count: usize,
+        kind: CheckpointKind,
+    ) -> anyhow::Result<crate::server::CheckpointWait> {
+        let work = Arc::new(self.idle_shutdown.enter()?);
+        let deadline = crate::checkpoint::turn_capture_deadline();
+        let (worktree, lane) = crate::checkpoint::with_turn_capture_deadline_at(deadline, || {
+            let cwd = dunce::canonicalize(cwd).context("could not resolve checkpoint worktree")?;
+            let lane = self.checkpoint_capture_lane_at(cwd.clone())?;
+            Ok((Arc::<Path>::from(cwd), lane))
+        })?;
+        let cwd = worktree.clone();
+        let mut token = None;
+        let mut prepared = None;
+        Ok(crate::server::CheckpointWait {
+            worktree,
+            deadline,
+            poll: Box::new(move |may_claim| {
+                if token.is_none() {
+                    let Some(cancellation) = lane.cancellation.try_lock() else {
+                        // Rewind is replacing the token. Wait to see the new generation.
+                        return Ok(None);
+                    };
+                    token = Some(cancellation.clone());
+                }
+                let cancellation = token.as_ref().expect("checkpoint has a cancellation token");
+                crate::checkpoint::with_turn_capture_deadline_at(deadline, || {
+                    crate::checkpoint::with_capture_cancellation(cancellation.clone(), || {
+                        crate::checkpoint::remaining_capture_time()?;
+                        let capture = match prepared {
+                            Some(capture) => capture,
+                            None => {
+                                let capture = match kind {
+                                    CheckpointKind::Start(history_generation) => {
+                                        PreparedCheckpoint::Start(history_generation)
+                                    }
+                                    CheckpointKind::End { untouched, identity } => {
+                                        let identity = self.resolve_checkpoint_identity(
+                                            session_id, turn_count, identity,
+                                        )?;
+                                        PreparedCheckpoint::End {
+                                            untouched,
+                                            identity,
+                                            waiting_since: Instant::now(),
+                                        }
+                                    }
+                                };
+                                prepared = Some(capture);
+                                capture
+                            }
+                        };
+                        if !may_claim {
+                            return Ok(None);
+                        }
+                        let Some(serial) = lane.serial.try_lock_arc() else {
+                            return Ok(None);
+                        };
+                        let backend = self.clone();
+                        let cwd = cwd.clone();
+                        let cancellation = cancellation.clone();
+                        let work = work.clone();
+                        let claimed_at = Instant::now();
+                        let action: crate::server::CheckpointAction = Box::new(move || {
+                            let _work = work;
+                            let _serial = serial;
+                            crate::checkpoint::with_turn_capture_deadline_at(deadline, || {
+                                crate::checkpoint::with_capture_cancellation(cancellation, || {
+                                    let result = match capture {
+                                        PreparedCheckpoint::Start(history_generation) => {
+                                            backend.capture_turn_start_locked(
+                                                &cwd,
+                                                session_id,
+                                                turn_count,
+                                                history_generation,
+                                            )?;
+                                            WorkspaceResult::Ack
+                                        }
+                                        PreparedCheckpoint::End {
+                                            untouched,
+                                            identity,
+                                            waiting_since,
+                                        } => WorkspaceResult::Checkpoint {
+                                            checkpoint: backend.capture_turn_end_locked(
+                                                cwd.to_path_buf(),
+                                                session_id,
+                                                turn_count,
+                                                untouched,
+                                                identity,
+                                                claimed_at.duration_since(waiting_since),
+                                            )?,
+                                        },
+                                    };
+                                    Ok(ResponsePayload::Workspace { result })
+                                })
+                            })
+                        });
+                        Ok(Some(action))
+                    })
+                })
+            }),
+        })
+    }
+
     pub fn new(settings: DaemonSettingsStore, task_store: StateStore) -> anyhow::Result<Self> {
+        Self::new_with_build_commit(settings, task_store, None)
+    }
+
+    pub fn new_with_build_commit(
+        settings: DaemonSettingsStore,
+        task_store: StateStore,
+        build_commit: Option<&'static str>,
+    ) -> anyhow::Result<Self> {
         let mut task_state = task_store
             .load()
             .context("could not load Goddard task database")?;
         migrate_projectless_state(&task_store, &mut task_state)?;
+        let sidebar_intents = Mutex::new(sidebar_intents::Receipts::open(
+            task_store.path().with_extension("sidebar-receipts.json"),
+        )?);
         let composer_drafts = ComposerDraftStore::for_state_path(task_store.path());
         let attachments = AttachmentStore::new(
             task_store
@@ -48,9 +337,26 @@ impl WakuBackend {
                 .context("could not load Goddard automations")?,
         );
         let boss = Arc::new(if settings.get().boss_experiment_enabled {
-            crate::boss::BossService::open(data_dir.join("boss"))?
+            match crate::boss::BossService::open_database(
+                data_dir.join("boss"),
+                task_store.path().to_owned(),
+            ) {
+                Ok(boss) => boss,
+                Err(error) => {
+                    // Keep the store intact and let Boss operations retry activation.
+                    // An unavailable experiment must not take down ordinary tasks.
+                    eprintln!("could not load Boss; continuing with Boss inactive: {error:#}");
+                    crate::boss::BossService::disabled_database(
+                        data_dir.join("boss"),
+                        task_store.path().to_owned(),
+                    )
+                }
+            }
         } else {
-            crate::boss::BossService::disabled(data_dir.join("boss"))
+            crate::boss::BossService::disabled_database(
+                data_dir.join("boss"),
+                task_store.path().to_owned(),
+            )
         });
         let auto_prompts = Arc::new(
             AutoPromptService::open(data_dir.join("auto-prompts.json"))
@@ -58,7 +364,11 @@ impl WakuBackend {
         );
         let task_state = Arc::new(Mutex::new(task_state));
         let task_store = Arc::new(task_store);
+        let idle_shutdown = Arc::new(crate::server::idle_shutdown::IdleShutdownGate::default());
         let backend = Self {
+            sidebar_intent_order: parking_lot::ReentrantMutex::new(()),
+            sidebar_intents,
+            idle_shutdown: idle_shutdown.clone(),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             managed_goal_claims: Mutex::new(HashMap::new()),
             repo_maps: Arc::new((Mutex::new(RepoMaps::default()), Condvar::new())),
@@ -71,6 +381,9 @@ impl WakuBackend {
             integrations,
             inference_secrets,
             task_store,
+            provider_timeline: driver::timeline::Timeline::start(
+                data_dir.join("diagnostics/devin-timeline"),
+            ),
             task_state,
             task_notifier: Mutex::new(None),
             removed_session_ids: Mutex::new(HashSet::new()),
@@ -80,8 +393,12 @@ impl WakuBackend {
             usage_scan_cache: Mutex::new(HashMap::new()),
             codex_reset_credit_lock: Mutex::new(()),
             checkpoint_capture_locks: Mutex::new(HashMap::new()),
+            checkout_history: checkout_history::CheckoutHistoryCache::default(),
             agent: Arc::new(crate::agent::AgentState::default()),
-            runtime_lifecycles: Arc::new(RuntimeLifecycles::default()),
+            runtime_lifecycles: Arc::new(RuntimeLifecycles {
+                admission: idle_shutdown,
+                ..RuntimeLifecycles::default()
+            }),
             #[cfg(test)]
             runtime_test_start: None,
             #[cfg(test)]
@@ -90,8 +407,11 @@ impl WakuBackend {
             runtime_test_env: None,
             #[cfg(test)]
             runtime_test_forward: None,
+            archive_expiry_sweep: Mutex::new(()),
             archive_detail_prune_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            scratch_sweep_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             idle_reaper_started: std::sync::atomic::AtomicBool::new(false),
+            build_commit,
             daemon_address: Arc::new(Mutex::new(None)),
             exposed_port: Arc::new(Mutex::new(None)),
             stats: crate::stats::DaemonStats::open(&data_dir),
@@ -106,6 +426,9 @@ impl WakuBackend {
             pairing: Arc::new(crate::pairing::PairingService::new(
                 &data_dir,
                 our_name.clone(),
+            )),
+            merge_submit_backups: Arc::new(crate::merge_submit_backup::MergeSubmitBackups::new(
+                &data_dir,
             )),
             data_dir,
             our_name,
@@ -122,6 +445,9 @@ impl WakuBackend {
             #[cfg(test)]
             stable_test_root: None,
         };
+        backend
+            .share
+            .set_idle_shutdown_gate(backend.idle_shutdown.clone());
         // Sessions summoned before `boss_managed` existed carry no stamp;
         // the roster still names them, so mark them now — once an employee
         // retires its record is gone and the task would leak back into the
@@ -160,6 +486,7 @@ impl WakuBackend {
             }
         }
         backend.purge_expired_archived_sessions();
+        backend.start_scratch_sweep();
         backend.sweep_retired_plan_delivery();
         backend.start_archive_detail_prune();
         backend.install_link_handlers();
@@ -189,6 +516,11 @@ impl WakuBackend {
             let task_state = backend.task_state.clone();
             let task_store = backend.task_store.clone();
             let share_dir = share_dir.clone();
+            backend.share.install_status_source(
+                task_state.clone(),
+                task_store.clone(),
+                backend.settings.clone(),
+            );
             backend.share.set_chat_hook(Arc::new(move |delivery| {
                 match create_chat_session(&task_state, &task_store, &share_dir, &delivery) {
                     Ok(session_id) => Some(session_id),
@@ -288,7 +620,13 @@ impl WakuBackend {
         // every executable-relative resolver then fails at once.
         if let Err(error) = std::thread::Builder::new()
             .name("goddard-runtime-stage".into())
-            .spawn(crate::computer_use::stage_runtime_resources)
+            .spawn({
+                let admission = backend.idle_shutdown.enter()?;
+                move || {
+                    let _admission = admission;
+                    crate::computer_use::stage_runtime_resources(build_commit);
+                }
+            })
         {
             eprintln!("goddard-daemon: could not spawn runtime staging thread: {error:#}");
         }
@@ -341,6 +679,7 @@ impl WakuBackend {
         runtime_id: Uuid,
         settle: waku_protocol::boss::EmployeeSettle,
     ) -> anyhow::Result<()> {
+        let _admission = self.idle_shutdown.enter()?;
         let lifecycle = self.runtime_lifecycles.session(session_id);
         let owner = lifecycle.lock();
         if owner.get() != Some(runtime_id) {
@@ -465,9 +804,13 @@ impl WakuBackend {
         cols: u16,
         rows: u16,
         events: EventSink,
+        command: Option<&waku_protocol::custom_commands::CustomCommand>,
     ) -> anyhow::Result<crate::terminal::DaemonTerminal> {
+        let _admission = self.idle_shutdown.enter()?;
         #[cfg(all(test, unix))]
-        if let Some(shell) = &self.terminal_shell {
+        if command.is_none()
+            && let Some(shell) = &self.terminal_shell
+        {
             return crate::terminal::DaemonTerminal::open_with_shell(
                 cwd,
                 cols,
@@ -477,6 +820,16 @@ impl WakuBackend {
             );
         }
         ensure_shell_environment();
+        if let Some(command) = command {
+            return crate::terminal::DaemonTerminal::open_command(
+                cwd,
+                cols,
+                rows,
+                events,
+                command,
+                &self.task_store.path().with_file_name("commands"),
+            );
+        }
         crate::terminal::DaemonTerminal::open(cwd, cols, rows, events)
     }
 
@@ -491,10 +844,47 @@ impl WakuBackend {
         session_id: Uuid,
         turn_count: usize,
         untouched: bool,
+        identity: Option<TurnCheckpointIdentity>,
     ) -> anyhow::Result<Checkpoint> {
         crate::checkpoint::with_turn_capture_deadline(|| {
-            self.capture_turn_checkpoint_inner(cwd, session_id, turn_count, untouched)
+            let lane = self.checkpoint_capture_lane(&cwd)?;
+            let cancellation = crate::checkpoint::lock_capture_mutex(&lane.cancellation)?.clone();
+            crate::checkpoint::with_capture_cancellation(cancellation, || {
+                let identity =
+                    self.resolve_checkpoint_identity(session_id, turn_count, identity)?;
+                let waiting = std::time::Instant::now();
+                let _serial = crate::checkpoint::lock_capture_mutex(&lane.serial)?;
+                let capture_lock_wait = waiting.elapsed();
+                self.capture_turn_end_locked(
+                    cwd,
+                    session_id,
+                    turn_count,
+                    untouched,
+                    identity,
+                    capture_lock_wait,
+                )
+            })
         })
+    }
+
+    fn capture_turn_end_locked(
+        &self,
+        cwd: PathBuf,
+        session_id: Uuid,
+        turn_count: usize,
+        untouched: bool,
+        identity: TurnCheckpointIdentity,
+        capture_lock_wait: std::time::Duration,
+    ) -> anyhow::Result<Checkpoint> {
+        self.resolve_checkpoint_identity(session_id, turn_count, Some(identity))?;
+        self.capture_turn_checkpoint_inner(
+            cwd,
+            session_id,
+            turn_count,
+            untouched,
+            identity,
+            capture_lock_wait,
+        )
     }
 
     pub(super) fn capture_turn_checkpoint_inner(
@@ -503,17 +893,9 @@ impl WakuBackend {
         session_id: Uuid,
         turn_count: usize,
         untouched: bool,
+        identity: TurnCheckpointIdentity,
+        capture_lock_wait: std::time::Duration,
     ) -> anyhow::Result<Checkpoint> {
-        let capture_lock = self
-            .checkpoint_capture_locks
-            .lock()
-            .entry(cwd.clone())
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone();
-        let capture_lock_started = std::time::Instant::now();
-        let _capture = crate::checkpoint::lock_capture_mutex(&capture_lock)?;
-        let capture_lock_wait = capture_lock_started.elapsed();
-
         let dedupe_started = std::time::Instant::now();
         let in_memory_checkpoint = {
             let state = crate::checkpoint::lock_capture_mutex(&self.task_state)?;
@@ -585,21 +967,28 @@ impl WakuBackend {
             capture_started.elapsed()
         );
         let persist_started = std::time::Instant::now();
-        let checkpoint = self
+        let stored_checkpoint = self
             .task_store
-            .save_turn_checkpoint(session_id, turn_count, &checkpoint)?
-            .unwrap_or(checkpoint);
+            .save_turn_checkpoint(session_id, turn_count, &identity, &checkpoint)?;
+        let persisted = stored_checkpoint.is_some();
+        let checkpoint = stored_checkpoint.unwrap_or(checkpoint);
         let mut state = crate::checkpoint::lock_capture_mutex(&self.task_state)?;
-        if let Some(session) = state
-            .sessions
-            .iter_mut()
-            .find(|session| session.id == session_id)
         {
-            if let Some(turn) = session
-                .turns
+            let session = state
+                .sessions
                 .iter_mut()
-                .find(|turn| turn.turn_count == turn_count)
-            {
+                .find(|session| session.id == session_id)
+                .ok_or_else(|| anyhow!("checkpoint task was removed"))?;
+            anyhow::ensure!(
+                session.history_generation == identity.history_generation,
+                "checkpoint belongs to obsolete task history"
+            );
+            if session.detail_loaded {
+                let turn = session
+                    .turns
+                    .iter_mut()
+                    .find(|turn| turn.turn_count == turn_count && turn.id == identity.turn_id)
+                    .ok_or_else(|| anyhow!("checkpoint turn was removed or replaced"))?;
                 if let Some(existing) = turn.checkpoint.as_ref().filter(|checkpoint| {
                     matches!(
                         checkpoint.status,
@@ -611,6 +1000,10 @@ impl WakuBackend {
                     return Ok(existing.clone());
                 }
                 turn.checkpoint = Some(checkpoint.clone());
+            } else {
+                // A list-only session has no in-memory turn to update.
+                // The store already verified the identity before saving.
+                anyhow::ensure!(persisted, "checkpoint turn was removed or replaced");
             }
         }
         drop(state);
@@ -748,6 +1141,7 @@ impl WakuBackend {
             .collect::<Vec<_>>();
         drop_detached(removed_runtimes);
         self.cleanup_plan_delivery(&removed_ids);
+        self.drop_scratch(&removed_ids);
         Ok(())
     }
 
@@ -831,6 +1225,7 @@ impl WakuBackend {
             .collect::<Vec<_>>();
         drop_detached(removed_runtimes);
         self.cleanup_plan_delivery(&removed_ids);
+        self.drop_scratch(&removed_ids);
         Ok(())
     }
 
@@ -932,6 +1327,9 @@ impl WakuBackend {
         for id in removed_ids {
             drop_detached(self.remove_runtime(id, None, true));
         }
+        // Scratch is reproducible by contract — unlike the worktree it
+        // leaves with the task instead of waiting for the archive purge.
+        self.drop_scratch(&gone);
         Ok(())
     }
 
@@ -960,6 +1358,10 @@ impl WakuBackend {
             return Ok(None);
         };
 
+        // A manually deleted checkout has no remaining work to discard.
+        if !path.try_exists()? {
+            return Ok(None);
+        }
         let status = crate::git_commit::git_stdout(
             path,
             &["status", "--porcelain=v1", "--untracked-files=all"],
@@ -988,6 +1390,9 @@ impl WakuBackend {
     /// refs are deleted. A projectless workspace does leave with its last
     /// task — `remove_session` drops the live directory and any archive zip.
     pub(super) fn purge_expired_archived_sessions(&self) {
+        // Concurrent catalog loads must see the completed sweep without
+        // repeating its Git transactions and per-session store writes.
+        let _sweep = self.archive_expiry_sweep.lock();
         let now = crate::model::unix_time();
         let cutoff = now.saturating_sub(ARCHIVED_SESSION_RETENTION_SECONDS);
         let protected = protected_employee_transcripts(&self.boss.document(), now);
@@ -1024,10 +1429,19 @@ impl WakuBackend {
             }
             expired
         };
-        for (session_id, workspace) in expired {
-            if let Some(cwd) = workspace {
-                let _ = crate::checkpoint::delete_all_session_refs(&cwd, session_id);
+        let mut sessions_by_checkout = HashMap::<&Path, Vec<Uuid>>::new();
+        for (session_id, cwd) in &expired {
+            if let Some(cwd) = cwd {
+                sessions_by_checkout
+                    .entry(cwd)
+                    .or_default()
+                    .push(*session_id);
             }
+        }
+        for (cwd, session_ids) in sessions_by_checkout {
+            crate::checkpoint::delete_expired_session_refs(cwd, &session_ids);
+        }
+        for (session_id, _) in expired {
             let _ = self.remove_session(session_id);
         }
     }
@@ -1049,7 +1463,7 @@ impl WakuBackend {
         let store = Arc::clone(&self.task_store);
         let boss = Arc::clone(&self.boss);
         let running = Arc::clone(&self.archive_detail_prune_running);
-        let _ = std::thread::Builder::new()
+        let started = std::thread::Builder::new()
             .name("waku-archive-prune".to_owned())
             .spawn(move || {
                 let cutoff =
@@ -1076,7 +1490,13 @@ impl WakuBackend {
                         }
                     }
                 }
+                drop(store);
+                drop(boss);
                 running.store(false, Ordering::Release);
             });
+        if started.is_err() {
+            self.archive_detail_prune_running
+                .store(false, Ordering::Release);
+        }
     }
 }

@@ -1,0 +1,1 @@
+- Aligned employee names, role icons, and status labels on Boss summon cards and tightened the spacing between rows.

@@ -24,14 +24,16 @@
 //!
 //! [`Waku`]: crate::app::Waku
 
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, Focusable, HitboxBehavior, IntoElement, ObjectFit,
-    Render, SharedString, Stateful, Subscription, Window, canvas, div, img, prelude::*, px,
+    App, Context, Div, Entity, FocusHandle, Focusable, IntoElement, Render, SharedString, Stateful,
+    Subscription, WeakFocusHandle, Window, div, prelude::*, px,
 };
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use gpui::{AsyncApp, ForegroundExecutor, WeakEntity};
+#[cfg(not(target_os = "macos"))]
+use gpui::{HitboxBehavior, ObjectFit, canvas, img};
 
 use crate::input::{InputEvent, TextInput};
 use crate::theme::{Theme, hairline, sp};
@@ -142,11 +144,10 @@ fn display_url(url: &str) -> &str {
 
 #[cfg(target_os = "macos")]
 mod host {
-    use std::cell::Cell;
     use std::ffi::c_void;
     use std::ptr::null_mut;
 
-    use gpui::{Bounds, Pixels};
+    use gpui::{App, NativeView, Window};
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
@@ -158,7 +159,6 @@ mod host {
     };
     use objc2_web_kit::WKWebView;
     use wry::WebViewExtMacOS;
-    use wry::dpi::{LogicalPosition, LogicalSize};
 
     /// Whether AppKit is currently dispatching (or just dispatched) a mouse
     /// press — the discriminator between a user's click handing the page the
@@ -244,32 +244,44 @@ mod host {
         }
     }
 
-    /// The wry webview plus deduplication state, so per-frame syncs only call
-    /// into AppKit when geometry or visibility actually changed.
     pub(super) struct WebviewHost {
+        // Detach GPUI's view before Wry releases its WKWebView.
+        pub native: NativeView,
         pub webview: wry::WebView,
         wk: Retained<WKWebView>,
-        last_bounds: Cell<Option<(i32, i32, i32, i32)>>,
-        visible: Cell<bool>,
         /// Watches the window's first responder; dropped (and unregistered)
         /// with the host.
         _responder_observer: Option<Retained<ResponderObserver>>,
     }
 
     impl WebviewHost {
-        pub fn new(webview: wry::WebView, on_responder_change: Box<dyn Fn(bool)>) -> Self {
+        pub fn new(
+            webview: wry::WebView,
+            on_responder_change: Box<dyn Fn(bool)>,
+            window: &mut Window,
+            cx: &mut App,
+        ) -> anyhow::Result<Self> {
             let wk: Retained<WKWebView> = Retained::into_super(webview.webview());
-            lower_below_scene_overlay(&wk);
             let responder_observer = wk
                 .window()
                 .map(|window| ResponderObserver::new(window, on_responder_change));
-            Self {
+            wk.removeFromSuperview();
+            // SAFETY: Wry created this live NSView on the main thread. It is
+            // detached above and GPUI owns layout and visibility from here.
+            let native =
+                unsafe { NativeView::new(std::ptr::NonNull::from(&*wk).cast(), window, cx)? };
+            // GPUI toggles its container, so clear Wry's initial hidden flag
+            // on the child once it is safely inside that container.
+            webview.set_visible(true)?;
+            native.reserve_action::<super::FocusBrowserAddress>();
+            native.reserve_action::<super::BrowserReload>();
+            native.reserve_action::<super::BrowserHardReload>();
+            Ok(Self {
+                native,
                 webview,
                 wk,
-                last_bounds: Cell::new(None),
-                visible: Cell::new(false),
                 _responder_observer: responder_observer,
-            }
+            })
         }
 
         pub fn wk(&self) -> &WKWebView {
@@ -278,38 +290,6 @@ mod host {
 
         pub fn ns_view(&self) -> &NSView {
             &self.wk
-        }
-
-        /// GPUI window coordinates are top-left-origin logical points, which is
-        /// exactly wry's child-bounds convention. Wry quantizes the native
-        /// frame to whole points, and panel drags produce fractional layouts —
-        /// left un-rounded, the frame can land a point off and expose a sliver
-        /// of background along an edge. Round each edge (not origin + size) so
-        /// every side stays within half a point of the layout rect, and
-        /// deduplicate on the rounded rect so per-frame syncs are free.
-        /// AppKit lays the view out in the same logical points GPUI uses, so
-        /// the scale factor is only of interest to the Windows host.
-        pub fn sync_bounds(&self, bounds: Bounds<Pixels>, _scale: f32) {
-            let left = f32::from(bounds.origin.x).round() as i32;
-            let top = f32::from(bounds.origin.y).round() as i32;
-            let right = f32::from(bounds.origin.x + bounds.size.width).round() as i32;
-            let bottom = f32::from(bounds.origin.y + bounds.size.height).round() as i32;
-            if self.last_bounds.get() == Some((left, top, right, bottom)) {
-                return;
-            }
-            self.last_bounds.set(Some((left, top, right, bottom)));
-            let _ = self.webview.set_bounds(wry::Rect {
-                position: LogicalPosition::new(f64::from(left), f64::from(top)).into(),
-                size: LogicalSize::new(f64::from(right - left), f64::from(bottom - top)).into(),
-            });
-        }
-
-        pub fn set_visible(&self, visible: bool) {
-            if self.visible.get() == visible {
-                return;
-            }
-            self.visible.set(visible);
-            let _ = self.webview.set_visible(visible);
         }
 
         /// Whether the native first responder is the webview (or one of its
@@ -326,28 +306,19 @@ mod host {
                     .is_some_and(|responder| responder.isDescendantOf(view))
             })
         }
+
+        pub fn release_native_focus(&self) {
+            if self.native_focus_within() {
+                let _ = self.webview.focus_parent();
+            }
+        }
     }
 
-    /// GPUI's scene-overlay view — the transparent plane its menus and
-    /// tooltips composite on — is added to the window before this webview
-    /// existed, and AppKit stacks later siblings on top. Left alone, a fresh
-    /// webview would cover the overlay and every menu with it; re-anchor the
-    /// webview just beneath the overlay plane.
-    fn lower_below_scene_overlay(view: &NSView) {
-        use objc2_app_kit::NSWindowOrderingMode;
-
-        let Some(superview) = (unsafe { view.superview() }) else {
-            return;
-        };
-        for sibling in superview.subviews().iter() {
-            if sibling.class().name() == c"GPUIOverlayView" {
-                superview.addSubview_positioned_relativeTo(
-                    view,
-                    NSWindowOrderingMode::Below,
-                    Some(&sibling),
-                );
-                return;
-            }
+    impl Drop for WebviewHost {
+        fn drop(&mut self) {
+            // Wry removes the view after this runs. AppKit would otherwise
+            // fall back to the window itself, bypassing GPUI's key handler.
+            self.release_native_focus();
         }
     }
 }
@@ -380,7 +351,7 @@ mod host {
     //! menus, tooltips and dialogs, with the portal's rectangle clip handling
     //! the panel edge. The visual comes from GPUI's own `IDCompositionDevice`,
     //! which is what `SetRootVisualTarget` requires, and gpui and
-    //! webview2-com are both built against `windows` 0.61, so the handle
+    //! webview2-com are both built against `windows` 0.62, so the handle
     //! crosses untouched.
     //!
     //! An ordinary `ICoreWebView2Controller` cannot be upgraded to a
@@ -417,12 +388,14 @@ mod host {
     use webview2_com::{
         CreateCoreWebView2CompositionControllerCompletedHandler,
         CreateCoreWebView2EnvironmentCompletedHandler, CursorChangedEventHandler,
-        DocumentTitleChangedEventHandler, FocusChangedEventHandler, MoveFocusRequestedEventHandler,
-        NavigationCompletedEventHandler, NavigationStartingEventHandler,
-        NewWindowRequestedEventHandler, SourceChangedEventHandler, take_pwstr,
+        DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FocusChangedEventHandler,
+        MoveFocusRequestedEventHandler, NavigationCompletedEventHandler,
+        NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+        PermissionRequestedEventHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
+        take_pwstr,
     };
-    use windows::Win32::Foundation::{E_FAIL, E_NOINTERFACE, HWND, POINT, RECT};
-    use windows::core::{BOOL, HSTRING, IUnknown, Interface, PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{E_FAIL, HWND, POINT, RECT};
+    use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR};
 
     use super::PageLoad;
 
@@ -430,6 +403,8 @@ mod host {
     /// is called on the UI thread from a WebView2 event and hops through
     /// `Deferred`, so none may assume the app is un-borrowed.
     pub(super) struct Callbacks {
+        pub restricted: bool,
+        pub message: Box<dyn Fn(String)>,
         pub page_load: Box<dyn Fn(PageLoad, String)>,
         pub url_changed: Box<dyn Fn(String)>,
         pub title: Box<dyn Fn(String)>,
@@ -577,6 +552,11 @@ mod host {
             unsafe { self.0.Navigate(&HSTRING::from(url)) }
         }
 
+        pub fn load_html(&self, html: &str) -> windows::core::Result<()> {
+            // SAFETY: the HSTRING remains alive through this synchronous call.
+            unsafe { self.0.NavigateToString(&HSTRING::from(html)) }
+        }
+
         /// Fire and forget: nothing in the surface reads a script's result,
         /// and passing no completion handler keeps the call synchronous from
         /// the caller's point of view.
@@ -634,10 +614,13 @@ mod host {
             ready: Box<dyn FnOnce(Result<Rc<WebviewHost>, String>)>,
         ) {
             let ready: Ready = Rc::new(RefCell::new(Some(ready)));
-            let Some(user_data) = user_data_folder() else {
+            let Some(mut user_data) = user_data_folder() else {
                 deliver(&ready, Err("no local application data folder".to_owned()));
                 return;
             };
+            if callbacks.restricted {
+                user_data = HSTRING::from(format!("{}-wireframes", user_data.to_string_lossy()));
+            }
 
             let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new({
                 let ready = ready.clone();
@@ -916,11 +899,9 @@ mod host {
         composition: ICoreWebView2CompositionController,
         callbacks: Callbacks,
     ) -> windows::core::Result<Rc<WebviewHost>> {
-        let visual = surface
-            .platform_handle()
-            .downcast::<IUnknown>()
-            .map_err(|_| windows::core::Error::from(E_NOINTERFACE))?;
-        unsafe { composition.SetRootVisualTarget(&*visual) }?;
+        let visual = surface.platform_handle()?;
+        // SAFETY: The portal and WebView2 controller live on this UI thread.
+        unsafe { composition.SetRootVisualTarget(&visual) }?;
 
         let controller: ICoreWebView2Controller = composition.cast()?;
         // The page starts hidden and empty; the surface shows it once its tab
@@ -939,10 +920,12 @@ mod host {
         // portal clips it along with everything else, and a link preview on
         // hover is worth having.
         if let Ok(settings) = unsafe { webview.Settings() } {
-            let _ = unsafe { settings.SetAreDevToolsEnabled(true) };
+            let _ = unsafe { settings.SetAreDevToolsEnabled(!callbacks.restricted) };
         }
 
         let Callbacks {
+            restricted,
+            message,
             page_load,
             url_changed,
             title,
@@ -963,15 +946,56 @@ mod host {
             let page_load = page_load.clone();
             move |_, args| {
                 let mut uri = PWSTR::null();
-                let uri = match args {
+                let uri = match args.as_ref() {
                     Some(args) if unsafe { args.Uri(&mut uri) }.is_ok() => take_pwstr(uri),
                     _ => String::new(),
                 };
+                if restricted && !matches!(uri.as_str(), "about:blank" | "about:srcdoc") {
+                    if let Some(args) = args {
+                        let _ = unsafe { args.SetCancel(true) };
+                    }
+                    return Ok(());
+                }
                 page_load(PageLoad::Started, uri);
                 Ok(())
             }
         }));
         unsafe { webview.add_NavigationStarting(&started, &mut token) }?;
+
+        if restricted {
+            let received = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut value = PWSTR::null();
+                    // SAFETY: the runtime initializes value; take_pwstr owns
+                    // and releases the returned COM allocation.
+                    if unsafe { args.TryGetWebMessageAsString(&mut value) }.is_ok() {
+                        let body = take_pwstr(value);
+                        if body.len() <= 65_536 {
+                            message(body);
+                        }
+                    }
+                }
+                Ok(())
+            }));
+            unsafe { webview.add_WebMessageReceived(&received, &mut token) }?;
+            let permission = PermissionRequestedEventHandler::create(Box::new(|_, args| {
+                if let Some(args) = args {
+                    unsafe { args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY) }?;
+                }
+                Ok(())
+            }));
+            unsafe { webview.add_PermissionRequested(&permission, &mut token) }?;
+            let download = DownloadStartingEventHandler::create(Box::new(|_, args| {
+                if let Some(args) = args {
+                    unsafe { args.SetCancel(true) }?;
+                }
+                Ok(())
+            }));
+            // Download events were added in WebView2's fourth interface.
+            // Fail preview creation if the runtime cannot enforce this guard.
+            let downloads = webview.cast::<ICoreWebView2_4>()?;
+            unsafe { downloads.add_DownloadStarting(&download, &mut token) }?;
+        }
 
         let completed = NavigationCompletedEventHandler::create(Box::new({
             let page_load = page_load.clone();
@@ -1011,7 +1035,7 @@ mod host {
         let new_window = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
             if let Some(args) = args.as_ref() {
                 let mut uri = PWSTR::null();
-                if unsafe { args.Uri(&mut uri) }.is_ok() {
+                if !restricted && unsafe { args.Uri(&mut uri) }.is_ok() {
                     open_url(take_pwstr(uri));
                 }
                 let _ = unsafe { args.SetHandled(true) };
@@ -1097,12 +1121,10 @@ mod host {
 /// GPUI's `HWND`, or zero when the window has no native handle yet.
 #[cfg(target_os = "windows")]
 fn window_hwnd(window: &Window) -> isize {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use raw_window_handle::RawWindowHandle;
 
-    // GPUI has its own inherent `window_handle`, so the trait method needs
-    // naming explicitly.
-    match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
-        Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+    match crate::platform::native_window_handle(window).map(|handle| handle.as_raw()) {
+        Some(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
         _ => 0,
     }
 }
@@ -1151,7 +1173,17 @@ impl Deferred {
     }
 }
 
+/// Bounded message from the trusted wireframe shell, never from authored HTML.
+pub(crate) struct WireframeEvent(pub String);
+
+impl gpui::EventEmitter<WireframeEvent> for BrowserView {}
+
 pub struct BrowserView {
+    /// Trusted shell for a static wireframe; isolated from ordinary browsing.
+    preview_html: Option<String>,
+    /// Only an explicit edit in the trusted shell may own the preview keyboard.
+    wireframe_keyboard: Rc<Cell<Option<u64>>>,
+    wireframe_return_focus: Option<WeakFocusHandle>,
     focus_handle: FocusHandle,
     address: Entity<TextInput>,
     host: Option<Rc<WebviewHost>>,
@@ -1192,6 +1224,18 @@ pub struct BrowserView {
 
 impl BrowserView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_inner(None, window, cx)
+    }
+
+    pub(crate) fn new_wireframe(html: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_inner(Some(html), window, cx)
+    }
+
+    fn new_inner(
+        preview_html: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let address = cx.new(|cx| {
             TextInput::new(window, cx)
                 .select_all_on_focus_click()
@@ -1256,26 +1300,32 @@ impl BrowserView {
                 // focus through that.
                 let focused_elsewhere = window.is_window_active() && window.focused(cx).is_some();
                 let _ = view.update(cx, |this: &mut Self, cx| {
-                    if focused_elsewhere
-                        && this
+                    if focused_elsewhere {
+                        if this.preview_html.is_some() {
+                            this.release_wireframe_keyboard(cx);
+                        } else if this
                             .host
                             .as_ref()
                             .is_some_and(|host| host.native_focus_within())
-                    {
-                        this.reclaim_native_keyboard(cx);
+                        {
+                            this.reclaim_native_keyboard(cx);
+                        }
                     }
                 });
             }
         });
 
         let mut this = Self {
+            navigation_requested: preview_html.is_some(),
+            preview_html,
+            wireframe_keyboard: Rc::default(),
+            wireframe_return_focus: None,
             focus_handle,
             address,
             host: None,
             host_error: None,
             #[cfg(target_os = "windows")]
             pending_url: None,
-            navigation_requested: false,
             current_url: None,
             page_title: None,
             loading: false,
@@ -1292,6 +1342,77 @@ impl BrowserView {
         };
         this.build_webview(window, cx);
         this
+    }
+
+    /// Update only the trusted shell. Call from deferred state changes, never
+    /// synchronously from a render path.
+    pub(crate) fn wireframe_script(&self, script: &str) {
+        if self.preview_html.is_none() {
+            return;
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if let Some(host) = &self.host {
+            let _ = host.webview.evaluate_script(script);
+        }
+    }
+
+    pub(crate) fn begin_wireframe_edit(
+        &mut self,
+        edit: u64,
+        shortcuts: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.wireframe_keyboard.replace(Some(edit)).is_none() {
+            self.wireframe_return_focus = window.focused(cx).map(|target| target.downgrade());
+        }
+        window.focus(&self.focus_handle, cx);
+        self.focus_page(cx);
+        self.wireframe_script(&format!(
+            "window.goddardWireframe?.grantKeyboard({edit}, {shortcuts});"
+        ));
+    }
+
+    pub(crate) fn end_wireframe_edit(
+        &mut self,
+        edit: u64,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Option<FocusHandle>> {
+        if self.wireframe_keyboard.get() != Some(edit) {
+            return None;
+        }
+        self.cancel_wireframe_edit(window, cx)
+    }
+
+    pub(crate) fn cancel_wireframe_edit(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Option<FocusHandle>> {
+        let restore =
+            self.wireframe_keyboard.get().is_some() && self.focus_handle.is_focused(window);
+        let target = self
+            .wireframe_return_focus
+            .take()
+            .and_then(|target| target.upgrade());
+        self.release_wireframe_keyboard(cx);
+        restore.then_some(target)
+    }
+
+    pub(crate) fn release_wireframe_keyboard(&mut self, cx: &mut Context<Self>) {
+        if let Some(edit) = self.wireframe_keyboard.take() {
+            self.wireframe_return_focus = None;
+            let view = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                if let Some(view) = view.upgrade() {
+                    view.read(cx).wireframe_script(&format!(
+                        "window.goddardWireframe?.revokeKeyboard({edit});"
+                    ));
+                }
+            });
+            self.reclaim_native_keyboard(cx);
+        }
     }
 
     pub fn refresh_localized_text(&mut self, cx: &mut Context<Self>) {
@@ -1315,7 +1436,6 @@ impl BrowserView {
     #[cfg(target_os = "macos")]
     fn build_webview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use wry::dpi::{LogicalPosition, LogicalSize};
-
         let deferred = Deferred {
             executor: cx.foreground_executor().clone(),
             cx: cx.to_async(),
@@ -1325,6 +1445,8 @@ impl BrowserView {
         let on_page_load = deferred.clone();
         let on_title = deferred.clone();
         let on_new_window = deferred.clone();
+        let on_message = deferred.clone();
+        let restricted = self.preview_html.is_some();
 
         // The responder observer's decision needs the window (GPUI focus
         // moves), which `Deferred` cannot reach; go through the window handle.
@@ -1348,7 +1470,7 @@ impl BrowserView {
             })
         };
 
-        let built = wry::WebViewBuilder::new()
+        let builder = wry::WebViewBuilder::new()
             .with_bounds(wry::Rect {
                 position: LogicalPosition::new(0.0, 0.0).into(),
                 size: LogicalSize::new(0.0, 0.0).into(),
@@ -1356,9 +1478,12 @@ impl BrowserView {
             .with_visible(false)
             .with_focused(false)
             .with_accept_first_mouse(true)
-            .with_devtools(true)
+            .with_devtools(!restricted)
+            .with_incognito(restricted)
             .with_user_agent(USER_AGENT)
-            .with_navigation_handler(|_| true)
+            .with_navigation_handler(move |url| {
+                !restricted || matches!(url.as_str(), "about:blank" | "about:srcdoc")
+            })
             .with_on_page_load_handler(move |event, url| {
                 let event = match event {
                     wry::PageLoadEvent::Started => PageLoad::Started,
@@ -1370,6 +1495,9 @@ impl BrowserView {
                 on_title.update(move |this, cx| this.title_changed(title, cx));
             })
             .with_new_window_req_handler(move |url, _features| {
+                if restricted {
+                    return wry::NewWindowResponse::Deny;
+                }
                 // One surface, one page: pop-ups and `target="_blank"` links
                 // navigate in place instead of spawning windows.
                 on_new_window.update(move |this, cx| this.navigate_to_url(url, cx));
@@ -1386,13 +1514,27 @@ impl BrowserView {
                 if success && let Some(path) = path {
                     reveal_in_finder(&path);
                 }
-            })
-            .build_as_child(window);
+            });
+        let builder = if let Some(html) = &self.preview_html {
+            builder
+                .with_html(html)
+                .with_ipc_handler(move |request| {
+                    if request.body().len() <= 65_536 {
+                        let body = request.body().clone();
+                        on_message.update(move |_, cx| cx.emit(WireframeEvent(body)));
+                    }
+                })
+                .with_download_started_handler(|_, _| false)
+        } else {
+            builder
+        };
+        let built = builder.build_as_child(window);
 
         match built {
-            Ok(webview) => {
-                self.host = Some(Rc::new(WebviewHost::new(webview, on_responder_change)))
-            }
+            Ok(webview) => match WebviewHost::new(webview, on_responder_change, window, cx) {
+                Ok(host) => self.host = Some(Rc::new(host)),
+                Err(error) => self.host_error = Some(error.to_string()),
+            },
             Err(error) => self.host_error = Some(error.to_string()),
         }
     }
@@ -1414,11 +1556,20 @@ impl BrowserView {
             .host
             .as_ref()
             .is_some_and(|host| host.native_focus_within());
-        if natively_focused {
+        if natively_focused && self.preview_html.is_some() {
+            if self.wireframe_keyboard.get().is_none() {
+                self.reclaim_native_keyboard(cx);
+            }
+        } else if natively_focused {
             let address_focused = self.address.read(cx).focus().is_focused(window);
             if address_focused && !user_gesture {
                 self.reclaim_native_keyboard(cx);
             } else {
+                #[cfg(target_os = "macos")]
+                if let Some(host) = self.host.as_ref() {
+                    window.focus(&host.native.focus_handle(cx), cx);
+                }
+                #[cfg(not(target_os = "macos"))]
                 window.focus(&self.focus_handle, cx);
             }
         }
@@ -1464,11 +1615,16 @@ impl BrowserView {
         let on_cursor = deferred.clone();
         let on_focus = deferred.clone();
         let on_ready = deferred.clone();
+        let on_message = deferred.clone();
 
         host::WebviewHost::create(
             parent,
             surface,
             host::Callbacks {
+                restricted: self.preview_html.is_some(),
+                message: Box::new(move |body| {
+                    on_message.update(move |_, cx| cx.emit(WireframeEvent(body)));
+                }),
                 page_load: Box::new(move |event, url| {
                     on_page_load.update(move |this, cx| this.page_load_changed(event, url, cx));
                 }),
@@ -1500,6 +1656,15 @@ impl BrowserView {
         match outcome {
             Ok(host) => {
                 self.host = Some(host);
+                if let Some(html) = &self.preview_html {
+                    if let Some(host) = &self.host {
+                        if let Err(error) = host.webview.load_html(html) {
+                            self.host_error = Some(error.to_string());
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
                 // A URL typed before the page existed waits here rather than
                 // being dropped on the floor.
                 if let Some(url) = self.pending_url.take() {
@@ -1598,6 +1763,9 @@ impl BrowserView {
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub fn navigate_to_url(&mut self, url: String, cx: &mut Context<Self>) {
+        if self.preview_html.is_some() {
+            return;
+        }
         let Some(host) = &self.host else {
             #[cfg(target_os = "windows")]
             {
@@ -1624,11 +1792,22 @@ impl BrowserView {
     /// callbacks synchronously and this is reached from inside an entity
     /// update, so the native call takes the next executor turn.
     fn focus_page(&mut self, _cx: &mut Context<Self>) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let wireframe_edit = self.preview_html.is_some().then(|| {
+            (
+                self.wireframe_keyboard.clone(),
+                self.wireframe_keyboard.get(),
+            )
+        });
         #[cfg(target_os = "macos")]
         if let Some(host) = self.host.clone() {
             _cx.foreground_executor()
                 .spawn(async move {
-                    let _ = host.webview.focus();
+                    if wireframe_edit
+                        .is_none_or(|(current, edit)| edit.is_some() && current.get() == edit)
+                    {
+                        let _ = host.webview.focus();
+                    }
                 })
                 .detach();
         }
@@ -1638,7 +1817,11 @@ impl BrowserView {
         if let Some(host) = self.host.clone() {
             _cx.foreground_executor()
                 .spawn(async move {
-                    host.focus_page();
+                    if wireframe_edit
+                        .is_none_or(|(current, edit)| edit.is_some() && current.get() == edit)
+                    {
+                        host.focus_page();
+                    }
                 })
                 .detach();
         }
@@ -1713,9 +1896,13 @@ impl BrowserView {
         let show = surface_visible && has_page && !covered_by_snapshot;
         // AppKit leaves a hidden view as first responder, so a page focused at
         // the moment its tab is switched away would keep eating the keyboard.
-        if !show && host.native_focus_within() {
-            self.reclaim_native_keyboard(cx);
+        if !show {
+            self.release_wireframe_keyboard(cx);
+            if host.native_focus_within() {
+                self.reclaim_native_keyboard(cx);
+            }
         }
+        #[cfg(not(target_os = "macos"))]
         host.set_visible(show);
     }
 
@@ -1780,11 +1967,24 @@ impl BrowserView {
         let window_focus = window.focused(cx);
         let native_became_focused = natively_focused && !self.was_natively_focused;
         let window_focus_changed = window_focus != self.last_window_focus;
-        let focus_on_gpui_control = window_focus
-            .as_ref()
-            .is_some_and(|focus| *focus != self.focus_handle);
+        #[cfg(target_os = "macos")]
+        let page_focus = self.host.as_ref().map(|host| host.native.focus_handle(cx));
+        let focus_on_gpui_control = window_focus.as_ref().is_some_and(|focus| {
+            #[cfg(target_os = "macos")]
+            if page_focus.as_ref() == Some(focus) {
+                return false;
+            }
+            *focus != self.focus_handle
+        });
 
-        if natively_focused && window_focus_changed && focus_on_gpui_control {
+        if self.preview_html.is_some() {
+            if window_focus_changed && focus_on_gpui_control {
+                self.release_wireframe_keyboard(cx);
+            }
+            if natively_focused && self.wireframe_keyboard.get().is_none() {
+                self.reclaim_native_keyboard(cx);
+            }
+        } else if natively_focused && window_focus_changed && focus_on_gpui_control {
             self.reclaim_native_keyboard(cx);
         } else if native_became_focused && !window_focus_changed {
             if self.address.read(cx).focus().is_focused(window) {
@@ -1792,6 +1992,11 @@ impl BrowserView {
                 // address bar mid-typing — the keyboard comes back instead.
                 self.reclaim_native_keyboard(cx);
             } else {
+                #[cfg(target_os = "macos")]
+                if let Some(host) = self.host.as_ref() {
+                    window.focus(&host.native.focus_handle(cx), cx);
+                }
+                #[cfg(not(target_os = "macos"))]
                 window.focus(&self.focus_handle, cx);
             }
         }
@@ -1805,10 +2010,17 @@ impl BrowserView {
     fn reclaim_native_keyboard(&mut self, _cx: &mut Context<Self>) {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(host) = self.host.clone() {
+            let wireframe_keyboard = self
+                .preview_html
+                .is_some()
+                .then(|| self.wireframe_keyboard.clone());
             _cx.foreground_executor()
                 .spawn(async move {
+                    if wireframe_keyboard.is_some_and(|keyboard| keyboard.get().is_some()) {
+                        return;
+                    }
                     #[cfg(target_os = "macos")]
-                    let _ = host.webview.focus_parent();
+                    host.release_native_focus();
                     #[cfg(target_os = "windows")]
                     host.focus_parent();
                 })
@@ -1897,6 +2109,9 @@ impl BrowserView {
     }
 
     fn toggle_devtools(&mut self) {
+        if self.preview_html.is_some() {
+            return;
+        }
         #[cfg(target_os = "macos")]
         if let Some(host) = &self.host {
             if host.webview.is_devtools_open() {
@@ -2198,11 +2413,11 @@ impl BrowserView {
     #[cfg(target_os = "windows")]
     fn forward_page_input(
         host: Rc<WebviewHost>,
-        focus: FocusHandle,
+        browser_focus: Option<FocusHandle>,
         hitbox: gpui::Hitbox,
         window: &mut Window,
     ) {
-        use gpui::{DispatchPhase, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollWheelEvent};
+        use gpui::{DispatchPhase, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollEvent};
 
         // The page's own cursor, applied the way every other GPUI element
         // applies one, so it survives GPUI reasserting its cursor per frame.
@@ -2222,9 +2437,11 @@ impl BrowserView {
                 // time, so `reconcile_focus` never reads the click as the
                 // page stealing the keyboard from a control the user is
                 // still using.
-                window.focus(&focus, cx);
-                if !host.native_focus_within() {
-                    host.focus_page();
+                if let Some(focus) = &browser_focus {
+                    window.focus(focus, cx);
+                    if !host.native_focus_within() {
+                        host.focus_page();
+                    }
                 }
                 // Released automatically on the matching mouse up.
                 window.capture_pointer(hitbox.id);
@@ -2264,11 +2481,23 @@ impl BrowserView {
             }
         });
 
-        window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, _| {
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, _| {
             if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                 host.scroll(event.position, event.delta, event.modifiers);
             }
         });
+    }
+
+    /// NativeView manages WKWebView geometry, visibility and stacking.
+    #[cfg(target_os = "macos")]
+    fn render_page_area(&self, theme: Theme) -> Div {
+        div()
+            .flex_1()
+            .min_h_0()
+            .bg(theme.surface)
+            .when_some(self.host.as_ref(), |page, host| {
+                page.child(host.native.clone())
+            })
     }
 
     /// The page area: a canvas that mirrors its layout into the native view's
@@ -2278,12 +2507,16 @@ impl BrowserView {
     /// only while a fallback snapshot is still being captured. The panel's
     /// resize handle keeps itself entirely left of this area, so the page owns
     /// the full width.
+    #[cfg(not(target_os = "macos"))]
     fn render_page_area(&self, theme: Theme) -> Div {
         let host = self.host.clone();
         #[cfg(target_os = "windows")]
         let input = self.host.clone();
         #[cfg(target_os = "windows")]
-        let focus = self.focus_handle.clone();
+        let focus = self
+            .preview_html
+            .is_none()
+            .then(|| self.focus_handle.clone());
         div()
             .flex_1()
             .min_h_0()
@@ -2491,7 +2724,7 @@ impl Render for BrowserView {
             // flight — ~30 fps rather than display rate for what is only a
             // progress bar — and parks itself once the load ends or the
             // surface unmounts.
-            motion::pulse_lease(window.current_view(), cx);
+            motion::pulse_lease(window, cx);
         }
 
         let body = if let Some(error) = self.host_error.clone() {
@@ -2503,10 +2736,20 @@ impl Render for BrowserView {
             self.render_start_page(theme).into_any_element()
         };
 
+        let toolbar = self.preview_html.is_none().then(|| self.render_toolbar(cx));
         div()
             .id("browser-surface")
             .track_focus(&self.focus_handle)
-            .key_context("Browser")
+            .when(self.preview_html.is_some(), |element| {
+                // GPUI's automatic mouse focus would otherwise run even when
+                // pointer forwarding left the WebView2 keyboard untouched.
+                element.capture_any_mouse_down(|_, window, _| window.prevent_default())
+            })
+            .key_context(if self.preview_html.is_some() {
+                "WireframePreview"
+            } else {
+                "Browser"
+            })
             .on_action(cx.listener(|this, _: &BrowserBack, _, cx| this.go_back(cx)))
             .on_action(cx.listener(|this, _: &BrowserForward, _, cx| this.go_forward(cx)))
             .on_action(cx.listener(|this, _: &BrowserReload, _, cx| this.reload(cx)))
@@ -2524,8 +2767,16 @@ impl Render for BrowserView {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.render_toolbar(cx))
+            .children(toolbar)
             .child(body)
+    }
+}
+
+impl Drop for BrowserView {
+    fn drop(&mut self) {
+        // Pending native work holds a clone of this token after the view is
+        // replaced during reload.
+        self.wireframe_keyboard.set(None);
     }
 }
 

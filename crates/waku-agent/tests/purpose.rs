@@ -4,17 +4,24 @@ use uuid::Uuid;
 use waku_protocol::{
     ClientMessage, Command as WireCommand, PROTOCOL_VERSION, ResponseOutcome, ResponsePayload,
     ServerMessage,
-    boss::{BossOperation, BossResult, EmployeeControl, EmployeePurpose, PlanAssignmentKind},
+    boss::{
+        BossOperation, BossResult, EmployeeControl, EmployeeGoal, EmployeePurpose,
+        PlanAssignmentKind,
+    },
 };
 
 #[test]
 fn purpose_cli_preserves_explicit_intent_and_classifies_existing_work() {
     let employee_id = Uuid::new_v4().to_string();
+    let outcome_id = Uuid::new_v4().to_string();
+    let outcome = Uuid::parse_str(&outcome_id).unwrap();
     for (args, expected_kind) in [
         (
             vec![
                 "boss",
-                "summon",
+                "act",
+                "--outcome-id",
+                &outcome_id,
                 "--title",
                 "Chore",
                 "--text",
@@ -29,7 +36,9 @@ fn purpose_cli_preserves_explicit_intent_and_classifies_existing_work() {
         (
             vec![
                 "boss",
-                "summon",
+                "act",
+                "--outcome-id",
+                &outcome_id,
                 "--title",
                 "Chore",
                 "--text",
@@ -38,6 +47,8 @@ fn purpose_cli_preserves_explicit_intent_and_classifies_existing_work() {
                 "/repo",
                 "--purpose",
                 "helping",
+                "--service-tier",
+                "fast",
                 "--assignment-kind",
                 "implementation",
             ],
@@ -46,13 +57,28 @@ fn purpose_cli_preserves_explicit_intent_and_classifies_existing_work() {
         (
             vec![
                 "boss",
-                "summon",
+                "act",
+                "--outcome-id",
+                &outcome_id,
                 "--persona",
                 "Builder",
                 "--title",
                 "Feature",
                 "--text",
                 "Build",
+                "--project",
+                "/repo",
+            ],
+            None,
+        ),
+        (
+            vec![
+                "boss",
+                "assist",
+                "--title",
+                "Answer",
+                "--text",
+                "Explain Tasks",
                 "--project",
                 "/repo",
             ],
@@ -78,8 +104,10 @@ fn purpose_cli_preserves_explicit_intent_and_classifies_existing_work() {
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let control = args[1] == "employee";
+        let assist = args[1] == "assist";
         let persona = args[1] == "persona";
         let persona_summon = args.contains(&"--persona");
+        let expected_tier = args.contains(&"--service-tier").then_some("fast");
         let daemon = std::thread::spawn(move || {
             for index in 0..if persona_summon { 2 } else { 1 } {
                 let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -107,6 +135,10 @@ fn purpose_cli_preserves_explicit_intent_and_classifies_existing_work() {
                             daemon_version: "test".into(),
                             daemon_commit: None,
                             agent_cli_available: true,
+                            task_views_available: false,
+                            transcript_windows_available: false,
+                            landing_queue_available: false,
+                            landing_receipts_available: false,
                         })
                         .unwrap()
                         .into(),
@@ -132,11 +164,13 @@ fn purpose_cli_preserves_explicit_intent_and_classifies_existing_work() {
                         assert!(matches!(
                             operation,
                             BossOperation::Summon {
+                                work_goal: EmployeeGoal::Actor,
+                                outcome_id: Some(id),
                                 persona_id: Some(_),
                                 purpose: None,
                                 assignment_kind: None,
                                 ..
-                            }
+                            } if id == outcome
                         ));
                     } else if persona {
                         assert!(matches!(operation, BossOperation::UpsertPersona { persona }
@@ -151,10 +185,21 @@ fn purpose_cli_preserves_explicit_intent_and_classifies_existing_work() {
                                 ..
                             }
                         ));
+                    } else if assist {
+                        assert!(matches!(
+                            operation,
+                            BossOperation::Summon {
+                                work_goal: EmployeeGoal::Assistant,
+                                outcome_id: None,
+                                provider: Some(waku_protocol::model::ProviderKind::Codex),
+                                ..
+                            }
+                        ));
                     } else {
                         assert!(matches!(operation, BossOperation::Summon {
-                    purpose: Some(EmployeePurpose::Helping), assignment_kind, ..
-                } if assignment_kind == expected_kind));
+                            work_goal: EmployeeGoal::Actor, outcome_id: Some(id),
+                            purpose: Some(EmployeePurpose::Helping), assignment_kind, service_tier, ..
+                        } if id == outcome && assignment_kind == expected_kind && service_tier.as_deref() == expected_tier));
                     }
                     BossResult::Saved
                 };

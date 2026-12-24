@@ -7,7 +7,7 @@ use super::enabled;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -19,10 +19,10 @@ use uuid::Uuid;
 use waku_protocol::model::RuntimeEventCursor;
 use waku_runtime::client::{ClientError, RuntimeClient};
 use waku_runtime::contract::{
-    ActionEnvelope, AgentIngress, CanonicalAction, ClientHello, ControlGrant, EventCursor,
-    EventEnvelope, ForwardedOutcome, ForwardedRequest, INGRESS_DESCRIPTOR_VERSION,
-    IngressDescriptor, Inventory, ProviderEvent, RequestClass, ResourceClaim, SessionRef,
-    SessionStatus,
+    ActionEnvelope, AgentIngress, AnswerDisposition, CanonicalAction, ClientHello, ControlGrant,
+    EffectiveConfig, EventCursor, EventEnvelope, ForwardedOutcome, ForwardedRequest,
+    INGRESS_DESCRIPTOR_VERSION, IngressDescriptor, Inventory, PendingRequestSnapshot,
+    ProviderEvent, RequestClass, ResourceClaim, SessionInventory, SessionRef, SessionStatus,
 };
 use waku_runtime::host::load_credentials;
 
@@ -30,7 +30,7 @@ use crate::Backend;
 use crate::daemon::WakuBackend;
 use crate::driver::{DriverControl, DriverEventSender, DriverHandle, DriverStartOptions};
 use crate::model::{DriverEvent, PermissionOption, ProviderKind, UserInputQuestion};
-use crate::persistence::{StableLinkRow, StableReceipt, StateStore};
+use crate::persistence::{PersistedState, StableLinkRow, StableReceipt, StateStore};
 
 /// Env override locating the `waku-runtime-host` executable to spawn when
 /// no live endpoint answers. Absent it, the sibling of the daemon binary is
@@ -39,6 +39,7 @@ const HOST_BIN_ENV: &str = "WAKU_RUNTIME_HOST_BIN";
 /// How long an events/service long-poll blocks — bounded so a stopping link
 /// observes its flag between polls.
 const POLL_WAIT_MS: u64 = 200;
+const CONFIGURATION_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long to wait for a freshly spawned host to publish its endpoint.
 const HOST_READY_WAIT: Duration = Duration::from_secs(15);
 
@@ -102,6 +103,7 @@ impl IngressService for BackendIngress {
 #[derive(Clone)]
 pub(crate) struct StableLink {
     shared: Arc<LinkShared>,
+    initial_configuration_confirmed: bool,
     // Workers retain LinkShared but never this lifetime token. A temporary
     // forwarder clone must not detach the owning driver and registry entry.
     _lifetime: Arc<LinkLifetime>,
@@ -159,8 +161,12 @@ pub(crate) struct ControllerLease {
     /// leases anchor to so daemon replacement cannot silently release them.
     host_pid: u32,
     routes: Mutex<HashMap<Uuid, Weak<LinkShared>>>,
-    /// All service connections share dispatch serialization.
-    service_gate: Mutex<()>,
+    // Three connections per namespace, regardless of task count. Keep
+    // command traffic independent of replay and the ingress long poll.
+    client: Mutex<RuntimeClient>,
+    replay: Mutex<Option<RuntimeClient>>,
+    root: PathBuf,
+    credential: String,
 }
 
 struct LinkShared {
@@ -183,12 +189,6 @@ struct LinkShared {
     /// Correlates this link's in-band applied markers: another attempt's
     /// `RuntimeEventCursorAdvanced` cannot move this link's cursor.
     marker_epoch: Uuid,
-    /// The controller credential — pump and service reconnect as needed.
-    credential: String,
-    /// The namespace root — needed to reconnect.
-    root: PathBuf,
-    /// Command-path connection. `Mutex` — `RuntimeClient` is `&mut`-driven.
-    client: Mutex<RuntimeClient>,
     store: Arc<StateStore>,
     /// Provider events flow into the daemon's ordinary forwarder channel.
     sender: DriverEventSender,
@@ -201,6 +201,10 @@ struct LinkShared {
     /// The last configuration revision the link requested — reconfigure is
     /// monotone, never rolled back by a stale caller.
     config_revision: Mutex<u64>,
+    /// Only provider activation can confirm an asynchronous reconfiguration.
+    /// The existing replay pump wakes waiters; no extra reader or worker.
+    applied_configuration: Mutex<Option<EffectiveConfig>>,
+    configuration_changed: Condvar,
     /// Devin elicitation schemas keyed by request id — recorded when an
     /// input request opens so `respond_user_input` can coerce the product's
     /// string answers into the declared primitive field types, and evicted
@@ -213,7 +217,7 @@ struct LinkShared {
     /// The provisioned ingress descriptor — removed when the session is
     /// confirmed stopped so a stale CLI cannot linger on a dead grant.
     agent_descriptor: Option<PathBuf>,
-    /// Set on drop — pump and service threads retire between polls.
+    /// Set on drop so the task replay pump retires between polls.
     stop: Arc<AtomicBool>,
     threads: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -233,6 +237,10 @@ pub(crate) fn start_link(
     root: &Path,
     service_override: Option<Arc<dyn IngressService>>,
 ) -> anyhow::Result<(DriverHandle, StableLink)> {
+    anyhow::ensure!(
+        !options.ephemeral,
+        "stable runtime requires a persistent session"
+    );
     waku_runtime::ipc::private_root(root)
         .context("could not verify the private runtime namespace root")?;
     let verified_root = root
@@ -240,15 +248,9 @@ pub(crate) fn start_link(
         .context("could not resolve the runtime namespace")?;
     let root = verified_root.as_path();
     ensure_host(root)?;
-    let creds = load_credentials(root).context("the runtime host's identity is unreadable")?;
-    let (mut client, hello) =
-        RuntimeClient::controller(root, &creds.controller, &ClientHello::current())
-            .map_err(link_error)
-            .context("could not attach to the runtime host")?;
-    let instance = hello.runtime_instance;
-    let host_pid = waku_runtime::ipc::Endpoint::load(root)
-        .map(|endpoint| endpoint.pid)
+    let endpoint = waku_runtime::ipc::Endpoint::load(root)
         .context("the runtime host's endpoint is unreadable")?;
+    let instance = endpoint.instance;
     let controller = {
         let mut leases = backend.stable_controllers.lock().unwrap();
         if let Some(lease) = leases.get(root) {
@@ -258,17 +260,42 @@ pub(crate) fn start_link(
             );
             lease.clone()
         } else {
+            let creds =
+                load_credentials(root).context("the runtime host's identity is unreadable")?;
+            let hello = ClientHello::current();
+            let (mut client, host) = RuntimeClient::controller(root, &creds.controller, &hello)
+                .context("could not attach to the runtime host")?;
+            let (replay, replay_host) = RuntimeClient::controller(root, &creds.controller, &hello)
+                .context("could not connect runtime event replay")?;
+            anyhow::ensure!(
+                host.runtime_instance == instance && replay_host.runtime_instance == instance,
+                "the runtime instance changed during attachment"
+            );
             let grant = client
-                .acquire_control(&ClientHello::current())
-                .map_err(link_error)
+                .acquire_control(&hello)
                 .context("the runtime host refused control")?;
+            let (service, service_host) =
+                RuntimeClient::service(root, &creds.controller, grant.epoch, &hello)
+                    .context("could not connect runtime agent ingress")?;
+            anyhow::ensure!(
+                service_host.runtime_instance == instance,
+                "the runtime instance changed during attachment"
+            );
             let lease = Arc::new(ControllerLease {
                 instance,
                 grant,
-                host_pid,
+                host_pid: endpoint.pid,
                 routes: Mutex::new(HashMap::new()),
-                service_gate: Mutex::new(()),
+                client: Mutex::new(client),
+                replay: Mutex::new(Some(replay)),
+                root: root.to_path_buf(),
+                credential: creds.controller,
             });
+            let owner = Arc::downgrade(&lease);
+            std::thread::Builder::new()
+                .name("goddard-stable-service".into())
+                .spawn(move || service_loop(owner, service))
+                .context("could not start runtime agent ingress")?;
             leases.insert(root.to_path_buf(), lease.clone());
             lease
         }
@@ -278,7 +305,10 @@ pub(crate) fn start_link(
     // Reconciliation precedes admission: the inventory names live sessions,
     // open commands, pending requests, surviving claims — a replacement
     // daemon acts on recorded truth, never on what it hoped was running.
-    let inventory = client
+    let inventory = controller
+        .client
+        .lock()
+        .unwrap()
         .reconcile(grant.epoch)
         .map_err(link_error)
         .context("the runtime host refused reconciliation")?;
@@ -313,67 +343,84 @@ pub(crate) fn start_link(
         None
     };
 
-    let prior = task_store
+    // Validate before reserving so unsupported launches leave no owner.
+    let launch = launch_payload(provider, options, prepared.as_ref())?;
+    let row = match task_store
         .stable_link(session_id)
-        .context("could not read the task's runtime link state")?;
-    let attach = resolve_attachment(prior.as_ref(), &inventory, provider)?;
-    let reattaching = matches!(&attach, Attachment::Reattach { .. });
-    let (sref, mut row) = match attach {
-        Attachment::Reattach { sref, row } => {
-            // The host's session is still live under the same identity —
-            // attach to its existing work; nothing is resumed or replayed
-            // as a new turn.
-            (sref, row)
-        }
-        Attachment::Admit { mut row } => {
-            let adapter = provider.id().to_string();
-            // The runtime session id is the daemon's attempt id and the
-            // admit's command id is the same value: a transport-lost admit
-            // answers from its recorded receipt, never double-spawns.
-            let action = CanonicalAction::AdmitSession {
-                session_id: runtime_id,
-                adapter,
-                launch: launch_payload(provider, options, prepared.as_ref())?,
-                requested: requested_config(provider, options),
-            };
-            let receipt = execute_safe(
-                &mut client,
-                &ActionEnvelope {
-                    namespace: STABLE_NAMESPACE.into(),
-                    runtime_instance: instance,
-                    epoch: grant.epoch,
-                    retry_window_id: grant.retry_window_id,
-                    // The attempt id doubles as the command's durable identity.
-                    command_id: runtime_id,
-                    session: None,
-                    action,
-                },
-            )
-            .map_err(|e| anyhow!("runtime admission could not be confirmed: {e}"))?;
-            match &receipt.disposition {
-                waku_runtime::contract::CommandDisposition::Terminal { .. } => {}
-                other => {
-                    bail!("the runtime host refused the session admission: {other:?}")
-                }
-            }
-            row.runtime_session_id = runtime_id;
-            row.generation = 1;
-            row.applied_seq = 0;
-            row.status = "live".into();
-            (
-                SessionRef {
-                    session_id: runtime_id,
-                    generation: 1,
-                },
-                row,
-            )
-        }
+        .context("could not read the task's runtime link state")?
+    {
+        Some(row) => row,
+        None => task_store
+            .reserve_stable_link(STABLE_NAMESPACE, session_id, runtime_id, instance)
+            .context("could not reserve the task's runtime link")?,
     };
-    row.session_id = session_id;
-    row.updated_at = crate::model::unix_time();
-    task_store
-        .stable_link_save(&row)
-        .context("could not record the runtime link")?;
+    let survivor = resolve_attachment(&row, &inventory, provider)?;
+    let reattaching = survivor.is_some();
+    let sref = SessionRef {
+        session_id: row.runtime_session_id,
+        generation: row.generation,
+    };
+    if let Some(inv) = survivor {
+        let admitted = &inv.launch;
+        anyhow::ensure!(
+            !admitted.is_null(),
+            "the surviving host cannot verify its launch permissions; explicit recovery is required"
+        );
+        if provider == ProviderKind::Codex {
+            anyhow::ensure!(
+                admitted.get("approvalPolicy") == launch.get("approvalPolicy")
+                    && admitted.get("sandbox") == launch.get("sandbox"),
+                "the surviving provider has different permissions; confirmed stop is required before replacement"
+            );
+        }
+    } else {
+        // Even if a daemon died before receiving the admission reply, the
+        // original identity is the only one the host may see for this task.
+        let receipt = execute_safe(
+            &mut controller.client.lock().unwrap(),
+            &ActionEnvelope {
+                namespace: STABLE_NAMESPACE.into(),
+                runtime_instance: instance,
+                epoch: grant.epoch,
+                retry_window_id: grant.retry_window_id,
+                command_id: sref.session_id,
+                session: None,
+                action: CanonicalAction::AdmitSession {
+                    session_id: sref.session_id,
+                    adapter: provider.id().to_string(),
+                    launch,
+                    requested: requested_config(provider, options),
+                },
+            },
+        )
+        .map_err(|e| anyhow!("runtime admission could not be confirmed: {e}"))?;
+        use waku_runtime::contract::{CommandDisposition, RejectCode, TerminalOutcome};
+        match &receipt.disposition {
+            CommandDisposition::Terminal {
+                outcome: TerminalOutcome::Completed,
+                ..
+            } => {}
+            CommandDisposition::Rejected { code, detail } if *code != RejectCode::Stale => {
+                // A definitive refusal proves no provider started. Expired
+                // evidence and transport errors cannot authorize replacement.
+                task_store.stable_link_clear(
+                    session_id,
+                    instance,
+                    sref.session_id,
+                    sref.generation,
+                )?;
+                bail!("the runtime host refused the session admission: {code:?}: {detail}")
+            }
+            other => bail!("runtime admission could not be confirmed: {other:?}"),
+        }
+    }
+    let requests = reconcile_requests(
+        &mut controller.client.lock().unwrap(),
+        grant.epoch,
+        &inventory,
+        sref,
+        row.applied_seq,
+    )?;
 
     // Every task-owned broker lease anchors on the live host so daemon
     // detachment cannot silently release provider-held work — this covers
@@ -382,7 +429,7 @@ pub(crate) fn start_link(
     #[cfg(unix)]
     if let (Some(env), Some(prepared)) = (&options.agent, &prepared) {
         provision_agent(
-            &mut client,
+            &mut controller.client.lock().unwrap(),
             grant.epoch,
             root,
             sref,
@@ -392,6 +439,12 @@ pub(crate) fn start_link(
             reattaching,
         )
         .context("could not provision the session's agent ingress")?;
+    }
+
+    if row.status == "admitting" {
+        task_store
+            .confirm_stable_link(&row)
+            .context("could not confirm the task's runtime link")?;
     }
 
     let service: Arc<dyn IngressService> = service_override.unwrap_or_else(|| {
@@ -413,34 +466,24 @@ pub(crate) fn start_link(
         epoch: grant.epoch,
         retry_window_id: grant.retry_window_id,
         marker_epoch: Uuid::new_v4(),
-        credential: creds.controller.clone(),
-        root: root.to_path_buf(),
-        client: Mutex::new(client),
         store: task_store.clone(),
         sender,
         service,
-        active_turn: Mutex::new(
-            inventory
-                .sessions
-                .iter()
-                .find(|inv| inv.session == sref)
-                .and_then(|inv| inv.open_turns.first().copied()),
-        ),
+        active_turn: Mutex::new(survivor.and_then(|inv| inv.open_turns.first().copied())),
         // An inherited open turn may be a prior owner's settling
         // cancellation — it gates the release until its terminal event
         // arrives. A recorded held delivery is owed that release.
-        gate: Mutex::new({
-            let inv = inventory.sessions.iter().find(|inv| inv.session == sref);
-            DispatchGate {
-                inherited: inv
-                    .map(|inv| inv.open_turns.iter().copied().collect())
-                    .unwrap_or_default(),
-                cancelling: BTreeSet::new(),
-                release_pending: inv
-                    .is_some_and(|inv| inv.status == SessionStatus::Live && inv.held_commands > 0),
-            }
+        gate: Mutex::new(DispatchGate {
+            inherited: survivor
+                .map(|inv| inv.open_turns.iter().copied().collect())
+                .unwrap_or_default(),
+            cancelling: BTreeSet::new(),
+            release_pending: survivor
+                .is_some_and(|inv| inv.status == SessionStatus::Live && inv.held_commands > 0),
         }),
         config_revision: Mutex::new(inventory_config_revision(&inventory, &sref)),
+        applied_configuration: Mutex::new(survivor.and_then(|session| session.effective.clone())),
+        configuration_changed: Condvar::new(),
         input_schemas: Mutex::new(HashMap::new()),
         agent_delivery: match (options.agent.is_some(), provider) {
             (true, ProviderKind::Codex) => crate::driver::AgentSurfaceDelivery::Announced,
@@ -457,20 +500,35 @@ pub(crate) fn start_link(
     // past a lost ack replays them; replayed events arrive under the same
     // sequence and dedup at the forwarder.
     {
-        let mut client = shared.client.lock().unwrap();
+        let mut client = shared.controller.client.lock().unwrap();
         let _ = client.acknowledge(shared.epoch, shared.cursor());
     }
     let link = StableLink {
         shared: shared.clone(),
+        initial_configuration_confirmed: survivor.is_none_or(|inv| {
+            let target = requested_config(provider, options);
+            inv.effective.as_ref().is_some_and(|effective| {
+                effective.revision >= inv.requested_revision
+                    && !configuration_requires_reset(&inv.requested, &target)
+                    && configuration_matches(&effective.config, &target)
+            })
+        }),
         _lifetime: Arc::new(LinkLifetime(shared.stop.clone())),
     };
-    controller
+    // A retained driver handle can outlive its route. Retire that pump
+    // explicitly so two long polls for the same session cannot compete
+    // indefinitely for the namespace's replay connection.
+    if let Some(previous) = controller
         .routes
         .lock()
         .unwrap()
-        .insert(sref.session_id, Arc::downgrade(&shared));
-    spawn_pump(&shared);
-    spawn_service(&shared);
+        .insert(sref.session_id, Arc::downgrade(&shared))
+        .and_then(|previous| previous.upgrade())
+    {
+        previous.stop.store(true, Ordering::Release);
+        previous.configuration_changed.notify_all();
+    }
+    spawn_pump(&shared, requests);
     // A prior owner may have left a delivery held behind an already
     // settled cancellation — the fenced release completes that recorded
     // intent; nothing is replayed or admitted anew.
@@ -478,56 +536,141 @@ pub(crate) fn start_link(
     Ok((DriverHandle::from_control(Arc::new(link.clone())), link))
 }
 
-/// Whether the task reattaches to a surviving host session or admits a new
-/// one. A recorded row that still names a live host session under the same
-/// instance is an attach. Interrupted/replaced owners require explicit
-/// recovery; only an unbound task can make a fresh admission.
-enum Attachment {
-    Reattach {
-        sref: SessionRef,
-        row: StableLinkRow,
-    },
-    Admit {
-        row: StableLinkRow,
-    },
+#[derive(Default)]
+struct ReconciledRequests {
+    /// Inventory and replay agree through this sequence. Historical opens
+    /// for requests already answered or settled must not reopen a card.
+    through: u64,
+    unanswered: BTreeSet<String>,
+    restore: Vec<EventEnvelope>,
 }
 
-fn resolve_attachment(
-    prior: Option<&StableLinkRow>,
+fn reconcile_requests(
+    client: &mut RuntimeClient,
+    epoch: u64,
     inventory: &Inventory,
-    provider: ProviderKind,
-) -> anyhow::Result<Attachment> {
-    if let Some(row) = prior {
-        if row.runtime_instance == inventory.runtime_instance
-            && let Some(inv) = inventory
-                .sessions
-                .iter()
-                .find(|inv| inv.session.session_id == row.runtime_session_id)
-            && matches!(inv.status, SessionStatus::Live | SessionStatus::Stopping)
-        {
-            anyhow::ensure!(
-                inv.adapter == provider.id(),
-                "the live runtime belongs to another provider; stop confirmation is required before replacement"
-            );
-            let mut row = row.clone();
-            row.generation = inv.session.generation;
-            return Ok(Attachment::Reattach {
-                sref: inv.session,
-                row,
-            });
-        }
-        bail!(
-            "the recorded runtime generation is interrupted or unavailable; explicit recovery is required"
+    sref: SessionRef,
+    applied_seq: u64,
+) -> anyhow::Result<ReconciledRequests> {
+    let Some(session) = inventory.sessions.iter().find(|inv| inv.session == sref) else {
+        // A fresh admission is newer than the pre-admission inventory.
+        return Ok(ReconciledRequests::default());
+    };
+    let mut requests = ReconciledRequests {
+        through: session.high_water,
+        ..Default::default()
+    };
+    for request_id in &session.pending_requests {
+        let pending = client
+            .pending_request(epoch, sref, request_id)
+            .map_err(link_error)
+            .context(
+                "the runtime host cannot reconstruct its pending requests; attachment is blocked",
+            )?;
+        let Some(pending) = pending else {
+            // Consumption can settle between inventory and this read.
+            continue;
+        };
+        anyhow::ensure!(
+            &pending.request_id == request_id,
+            "the runtime returned a different pending request"
         );
+        let Some(opened) = unanswered_request(inventory.runtime_instance, session, &pending)?
+        else {
+            continue;
+        };
+        requests.unanswered.insert(request_id.clone());
+        if opened.sequence <= applied_seq {
+            // An acknowledged open will never replay. Restore only its
+            // pending surface; do not advance the cursor or dispatch work.
+            requests.restore.push(opened.clone());
+        }
     }
-    Ok(Attachment::Admit {
-        row: StableLinkRow::admit(
-            STABLE_NAMESPACE,
-            Uuid::nil(),
-            Uuid::nil(),
-            inventory.runtime_instance,
-        ),
-    })
+    requests.restore.sort_by_key(|opened| opened.sequence);
+    Ok(requests)
+}
+
+fn unanswered_request<'a>(
+    instance: Uuid,
+    session: &SessionInventory,
+    pending: &'a PendingRequestSnapshot,
+) -> anyhow::Result<Option<&'a EventEnvelope>> {
+    if pending.answer != AnswerDisposition::Pending {
+        // Delivery attempts remain uncertain until native evidence
+        // settles them. Attachment never asks the user to send again.
+        return Ok(None);
+    }
+    let opened = pending.opened.as_ref().context(
+        "the runtime journal lacks the pending request's original payload; attachment is blocked",
+    )?;
+    anyhow::ensure!(
+        opened.runtime_instance == instance
+            && opened.session_id == session.session.session_id
+            && opened.generation == session.session.generation
+            && opened.sequence <= session.high_water
+            && matches!(&opened.event, ProviderEvent::RequestOpened { request_id, .. } if request_id == &pending.request_id),
+        "the runtime's pending request does not belong to this attachment"
+    );
+    if opened
+        .turn_id
+        .is_some_and(|turn| !session.open_turns.contains(&turn))
+    {
+        return Ok(None);
+    }
+    Ok(Some(opened))
+}
+
+/// Only an unfinished admission absent from the original host can be
+/// submitted under its reserved identity. A missing live owner is a fault.
+fn resolve_attachment<'a>(
+    row: &StableLinkRow,
+    inventory: &'a Inventory,
+    provider: ProviderKind,
+) -> anyhow::Result<Option<&'a SessionInventory>> {
+    anyhow::ensure!(
+        row.status != "applying",
+        "stable-runtime event application was interrupted; explicit reconciliation is required"
+    );
+    anyhow::ensure!(
+        row.namespace == STABLE_NAMESPACE
+            && row.runtime_instance == inventory.runtime_instance
+            && matches!(row.status.as_str(), "admitting" | "live"),
+        "the recorded runtime generation is interrupted or unavailable; explicit recovery is required"
+    );
+    let Some(inv) = inventory
+        .sessions
+        .iter()
+        .find(|inv| inv.session.session_id == row.runtime_session_id)
+    else {
+        anyhow::ensure!(
+            row.status == "admitting" && row.generation == 1 && row.applied_seq == 0,
+            "the recorded runtime generation is unavailable; explicit recovery is required"
+        );
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        inv.session.generation == row.generation
+            && matches!(inv.status, SessionStatus::Live | SessionStatus::Stopping),
+        "the recorded runtime generation is interrupted or unavailable; explicit recovery is required"
+    );
+    anyhow::ensure!(
+        inv.adapter == provider.id(),
+        "the live runtime belongs to another provider; stop confirmation is required before replacement"
+    );
+    Ok(Some(inv))
+}
+
+pub(crate) fn existing_default_root(data_dir: &Path, owner: &StableLinkRow) -> Option<PathBuf> {
+    let root = super::default_root(data_dir);
+    let endpoint = waku_runtime::ipc::Endpoint::load(&root).ok()?;
+    (endpoint.namespace == owner.namespace && endpoint.instance == owner.runtime_instance)
+        .then_some(root)
+}
+
+/// The settings toggle only selects launches the host can represent.
+/// Explicit environment opt-ins still report unsupported options as errors.
+pub(crate) fn eligible_codex_launch(options: &DriverStartOptions) -> bool {
+    !options.ephemeral && launch_payload(ProviderKind::Codex, options, None).is_ok()
 }
 
 /// Match the strict, independently versioned adapter schemas. Unsupported
@@ -557,11 +700,12 @@ fn launch_payload(
         "stable runtime MCP routing is not qualified"
     );
     anyhow::ensure!(
-        options
-            .subagents
-            .as_ref()
-            .is_none_or(|spec| spec.agents.is_empty())
-            && options.agent_preset.is_none(),
+        options.agent_preset.is_none()
+            && (provider == ProviderKind::Codex
+                || options
+                    .subagents
+                    .as_ref()
+                    .is_none_or(|spec| spec.agents.is_empty())),
         "stable runtime provider presets are not supported"
     );
     anyhow::ensure!(
@@ -580,16 +724,27 @@ fn launch_payload(
             };
             let mut payload = json!({"binary": options.binary, "cwd": options.cwd,
                 "approvalPolicy": approval, "sandbox": sandbox});
+            let mut instructions = Vec::new();
             if let Some(prepared) = agent {
                 payload["agent"] = serde_json::to_value(&prepared.ingress)?;
-                // `thread/start`'s developer instructions are this
-                // provider's announcement channel for the CLI surface.
                 if let Some(env) = &options.agent {
-                    payload["developerInstructions"] = json!(crate::agent::surface_instruction(
+                    instructions.push(crate::agent::surface_instruction(
                         "goddard-agent",
-                        &env.scope()
+                        &env.scope(),
                     ));
                 }
+            }
+            // Codex uses advisory developer instructions for subagents,
+            // just as it does in the in-process driver.
+            if let Some(hint) = options
+                .subagents
+                .as_ref()
+                .and_then(crate::subagents::codex_hint)
+            {
+                instructions.push(hint);
+            }
+            if !instructions.is_empty() {
+                payload["developerInstructions"] = json!(instructions.join("\n\n"));
             }
             Ok(payload)
         }
@@ -630,6 +785,63 @@ fn inventory_config_revision(inventory: &Inventory, sref: &SessionRef) -> u64 {
                 .max(inv.effective.as_ref().map_or(0, |config| config.revision))
         })
         .unwrap_or(0)
+}
+
+fn configuration_matches(
+    effective: &waku_runtime::contract::RequestedConfig,
+    target: &waku_runtime::contract::RequestedConfig,
+) -> bool {
+    target
+        .provider
+        .as_ref()
+        .is_none_or(|provider| effective.provider.as_ref() == Some(provider))
+        && target
+            .model
+            .as_ref()
+            .is_none_or(|model| effective.model.as_ref() == Some(model))
+        && target
+            .effort
+            .as_ref()
+            .is_none_or(|effort| effective.effort.as_ref() == Some(effort))
+}
+
+fn configuration_requires_reset(
+    previous: &waku_runtime::contract::RequestedConfig,
+    target: &waku_runtime::contract::RequestedConfig,
+) -> bool {
+    (previous.model.is_some() && target.model.is_none())
+        || (previous.effort.is_some() && target.effort.is_none())
+}
+
+impl LinkShared {
+    fn wait_for_configuration(
+        &self,
+        expected: u64,
+        target: &waku_runtime::contract::RequestedConfig,
+        cancelled: &dyn Fn() -> bool,
+    ) -> bool {
+        let deadline = std::time::Instant::now() + CONFIGURATION_TIMEOUT;
+        let mut confirmed = self.applied_configuration.lock().unwrap();
+        loop {
+            if self.stop.load(Ordering::Acquire) || cancelled() {
+                return false;
+            }
+            if let Some(effective) = confirmed.as_ref()
+                && effective.revision >= expected
+            {
+                return configuration_matches(&effective.config, target);
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (next, _) = self
+                .configuration_changed
+                .wait_timeout(confirmed, remaining)
+                .unwrap();
+            confirmed = next;
+        }
+    }
 }
 
 /// The descriptor file inside the session's private agent directory. Its
@@ -948,7 +1160,11 @@ fn reanchor_task_claims(backend: &WakuBackend, task: Uuid, owner_pid: u32) -> Ve
     };
     let mut anchored = Vec::new();
     for reservation in status.reservations {
-        if reservation.task != task || reservation.cancelled || reservation.released {
+        if reservation.task != task
+            || reservation.cancelled
+            || reservation.released
+            || reservation.turn_id.is_some()
+        {
             continue;
         }
         if reservation.owner_pid == Some(owner_pid) {
@@ -1187,7 +1403,10 @@ impl LinkShared {
         command_id: Uuid,
         action: CanonicalAction,
     ) -> Option<waku_runtime::contract::CommandReceipt> {
-        let mut client = self.client.lock().unwrap();
+        if self.stop.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut client = self.controller.client.lock().unwrap();
         match execute_safe(&mut client, &self.envelope(command_id, action)) {
             Ok(receipt) => {
                 match &receipt.disposition {
@@ -1216,8 +1435,11 @@ impl LinkShared {
     /// epoch-fenced `PermitDispatch`. A rejection or an unconfirmed answer
     /// is reported rather than treated as permission.
     fn permit_dispatch(&self) -> bool {
+        if self.stop.load(Ordering::Acquire) {
+            return false;
+        }
         let permission = {
-            let mut client = self.client.lock().unwrap();
+            let mut client = self.controller.client.lock().unwrap();
             execute_safe(
                 &mut client,
                 &self.envelope(Uuid::new_v4(), CanonicalAction::PermitDispatch),
@@ -1290,6 +1512,7 @@ impl LinkShared {
 
     /// The forwarder consumed this link's applied marker: every host event
     /// through `sequence` is durably applied — record the receipt, then ack.
+    #[cfg(test)]
     fn note_applied(&self, cursor: &RuntimeEventCursor) {
         if cursor.epoch != self.marker_epoch || cursor.runtime_id != self.runtime_id {
             return;
@@ -1310,7 +1533,7 @@ impl LinkShared {
                 return;
             }
         }
-        let mut client = self.client.lock().unwrap();
+        let mut client = self.controller.client.lock().unwrap();
         let _ = client.acknowledge(
             self.epoch,
             EventCursor {
@@ -1390,19 +1613,25 @@ impl LinkShared {
 
 /// The event pump: replay from the durable cursor, translate, interleave
 /// the applied marker the forwarder acks through `note_applied`.
-fn spawn_pump(shared: &Arc<LinkShared>) {
+fn spawn_pump(shared: &Arc<LinkShared>, requests: ReconciledRequests) {
     let worker = shared.clone();
     let thread = std::thread::Builder::new()
         .name("goddard-stable-pump".into())
-        .spawn(move || pump_loop(worker))
+        .spawn(move || pump_loop(worker, requests))
         .expect("stable runtime pump spawns");
     shared.threads.lock().unwrap().push(thread);
 }
 
-fn pump_loop(shared: Arc<LinkShared>) {
+fn pump_loop(shared: Arc<LinkShared>, mut requests: ReconciledRequests) {
     let mut cursor = shared.cursor();
     let mut native = crate::driver::NativeEventProjection::default();
-    if let Ok(inventory) = shared.client.lock().unwrap().reconcile(shared.epoch) {
+    if let Ok(inventory) = shared
+        .controller
+        .client
+        .lock()
+        .unwrap()
+        .reconcile(shared.epoch)
+    {
         if let Some(config) = inventory
             .sessions
             .iter()
@@ -1419,25 +1648,55 @@ fn pump_loop(shared: Arc<LinkShared>) {
             );
         }
     }
-    let mut conn: Option<RuntimeClient> = None;
+    for env in std::mem::take(&mut requests.restore) {
+        if let Some(event) = project_request(&shared, &native, &env)
+            && shared.sender.send(event).is_err()
+        {
+            return;
+        }
+    }
     while !shared.stop.load(Ordering::Acquire) {
-        if conn.is_none() {
-            conn = RuntimeClient::controller(
-                &shared.root,
-                &shared.credential,
-                &ClientHello::current(),
-            )
-            .ok()
-            .map(|(client, _)| client);
-            if conn.is_none() {
+        let controller = &shared.controller;
+        // A lone task can long-poll. When sharing the socket, fetch one
+        // page without waiting so an idle task never stalls its neighbors.
+        let wait_ms = if controller.routes.lock().unwrap().len() <= 1 {
+            POLL_WAIT_MS
+        } else {
+            0
+        };
+        let page = {
+            let mut replay = controller.replay.lock().unwrap();
+            if shared.stop.load(Ordering::Acquire) {
+                return;
+            }
+            if replay.is_none() {
+                *replay = RuntimeClient::controller(
+                    &controller.root,
+                    &controller.credential,
+                    &ClientHello::current(),
+                )
+                .ok()
+                .filter(|(_, hello)| hello.runtime_instance == controller.instance)
+                .map(|(client, _)| client);
+            }
+            let Some(client) = replay.as_mut() else {
+                drop(replay);
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
+            };
+            let page = client.events(shared.epoch, cursor, wait_ms);
+            if matches!(page, Err(ClientError::Io(_))) {
+                *replay = None;
             }
+            page
+        };
+        if shared.stop.load(Ordering::Acquire) {
+            return;
         }
-        let client = conn.as_mut().unwrap();
-        match client.events(shared.epoch, cursor, POLL_WAIT_MS) {
+        match page {
             Ok(page) => {
                 let mut last = None;
+                let mut projected = Vec::new();
                 for env in page.events {
                     if env.sequence <= shared_cursor_applied(&shared) {
                         continue;
@@ -1476,6 +1735,19 @@ fn pump_loop(shared: Arc<LinkShared>) {
                         } => {
                             let mut current = shared.config_revision.lock().unwrap();
                             *current = (*current).max(*revision);
+                            let mut confirmed = shared.applied_configuration.lock().unwrap();
+                            if confirmed
+                                .as_ref()
+                                .is_none_or(|value| value.revision <= *revision)
+                            {
+                                *confirmed = Some(EffectiveConfig {
+                                    revision: *revision,
+                                    boundary: *boundary,
+                                    config: effective.clone(),
+                                });
+                                shared.configuration_changed.notify_all();
+                            }
+                            drop(confirmed);
                             native.set_codex_thread(
                                 effective
                                     .options
@@ -1490,61 +1762,29 @@ fn pump_loop(shared: Arc<LinkShared>) {
                             // revision ride along so every consumer can
                             // reject a stale or foreign-generation
                             // redelivery.
-                            if shared
-                                .sender
-                                .send(DriverEvent::ConfigActivated {
-                                    generation: env.generation,
-                                    revision: *revision,
-                                    boundary: activation_boundary(*boundary),
-                                    provider: effective.provider.clone(),
-                                    model: effective.model.clone(),
-                                    reasoning_effort: effective.effort.clone(),
-                                })
-                                .is_err()
-                            {
-                                return;
-                            }
-                        }
-                        ProviderEvent::RequestOpened {
-                            request_id,
-                            subject,
-                            class,
-                            ..
-                        } => {
-                            if *class == RequestClass::Input
-                                && shared.provider == ProviderKind::Devin
-                            {
-                                if let Some(schema) = subject.get("requestedSchema") {
-                                    shared
-                                        .input_schemas
-                                        .lock()
-                                        .unwrap()
-                                        .insert(request_id.clone(), schema.clone());
-                                }
-                            }
-                            let event = native.request(shared.provider, request_id, subject).or_else(|| {
-                                if *class == RequestClass::Tool {
-                                    Some(DriverEvent::Error("provider tool is waiting for the unqualified product bridge".into()))
-                                } else { translate(&env) }
+                            projected.push(DriverEvent::ConfigActivated {
+                                generation: env.generation,
+                                revision: *revision,
+                                boundary: activation_boundary(*boundary),
+                                provider: effective.provider.clone(),
+                                model: effective.model.clone(),
+                                reasoning_effort: effective.effort.clone(),
                             });
-                            if let Some(event) = event {
-                                if shared.sender.send(event).is_err() {
-                                    return;
-                                }
+                        }
+                        ProviderEvent::RequestOpened { request_id, .. } => {
+                            if (env.sequence > requests.through
+                                || requests.unanswered.contains(request_id))
+                                && let Some(event) = project_request(&shared, &native, &env)
+                            {
+                                projected.push(event);
                             }
                         }
                         ProviderEvent::TurnDelta { delta, .. } if !delta.is_string() => {
-                            for event in native.project(shared.provider, delta) {
-                                if shared.sender.send(event).is_err() {
-                                    return;
-                                }
-                            }
+                            projected.extend(native.project(shared.provider, delta));
                         }
                         _ => {
                             if let Some(event) = translate(&env) {
-                                if shared.sender.send(event).is_err() {
-                                    return;
-                                }
+                                projected.push(event);
                             }
                         }
                     }
@@ -1552,18 +1792,28 @@ fn pump_loop(shared: Arc<LinkShared>) {
                 }
                 if let Some(sequence) = last {
                     cursor.applied = sequence;
-                    // The marker rides the same ordered channel — when the
-                    // forwarder consumes it, every earlier event is durable.
-                    let _ = shared.sender.send(DriverEvent::RuntimeEventCursorAdvanced(
-                        RuntimeEventCursor {
-                            runtime_id: shared.runtime_id,
-                            epoch: shared.marker_epoch,
-                            sequence,
-                        },
-                    ));
+                    if shared
+                        .sender
+                        .send(DriverEvent::RuntimeEventBatch {
+                            cursor: RuntimeEventCursor {
+                                runtime_id: shared.runtime_id,
+                                epoch: shared.marker_epoch,
+                                sequence,
+                            },
+                            events: projected,
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                // Bound both shared polling and transcript checkpoints to
+                // the streaming cadence, outside the replay lock.
+                if last.is_some() || wait_ms == 0 {
+                    std::thread::sleep(Duration::from_millis(120));
                 }
             }
-            Err(ClientError::Io(_)) => conn = None,
+            Err(ClientError::Io(_)) => continue,
             Err(ClientError::Host(waku_runtime::contract::HostError::StaleEpoch { .. })) => {
                 // A newer controller owns this host — the stale link is
                 // replaced, not erroring the session.
@@ -1587,6 +1837,87 @@ fn pump_loop(shared: Arc<LinkShared>) {
     }
 }
 
+/// Reuse the live native projection on attachment, including the schema
+/// needed to encode a later answer on the original provider connection.
+fn project_request(
+    shared: &LinkShared,
+    native: &crate::driver::NativeEventProjection,
+    env: &EventEnvelope,
+) -> Option<DriverEvent> {
+    let ProviderEvent::RequestOpened {
+        request_id,
+        class,
+        subject,
+        ..
+    } = &env.event
+    else {
+        return None;
+    };
+    let readonly_agent = *class == RequestClass::Approval
+        && match shared.provider {
+            ProviderKind::Codex => {
+                subject.get("method").and_then(Value::as_str)
+                    == Some("item/commandExecution/requestApproval")
+                    && subject
+                        .get("params")
+                        .is_some_and(waku_drivers::agent_readonly::readonly_agent_input)
+            }
+            ProviderKind::Devin => {
+                subject.pointer("/toolCall/kind").and_then(Value::as_str) == Some("execute")
+                    && subject
+                        .pointer("/toolCall/rawInput")
+                        .is_some_and(waku_drivers::agent_readonly::readonly_agent_input)
+            }
+            _ => false,
+        };
+    if readonly_agent {
+        let resolution = match shared.provider {
+            ProviderKind::Codex => Some(json!({"decision": "accept"})),
+            _ => subject
+                .get("options")
+                .and_then(Value::as_array)
+                .and_then(|options| {
+                    options.iter().find(|option| {
+                        option.get("kind").and_then(Value::as_str) == Some("allow_once")
+                    })
+                })
+                .and_then(|option| option.get("optionId"))
+                .map(|id| json!({"optionId": id})),
+        };
+        if let Some(resolution) = resolution {
+            shared.command(
+                Uuid::new_v4(),
+                CanonicalAction::ResolveRequest {
+                    request_id: request_id.clone(),
+                    resolution,
+                },
+            );
+            return None;
+        }
+    }
+    if *class == RequestClass::Input
+        && shared.provider == ProviderKind::Devin
+        && let Some(schema) = subject.get("requestedSchema")
+    {
+        shared
+            .input_schemas
+            .lock()
+            .unwrap()
+            .insert(request_id.clone(), schema.clone());
+    }
+    native
+        .request(shared.provider, request_id, subject)
+        .or_else(|| {
+            if *class == RequestClass::Tool {
+                Some(DriverEvent::Error(
+                    "provider tool is waiting for the unqualified product bridge".into(),
+                ))
+            } else {
+                translate(env)
+            }
+        })
+}
+
 fn shared_cursor_applied(shared: &Arc<LinkShared>) -> u64 {
     shared
         .store
@@ -1597,53 +1928,51 @@ fn shared_cursor_applied(shared: &Arc<LinkShared>) -> u64 {
         .unwrap_or(0)
 }
 
-/// The service pump: drains forwarded agent requests under this epoch and
-/// reports each outcome once — deduped by receipt so re-drained requests
-/// never re-execute.
-fn spawn_service(shared: &Arc<LinkShared>) {
-    let worker = shared.clone();
-    let thread = std::thread::Builder::new()
-        .name("goddard-stable-service".into())
-        .spawn(move || service_loop(worker))
-        .expect("stable runtime service spawns");
-    shared.threads.lock().unwrap().push(thread);
-}
-
-fn service_loop(shared: Arc<LinkShared>) {
-    let mut conn: Option<RuntimeClient> = None;
-    while !shared.stop.load(Ordering::Acquire) {
+/// One worker drains all requests for the epoch. It never owns a task,
+/// and it releases the lease between polls so backend teardown can end it.
+fn service_loop(owner: Weak<ControllerLease>, initial: RuntimeClient) {
+    let mut conn = Some(initial);
+    while let Some(controller) = owner.upgrade() {
+        // Draining marks requests forwarded. Leave them pending while
+        // this daemon has no attached task that could execute them.
+        let idle = {
+            let mut routes = controller.routes.lock().unwrap();
+            routes.retain(|_, link| {
+                link.upgrade()
+                    .is_some_and(|link| !link.stop.load(Ordering::Acquire))
+            });
+            routes.is_empty()
+        };
+        if idle {
+            std::thread::sleep(Duration::from_millis(POLL_WAIT_MS));
+            continue;
+        }
+        let epoch = controller.grant.epoch;
         if conn.is_none() {
             conn = RuntimeClient::service(
-                &shared.root,
-                &shared.credential,
-                shared.epoch,
+                &controller.root,
+                &controller.credential,
+                epoch,
                 &ClientHello::current(),
             )
             .ok()
+            .filter(|(_, hello)| hello.runtime_instance == controller.instance)
             .map(|(client, _)| client);
-            if conn.is_none() {
-                std::thread::sleep(Duration::from_millis(100));
-                continue;
-            }
         }
-        let client = conn.as_mut().unwrap();
-        match client.service_drain(shared.epoch, POLL_WAIT_MS) {
+        let Some(client) = conn.as_mut() else {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        match client.service_drain(epoch, POLL_WAIT_MS) {
             Ok(requests) => {
+                let mut unrouted = false;
                 for request in requests {
-                    let _service_guard = shared.controller.service_gate.lock().unwrap();
-                    // A second connection can already have drained this request.
-                    // Verify current control before starting any new execution.
-                    if shared
-                        .client
-                        .lock()
-                        .unwrap()
-                        .reconcile(shared.epoch)
-                        .is_err()
-                    {
+                    // An earlier request may have taken long enough for a
+                    // successor to take control. Check before each effect.
+                    if controller.client.lock().unwrap().reconcile(epoch).is_err() {
                         return;
                     }
-                    let target = shared
-                        .controller
+                    let target = controller
                         .routes
                         .lock()
                         .unwrap()
@@ -1652,33 +1981,113 @@ fn service_loop(shared: Arc<LinkShared>) {
                     let Some(target) = target.filter(|target| {
                         target.sref == request.session && !target.stop.load(Ordering::Acquire)
                     }) else {
-                        // A survivor not yet attached must wait, not execute as
-                        // an unrelated task or be marked failed.
+                        // Leave this survivor's request pending until it attaches.
+                        unrouted = true;
                         continue;
                     };
                     let outcome = target.serve_request(&request);
-                    if let Err(error) =
-                        client.service_result(shared.epoch, request.request_id, outcome)
-                    {
-                        // The receipt is durable — the next drain answers
-                        // from it rather than re-executing.
+                    if let Err(error) = client.service_result(epoch, request.request_id, outcome) {
                         eprintln!("goddard-daemon: could not report an ingress outcome: {error}");
                     }
                 }
+                if unrouted {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
             }
             Err(ClientError::Io(_)) => conn = None,
-            Err(ClientError::Host(waku_runtime::contract::HostError::StaleEpoch { .. })) => {
-                return;
-            }
             Err(_) => return,
         }
     }
 }
 
 impl StableLink {
-    /// The forwarder's callback on this link's applied marker: every host
-    /// event through `cursor.sequence` is durably applied — record the
-    /// receipt, then acknowledge.
+    /// Wake only the confirmation waiter; host cancellation stays ordered.
+    pub(crate) fn wake_configuration_wait(&self) {
+        let _confirmed = self.shared.applied_configuration.lock().unwrap();
+        self.shared.configuration_changed.notify_all();
+    }
+
+    pub(crate) fn initial_configuration_confirmed(&self) -> bool {
+        self.initial_configuration_confirmed
+    }
+    pub(crate) fn require_available(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.shared.stop.load(Ordering::Acquire),
+            "stable-runtime event application is stopped; reattach to check the saved checkpoint"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn begin_checkpoint(
+        &self,
+        cursor: &RuntimeEventCursor,
+    ) -> anyhow::Result<StableLinkRow> {
+        let row = self.checkpoint_owner(cursor)?;
+        Ok(self.shared.store.stable_link_begin(&row)?)
+    }
+
+    pub(crate) fn checkpoint_owner(
+        &self,
+        cursor: &RuntimeEventCursor,
+    ) -> anyhow::Result<StableLinkRow> {
+        anyhow::ensure!(
+            !self.shared.stop.load(Ordering::Acquire)
+                && cursor.epoch == self.shared.marker_epoch
+                && cursor.runtime_id == self.shared.runtime_id,
+            "stable-runtime checkpoint belongs to another attachment"
+        );
+        let row = self
+            .shared
+            .store
+            .stable_link(self.shared.task_id)?
+            .ok_or_else(|| anyhow!("stable-runtime link is missing"))?;
+        anyhow::ensure!(
+            row.namespace == STABLE_NAMESPACE
+                && row.runtime_instance == self.shared.instance
+                && row.runtime_session_id == self.shared.sref.session_id
+                && row.generation == self.shared.sref.generation
+                && cursor.sequence > row.applied_seq,
+            "stable-runtime checkpoint owner or cursor changed"
+        );
+        anyhow::ensure!(
+            row.status == "live",
+            "stable-runtime link needs reconciliation"
+        );
+        Ok(row)
+    }
+
+    pub(crate) fn finish_checkpoint(
+        &self,
+        applying: &StableLinkRow,
+        cursor: &RuntimeEventCursor,
+        state: &mut PersistedState,
+    ) -> anyhow::Result<()> {
+        self.shared
+            .store
+            .save_stable_checkpoint(state, applying, cursor.sequence)?;
+        self.acknowledge_checkpoint(cursor);
+        Ok(())
+    }
+
+    pub(crate) fn acknowledge_checkpoint(&self, cursor: &RuntimeEventCursor) {
+        // A lost ACK is safe: reattachment repeats it from the durable cursor.
+        let _ = self.shared.controller.client.lock().unwrap().acknowledge(
+            self.shared.epoch,
+            EventCursor {
+                session_id: self.shared.sref.session_id,
+                generation: self.shared.sref.generation,
+                applied: cursor.sequence,
+            },
+        );
+    }
+
+    /// Detach on projection failure while preserving the provider and its log.
+    pub(crate) fn fail_checkpoint(&self) {
+        self.shared.stop.store(true, Ordering::Release);
+    }
+
+    // Raw transport tests stand in for the forwarder's durable application.
+    #[cfg(test)]
     pub(crate) fn note_applied(&self, cursor: &RuntimeEventCursor) {
         self.shared.note_applied(cursor);
     }
@@ -1704,11 +2113,11 @@ impl StableLink {
         &self,
         ttl_ms: u64,
     ) -> Result<waku_runtime::contract::SessionGrant, ClientError> {
-        self.shared
-            .client
-            .lock()
-            .unwrap()
-            .issue_grant(self.shared.epoch, self.shared.sref, ttl_ms)
+        self.shared.controller.client.lock().unwrap().issue_grant(
+            self.shared.epoch,
+            self.shared.sref,
+            ttl_ms,
+        )
     }
 
     #[cfg(test)]
@@ -1746,6 +2155,7 @@ impl DriverControl for StableLink {
 
     fn steer(&self, prompt: String) {
         let _ = self.shared.sender.send(DriverEvent::SteerRejected {
+            submission_id: None,
             message: prompt,
             reason: "the stable runtime adapter cannot steer an executing turn".into(),
             reason_i18n: None,
@@ -1877,48 +2287,100 @@ impl DriverControl for StableLink {
     }
 
     fn apply_options(&self, options: crate::driver::SessionOptions) -> bool {
-        if options.mode != self.shared.mode
+        self.apply_options_with_cancellation(options, &|| false)
+    }
+
+    fn apply_options_with_cancellation(
+        &self,
+        options: crate::driver::SessionOptions,
+        cancelled: &dyn Fn() -> bool,
+    ) -> bool {
+        if cancelled()
+            || self.shared.stop.load(Ordering::Acquire)
+            || options.mode != self.shared.mode
             || options.service_tier.is_some()
             || options.context_window.is_some()
         {
             return false;
         }
         let mut revision = self.shared.config_revision.lock().unwrap();
+        let target = waku_runtime::contract::RequestedConfig {
+            provider: Some(self.shared.provider.id().into()),
+            model: options.model,
+            effort: options.reasoning_effort,
+            options: Value::Null,
+        };
+        let mut client = self.shared.controller.client.lock().unwrap();
+        let Ok(inventory) = client.reconcile(self.shared.epoch) else {
+            return false;
+        };
+        let Some(session) = inventory
+            .sessions
+            .iter()
+            .find(|session| session.session == self.shared.sref)
+        else {
+            return false;
+        };
+        if session.status != SessionStatus::Live {
+            return false;
+        }
+        // Missing fields leave native settings unchanged. They cannot reset an
+        // explicit choice to provider defaults on a surviving attachment.
+        if configuration_requires_reset(&session.requested, &target) {
+            return false;
+        }
+        *revision = (*revision).max(inventory_config_revision(&inventory, &self.shared.sref));
+        if let Some(effective) = &session.effective
+            && effective.revision >= session.requested_revision
+            && configuration_matches(&effective.config, &target)
+        {
+            return true;
+        }
+        // Devin confirms through ConfigActivated. A reattach must wait for
+        // an already queued selection instead of issuing a conflicting write.
+        if self.shared.provider == ProviderKind::Devin
+            && session.requested_revision
+                > session.effective.as_ref().map_or(0, |value| value.revision)
+            && configuration_matches(&session.requested, &target)
+        {
+            let expected = session.requested_revision;
+            drop(client);
+            drop(revision);
+            return self
+                .shared
+                .wait_for_configuration(expected, &target, cancelled);
+        }
         let Some(next) = revision.checked_add(1) else {
             return false;
         };
         let action = CanonicalAction::Reconfigure {
             revision: next,
-            target: waku_runtime::contract::RequestedConfig {
-                provider: Some(self.shared.provider.id().into()),
-                model: options.model.clone(),
-                effort: options.reasoning_effort.clone(),
-                options: Value::Null,
-            },
+            target: target.clone(),
         };
-        let mut client = self.shared.client.lock().unwrap();
-        let applied = execute_safe(&mut client, &self.shared.envelope(Uuid::new_v4(), action))
-            .map(|receipt| {
-                matches!(
-                    receipt.disposition,
-                    waku_runtime::contract::CommandDisposition::ProviderAccepted
-                        | waku_runtime::contract::CommandDisposition::Terminal {
-                            outcome: waku_runtime::contract::TerminalOutcome::Completed,
-                            ..
-                        }
-                )
-            })
-            .unwrap_or(false);
-        if applied {
-            *revision = next;
+        let receipt = execute_safe(&mut client, &self.shared.envelope(Uuid::new_v4(), action));
+        // Never reuse a requested revision, including uncertain dispatch.
+        *revision = next;
+        drop(client);
+        drop(revision);
+        match receipt.map(|receipt| receipt.disposition) {
+            Ok(
+                waku_runtime::contract::CommandDisposition::ProviderAccepted
+                | waku_runtime::contract::CommandDisposition::Terminal {
+                    outcome: waku_runtime::contract::TerminalOutcome::Completed,
+                    ..
+                },
+            ) => true,
+            Ok(waku_runtime::contract::CommandDisposition::Uncertain { .. }) => {
+                self.shared.wait_for_configuration(next, &target, cancelled)
+            }
+            _ => false,
         }
-        applied
     }
 
     /// Fence the host generation and forget only its confirmed stopped
     /// attachment. Resource claims require separate workload reconciliation.
     fn delete_provider_session(&self) {
-        let mut client = self.shared.client.lock().unwrap();
+        let mut client = self.shared.controller.client.lock().unwrap();
         let receipt = execute_safe(
             &mut client,
             &self
@@ -1965,6 +2427,10 @@ impl DriverControl for StableLink {
 fn link_error(error: ClientError) -> anyhow::Error {
     anyhow!("{error}")
 }
+
+#[cfg(test)]
+#[path = "confirmation_test_fixture.rs"]
+pub(crate) mod confirmation_test_fixture;
 
 #[cfg(test)]
 mod tests {
@@ -2061,6 +2527,30 @@ mod tests {
         }
     }
 
+    // Transport-only tests inspect projections individually; the real daemon
+    // tests below exercise the batch/checkpoint protocol through the forwarder.
+    fn link_test_event_channel() -> (DriverEventSender, crossbeam_channel::Receiver<DriverEvent>) {
+        let (sender, incoming) = crate::driver::test_event_channel();
+        let (outgoing, receiver) = crossbeam_channel::unbounded();
+        std::thread::spawn(move || {
+            while let Ok(event) = incoming.recv() {
+                let batch = match event {
+                    DriverEvent::RuntimeEventBatch { cursor, mut events } => {
+                        events.push(DriverEvent::RuntimeEventCursorAdvanced(cursor));
+                        events
+                    }
+                    event => vec![event],
+                };
+                for event in batch {
+                    if outgoing.send(event).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        (sender, receiver)
+    }
+
     fn link(
         rig: &Rig,
         runtime_id: Uuid,
@@ -2084,7 +2574,7 @@ mod tests {
         StableLink,
         crossbeam_channel::Receiver<DriverEvent>,
     ) {
-        let (sender, rx) = crate::driver::test_event_channel();
+        let (sender, rx) = link_test_event_channel();
         let (handle, link) = start_link(
             &rig.backend,
             rig.backend.task_store(),
@@ -2130,6 +2620,30 @@ mod tests {
             }
         }
         events
+    }
+
+    /// Apply through an explicit host sequence, using the ordered marker
+    /// as the barrier instead of timing the event pump.
+    fn apply_through(
+        link: &StableLink,
+        rx: &crossbeam_channel::Receiver<DriverEvent>,
+        through: u64,
+    ) -> Vec<DriverEvent> {
+        let mut events = Vec::new();
+        loop {
+            match rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("apply marker arrives")
+            {
+                DriverEvent::RuntimeEventCursorAdvanced(cursor) => {
+                    link.note_applied(&cursor);
+                    if cursor.sequence >= through {
+                        return events;
+                    }
+                }
+                event => events.push(event),
+            }
+        }
     }
 
     /// A controller client for the host, independent of any link.
@@ -2234,12 +2748,152 @@ mod tests {
         assert_eq!(row.runtime_session_id, first_attempt);
     }
 
+    #[test]
+    fn stable_reattachment_cannot_relabel_a_live_full_access_owner_as_supervised() {
+        let rig = rig(&["codex"]);
+        let mut initial = options();
+        initial.mode = crate::model::RuntimeMode::FullAccess;
+        let (handle, stable, _rx) =
+            link_for(&rig, ProviderKind::Codex, Uuid::new_v4(), None, initial);
+        let original = stable.sref();
+        let actual = rig
+            .factory
+            .for_session(original.session_id)
+            .unwrap()
+            .launch();
+        assert_eq!(actual["approvalPolicy"], "never");
+        assert_eq!(actual["sandbox"], "danger-full-access");
+        drop(handle);
+        drop(stable);
+
+        let mut supervised = options();
+        supervised.mode = crate::model::RuntimeMode::Ask;
+        let (sender, _rx) = link_test_event_channel();
+        let result = start_link(
+            &rig.backend,
+            rig.backend.task_store(),
+            rig.session_id,
+            Uuid::new_v4(),
+            ProviderKind::Codex,
+            &supervised,
+            sender,
+            &rig.runtime_root,
+            None,
+        );
+        let safe = match result {
+            Err(_) => true,
+            Ok((handle, replacement)) => {
+                let current = rig
+                    .factory
+                    .for_session(replacement.sref().session_id)
+                    .unwrap()
+                    .launch();
+                let guarded = handle
+                    .prepare_prompt_options(crate::driver::SessionOptions {
+                        mode: crate::model::RuntimeMode::Ask,
+                        model: None,
+                        reasoning_effort: None,
+                        service_tier: None,
+                        context_window: None,
+                    })
+                    .is_ok();
+                eprintln!(
+                    "reattached requested=Ask actual_policy={} actual_sandbox={} configured_prompt_allowed={guarded}",
+                    current["approvalPolicy"], current["sandbox"]
+                );
+                replacement.sref() != original
+                    && current["approvalPolicy"] == "untrusted"
+                    && current["sandbox"] == "read-only"
+            }
+        };
+        assert!(
+            safe,
+            "a live owner retained Full access while the replacement claimed supervised permissions"
+        );
+    }
+
+    #[test]
+    fn stable_configuration_waits_for_activation_and_reattachment_uses_confirmed_values() {
+        use waku_runtime::contract::{ActivationBoundary, RequestedConfig};
+        let rig = rig(&["codex"]);
+        let (handle, stable, _rx) = link(&rig, Uuid::new_v4(), None);
+        let adapter = rig.factory.for_session(stable.sref().session_id).unwrap();
+        let selected = crate::driver::SessionOptions {
+            mode: options().mode,
+            model: Some("selected-model".into()),
+            reasoning_effort: Some("high".into()),
+            service_tier: None,
+            context_window: None,
+        };
+        adapter.script_dispatch(waku_runtime::adapter::DispatchOutcome::Unknown {
+            detail: "settings queued; provider activation is pending".into(),
+        });
+        let (completed, completion) = crossbeam_channel::bounded(1);
+        let worker = {
+            let handle = handle.clone();
+            let selected = selected.clone();
+            std::thread::spawn(move || {
+                let prepared = handle.prepare_prompt_options(selected);
+                let applied = prepared.is_ok();
+                drop(prepared);
+                let _ = completed.send(applied);
+            })
+        };
+        wait_until(|| {
+            adapter
+                .dispatched()
+                .iter()
+                .any(|action| matches!(action, CanonicalAction::Reconfigure { .. }))
+        });
+        let premature = completion.recv_timeout(Duration::from_millis(50)).ok();
+        adapter.emit(ProviderEvent::ConfigActivated {
+            revision: 1,
+            boundary: ActivationBoundary::Immediate,
+            effective: RequestedConfig {
+                provider: Some("codex".into()),
+                model: selected.model.clone(),
+                effort: selected.reasoning_effort.clone(),
+                options: Value::Null,
+            },
+        });
+        let applied =
+            premature.unwrap_or_else(|| completion.recv_timeout(Duration::from_secs(5)).unwrap());
+        worker.join().unwrap();
+        // Joining/releasing precedes assertions so a regression leaves no
+        // blocked native worker behind.
+        assert!(
+            premature.is_none(),
+            "configuration completed before provider activation: {premature:?}"
+        );
+        assert!(applied, "confirmed settings were refused");
+
+        drop(handle);
+        drop(stable);
+        let (replacement, replacement_link, _rx) = link(&rig, Uuid::new_v4(), None);
+        let adapter = rig
+            .factory
+            .for_session(replacement_link.sref().session_id)
+            .unwrap();
+        let before = adapter.dispatched().len();
+        // This would refuse a redundant reconfigure; a reattached handle
+        // must validate against the host's confirmed inventory instead.
+        adapter.script_dispatch(waku_runtime::adapter::DispatchOutcome::Unknown {
+            detail: "redundant update would require another activation".into(),
+        });
+        assert!(replacement.prepare_prompt_options(selected).is_ok());
+        assert_eq!(
+            adapter.dispatched().len(),
+            before,
+            "reattachment retuned already-confirmed settings"
+        );
+    }
+
     /// A second attachment replays only what the first never applied —
     /// the durable cursor fences already-seen sequences.
     #[test]
     fn stable_link_replays_only_unapplied_events() {
         let rig = rig(&["codex"]);
-        let (_h1, link1, rx1) = link(&rig, Uuid::new_v4(), None);
+        let (old_handle, link1, rx1) = link(&rig, Uuid::new_v4(), None);
         let sref = link1.sref();
         let driver = rig.factory.for_session(sref.session_id).unwrap();
         driver.emit(ProviderEvent::SessionLive);
@@ -2253,9 +2907,12 @@ mod tests {
             }
         };
         link1.note_applied(&marker);
+        // Leave the old driver alive across the route handoff. Its worker
+        // must stop even though dropping the link alone cannot stop it.
+        let old_stop = link1.shared.stop.clone();
         drop(link1);
 
-        // Two more events land while no daemon watches.
+        // Two more events land without another checkpoint.
         let turn = Uuid::new_v4();
         driver.emit(ProviderEvent::TurnStarted {
             turn_id: turn,
@@ -2268,6 +2925,15 @@ mod tests {
         drop(driver);
 
         let (_h2, _link2, rx2) = link(&rig, Uuid::new_v4(), None);
+        assert!(old_stop.load(Ordering::Acquire));
+        old_handle.prompt("obsolete".into());
+        assert!(
+            rig.factory
+                .for_session(sref.session_id)
+                .unwrap()
+                .dispatched()
+                .is_empty()
+        );
         // The replay page contains only the unapplied tail.
         let mut translated = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -2363,7 +3029,7 @@ mod tests {
     #[test]
     fn stable_link_fails_loudly_without_adapter() {
         let rig = rig(&[]);
-        let (sender, _rx) = crate::driver::test_event_channel();
+        let (sender, _rx) = link_test_event_channel();
         let result = start_link(
             &rig.backend,
             rig.backend.task_store(),
@@ -2376,6 +3042,14 @@ mod tests {
             None,
         );
         assert!(result.is_err(), "an unknown adapter must fail admission");
+        assert!(
+            rig.backend
+                .task_store()
+                .stable_link(rig.session_id)
+                .unwrap()
+                .is_none(),
+            "a definitive refusal must release the reservation"
+        );
     }
 
     /// A replaced controller's epoch can no longer command the host — the
@@ -2412,15 +3086,17 @@ mod tests {
         }
     }
 
-    /// The whole Stage-2C chain end to end: a cold `ensure_agent_runtime`
-    /// attaches through the host, the forwarder applies events and acks
-    /// durably, and a wholesale replacement daemon — a second backend over
-    /// the same `app.db` — attaches to the surviving session rather than
-    /// admitting again.
-    #[test]
-    fn daemon_replacement_reattaches_end_to_end() {
-        let runtime_root = temp_root("runtime");
+    fn daemon_test_rig() -> (RuntimeServer, FakeFactory, Arc<WakuBackend>, Uuid, PathBuf) {
+        daemon_test_rig_with_root(Some(temp_root("runtime")))
+    }
+
+    fn daemon_test_rig_with_root(
+        test_root: Option<PathBuf>,
+    ) -> (RuntimeServer, FakeFactory, Arc<WakuBackend>, Uuid, PathBuf) {
         let backend_root = temp_root("backend");
+        let runtime_root = test_root
+            .clone()
+            .unwrap_or_else(|| crate::stable_runtime::default_root(&backend_root));
         let factory = FakeFactory::new();
         let mut registry = AdapterRegistry::new();
         registry.register(
@@ -2438,7 +3114,7 @@ mod tests {
             Box::new(SystemClock),
         )
         .expect("host opens");
-        let _server = RuntimeServer::bind(host, &runtime_root, Duration::from_millis(5))
+        let server = RuntimeServer::bind(host, &runtime_root, Duration::from_millis(5))
             .expect("server binds");
 
         // The provider binary override keeps cold launches off the host's
@@ -2467,9 +3143,176 @@ mod tests {
         }
         let (mut backend, session_id) = crate::daemon::tests::surface_test_backend(&backend_root);
         backend.set_daemon_address("http://127.0.0.1:1".into());
-        backend.stable_test_root = Some(runtime_root.clone());
+        backend.stable_test_root = test_root;
         let backend = Arc::new(backend);
         backend.install_weak_self();
+        (server, factory, backend, session_id, backend_root)
+    }
+
+    #[test]
+    fn stable_experiment_toggles_new_admissions_without_stranding_the_owner() {
+        let (_server, factory, backend, task, root) = daemon_test_rig_with_root(None);
+        let events = crate::EventSink::detached();
+        let settings_path = root.join("settings.json");
+        let read = || {
+            crate::DaemonSettingsStore::open(settings_path.clone())
+                .unwrap()
+                .get()
+        };
+        assert!(!read().stable_runtime_experiment_enabled);
+        let toggle = |enabled| {
+            let mut settings = read();
+            settings.stable_runtime_experiment_enabled = enabled;
+            settings.subagents_enabled = true;
+            backend
+                .handle(
+                    Request {
+                        request_id: Uuid::new_v4(),
+                        session_id: Uuid::nil(),
+                        runtime_id: Uuid::nil(),
+                        command: Command::UpdateSettings { settings },
+                    },
+                    events.clone(),
+                    None,
+                )
+                .unwrap();
+            assert_eq!(read().stable_runtime_experiment_enabled, enabled);
+        };
+        toggle(true);
+        let (attempt, handle) = backend.ensure_agent_runtime(task, &events).unwrap();
+        let adapter = factory
+            .for_session(attempt)
+            .expect("settings select the host");
+        assert!(
+            adapter.launch()["developerInstructions"]
+                .as_str()
+                .unwrap()
+                .contains("spawn_agent")
+        );
+        toggle(false);
+        drop(handle);
+        drop(backend);
+
+        let next = WakuBackend::new(
+            crate::DaemonSettingsStore::open(settings_path).unwrap(),
+            StateStore::daemon(root.join("app.db")),
+        )
+        .unwrap();
+        next.set_daemon_address("http://127.0.0.1:1".into());
+        let next = Arc::new(next);
+        next.install_weak_self();
+        let (_, handle) = next.ensure_agent_runtime(task, &events).unwrap();
+        handle.prompt("still connected".into());
+        wait_until(|| adapter.dispatched().len() == 1);
+        assert_eq!(factory.adapters().len(), 1);
+        assert_eq!(
+            next.task_store()
+                .stable_link(task)
+                .unwrap()
+                .unwrap()
+                .runtime_session_id,
+            attempt
+        );
+    }
+
+    #[test]
+    fn stable_admission_requires_a_durable_reservation_before_spawn() {
+        let (_server, factory, backend, task, _) = daemon_test_rig();
+        let db = rusqlite::Connection::open(backend.task_store().path()).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_reservation BEFORE INSERT ON stable_runtime_links
+             BEGIN SELECT RAISE(ABORT, 'injected reservation failure'); END;",
+        )
+        .unwrap();
+        let events = crate::EventSink::detached();
+        assert!(backend.ensure_agent_runtime(task, &events).is_err());
+        assert!(factory.adapters().is_empty());
+        db.execute_batch("DROP TRIGGER fail_reservation").unwrap();
+        backend.ensure_agent_runtime(task, &events).unwrap();
+        assert_eq!(factory.adapters().len(), 1);
+    }
+
+    #[test]
+    fn stable_admission_survives_lost_confirmation_and_disabled_opt_in() {
+        let (_server, factory, backend, task, root) = daemon_test_rig();
+        let host = backend.stable_test_root.clone();
+        let db = rusqlite::Connection::open(backend.task_store().path()).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_confirmation BEFORE UPDATE ON stable_runtime_links
+             WHEN OLD.status = 'admitting' AND NEW.status = 'live'
+             BEGIN SELECT RAISE(ABORT, 'injected confirmation failure'); END;",
+        )
+        .unwrap();
+        let events = crate::EventSink::detached();
+        assert!(backend.ensure_agent_runtime(task, &events).is_err());
+        let pending = backend.task_store().stable_link(task).unwrap().unwrap();
+        assert_eq!(pending.status, "admitting");
+        assert!(factory.for_session(pending.runtime_session_id).is_some());
+        drop(backend);
+        db.execute_batch("DROP TRIGGER fail_confirmation").unwrap();
+
+        let reopen = |host| {
+            let mut next = WakuBackend::new(
+                crate::DaemonSettingsStore::open(root.join("settings.json")).unwrap(),
+                StateStore::daemon(root.join("app.db")),
+            )
+            .unwrap();
+            next.set_daemon_address("http://127.0.0.1:1".into());
+            next.stable_test_root = host;
+            let next = Arc::new(next);
+            next.install_weak_self();
+            next
+        };
+        let blocked = reopen(None);
+        let error = blocked
+            .ensure_agent_runtime(task, &events)
+            .err()
+            .expect("legacy launch blocked");
+        assert!(
+            error.to_string().contains("belongs to the stable runtime"),
+            "{error:#}"
+        );
+        drop(blocked);
+
+        let next = reopen(host);
+        let (attempt, _) = next.ensure_agent_runtime(task, &events).unwrap();
+        let live = next.task_store().stable_link(task).unwrap().unwrap();
+        assert_ne!(attempt, pending.runtime_session_id);
+        assert_eq!(live.runtime_session_id, pending.runtime_session_id);
+        assert_eq!(live.status, "live");
+        assert_eq!(factory.adapters().len(), 1);
+    }
+
+    #[test]
+    fn stable_admission_reuses_a_reservation_left_before_host_contact() {
+        let rig = rig(&["codex"]);
+        let instance = waku_runtime::ipc::Endpoint::load(&rig.runtime_root)
+            .unwrap()
+            .instance;
+        let reserved = Uuid::new_v4();
+        let store = rig.backend.task_store();
+        store
+            .reserve_stable_link(STABLE_NAMESPACE, rig.session_id, reserved, instance)
+            .unwrap();
+        assert!(
+            store
+                .reserve_stable_link(STABLE_NAMESPACE, rig.session_id, Uuid::new_v4(), instance)
+                .is_err()
+        );
+        let (_, attached, _rx) = link(&rig, Uuid::new_v4(), None);
+        assert_eq!(attached.sref().session_id, reserved);
+        assert_eq!(rig.factory.adapters().len(), 1);
+    }
+
+    /// The whole Stage-2C chain end to end: a cold `ensure_agent_runtime`
+    /// attaches through the host, the forwarder applies events and acks
+    /// durably, and a wholesale replacement daemon — a second backend over
+    /// the same `app.db` — attaches to the surviving session rather than
+    /// admitting again.
+    #[test]
+    fn daemon_replacement_reattaches_end_to_end() {
+        let (_server, factory, backend, session_id, backend_root) = daemon_test_rig();
+        let runtime_root = backend.stable_test_root.clone().unwrap();
         let events = crate::EventSink::detached();
 
         // First daemon: admit.
@@ -2483,27 +3326,66 @@ mod tests {
             .expect("link row");
         assert_eq!(row.runtime_session_id, attempt1);
 
-        // Provider events travel host → pump → forwarder → durable apply →
-        // marker → host ack.
+        let mut stale_client = backend
+            .task_store()
+            .load_session_detail(session_id)
+            .unwrap()
+            .unwrap();
+        // Provider events travel host → pump → forwarder → checkpoint → ack.
+        // No client saves and no turn completion may be needed for durability.
         let adapter = factory.for_session(attempt1).expect("adapter attached");
         adapter.emit_live();
+        adapter.emit(ProviderEvent::ConfigActivated {
+            revision: 1,
+            boundary: waku_runtime::contract::ActivationBoundary::NextTurn,
+            effective: waku_runtime::contract::RequestedConfig {
+                provider: Some("codex".into()),
+                model: None,
+                effort: None,
+                options: json!({"codexThreadId": "owned-thread"}),
+            },
+        });
         let turn = Uuid::new_v4();
         adapter.emit(ProviderEvent::TurnStarted {
             turn_id: turn,
             delivery_id: Uuid::new_v4(),
         });
-        adapter.emit_delta(turn, "body");
-        adapter.emit_completed(turn);
+        adapter.emit(ProviderEvent::TurnDelta {
+            turn_id: turn,
+            delta: json!({"method": "item/reasoning/textDelta", "params": {
+                "threadId": "owned-thread", "turnId": "owned-turn", "itemId": "reasoning-1", "delta": "thinking"
+            }}),
+        });
+        adapter.emit(ProviderEvent::TurnDelta {
+            turn_id: turn,
+            delta: json!("body"),
+        });
         until("the applied cursor to reach the turn's events", || {
             backend
                 .task_store()
                 .stable_link(session_id)
                 .ok()
                 .flatten()
-                .is_some_and(|row| row.applied_seq >= 4)
+                .is_some_and(|row| row.applied_seq >= 5)
         });
 
-        // The daemon is replaced wholesale — the host session survives.
+        let persisted = backend
+            .task_store()
+            .load_session_detail(session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(persisted.messages.last().unwrap().content, "body");
+        assert!(persisted.active_turn_id().is_some());
+        assert_eq!(
+            persisted.transcript_blocks[0].activities[0]
+                .reasoning
+                .as_ref()
+                .unwrap()
+                .content,
+            "thinking"
+        );
+
+        // The daemon is replaced wholesale in the middle of a streamed turn.
         drop(backend);
         let settings =
             crate::DaemonSettingsStore::open(backend_root.join("settings.json")).unwrap();
@@ -2517,6 +3399,39 @@ mod tests {
         let successor = Arc::new(successor);
         successor.install_weak_self();
 
+        // A delayed client snapshot must preserve the checkpoint even before
+        // the successor has registered an in-memory runtime for this task.
+        stale_client.updated_at = crate::model::unix_time() + 60;
+        successor
+            .handle(
+                crate::Request {
+                    request_id: Uuid::new_v4(),
+                    session_id: Uuid::nil(),
+                    runtime_id: Uuid::nil(),
+                    command: crate::Command::SaveTaskState {
+                        projects: Vec::new(),
+                        live_session_ids: vec![session_id],
+                        sessions: vec![stale_client],
+                        session_tails: Vec::new(),
+                    },
+                },
+                events.clone(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            successor
+                .task_store()
+                .load_session_detail(session_id)
+                .unwrap()
+                .unwrap()
+                .messages
+                .last()
+                .unwrap()
+                .content,
+            "body"
+        );
+
         let (attempt2, _handle2) = successor
             .ensure_agent_runtime(session_id, &events)
             .expect("successor attaches");
@@ -2529,24 +3444,201 @@ mod tests {
         // runtime session — nothing prompts the provider again.
         assert_ne!(attempt2, attempt1);
         assert_eq!(row.runtime_session_id, attempt1);
-        assert!(row.applied_seq >= 4);
+        assert!(row.applied_seq >= 5);
 
         // New provider activity replays to the successor's forwarder only
         // once — the cursor resumes where the last daemon left it.
-        let turn2 = Uuid::new_v4();
-        adapter.emit(ProviderEvent::TurnStarted {
-            turn_id: turn2,
-            delivery_id: Uuid::new_v4(),
+        adapter.emit(ProviderEvent::TurnDelta {
+            turn_id: turn,
+            delta: json!(" after the replacement"),
         });
-        adapter.emit_delta(turn2, "after the replacement");
+        adapter.emit_completed(turn);
         until("the successor's cursor to advance", || {
             successor
                 .task_store()
                 .stable_link(session_id)
                 .ok()
                 .flatten()
-                .is_some_and(|row| row.applied_seq >= 6)
+                .is_some_and(|row| row.applied_seq >= 7)
         });
+        let persisted = successor
+            .task_store()
+            .load_session_detail(session_id)
+            .unwrap()
+            .unwrap();
+        let replies = persisted
+            .messages
+            .iter()
+            .filter(|message| message.role == crate::model::MessageRole::Assistant)
+            .collect::<Vec<_>>();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].content, "body after the replacement");
+        assert!(persisted.active_turn_id().is_none());
+        assert_eq!(
+            persisted.transcript_blocks[0].activities[0]
+                .reasoning
+                .as_ref()
+                .unwrap()
+                .content,
+            "thinking"
+        );
+        assert!(
+            adapter.dispatched().is_empty(),
+            "attachment never submits another turn"
+        );
+
+        adapter.emit(ProviderEvent::Terminated {
+            reason: waku_runtime::contract::TerminateReason::Exited {
+                detail: "controlled exit".into(),
+            },
+        });
+        until("the terminal event checkpoint", || {
+            successor
+                .task_store()
+                .stable_link(session_id)
+                .ok()
+                .flatten()
+                .is_some_and(|row| row.applied_seq == 8 && row.status == "live")
+        });
+    }
+
+    #[test]
+    fn stable_forwarder_write_failure_stops_application_without_acknowledging() {
+        let (_server, factory, backend, session_id, root) = daemon_test_rig();
+        let events = crate::EventSink::detached();
+        let observed = events.tapped_events();
+        let (attempt, handle) = backend.ensure_agent_runtime(session_id, &events).unwrap();
+        let adapter = factory.for_session(attempt).unwrap();
+        let turn = Uuid::new_v4();
+        adapter.emit_live();
+        adapter.emit(ProviderEvent::TurnStarted {
+            turn_id: turn,
+            delivery_id: Uuid::new_v4(),
+        });
+        adapter.emit(ProviderEvent::TurnDelta {
+            turn_id: turn,
+            delta: json!("saved"),
+        });
+        until("initial checkpoint", || {
+            backend
+                .task_store()
+                .stable_link(session_id)
+                .unwrap()
+                .unwrap()
+                .applied_seq
+                == 3
+        });
+        rusqlite::Connection::open(backend.task_store().path())
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_checkpoint BEFORE UPDATE ON stable_runtime_links
+             WHEN NEW.applied_seq > OLD.applied_seq
+             BEGIN SELECT RAISE(ABORT, 'injected checkpoint failure'); END;",
+            )
+            .unwrap();
+        adapter.emit(ProviderEvent::TurnDelta {
+            turn_id: turn,
+            delta: json!(" unsaved"),
+        });
+        until("the checkpoint failure to reach clients", || {
+            observed.try_iter().any(|message| {
+                let crate::ServerMessage::Event(event) = message else {
+                    return false;
+                };
+                event.event.kind == "error"
+                    && event
+                        .event
+                        .payload
+                        .as_str()
+                        .is_some_and(|text| text.contains("checkpoint failed"))
+            })
+        });
+        let row = backend
+            .task_store()
+            .stable_link(session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.applied_seq, 3);
+        assert_eq!(row.status, "live");
+        assert_eq!(
+            backend
+                .task_store()
+                .load_session_detail(session_id)
+                .unwrap()
+                .unwrap()
+                .messages
+                .last()
+                .unwrap()
+                .content,
+            "saved"
+        );
+        handle.prompt("must not reach the provider".into());
+        assert!(adapter.dispatched().is_empty());
+        let creds = load_credentials(backend.stable_test_root.as_ref().unwrap()).unwrap();
+        let (mut client, _) = RuntimeClient::controller(
+            backend.stable_test_root.as_ref().unwrap(),
+            &creds.controller,
+            &ClientHello::current(),
+        )
+        .unwrap();
+        // Existing daemon control remains valid; acquiring control here would
+        // itself fence the forwarder and obscure the write-failure behavior.
+        let epoch = backend
+            .stable_controllers
+            .lock()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .grant
+            .epoch;
+        let inventory = client.reconcile(epoch).unwrap();
+        let session = inventory
+            .sessions
+            .iter()
+            .find(|session| session.session.session_id == attempt)
+            .unwrap();
+        assert_eq!(session.acknowledged, 3);
+        assert_eq!(adapter.terminate_count(), 0);
+
+        // The uncommitted delta is still on the host. Reopen the database
+        // and attach a fresh daemon without any operator cursor repair.
+        drop(client);
+        drop(handle);
+        let host = backend.stable_test_root.clone();
+        drop(backend);
+        rusqlite::Connection::open(root.join("app.db"))
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_checkpoint")
+            .unwrap();
+        let mut next = WakuBackend::new(
+            crate::DaemonSettingsStore::open(root.join("settings.json")).unwrap(),
+            StateStore::daemon(root.join("app.db")),
+        )
+        .unwrap();
+        next.set_daemon_address("http://127.0.0.1:1".into());
+        next.stable_test_root = host;
+        let next = Arc::new(next);
+        next.install_weak_self();
+        let _attached = next.ensure_agent_runtime(session_id, &events).unwrap();
+        until("retry of the rolled-back delta", || {
+            next.task_store()
+                .stable_link(session_id)
+                .unwrap()
+                .is_some_and(|row| {
+                    row.status == "live"
+                        && row.applied_seq == 4
+                        && row.runtime_session_id == attempt
+                })
+        });
+        let task = next
+            .task_store()
+            .load_session_detail(session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(task.messages.last().unwrap().content, "saved unsaved");
+        assert_eq!(factory.adapters().len(), 1);
+        assert!(adapter.dispatched().is_empty());
     }
 
     /// The opt-in gate: without a root there is no seam; a named root opts
@@ -2574,45 +3666,44 @@ mod tests {
             }
         }
         let rig = rig(&["codex"]);
-        let first_id = Uuid::new_v4();
-        let second_id = Uuid::new_v4();
-        let first_service = Arc::new(OwnerService(first_id, AtomicUsize::new(0)));
-        let second_service = Arc::new(OwnerService(second_id, AtomicUsize::new(0)));
-        let (first_handle, first, first_rx) = link(&rig, first_id, Some(first_service.clone()));
-        let second_task = Uuid::new_v4();
-        let (sender, second_rx) = crate::driver::test_event_channel();
-        let (second_handle, second) = start_link(
-            &rig.backend,
-            rig.backend.task_store(),
-            second_task,
-            second_id,
-            ProviderKind::Codex,
-            &options(),
-            sender,
-            &rig.runtime_root,
-            Some(second_service.clone()),
-        )
-        .unwrap();
-        assert_eq!(first.shared.epoch, second.shared.epoch);
-        first_handle.prompt("one".into());
-        second_handle.prompt("two".into());
-        assert_eq!(
-            rig.factory
-                .for_session(first_id)
-                .unwrap()
-                .dispatched()
-                .len(),
-            1
-        );
-        assert_eq!(
-            rig.factory
-                .for_session(second_id)
-                .unwrap()
-                .dispatched()
-                .len(),
-            1
-        );
-        for (link, expected) in [(&first, first_id), (&second, second_id)] {
+        // Keep more tasks attached than the host has normal socket slots.
+        // Commands, replay and CLI ingress must all still make progress.
+        let mut links = Vec::new();
+        for _ in 0..9 {
+            let id = Uuid::new_v4();
+            let service = Arc::new(OwnerService(id, AtomicUsize::new(0)));
+            let (sender, rx) = link_test_event_channel();
+            let (handle, link) = start_link(
+                &rig.backend,
+                rig.backend.task_store(),
+                Uuid::new_v4(),
+                id,
+                ProviderKind::Codex,
+                &options(),
+                sender,
+                &rig.runtime_root,
+                Some(service.clone()),
+            )
+            .unwrap();
+            links.push((handle, link, rx, service));
+        }
+        for (handle, link, _, service) in &links {
+            assert_eq!(link.shared.epoch, links[0].1.shared.epoch);
+            handle.prompt("one".into());
+            let adapter = rig.factory.for_session(service.0).unwrap();
+            assert_eq!(adapter.dispatched().len(), 1);
+            adapter.emit_live();
+        }
+        // Retiring the first task cannot strand the namespace service.
+        drop(links.remove(0));
+        for (_, link, rx, service) in &links {
+            let expected = service.0;
+            let events = apply_through(link, rx, 1);
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, DriverEvent::Error(_)))
+            );
             let grant = link.issue_agent_grant(120_000).unwrap();
             let mut agent = RuntimeClient::agent(&rig.runtime_root, &grant).unwrap();
             let id = Uuid::new_v4();
@@ -2628,19 +3719,8 @@ mod tests {
             assert!(
                 matches!(record.disposition, IngressDisposition::Completed { result } if result == json!(expected))
             );
+            assert_eq!(service.1.load(AtomicOrdering::SeqCst), 1);
         }
-        assert_eq!(first_service.1.load(AtomicOrdering::SeqCst), 1);
-        assert_eq!(second_service.1.load(AtomicOrdering::SeqCst), 1);
-        assert!(
-            !first_rx
-                .try_iter()
-                .any(|event| matches!(event, DriverEvent::Error(_)))
-        );
-        assert!(
-            !second_rx
-                .try_iter()
-                .any(|event| matches!(event, DriverEvent::Error(_)))
-        );
     }
 
     #[test]
@@ -2742,7 +3822,7 @@ mod tests {
     #[test]
     fn stable_cursor_write_failure_keeps_host_history_unacknowledged() {
         let rig = rig(&["codex"]);
-        let (_handle, link, rx) = link(&rig, Uuid::new_v4(), None);
+        let (handle, link, rx) = link(&rig, Uuid::new_v4(), None);
         let adapter = rig.factory.for_session(link.sref().session_id).unwrap();
         adapter.emit_live();
         let marker = loop {
@@ -2752,6 +3832,11 @@ mod tests {
                 break marker;
             }
         };
+        let applying = link.begin_checkpoint(&marker).unwrap();
+        let mut state = rig.backend.task_store().load().unwrap();
+        for session in &mut state.sessions {
+            rig.backend.task_store().hydrate(session).unwrap();
+        }
         rusqlite::Connection::open(rig.backend.task_store().path())
             .unwrap()
             .execute_batch(
@@ -2759,9 +3844,16 @@ mod tests {
              BEGIN SELECT RAISE(FAIL, 'injected cursor write failure'); END;",
             )
             .unwrap();
-        link.note_applied(&marker);
+        assert!(
+            link.finish_checkpoint(&applying, &marker, &mut state)
+                .is_err()
+        );
+        link.fail_checkpoint();
+        handle.prompt("must not dispatch after a failed checkpoint".into());
+        assert!(adapter.dispatched().is_empty());
         let inventory = link
             .shared
+            .controller
             .client
             .lock()
             .unwrap()
@@ -2782,6 +3874,32 @@ mod tests {
                 .applied_seq,
             0
         );
+        drop(handle);
+        drop(link);
+        let (sender, _events) = link_test_event_channel();
+        let error = start_link(
+            &rig.backend,
+            rig.backend.task_store(),
+            rig.session_id,
+            Uuid::new_v4(),
+            ProviderKind::Codex,
+            &options(),
+            sender,
+            &rig.runtime_root,
+            None,
+        )
+        .err()
+        .expect("partial application must block reattachment");
+        assert!(
+            error.to_string().contains("application was interrupted"),
+            "{error:#}"
+        );
+        assert!(adapter.dispatched().is_empty());
+        assert_eq!(
+            adapter.terminate_count(),
+            0,
+            "recovery preserves the provider"
+        );
     }
 
     #[test]
@@ -2798,6 +3916,7 @@ mod tests {
         // Reconcile drains the deterministic emitted event before replacement.
         original
             .shared
+            .controller
             .client
             .lock()
             .unwrap()
@@ -2835,6 +3954,7 @@ mod tests {
         });
         link1
             .shared
+            .controller
             .client
             .lock()
             .unwrap()
@@ -2881,6 +4001,7 @@ mod tests {
         });
         link1
             .shared
+            .controller
             .client
             .lock()
             .unwrap()
@@ -2920,6 +4041,7 @@ mod tests {
         });
         link1
             .shared
+            .controller
             .client
             .lock()
             .unwrap()
@@ -2977,7 +4099,7 @@ mod tests {
     /// proves the daemon mapping, not qualification of a hosted provider.
     #[test]
     #[cfg(unix)]
-    fn stable_codex_native_protocol_stream_and_approval_round_trip() {
+    fn stable_codex_native_approval_survives_backend_replacement() {
         let runtime_root = temp_root("native-runtime");
         let provider_root = temp_root("native-provider");
         let binary = provider_root.join("controlled-codex");
@@ -3000,6 +4122,9 @@ for line in sys.stdin:
         emit({'method':'turn/started','params':{'threadId':'owned-thread','turn':{'id':'owned-turn'}}})
         emit({'method':'item/agentMessage/delta','params':{'threadId':'owned-thread','turnId':'owned-turn','itemId':'message-1','delta':'native text'}})
         emit({'method':'item/reasoning/textDelta','params':{'threadId':'owned-thread','turnId':'owned-turn','itemId':'reasoning-1','delta':'native reasoning'}})
+        emit({'id':'native-readonly','method':'item/commandExecution/requestApproval','params':{'threadId':'owned-thread','turnId':'owned-turn','command':'goddard-agent read task'}})
+    elif v.get('id')=='native-readonly':
+        assert v['result']=={'decision':'accept'}
         emit({'id':'native-approval','method':'item/commandExecution/requestApproval','params':{'threadId':'owned-thread','turnId':'owned-turn','command':'controlled command'}})
     elif v.get('id')=='native-approval':
         assert v['result']=={'decision':'decline'}
@@ -3019,15 +4144,15 @@ for line in sys.stdin:
         )
         .unwrap();
         let server = RuntimeServer::bind(host, &runtime_root, Duration::from_millis(5)).unwrap();
-        let (backend, task) =
-            crate::daemon::tests::surface_test_backend(&temp_root("native-backend"));
+        let backend_root = temp_root("native-backend");
+        let (backend, task) = crate::daemon::tests::surface_test_backend(&backend_root);
         let backend = Arc::new(backend);
         backend.install_weak_self();
         let mut opts = options();
         opts.binary = binary;
         opts.cwd = provider_root.clone();
         opts.mode = crate::model::RuntimeMode::Ask;
-        let (sender, rx) = crate::driver::test_event_channel();
+        let (sender, rx) = link_test_event_channel();
         let (handle, link) = start_link(
             &backend,
             backend.task_store(),
@@ -3043,12 +4168,12 @@ for line in sys.stdin:
         handle.prompt("native input".into());
         let mut text = String::new();
         let mut reasoning = String::new();
-        let mut approval = false;
+        let mut approval = None;
         let mut started = 0;
         loop {
             match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
                 DriverEvent::TurnStarted => started += 1,
-                DriverEvent::TextDelta(delta) => text.push_str(&delta),
+                DriverEvent::TextItem(item) => text.push_str(&item.text),
                 DriverEvent::ReasoningDelta(delta) => reasoning.push_str(&delta),
                 DriverEvent::Permission {
                     request_id,
@@ -3064,7 +4189,101 @@ for line in sys.stdin:
                             .iter()
                             .any(|option| option.id == "decline" && !option.allow)
                     );
-                    approval = true;
+                    approval = Some(request_id);
+                }
+                DriverEvent::RuntimeEventCursorAdvanced(cursor) => {
+                    link.note_applied(&cursor);
+                    if approval.is_some() {
+                        break;
+                    }
+                }
+                DriverEvent::TurnFinished { .. } => panic!("provider finished before its approval"),
+                _ => {}
+            }
+        }
+        assert_eq!(started, 1);
+        assert_eq!(text, "native text");
+        assert_eq!(reasoning, "native reasoning");
+        let approval = approval.expect("native approval arrived");
+        let original_session = link.sref();
+        let original_epoch = link.shared.epoch;
+        let owner_pid = link
+            .shared
+            .controller
+            .client
+            .lock()
+            .unwrap()
+            .reconcile(original_epoch)
+            .unwrap()
+            .sessions[0]
+            .effective
+            .as_ref()
+            .unwrap()
+            .config
+            .options["ownerGroupPid"]
+            .as_u64()
+            .expect("owned provider pid");
+        drop(handle);
+        drop(link);
+        drop(backend);
+        drop(rx);
+
+        // Replace the whole backend over the same database while the
+        // production adapter's original subprocess waits on its pipe.
+        let settings =
+            crate::DaemonSettingsStore::open(backend_root.join("settings.json")).unwrap();
+        let backend = Arc::new(
+            WakuBackend::new(settings, StateStore::daemon(backend_root.join("app.db"))).unwrap(),
+        );
+        backend.install_weak_self();
+        let (sender, rx) = link_test_event_channel();
+        let (handle, link) = start_link(
+            &backend,
+            backend.task_store(),
+            task,
+            Uuid::new_v4(),
+            ProviderKind::Codex,
+            &opts,
+            sender,
+            &runtime_root,
+            None,
+        )
+        .unwrap();
+        assert_eq!(link.sref(), original_session);
+        assert!(link.shared.epoch > original_epoch);
+        let inventory = link
+            .shared
+            .controller
+            .client
+            .lock()
+            .unwrap()
+            .reconcile(link.shared.epoch)
+            .unwrap();
+        assert_eq!(
+            inventory.sessions[0]
+                .effective
+                .as_ref()
+                .unwrap()
+                .config
+                .options["ownerGroupPid"]
+                .as_u64(),
+            Some(owner_pid)
+        );
+        let mut restored = 0;
+        loop {
+            match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                DriverEvent::Permission {
+                    request_id,
+                    options,
+                    ..
+                } => {
+                    assert_eq!(request_id, approval);
+                    assert!(
+                        options
+                            .iter()
+                            .any(|option| option.id == "decline" && !option.allow)
+                    );
+                    restored += 1;
                     handle.respond(request_id, "decline".into());
                 }
                 DriverEvent::TurnFinished {
@@ -3074,13 +4293,16 @@ for line in sys.stdin:
                     assert_eq!(summary.as_deref(), Some("controlled failure"));
                     break;
                 }
+                DriverEvent::TurnStarted
+                | DriverEvent::TextItem(_)
+                | DriverEvent::TextDelta(_)
+                | DriverEvent::ReasoningDelta(_) => {
+                    panic!("acknowledged provider output replayed after backend replacement");
+                }
                 _ => {}
             }
         }
-        assert_eq!(started, 1);
-        assert_eq!(text, "native text");
-        assert_eq!(reasoning, "native reasoning");
-        assert!(approval);
+        assert_eq!(restored, 1);
         handle.delete_provider_session();
         drop(handle);
         drop(link);
@@ -3117,6 +4339,7 @@ for line in sys.stdin:
         );
         let inventory = original
             .shared
+            .controller
             .client
             .lock()
             .unwrap()
@@ -3136,11 +4359,11 @@ for line in sys.stdin:
     /// strict Devin adapter validates — a bare answers array would be
     /// refused.
     #[test]
-    fn devin_link_projects_and_answers_elicitations() {
+    fn devin_link_restores_acknowledged_elicitation_and_answers_original_request() {
         let rig = rig(&["devin"]);
-        let mut options = options();
-        options.mode = crate::model::RuntimeMode::Ask;
-        let (handle, link, rx) = link_for(&rig, ProviderKind::Devin, Uuid::new_v4(), None, options);
+        let mut opts = options();
+        opts.mode = crate::model::RuntimeMode::Ask;
+        let (handle, link, rx) = link_for(&rig, ProviderKind::Devin, Uuid::new_v4(), None, opts);
         let driver = rig
             .factory
             .for_session(link.sref().session_id)
@@ -3166,7 +4389,8 @@ for line in sys.stdin:
             }),
             deadline_ms: None,
         });
-        let events = collect_events(&rx, 1);
+        let events = apply_through(&link, &rx, 1);
+        assert_eq!(events.len(), 1);
         match &events[0] {
             DriverEvent::UserInputRequested {
                 request_id,
@@ -3179,6 +4403,41 @@ for line in sys.stdin:
             }
             event => panic!("expected an input request, got {event:?}"),
         }
+        // The opening is acknowledged and has left the host's replay
+        // window. A replacement controller must restore both the card
+        // and its schema before answering on the surviving connection.
+        let original_session = link.sref();
+        let original_epoch = link.shared.epoch;
+        let page = controller(&rig)
+            .events(
+                original_epoch,
+                EventCursor {
+                    session_id: original_session.session_id,
+                    generation: original_session.generation,
+                    applied: 1,
+                },
+                0,
+            )
+            .unwrap();
+        assert!(page.events.is_empty());
+        assert_eq!(page.retained_floor, 2);
+        drop(handle);
+        drop(link);
+        rig.backend.stable_controllers.lock().unwrap().clear();
+        let mut options = options();
+        options.mode = crate::model::RuntimeMode::Ask;
+        let (handle, link, rx) = link_for(&rig, ProviderKind::Devin, Uuid::new_v4(), None, options);
+        assert_eq!(link.sref(), original_session);
+        assert!(link.shared.epoch > original_epoch);
+        let restored = collect_events(&rx, 1);
+        let restored = waku_protocol::event_to_wire(restored.into_iter().next().unwrap()).unwrap();
+        let original = waku_protocol::event_to_wire(events.into_iter().next().unwrap()).unwrap();
+        assert_eq!(restored.kind, original.kind);
+        assert_eq!(restored.payload, original.payload);
+        assert!(
+            driver.dispatched().is_empty(),
+            "attachment never answers automatically"
+        );
         handle.respond_user_input(
             "elic-1".into(),
             vec![
@@ -3231,11 +4490,134 @@ for line in sys.stdin:
         );
     }
 
-    /// A `ConfigActivated` applied through the real forwarder lands on the
-    /// durable session record — a reload projects what the provider
-    /// activated, not the last requested pair.
     #[test]
-    fn config_activation_writes_the_durable_session_record() {
+    fn stable_readonly_agent_approval_bypasses_ask_mode() {
+        let rig = rig(&["codex"]);
+        let (_handle, link, rx) = link(&rig, Uuid::new_v4(), None);
+        let adapter = rig.factory.for_session(link.sref().session_id).unwrap();
+        adapter.emit(ProviderEvent::RequestOpened {
+            request_id: "readonly-approval".into(),
+            class: RequestClass::Approval,
+            subject: json!({"id":"native-read", "method":"item/commandExecution/requestApproval",
+                "params":{"command":"goddard-agent read task"}}),
+            deadline_ms: None,
+        });
+        wait_until(|| !adapter.dispatched().is_empty());
+        assert!(
+            matches!(adapter.dispatched().as_slice(), [CanonicalAction::ResolveRequest { request_id, resolution }]
+            if request_id == "readonly-approval" && resolution == &json!({"decision":"accept"}))
+        );
+        assert!(
+            rx.try_iter()
+                .all(|event| !matches!(event, DriverEvent::Permission { .. }))
+        );
+    }
+
+    #[test]
+    fn stable_reattachment_does_not_reopen_uncertain_or_finished_turn_requests() {
+        for answer_attempted in [true, false] {
+            let rig = rig(&["codex"]);
+            let (handle, link1, rx1) = link(&rig, Uuid::new_v4(), None);
+            let adapter = rig.factory.for_session(link1.sref().session_id).unwrap();
+            let turn = Uuid::new_v4();
+            adapter.emit(ProviderEvent::TurnStarted {
+                turn_id: turn,
+                delivery_id: Uuid::new_v4(),
+            });
+            adapter.emit(ProviderEvent::RequestOpened {
+                request_id: "original-approval".into(),
+                class: RequestClass::Approval,
+                subject: json!({"title":"Continue?","options":[{"id":"accept","label":"Allow"}]}),
+                deadline_ms: None,
+            });
+            let first = collect_events(&rx1, 2);
+            assert!(
+                matches!(&first[1], DriverEvent::Permission { request_id, .. } if request_id == "original-approval")
+            );
+            // Lose the apply marker. Reattachment will see the historical
+            // open in replay, but current inventory must prevent a second
+            // answer attempt or a card belonging to a finished turn.
+            if answer_attempted {
+                adapter.script_dispatch(waku_runtime::adapter::DispatchOutcome::Unknown {
+                    detail: "reply acknowledgement lost".into(),
+                });
+                handle.respond("original-approval".into(), "accept".into());
+            } else {
+                adapter.emit_completed(turn);
+            }
+            let before = controller(&rig).reconcile(link1.shared.epoch).unwrap();
+            let high_water = before.sessions[0].high_water;
+            let session = link1.sref();
+            drop(handle);
+            drop(link1);
+            rig.backend.stable_controllers.lock().unwrap().clear();
+            let (_handle2, link2, rx2) = link(&rig, Uuid::new_v4(), None);
+            assert_eq!(link2.sref(), session);
+            let next_turn = Uuid::new_v4();
+            adapter.emit(ProviderEvent::TurnStarted {
+                turn_id: next_turn,
+                delivery_id: Uuid::new_v4(),
+            });
+            adapter.emit(ProviderEvent::TurnDelta {
+                turn_id: next_turn,
+                delta: json!("after attachment"),
+            });
+            let replayed = apply_through(&link2, &rx2, high_water + 2);
+            assert!(replayed.iter().any(
+                |event| matches!(event, DriverEvent::TextDelta(text) if text == "after attachment")
+            ));
+            assert!(!replayed.iter().any(|event| matches!(
+                event,
+                DriverEvent::Permission { .. } | DriverEvent::UserInputRequested { .. }
+            )));
+            assert_eq!(adapter.dispatched().len(), usize::from(answer_attempted));
+        }
+    }
+
+    #[test]
+    fn stable_reattachment_refuses_missing_or_foreign_request_payloads() {
+        let rig = rig(&["codex"]);
+        let (_handle, link, rx) = link(&rig, Uuid::new_v4(), None);
+        let adapter = rig.factory.for_session(link.sref().session_id).unwrap();
+        adapter.emit(ProviderEvent::RequestOpened {
+            request_id: "pending-approval".into(),
+            class: RequestClass::Approval,
+            subject: json!({"title":"Continue?"}),
+            deadline_ms: None,
+        });
+        apply_through(&link, &rx, 1);
+        let mut client = controller(&rig);
+        let inventory = client.reconcile(link.shared.epoch).unwrap();
+        assert_eq!(
+            reconcile_requests(&mut client, link.shared.epoch, &inventory, link.sref(), 1)
+                .unwrap()
+                .restore
+                .len(),
+            1
+        );
+        let pending = client
+            .pending_request(link.shared.epoch, link.sref(), "pending-approval")
+            .unwrap()
+            .unwrap();
+        let mut missing = pending.clone();
+        missing.opened = None;
+        assert!(
+            unanswered_request(inventory.runtime_instance, &inventory.sessions[0], &missing)
+                .is_err()
+        );
+        let mut foreign = pending;
+        foreign.opened.as_mut().unwrap().generation += 1;
+        assert!(
+            unanswered_request(inventory.runtime_instance, &inventory.sessions[0], &foreign)
+                .is_err()
+        );
+    }
+
+    /// A `ConfigActivated` applied through the real forwarder lands on the
+    /// durable replay mark, without replacing the shared user selection.
+    /// The surviving host keeps the actual effective configuration.
+    #[test]
+    fn config_activation_persists_its_mark_without_replacing_selected_settings() {
         let runtime_root = temp_root("runtime");
         let backend_root = temp_root("backend");
         let factory = FakeFactory::new();
@@ -3281,6 +4663,36 @@ for line in sys.stdin:
         let (mut backend, session_id) = crate::daemon::tests::surface_test_backend(&backend_root);
         backend.set_daemon_address("http://127.0.0.1:1".into());
         backend.stable_test_root = Some(runtime_root.clone());
+        backend
+            .handle(
+                waku_protocol::Request {
+                    request_id: Uuid::new_v4(),
+                    session_id: Uuid::nil(),
+                    runtime_id: Uuid::nil(),
+                    command: waku_protocol::Command::UpdateTaskMetadata {
+                        updates: vec![waku_protocol::task_metadata::TaskMetadataUpdate {
+                            session_id,
+                            edit: waku_protocol::task_metadata::TaskMetadataEdit::Configuration {
+                                configuration: waku_protocol::PromptConfiguration {
+                                    provider: ProviderKind::Codex,
+                                    options: crate::driver::SessionOptions {
+                                        mode: crate::model::RuntimeMode::AutoAcceptEdits,
+                                        model: Some("selected-model".into()),
+                                        reasoning_effort: Some("medium".into()),
+                                        service_tier: None,
+                                        context_window: None,
+                                    },
+                                },
+                                auto_route: false,
+                                route_decision: None,
+                            },
+                        }],
+                    },
+                },
+                crate::EventSink::detached(),
+                None,
+            )
+            .unwrap();
         let backend = Arc::new(backend);
         backend.install_weak_self();
         let events = crate::EventSink::detached();
@@ -3312,8 +4724,8 @@ for line in sys.stdin:
             .load_session_detail(session_id)
             .unwrap()
             .expect("session detail");
-        assert_eq!(session.model.as_deref(), Some("gpt-5.5"));
-        assert_eq!(session.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(session.model.as_deref(), Some("selected-model"));
+        assert_eq!(session.reasoning_effort.as_deref(), Some("medium"));
         assert_eq!(
             session.config_activation,
             Some(crate::model::ConfigActivation {
@@ -3325,7 +4737,7 @@ for line in sys.stdin:
         let serialized = serde_json::to_value(&session).unwrap();
         assert!(!serialized.to_string().contains("thr_private"));
 
-        // A newer activation replaces the confirmed fields and the mark...
+        // A newer activation moves the native facts and replay mark...
         adapter.emit(ProviderEvent::ConfigActivated {
             revision: 5,
             boundary: waku_runtime::contract::ActivationBoundary::NextTurn,
@@ -3342,7 +4754,11 @@ for line in sys.stdin:
                 .load_session_detail(session_id)
                 .ok()
                 .flatten()
-                .is_some_and(|session| session.model.as_deref() == Some("gpt-6"))
+                .is_some_and(|session| {
+                    session
+                        .config_activation
+                        .is_some_and(|mark| mark.revision == 5)
+                })
         });
         // ...and a stale revision behind that mark cannot resurrect the
         // superseded selection, even though it is journaled in order.
@@ -3369,8 +4785,8 @@ for line in sys.stdin:
             .load_session_detail(session_id)
             .unwrap()
             .expect("session detail");
-        assert_eq!(session.model.as_deref(), Some("gpt-6"));
-        assert_eq!(session.reasoning_effort.as_deref(), Some("low"));
+        assert_eq!(session.model.as_deref(), Some("selected-model"));
+        assert_eq!(session.reasoning_effort.as_deref(), Some("medium"));
         assert_eq!(
             session.config_activation,
             Some(crate::model::ConfigActivation {
@@ -3622,7 +5038,7 @@ for line in sys.stdin:
         write_descriptor(&descriptor_path, &substituted).unwrap();
         let mut opts = options();
         opts.agent = Some(agent_env(rig.session_id, &agent_dir, None));
-        let (sender, _) = crate::driver::test_event_channel();
+        let (sender, _) = link_test_event_channel();
         let rejected = start_link(
             &rig.backend,
             rig.backend.task_store(),
@@ -3642,7 +5058,7 @@ for line in sys.stdin:
         rig.backend.stable_controllers.lock().unwrap().clear();
         let mut opts = options();
         opts.agent = Some(agent_env(rig.session_id, &agent_dir, None));
-        let (sender, _) = crate::driver::test_event_channel();
+        let (sender, _) = link_test_event_channel();
         let result = start_link(
             &rig.backend,
             rig.backend.task_store(),
@@ -3658,7 +5074,7 @@ for line in sys.stdin:
         assert!(RuntimeClient::agent(&rig.runtime_root, &second.grant).is_err());
         // Lost recovery evidence also fails closed, even if a daemon is live.
         std::fs::remove_file(&descriptor_path).unwrap();
-        let (sender, _) = crate::driver::test_event_channel();
+        let (sender, _) = link_test_event_channel();
         assert!(
             start_link(
                 &rig.backend,

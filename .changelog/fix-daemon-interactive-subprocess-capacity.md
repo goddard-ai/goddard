@@ -1,0 +1,1 @@
+- Keep checkout status and prompt preparation responsive while archive, inbox, and usage work fills the daemon’s subprocess capacity.

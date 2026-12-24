@@ -29,7 +29,7 @@ use std::os::unix::ffi::OsStringExt as _;
 
 #[derive(Clone)]
 pub(super) struct ComputerUseConfig {
-    pub(super) server_path: PathBuf,
+    pub(super) server: computer_use::HelperCommand,
     pub(super) repl_path: PathBuf,
     pub(super) skill_path: PathBuf,
     pub(super) process_directory: PathBuf,
@@ -51,7 +51,7 @@ pub struct ComputerUseRuntime {
 
 impl ComputerUseRuntime {
     pub fn start(events: DriverEventSender) -> anyhow::Result<Self> {
-        let server_path = computer_use::mcp_server_command()?;
+        let server = computer_use::mcp_server_command()?;
         let repl_path = computer_use::js_repl_server_path()?;
         let skill_path = computer_use::skill_root_path()?
             .join("goddard-computer-use")
@@ -67,7 +67,7 @@ impl ComputerUseRuntime {
             };
         Ok(Self {
             config: ComputerUseConfig {
-                server_path,
+                server,
                 repl_path,
                 skill_path,
                 process_directory,
@@ -106,7 +106,7 @@ impl ComputerUseRuntime {
         if let Some(service) = &self.cli_service {
             service.cancel();
         }
-        stop_registered_processes(&self.config.process_directory, &self.config.server_path);
+        stop_registered_processes(&self.config.process_directory, &self.config.server.path);
     }
 
     /// Eager teardown while driver-handle clones are still alive: kills the
@@ -157,8 +157,8 @@ pub(super) fn set_enabled_for_runtimes(enabled: bool) {
             let _ = fs::remove_file(marker);
         } else {
             let _ = fs::write(marker, b"");
-            if let Some(helper) = helper.as_deref() {
-                stop_registered_processes(directory, helper);
+            if let Some(helper) = helper.as_ref() {
+                stop_registered_processes(directory, &helper.path);
             }
         }
         true
@@ -173,8 +173,8 @@ pub(super) fn revoke_app_grants_for_runtimes() {
             return false;
         }
         let _ = fs::write(directory.join("computer-use-grants-revision"), &revision);
-        if let Some(helper) = helper.as_deref() {
-            stop_registered_processes(directory, helper);
+        if let Some(helper) = helper.as_ref() {
+            stop_registered_processes(directory, &helper.path);
         }
         true
     });
@@ -197,7 +197,15 @@ pub(super) fn respond_approval(request_id: &str, decision: &str) -> bool {
         return false;
     }
     if let Some(path) = pending_approvals().lock().remove(request_id) {
-        let _ = fs::write(path, decision);
+        // The REPL polls the response concurrently. Publish only the complete
+        // decision so an empty file cannot be interpreted as a denial.
+        let temporary = path.with_extension("tmp");
+        if let Err(error) =
+            fs::write(&temporary, decision).and_then(|()| fs::rename(&temporary, &path))
+        {
+            let _ = fs::remove_file(&temporary);
+            eprintln!("Failed to publish Computer Use approval response: {error}");
+        }
     }
     true
 }

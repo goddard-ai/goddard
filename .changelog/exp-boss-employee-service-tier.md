@@ -1,0 +1,1 @@
+- Set an employee’s service tier with `--service-tier` on `boss act` or `boss assist`, or with `serviceTier` on a Boss chain step.

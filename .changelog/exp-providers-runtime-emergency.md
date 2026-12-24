@@ -1,0 +1,1 @@
+- Emergency stop can now reach other tasks while a provider in the stable runtime is waiting for a reply to a prompt or cancellation.

@@ -1,0 +1,1 @@
+- Removed the **Unverified** turn badge. **Not tested** appears when the assistant can offer a specific check to run, and **Errors remain** also covers unresolved checks that need your help.

@@ -1,0 +1,1 @@
+- Opening the task catalog cleans up expired archives faster when they share a repository.

@@ -9,31 +9,31 @@ import { wakuCacheDir } from "./cache-dir";
 import { writeCuaSkill } from "./cua-api";
 import { prepareCuaHost } from "./cua-host";
 
-export const cuaVersion = "0.28.0";
+export const cuaVersion = "0.78.0";
 const root = resolve(import.meta.dir, "..");
 const artifacts = {
   "darwin-arm64": [
-    "82ea1801a5a800b2e46199e8b88694e8bba5670fd533c63a32766c753300d4d6",
+    "7cca59128218335745028025620b73bebbb9acd065d66389852dc634bebf064d",
     "libcua_driver_sdk.dylib",
   ],
   "darwin-x86_64": [
-    "d758a7d45df89dbf849f01011d6e88591449face9277707d9dc749345343442d",
+    "b1570557125acd0c85f6e516c888b5da09c347ff94d88b747e80a809f2cd2a6b",
     "libcua_driver_sdk.dylib",
   ],
   "linux-arm64": [
-    "984b0932b18f1fe1fdf738d3b7e07c1581da3ffc45b62080507beeeeb5e1b5a2",
+    "5e575e366a616588f8373526781d0669ca9037e4d096ac8848ee918009408ceb",
     "libcua_driver_sdk.so",
   ],
   "linux-x86_64": [
-    "b3029d0e1d462bc832dd689a0bdee92852a50865dafb987318f2e334ec4eed4e",
+    "349e4da3b9cd5c54725000c1e5334b1d24485c696bedfd34c7294bb88a82d24e",
     "libcua_driver_sdk.so",
   ],
   "windows-arm64": [
-    "86f9af260d64693f61736193891cdf65bfdfc010df0f91491f3ba8fbd38de498",
+    "7d433c6dd617f77e643699795a6a9c6c3866531e01699359663adb55dad9d7f5",
     "cua_driver_sdk.dll",
   ],
   "windows-x86_64": [
-    "dbae495361a3d5862f7ed57cb82dc7a83f46e7a9ab111a6a23a8acaa79ec6265",
+    "086c7010014e777df977ecd592b45334f8f019ac9377a445235015ef018a5d68",
     "cua_driver_sdk.dll",
   ],
 } as const;

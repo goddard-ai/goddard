@@ -1,0 +1,1 @@
+- Resume a task without typing a prompt and see the model change notice on the resumed turn.

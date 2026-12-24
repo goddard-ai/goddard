@@ -12,12 +12,55 @@ import {
 } from './sidebar-presentation'
 
 describe('desktop sidebar presentation', () => {
-  test('uses a Monday-based current week instead of a rolling seven days', () => {
-    const wednesday = new Date(2026, 7, 12, 12)
-    expect(dateGroup(atLocalNoon(2026, 7, 12), wednesday)).toBe('today')
-    expect(dateGroup(atLocalNoon(2026, 7, 11), wednesday)).toBe('yesterday')
-    expect(dateGroup(atLocalNoon(2026, 7, 10), wednesday)).toBe('week')
-    expect(dateGroup(atLocalNoon(2026, 7, 9), wednesday)).toBe('month')
+  test('uses the selected local day start for Today and Yesterday', () => {
+    const now = new Date(2026, 9, 27, 12)
+    for (let hour = 0; hour <= 6; hour++) {
+      const today = new Date(2026, 9, 27, hour).getTime() / 1_000
+      const yesterday = new Date(2026, 9, 26, hour).getTime() / 1_000
+      expect(dateGroup(today, now, hour)).toBe('today')
+      expect(dateGroup(today - 1, now, hour)).toBe('yesterday')
+      expect(dateGroup(yesterday, now, hour)).toBe('yesterday')
+      expect(dateGroup(yesterday - 1, now, hour)).toBe('week')
+      const before = new Date((today - 1) * 1_000)
+      expect(dateGroup(yesterday, before, hour)).toBe('today')
+      expect(nextSidebarUpdateDelay([], today - 1, hour)).toBe(1)
+    }
+    const lateNight = new Date(2026, 9, 27, 2)
+    const evening = new Date(2026, 9, 26, 23).getTime() / 1_000
+    expect(dateGroup(evening, lateNight)).toBe('today')
+    expect(dateGroup(evening, lateNight, 0)).toBe('yesterday')
+    expect(groupSessions([], [session({ last_reply_at: evening, messages: [{ id: 'message' } as never] })], lateNight)[0]?.id).toBe('today')
+  })
+
+  test('keeps older groups on floored elapsed ages across year and DST boundaries', () => {
+    for (const now of [new Date(2026, 10, 2, 10), new Date(2027, 0, 1, 5), new Date(2026, 2, 9, 10)]) {
+      for (const [age, expected] of [
+        [3 * 86_400, 'week'], [7 * 86_400 - 1, 'week'],
+        [7 * 86_400, 'month'], [30 * 86_400 - 1, 'month'],
+      ] as const) {
+        expect(dateGroup(now.getTime() / 1_000 - age, now)).toBe(expected)
+      }
+    }
+  })
+
+  test('rolls groups over at the local cutoff through DST and year changes', () => {
+    for (const [month, day] of [[2, 7], [10, 1], [11, 31]] as const) {
+      const now = new Date(2026, month, day, 4)
+      const next = new Date(2026, month, day + 1, 4)
+      expect(nextSidebarUpdateDelay([], now.getTime() / 1_000)).toBe((next.getTime() - now.getTime()) / 1_000)
+      expect(dateGroup(now.getTime() / 1_000, next)).toBe('yesterday')
+    }
+    const beforeGap = new Date(2026, 2, 8, 1, 59, 59)
+    const gapEnd = new Date(2026, 2, 8, 2)
+    expect(nextSidebarUpdateDelay([], beforeGap.getTime() / 1_000, 2)).toBe((gapEnd.getTime() - beforeGap.getTime()) / 1_000)
+    const firstOne = new Date(2026, 10, 1, 1)
+    const repeatedOne = new Date(firstOne.getTime() + 3_600_000)
+    if (repeatedOne.getHours() === 1) {
+      expect(nextSidebarUpdateDelay([], firstOne.getTime() / 1_000 - 1, 1)).toBe(1)
+      const tomorrow = new Date(2026, 10, 2, 1)
+      expect(nextSidebarUpdateDelay([], repeatedOne.getTime() / 1_000, 1)).toBe((tomorrow.getTime() - repeatedOne.getTime()) / 1_000)
+      expect(dateGroup(firstOne.getTime() / 1_000, repeatedOne, 1)).toBe('today')
+    }
   })
 
   test('keeps Add Project in an empty history through the first group header', () => {
@@ -82,10 +125,6 @@ describe('desktop sidebar presentation', () => {
     expect(groups[0]?.sessions[0]?.projectName).toBe('プロジェクトなし')
   })
 })
-
-function atLocalNoon(year: number, month: number, day: number): number {
-  return Math.floor(new Date(year, month, day, 12).getTime() / 1_000)
-}
 
 function session(patch: Partial<AgentSession>): AgentSession {
   return {

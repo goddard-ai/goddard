@@ -4,8 +4,8 @@ use crate::boss_rotation::{
     RotationJournal, RotationSignal, RotationUsageSample,
 };
 use crate::model::MessageRole;
-use waku_boss::boss_rotation::RotationCause;
-use waku_boss::rotation_continuity::ContinuityLedger;
+use waku_boss::boss_rotation::{RotationCause, RotationMode};
+use waku_boss::rotation_continuity::{ContinuityDeliveryStatus, ContinuityLedger};
 #[cfg(test)]
 use waku_boss::rotation_oracle::{
     AdmissionBoundary, AdmissionDecision, DurableAction, DurableActionKind, DurableActionStatus,
@@ -63,6 +63,45 @@ const ROTATION_MARKERS: [&str; 2] = [
     "Boss session refreshed; active work preserved.",
 ];
 const ROTATION_MARKER: &str = ROTATION_MARKERS[1];
+const BOSS_CLEAR_REASON: &str = "user cleared the Boss chat";
+
+/// A committed clear supersedes an abandoned replacement of the same owner.
+/// Keep submitted work and reservations fenced; a clear is not a receipt.
+fn release_cleared_replacement(
+    ledger: &mut ContinuityLedger,
+    journal: &RotationJournal,
+    boss_id: Uuid,
+    active: Uuid,
+) -> anyhow::Result<()> {
+    let Some(frozen) = &ledger.frozen_coordinator else {
+        return Ok(());
+    };
+    if journal.active_session_id != Some(active)
+        || active == frozen.predecessor
+        || active == frozen.successor
+        || !journal.rotations.iter().any(|rotation| {
+            rotation.boss_id == boss_id
+                && rotation.old_session_id == frozen.predecessor
+                && rotation.old_generation == frozen.generation
+                && rotation.committed_at.is_some()
+                && rotation.reason.as_deref() == Some(BOSS_CLEAR_REASON)
+        })
+    {
+        return Ok(());
+    }
+    let owners = [frozen.predecessor, frozen.successor];
+    anyhow::ensure!(
+        ledger.deliveries.iter().all(|delivery| {
+            !owners.contains(&delivery.session_id)
+                || (delivery.status == ContinuityDeliveryStatus::Prepared && delivery.attempts == 0)
+        }) && ledger
+            .provider_receipts
+            .iter()
+            .all(|receipt| !owners.contains(&receipt.attempt.session_id)),
+        "cleared Boss replacement awaits reconciliation of submitted work"
+    );
+    ledger.release_unsubmitted_replacement(frozen.predecessor, frozen.successor)
+}
 
 /// Record a Boss compaction signal into the lifecycle journal — attempt,
 /// start, completion, or failure, correlated to the session's owner
@@ -104,7 +143,7 @@ impl WakuBackend {
     /// scoped credentials, but every action through either is denied: the
     /// pointer, not the credential, defines who may coordinate.
     pub(super) fn boss_fenced_chat(&self, session_id: Uuid) -> bool {
-        if self.boss.is_boss(session_id) {
+        if self.boss.is_boss(session_id) || self.boss.is_counsel(session_id) {
             return false;
         }
         let journal_fenced = RotationJournal::load(&self.boss_journal_path())
@@ -206,9 +245,36 @@ impl WakuBackend {
         })
     }
 
+    /// Durable completion acknowledgements require a readable receipt store;
+    /// uncertainty leaves the report pending rather than consuming it.
+    pub(super) fn try_boss_lineage_message_landed(
+        &self,
+        session_id: Uuid,
+        message_id: Uuid,
+    ) -> anyhow::Result<bool> {
+        if self.boss.is_boss(session_id) {
+            let ledger = ContinuityLedger::load(&self.boss_continuity_path())?;
+            if ledger.cleared_notification_ids.contains(&message_id) {
+                return Ok(true);
+            }
+        }
+        let mut state = self.task_state.lock();
+        for id in self.boss_lineage_sessions(session_id) {
+            if let Some(session) = state.sessions.iter_mut().find(|session| session.id == id) {
+                self.task_store.hydrate(session)?;
+                if session.queued_messages.iter().any(|m| m.id == message_id)
+                    || session.messages.iter().any(|m| m.id == message_id)
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// The installed provider's prevention-contract evidence for the active
-    /// Boss configuration. Unknown or undetected versions stay unqualified —
-    /// the lifecycle may rotate for safety but must never claim prevention.
+    /// Boss configuration. Only a qualified route can start a new preventive
+    /// refresh; interrupted rotations and compaction incidents still recover.
     pub(super) fn boss_provider_qualification(
         &self,
         provider: ProviderKind,
@@ -292,6 +358,7 @@ impl WakuBackend {
     /// launch as BossOperation::Open. Every pass republishes the journal's
     /// lifecycle position so a delayed or paused refresh stays visible.
     pub(super) fn reconcile_boss_rotation(&self, now: u64) -> anyhow::Result<()> {
+        let _admission = self.idle_shutdown.enter()?;
         let settings = self.settings.get();
         if !settings.boss_experiment_enabled || !self.boss.is_active() {
             return Ok(());
@@ -715,7 +782,16 @@ impl WakuBackend {
         let path = self.boss_journal_path();
         let continuity_path = self.boss_continuity_path();
         let mut journal = RotationJournal::load(&path)?;
-        let ledger = ContinuityLedger::load(&continuity_path)?;
+        let mut ledger = ContinuityLedger::load(&continuity_path)?;
+        // Older clears committed a fresh owner without releasing the abandoned
+        // freeze. Recover before creating an intent, including after a crash
+        // between the clear's journal commit and its ledger cleanup.
+        if ledger.frozen_coordinator.is_some() {
+            ContinuityLedger::update(&continuity_path, |latest| {
+                release_cleared_replacement(latest, &journal, identity.id, active)
+            })??;
+            ledger = ContinuityLedger::load(&continuity_path)?;
+        }
         if journal.intent.is_none()
             && ledger
                 .replacement_leases
@@ -748,6 +824,27 @@ impl WakuBackend {
             .map(|entry| entry.detected_at)
             .min();
         let incident = fenced_at.is_some();
+        // Only the old implementation fenced on compaction. Its unconfirmed
+        // prompt rows may need unwinding; new compaction events do not revoke
+        // admission and must never interrupt a legitimate provider turn.
+        let recovering_fence = ledger
+            .compaction_incidents
+            .iter()
+            .any(|entry| entry.session_id == active && entry.fenced)
+            || journal.intent.as_ref().is_some_and(|intent| {
+                intent.mode == RotationMode::Strict && ledger.has_incident(intent.old_session_id)
+            });
+        if recovering_fence
+            && let Some(intent) = journal.intent.as_mut()
+            && intent.boss_id == identity.id
+            && (active == intent.old_session_id || active == intent.new_session_id)
+            && ledger
+                .release_unsubmitted_replacement(intent.old_session_id, intent.new_session_id)
+                .is_ok()
+        {
+            intent.mode = RotationMode::BestEffort;
+            journal.persist(&path)?;
+        }
         let requested = ledger.rotation_request.as_ref().map(|request| {
             if incident {
                 format!(
@@ -763,15 +860,15 @@ impl WakuBackend {
         }
         let mut state = self.task_state.lock();
         if journal.intent.is_none() {
-            if let Some(fenced_at) = fenced_at {
+            if recovering_fence && let Some(fenced_at) = fenced_at {
                 self.unwind_fence_orphaned_turn(&mut state, active, fenced_at)?;
             }
             let Some(old) = state.session_mut(active) else {
                 return Ok(());
             };
             self.task_store.hydrate(old)?;
-            // Trigger and freeze independently of queue emptiness or an open
-            // provider turn. Quiescence is checked only after the durable fence.
+            // Queued work follows the successor; an open provider turn must
+            // settle before an ordinary refresh starts an ownership transaction.
             let policy = BossRotationConfig::from_settings(settings);
             let reason = if let Some(reason) = requested.clone() {
                 reason
@@ -789,6 +886,12 @@ impl WakuBackend {
                     usage.window.unwrap_or_default(),
                 )
             };
+            // Ordinary rotation waits for a safe boundary before recording an
+            // ownership transaction. Usage is a heuristic, not a guarantee
+            // that the provider cannot compact inside its own turn.
+            if !boss_chat_settled(old, &self.agent, true) {
+                return Ok(());
+            }
             if old.messages.is_empty() {
                 // The task store omits empty drafts even when their queues are
                 // populated. Anchor the predecessor durably before freezing so
@@ -807,6 +910,7 @@ impl WakuBackend {
                 // identity (persona, defaults, grants), provider/model, and
                 // the prevention-contract evidence at intent time.
                 let intent = journal.intent.as_mut().expect("begun rotation");
+                intent.mode = RotationMode::BestEffort;
                 intent.reason = Some(reason);
                 intent.identity_digest = Some(self.boss.identity_digest());
                 intent.provider = Some(format!("{:?}", old.provider));
@@ -881,15 +985,19 @@ impl WakuBackend {
             "Boss rotation session pointer diverged"
         );
         ContinuityLedger::update(&continuity_path, |ledger| {
-            ledger.freeze_coordinator(
-                intent.old_session_id,
-                intent.new_session_id,
-                intent.old_generation,
-            )
+            if intent.mode == RotationMode::BestEffort {
+                ledger.release_unsubmitted_replacement(intent.old_session_id, intent.new_session_id)
+            } else {
+                ledger.freeze_coordinator(
+                    intent.old_session_id,
+                    intent.new_session_id,
+                    intent.old_generation,
+                )
+            }
         })??;
         let predecessor = format!("<boss-rotation-link:{}>", intent.old_session_id);
         if active == intent.old_session_id {
-            if let Some(fenced_at) = fenced_at {
+            if recovering_fence && let Some(fenced_at) = fenced_at {
                 self.unwind_fence_orphaned_turn(&mut state, active, fenced_at)?;
             }
             let old = state
@@ -969,8 +1077,37 @@ impl WakuBackend {
                                 .model
                                 .as_deref()
                                 .is_none_or(|model| model == staged.model.as_deref().unwrap_or(""))
+                            && (intent.mode == RotationMode::Strict
+                                || state.sessions.iter().any(|old| {
+                                    old.id == intent.old_session_id
+                                        && old.provider == staged.provider
+                                        && old.model == staged.model
+                                }))
                     });
                 if !identity_current || !config_current {
+                    if intent.mode == RotationMode::BestEffort {
+                        // No provider submission exists for this checkpoint.
+                        // Keep its history, restore intake to the predecessor,
+                        // and let the next pass stage the current configuration.
+                        let staged = state
+                            .session_mut(intent.new_session_id)
+                            .ok_or_else(|| anyhow!("rotation destination is missing"))?;
+                        staged.archived_at.get_or_insert(now);
+                        let queued = std::mem::take(&mut staged.queued_messages);
+                        let old = state
+                            .session_mut(intent.old_session_id)
+                            .ok_or_else(|| anyhow!("rotation source session is missing"))?;
+                        for message in queued {
+                            if !old.queued_messages.iter().any(|held| held.id == message.id) {
+                                old.queued_messages.push(message);
+                            }
+                        }
+                        self.task_store.save(&mut state)?;
+                        journal.abort();
+                        journal.persist(&path)?;
+                        self.boss.reset_context(intent.old_session_id);
+                        return Ok(());
+                    }
                     // Do not discard a submitted package or an uncertain effect.
                     // A changed revision requires explicit reconciliation; the old
                     // generation stays frozen and the checkpoint remains durable.
@@ -980,9 +1117,13 @@ impl WakuBackend {
                 }
             }
         }
-        // Pin the same durable lease across pointer, retirement and ownership
-        // commit. Recovery must reacquire this pin before touching either owner.
-        let replacement_pin = self.validate_rotation_successor(&state, &intent, now)?;
+        // Strict recovery pins its durable lease across ownership publication.
+        // Ordinary refresh only stages a chat; normal admission owns its launch.
+        let replacement_pin = if intent.mode == RotationMode::Strict {
+            Some(self.validate_rotation_successor(&state, &intent, now)?)
+        } else {
+            None
+        };
         if active == intent.old_session_id {
             self.boss
                 .replace_session_id(active, intent.new_session_id)?;
@@ -1096,7 +1237,9 @@ impl WakuBackend {
             });
         }
         journal.persist(&path)?;
-        replacement_pin.activated(&continuity_path)?;
+        if let Some(pin) = replacement_pin {
+            pin.activated(&continuity_path)?;
+        }
         // The refresh request — manual compact or incident — is consumed
         // by the committed swap. Incidents stay as evidence.
         if ledger.rotation_request.is_some() {
@@ -1188,21 +1331,42 @@ impl WakuBackend {
         // Clearing consumes both delivered reports and parked notifications.
         // Preserve their identities before deleting the only transcript copy,
         // including reports from versions that did not attach trigger metadata.
+        let pending_completion_ids = self
+            .boss
+            .pending_completion_reports()
+            .into_iter()
+            .filter(|report| {
+                self.boss
+                    .report_target(&report.employee)
+                    .is_some_and(|target| self.boss.is_boss(target))
+            })
+            .flat_map(|report| [report.id, Uuid::from_u128(report.id.as_u128() ^ 1)])
+            .collect::<Vec<_>>();
         let notification_ids: std::collections::BTreeSet<_> = {
             let mut state = self.task_state.lock();
-            let mut ids = std::collections::BTreeSet::new();
+            let mut ids = std::collections::BTreeSet::from_iter(pending_completion_ids);
             for session in state.sessions.iter_mut().filter(|session| {
                 session.boss_managed
                     && session.project_id == identity.id
                     && session.planning.is_none()
+                    && !self.boss.is_counsel(session.id)
             }) {
                 self.task_store.hydrate(session)?;
                 ids.extend(session.messages.iter().filter_map(|message| {
-                    (message.role == MessageRole::User
+                    let report = message.role == MessageRole::User
                         && (message.hidden
                             || message.sent_by_task.is_some()
-                            || message.report_trigger.is_some()))
-                    .then_some(message.id)
+                            || message.report_trigger.is_some());
+                    let quiet_event = matches!(
+                        message.notice,
+                        Some(
+                            crate::model::TranscriptNotice::BossAnswer { .. }
+                                | crate::model::TranscriptNotice::BossDecision { .. }
+                                | crate::model::TranscriptNotice::BossNeedsHandoff { .. }
+                                | crate::model::TranscriptNotice::BossOutcomeCompleted { .. }
+                        )
+                    );
+                    (report || quiet_event).then_some(message.id)
                 }));
                 ids.extend(session.queued_messages.iter().filter_map(|message| {
                     matches!(
@@ -1279,7 +1443,8 @@ impl WakuBackend {
             journal.active_session_id = Some(active);
             journal.begin(identity.id, active, new_id, now)?;
             let intent = journal.intent.as_mut().expect("begun clear intent");
-            intent.reason = Some("user cleared the Boss chat".into());
+            intent.mode = RotationMode::BestEffort;
+            intent.reason = Some(BOSS_CLEAR_REASON.into());
             intent.diagnostics.cause = RotationCause::Requested;
             journal.commit(now)?;
         } else {
@@ -1299,6 +1464,7 @@ impl WakuBackend {
                     session.boss_managed
                         && session.project_id == identity.id
                         && session.id != new_id
+                        && !self.boss.is_counsel(session.id)
                         && session.planning.is_none()
                         && self.boss.employee_including_retired(session.id).is_none()
                 })
@@ -1306,9 +1472,20 @@ impl WakuBackend {
                 .collect()
         };
         if let Err(error) = ContinuityLedger::update(&continuity_path, |latest| {
-            latest
-                .deliveries
-                .retain(|delivery| !retired.contains(&delivery.session_id));
+            // Persist the release only after the clear commits. Recovery uses
+            // that same commit if this write fails or the process stops here.
+            // Do not delete receipt evidence when the release is unsafe.
+            if let Err(error) = release_cleared_replacement(latest, &journal, identity.id, new_id) {
+                eprintln!("could not release the cleared Boss replacement: {error:#}");
+            }
+            let frozen = latest.frozen_coordinator.as_ref();
+            latest.deliveries.retain(|delivery| {
+                !retired.contains(&delivery.session_id)
+                    || frozen.is_some_and(|frozen| {
+                        delivery.session_id == frozen.predecessor
+                            || delivery.session_id == frozen.successor
+                    })
+            });
             if latest.rotation_request == ledger.rotation_request && !latest.has_incident(new_id) {
                 latest.resolve_rotation_request();
             }
@@ -1424,6 +1601,25 @@ impl crate::driver::DriverControl for RotationObservedDriver {
         self.inner.prompt_with_attachments(prompt, attachments);
     }
 
+    fn prompt_with_gate(
+        &self,
+        prompt: String,
+        attachments: Vec<crate::model::MessageAttachment>,
+        gate: &crate::driver::EnqueueGate<'_>,
+    ) -> anyhow::Result<()> {
+        self.admit(AdmissionBoundary::Request);
+        self.inner.prompt_with_gate(prompt, attachments, gate)
+    }
+
+    fn steer_with_gate(
+        &self,
+        prompt: String,
+        gate: &crate::driver::EnqueueGate<'_>,
+    ) -> anyhow::Result<()> {
+        self.admit(AdmissionBoundary::Continuation);
+        self.inner.steer_with_gate(prompt, gate)
+    }
+
     fn supports_steer(&self) -> bool {
         self.inner.supports_steer()
     }
@@ -1451,6 +1647,10 @@ impl crate::driver::DriverControl for RotationObservedDriver {
 
     fn computer_use_available(&self) -> bool {
         self.inner.computer_use_available()
+    }
+
+    fn reload_mcp_servers(&self) {
+        self.inner.reload_mcp_servers();
     }
 
     fn refresh_background_work(&self) {
@@ -1522,6 +1722,15 @@ impl crate::driver::DriverControl for RotationObservedDriver {
 
     fn apply_options(&self, options: crate::driver::SessionOptions) -> bool {
         self.inner.apply_options(options)
+    }
+
+    fn apply_options_with_cancellation(
+        &self,
+        options: crate::driver::SessionOptions,
+        cancelled: &dyn Fn() -> bool,
+    ) -> bool {
+        self.inner
+            .apply_options_with_cancellation(options, cancelled)
     }
 
     fn rollback(&self, turns: usize) -> anyhow::Result<Option<crate::model::ProviderResumeCursor>> {
@@ -1693,7 +1902,7 @@ impl BossOwnershipDriver {
     }
 
     /// `true` for the pointed Boss chat or a registered planning session
-    /// while unarchived and unfenced by continuity or a compaction incident.
+    /// while unarchived and outside an unresolved ownership transition.
     /// A staged successor answers `false` until the pointer publishes it —
     /// no authority exists before ownership commits.
     fn admit(&self, boundary: &str) -> bool {
@@ -1835,6 +2044,35 @@ impl crate::driver::DriverControl for BossOwnershipDriver {
         self.observe_delivery_submitted();
     }
 
+    fn prompt_with_gate(
+        &self,
+        prompt: String,
+        attachments: Vec<crate::model::MessageAttachment>,
+        gate: &crate::driver::EnqueueGate<'_>,
+    ) -> anyhow::Result<()> {
+        if !self.admit("prompt") {
+            self.hold_prompt(&prompt);
+            return Ok(());
+        }
+        self.inner.prompt_with_gate(prompt, attachments, gate)?;
+        #[cfg(test)]
+        self.observe_delivery_submitted();
+        Ok(())
+    }
+
+    fn steer_with_gate(
+        &self,
+        prompt: String,
+        gate: &crate::driver::EnqueueGate<'_>,
+    ) -> anyhow::Result<()> {
+        if self.admit("steer") {
+            self.inner.steer_with_gate(prompt, gate)
+        } else {
+            self.hold_prompt(&prompt);
+            Ok(())
+        }
+    }
+
     fn supports_steer(&self) -> bool {
         self.inner.supports_steer()
     }
@@ -1909,10 +2147,8 @@ impl crate::driver::DriverControl for BossOwnershipDriver {
     }
 
     fn compact(&self) {
-        // Provider compaction is never invoked for the Boss: a manual
-        // compact becomes a durable safe-refresh request the reconciler
-        // settles as a fresh session. This is the fail-closed path for
-        // every provider, qualified or not.
+        // Prefer an ordinary fresh session to provider compaction. This is a
+        // best-effort request and does not freeze a running turn.
         if !self.boss.is_boss(self.session_id) {
             return;
         }
@@ -2014,9 +2250,8 @@ fn boss_rotation_handoff(old: &AgentSession, marker: &str) -> String {
 }
 
 impl WakuBackend {
-    /// Ordinary chat may launch under its existing authority. Replacement
-    /// activation keeps the separate strict provider contract; a frozen or
-    /// incident-fenced session cannot bypass it by starting an ordinary runtime.
+    /// Ordinary chat may launch under its existing authority. A retired or
+    /// ownership-frozen session cannot bypass reconciliation by launching again.
     pub(super) fn ensure_coordinator_available(&self, session_id: Uuid) -> anyhow::Result<()> {
         anyhow::ensure!(
             !self.boss_fenced_chat(session_id),
@@ -2035,7 +2270,7 @@ impl WakuBackend {
         drop(state);
         anyhow::ensure!(
             !self.boss_incident_fenced(session_id),
-            "Boss session is fenced while a provider-compaction refresh is pending"
+            "Boss coordination is fenced while an ownership transition is reconciled"
         );
         Ok(())
     }

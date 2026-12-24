@@ -1,0 +1,1 @@
+- Ask a task to open an interactive terminal in its workspace and use the shell in the desktop app’s right panel.

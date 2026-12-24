@@ -1,14 +1,13 @@
-use chrono::{DateTime, Datelike, Days, Local, NaiveDate, Utc};
-use gpui::{KeyBinding, actions};
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike, Utc};
+use gpui::{AvailableSpace, ContentMask, DispatchPhase, KeyBinding, ScrollEvent, Task, actions};
 
-use super::composer::project_picker_order;
 use super::*;
 use crate::ui::ActivationExt;
 use crate::ui::shortcut::ShortcutHint;
 use waku_client::friends::TransferStatus;
 use waku_client::persistence::SidebarProjectOrderEntry;
 
-actions!(waku_sidebar, [CancelSessionRename]);
+actions!(waku_sidebar, [CancelSessionRename, ReleaseSidebarGroupAlt]);
 
 #[derive(Clone)]
 struct SidebarProjectDrag {
@@ -43,23 +42,30 @@ impl gpui::Render for SidebarProjectDragView {
 
 pub(super) const SESSION_RENAME_PARENT_CONTEXT: &str = "SessionRename";
 const SESSION_RENAME_FIELD_CONTEXT: &str = "SessionRename > TextInput";
+const SIDEBAR_GROUP_ALT_CONTEXT: &str = "SidebarGroupAlt";
 
 /// Keep Escape inside the focused inline editor so it cancels the rename,
 /// rather than falling through to the window-wide Stop action.
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new(
-        "escape",
-        CancelSessionRename,
-        Some(SESSION_RENAME_FIELD_CONTEXT),
-    )]);
+    cx.bind_keys([
+        KeyBinding::new(
+            "escape",
+            CancelSessionRename,
+            Some(SESSION_RENAME_FIELD_CONTEXT),
+        ),
+        // Workspace's `escape → CancelTurn` outranks element `on_key_down`
+        // handlers in this GPUI fork, so the focused Option control needs
+        // its own context to see the release key at all.
+        KeyBinding::new("escape", ReleaseSidebarGroupAlt, Some(SIDEBAR_GROUP_ALT_CONTEXT)),
+    ]);
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum SessionDateGroup {
     Today,
     Yesterday,
-    ThisWeek,
-    ThisMonth,
+    Last7Days,
+    Last30Days,
     ThisYear,
     More,
 }
@@ -68,8 +74,8 @@ impl SessionDateGroup {
     const ALL: [Self; 6] = [
         Self::Today,
         Self::Yesterday,
-        Self::ThisWeek,
-        Self::ThisMonth,
+        Self::Last7Days,
+        Self::Last30Days,
         Self::ThisYear,
         Self::More,
     ];
@@ -78,8 +84,8 @@ impl SessionDateGroup {
         match self {
             Self::Today => 0,
             Self::Yesterday => 1,
-            Self::ThisWeek => 2,
-            Self::ThisMonth => 3,
+            Self::Last7Days => 2,
+            Self::Last30Days => 3,
             Self::ThisYear => 4,
             Self::More => 5,
         }
@@ -89,8 +95,8 @@ impl SessionDateGroup {
         match self {
             Self::Today => tr!("sidebar.today"),
             Self::Yesterday => tr!("sidebar.yesterday"),
-            Self::ThisWeek => tr!("sidebar.this_week"),
-            Self::ThisMonth => tr!("sidebar.this_month"),
+            Self::Last7Days => tr!("sidebar.last_7_days"),
+            Self::Last30Days => tr!("sidebar.last_30_days"),
             Self::ThisYear => tr!("sidebar.this_year"),
             Self::More => tr!("sidebar.more"),
         }
@@ -102,7 +108,9 @@ impl SessionDateGroup {
 /// between Project and Date grouping.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum SidebarGroup {
-    /// Pinned tasks, always the first section regardless of grouping.
+    /// Rushed tasks, above Pinned in either grouping.
+    Rushed,
+    /// Pinned tasks that are not rushed.
     Pinned,
     /// Every terminal — session-scoped and global — sitting between the
     /// search field and the session history. Starts collapsed; pinned
@@ -111,6 +119,7 @@ pub(super) enum SidebarGroup {
     /// Swept and stale tasks, always the last section regardless of
     /// grouping. Starts collapsed like Terminals.
     Dormant,
+    Landed,
     /// Boss-published files and folders from the last day, in their own
     /// section directly above the Boss block in either grouping.
     Deliverables,
@@ -127,11 +136,13 @@ pub(super) enum SidebarGroup {
 }
 
 impl SidebarGroup {
-    fn element_key(self) -> SharedString {
+    pub(super) fn element_key(self) -> SharedString {
         match self {
+            Self::Rushed => "rushed".into(),
             Self::Pinned => "pinned".into(),
             Self::Terminals => "terminals".into(),
             Self::Dormant => "dormant".into(),
+            Self::Landed => "landed".into(),
             Self::Deliverables => "deliverables".into(),
             Self::Planning => "phase-planning".into(),
             Self::Outcomes => "outcomes".into(),
@@ -148,9 +159,11 @@ impl SidebarGroup {
     /// relaunch through `PersistedState::sidebar_collapsed_groups`.
     pub(super) fn persisted(self) -> PersistedSidebarGroup {
         match self {
+            Self::Rushed => PersistedSidebarGroup::Rushed,
             Self::Pinned => PersistedSidebarGroup::Pinned,
             Self::Terminals => PersistedSidebarGroup::Terminals,
             Self::Dormant => PersistedSidebarGroup::Dormant,
+            Self::Landed => PersistedSidebarGroup::Landed,
             Self::Deliverables => PersistedSidebarGroup::Deliverables,
             Self::Planning => PersistedSidebarGroup::Planning,
             Self::Outcomes => PersistedSidebarGroup::Outcomes,
@@ -168,9 +181,11 @@ impl SidebarGroup {
     /// than dangles.
     pub(super) fn from_persisted(group: PersistedSidebarGroup) -> Option<Self> {
         Some(match group {
+            PersistedSidebarGroup::Rushed => Self::Rushed,
             PersistedSidebarGroup::Pinned => Self::Pinned,
             PersistedSidebarGroup::Terminals => Self::Terminals,
             PersistedSidebarGroup::Dormant => Self::Dormant,
+            PersistedSidebarGroup::Landed => Self::Landed,
             PersistedSidebarGroup::Deliverables => Self::Deliverables,
             PersistedSidebarGroup::Planning => Self::Planning,
             PersistedSidebarGroup::Outcomes => Self::Outcomes,
@@ -185,9 +200,11 @@ impl SidebarGroup {
 
     fn mix_fingerprint(self, fingerprint: u64) -> u64 {
         match self {
+            Self::Rushed => mix(fingerprint, 0x800),
             Self::Pinned => mix(fingerprint, 0x300),
             Self::Terminals => mix(fingerprint, 0x400),
             Self::Dormant => mix(fingerprint, 0x500),
+            Self::Landed => mix(fingerprint, 0x900),
             Self::Deliverables => mix(fingerprint, 0x700),
             Self::Planning => mix(fingerprint, 0x601),
             Self::Errands => mix(fingerprint, 0x602),
@@ -199,6 +216,77 @@ impl SidebarGroup {
             Self::Projectless => mix(fingerprint, 0x200),
         }
     }
+}
+
+/// Which group headers carry the group-local Option control: the boss's
+/// employee sections and every date/project session group. Pinned, Dormant,
+/// Terminals, Deliverables, and Planning headers keep only the fold click —
+/// pinned and dormant rows still answer to a physical Option hold.
+fn sidebar_group_has_alt_toggle(group: SidebarGroup) -> bool {
+    matches!(
+        group,
+        SidebarGroup::Outcomes
+            | SidebarGroup::Errands
+            | SidebarGroup::Waiting
+            | SidebarGroup::Employees
+            | SidebarGroup::Date(_)
+            | SidebarGroup::Project(_)
+            | SidebarGroup::Projectless
+    )
+}
+
+/// An engaged group-local Option header. Employee sections repeat once per
+/// boss, so the engaging header's row index — not its `SidebarGroup` — is
+/// the identity; the group is kept alongside to validate the index against
+/// a rebuilt snapshot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct SidebarGroupAlt {
+    /// Index of the engaging `SidebarRow::Header` in the current rows
+    /// snapshot.
+    pub(super) row: usize,
+    /// The group that header rendered.
+    pub(super) group: SidebarGroup,
+    /// The Boss host whose section owns the header — employee groups repeat
+    /// once per host, so `row` and `group` alone cannot tell a rebuild's
+    /// identical-named section apart from the one that armed.
+    pub(super) boss: Option<waku_client::DaemonKey>,
+    /// Keyboard engagement survives the pointer leaving the group; a mouse
+    /// click engagement ends at the group's edge.
+    pub(super) sticky: bool,
+}
+
+/// Whether a stored engagement still heads the group it armed on. Rows
+/// rebuild on every structural sidebar change, so the index alone is not
+/// proof — the row it lands on must still be that group's header.
+fn sidebar_group_alt_active(rows: &[SidebarRow], engaged: SidebarGroupAlt) -> bool {
+    if rows.get(engaged.row) != Some(&SidebarRow::Header(engaged.group)) {
+        return false;
+    }
+    sidebar_group_alt_boss(rows, engaged.row, engaged.group) == engaged.boss
+}
+
+/// The Boss host whose block owns an employee-section header — the nearest
+/// `SidebarRow::Boss` above it. Session-side groups never sit in a boss
+/// block and return `None`.
+fn sidebar_group_alt_boss(
+    rows: &[SidebarRow],
+    index: usize,
+    group: SidebarGroup,
+) -> Option<waku_client::DaemonKey> {
+    if !matches!(
+        group,
+        SidebarGroup::Outcomes
+            | SidebarGroup::Errands
+            | SidebarGroup::Waiting
+            | SidebarGroup::Employees
+            | SidebarGroup::Planning
+    ) {
+        return None;
+    }
+    rows.get(..index)?.iter().rev().find_map(|row| match row {
+        SidebarRow::Boss(key) => Some(*key),
+        _ => None,
+    })
 }
 
 fn sidebar_purpose_group(
@@ -236,40 +324,72 @@ fn sidebar_project_ordering_label(ordering: SidebarProjectOrdering) -> String {
     }
 }
 
-fn session_date_group(timestamp: u64, today: NaiveDate) -> SessionDateGroup {
-    let session_date = i64::try_from(timestamp)
-        .ok()
-        .and_then(|timestamp| DateTime::<Utc>::from_timestamp(timestamp, 0))
-        .map(|timestamp| timestamp.with_timezone(&Local).date_naive())
-        .unwrap_or(today);
-    session_date_group_for_dates(session_date, today)
+/// Calendar days for Today/Yesterday, followed by elapsed ages for older groups.
+#[derive(Clone, Copy)]
+struct SidebarDateContext {
+    now: u64,
+    today: NaiveDate,
+    calendar_year: i32,
+    day_start_hour: u32,
 }
 
-fn session_date_group_for_dates(session_date: NaiveDate, today: NaiveDate) -> SessionDateGroup {
-    if session_date >= today {
+impl SidebarDateContext {
+    fn new(now: DateTime<Local>, day_start_hour: u32) -> Self {
+        let day_start_hour = day_start_hour.min(6);
+        Self {
+            now: now.timestamp().max(0) as u64,
+            today: sidebar_work_date(&now, day_start_hour),
+            calendar_year: now.year(),
+            day_start_hour,
+        }
+    }
+}
+
+fn sidebar_work_date(local: &DateTime<Local>, day_start_hour: u32) -> NaiveDate {
+    let date = local.date_naive();
+    if local.hour() < day_start_hour {
+        date.pred_opt().unwrap_or(date)
+    } else {
+        date
+    }
+}
+
+/// The first occurrence of an ambiguous hour wins; a skipped hour starts at
+/// the first valid local minute after it, matching the browser's Date behavior.
+pub(super) fn next_sidebar_day_start(now: u64, day_start_hour: u32) -> Option<u64> {
+    let local = DateTime::<Utc>::from_timestamp(i64::try_from(now).ok()?, 0)?.with_timezone(&Local);
+    let date = sidebar_work_date(&local, day_start_hour.min(6)).succ_opt()?;
+    let start = date.and_hms_opt(day_start_hour.min(6), 0, 0)?;
+    (0..=180).find_map(|minute| {
+        let local = start.checked_add_signed(chrono::Duration::minutes(minute))?;
+        let boundary = Local.from_local_datetime(&local).earliest()?;
+        u64::try_from(boundary.timestamp())
+            .ok()
+            .filter(|at| *at > now)
+    })
+}
+
+fn session_date_group(timestamp: u64, dates: SidebarDateContext) -> SessionDateGroup {
+    let Some(local) = i64::try_from(timestamp)
+        .ok()
+        .and_then(|timestamp| DateTime::<Utc>::from_timestamp(timestamp, 0))
+        .map(|timestamp| timestamp.with_timezone(&Local))
+    else {
+        return SessionDateGroup::Today;
+    };
+    let date = sidebar_work_date(&local, dates.day_start_hour);
+    if date >= dates.today {
         return SessionDateGroup::Today;
     }
-
-    if today.pred_opt() == Some(session_date) {
+    if Some(date) == dates.today.pred_opt() {
         return SessionDateGroup::Yesterday;
     }
-
-    let week_start = today
-        .checked_sub_days(Days::new(today.weekday().num_days_from_monday().into()))
-        .unwrap_or(today);
-    if session_date >= week_start {
-        return SessionDateGroup::ThisWeek;
+    match dates.now.saturating_sub(timestamp) / 86_400 {
+        0..=6 => SessionDateGroup::Last7Days,
+        7..=29 => SessionDateGroup::Last30Days,
+        _ if local.year() == dates.calendar_year => SessionDateGroup::ThisYear,
+        _ => SessionDateGroup::More,
     }
-
-    if session_date.year() == today.year() && session_date.month() == today.month() {
-        return SessionDateGroup::ThisMonth;
-    }
-
-    if session_date.year() == today.year() {
-        return SessionDateGroup::ThisYear;
-    }
-
-    SessionDateGroup::More
 }
 
 fn session_group_header(theme: &Theme, height: f32) -> Div {
@@ -304,6 +424,39 @@ fn sidebar_group_header_status(
         SidebarGroupHeaderStatus::Queued
     } else {
         SidebarGroupHeaderStatus::None
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SidebarEmployeeFolds {
+    expired_groups: HashSet<SidebarGroup>,
+    collapsed: HashSet<SidebarGroup>,
+}
+
+impl SidebarEmployeeFolds {
+    fn refresh(&mut self, employees: impl IntoIterator<Item = (SidebarGroup, bool)>) {
+        let mut groups = HashMap::new();
+        for (group, expired) in employees {
+            groups
+                .entry(group)
+                .and_modify(|all_expired| *all_expired &= expired)
+                .or_insert(expired);
+        }
+        let expired_groups: HashSet<_> = groups
+            .into_iter()
+            .filter_map(|(group, expired)| expired.then_some(group))
+            .collect();
+        self.collapsed
+            .retain(|group| expired_groups.contains(group));
+        // Fold only on entry into the all-expired state, so a deliberate
+        // expansion stays open until the group has live employees again.
+        self.collapsed
+            .extend(expired_groups.difference(&self.expired_groups).copied());
+        self.expired_groups = expired_groups;
+    }
+
+    fn is_collapsed(&self, group: SidebarGroup, manual: &HashSet<SidebarGroup>) -> bool {
+        manual.contains(&group) || self.collapsed.contains(&group)
     }
 }
 
@@ -366,27 +519,87 @@ fn append_sidebar_planning_group(rows: &mut Vec<SidebarRow>, sessions: &[Uuid], 
     rows.push(SidebarRow::CollapsibleGroupSpacer { collapsed });
 }
 
+/// Flat Boss lists keep planning first and expose every listed employee,
+/// independent of any remembered group folds or per-group reveal counts.
+fn append_sidebar_ungrouped_roster(
+    rows: &mut Vec<SidebarRow>,
+    planning: &[Uuid],
+    employees: impl Iterator<Item = Uuid>,
+) {
+    rows.extend(planning.iter().copied().map(SidebarRow::Planning));
+    rows.extend(employees.map(SidebarRow::Employee));
+}
+
 /// The member faces a collapsed employee group's header previews — up to
-/// `SIDEBAR_COLLAPSED_GROUP_AVATARS` non-expired members with a resolvable identity —
+/// `SIDEBAR_COLLAPSED_GROUP_AVATARS` members with a resolvable identity —
 /// and the member count its "+N more" tail omits. A member without an
 /// identity can't paint a face, so it falls into the omitted count.
 fn collapsed_employee_avatar_strip<'a>(
     members: &[Uuid],
     identities: &'a HashMap<Uuid, waku_client::boss::BossIdentity>,
     expired: &HashSet<Uuid>,
-) -> (Vec<&'a waku_client::boss::BossIdentity>, usize) {
+) -> (Vec<(&'a waku_client::boss::BossIdentity, bool)>, usize) {
     let mut faces = Vec::new();
     let mut omitted = 0;
-    for id in members.iter().filter(|id| !expired.contains(id)) {
+    for id in members {
         if faces.len() < SIDEBAR_COLLAPSED_GROUP_AVATARS
             && let Some(identity) = identities.get(id)
         {
-            faces.push(identity);
+            faces.push((identity, expired.contains(id)));
         } else {
             omitted += 1;
         }
     }
     (faces, omitted)
+}
+
+/// One row's answer at the avatar gate — paint now, or keep waiting.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SidebarEmployeeAvatarGate {
+    /// The row may paint: its raster is cached, its wait lapsed, or it
+    /// has painted once already.
+    Ready,
+    /// The row holds out of the snapshot while its raster renders.
+    /// `fresh` marks a wait this call just armed — the caller edges the
+    /// event pump for it since a dedup-marked render request would
+    /// signal nothing.
+    Waiting { fresh: bool },
+}
+
+/// The pure half of the sidebar employee avatar gate: whether a row may
+/// paint given its raster cache state. A missing raster arms a
+/// `SIDEBAR_EMPLOYEE_AVATAR_WAIT` deadline and withholds the row; the
+/// raster landing reveals it early and a lapsed deadline reveals it on
+/// the letter fallback, so no render outcome can hide it for good. A
+/// revealed row stays revealed — a later cache eviction never re-hides
+/// it.
+fn sidebar_employee_avatar_gate(
+    waits: &mut HashMap<Uuid, Instant>,
+    released: &mut HashSet<Uuid>,
+    id: Uuid,
+    cached: bool,
+    now: Instant,
+) -> SidebarEmployeeAvatarGate {
+    if released.contains(&id) {
+        return SidebarEmployeeAvatarGate::Ready;
+    }
+    if cached {
+        waits.remove(&id);
+        released.insert(id);
+        return SidebarEmployeeAvatarGate::Ready;
+    }
+    match waits.get(&id) {
+        Some(deadline) if *deadline <= now => {
+            waits.remove(&id);
+            released.insert(id);
+            SidebarEmployeeAvatarGate::Ready
+        }
+        Some(_) => SidebarEmployeeAvatarGate::Waiting { fresh: false },
+        None => {
+            waits.insert(id, now + SIDEBAR_EMPLOYEE_AVATAR_WAIT);
+            SidebarEmployeeAvatarGate::Waiting { fresh: true }
+        }
+    }
 }
 
 /// Live roster entries override dismissals from their previous admission,
@@ -419,11 +632,7 @@ fn append_sidebar_group_rows(
     rows.push(SidebarRow::Header(group));
     if !collapsed {
         rows.extend(sessions.iter().copied().map(SidebarRow::Session));
-        match fold {
-            Some(SidebarFold::More) => rows.push(SidebarRow::ShowMore(group)),
-            Some(SidebarFold::Dormant) => rows.push(SidebarRow::ShowDormant(group)),
-            None => {}
-        }
+        rows.extend(fold.map(|fold| fold.row(group)));
     }
     rows.push(SidebarRow::CollapsibleGroupSpacer { collapsed });
 }
@@ -571,12 +780,19 @@ const SIDEBAR_DELIVERABLE_RECENT_SECS: u64 = 24 * 60 * 60;
 /// a list to browse. Pinned rows lead and count toward the cap.
 const SIDEBAR_DELIVERABLE_DEFAULT_VISIBLE: usize = 5;
 const SIDEBAR_GROUP_HEADER_INSET: f32 = 8.0;
+const SIDEBAR_FLAT_TASK_INSET: f32 = 8.0;
+pub(super) const BOSS_SIDEBAR_ROW_INSET: f32 = 8.0;
+pub(super) const BOSS_SIDEBAR_ROW_GAP: f32 = 8.0;
 const SIDEBAR_GROUP_ICON_WIDTH: f32 = 14.0;
 const SIDEBAR_GROUP_ICON_GAP: f32 = 5.0;
 /// A grouped row indents just far enough to align its title's first glyph
 /// with the group label's: header inset + icon width + icon-to-label gap.
 pub(super) const SIDEBAR_GROUP_CHILD_PADDING: f32 =
     SIDEBAR_GROUP_HEADER_INSET + SIDEBAR_GROUP_ICON_WIDTH + SIDEBAR_GROUP_ICON_GAP;
+/// How long a new employee's row waits for its avatar raster before
+/// showing anyway — long enough to cover a queued render, short enough
+/// that a failed or starved job cannot hide the row for long.
+const SIDEBAR_EMPLOYEE_AVATAR_WAIT: Duration = Duration::from_secs(1);
 /// Member faces a collapsed employee group's header previews before its
 /// "+N more" tail counts the rest.
 const SIDEBAR_COLLAPSED_GROUP_AVATARS: usize = 4;
@@ -593,9 +809,6 @@ const SIDEBAR_ALT_PEEK_DELAY: Duration = Duration::from_millis(300);
 const SIDEBAR_SHORTCUT_TARGET_COUNT: usize = 9;
 /// Width of the gradient that dissolves row content ahead of a ⌘n chip.
 const SIDEBAR_SHORTCUT_CHIP_FADE_WIDTH: f32 = 28.0;
-/// Git status drifts without any session-set change, so checkout-status scans
-/// rerun on this cadence in addition to path-set fingerprint changes.
-const SIDEBAR_CHECKOUT_STATUS_RESCAN: Duration = Duration::from_secs(30);
 
 /// Resting diameter of a dock button.
 const DOCK_ITEM_REST: f32 = 66.0;
@@ -684,21 +897,50 @@ fn dock_glyph_image(path: &'static str, color: Hsla, cx: &App) -> Option<Arc<gpu
         .replace("fill=\"black\"", &fill)
         .replace("fill=\"#000000\"", &fill);
     Some(Arc::new(gpui::Image::from_bytes(
-        gpui::ImageFormat::Svg,
+        gpui::ImageFormat::SVG,
         source.into_bytes(),
     )))
 }
 
 /// The session row's trailing time: how long ago the agent last replied,
-/// shown through a live turn too. A session that has never replied shows
-/// nothing.
-pub(super) fn session_time_label(session: &AgentSession, now: u64) -> Option<String> {
+/// shown through a live turn too — or, while `absolute_date` is set (an
+/// Option hold or a group-local Option engagement), the reply's calendar
+/// date instead. A session that has never replied shows nothing.
+pub(super) fn session_time_label(
+    session: &AgentSession,
+    now: u64,
+    absolute_date: bool,
+) -> Option<String> {
     if session.status == SessionStatus::Background {
         return Some(tr!("sidebar.status_background"));
     }
-    session
-        .last_reply_at
-        .map(|last_reply_at| format_time_ago(now.saturating_sub(last_reply_at)))
+    session.last_reply_at.map(|last_reply_at| {
+        if absolute_date {
+            sidebar_short_date(last_reply_at, now)
+        } else {
+            format_time_ago(now.saturating_sub(last_reply_at))
+        }
+    })
+}
+
+/// The absolute counterpart to `format_time_ago`: an abbreviated local
+/// month and day for the current calendar year ("Oct 25"), the year tacked
+/// on for earlier ones ("Oct 25, 2025").
+pub(super) fn sidebar_short_date(timestamp: u64, now: u64) -> String {
+    let to_local = |at: u64| {
+        i64::try_from(at)
+            .ok()
+            .and_then(|at| DateTime::<Utc>::from_timestamp(at, 0))
+            .map(|at| at.with_timezone(&Local))
+    };
+    let Some(local) = to_local(timestamp) else {
+        return String::new();
+    };
+    if to_local(now).is_some_and(|now| now.year() == local.year()) {
+        local.format("%b %-d").to_string()
+    } else {
+        local.format("%b %-d, %Y").to_string()
+    }
 }
 
 /// The session row's draft line: the unsent composer text left on the task,
@@ -723,6 +965,13 @@ pub(super) fn sidebar_draft_preview(
 /// no turns stays anchored to when it was created.
 pub(super) fn sidebar_session_timestamp(session: &AgentSession) -> u64 {
     session.last_reply_at.unwrap_or(session.created_at)
+}
+
+fn sidebar_landed_recency(session: &AgentSession) -> Option<u64> {
+    if session.status != SessionStatus::Idle {
+        return None;
+    }
+    session.last_work_landed_at_ms()
 }
 
 /// The dormancy threshold as seconds; `None` — the "Never" setting —
@@ -762,8 +1011,31 @@ pub(super) fn session_dormant(
     now.saturating_sub(sidebar_session_timestamp(session)) >= threshold
 }
 
-/// The ordering preference's sort key. Date groups bucket by
-/// `sidebar_session_timestamp` instead; see `date_sidebar_groups`.
+const SIDEBAR_OLDER_TASKS_AGE: u64 = 24 * 60 * 60;
+const SIDEBAR_OLDER_TASKS_IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const SIDEBAR_DORMANT_MIN_VISIBLE: usize = 20;
+const SIDEBAR_PINNED_MIN_VISIBLE: usize = 5;
+
+#[derive(Default)]
+pub(super) struct SidebarOlderTasks {
+    expanded: HashSet<SidebarGroup>,
+    last_input: Option<Rc<Cell<Instant>>>,
+    idle_task: Option<Task<()>>,
+}
+
+impl SidebarOlderTasks {
+    fn reset(&mut self, group: SidebarGroup) -> bool {
+        let changed = self.expanded.remove(&group);
+        if self.expanded.is_empty() {
+            self.idle_task = None;
+            self.last_input = None;
+        }
+        changed
+    }
+}
+
+/// The ordering preference's sort key. Date grouping uses its own placement
+/// rules in `date_sidebar_groups`.
 fn sidebar_ordering_timestamp(session: &AgentSession, ordering: SidebarOrdering) -> u64 {
     match ordering {
         SidebarOrdering::LastUpdated => sidebar_session_timestamp(session),
@@ -771,21 +1043,140 @@ fn sidebar_ordering_timestamp(session: &AgentSession, ordering: SidebarOrdering)
     }
 }
 
+fn sidebar_older_task_boundary(session: &AgentSession, ordering: SidebarOrdering) -> u64 {
+    sidebar_ordering_timestamp(session, ordering).saturating_add(SIDEBAR_OLDER_TASKS_AGE)
+}
+
+fn sidebar_landed_older_task_boundary(recency_ms: u64) -> u64 {
+    recency_ms
+        .div_ceil(1_000)
+        .saturating_add(SIDEBAR_OLDER_TASKS_AGE)
+}
+
+fn sidebar_older_task_rows(
+    sessions: &[&AgentSession],
+    boundary: impl Fn(&AgentSession) -> u64,
+    now: u64,
+    expanded: bool,
+    min_visible: usize,
+    keep_visible: impl Fn(Uuid) -> bool,
+) -> (Vec<Uuid>, Option<SidebarFold>) {
+    // Pinned tasks are displayed in activity order even when the age cutoff
+    // uses creation time, so tasks that always show may be interspersed.
+    let always_visible = |session: &AgentSession| {
+        session.is_busy() || boundary(session) > now
+    };
+    let mut older_slots = if expanded {
+        0
+    } else {
+        let always_visible_count = sessions
+            .iter()
+            .filter(|session| always_visible(session))
+            .count();
+        min_visible.saturating_sub(always_visible_count)
+    };
+    let visible = sessions
+        .iter()
+        .filter(|session| {
+            if expanded || always_visible(session) {
+                return true;
+            }
+            let include = older_slots > 0;
+            older_slots = older_slots.saturating_sub(1);
+            // Preserve the usual preview before adding older attention rows.
+            include || keep_visible(session.id)
+        })
+        .map(|session| session.id)
+        .collect::<Vec<_>>();
+    let hidden = sessions.len() - visible.len();
+    (
+        visible,
+        (hidden > 0).then_some(SidebarFold::OlderTasks(hidden)),
+    )
+}
+
 fn sort_sidebar_sessions(sessions: &mut Vec<&AgentSession>, ordering: SidebarOrdering) {
     sessions
         .sort_by_key(|session| std::cmp::Reverse(sidebar_ordering_timestamp(session, ordering)));
 }
 
-/// Date buckets always follow last-updated recency, independent of the
-/// ordering preference: a task created last week but replied to today still
-/// lands under Today, sorted within the group by the ordering's key.
-fn date_sidebar_groups(sessions: &[&AgentSession], today: NaiveDate) -> [Vec<Uuid>; 6] {
+fn sidebar_task_group_root(roots: &HashMap<Uuid, Uuid>, id: Uuid) -> Uuid {
+    roots.get(&id).copied().unwrap_or(id)
+}
+
+/// Keep the existing sort inside each block and use the first member's
+/// position as the block's sort key.
+fn order_sidebar_task_groups(ids: &mut [Uuid], roots: &HashMap<Uuid, Uuid>) {
+    if roots.is_empty() || ids.len() < 2 {
+        return;
+    }
+    let mut first_positions = HashMap::with_capacity(ids.len());
+    for (index, &id) in ids.iter().enumerate() {
+        first_positions
+            .entry(sidebar_task_group_root(roots, id))
+            .or_insert(index);
+    }
+    ids.sort_by_cached_key(|&id| first_positions[&sidebar_task_group_root(roots, id)]);
+}
+
+/// Busy tasks stay in Today across the day boundary. Other tasks are grouped
+/// by activity date. Related tasks share the newest member's date section,
+/// and the ordering preference sorts the blocks and their members.
+fn date_sidebar_groups(
+    sessions: &[&AgentSession],
+    dates: SidebarDateContext,
+    roots: &HashMap<Uuid, Uuid>,
+) -> [Vec<Uuid>; 6] {
     let mut grouped_sessions: [Vec<Uuid>; 6] = std::array::from_fn(|_| Vec::new());
-    for &session in sessions {
-        grouped_sessions[session_date_group(sidebar_session_timestamp(session), today).index()]
-            .push(session.id);
+    let date_index = |session: &AgentSession| {
+        if session.is_busy() {
+            SessionDateGroup::Today
+        } else {
+            session_date_group(sidebar_session_timestamp(session), dates)
+        }
+        .index()
+    };
+    let mut newest_dates = HashMap::new();
+    if !roots.is_empty() {
+        for session in sessions {
+            let date = date_index(session);
+            let newest = newest_dates
+                .entry(sidebar_task_group_root(roots, session.id))
+                .or_insert(date);
+            *newest = (*newest).min(date);
+        }
+    }
+    for session in sessions {
+        let index = newest_dates
+            .get(&sidebar_task_group_root(roots, session.id))
+            .copied()
+            .unwrap_or_else(|| date_index(session));
+        grouped_sessions[index].push(session.id);
+    }
+    for group in &mut grouped_sessions {
+        order_sidebar_task_groups(group, roots);
     }
     grouped_sessions
+}
+
+fn sidebar_task_group_connections(
+    rows: &[SidebarRow],
+    index: usize,
+    id: Uuid,
+    roots: &HashMap<Uuid, Uuid>,
+) -> (bool, bool) {
+    if roots.is_empty() {
+        return (false, false);
+    }
+    let root = sidebar_task_group_root(roots, id);
+    let connects = |row: Option<&SidebarRow>| match row {
+        Some(SidebarRow::Session(neighbor)) => sidebar_task_group_root(roots, *neighbor) == root,
+        _ => false,
+    };
+    (
+        connects(index.checked_sub(1).and_then(|above| rows.get(above))),
+        connects(rows.get(index + 1)),
+    )
 }
 
 /// Whether a session's sidebar row shows given its owning daemon's
@@ -1305,8 +1696,6 @@ pub(super) enum SidebarRow {
     Projects,
     /// Opens the GitHub notification inbox and scrolls with history.
     Inbox,
-    /// Opens the Automations page and scrolls with history.
-    Automations,
     /// Reveals the next batch of finished employees in the boss's Outcomes
     /// group.
     BossShowMore(waku_client::DaemonKey),
@@ -1315,6 +1704,7 @@ pub(super) enum SidebarRow {
     ErrandsShowMore(waku_client::DaemonKey),
     EmployeesShowMore(waku_client::DaemonKey),
     Boss(waku_client::DaemonKey),
+    Counsel(waku_client::DaemonKey),
     /// A daemon-managed planning session — the boss's own document, so the
     /// row sits under the boss like an employee but carries the plan's idea
     /// and kind label instead of a persona's name and job.
@@ -1333,6 +1723,7 @@ pub(super) enum SidebarRow {
     /// Reveals the next batch of dormant sessions in a project section —
     /// replaces ShowMore once every live session in the group is shown.
     ShowDormant(SidebarGroup),
+    ShowOlderTasks(SidebarGroup, usize),
     /// Spacing between date groups.
     GroupSpacer,
     /// Spacing after a collapsible group, compact while its rows are hidden.
@@ -1356,6 +1747,17 @@ pub(super) enum SidebarSelection {
 enum SidebarFold {
     More,
     Dormant,
+    OlderTasks(usize),
+}
+
+impl SidebarFold {
+    fn row(self, group: SidebarGroup) -> SidebarRow {
+        match self {
+            Self::More => SidebarRow::ShowMore(group),
+            Self::Dormant => SidebarRow::ShowDormant(group),
+            Self::OlderTasks(count) => SidebarRow::ShowOlderTasks(group, count),
+        }
+    }
 }
 
 /// The multi-selection member a row stands for — `Planning` rows carry a
@@ -1369,10 +1771,39 @@ fn sidebar_row_selection(row: &SidebarRow) -> Option<SidebarSelection> {
     }
 }
 
+/// The header a sidebar row belongs to — the row's own index for a header,
+/// else the nearest preceding `Header` in the flat snapshot; `None` for the
+/// chrome rows above the first group and for the boss row that opens a new
+/// roster block. Group-local Option engagement uses it to bound the region
+/// the hover arm covers.
+fn sidebar_row_group_header(rows: &[SidebarRow], index: usize) -> Option<usize> {
+    if matches!(rows.get(index), Some(SidebarRow::Boss(_))) {
+        return None;
+    }
+    rows.get(..=index)?
+        .iter()
+        .rposition(|row| matches!(row, SidebarRow::Header(_)))
+}
+
+/// Which occurrence of its group a header row is. Employee-section headers
+/// repeat once per boss, so the group alone cannot name a header's focus
+/// handle, hover group, or element id — those need the header's position
+/// among the same-group headers in this snapshot, which stays stable while
+/// the roster keeps its order.
+fn sidebar_group_header_occurrence(rows: &[SidebarRow], index: usize) -> usize {
+    let Some(SidebarRow::Header(group)) = rows.get(index) else {
+        return 0;
+    };
+    rows[..index]
+        .iter()
+        .filter(|row| matches!(row, SidebarRow::Header(other) if other == group))
+        .count()
+}
+
 /// The session a row navigates to — `Planning` rows carry a session the
 /// same way `Session` rows do, so every traversal that walks "the session
 /// rows" (⌘D, ⌘1–9, multi-select ranges, landing indexes) sees them.
-fn sidebar_row_session_id(row: &SidebarRow) -> Option<Uuid> {
+pub(super) fn sidebar_row_session_id(row: &SidebarRow) -> Option<Uuid> {
     match sidebar_row_selection(row) {
         Some(SidebarSelection::Session(id)) => Some(id),
         _ => None,
@@ -1382,6 +1813,23 @@ fn sidebar_row_session_id(row: &SidebarRow) -> Option<Uuid> {
 fn sidebar_selection_row_index(rows: &[SidebarRow], member: SidebarSelection) -> Option<usize> {
     rows.iter()
         .position(|row| sidebar_row_selection(row) == Some(member))
+}
+
+fn sidebar_multi_selection_range(
+    rows: &[SidebarRow],
+    anchor: Option<SidebarSelection>,
+    selected_deliverable: Option<SidebarSelection>,
+    selected_session: Option<Uuid>,
+    member: SidebarSelection,
+) -> Option<&[SidebarRow]> {
+    let target = sidebar_selection_row_index(rows, member)?;
+    let anchor = anchor
+        .into_iter()
+        .chain(selected_deliverable)
+        .chain(selected_session.map(SidebarSelection::Session))
+        .find_map(|candidate| sidebar_selection_row_index(rows, candidate))
+        .unwrap_or(target);
+    Some(&rows[anchor.min(target)..=anchor.max(target)])
 }
 
 pub(super) fn sidebar_session_row_index(rows: &[SidebarRow], session_id: Uuid) -> Option<usize> {
@@ -1442,7 +1890,7 @@ pub(super) fn sidebar_shortcut_chip_label(index: usize) -> String {
 
 fn sidebar_row_height(row: SidebarRow) -> Pixels {
     px(match row {
-        SidebarRow::Search | SidebarRow::Projects | SidebarRow::Inbox | SidebarRow::Automations => {
+        SidebarRow::Search | SidebarRow::Projects | SidebarRow::Inbox => {
             SIDEBAR_ACTION_ROW_HEIGHT + SIDEBAR_ACTION_ROW_GAP
         }
         SidebarRow::Header(SidebarGroup::Terminals | SidebarGroup::Deliverables) => {
@@ -1452,13 +1900,14 @@ fn sidebar_row_height(row: SidebarRow) -> Pixels {
         SidebarRow::Session(_) | SidebarRow::Deliverable(..) | SidebarRow::Employee(_) => {
             SIDEBAR_SESSION_ROW_HEIGHT
         }
-        SidebarRow::Boss(_) | SidebarRow::Planning(_) => 42.0,
+        SidebarRow::Boss(_) | SidebarRow::Counsel(_) | SidebarRow::Planning(_) => 42.0,
         SidebarRow::Terminal(_) => terminals::SIDEBAR_TERMINAL_ROW_HEIGHT,
         SidebarRow::BossShowMore(_)
         | SidebarRow::ErrandsShowMore(_)
         | SidebarRow::EmployeesShowMore(_)
         | SidebarRow::ShowMore(_)
-        | SidebarRow::ShowDormant(_) => SIDEBAR_SHOW_MORE_ROW_HEIGHT,
+        | SidebarRow::ShowDormant(_)
+        | SidebarRow::ShowOlderTasks(..) => SIDEBAR_SHOW_MORE_ROW_HEIGHT,
         SidebarRow::GroupSpacer => SIDEBAR_GROUP_SPACER_HEIGHT,
         SidebarRow::CollapsibleGroupSpacer { collapsed } => {
             if collapsed {
@@ -1468,6 +1917,56 @@ fn sidebar_row_height(row: SidebarRow) -> Pixels {
             }
         }
     })
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SidebarStickyTask {
+    pinned_start: usize,
+    pinned_end: usize,
+    header: usize,
+    task: usize,
+}
+
+impl SidebarStickyTask {
+    fn height(self, rows: &[SidebarRow]) -> Pixels {
+        sidebar_row_height(rows[self.header]) + sidebar_row_height(rows[self.task])
+    }
+
+    fn needs_sticky(self, rows: &[SidebarRow], top: ListOffset, height: Pixels) -> bool {
+        let mut space = height - self.height(rows);
+        if space <= Pixels::ZERO || top.item_ix >= self.pinned_end {
+            return false;
+        }
+        space += top.offset_in_item;
+        // Stop at the viewport edge even if there are thousands of pinned tasks.
+        for (offset, row) in rows[top.item_ix..self.pinned_end].iter().enumerate() {
+            space -= sidebar_row_height(*row);
+            if space < Pixels::ZERO {
+                return top.item_ix + offset >= self.pinned_start;
+            }
+        }
+        false
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SidebarEdge {
+    Above,
+    Below,
+}
+
+fn sidebar_offscreen_edge(list: &ListState, index: usize) -> Option<SidebarEdge> {
+    if index < list.logical_scroll_top().item_ix {
+        return Some(SidebarEdge::Above);
+    }
+
+    // Check after prepaint, when every row intersecting the viewport has been measured.
+    let viewport = list.viewport_bounds();
+    match list.bounds_for_item(index) {
+        Some(bounds) if bounds.bottom() <= viewport.top() => Some(SidebarEdge::Above),
+        Some(bounds) if bounds.top() < viewport.bottom() => None,
+        _ => Some(SidebarEdge::Below),
+    }
 }
 
 fn sidebar_bottom_aligned_offset(
@@ -1523,15 +2022,26 @@ fn sidebar_reveal_offset(
     }
 }
 
-fn reveal_sidebar_list_row(list: &ListState, rows: &[SidebarRow], index: usize) {
+fn reveal_sidebar_list_row(
+    list: &ListState,
+    rows: &[SidebarRow],
+    index: usize,
+    sticky_task: Option<SidebarStickyTask>,
+    history_height: Pixels,
+) {
     // Changed rows may not have measured bounds yet. Fixed sidebar heights
     // let us check visibility without mistaking an unmeasured row for a hidden one.
-    if let Some(offset) = sidebar_reveal_offset(
-        rows,
-        index,
-        list.logical_scroll_top(),
-        list.viewport_bounds().size.height,
-    ) {
+    let top = list.logical_scroll_top();
+    let mut height = history_height;
+    if let Some(sticky) = sticky_task.filter(|sticky| sticky.needs_sticky(rows, top, height)) {
+        if index == sticky.task {
+            return;
+        }
+        if index < sticky.pinned_end {
+            height -= sticky.height(rows);
+        }
+    }
+    if let Some(offset) = sidebar_reveal_offset(rows, index, top, height) {
         list.scroll_to(offset);
     }
 }
@@ -1681,7 +2191,7 @@ impl Waku {
     /// informational-blue dot the sidebar draws in that row's status slot.
     fn render_unseen_completion_bell(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = Theme::current(cx);
-        let rows = self.sidebar_rows_cached(Local::now().date_naive());
+        let rows = self.sidebar_rows_cached();
         let selected = self.state.selected_session;
         let pending = self
             .pending_session_activation
@@ -1702,9 +2212,7 @@ impl Waku {
         );
         // The badge describes where ⌘D actually lands — which may be a
         // starred project's seen-but-idle task once the unseen queue is
-        // drained. A live sweep skips its shown sessions in the idle
-        // rotation, and an exhausted sweep previews the fresh-sweep landing
-        // a press would restart onto.
+        // drained. An exhausted sweep previews where the next sweep starts.
         let sweep = self.live_unread_sweep();
         let mut target = sessions::next_attention_target(
             &self.state.sessions,
@@ -1715,9 +2223,10 @@ impl Waku {
             selected,
             pending,
             &dormant,
-            None,
             sweep,
+            None,
             self.state.starred_idle_before_unseen,
+            self.state.prefer_starred_when_nothing_unread,
         );
         if target.is_none() && sweep.is_some() {
             target = sessions::next_attention_target(
@@ -1732,6 +2241,7 @@ impl Waku {
                 None,
                 None,
                 self.state.starred_idle_before_unseen,
+                self.state.prefer_starred_when_nothing_unread,
             );
         }
         let enabled = unread_target.is_some();
@@ -2260,44 +2770,42 @@ impl Waku {
             .child(row)
     }
 
-    /// The Automations page's entry — the same action-row contract as
-    /// Projects and Inbox.
-    fn render_sidebar_automations(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    /// The Automations page's footer button, alongside Settings and Keybindings.
+    fn render_sidebar_automations(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = Theme::current(cx);
-        let open = self.automations_page;
-        let row = self
-            .render_sidebar_action_row(
-                "sidebar-automations",
-                "icons/automations.svg",
+        div()
+            .id("sidebar-automations")
+            .tab_index(0)
+            .focus_visible(|style| style.bg(theme.focus_highlight()))
+            .w(px(26.0))
+            .h(px(26.0))
+            .flex_none()
+            .rounded(px(8.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_default()
+            .when(self.automations_page, |element| {
+                element.bg(theme.sidebar_item_background)
+            })
+            .hover(|element| element.bg(theme.overlay))
+            .active(|element| element.bg(theme.overlay_strong))
+            .tooltip(Tooltip::text_with_action(
                 tr!("sidebar.automations"),
-                ShortcutHint::action(&ToggleAutomationsPage),
-                window,
-                cx,
-            )
-            .when(open, |element| element.bg(theme.sidebar_item_background))
+                &ToggleAutomationsPage,
+            ))
+            .child(icon("icons/automations.svg", 14.0, theme.text_tertiary))
             .on_click(cx.listener(|this, _, window, cx| {
-                if this.automations_page {
-                    this.close_automations_page(cx);
-                } else {
-                    this.open_automations_page(window, cx);
-                }
+                this.toggle_automations_page_action(&ToggleAutomationsPage, window, cx);
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    if this.automations_page {
-                        this.close_automations_page(cx);
-                    } else {
-                        this.open_automations_page(window, cx);
-                    }
+                if !event.keystroke.modifiers.modified()
+                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                {
+                    this.toggle_automations_page_action(&ToggleAutomationsPage, window, cx);
                     cx.stop_propagation();
                 }
-            }));
-        div()
-            .w_full()
-            .h(px(SIDEBAR_ACTION_ROW_HEIGHT + SIDEBAR_ACTION_ROW_GAP))
-            .pt(px(SIDEBAR_ACTION_ROW_GAP))
-            .flex_none()
-            .child(row)
+            }))
     }
 
     /// The notification inbox's entry — same action-row contract as
@@ -2654,6 +3162,9 @@ impl Waku {
                                 }
                             })),
                     )
+            })
+            .when(self.state.automations_enabled, |footer| {
+                footer.child(self.render_sidebar_automations(cx))
             })
             .when_some(self.render_transfer_indicator(cx), |footer, ring| {
                 footer.child(ring)
@@ -3069,6 +3580,11 @@ impl Waku {
         if self.state.sidebar_grouping != SidebarGrouping::Project {
             return;
         }
+        // Keep the active fingerprint until this pass finishes. Completion
+        // repaints so changes during the scan become one follow-up pass.
+        if self.sidebar_branch_scan_in_flight.get() {
+            return;
+        }
 
         let mut fingerprint = 0xb4a7_c4e5_51de_ba11;
         for session in &self.state.sessions {
@@ -3127,6 +3643,7 @@ impl Waku {
                 None => offline.extend(paths),
             }
         }
+        self.sidebar_branch_scan_in_flight.set(true);
         cx.spawn(async move |waku, cx| {
             let labels = cx
                 .background_executor()
@@ -3136,11 +3653,12 @@ impl Waku {
                         let workspace = waku_client::WorkspaceClient::new(supervisor.client());
                         for path in paths {
                             let branch = match workspace.request(
-                                waku_client::WorkspaceOperation::InspectBranches {
+                                waku_client::WorkspaceOperation::InspectBranchMetadata {
                                     cwd: path.clone(),
+                                    identity_only: true,
                                 },
                             ) {
-                                Ok(waku_client::WorkspaceResult::Branches {
+                                Ok(waku_client::WorkspaceResult::BranchMetadata {
                                     snapshot: Some(snapshot),
                                 }) => snapshot.display_branch().map(str::to_owned),
                                 _ => None,
@@ -3154,6 +3672,8 @@ impl Waku {
                 })
                 .await;
             let _ = waku.update(cx, |waku, cx| {
+                waku.sidebar_branch_scan_in_flight.set(false);
+                cx.notify();
                 if waku.sidebar_branch_scan_generation.get() != generation {
                     return;
                 }
@@ -3165,7 +3685,6 @@ impl Waku {
                         .map(|(path, branch)| (path, SharedString::from(branch))),
                 );
                 *waku.sidebar_branch_labels.borrow_mut() = merged;
-                cx.notify();
             });
         })
         .detach();
@@ -3180,220 +3699,105 @@ impl Waku {
         }
     }
 
-    /// Drop the fingerprints behind [`ensure_sidebar_branch_labels`] and
-    /// [`ensure_sidebar_checkout_statuses`] so the next sidebar frame re-reads
-    /// every row. In-flight passes retire with the generations, so a scan that
-    /// started before the invalidation cannot write back older answers.
-    ///
-    /// [`ensure_sidebar_branch_labels`]: Self::ensure_sidebar_branch_labels
-    /// [`ensure_sidebar_checkout_statuses`]: Self::ensure_sidebar_checkout_statuses
-    pub(super) fn invalidate_sidebar_git_scans(&self) {
+    /// Invalidate only the affected checkout. Hidden rows are refreshed when
+    /// they are rendered again; a turn must never enqueue all session history.
+    pub(super) fn invalidate_sidebar_git_scans(&self, owner: waku_client::DaemonKey, path: &Path) {
         self.sidebar_branch_scan_fingerprint.set(None);
         self.sidebar_branch_scan_generation
             .set(self.sidebar_branch_scan_generation.get().wrapping_add(1));
-        self.sidebar_checkout_scan_fingerprint.set(None);
-        self.sidebar_checkout_scan_generation
-            .set(self.sidebar_checkout_scan_generation.get().wrapping_add(1));
+        self.sidebar_checkout_refresh
+            .borrow_mut()
+            .invalidate(owner, path, Instant::now());
     }
 
-    /// Dirty flag + unpushed commit count for every started session's checkout
-    /// or worktree, resolved in one background pass like the branch labels.
-    /// Rows read only `sidebar_checkout_statuses`.
-    fn ensure_sidebar_checkout_statuses(&self, cx: &mut Context<Self>) {
-        // Group by owning daemon so remote checkouts resolve on their host.
-        // Each path carries the session's recorded base branch: a commit
-        // whose patch reached the base under a rewritten SHA — the base was
-        // rebased — is not unpushed.
-        let mut by_owner: HashMap<waku_client::DaemonKey, Vec<(PathBuf, Option<String>)>> =
-            HashMap::new();
-        let mut archived_paths = HashSet::new();
-        for session in &self.state.sessions {
-            if !session.has_started() {
-                continue;
-            }
-            let Some(path) = self.workspace_path_for_session(session) else {
-                continue;
-            };
-            if session.archived_at.is_some() {
-                archived_paths.insert(path.to_path_buf());
-                continue;
-            }
-            let base = match &session.workspace {
+    /// A virtualized row supplies demand; this method only touches memory and
+    /// schedules background work. At most two checkout requests run at once.
+    fn sidebar_checkout_status_for(
+        &self,
+        session: &AgentSession,
+        cx: &mut Context<Self>,
+    ) -> Option<crate::git_commit::CheckoutStatus> {
+        if !session.has_started() {
+            return None;
+        }
+        let path = self.workspace_path_for_session(session)?;
+        let key = super::checkout_status::CheckoutKey {
+            owner: self.session_host(session.id),
+            path: path.to_path_buf(),
+            base: match &session.workspace {
                 SessionWorkspace::Worktree { base_branch, .. } => base_branch.clone(),
                 _ => None,
-            };
-            by_owner
-                .entry(self.session_host(session.id))
-                .or_default()
-                .push((path.to_path_buf(), base));
+            },
+        };
+        let previous = self.sidebar_checkout_refresh.borrow().peek(&key);
+        if session.archived_at.is_some() {
+            return previous;
         }
-        for paths in by_owner.values_mut() {
-            // A shared path keeps whichever session recorded a base.
-            paths.sort_by(|left, right| left.0.cmp(&right.0).then(right.1.cmp(&left.1)));
-            paths.dedup_by(|candidate, kept| candidate.0 == kept.0);
-        }
-
-        // Sort by owner so the fingerprint is independent of map order.
-        let mut owned_paths: Vec<(waku_client::DaemonKey, Vec<(PathBuf, Option<String>)>)> =
-            by_owner.into_iter().collect();
-        owned_paths.sort_by_key(|(owner, _)| *owner);
-        let checkout_count = owned_paths
-            .iter()
-            .map(|(_, paths)| paths.len())
-            .sum::<usize>();
-        let owner_count = owned_paths.len();
-        let mut fingerprint = 0xc8ec_07a7_5a7a_5ca1;
-        for (owner, paths) in &owned_paths {
-            match owner {
-                waku_client::DaemonKey::Local => fingerprint = mix(fingerprint, 0),
-                waku_client::DaemonKey::Remote(host) => {
-                    fingerprint = mix(fingerprint, 1);
-                    fingerprint = mix_uuid(fingerprint, *host);
-                }
-            }
-            for (path, base) in paths {
-                for byte in path.as_os_str().as_encoded_bytes() {
-                    fingerprint = mix(fingerprint, u64::from(*byte));
-                }
-                if let Some(base) = base {
-                    for byte in base.as_bytes() {
-                        fingerprint = mix(fingerprint, u64::from(*byte));
-                    }
-                }
-                fingerprint = mix(fingerprint, 0xff);
-            }
-        }
-        let rescan_due = self
-            .sidebar_checkout_scanned_at
-            .get()
-            .is_none_or(|instant| instant.elapsed() >= SIDEBAR_CHECKOUT_STATUS_RESCAN);
-        if self.sidebar_checkout_scan_in_flight.get() {
-            // Keep the active fingerprint unchanged. When this scan finishes,
-            // the next render compares against current state and folds any
-            // intervening refresh requests into one follow-up pass.
-            return;
-        }
-        if self.sidebar_checkout_scan_fingerprint.get() == Some(fingerprint) && !rescan_due {
-            return;
-        }
-        self.sidebar_checkout_scan_fingerprint
-            .set(Some(fingerprint));
-        let generation = self.sidebar_checkout_scan_generation.get().wrapping_add(1);
-        self.sidebar_checkout_scan_generation.set(generation);
-
-        if owned_paths.is_empty() {
-            self.sidebar_checkout_statuses
-                .borrow_mut()
-                .retain(|path, _| archived_paths.contains(path));
-            self.sidebar_checkout_scanned_at.set(Some(Instant::now()));
-            return;
-        }
-
-        let mut scans = Vec::new();
-        let mut offline = HashSet::new();
-        for (owner, paths) in owned_paths {
-            match self.daemons.supervisor(owner) {
-                Some(supervisor) => scans.push((supervisor, paths)),
-                None => offline.extend(paths.into_iter().map(|(path, _)| path)),
-            }
-        }
-        let offline_count = offline.len();
-        self.sidebar_checkout_scan_in_flight.set(true);
+        let Some(supervisor) = self.daemons.supervisor(key.owner) else {
+            return previous;
+        };
+        let Some(generation) = self
+            .sidebar_checkout_refresh
+            .borrow_mut()
+            .claim(&key, Instant::now())
+        else {
+            return previous;
+        };
+        let demand = self.sidebar_checkout_refresh.borrow_mut().take_metrics();
         cx.spawn(async move |waku, cx| {
-            let statuses = cx
+            let fetch_key = key.clone();
+            let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let scan_started = Instant::now();
-                    let mut statuses = HashMap::new();
-                    let mut request_count = 0usize;
-                    let mut failed_count = 0usize;
-                    let mut empty_count = 0usize;
-                    let mut timeout_count = 0usize;
-                    let mut request_total_ms = 0u64;
-                    let mut request_max_ms = 0u64;
-                    for (supervisor, paths) in scans {
-                        let workspace = waku_client::WorkspaceClient::new(supervisor.client());
-                        for (path, base) in paths {
-                            request_count += 1;
-                            let request_started = Instant::now();
-                            match workspace.request(
-                                waku_client::WorkspaceOperation::InspectCheckoutStatus {
-                                    cwd: path.clone(),
-                                    base,
-                                },
-                            ) {
-                                Ok(waku_client::WorkspaceResult::CheckoutStatus {
-                                    status: Some(status),
-                                }) => {
-                                    statuses.insert(path, status);
-                                }
-                                Ok(waku_client::WorkspaceResult::CheckoutStatus {
-                                    status: None,
-                                }) => {
-                                    empty_count += 1;
-                                }
-                                Ok(_) => failed_count += 1,
-                                Err(error) => {
-                                    failed_count += 1;
-                                    let message = error.to_string().to_ascii_lowercase();
-                                    if message.contains("timed out") || message.contains("deadline")
-                                    {
-                                        timeout_count += 1;
-                                    }
-                                }
-                            }
-                            let request_ms = u64::try_from(request_started.elapsed().as_millis())
-                                .unwrap_or(u64::MAX);
-                            request_total_ms = request_total_ms.saturating_add(request_ms);
-                            request_max_ms = request_max_ms.max(request_ms);
-                        }
-                    }
-                    let scan_duration_ms =
-                        u64::try_from(scan_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    let started = Instant::now();
+                    let workspace = waku_client::WorkspaceClient::new(supervisor.client());
+                    let response =
+                        workspace.request(waku_client::WorkspaceOperation::InspectCheckoutStatus {
+                            cwd: fetch_key.path,
+                            base: fetch_key.base,
+                        });
+                    let timeout = response.as_ref().err().is_some_and(|error| {
+                        let message = error.to_string().to_ascii_lowercase();
+                        message.contains("timed out") || message.contains("deadline")
+                    });
+                    let result = match response {
+                        Ok(waku_client::WorkspaceResult::CheckoutStatus { status }) => Ok(status),
+                        _ => Err(()),
+                    };
+                    let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                     crate::diagnostics::record_sidebar_checkout_scan(
                         crate::diagnostics::SidebarCheckoutScanMetrics {
-                            duration_ms: scan_duration_ms,
-                            checkout_count,
-                            owner_count,
-                            offline_count,
-                            request_count,
-                            result_count: statuses.len(),
-                            failed_count,
-                            empty_count,
-                            timeout_count,
-                            request_total_ms,
-                            request_max_ms,
+                            duration_ms: elapsed,
+                            checkout_count: 1,
+                            owner_count: 1,
+                            offline_count: 0,
+                            request_count: 1,
+                            result_count: usize::from(matches!(result, Ok(Some(_)))),
+                            failed_count: usize::from(result.is_err()),
+                            empty_count: usize::from(matches!(result, Ok(None))),
+                            timeout_count: usize::from(timeout),
+                            request_total_ms: elapsed,
+                            request_max_ms: elapsed,
+                            cached_count: demand.cached,
+                            deferred_count: demand.deferred,
+                            retry_count: demand.retries,
                         },
                     );
-                    statuses
+                    result
                 })
                 .await;
             let _ = waku.update(cx, |waku, cx| {
-                if waku.sidebar_checkout_scan_generation.get() == generation {
-                    // Rows whose host is offline or whose session is archived
-                    // keep their last-known status.
-                    let archived_paths: HashSet<PathBuf> = waku
-                        .state
-                        .sessions
-                        .iter()
-                        .filter(|session| session.has_started() && session.archived_at.is_some())
-                        .filter_map(|session| {
-                            waku.workspace_path_for_session(session)
-                                .map(Path::to_path_buf)
-                        })
-                        .collect();
-                    let mut merged = waku.sidebar_checkout_statuses.borrow().clone();
-                    merged
-                        .retain(|path, _| offline.contains(path) || archived_paths.contains(path));
-                    merged.extend(statuses);
-                    *waku.sidebar_checkout_statuses.borrow_mut() = merged;
-                }
-                waku.sidebar_checkout_scan_in_flight.set(false);
-                waku.sidebar_checkout_scanned_at.set(Some(Instant::now()));
+                waku.sidebar_checkout_refresh.borrow_mut().finish(
+                    &key,
+                    generation,
+                    result,
+                    Instant::now(),
+                );
                 cx.notify();
             });
         })
         .detach();
+        previous
     }
 
     /// Resolves each started session's pull requests on a background executor
@@ -3406,8 +3810,12 @@ impl Waku {
     fn ensure_sidebar_pull_requests(&self, cx: &mut Context<Self>) {
         const RESCAN_BUCKET_SECONDS: u64 = 300;
 
-        // Experimental — no scan, and no PR badges, while the opt-in is off.
-        if !self.state.github_enabled {
+        // Task badges and inbox ownership share discovery; neither needs a scan
+        // when both experiments are off.
+        if !self.state.github.task_discovery_enabled() {
+            return;
+        }
+        if self.sidebar_pull_request_scan_in_flight.get() {
             return;
         }
 
@@ -3483,6 +3891,7 @@ impl Waku {
                 None => offline.extend(sessions.iter().map(|(session_id, _, _)| *session_id)),
             }
         }
+        self.sidebar_pull_request_scan_in_flight.set(true);
         cx.spawn(async move |waku, cx| {
             let resolved =
                 cx.background_executor()
@@ -3496,11 +3905,12 @@ impl Waku {
                             for (_, cwd, branch) in &targets {
                                 if branch.is_none() && !branches.contains_key(cwd) {
                                     let resolved_branch = match workspace.request(
-                                        waku_client::WorkspaceOperation::InspectBranches {
+                                        waku_client::WorkspaceOperation::InspectBranchMetadata {
                                             cwd: cwd.clone(),
+                                            identity_only: true,
                                         },
                                     ) {
-                                        Ok(waku_client::WorkspaceResult::Branches {
+                                        Ok(waku_client::WorkspaceResult::BranchMetadata {
                                             snapshot: Some(snapshot),
                                         }) => snapshot.current,
                                         _ => None,
@@ -3543,7 +3953,11 @@ impl Waku {
                     })
                     .await;
             let _ = waku.update(cx, |waku, cx| {
-                if waku.sidebar_pull_request_scan_generation.get() != generation {
+                waku.sidebar_pull_request_scan_in_flight.set(false);
+                cx.notify();
+                if waku.sidebar_pull_request_scan_generation.get() != generation
+                    || !waku.state.github.task_discovery_enabled()
+                {
                     return;
                 }
                 // Sessions whose host is offline keep their last-known rows.
@@ -3556,7 +3970,6 @@ impl Waku {
                 );
                 *waku.sidebar_pull_requests.borrow_mut() = merged;
                 waku.resolve_open_pr_predictions();
-                cx.notify();
             });
         })
         .detach();
@@ -3570,7 +3983,11 @@ impl Waku {
     ) -> Div {
         let theme = Theme::current(cx);
         self.ensure_sidebar_branch_labels(cx);
-        self.ensure_sidebar_checkout_statuses(cx);
+        // Give the selected task first claim on capacity, even when its row
+        // is outside the virtual list's viewport.
+        if let Some(session) = self.selected_session() {
+            self.sidebar_checkout_status_for(session, cx);
+        }
         self.ensure_sidebar_pull_requests(cx);
         self.ensure_dormant_worktree_sweeps(cx);
         self.ensure_sidebar_terminal_repo_roots(cx);
@@ -3578,33 +3995,11 @@ impl Waku {
             .panel_resize_drag
             .is_some_and(|drag| drag.target == PanelResizeTarget::Sidebar);
 
-        let rows = self.sidebar_rows_cached(Local::now().date_naive());
+        let rows = self.sidebar_rows_cached();
         self.sync_sidebar_rows(&rows);
-        // Restored selection exists before ListState knows the viewport size.
-        // Retry after the first layout so nearest-edge alignment has a height.
-        if self.sidebar_list_state.viewport_bounds().size.height <= Pixels::ZERO
-            && let Some(session_id) = self
-                .pending_session_activation
-                .map(|pending| pending.session_id)
-                .or(self.state.selected_session)
-        {
-            let entity = cx.entity().downgrade();
-            window.on_next_frame(move |_, cx| {
-                let _ = entity.update(cx, |this, cx| {
-                    let selected_session = this
-                        .pending_session_activation
-                        .map(|pending| pending.session_id)
-                        .or(this.state.selected_session);
-                    if selected_session == Some(session_id) {
-                        this.reveal_sidebar_session(session_id);
-                        cx.notify();
-                    }
-                });
-            });
-        }
         let history_scrolled =
             self.sidebar_list_state.scroll_px_offset_for_scrollbar().y < px(-0.5);
-        let entity = cx.entity().downgrade();
+        let history = self.render_sidebar_history(rows, cx);
 
         div()
             .w(px(width))
@@ -3638,28 +4033,19 @@ impl Waku {
             .child(
                 div()
                     .id("sidebar-scroll")
+                    .on_scroll(cx.listener(|this, _, _, _| {
+                        this.transcript_preloads.cancel_hover();
+                    }))
+                    // Leaving the history region ends a mouse-activated
+                    // group-local Option the same way entering a foreign row
+                    // does; keyboard engagement is untouched.
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        this.sidebar_group_alt_pointer_enter(!*hovered, cx);
+                    }))
                     .flex_1()
                     .min_h_0()
                     .relative()
-                    .child(
-                        div().px(px(10.0)).size_full().child(
-                            list(self.sidebar_list_state.clone(), move |index, window, cx| {
-                                entity
-                                    .upgrade()
-                                    .map(|entity| {
-                                        entity.update(cx, |this, cx| {
-                                            this.sidebar_row(index, &rows, window, cx)
-                                        })
-                                    })
-                                    .unwrap_or_else(|| div().into_any_element())
-                            })
-                            .size_full(),
-                        ),
-                    )
-                    .child(scrollbar::vertical(
-                        &self.sidebar_list_state,
-                        &self.sidebar_scrollbar,
-                    ))
+                    .child(history)
                     .when(history_scrolled, |scroll| {
                         scroll.child(
                             div()
@@ -3676,6 +4062,9 @@ impl Waku {
                 div()
                     .flex_none()
                     .relative()
+                    .flex()
+                    .flex_col()
+                    .children(self.render_sidebar_intent_status(cx))
                     .child(self.render_sidebar_footer(cx))
                     // Hovering anywhere across the bottom strip — not just
                     // the settings cog — raises the quick-action dock. The
@@ -3706,51 +4095,293 @@ impl Waku {
             )
     }
 
-    /// Keep a newly selected task visible without disturbing the sidebar when
-    /// its row is already fully inside the viewport.
-    pub(super) fn reveal_sidebar_session(&self, session_id: Uuid) {
-        let rows = self.sidebar_rows_cached(Local::now().date_naive());
-        self.sync_sidebar_rows(&rows);
-        if let Some(index) = sidebar_session_row_index(&rows, session_id) {
-            reveal_sidebar_list_row(&self.sidebar_list_state, &rows, index);
+    fn render_sidebar_history(
+        &self,
+        rows: Rc<Vec<SidebarRow>>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let waku = cx.entity().downgrade();
+        let list_state = self.sidebar_list_state.clone();
+        let scrollbar_state = self.sidebar_scrollbar.clone();
+        let fallback = self.sidebar_sticky_task.get();
+
+        canvas(
+            move |bounds, window, cx| {
+                let viewport = Bounds::from_corners(
+                    bounds.origin + point(px(10.0), Pixels::ZERO),
+                    bounds.bottom_right() - point(px(10.0), Pixels::ZERO),
+                );
+                let mut list = list(list_state.clone(), {
+                    let rows = rows.clone();
+                    let waku = waku.clone();
+                    move |index, window, cx| {
+                        waku.upgrade()
+                            .map(|entity| {
+                                entity.update(cx, |this, cx| {
+                                    this.sidebar_row(index, &rows, false, window, cx)
+                                })
+                            })
+                            .unwrap_or_else(|| div().into_any_element())
+                    }
+                })
+                .size_full()
+                .into_any_element();
+                list.prepaint_as_root(
+                    viewport.origin,
+                    viewport.size.map(AvailableSpace::Definite),
+                    window,
+                    cx,
+                );
+
+                let active = waku.upgrade().and_then(|entity| {
+                    entity.update(cx, |this, _| {
+                        this.sidebar_history_height.set(viewport.size.height);
+                        this.sidebar_active_row_index(&rows)
+                    })
+                });
+                let active_bounds = active.and_then(|index| list_state.bounds_for_item(index));
+                let mut visible = viewport;
+                let mut place_edge = |edge,
+                                      id: &'static str,
+                                      content: &[usize],
+                                      reveal,
+                                      window: &mut Window,
+                                      cx: &mut App| {
+                    let entity = waku.upgrade()?;
+                    let mut overlay =
+                        entity.update(cx, |this, cx| {
+                            div()
+                                .id(id)
+                                .debug_selector(move || id.into())
+                                .block_mouse_except_scroll()
+                                .w_full()
+                                .children(content.iter().map(|&index| {
+                                    this.sidebar_row(index, &rows, reveal, window, cx)
+                                }))
+                                .into_any_element()
+                        });
+                    let height = overlay
+                        .layout_as_root(
+                            size(
+                                AvailableSpace::Definite(viewport.size.width),
+                                AvailableSpace::MinContent,
+                            ),
+                            window,
+                            cx,
+                        )
+                        .height;
+                    if height >= visible.size.height {
+                        return None;
+                    }
+                    // The fallback also yields to an active row already in the list.
+                    if !reveal
+                        && active_bounds.is_some_and(|row| row.bottom() > visible.bottom() - height)
+                    {
+                        return None;
+                    }
+
+                    // Mask the list's paint without resizing its scroll viewport.
+                    // The edge row draws against the same sidebar backdrop.
+                    let y = match edge {
+                        SidebarEdge::Above => {
+                            let y = visible.top();
+                            visible.origin.y += height;
+                            y
+                        }
+                        SidebarEdge::Below => visible.bottom() - height,
+                    };
+                    visible.size.height -= height;
+                    overlay.prepaint_at(point(viewport.left(), y), window, cx);
+                    Some(overlay)
+                };
+
+                let (above, mut below) = match active.and_then(|index| {
+                    sidebar_offscreen_edge(&list_state, index).map(|edge| (index, edge))
+                }) {
+                    Some((index, SidebarEdge::Above)) => (
+                        place_edge(
+                            SidebarEdge::Above,
+                            "sidebar-active-above",
+                            &[index],
+                            true,
+                            window,
+                            cx,
+                        ),
+                        None,
+                    ),
+                    Some((index, SidebarEdge::Below)) => (
+                        None,
+                        place_edge(
+                            SidebarEdge::Below,
+                            "sidebar-active-below",
+                            &[index],
+                            true,
+                            window,
+                            cx,
+                        ),
+                    ),
+                    None => (None, None),
+                };
+                if below.is_none()
+                    && let Some(task) = fallback.filter(|task| {
+                        task.needs_sticky(
+                            &rows,
+                            list_state.logical_scroll_top(),
+                            viewport.size.height,
+                        )
+                    })
+                {
+                    below = place_edge(
+                        SidebarEdge::Below,
+                        "sidebar-sticky-task",
+                        &[task.header, task.task],
+                        false,
+                        window,
+                        cx,
+                    );
+                }
+
+                let mut scrollbar = div()
+                    .relative()
+                    .size_full()
+                    .child(scrollbar::vertical(&list_state, &scrollbar_state))
+                    .into_any_element();
+                scrollbar.prepaint_as_root(
+                    bounds.origin,
+                    size(bounds.size.width, visible.bottom() - bounds.top())
+                        .map(AvailableSpace::Definite),
+                    window,
+                    cx,
+                );
+                (list, above, below, scrollbar, visible)
+            },
+            |_, (mut list, above, below, mut scrollbar, visible), window, cx| {
+                window.with_content_mask(Some(ContentMask { bounds: visible }), |window| {
+                    list.paint(window, cx);
+                });
+                for mut overlay in [above, below].into_iter().flatten() {
+                    overlay.paint(window, cx);
+                }
+                scrollbar.paint(window, cx);
+            },
+        )
+        .size_full()
+    }
+
+    fn sidebar_active_row_index(&self, rows: &[SidebarRow]) -> Option<usize> {
+        if !self.session_surface_active() || self.live_deliverable_page().is_some() {
+            return None;
         }
+        let id = self
+            .pending_session_activation
+            .map(|pending| pending.session_id)
+            .or(self.state.selected_session)?;
+        if let Some((cached_id, index)) = self.sidebar_active_row.get()
+            && cached_id == id
+        {
+            return index;
+        }
+        let index = sidebar_session_row_index(rows, id);
+        self.sidebar_active_row.set(Some((id, index)));
+        index
+    }
+
+    pub(super) fn reveal_sticky_sidebar_task(
+        &self,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = self.sidebar_rows_cached();
+        self.sync_sidebar_rows(&rows);
+        let Some(index) = sidebar_session_row_index(&rows, id) else {
+            return;
+        };
+        if let Some(offset) = sidebar_reveal_offset(
+            &rows,
+            index,
+            self.sidebar_list_state.logical_scroll_top(),
+            self.sidebar_history_height.get(),
+        ) {
+            self.sidebar_list_state.scroll_to(offset);
+        }
+        let menu = if matches!(rows[index], SidebarRow::Planning(_)) {
+            self.menu_handle(format!("boss-planning-{id}"), cx)
+        } else {
+            self.menu_handle(format!("session-{id}"), cx)
+        };
+        window.focus(menu.trigger_focus_handle(), cx);
+        cx.notify();
     }
 
     /// Keep a terminal row visible without disturbing the sidebar when it
     /// is already fully inside the viewport.
     pub(super) fn reveal_sidebar_terminal(&self, terminal_id: Uuid) {
-        let rows = self.sidebar_rows_cached(Local::now().date_naive());
+        let rows = self.sidebar_rows_cached();
         self.sync_sidebar_rows(&rows);
         if let Some(index) = rows
             .iter()
             .position(|row| *row == SidebarRow::Terminal(terminal_id))
         {
-            reveal_sidebar_list_row(&self.sidebar_list_state, &rows, index);
+            reveal_sidebar_list_row(
+                &self.sidebar_list_state,
+                &rows,
+                index,
+                self.sidebar_sticky_task.get(),
+                self.sidebar_history_height.get(),
+            );
         }
     }
 
-    /// A dormant task keeps its group on selection — but the selected row
-    /// has to exist to highlight. Under Date grouping dormant sessions sit
-    /// in the Dormant section, collapsed by default, so it expands; under
-    /// Project grouping the session's dormant tail raises its reveal count
+    /// A landed task opens its group on selection. A dormant task stays dormant
+    /// but needs a visible row to highlight. Under Date grouping dormant sessions sit
+    /// in the Dormant section, so it opens and reveals older tasks if needed.
+    /// Under Project grouping the session's dormant tail raises its reveal count
     /// far enough to include the row. Neither wakes the task.
-    pub(super) fn reveal_dormant_sidebar_session(
+    pub(super) fn reveal_landed_or_dormant_sidebar_session(
         &mut self,
         session_id: Uuid,
         cx: &mut Context<Self>,
     ) {
-        let dormant = self
+        let Some(session) = self
             .state
             .sessions
             .iter()
             .find(|session| session.id == session_id)
-            .is_some_and(|session| self.session_dormant_now(session));
-        if !dormant {
+        else {
+            return;
+        };
+        if self.state.sidebar_show_landed
+            && session.pinned_at.is_none()
+            && !self.session_is_rushed(session_id)
+            && sidebar_landed_recency(session).is_some()
+        {
+            self.set_sidebar_group_collapsed(SidebarGroup::Landed, false, cx);
+            let rows = self.sidebar_rows_cached();
+            if !rows.contains(&SidebarRow::Session(session_id))
+                && rows.iter().any(|row| {
+                    matches!(row, SidebarRow::ShowOlderTasks(SidebarGroup::Landed, _))
+                })
+            {
+                self.expand_sidebar_older_tasks(SidebarGroup::Landed, cx);
+            }
+            return;
+        }
+        if !self.session_dormant_now(session) {
             return;
         }
         match self.state.sidebar_grouping {
             SidebarGrouping::Date => {
+                let older = sidebar_older_task_boundary(session, self.state.sidebar_ordering)
+                    <= unix_time();
                 self.set_sidebar_group_collapsed(SidebarGroup::Dormant, false, cx);
+                if older
+                    && !self
+                        .sidebar_rows_cached()
+                        .contains(&SidebarRow::Session(session_id))
+                {
+                    self.expand_sidebar_older_tasks(SidebarGroup::Dormant, cx);
+                }
             }
             SidebarGrouping::Project => {
                 // Rebuild the session ordering so the dormant-tail position
@@ -3764,8 +4395,11 @@ impl Waku {
                         session.has_started()
                             && session.archived_at.is_none()
                             && !session.is_side_chat()
+                            && !self.state.qa_session_ids.contains(&session.id)
                             && !self.friend_sessions.contains_key(&session.id)
                             && !self.session_is_boss_managed(session)
+                            && (!self.state.sidebar_show_landed
+                                || sidebar_landed_recency(session).is_none())
                     })
                     .collect::<Vec<_>>();
                 sort_sidebar_sessions(&mut sorted_sessions, self.state.sidebar_ordering);
@@ -3825,7 +4459,7 @@ impl Waku {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let rows = self.sidebar_rows_cached(Local::now().date_naive());
+        let rows = self.sidebar_rows_cached();
         let Some(session_id) = sidebar_shortcut_target_ids(&rows).nth(action.index) else {
             return;
         };
@@ -3856,6 +4490,8 @@ impl Waku {
         // ordinary shortcuts do not flash model details or sweep controls.
         if event.modifiers.alt != self.sidebar_alt_modifier_down {
             self.sidebar_alt_modifier_down = event.modifiers.alt;
+            // Terminal split controls switch direction immediately on Option/Alt.
+            cx.notify();
             self.sidebar_alt_generation = self.sidebar_alt_generation.wrapping_add(1);
             let generation = self.sidebar_alt_generation;
             if !event.modifiers.alt {
@@ -3881,10 +4517,10 @@ impl Waku {
         }
         self.sidebar_shortcut_hint_generation =
             self.sidebar_shortcut_hint_generation.wrapping_add(1);
-        if !event.modifiers.secondary() {
+        if !event.modifiers.secondary(cx) {
             self.sidebar_shortcut_hint_chord_used = false;
         }
-        if event.modifiers != gpui::Modifiers::secondary_key()
+        if event.modifiers != gpui::Modifiers::secondary_key(cx)
             || !self.state.sidebar_shortcut_tags
             || !self.sidebar_multi_selection.is_empty()
         {
@@ -3924,7 +4560,7 @@ impl Waku {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !event.keystroke.modifiers.secondary() {
+        if !event.keystroke.modifiers.secondary(cx) {
             return;
         }
         self.sidebar_shortcut_hint_chord_used = true;
@@ -3942,7 +4578,9 @@ impl Waku {
         self.sidebar_shortcut_hint_generation =
             self.sidebar_shortcut_hint_generation.wrapping_add(1);
         self.sidebar_shortcut_hint_chord_used = false;
-        self.sidebar_alt_modifier_down = false;
+        if std::mem::take(&mut self.sidebar_alt_modifier_down) {
+            cx.notify();
+        }
         self.sidebar_alt_generation = self.sidebar_alt_generation.wrapping_add(1);
         if self.sidebar_alt_held {
             self.sidebar_alt_held = false;
@@ -3950,6 +4588,72 @@ impl Waku {
         }
         if self.sidebar_shortcut_hints {
             self.sidebar_shortcut_hints = false;
+            cx.notify();
+        }
+        if self.sidebar_group_alt.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The engaged group-local Option header, validated against the rows
+    /// snapshot: the stored position must still head the group it armed on.
+    /// A rebuilt, regrouped, or shifted list drops the engagement rather
+    /// than letting it drift onto whatever row inherited the index.
+    fn sidebar_group_alt_engagement(&self, rows: &[SidebarRow]) -> Option<SidebarGroupAlt> {
+        let engaged = self.sidebar_group_alt.get()?;
+        if !sidebar_group_alt_active(rows, engaged) {
+            self.sidebar_group_alt.set(None);
+            return None;
+        }
+        Some(engaged)
+    }
+
+    /// Toggle the group-local modifier. Mouse activation lasts until the
+    /// pointer leaves the group; keyboard activation stays engaged until
+    /// explicitly released so its controls remain reachable without a mouse.
+    fn toggle_sidebar_group_alt(
+        &mut self,
+        row: usize,
+        group: SidebarGroup,
+        sticky: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let active = self
+            .sidebar_group_alt
+            .get()
+            .is_some_and(|alt| alt.row == row && alt.group == group);
+        let rows = self.sidebar_rows_snapshot.borrow().clone();
+        let boss = sidebar_group_alt_boss(&rows, row, group);
+        self.sidebar_group_alt
+            .set((!active).then_some(SidebarGroupAlt {
+                row,
+                group,
+                boss,
+                sticky,
+            }));
+        cx.notify();
+    }
+
+    /// Release the engagement — sticky or not — repainting only when one
+    /// was armed.
+    fn clear_sidebar_group_alt(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar_group_alt.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// A pointer entering a row outside a mouse-activated group ends the arm:
+    /// the arm lives while the pointer stays inside the engaged header and
+    /// its member rows, so the controls the modifier reveals stay reachable
+    /// after the pointer leaves the small header control itself.
+    fn sidebar_group_alt_pointer_enter(&mut self, foreign: bool, cx: &mut Context<Self>) {
+        if foreign
+            && self
+                .sidebar_group_alt
+                .get()
+                .is_some_and(|alt| !alt.sticky)
+        {
+            self.sidebar_group_alt.set(None);
             cx.notify();
         }
     }
@@ -4009,10 +4713,27 @@ impl Waku {
     /// fingerprint is an allocation-free scan of exactly what
     /// [`Self::sidebar_rows`] reads: started sessions with their project and
     /// recency, the presentation preferences, the collapsed-group set,
-    /// today's date, and each session's derived dormancy.
-    pub(super) fn sidebar_rows_cached(&self, today: NaiveDate) -> Rc<Vec<SidebarRow>> {
-        let mut fingerprint = mix(0x51de_ba5e_5eed_c0de, today.num_days_from_ce() as u64);
+    /// the local grouping day, elapsed days for Date grouping, busy state for
+    /// Date grouping and older-task folding, and derived dormancy.
+    pub(super) fn sidebar_rows_cached(&self) -> Rc<Vec<SidebarRow>> {
+        let dates = SidebarDateContext::new(Local::now(), self.state.sidebar_day_start_hour);
+        let now = dates.now;
+        let mut fingerprint = mix(0x51de_ba5e_5eed_c0de, dates.today.num_days_from_ce() as u64);
+        fingerprint = mix(fingerprint, u64::from(dates.day_start_hour));
+        fingerprint = mix(fingerprint, dates.calendar_year as u64);
         fingerprint = mix(fingerprint, self.boss_ui.revision);
+        fingerprint = mix(fingerprint, self.sidebar_intents.revision);
+        // Pending archives stay hidden even if another update still carries
+        // an unarchived session. HashMap iteration must not affect the cache.
+        let pending_archives = self
+            .pending_task_metadata
+            .archiving_ids()
+            .fold(0u64, |combined, id| combined.wrapping_add(mix_uuid(0, id)));
+        fingerprint = mix(fingerprint, pending_archives);
+        fingerprint = mix(fingerprint, u64::from(self.state.sidebar_employee_groups));
+        fingerprint = mix(fingerprint, u64::from(self.state.sidebar_show_landed));
+        let group_related_tasks = self.state.sidebar_group_related_tasks;
+        fingerprint = mix(fingerprint, u64::from(group_related_tasks));
         fingerprint = mix(
             fingerprint,
             match self.state.sidebar_grouping {
@@ -4035,12 +4756,17 @@ impl Waku {
             },
         );
         fingerprint = mix(fingerprint, u64::from(self.state.projects_page_enabled));
-        fingerprint = mix(fingerprint, u64::from(self.state.github_enabled));
+        fingerprint = mix(fingerprint, u64::from(self.state.github.inbox_enabled));
         fingerprint = mix(fingerprint, u64::from(self.state.phase_routing_enabled));
         // The Boss gate decides whether boss rows, managed-session
         // filtering, and deliverables join the list at all — with an empty
         // roster the session loop alone cannot see the flip.
         fingerprint = mix(fingerprint, u64::from(self.state.boss_experiment_enabled));
+        // Counsel's row hides on its own flag per host — remote hosts hold
+        // their own settings mirror, so mix every host's effective gate.
+        for key in &self.boss_ui.hosts {
+            fingerprint = mix(fingerprint, u64::from(self.counsel_enabled_on(*key)));
+        }
         fingerprint = mix_uuid(
             fingerprint,
             self.focused_project_id().unwrap_or(Uuid::nil()),
@@ -4049,29 +4775,87 @@ impl Waku {
         // not the clock it is measured against, so the snapshot only rebuilds
         // on real transitions.
         let dormant_threshold = dormant_threshold_secs(self.state.dormant_after_days);
+        let landed_folded = self.state.sidebar_show_landed
+            && self.sidebar_older_tasks_folded(SidebarGroup::Landed);
+        let pinned_folded = self.sidebar_older_tasks_folded(SidebarGroup::Pinned);
+        let dormant_folded = self.state.sidebar_grouping == SidebarGrouping::Date
+            && self.sidebar_older_tasks_folded(SidebarGroup::Dormant);
         fingerprint = mix(
             fingerprint,
             self.state.dormant_after_days.unwrap_or(0) as u64,
         );
-        let now = unix_time();
+        let selected = self.sidebar_preview_selection();
         for session in &self.state.sessions {
             if !session.has_started()
                 || session.archived_at.is_some()
                 || session.is_side_chat()
+                || self.state.qa_session_ids.contains(&session.id)
                 || self.friend_sessions.contains_key(&session.id)
                 || self.session_is_boss_managed(session)
             {
                 continue;
             }
             fingerprint = mix_uuid(fingerprint, session.id);
+            if group_related_tasks && let Some(root) = session.spawn_group_root {
+                fingerprint = mix_uuid(fingerprint, root);
+            }
             fingerprint = mix_uuid(fingerprint, session.project_id);
             fingerprint = mix(fingerprint, sidebar_session_timestamp(session));
-            fingerprint = mix(fingerprint, u64::from(session.pinned_at.is_some()));
+            if self.state.sidebar_ordering == SidebarOrdering::LastCreated {
+                fingerprint = mix(fingerprint, session.created_at);
+            }
+            let landed_recency = if self.state.sidebar_show_landed {
+                sidebar_landed_recency(session)
+            } else {
+                None
+            };
+            if self.state.sidebar_show_landed {
+                fingerprint = mix(fingerprint, landed_recency.unwrap_or(0));
+                if landed_folded && let Some(recency) = landed_recency {
+                    fingerprint = mix(
+                        fingerprint,
+                        u64::from(sidebar_landed_older_task_boundary(recency) > now),
+                    );
+                }
+            }
+            let pinned = session.pinned_at.is_some();
+            let busy = session.is_busy();
+            let dormant = session_dormant(session, now, dormant_threshold);
+            let older_tasks_folded = if pinned {
+                pinned_folded
+            } else if landed_recency.is_some() {
+                landed_folded
+            } else {
+                dormant && dormant_folded
+            };
+            if older_tasks_folded {
+                fingerprint = mix(
+                    fingerprint,
+                    u64::from(self.keep_sidebar_preview_task(session.id, selected)),
+                );
+            }
+            if self.state.sidebar_grouping == SidebarGrouping::Date || older_tasks_folded {
+                fingerprint = mix(fingerprint, u64::from(busy));
+            }
+            if self.state.sidebar_grouping == SidebarGrouping::Date {
+                // Crossing an elapsed-day boundary must invalidate the rows
+                // even when neither the session nor the local date changes.
+                fingerprint = mix(
+                    fingerprint,
+                    (now.saturating_sub(sidebar_session_timestamp(session)) / 86_400).min(30),
+                );
+            }
+            fingerprint = mix(fingerprint, u64::from(pinned));
+            if !busy && ((pinned && pinned_folded) || (!pinned && dormant && dormant_folded)) {
+                fingerprint = mix(
+                    fingerprint,
+                    u64::from(
+                        sidebar_older_task_boundary(session, self.state.sidebar_ordering) > now,
+                    ),
+                );
+            }
             fingerprint = mix(fingerprint, u64::from(session.incognito));
-            fingerprint = mix(
-                fingerprint,
-                u64::from(session_dormant(session, now, dormant_threshold)),
-            );
+            fingerprint = mix(fingerprint, u64::from(dormant));
         }
         // A remote host's tasks hide until its first connect this session —
         // the rows a connect reveals move no session field, so each host's
@@ -4209,6 +4993,31 @@ impl Waku {
                     combined.wrapping_add(mix_uuid(u64::from(archived), *id))
                 });
         fingerprint = mix(fingerprint, archived_employees);
+        // An employee held out for its avatar raster moves the snapshot
+        // on a wake the boss revision cannot see — each shown,
+        // expanded-group candidate's pending state joins the fingerprint
+        // so the raster landing or the wait lapsing rebuilds the rows.
+        let mut avatar_waits = std::collections::BTreeSet::new();
+        for id in self.boss_ui.recent.values().flatten() {
+            if !sidebar_employee_shown(
+                id,
+                &self.state.sessions,
+                &self.state.sidebar_archived_employees,
+                self.boss_ui.working.contains(id),
+            ) || self
+                .sidebar_collapsed_groups
+                .contains(&self.sidebar_employee_group(*id))
+            {
+                continue;
+            }
+            if !self.sidebar_employee_avatar_ready(*id) {
+                avatar_waits.insert(*id);
+            }
+        }
+        fingerprint = mix(fingerprint, avatar_waits.len() as u64);
+        for id in avatar_waits {
+            fingerprint = mix_uuid(fingerprint, id);
+        }
         // The Terminals group reads its ids in list order plus each row's
         // pin state — pinned rows survive the fold, so both feed the rows.
         // The selected standalone terminal survives the fold too, so while
@@ -4232,8 +5041,47 @@ impl Waku {
             fingerprint = mix_uuid(fingerprint, terminal_id);
         }
         if self.sidebar_rows_fingerprint.get() != Some(fingerprint) {
-            let (rows, collapsed_members, deliverables_unread) = self.sidebar_rows(today);
+            // Resolve before avatar gating: an arriving live employee must
+            // reopen its group even while its face is still being prepared.
+            self.sidebar_employee_folds.borrow_mut().refresh(
+                self.boss_ui
+                    .active
+                    .values()
+                    .flatten()
+                    .chain(self.boss_ui.recent.values().flatten())
+                    .filter(|id| {
+                        !self.sidebar_task_archiving(id)
+                            && sidebar_employee_shown(
+                                id,
+                                &self.state.sessions,
+                                &self.state.sidebar_archived_employees,
+                                self.boss_ui.working.contains(id),
+                            )
+                    })
+                    .map(|id| {
+                        (
+                            self.sidebar_employee_group(*id),
+                            self.boss_ui.expired.contains(id),
+                        )
+                    }),
+            );
+            let roots = if group_related_tasks {
+                self.state
+                    .sessions
+                    .iter()
+                    .filter_map(|task| Some((task.id, task.spawn_group_root?)))
+                    .collect()
+            } else {
+                HashMap::new()
+            };
+            let (rows, collapsed_members, deliverables_unread, sticky_task) =
+                self.sidebar_rows(dates, &roots);
+            // A rebuilt snapshot can move the armed group-local Option
+            // header — validate it before rows re-render against the drift.
+            self.sidebar_group_alt_engagement(&rows);
             *self.sidebar_rows_snapshot.borrow_mut() = Rc::new(rows);
+            *self.sidebar_task_group_roots.borrow_mut() = roots;
+            self.sidebar_sticky_task.set(sticky_task);
             *self.sidebar_collapsed_group_members.borrow_mut() = Rc::new(collapsed_members);
             self.sidebar_deliverables_unread.set(deliverables_unread);
             self.sidebar_rows_fingerprint.set(Some(fingerprint));
@@ -4247,13 +5095,20 @@ impl Waku {
     /// unread state of rows it hides.
     fn sidebar_rows(
         &self,
-        today: NaiveDate,
-    ) -> (Vec<SidebarRow>, HashMap<SidebarGroup, Vec<Uuid>>, bool) {
+        dates: SidebarDateContext,
+        roots: &HashMap<Uuid, Uuid>,
+    ) -> (
+        Vec<SidebarRow>,
+        HashMap<SidebarGroup, Vec<Uuid>>,
+        bool,
+        Option<SidebarStickyTask>,
+    ) {
         let mut sorted_sessions = self
             .state
             .sessions
             .iter()
             // Side chats are panel content under their parent, never rows.
+            // QA conversations belong to their dedicated review windows.
             // Watched friend sessions aren't sidebar rows either — they
             // open from the friends panel and stay out of local history.
             // Boss-managed sessions have dedicated Boss/Employee rows in
@@ -4263,7 +5118,9 @@ impl Waku {
             .filter(|session| {
                 session.has_started()
                     && session.archived_at.is_none()
+                    && !self.sidebar_task_archiving(&session.id)
                     && !session.is_side_chat()
+                    && !self.state.qa_session_ids.contains(&session.id)
                     && !self.friend_sessions.contains_key(&session.id)
                     && session
                         .planning
@@ -4288,7 +5145,7 @@ impl Waku {
         // Swept and stale sessions are dormant; where they land depends on
         // the grouping — a trailing Dormant section under Date, a
         // below-the-fold tail inside each project under Project.
-        let now = unix_time();
+        let now = dates.now;
         let threshold = dormant_threshold_secs(self.state.dormant_after_days);
         let dormant_set = sorted_sessions
             .iter()
@@ -4302,13 +5159,9 @@ impl Waku {
         if self.state.projects_page_enabled {
             rows.push(SidebarRow::Projects);
         }
-        // The Inbox row rides the GitHub integration opt-in.
-        if self.state.github_enabled {
+        // The Inbox row has its own GitHub opt-in.
+        if self.state.github.inbox_enabled {
             rows.push(SidebarRow::Inbox);
-        }
-        // Automations is an experiment too — the row leaves with the card.
-        if self.state.automations_enabled {
-            rows.push(SidebarRow::Automations);
         }
 
         // The Terminals group sits between the search field and the session
@@ -4401,15 +5254,7 @@ impl Waku {
                         .into_iter()
                         .map(|(key, id)| SidebarRow::Deliverable(key, id)),
                 );
-                match fold {
-                    Some(SidebarFold::More) => {
-                        rows.push(SidebarRow::ShowMore(SidebarGroup::Deliverables))
-                    }
-                    Some(SidebarFold::Dormant) => {
-                        rows.push(SidebarRow::ShowDormant(SidebarGroup::Deliverables))
-                    }
-                    None => {}
-                }
+                rows.extend(fold.map(|fold| fold.row(SidebarGroup::Deliverables)));
             }
             rows.push(SidebarRow::CollapsibleGroupSpacer { collapsed });
         }
@@ -4417,13 +5262,48 @@ impl Waku {
         rows.push(SidebarRow::GroupSpacer);
 
         if self.state.boss_experiment_enabled && !self.boss_ui.hosts.is_empty() {
+            let boss_rows_start = rows.len();
             for key in &self.boss_ui.hosts {
                 rows.push(SidebarRow::Boss(*key));
                 // Planning sessions group directly under the boss and above
                 // its employees — they are the boss's own work, not
                 // delegated tasks. The fold flag is shared across hosts like
                 // the employee groups', so the member lists merge too.
-                let planning_ids = self.sidebar_planning_session_ids(*key);
+                let planning_ids = self
+                    .sidebar_planning_session_ids(*key)
+                    .into_iter()
+                    .filter(|id| !self.sidebar_task_archiving(id))
+                    .collect::<Vec<_>>();
+                if !self.state.sidebar_employee_groups {
+                    let employees = self
+                        .boss_ui
+                        .active
+                        .get(key)
+                        .into_iter()
+                        .flatten()
+                        .chain(
+                            self.boss_ui
+                                .recent
+                                .get(key)
+                                .into_iter()
+                                .flatten()
+                                .filter(|id| !self.boss_ui.working.contains(id)),
+                        )
+                        .copied()
+                        .filter(|id| {
+                            !self.sidebar_task_archiving(id)
+                                && sidebar_employee_shown(
+                                    id,
+                                    &self.state.sessions,
+                                    &self.state.sidebar_archived_employees,
+                                    self.boss_ui.working.contains(id),
+                                )
+                                && self.sidebar_employee_avatar_ready(*id)
+                        });
+                    append_sidebar_ungrouped_roster(&mut rows, &planning_ids, employees);
+                    continue;
+                }
+
                 if !planning_ids.is_empty() {
                     collapsed_members
                         .entry(SidebarGroup::Planning)
@@ -4444,6 +5324,7 @@ impl Waku {
                 ] {
                     let shown = |id: &&Uuid| {
                         self.sidebar_employee_group(**id) == group
+                            && !self.sidebar_task_archiving(*id)
                             && sidebar_employee_shown(
                                 id,
                                 &self.state.sessions,
@@ -4451,7 +5332,7 @@ impl Waku {
                                 self.boss_ui.working.contains(id),
                             )
                     };
-                    let active: Vec<_> = self
+                    let mut active: Vec<_> = self
                         .boss_ui
                         .active
                         .get(key)
@@ -4460,7 +5341,7 @@ impl Waku {
                         .filter(shown)
                         .copied()
                         .collect();
-                    let idle: Vec<_> = self
+                    let mut idle: Vec<_> = self
                         .boss_ui
                         .recent
                         .get(key)
@@ -4476,13 +5357,23 @@ impl Waku {
                             .or_default()
                             .extend(active.iter().chain(idle.iter()).copied());
                     }
+                    let group_collapsed = self.sidebar_group_collapsed(group);
+                    // Member rows paint only while the group is expanded —
+                    // a folded roster keeps its header aggregates while a
+                    // face renders. An expanded member holds its row out
+                    // until its avatar raster lands or the wait lapses, so
+                    // a new face never letter-flashes on appearance.
+                    if !group_collapsed {
+                        active.retain(|id| self.sidebar_employee_avatar_ready(*id));
+                        idle.retain(|id| self.sidebar_employee_avatar_ready(*id));
+                    }
                     append_sidebar_employee_group(
                         &mut rows,
                         group,
                         *key,
                         &active,
                         &idle,
-                        self.sidebar_collapsed_groups.contains(&group),
+                        group_collapsed,
                         self.sidebar_employee_reveals(group)
                             .get(key)
                             .copied()
@@ -4490,46 +5381,104 @@ impl Waku {
                     );
                 }
             }
+            let mut counsel_rows = self
+                .boss_ui
+                .hosts
+                .iter()
+                .copied()
+                .filter(|key| self.counsel_enabled_on(*key))
+                .map(SidebarRow::Counsel)
+                .peekable();
+            if counsel_rows.peek().is_some()
+                && rows[boss_rows_start..]
+                    .iter()
+                    .any(|row| matches!(row, SidebarRow::Employee(_)))
+            {
+                rows.push(SidebarRow::GroupSpacer);
+            }
+            rows.extend(counsel_rows);
             rows.push(SidebarRow::GroupSpacer);
         }
 
-        // Pinned tasks lead the sidebar in both groupings, ordered by the same
-        // recency the row displays — newest first, independent of the ordering
-        // preference applied to the ordinary groups below.
-        let mut pinned = sorted_sessions
-            .iter()
-            .filter(|session| session.pinned_at.is_some())
-            .copied()
-            .collect::<Vec<_>>();
+        let mut rushed_ids = Vec::new();
+        let mut pinned = Vec::new();
+        sorted_sessions.retain(|&session| {
+            if self.session_is_rushed(session.id) {
+                rushed_ids.push(session.id);
+            } else if session.pinned_at.is_some() {
+                pinned.push(session);
+            } else {
+                return true;
+            }
+            false
+        });
+        // Pinned tasks keep activity order independently of the sidebar preference.
         pinned.sort_by_key(|session| std::cmp::Reverse(sidebar_session_timestamp(session)));
-        let pinned_ids = pinned.iter().map(|session| session.id).collect::<Vec<_>>();
-        let pinned_collapsed = self
+        order_sidebar_task_groups(&mut rushed_ids, roots);
+        let rushed_collapsed = self
             .sidebar_collapsed_groups
-            .contains(&SidebarGroup::Pinned);
+            .contains(&SidebarGroup::Rushed);
         append_sidebar_group_rows(
             &mut rows,
-            SidebarGroup::Pinned,
-            &pinned_ids,
-            pinned_collapsed,
+            SidebarGroup::Rushed,
+            &rushed_ids,
+            rushed_collapsed,
             None,
         );
-        if pinned_collapsed {
-            collapsed_members.insert(SidebarGroup::Pinned, pinned_ids);
+        if rushed_collapsed && !rushed_ids.is_empty() {
+            collapsed_members.insert(SidebarGroup::Rushed, rushed_ids);
         }
-        sorted_sessions.retain(|session| session.pinned_at.is_none());
+        let pinned_start = rows.len();
+        self.append_sidebar_older_tasks_group(
+            &mut rows,
+            &mut collapsed_members,
+            SidebarGroup::Pinned,
+            &pinned,
+            now,
+            roots,
+        );
+        let pinned_end = rows.len();
+        let mut landed = Vec::new();
+        if self.state.sidebar_show_landed {
+            sorted_sessions.retain(|&session| {
+                if let Some(recency) = sidebar_landed_recency(session) {
+                    landed.push((std::cmp::Reverse(recency), session));
+                    false
+                } else {
+                    true
+                }
+            });
+            landed.sort_unstable_by_key(|(recency, session)| (*recency, session.id));
+        }
+        let landed = landed
+            .into_iter()
+            .map(|(_, session)| session)
+            .collect::<Vec<_>>();
+        self.append_sidebar_older_tasks_group(
+            &mut rows,
+            &mut collapsed_members,
+            SidebarGroup::Landed,
+            &landed,
+            now,
+            roots,
+        );
+        let latest_unpinned = sorted_sessions.first().map(|session| session.id);
 
         match self.state.sidebar_grouping {
             SidebarGrouping::Date => {
                 // Dormant sessions leave the ordinary groups entirely — the
                 // Dormant section at the end is their only row. Ordering
                 // within it keeps the preference's sort.
-                let dormant_ids = sorted_sessions
-                    .iter()
-                    .filter(|session| dormant_set.contains(&session.id))
-                    .map(|session| session.id)
-                    .collect::<Vec<_>>();
-                sorted_sessions.retain(|session| !dormant_set.contains(&session.id));
-                let grouped_sessions = date_sidebar_groups(&sorted_sessions, today);
+                let mut dormant_sessions = Vec::new();
+                sorted_sessions.retain(|&session| {
+                    if dormant_set.contains(&session.id) {
+                        dormant_sessions.push(session);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                let grouped_sessions = date_sidebar_groups(&sorted_sessions, dates, roots);
                 for date_group in SessionDateGroup::ALL {
                     let group = SidebarGroup::Date(date_group);
                     let collapsed = self.sidebar_collapsed_groups.contains(&group);
@@ -4545,19 +5494,14 @@ impl Waku {
                             .insert(group, grouped_sessions[date_group.index()].clone());
                     }
                 }
-                let dormant_collapsed = self
-                    .sidebar_collapsed_groups
-                    .contains(&SidebarGroup::Dormant);
-                append_sidebar_group_rows(
+                self.append_sidebar_older_tasks_group(
                     &mut rows,
+                    &mut collapsed_members,
                     SidebarGroup::Dormant,
-                    &dormant_ids,
-                    dormant_collapsed,
-                    None,
+                    &dormant_sessions,
+                    now,
+                    roots,
                 );
-                if dormant_collapsed && !dormant_ids.is_empty() {
-                    collapsed_members.insert(SidebarGroup::Dormant, dormant_ids);
-                }
             }
             SidebarGrouping::Project => {
                 let projectless_root = crate::projectless::workspace_root();
@@ -4579,10 +5523,11 @@ impl Waku {
                     if collapsed {
                         collapsed_members.insert(group, sessions.clone());
                     }
-                    let (live, dormant) = sessions
+                    let (mut live, dormant) = sessions
                         .iter()
                         .copied()
                         .partition::<Vec<_>, _>(|id| !dormant_set.contains(id));
+                    order_sidebar_task_groups(&mut live, roots);
                     let revealed_extra_sessions = self
                         .sidebar_project_reveal_counts
                         .get(&group)
@@ -4593,20 +5538,26 @@ impl Waku {
                         .get(&group)
                         .copied()
                         .unwrap_or_default();
-                    let (visible_sessions, fold) = visible_group_rows(
+                    let (mut visible_sessions, fold) = visible_group_rows(
                         &live,
                         &dormant,
                         SIDEBAR_PROJECT_DEFAULT_VISIBLE,
                         revealed_extra_sessions,
                         revealed_dormant_sessions,
                     );
+                    // Keep the dormant reveal count tied to the original
+                    // recency window, then group the rows it actually reveals.
+                    let live_count = live.len().min(
+                        SIDEBAR_PROJECT_DEFAULT_VISIBLE.saturating_add(revealed_extra_sessions),
+                    );
+                    order_sidebar_task_groups(&mut visible_sessions[live_count..], roots);
                     append_sidebar_group_rows(&mut rows, group, &visible_sessions, collapsed, fold);
                 }
             }
         }
 
         let has_session_header = rows.iter().any(|row| {
-            matches!(row, SidebarRow::Header(group) if !matches!(group, SidebarGroup::Terminals | SidebarGroup::Deliverables | SidebarGroup::Planning | SidebarGroup::Errands | SidebarGroup::Outcomes | SidebarGroup::Waiting | SidebarGroup::Employees))
+            matches!(row, SidebarRow::Header(group) if !matches!(group, SidebarGroup::Landed | SidebarGroup::Terminals | SidebarGroup::Deliverables | SidebarGroup::Planning | SidebarGroup::Errands | SidebarGroup::Outcomes | SidebarGroup::Waiting | SidebarGroup::Employees))
         });
         if !has_session_header {
             // Keep the header actions visible while there is no history.
@@ -4636,7 +5587,29 @@ impl Waku {
             };
             rows.push(SidebarRow::Header(group));
         }
-        (rows, collapsed_members, deliverables_unread)
+        let sticky_task = if matches!(
+            rows.get(pinned_start + 1..pinned_end)
+                .and_then(|rows| rows.first()),
+            Some(SidebarRow::Session(_))
+        )
+        {
+            latest_unpinned.and_then(|id| {
+                let task = pinned_end
+                    + rows[pinned_end..]
+                        .iter()
+                        .position(|row| *row == SidebarRow::Session(id))?;
+                let header = sidebar_row_group_header(&rows, task)?;
+                Some(SidebarStickyTask {
+                    pinned_start,
+                    pinned_end,
+                    header,
+                    task,
+                })
+            })
+        } else {
+            None
+        };
+        (rows, collapsed_members, deliverables_unread, sticky_task)
     }
 
     /// Keep the virtualized list in sync with the current row snapshot.
@@ -4659,6 +5632,7 @@ impl Waku {
             splice_sidebar_rows(&self.sidebar_list_state, &cached, rows);
         }
         *cached = rows.to_vec();
+        self.sidebar_active_row.set(None);
     }
 
     /// The first not-busy session at or below `position` in the current
@@ -4667,7 +5641,7 @@ impl Waku {
     /// there. Dormant sessions are skipped — an archive landing never parks
     /// selection on a shelved task.
     pub(super) fn next_sidebar_session_from_row(&self, position: usize) -> Option<Uuid> {
-        let rows = self.sidebar_rows_cached(Local::now().date_naive());
+        let rows = self.sidebar_rows_cached();
         next_sidebar_session_in_rows(&rows, position, |session_id| {
             self.state
                 .sessions
@@ -4677,29 +5651,18 @@ impl Waku {
         })
     }
 
-    /// ⌘-click: toggle `member` in the multi-selection without making it
-    /// the active surface. Creating the set seeds it with the active task —
-    /// ⌘-click extends the current selection rather than replacing it, like
-    /// Finder — so the viewed task joins the batch until ⌘-clicked back out,
-    /// when its row falls back to the neutral active highlight. The clicked
-    /// row becomes the range anchor either way — even when the toggle removed
-    /// it — matching Finder's pivot.
+    /// ⌘-click toggles a row without changing the active surface. The current
+    /// task can only join the batch through ⌘⇧-click range selection; a
+    /// subsequent ⌘-click can remove it. The clicked row becomes the range
+    /// anchor even when the toggle removes it.
     pub(super) fn toggle_sidebar_multi_selection(
         &mut self,
         member: SidebarSelection,
         cx: &mut Context<Self>,
     ) {
-        if self.sidebar_multi_selection.is_empty()
-            && let Some(active) = sidebar_multi_selection_seed(
-                &self.state.sessions,
-                self.state.selected_session,
-                member,
-            )
+        if !self.sidebar_multi_selection.remove(&member)
+            && Some(member) != self.state.selected_session.map(SidebarSelection::Session)
         {
-            self.sidebar_multi_selection
-                .insert(SidebarSelection::Session(active));
-        }
-        if !self.sidebar_multi_selection.remove(&member) {
             self.sidebar_multi_selection.insert(member);
         }
         self.sidebar_multi_selection_anchor = Some(member);
@@ -4709,24 +5672,33 @@ impl Waku {
     /// ⌘⇧-click: grow the multi-selection to cover every selectable row
     /// between the anchor and `member` in the current sidebar order — task
     /// and deliverable rows alike. The anchor is the last row a modified
-    /// click touched, then the active session, and finally the clicked row
-    /// itself.
+    /// click touched while a selection exists, then the selected deliverable
+    /// or task, and finally the clicked row itself.
     pub(super) fn extend_sidebar_multi_selection(
         &mut self,
         member: SidebarSelection,
         cx: &mut Context<Self>,
     ) {
-        let rows = self.sidebar_rows_cached(Local::now().date_naive());
-        let Some(target) = sidebar_selection_row_index(&rows, member) else {
+        let rows = self.sidebar_rows_cached();
+        let anchor = (!self.sidebar_multi_selection.is_empty())
+            .then_some(self.sidebar_multi_selection_anchor)
+            .flatten();
+        let selected_deliverable = self
+            .boss_ui
+            .command_deliverable
+            .map(|(key, id)| SidebarSelection::Deliverable(key, id));
+        let Some(range) = sidebar_multi_selection_range(
+            &rows,
+            anchor,
+            selected_deliverable,
+            self.pending_session_activation
+                .map(|pending| pending.session_id)
+                .or(self.state.selected_session),
+            member,
+        ) else {
             return;
         };
-        let anchor = self
-            .sidebar_multi_selection_anchor
-            .or_else(|| self.state.selected_session.map(SidebarSelection::Session))
-            .and_then(|anchor| sidebar_selection_row_index(&rows, anchor))
-            .unwrap_or(target);
-        let (lo, hi) = (anchor.min(target), anchor.max(target));
-        for row in &rows[lo..=hi] {
+        for row in range {
             if let Some(member) = sidebar_row_selection(row) {
                 self.sidebar_multi_selection.insert(member);
             }
@@ -4754,7 +5726,7 @@ impl Waku {
         if self.sidebar_multi_selection.is_empty() {
             return Vec::new();
         }
-        let rows = self.sidebar_rows_cached(Local::now().date_naive());
+        let rows = self.sidebar_rows_cached();
         let mut targets: Vec<Uuid> = rows
             .iter()
             .filter_map(|row| {
@@ -4786,7 +5758,7 @@ impl Waku {
         if self.sidebar_multi_selection.is_empty() {
             return Vec::new();
         }
-        let rows = self.sidebar_rows_cached(Local::now().date_naive());
+        let rows = self.sidebar_rows_cached();
         let mut targets: Vec<(waku_client::DaemonKey, Uuid)> = rows
             .iter()
             .filter_map(|row| match sidebar_row_selection(row) {
@@ -4826,7 +5798,7 @@ impl Waku {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.button == MouseButton::Left && !event.modifiers.secondary() {
+        if event.button == MouseButton::Left && !event.modifiers.secondary(cx) {
             self.clear_sidebar_multi_selection(cx);
         }
     }
@@ -4835,19 +5807,23 @@ impl Waku {
         &self,
         index: usize,
         rows: &[SidebarRow],
+        reveal_on_activation: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(row) = rows.get(index) else {
             return div().into_any_element();
         };
-        match *row {
+        // The group-local Option arm: which header this row belongs to, and
+        // whether that header's engagement is live. Member rows of the armed
+        // group render exactly as if Option were held.
+        let group_header = sidebar_row_group_header(rows, index);
+        let engaged = self.sidebar_group_alt_engagement(rows);
+        let row_alt = engaged.is_some_and(|alt| Some(alt.row) == group_header);
+        let element = match *row {
             SidebarRow::Search => self.render_sidebar_search(window, cx).into_any_element(),
             SidebarRow::Projects => self.render_sidebar_projects(window, cx).into_any_element(),
             SidebarRow::Inbox => self.render_sidebar_inbox(window, cx).into_any_element(),
-            SidebarRow::Automations => self
-                .render_sidebar_automations(window, cx)
-                .into_any_element(),
             SidebarRow::BossShowMore(key) => {
                 self.render_boss_employee_show_more(key, SidebarGroup::Outcomes, cx)
             }
@@ -4858,6 +5834,7 @@ impl Waku {
                 self.render_boss_employee_show_more(key, SidebarGroup::Employees, cx)
             }
             SidebarRow::Boss(key) => self.render_boss_sidebar_row(key, cx),
+            SidebarRow::Counsel(key) => self.render_counsel_sidebar_row(key, cx),
             SidebarRow::Planning(session_id) => {
                 let shortcut_index = (self.sidebar_shortcut_hints
                     && self.sidebar_multi_selection.is_empty())
@@ -4867,9 +5844,9 @@ impl Waku {
                         .position(|candidate| candidate == session_id)
                 })
                 .flatten();
-                self.render_boss_planning_row(session_id, shortcut_index, cx)
+                self.render_boss_planning_row(session_id, shortcut_index, reveal_on_activation, cx)
             }
-            SidebarRow::Employee(id) => self.render_boss_employee_row(id, cx),
+            SidebarRow::Employee(id) => self.render_boss_employee_row(id, row_alt, cx),
             SidebarRow::Deliverable(key, id) => self.render_sidebar_deliverable_row(key, id, cx),
             SidebarRow::Header(group) => {
                 // The header actions belong to the session history — the
@@ -4879,8 +5856,15 @@ impl Waku {
                     && !rows[..index].iter().any(|row| {
                         matches!(row, SidebarRow::Header(other) if !matches!(other, SidebarGroup::Terminals | SidebarGroup::Deliverables | SidebarGroup::Planning | SidebarGroup::Errands | SidebarGroup::Outcomes | SidebarGroup::Waiting | SidebarGroup::Employees))
                     });
-                self.render_sidebar_group_header(group, first, cx)
-                    .into_any_element()
+                self.render_sidebar_group_header(
+                    group,
+                    index,
+                    sidebar_group_header_occurrence(rows, index),
+                    row_alt,
+                    first,
+                    cx,
+                )
+                .into_any_element()
             }
             SidebarRow::Session(session_id) => {
                 let shortcut_index = (self.sidebar_shortcut_hints
@@ -4891,8 +5875,20 @@ impl Waku {
                         .position(|candidate| candidate == session_id)
                 })
                 .flatten();
-                self.render_sidebar_session_item(session_id, shortcut_index, cx)
-                    .into_any_element()
+                let connections = sidebar_task_group_connections(
+                    rows,
+                    index,
+                    session_id,
+                    &self.sidebar_task_group_roots.borrow(),
+                );
+                self.render_sidebar_session_item(
+                    session_id,
+                    shortcut_index,
+                    row_alt,
+                    reveal_on_activation,
+                    connections,
+                    cx,
+                )
             }
             SidebarRow::Terminal(terminal_id) => self
                 .render_sidebar_terminal_item(terminal_id, cx)
@@ -4902,6 +5898,9 @@ impl Waku {
                 .into_any_element(),
             SidebarRow::ShowDormant(group) => self
                 .render_sidebar_show_more(group, true, cx)
+                .into_any_element(),
+            SidebarRow::ShowOlderTasks(group, count) => self
+                .render_sidebar_show_older_tasks(group, count, cx)
                 .into_any_element(),
             SidebarRow::GroupSpacer => div()
                 .w_full()
@@ -4915,17 +5914,41 @@ impl Waku {
                     SIDEBAR_GROUP_SPACER_HEIGHT
                 }))
                 .into_any_element(),
+        };
+        // While a mouse activation is live, any row outside the armed group ends it
+        // on entry — the arm survives only inside the group's own header and
+        // member rows. A keyboard engagement ignores the pointer entirely.
+        if engaged.is_some_and(|alt| !alt.sticky && Some(alt.row) != group_header) {
+            return div()
+                .id(SharedString::from(format!("sidebar-alt-clear-{index}")))
+                .size_full()
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    this.sidebar_group_alt_pointer_enter(*hovered, cx);
+                }))
+                .child(element)
+                .into_any_element();
         }
+        element
     }
 
     fn render_sidebar_group_header(
         &self,
         group: SidebarGroup,
+        index: usize,
+        occurrence: usize,
+        alt_active: bool,
         first: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = Theme::current(cx);
-        let collapsed = self.sidebar_collapsed_groups.contains(&group);
+        let collapsed = self.sidebar_group_collapsed(group);
+        let employee_group = matches!(
+            group,
+            SidebarGroup::Errands
+                | SidebarGroup::Outcomes
+                | SidebarGroup::Waiting
+                | SidebarGroup::Employees
+        );
         // A folded group keeps its hidden rows' unread signal: the same dot a
         // session or terminal row earns for an unseen completion surfaces on
         // the header. Pinned terminals stay visible through the fold, so they
@@ -5015,14 +6038,7 @@ impl Waku {
                     }),
                 _ => false,
             };
-        let queued_count = if collapsed
-            && matches!(
-                group,
-                SidebarGroup::Errands
-                    | SidebarGroup::Outcomes
-                    | SidebarGroup::Waiting
-                    | SidebarGroup::Employees
-            ) {
+        let queued_count = if collapsed && employee_group {
             self.sidebar_collapsed_group_members
                 .borrow()
                 .get(&group)
@@ -5036,58 +6052,46 @@ impl Waku {
             0
         };
         let header_status = sidebar_group_header_status(has_unread, has_working, queued_count);
+        let status_indicator = match header_status {
+            SidebarGroupHeaderStatus::None => None,
+            SidebarGroupHeaderStatus::Working => Some(motion::spin_slow(icon(
+                "icons/loader-circle.svg",
+                12.0,
+                theme.accent,
+            ))),
+            SidebarGroupHeaderStatus::Queued => {
+                Some(icon("icons/hourglass.svg", 12.0, theme.text_secondary).into_any_element())
+            }
+            SidebarGroupHeaderStatus::Unread => Some(
+                div()
+                    .size(px(7.0))
+                    .rounded_full()
+                    .bg(theme.info)
+                    .into_any_element(),
+            ),
+        };
         // A folded employee group wears its hidden members' faces on the
         // second line — up to four faces — and counts the rest beside them.
-        let member_strip = (collapsed
-            && matches!(
-                group,
-                SidebarGroup::Errands
-                    | SidebarGroup::Outcomes
-                    | SidebarGroup::Waiting
-                    | SidebarGroup::Employees
-            ))
-        .then(|| {
-            self.sidebar_collapsed_group_members
-                .borrow()
-                .get(&group)
-                .map(|members| {
-                    collapsed_employee_avatar_strip(
-                        members,
-                        &self.boss_ui.identities,
-                        &self.boss_ui.expired,
-                    )
-                })
-                .unwrap_or_default()
-        })
-        .filter(|(faces, omitted)| !faces.is_empty() || *omitted > 0)
-        .map(|(faces, omitted)| {
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(2.0))
-                // The letter a placeholder paints while its raster renders
-                // inherits this size to fit inside the small face box.
-                .text_size(sp(18.0))
-                .children(faces.into_iter().map(|identity| {
-                    self.boss_avatar(identity, SIDEBAR_COLLAPSED_GROUP_AVATAR_SIZE, cx)
-                }))
-                .when(omitted > 0, |strip| {
-                    strip.child(
-                        div()
-                            .flex_none()
-                            .text_size(sp(12.0))
-                            .text_color(theme.text_tertiary)
-                            .child(tr!("sidebar.collapsed_group_members", count = omitted)),
-                    )
-                })
-        });
+        let member_strip = (collapsed && employee_group)
+            .then(|| {
+                self.sidebar_collapsed_group_members
+                    .borrow()
+                    .get(&group)
+                    .filter(|members| !members.is_empty())
+                    .map(|members| self.render_employee_avatar_strip(members, cx))
+            })
+            .flatten();
         let group_key = group.element_key();
-        let group_name = SharedString::from(format!("sidebar-group-header-{group_key}"));
+        // Repeated employee-section headers each get their own hover group,
+        // element ids, and focus handles — a second boss's matching section
+        // must not share them, or hover reveals and keyboard focus leak
+        // across sections.
+        let group_name =
+            SharedString::from(format!("sidebar-group-header-{group_key}-{occurrence}"));
         let header_focus = self
             .sidebar_group_header_focuses
             .borrow_mut()
-            .entry(group)
+            .entry((group, occurrence))
             .or_insert_with(|| cx.focus_handle())
             .clone();
         // A compose affordance only exists where it can create something —
@@ -5145,9 +6149,11 @@ impl Waku {
             _ => "icons/folder-open.svg",
         };
         let label = match group {
+            SidebarGroup::Rushed => tr!("sidebar.rushed"),
             SidebarGroup::Pinned => tr!("sidebar.pinned"),
             SidebarGroup::Terminals => tr!("sidebar.terminals"),
             SidebarGroup::Dormant => tr!("sidebar.dormant"),
+            SidebarGroup::Landed => tr!("sidebar.landed"),
             SidebarGroup::Deliverables => tr!("sidebar.recent_deliverables"),
             SidebarGroup::Planning => tr!("phase.planning"),
             SidebarGroup::Outcomes => "Building".into(),
@@ -5172,7 +6178,8 @@ impl Waku {
                 .borrow()
                 .get(&group)
                 .map_or(0, Vec::len)
-        });
+        })
+        .filter(|count| *count > 0);
         let folder_missing =
             matches!(group, SidebarGroup::Project(id) if self.missing_projects.contains(&id));
         let project_starred = matches!(group, SidebarGroup::Project(id) if self
@@ -5202,9 +6209,11 @@ impl Waku {
                 | SidebarGroup::Errands
                 | SidebarGroup::Waiting
                 | SidebarGroup::Employees
+                | SidebarGroup::Rushed
                 | SidebarGroup::Pinned
                 | SidebarGroup::Terminals
                 | SidebarGroup::Dormant
+                | SidebarGroup::Landed
                 | SidebarGroup::Deliverables
         )
         .then(|| {
@@ -5219,7 +6228,7 @@ impl Waku {
             let compose_focus = self
                 .sidebar_group_compose_focuses
                 .borrow_mut()
-                .entry(group)
+                .entry((group, occurrence))
                 .or_insert_with(|| cx.focus_handle())
                 .clone();
             div()
@@ -5304,12 +6313,12 @@ impl Waku {
                 let open_focus = self
                     .sidebar_group_open_focuses
                     .borrow_mut()
-                    .entry(group)
+                    .entry((group, occurrence))
                     .or_insert_with(|| cx.focus_handle())
                     .clone();
                 div()
                     .w(px(20.0))
-                    .h(px(22.0))
+                    .h(px(20.0))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -5323,7 +6332,7 @@ impl Waku {
                             .tab_index(0)
                             .tab_stop(true)
                             .w_0()
-                            .h(px(22.0))
+                            .h(px(20.0))
                             .overflow_hidden()
                             .rounded(px(4.0))
                             .flex()
@@ -5361,6 +6370,103 @@ impl Waku {
                     )
             });
 
+        // The group-local Option control: clicking toggles the group's rows
+        // as if Option were held, until the pointer leaves the group. Keyboard
+        // activation pins it so the revealed controls remain reachable.
+        let alt_toggle = sidebar_group_has_alt_toggle(group).then(|| {
+            let alt_focus = self
+                .sidebar_group_alt_focuses
+                .borrow_mut()
+                .entry((group, occurrence))
+                .or_insert_with(|| cx.focus_handle())
+                .clone();
+            div()
+                .w(px(20.0))
+                .h(px(22.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_end()
+                .child(
+                    div()
+                        // Employee sections repeat once per boss, so the
+                        // element id carries the row index the engagement
+                        // keys on.
+                        .id(SharedString::from(format!(
+                            "sidebar-group-alt-{group_key}-{index}"
+                        )))
+                        .debug_selector(|| {
+                            format!("sidebar-group-alt-eye-{group_key}-{index}")
+                        })
+                        .key_context(SIDEBAR_GROUP_ALT_CONTEXT)
+                        .on_action(cx.listener(
+                            move |this, _: &ReleaseSidebarGroupAlt, _, cx| {
+                                if this
+                                    .sidebar_group_alt
+                                    .get()
+                                    .is_some_and(|alt| alt.row == index && alt.group == group)
+                                {
+                                    this.clear_sidebar_group_alt(cx);
+                                    cx.stop_propagation();
+                                }
+                            },
+                        ))
+                        .track_focus(&alt_focus)
+                        .tab_index(0)
+                        .tab_stop(true)
+                        .w_0()
+                        .h(px(20.0))
+                        .overflow_hidden()
+                        .rounded(px(4.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_default()
+                        .opacity(0.0)
+                        .group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
+                        .when(alt_active, |style| style.w(px(20.0)).opacity(1.0))
+                        .focus_visible(|style| {
+                            style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight())
+                        })
+                        .hover(|style| style.bg(theme.overlay))
+                        .active(|style| style.bg(theme.overlay_strong))
+                        .aria_label(tr!("sidebar.group_option_peek"))
+                        .tooltip(Tooltip::text(tr!("sidebar.group_option_peek")))
+                        .child(icon(
+                            "icons/eye.svg",
+                            12.0,
+                            if alt_active {
+                                theme.accent
+                            } else {
+                                theme.text_secondary
+                            },
+                        ))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_sidebar_group_alt(index, group, false, cx);
+                        }))
+                        .on_key_down(cx.listener(
+                            move |this, event: &KeyDownEvent, _, cx| {
+                                match event.keystroke.key.as_str() {
+                                    "enter" | "space" => {
+                                        this.toggle_sidebar_group_alt(index, group, true, cx);
+                                        cx.stop_propagation();
+                                    }
+                                    "escape"
+                                        if this.sidebar_group_alt.get().is_some_and(
+                                            |alt| alt.row == index && alt.group == group,
+                                        ) =>
+                                    {
+                                        this.clear_sidebar_group_alt(cx);
+                                        cx.stop_propagation();
+                                    }
+                                    _ => {}
+                                }
+                            },
+                        )),
+                )
+        });
         // The Terminals and Recent deliverables groups read as action rows —
         // they match the New Task and Search rows' metrics: height, padding,
         // icon box, gap, and regular label weight. Every other group keeps
@@ -5382,8 +6488,9 @@ impl Waku {
             },
         )
         .id(SharedString::from(format!(
-            "sidebar-group-toggle-{group_key}"
+            "sidebar-group-toggle-{group_key}-{occurrence}"
         )))
+        .debug_selector(|| format!("sidebar-group-toggle-{group_key}-{occurrence}"))
         .track_focus(&header_focus)
         .tab_index(0)
         .tab_group()
@@ -5403,17 +6510,18 @@ impl Waku {
                 .font_weight(FontWeight::NORMAL)
                 .text_size(sp(14.0))
         })
+        .when(
+            employee_group || group == SidebarGroup::Deliverables,
+            |element| {
+                element
+                    .pr(px(BOSS_SIDEBAR_ROW_INSET))
+                    .gap(px(BOSS_SIDEBAR_ROW_GAP))
+            },
+        )
         // The boss-section groups' headers indent to the same column their
         // rows use — they read as nested under the boss block.
         .when(
-            matches!(
-                group,
-                SidebarGroup::Errands
-                    | SidebarGroup::Outcomes
-                    | SidebarGroup::Waiting
-                    | SidebarGroup::Employees
-                    | SidebarGroup::Planning
-            ),
+            employee_group || group == SidebarGroup::Planning,
             |element| element.pl(px(SIDEBAR_GROUP_CHILD_PADDING)),
         )
         .focus_visible(|style| style.bg(theme.focus_highlight()))
@@ -5462,6 +6570,8 @@ impl Waku {
                             element.child(
                                 div()
                                     .flex_none()
+                                    .relative()
+                                    .top(px(-1.0))
                                     .text_size(sp(12.0))
                                     .text_color(theme.text_tertiary)
                                     .child(format!("{count}")),
@@ -5543,12 +6653,15 @@ impl Waku {
         )
         .when_some(compose, |element, compose| element.child(compose))
         .when_some(open_all, |element, open_all| element.child(open_all))
-        // A folded employee group reports work in flight with the spinner
-        // its hidden rows would carry, in the same accent a working row
-        // earns from `status_color`.
-        .when(
-            header_status == SidebarGroupHeaderStatus::Working,
-            |element| {
+        .when_some(alt_toggle, |element, alt_toggle| element.child(alt_toggle))
+        .when_some(status_indicator, |element, indicator| {
+            if employee_group || group == SidebarGroup::Deliverables {
+                element.child(
+                    Self::sidebar_status_slot(indicator).debug_selector(|| {
+                        format!("sidebar-group-status-{group_key}-{occurrence}")
+                    }),
+                )
+            } else {
                 element.child(
                     div()
                         .flex_none()
@@ -5556,45 +6669,10 @@ impl Waku {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(motion::spin_slow(icon(
-                            "icons/loader-circle.svg",
-                            12.0,
-                            theme.accent,
-                        ))),
+                        .child(indicator),
                 )
-            },
-        )
-        .when(
-            header_status == SidebarGroupHeaderStatus::Queued,
-            |element| {
-                element.child(
-                    div()
-                        .flex_none()
-                        .size(px(12.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon("icons/hourglass.svg", 12.0, theme.text_secondary)),
-                )
-            },
-        )
-        // The folded group's unread dot takes the same right-edge slot a
-        // session row's indicator does, past the always-reserved compose
-        // box so it stays put whether or not hover reveals the button.
-        .when(
-            header_status == SidebarGroupHeaderStatus::Unread,
-            |element| {
-                element.child(
-                    div()
-                        .flex_none()
-                        .size(px(12.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(div().size(px(7.0)).rounded_full().bg(theme.info)),
-                )
-            },
-        )
+            }
+        })
         .when(first, |element| {
             element.child(self.render_sidebar_header_actions(cx))
         })
@@ -5698,7 +6776,8 @@ impl Waku {
                 }
                 return;
             }
-            SidebarGroup::Pinned
+            SidebarGroup::Rushed
+            | SidebarGroup::Pinned
             | SidebarGroup::Planning
             | SidebarGroup::Outcomes
             | SidebarGroup::Errands
@@ -5706,6 +6785,7 @@ impl Waku {
             | SidebarGroup::Employees
             | SidebarGroup::Date(_)
             | SidebarGroup::Dormant
+            | SidebarGroup::Landed
             | SidebarGroup::Deliverables => return,
         }
         let focus = self.composer_focus(cx);
@@ -5720,6 +6800,72 @@ impl Waku {
         )
     }
 
+    /// Whether an employee's sidebar row may paint yet. A rostered face
+    /// still rendering holds its row out of the snapshot so the letter
+    /// placeholder never flashes on appearance: the render is requested
+    /// here and the row joins once the raster caches or the wait outlives
+    /// `SIDEBAR_EMPLOYEE_AVATAR_WAIT`. Employees with no resolvable
+    /// identity, and rows that have painted once, never wait.
+    fn sidebar_employee_avatar_ready(&self, id: Uuid) -> bool {
+        let Some(identity) = self.boss_ui.identities.get(&id) else {
+            return true;
+        };
+        let cached = self
+            .boss_avatar_cached(identity, boss::BOSS_EMPLOYEE_AVATAR)
+            .is_some();
+        match sidebar_employee_avatar_gate(
+            &mut self.sidebar_employee_avatar_waits.borrow_mut(),
+            &mut self.sidebar_employee_avatar_released.borrow_mut(),
+            id,
+            cached,
+            Instant::now(),
+        ) {
+            SidebarEmployeeAvatarGate::Ready => true,
+            SidebarEmployeeAvatarGate::Waiting { fresh } => {
+                let _ = self.boss_avatar_image(identity, boss::BOSS_EMPLOYEE_AVATAR);
+                if fresh {
+                    // An exhausted render keeps its dedup mark — no job
+                    // would signal for it then — so a newly armed wait
+                    // edges the pump itself for its deadline.
+                    signal_event_pump(&self.event_wake_tx);
+                }
+                false
+            }
+        }
+    }
+
+    /// The soonest avatar-wait deadline the pump must wake for — a row
+    /// held for its face reveals on the letter fallback if its render
+    /// outlives the wait.
+    pub(super) fn sidebar_employee_avatar_wake_delay(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.sidebar_employee_avatar_waits
+            .borrow()
+            .values()
+            .map(|deadline| deadline.saturating_duration_since(now))
+            .min()
+    }
+
+    /// Release every avatar wait whose deadline passed — the pump calls
+    /// this on the deadline wake and repaints when any did.
+    pub(super) fn expire_sidebar_employee_avatar_waits(&self, now: Instant) -> bool {
+        let mut waits = self.sidebar_employee_avatar_waits.borrow_mut();
+        let due: Vec<Uuid> = waits
+            .iter()
+            .filter(|(_, deadline)| **deadline <= now)
+            .map(|(id, _)| *id)
+            .collect();
+        if due.is_empty() {
+            return false;
+        }
+        let mut released = self.sidebar_employee_avatar_released.borrow_mut();
+        for id in due {
+            waits.remove(&id);
+            released.insert(id);
+        }
+        true
+    }
+
     fn sidebar_employee_reveals(
         &self,
         group: SidebarGroup,
@@ -5731,6 +6877,38 @@ impl Waku {
         }
     }
 
+    #[track_caller]
+    fn render_employee_avatar_strip(&self, members: &[Uuid], cx: &Context<Self>) -> Div {
+        let theme = Theme::current(cx);
+        let (faces, omitted) = collapsed_employee_avatar_strip(
+            members,
+            &self.boss_ui.identities,
+            &self.boss_ui.expired,
+        );
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            // Keep letter fallbacks sized for the small avatar box.
+            .text_size(sp(18.0))
+            .children(faces.into_iter().map(|(identity, expired)| {
+                div()
+                    .flex_none()
+                    .when(expired, |avatar| avatar.opacity(0.35))
+                    .child(self.boss_avatar(identity, SIDEBAR_COLLAPSED_GROUP_AVATAR_SIZE, cx))
+            }))
+            .when(omitted > 0, |strip| {
+                strip.child(
+                    div()
+                        .flex_none()
+                        .text_size(sp(12.0))
+                        .text_color(theme.text_tertiary)
+                        .child(tr!("sidebar.collapsed_group_members", count = omitted)),
+                )
+            })
+    }
+
     fn render_boss_employee_show_more(
         &self,
         key: waku_client::DaemonKey,
@@ -5738,11 +6916,9 @@ impl Waku {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Theme::current(cx);
-        // The fold row names the finished employee it would reveal
-        // next — "Rhea finished 3m ago" — rather than a bare
-        // "Show more". The age is minute-granular like every
-        // sidebar time label; it never counts seconds.
-        let label = {
+        // Preview the finished employees this button will reveal, using the
+        // same capped strip and expired treatment as a collapsed group.
+        let members = {
             let visible = self
                 .sidebar_employee_reveals(group)
                 .get(&key)
@@ -5764,7 +6940,7 @@ impl Waku {
                         )
                 });
             let shown = sidebar_employee_idle_shown(visible, no_active);
-            let mut idle = self
+            let idle = self
                 .boss_ui
                 .recent
                 .get(&key)
@@ -5780,33 +6956,7 @@ impl Waku {
                         self.boss_ui.working.contains(id),
                     )
                 });
-            let next = idle.nth(shown);
-            let remaining = idle.count();
-            next.and_then(|id| {
-                let name = self.boss_ui.identities.get(&id)?.name.clone();
-                let updated = self
-                    .state
-                    .sessions
-                    .iter()
-                    .find(|session| session.id == *id)?
-                    .updated_at;
-                let elapsed = unix_time().saturating_sub(updated);
-                let label = if elapsed < 60 {
-                    tr!("boss.finished_now", name = name)
-                } else {
-                    tr!(
-                        "boss.finished_ago",
-                        name = name,
-                        ago = format_time_ago(elapsed)
-                    )
-                };
-                Some(if remaining > 0 {
-                    tr!("boss.finished_more", label = label, count = remaining)
-                } else {
-                    label
-                })
-            })
-            .unwrap_or_else(|| tr!("sidebar.show_more"))
+            idle.skip(shown).copied().collect::<Vec<_>>()
         };
         let row_id = format!("boss-show-more-{}-{key:?}", group.element_key());
         div()
@@ -5824,7 +6974,9 @@ impl Waku {
                     .text_color(theme.text_tertiary)
                     .focus_visible(|style| style.bg(theme.focus_highlight()))
                     .hover(|style| style.text_color(theme.text))
-                    .child(label)
+                    .aria_label(tr!("sidebar.show_more"))
+                    .tooltip(Tooltip::text(tr!("sidebar.show_more")))
+                    .child(self.render_employee_avatar_strip(&members, cx))
                     .on_activation(cx, move |this, _, cx| {
                         let counts = match group {
                             SidebarGroup::Errands => &mut this.boss_ui.sidebar_errand_idle_visible,
@@ -5841,11 +6993,225 @@ impl Waku {
             .into_any_element()
     }
 
+    fn append_sidebar_older_tasks_group(
+        &self,
+        rows: &mut Vec<SidebarRow>,
+        collapsed_members: &mut HashMap<SidebarGroup, Vec<Uuid>>,
+        group: SidebarGroup,
+        sessions: &[&AgentSession],
+        now: u64,
+        roots: &HashMap<Uuid, Uuid>,
+    ) {
+        let collapsed = self.sidebar_collapsed_groups.contains(&group);
+        let expanded = self.sidebar_older_tasks.expanded.contains(&group);
+        let min_visible = match group {
+            SidebarGroup::Dormant => SIDEBAR_DORMANT_MIN_VISIBLE,
+            SidebarGroup::Pinned | SidebarGroup::Landed => SIDEBAR_PINNED_MIN_VISIBLE,
+            _ => 0,
+        };
+        let selected = self.sidebar_preview_selection();
+        let (mut visible, fold) = sidebar_older_task_rows(
+            sessions,
+            |session| {
+                if group == SidebarGroup::Landed
+                    && let Some(recency) = sidebar_landed_recency(session)
+                {
+                    return sidebar_landed_older_task_boundary(recency);
+                }
+                sidebar_older_task_boundary(session, self.state.sidebar_ordering)
+            },
+            now,
+            collapsed || expanded,
+            min_visible,
+            |id| self.keep_sidebar_preview_task(id, selected),
+        );
+        if group != SidebarGroup::Landed {
+            order_sidebar_task_groups(&mut visible, roots);
+        }
+        append_sidebar_group_rows(rows, group, &visible, collapsed, fold);
+        if collapsed && !visible.is_empty() {
+            collapsed_members.insert(group, visible);
+        }
+    }
+
+    fn sidebar_preview_selection(&self) -> Option<Uuid> {
+        self.pending_session_activation
+            .map(|pending| pending.session_id)
+            .or(self.state.selected_session)
+    }
+
+    fn keep_sidebar_preview_task(&self, id: Uuid, selected: Option<Uuid>) -> bool {
+        selected == Some(id) || self.state.unseen_completions.contains_key(&id)
+    }
+
+    fn sidebar_older_tasks_folded(&self, group: SidebarGroup) -> bool {
+        !self.sidebar_collapsed_groups.contains(&group)
+            && !self.sidebar_older_tasks.expanded.contains(&group)
+    }
+
+    pub(super) fn next_sidebar_older_tasks_boundary(&self, now: u64) -> Option<u64> {
+        let pinned_folded = self.sidebar_older_tasks_folded(SidebarGroup::Pinned);
+        let dormant_folded = self.state.sidebar_grouping == SidebarGrouping::Date
+            && self.sidebar_older_tasks_folded(SidebarGroup::Dormant);
+        let group_landed = self.state.sidebar_show_landed;
+        let landed_folded = group_landed && self.sidebar_older_tasks_folded(SidebarGroup::Landed);
+        if !pinned_folded && !dormant_folded && !landed_folded {
+            return None;
+        }
+        let threshold = dormant_threshold_secs(self.state.dormant_after_days);
+        self.state
+            .sessions
+            .iter()
+            .filter(|session| {
+                session.has_started() && session.archived_at.is_none() && !session.is_busy()
+            })
+            .filter_map(|session| {
+                let (folded, boundary) = if session.pinned_at.is_some() {
+                    (
+                        pinned_folded,
+                        sidebar_older_task_boundary(session, self.state.sidebar_ordering),
+                    )
+                } else if group_landed
+                    && !self.session_is_rushed(session.id)
+                    && let Some(recency) = sidebar_landed_recency(session)
+                {
+                    (landed_folded, sidebar_landed_older_task_boundary(recency))
+                } else {
+                    (
+                        dormant_folded && session_dormant(session, now, threshold),
+                        sidebar_older_task_boundary(session, self.state.sidebar_ordering),
+                    )
+                };
+                (folded && boundary > now).then_some(boundary)
+            })
+            .min()
+    }
+
+    pub(super) fn sidebar_older_tasks_mouse_activity(&self) -> Option<impl IntoElement> {
+        let last_input = self.sidebar_older_tasks.last_input.clone()?;
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |_, (), window, _| {
+                    fn record<Event: gpui::MouseEvent>(
+                        window: &mut Window,
+                        last_input: &Rc<Cell<Instant>>,
+                    ) {
+                        let last_input = last_input.clone();
+                        window.on_mouse_event(move |_: &Event, phase, _, cx| {
+                            if phase == DispatchPhase::Capture {
+                                last_input.set(cx.background_executor().now());
+                            }
+                        });
+                    }
+                    record::<MouseDownEvent>(window, &last_input);
+                    record::<MouseMoveEvent>(window, &last_input);
+                    record::<ScrollEvent>(window, &last_input);
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+    }
+
+    fn expand_sidebar_older_tasks(&mut self, group: SidebarGroup, cx: &mut Context<Self>) {
+        if !self.sidebar_older_tasks.expanded.insert(group) {
+            return;
+        }
+        self.sidebar_rows_fingerprint.set(None);
+        cx.notify();
+
+        let now = cx.background_executor().now();
+        if let Some(last_input) = &self.sidebar_older_tasks.last_input {
+            last_input.set(now);
+            return;
+        }
+        let last_input = Rc::new(Cell::new(now));
+        self.sidebar_older_tasks.last_input = Some(last_input.clone());
+        let keyboard_clock = last_input.clone();
+        let keystrokes = cx.intercept_keystrokes(move |_, _, cx| {
+            keyboard_clock.set(cx.background_executor().now());
+        });
+        self.sidebar_older_tasks.idle_task = Some(cx.spawn(async move |this, cx| {
+            let _keystrokes = keystrokes;
+            let executor = cx.background_executor();
+            loop {
+                let elapsed = executor.now().saturating_duration_since(last_input.get());
+                let remaining = SIDEBAR_OLDER_TASKS_IDLE_TIMEOUT.saturating_sub(elapsed);
+                if remaining.is_zero() {
+                    break;
+                }
+                executor.timer(remaining).await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.sidebar_older_tasks = SidebarOlderTasks::default();
+                this.sidebar_rows_fingerprint.set(None);
+                cx.notify();
+            });
+        }));
+    }
+
+    #[track_caller]
+    fn render_sidebar_show_older_tasks(
+        &self,
+        group: SidebarGroup,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let label = if count == 1 {
+            tr!("sidebar.show_one_older_task")
+        } else {
+            tr!("sidebar.show_older_tasks", count = count)
+        };
+        let content = div()
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .child(icon("icons/eye.svg", 12.0, Theme::current(cx).text_tertiary).flex_none())
+            .child(label);
+        self.render_sidebar_fold_button(
+            group,
+            content,
+            SIDEBAR_FLAT_TASK_INSET,
+            cx,
+            move |this, window, cx| {
+                this.expand_sidebar_older_tasks(group, cx);
+                if let Some(focus) = this.sidebar_group_header_focuses.borrow().get(&(group, 0)) {
+                    window.focus(focus, cx);
+                }
+            },
+        )
+    }
+
+    #[track_caller]
     fn render_sidebar_show_more(
         &self,
         group: SidebarGroup,
         dormant: bool,
         cx: &mut Context<Self>,
+    ) -> Div {
+        let label = if dormant {
+            tr!("sidebar.show_dormant")
+        } else {
+            tr!("sidebar.show_more")
+        };
+        self.render_sidebar_fold_button(
+            group,
+            label,
+            SIDEBAR_GROUP_CHILD_PADDING,
+            cx,
+            move |this, _, cx| this.show_more_project_sessions(group, dormant, cx),
+        )
+    }
+
+    #[track_caller]
+    fn render_sidebar_fold_button(
+        &self,
+        group: SidebarGroup,
+        content: impl IntoElement,
+        left_padding: f32,
+        cx: &mut Context<Self>,
+        activate: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Div {
         let theme = Theme::current(cx);
         let group_key = group.element_key();
@@ -5866,25 +7232,13 @@ impl Waku {
             .text_color(theme.text_tertiary)
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .hover(|style| style.text_color(theme.text))
-            .child(if dormant {
-                tr!("sidebar.show_dormant")
-            } else {
-                tr!("sidebar.show_more")
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.show_more_project_sessions(group, dormant, cx);
-            }))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    this.show_more_project_sessions(group, dormant, cx);
-                    cx.stop_propagation();
-                }
-            }));
+            .child(content)
+            .on_activation(cx, activate);
 
         div()
             .w_full()
             .h(px(SIDEBAR_SHOW_MORE_ROW_HEIGHT))
-            .pl(px(SIDEBAR_GROUP_CHILD_PADDING))
+            .pl(px(left_padding))
             .flex()
             .items_center()
             .child(button)
@@ -5926,13 +7280,19 @@ impl Waku {
             }
             return;
         }
-        let collapsed = !self.sidebar_collapsed_groups.contains(&group);
+        let collapsed = !self.sidebar_group_collapsed(group);
         self.set_sidebar_group_collapsed(group, collapsed, cx);
+    }
+
+    fn sidebar_group_collapsed(&self, group: SidebarGroup) -> bool {
+        self.sidebar_employee_folds
+            .borrow()
+            .is_collapsed(group, &self.sidebar_collapsed_groups)
     }
 
     pub(super) fn collapse_all_sidebar_groups(&mut self, cx: &mut Context<Self>) {
         let groups = self
-            .sidebar_rows_cached(Local::now().date_naive())
+            .sidebar_rows_cached()
             .iter()
             .filter_map(|row| match row {
                 SidebarRow::Header(group) => Some(*group),
@@ -5942,6 +7302,7 @@ impl Waku {
         let mut changed = false;
         for group in groups {
             changed |= self.sidebar_collapsed_groups.insert(group);
+            changed |= self.sidebar_older_tasks.reset(group);
             changed |= self.sidebar_project_reveal_counts.remove(&group).is_some();
             changed |= self
                 .sidebar_project_dormant_reveals
@@ -5961,6 +7322,12 @@ impl Waku {
         collapsed: bool,
         cx: &mut Context<Self>,
     ) {
+        let auto_expanded = !collapsed
+            && self
+                .sidebar_employee_folds
+                .borrow_mut()
+                .collapsed
+                .remove(&group);
         let collapse_changed = if collapsed {
             self.sidebar_collapsed_groups.insert(group)
         } else {
@@ -5977,7 +7344,8 @@ impl Waku {
                     .sidebar_project_dormant_reveals
                     .remove(&group)
                     .is_some());
-        if collapse_changed || reveal_reset {
+        let older_tasks_reset = collapsed && self.sidebar_older_tasks.reset(group);
+        if collapse_changed || auto_expanded || reveal_reset || older_tasks_reset {
             self.sidebar_rows_fingerprint.set(None);
             cx.notify();
         }
@@ -6011,7 +7379,7 @@ impl Waku {
         if ordering == SidebarProjectOrdering::Manual && self.state.sidebar_project_order.is_empty()
         {
             self.state.sidebar_project_order = self
-                .sidebar_rows_cached(Local::now().date_naive())
+                .sidebar_rows_cached()
                 .iter()
                 .filter_map(|row| match row {
                     SidebarRow::Header(group) => sidebar_project_order_entry(*group),
@@ -6073,7 +7441,7 @@ impl Waku {
         direction: isize,
         cx: &mut Context<Self>,
     ) {
-        let rows = self.sidebar_rows_cached(Local::now().date_naive());
+        let rows = self.sidebar_rows_cached();
         let entries = rows
             .iter()
             .filter_map(|row| match row {
@@ -6182,6 +7550,10 @@ impl Waku {
                 .session_mut(session_id)
                 .is_some_and(|session| session.set_title_from_user(&title))
         {
+            self.record_task_metadata(
+                session_id,
+                waku_protocol::task_metadata::TaskMetadataField::Title,
+            );
             self.save();
         }
         cx.notify();
@@ -6200,6 +7572,9 @@ impl Waku {
         &self,
         session_id: Uuid,
         shortcut_index: Option<usize>,
+        group_alt: bool,
+        reveal_on_activation: bool,
+        (connects_above, connects_below): (bool, bool),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Theme::current(cx);
@@ -6221,15 +7596,17 @@ impl Waku {
             .sidebar_multi_selection
             .contains(&SidebarSelection::Session(session_id));
         let pinned = session.pinned_at.is_some();
-        // Pinned rows mix projects, so they keep the flat layout and
+        // Rushed and pinned rows mix projects, so they keep the flat layout and
         // project-name detail even while Project grouping is active. A
         // dormant row sits inside its project there and indents like any
         // sibling; only Date grouping gives it the flat standalone group.
-        let grouped_by_project = self.state.sidebar_grouping == SidebarGrouping::Project && !pinned;
+        let grouped_by_project = self.state.sidebar_grouping == SidebarGrouping::Project
+            && !pinned
+            && !self.session_is_rushed(session_id);
         let left_padding = if grouped_by_project {
             SIDEBAR_GROUP_CHILD_PADDING
         } else {
-            8.0
+            SIDEBAR_FLAT_TASK_INSET
         };
         let renaming = self.session_rename == Some(session_id);
         let waku = cx.entity().downgrade();
@@ -6238,6 +7615,19 @@ impl Waku {
         let keyboard_menu = menu.clone();
         let row = div()
             .id(SharedString::from(format!("session-{}", session.id)))
+            .debug_selector(|| format!("session-row-{}", session.id))
+            .relative()
+            // GPUI also reports hover after layout moves a row under a
+            // stationary pointer, so the actions can take space on the next frame.
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.sidebar_hovered_session = Some(session_id);
+                } else if this.sidebar_hovered_session == Some(session_id) {
+                    this.sidebar_hovered_session = None;
+                }
+                this.set_transcript_preload_hover(session_id, *hovered, cx);
+                cx.notify();
+            }))
             .w_full()
             .min_w_0()
             .pl(px(left_padding))
@@ -6268,7 +7658,13 @@ impl Waku {
                     theme.sidebar_item_background
                 })
             })
-            .child(self.render_session_row_body(session_id, grouped_by_project, cx))
+            .child(self.render_session_row_body(
+                session_id,
+                grouped_by_project,
+                group_alt,
+                Some(self.sidebar_hovered_session == Some(session_id)),
+                cx,
+            ))
             .when(!renaming, |element| {
                 let drag_title = SharedString::from(localized_session_title(session));
                 element
@@ -6293,27 +7689,37 @@ impl Waku {
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                         let key = event.keystroke.key.as_str();
                         if matches!(key, "enter" | "space") {
-                            this.select_session(session_id, cx);
+                            if reveal_on_activation {
+                                if event.keystroke.modifiers.modified() {
+                                    return;
+                                }
+                                this.reveal_sticky_sidebar_task(session_id, window, cx);
+                            } else {
+                                this.select_session(session_id, cx);
+                            }
                             cx.stop_propagation();
                         } else if key == "f10" && event.keystroke.modifiers.shift {
                             keyboard_menu.open_context_menu(window, cx);
                             cx.stop_propagation();
                         }
                     }))
-                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         let modifiers = event.modifiers();
-                        if modifiers.secondary() && modifiers.shift {
+                        if modifiers.secondary(cx) && modifiers.shift {
                             this.extend_sidebar_multi_selection(
                                 SidebarSelection::Session(session_id),
                                 cx,
                             );
-                        } else if modifiers.secondary() {
+                        } else if modifiers.secondary(cx) {
                             this.toggle_sidebar_multi_selection(
                                 SidebarSelection::Session(session_id),
                                 cx,
                             );
                         } else if modifiers.shift {
                             let _ = this.toggle_session_pin(session_id, cx);
+                        } else if reveal_on_activation {
+                            this.reveal_sticky_sidebar_task(session_id, window, cx);
+                            cx.stop_propagation();
                         } else {
                             this.select_session(session_id, cx);
                         }
@@ -6336,6 +7742,10 @@ impl Waku {
                 &menu,
                 move |cx| {
                     let rename_waku = waku.clone();
+                    let rush_waku = waku.clone();
+                    let rush_enabled = waku
+                        .read_with(cx, |waku, _| waku.session_is_rushed(session_id))
+                        .unwrap_or(false);
                     let pin_waku = waku.clone();
                     let unread_waku = waku.clone();
                     let copy_waku = waku.clone();
@@ -6392,7 +7802,7 @@ impl Waku {
                                 .collect::<Vec<_>>();
                             let any_reclaimable = targets.iter().any(|target| {
                                 session(target)
-                                    .is_some_and(|session| waku.session_reclaim_eligible(session))
+                                    .is_some_and(|session| waku.session_reclaimable(session))
                             });
                             (
                                 targets,
@@ -6435,6 +7845,13 @@ impl Waku {
                             });
                         })
                         .icon("icons/pencil.svg"),
+                        MenuItem::new(tr!("rush.toggle"), move |_, cx| {
+                            let _ = rush_waku.update(cx, |waku, cx| {
+                                waku.toggle_rush(session_id, cx);
+                            });
+                        })
+                        .icon("icons/zap.svg")
+                        .selected(rush_enabled),
                         MenuItem::new(
                             if all_pinned {
                                 item_label("session.unpin", "session.unpin_many", pin_targets.len())
@@ -6575,9 +7992,14 @@ impl Waku {
                             ),
                             move |window, cx| {
                                 let _ = archive_waku.update(cx, |waku, cx| {
-                                    for target in &archive_targets {
-                                        waku.archive_session(*target, window, cx)
-                                    }
+                                    let deliverables =
+                                        waku.sidebar_deliverable_multi_selection_targets();
+                                    waku.archive_sidebar_targets(
+                                        archive_targets.clone(),
+                                        deliverables,
+                                        window,
+                                        cx,
+                                    );
                                 });
                             },
                         )
@@ -6689,6 +8111,18 @@ impl Waku {
                         ),
                 )
             })
+            .when(connects_above || connects_below, |element| {
+                element.child(
+                    div()
+                        .debug_selector(|| format!("sidebar-related-task-line-{session_id}"))
+                        .absolute()
+                        .left(px(left_padding / 2.0 - 1.0))
+                        .top(px(if connects_above { 0.0 } else { 5.0 }))
+                        .bottom(px(if connects_below { 0.0 } else { 5.0 }))
+                        .w(px(1.5))
+                        .bg(theme.text_secondary.opacity(0.55)),
+                )
+            })
             .into_any_element()
     }
 
@@ -6719,7 +8153,7 @@ impl Waku {
 
     /// The session row's right-edge status glyph — the classic task
     /// indicators: a spinner while a turn runs, the attention glyphs for
-    /// parked states, the unseen-completion dot, and the idle Jev marker.
+    /// parked states, the unseen-completion dot, and the landed or idle Jev marker.
     /// Session rows, boss rows, and employee rows all draw from this one
     /// mapping so the sidebar reads one status language — employees alone
     /// skip the unseen-completion dot, since a finished turn is their
@@ -6748,17 +8182,21 @@ impl Waku {
                     .into_any_element(),
             );
         }
-        if matches!(
-            session.status,
-            SessionStatus::Connecting | SessionStatus::Working
-        ) {
-            return Some(motion::spin_slow(icon(
+        match session.status {
+            SessionStatus::Connecting | SessionStatus::Working => Some(motion::spin_slow(icon(
                 "icons/loader-circle.svg",
                 12.0,
                 status_color(theme, session.status),
-            )));
-        }
-        match session.status {
+            ))),
+            SessionStatus::Idle if session.last_work_hit_land_conflict() => Some(
+                div()
+                    .id(SharedString::from(format!(
+                        "session-land-conflict-{session_id}"
+                    )))
+                    .tooltip(Tooltip::text(tr!("sidebar.land_rebase_conflict")))
+                    .child(icon("icons/check.svg", 12.0, theme.success))
+                    .into_any_element(),
+            ),
             SessionStatus::Background => Some(
                 icon(
                     "icons/hourglass.svg",
@@ -6794,9 +8232,16 @@ impl Waku {
                         .into_any_element(),
                 )
             }
+            SessionStatus::Idle if session.last_work_landed() => Some(
+                div()
+                    .id(SharedString::from(format!("session-landed-{session_id}")))
+                    .tooltip(Tooltip::text(tr!("settings.archived_landed")))
+                    .child(icon("icons/check.svg", 12.0, theme.success))
+                    .into_any_element(),
+            ),
             // An idle, all-seen task can still carry its last turn's
             // Jev verdict: the marker rides the slot as ambient state
-            // until the next turn is scored.
+            // until the task lands or the next turn is scored.
             SessionStatus::Idle => self.session_sidebar_marker(session).map(|marker| {
                 div()
                     .id(SharedString::from(format!("session-marker-{session_id}")))
@@ -6809,14 +8254,13 @@ impl Waku {
                     .child(icon(marker.icon, 12.0, marker.tone.color(theme)))
                     .into_any_element()
             }),
-            _ => None,
         }
     }
 
     /// The trailing sidebar control slot is 20 px wide, matching the
     /// hover-revealed archive button. Status glyphs stay centered in that
     /// same slot so changing status does not move their horizontal position.
-    pub(super) fn sidebar_status_slot(indicator: AnyElement) -> AnyElement {
+    pub(super) fn sidebar_status_slot(indicator: AnyElement) -> Div {
         div()
             .flex_none()
             .w(px(20.0))
@@ -6825,7 +8269,6 @@ impl Waku {
             .items_center()
             .justify_center()
             .child(indicator)
-            .into_any_element()
     }
 
     /// The body a session row shares between the sidebar and a Big Picture
@@ -6839,8 +8282,13 @@ impl Waku {
         &self,
         session_id: Uuid,
         grouped_by_project: bool,
+        group_alt: bool,
+        sidebar_hovered: Option<bool>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Group-local Option stacks with a physical hold — either one swaps
+        // in the alternate details and retasks the pin control.
+        let alt_effective = self.sidebar_alt_held || group_alt;
         let theme = Theme::current(cx);
         let Some(session) = self
             .state
@@ -6911,12 +8359,7 @@ impl Waku {
             }
             _ => (detail_label, false),
         };
-        let checkout_status = if session.has_started() {
-            self.workspace_path_for_session(session)
-                .and_then(|path| self.sidebar_checkout_statuses.borrow().get(path).copied())
-        } else {
-            None
-        };
+        let checkout_status = self.sidebar_checkout_status_for(session, cx);
         let detail_icon = if session.friend_peer_id.is_some() {
             "icons/user-round.svg"
         } else if grouped_by_project {
@@ -7004,30 +8447,36 @@ impl Waku {
         .then(|| sidebar_draft_preview(&self.composer_drafts, session))
         .flatten();
         let pull_request_badge = self
-            .sidebar_pull_requests
-            .borrow()
-            .get(&session_id)
-            .and_then(|entries| {
-                sidebar_pull_request_badge(entries, session_pull_request_window(session))
-            });
+            .state
+            .github
+            .task_pull_requests_enabled
+            .then(|| {
+                self.sidebar_pull_requests
+                    .borrow()
+                    .get(&session_id)
+                    .and_then(|entries| {
+                        sidebar_pull_request_badge(entries, session_pull_request_window(session))
+                    })
+            })
+            .flatten();
         // The informational-blue dot an unread notification thread earns —
         // a status marker, not a control. The header chip owns interaction.
-        let pull_request_unread = self
-            .sidebar_pull_requests
-            .borrow()
-            .get(&session_id)
-            .is_some_and(|entries| {
-                session_pull_requests_in_window(entries, session_pull_request_window(session))
-                    .iter()
-                    .any(|entry| self.notifications.has_unread_pull_request(&entry.url))
-            });
+        let pull_request_unread = self.state.github.task_pull_requests_enabled
+            && self
+                .sidebar_pull_requests
+                .borrow()
+                .get(&session_id)
+                .is_some_and(|entries| {
+                    session_pull_requests_in_window(entries, session_pull_request_window(session))
+                        .iter()
+                        .any(|entry| self.notifications.has_unread_pull_request(&entry.url))
+                });
         // Option temporarily trades the project/checkout detail for the
         // model and reasoning effort this session is configured to use.
         // `session_options` resolves packed model suffixes and rejects traits
         // the selected model does not support, matching the driver options.
-        let model_detail = self
-            .sidebar_alt_held
-            .then(|| self.session_sidebar_model_detail(session));
+        let model_detail =
+            alt_effective.then(|| self.session_sidebar_model_detail(session));
         let has_detail_label = detail_label.is_some() || model_detail.is_some();
         let group_name = SharedString::from(format!("session-row-{session_id}"));
         let archive_focus = self
@@ -7052,7 +8501,12 @@ impl Waku {
             .justify_center()
             .cursor_default()
             .opacity(0.0)
-            .group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
+            .when(sidebar_hovered == Some(true), |element| {
+                element.w(px(20.0)).opacity(1.0)
+            })
+            .when(sidebar_hovered.is_none(), |element| {
+                element.group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
+            })
             .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
             .hover(|style| style.bg(theme.overlay))
             .active(|style| style.bg(theme.overlay_strong))
@@ -7098,11 +8552,16 @@ impl Waku {
             .justify_center()
             .cursor_default()
             .opacity(0.0)
-            .group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
+            .when(sidebar_hovered == Some(true), |element| {
+                element.w(px(20.0)).opacity(1.0)
+            })
+            .when(sidebar_hovered.is_none(), |element| {
+                element.group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
+            })
             .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
             .hover(|style| style.bg(theme.overlay))
             .active(|style| style.bg(theme.overlay_strong))
-            .when(!self.sidebar_alt_held, |element| {
+            .when(!alt_effective, |element| {
                 element.tooltip(Tooltip::text_with_action(
                     if pinned {
                         tr!("session.unpin")
@@ -7112,7 +8571,7 @@ impl Waku {
                     &ToggleSessionPin,
                 ))
             })
-            .when(self.sidebar_alt_held, |element| {
+            .when(alt_effective, |element| {
                 element.tooltip(Tooltip::text(if dormant {
                     tr!("session.restore")
                 } else {
@@ -7120,7 +8579,7 @@ impl Waku {
                 }))
             })
             .child(icon(
-                if self.sidebar_alt_held {
+                if alt_effective {
                     if dormant {
                         "icons/rotate-cw.svg"
                     } else {
@@ -7137,7 +8596,7 @@ impl Waku {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                if event.modifiers().alt || this.sidebar_alt_held {
+                if event.modifiers().alt || this.sidebar_alt_held || group_alt {
                     if dormant {
                         this.restore_dormant_sessions(&[session_id], cx);
                     } else {
@@ -7154,7 +8613,9 @@ impl Waku {
                 }
             }));
         div()
-            .group(group_name.clone())
+            .when(sidebar_hovered.is_none(), |element| {
+                element.group(group_name.clone())
+            })
             .w_full()
             .min_w_0()
             .flex()
@@ -7187,7 +8648,12 @@ impl Waku {
                                 .items_center()
                                 .justify_center()
                                 .gap(px(4.0))
-                                .group_hover(group_name.clone(), |style| style.invisible())
+                                .when(sidebar_hovered == Some(true), |element| {
+                                    element.invisible()
+                                })
+                                .when(sidebar_hovered.is_none(), |element| {
+                                    element.group_hover(group_name.clone(), |style| style.invisible())
+                                })
                                 .when(session.incognito, |element| {
                                     element.child(
                                         div()
@@ -7253,7 +8719,7 @@ impl Waku {
                             )
                     })
                     .when_some(
-                        detail_label.filter(|_| !self.sidebar_alt_held),
+                        detail_label.filter(|_| !alt_effective),
                         |element, label| {
                             element
                                 .child(icon(detail_icon, 12.5, theme.text_tertiary))
@@ -7265,7 +8731,7 @@ impl Waku {
                                         .text_color(theme.text_tertiary)
                                         .child(div().min_w_0().truncate().child(label))
                                         .when(
-                                            !self.sidebar_alt_held
+                                            !alt_effective
                                                 && checkout_status.is_some_and(|status| {
                                                     status.uncommitted_changes
                                                 }),
@@ -7279,7 +8745,7 @@ impl Waku {
                                         ),
                                 )
                                 .when_some(
-                                    (!self.sidebar_alt_held)
+                                    (!alt_effective)
                                         .then_some(checkout_status)
                                         .flatten()
                                         .map(|status| status.unpushed_commits)
@@ -7360,11 +8826,18 @@ impl Waku {
                         )
                     })
                     .when_some(
-                        session_time_label(session, unix_time()),
+                        session_time_label(session, unix_time(), alt_effective),
                         |element, label| {
                             element.child(
                                 div()
                                     .flex_none()
+                                    .debug_selector(|| {
+                                        format!(
+                                            "session-time-{}-{}",
+                                            session.id,
+                                            if alt_effective { "date" } else { "age" }
+                                        )
+                                    })
                                     .text_size(sp(12.5))
                                     .text_color(theme.text_tertiary)
                                     .child(SharedString::from(label)),
@@ -7377,95 +8850,14 @@ impl Waku {
 
     // ── Header ─────────────────────────────────────────────────────────────
 
-    pub(super) fn render_header(
+    /// Shared window chrome. Page headers supply only their own identity/actions;
+    /// navigation and native window controls always have exactly one owner.
+    pub(super) fn render_header_frame(
         &self,
-        deliverable_header: Option<AnyElement>,
+        content: AnyElement,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = Theme::current(cx);
-        let brain_page = self.boss_ui.page.is_some();
-        let session = self.selected_session().filter(|_| !brain_page);
-        // A deliverable's preview page swaps the session's title and chips
-        // for the file's own chrome — the header is the page's top bar.
-        let deliverable_page = deliverable_header.is_some();
-        // The header's pull-request chip reads the same scan the sidebar
-        // badge does; the sidebar's own ensure never runs while it is hidden.
-        self.ensure_sidebar_pull_requests(cx);
-        let title = if brain_page {
-            String::new()
-        } else if let Some(terminal_id) = self.selected_terminal {
-            self.terminal_records
-                .get(&terminal_id)
-                .and_then(|record| record.custom_title.clone())
-                .or_else(|| {
-                    self.right_panel_terminals
-                        .get(&terminal_id)
-                        .map(|terminal| single_line_label(terminal.read(cx).title()))
-                        .filter(|title| !title.is_empty())
-                })
-                .unwrap_or_else(|| tr!("right_panel.terminal"))
-        } else if self.projects_page.is_some() {
-            tr!("projects.title")
-        } else {
-            session
-                .map(|session| {
-                    if session.display_title() == AgentSession::DEFAULT_TITLE && session.incognito {
-                        tr!("session.new_incognito_task")
-                    } else {
-                        localized_session_title(session)
-                    }
-                })
-                .unwrap_or_else(|| tr!("session.new_task"))
-        };
-        let employee_job_title = session.and_then(|session| {
-            self.boss_ui
-                .job_titles
-                .get(&session.id)
-                .filter(|title| !title.is_empty())
-        });
-        let agent_preset_label = (!deliverable_page)
-            .then(|| {
-                session
-                    .filter(|session| {
-                        session.provider == ProviderKind::DeepSeek && session.has_started()
-                    })
-                    .and_then(|session| self.agent_preset_label_for_session(session))
-            })
-            .flatten();
-        // The badge belongs to the session surface — the new-task composer or
-        // a selected session's transcript. When another page owns the main
-        // column the title still names that session, but the badge is not
-        // its to wear.
-        let session_surface = self.selected_terminal.is_none()
-            && !self.drafts_page
-            && !self.automations_page
-            && self.boss_ui.page.is_none()
-            && self.projects_page.is_none()
-            && !self.notifications.open
-            && !deliverable_page;
-        // A managed session's header leads with its Boss identity —
-        // avatar, name, and job title — in place of the session title the
-        // daemon keeps in sync with it.
-        let managed_identity = session_surface
-            .then(|| {
-                session.and_then(|session| {
-                    self.managed_session_meta(session.id)
-                        .map(|(_, identity, job_title)| (session.id, identity, job_title))
-                })
-            })
-            .flatten();
-        let environment = if session_surface && self.state.sandbox_experiment_enabled {
-            session.map(AgentSession::environment)
-        } else {
-            None
-        }
-        .unwrap_or_default();
-        // The chip reads durable state — `archived_at` plus the
-        // `boss_managed` stamp — so it still answers after the employee's
-        // roster record retires.
-        let archived_chip = session_surface
-            && session.is_some_and(|session| self.session_is_archived_employee(session));
         let left_window_controls = (!self.sidebar_visible)
             .then(|| {
                 self.render_client_window_controls(
@@ -7559,174 +8951,291 @@ impl Waku {
                             ),
                     )
             })
-            .child(
-                self.window_drag_region(
+            .child(div().flex_1().min_w_0().h_full().child(content))
+            .children(right_window_controls)
+    }
+
+    pub(super) fn render_header(
+        &self,
+        screen: super::render::MainScreen,
+        deliverable_header: Option<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let content = self.render_task_header_content(screen, deliverable_header, None, window, cx);
+        self.render_header_frame(content, window, cx)
+    }
+
+    pub(super) fn render_rush_task_header(
+        &self,
+        session_id: Uuid,
+        controls: AnyElement,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .h(px(HEADER_HEIGHT))
+            .flex_none()
+            .px(px(14.0))
+            .child(self.render_task_header_content(
+                super::render::MainScreen::Session,
+                None,
+                Some((session_id, controls)),
+                window,
+                cx,
+            ))
+    }
+
+    fn render_task_header_content(
+        &self,
+        screen: super::render::MainScreen,
+        deliverable_header: Option<AnyElement>,
+        rush: Option<(Uuid, AnyElement)>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::current(cx);
+        use super::render::MainScreen;
+        let deliverable_page = deliverable_header.is_some();
+        let session_surface = !deliverable_page
+            && matches!(screen, MainScreen::Session | MainScreen::VoiceScratchpad);
+        let session = if let Some((id, _)) = &rush {
+            self.state.sessions.iter().find(|session| session.id == *id)
+        } else {
+            session_surface.then(|| self.selected_session()).flatten()
+        };
+        if rush.is_none() {
+            self.ensure_sidebar_pull_requests(cx);
+        }
+        let title = match screen {
+            MainScreen::Terminal(terminal_id) => self
+                .terminal_records
+                .get(&terminal_id)
+                .and_then(|record| record.custom_title.clone())
+                .or_else(|| {
+                    self.right_panel_terminals
+                        .get(&terminal_id)
+                        .map(|terminal| single_line_label(terminal.read(cx).title()))
+                        .filter(|title| !title.is_empty())
+                })
+                .unwrap_or_else(|| tr!("right_panel.terminal")),
+            MainScreen::Session | MainScreen::VoiceScratchpad => session
+                .map(|session| {
+                    if session.display_title() == AgentSession::DEFAULT_TITLE && session.incognito {
+                        tr!("session.new_incognito_task")
+                    } else {
+                        localized_session_title(session)
+                    }
+                })
+                .unwrap_or_else(|| tr!("session.new_task")),
+            // These screens supply their own header content through render_header_frame.
+            MainScreen::GitCommitOverview
+            | MainScreen::Brain
+            | MainScreen::Automations
+            | MainScreen::Projects
+            | MainScreen::Inbox
+            | MainScreen::Deliverable => String::new(),
+        };
+        let employee_job_title = session.and_then(|session| {
+            self.boss_ui
+                .job_titles
+                .get(&session.id)
+                .filter(|title| !title.is_empty())
+        });
+        let agent_preset_label = (!deliverable_page)
+            .then(|| {
+                session
+                    .filter(|session| {
+                        session.provider == ProviderKind::DeepSeek && session.has_started()
+                    })
+                    .and_then(|session| self.agent_preset_label_for_session(session))
+            })
+            .flatten();
+        // A managed session's header leads with its Boss identity —
+        // avatar, name, and job title — in place of the session title the
+        // daemon keeps in sync with it.
+        let managed_identity = session_surface
+            .then(|| {
+                session.and_then(|session| {
+                    self.managed_session_meta(session.id)
+                        .map(|(_, identity, job_title)| (session.id, identity, job_title))
+                })
+            })
+            .flatten();
+        let environment = if session_surface && self.state.sandbox_experiment_enabled {
+            session.map(AgentSession::environment)
+        } else {
+            None
+        }
+        .unwrap_or_default();
+        // The chip reads durable state — `archived_at` plus the
+        // `boss_managed` stamp — so it still answers after the employee's
+        // roster record retires.
+        let archived_chip = session_surface
+            && session.is_some_and(|session| self.session_is_archived_employee(session));
+        let header = div()
+            .w_full()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(px(7.0));
+        let title = div()
+            .id("header-title-drag-region")
+            .h_full()
+            .min_w_0()
+            .flex_shrink(1.0)
+            .flex()
+            .items_center()
+            .gap(px(7.0))
+            .child(match (deliverable_header, &managed_identity) {
+                (Some(header), _) => header,
+                (None, Some((session_id, identity, job_title))) => {
+                    self.render_managed_session_identity(*session_id, identity, job_title, cx)
+                }
+                (None, None) => div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(sp(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text)
+                    .child(SharedString::from(title.clone()))
+                    .into_any_element(),
+            })
+            .when(archived_chip, |element| {
+                element.child(
                     div()
-                        .id("header-title-drag-region")
-                        .h_full()
-                        .min_w_0()
-                        .flex_shrink(1.0)
+                        .id("session-archived-badge")
+                        .h(px(22.0))
+                        .px(px(6.0))
+                        .rounded(px(8.0))
+                        .flex_none()
                         .flex()
                         .items_center()
-                        .gap(px(7.0))
-                        .child(match (deliverable_header, &managed_identity) {
-                            (Some(header), _) => header,
-                            (None, Some((session_id, identity, job_title))) => self
-                                .render_managed_session_identity(
-                                    *session_id,
-                                    identity,
-                                    job_title,
-                                    cx,
-                                ),
-                            (None, None) => div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(sp(13.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .child(SharedString::from(title.clone()))
-                                .into_any_element(),
-                        })
-                        .when(archived_chip, |element| {
-                            element.child(
-                                div()
-                                    .id("session-archived-badge")
-                                    .h(px(22.0))
-                                    .px(px(6.0))
-                                    .rounded(px(8.0))
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .bg(theme.overlay)
-                                    .text_size(sp(12.5))
-                                    .text_color(theme.text_secondary)
-                                    .child(icon("icons/archive.svg", 11.0, theme.text_tertiary))
-                                    .child(tr_cow!("session.archived_chip")),
-                            )
-                        })
-                        .children(
-                            (managed_identity.is_none() && !deliverable_page)
-                                .then_some(employee_job_title)
-                                .flatten()
-                                .map(|job_title| {
-                                    div()
-                                        .h(px(22.0))
-                                        .max_w(px(180.0))
-                                        .px(px(6.0))
-                                        .rounded(px(8.0))
-                                        .flex_none()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .bg(theme.overlay)
-                                        .text_size(sp(12.5))
-                                        .text_color(theme.text_secondary)
-                                        .child(icon(
-                                            session
-                                                .and_then(|session| {
-                                                    self.boss_ui
-                                                        .employee_icons
-                                                        .get(&session.id)
-                                                        .copied()
-                                                        .flatten()
-                                                })
-                                                .map(crate::custom_commands::icon_path)
-                                                .unwrap_or_else(|| {
-                                                    super::boss::job_title_icon(job_title)
-                                                }),
-                                            11.0,
-                                            theme.text_tertiary,
-                                        ))
-                                        .child(div().min_w_0().truncate().child(job_title.clone()))
-                                }),
-                        )
-                        .children(agent_preset_label.map(|label| {
-                            div()
-                                .h(px(22.0))
-                                .max_w(px(180.0))
-                                .px(px(6.0))
-                                .rounded(px(8.0))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .bg(theme.overlay)
-                                .text_size(sp(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text_secondary)
-                                .child(icon("icons/bot.svg", 10.5, theme.text_tertiary))
-                                .child(div().min_w_0().truncate().child(SharedString::from(label)))
-                        }))
-                        // The environment's glyph only — the same icon the
-                        // access menu and its chip use, with the name on the
-                        // tooltip.
-                        .when(!environment.is_local(), |element| {
-                            let badge_label = match environment {
-                                SessionEnvironment::Sandbox => tr!("sandbox.badge"),
-                                SessionEnvironment::Cloud => tr!(
-                                    "sandbox.cloud_badge",
-                                    provider = session
-                                        .map(|session| session.provider.display_name())
-                                        .unwrap_or_default()
-                                ),
-                                SessionEnvironment::Local => unreachable!("filtered above"),
-                            };
-                            element.child(
-                                div()
-                                    .id("environment-badge")
-                                    .h(px(22.0))
-                                    .w(px(22.0))
-                                    .rounded(px(8.0))
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .bg(theme.overlay)
-                                    .child(icon(environment.icon(), 11.0, theme.text_secondary))
-                                    .tooltip(Tooltip::text(badge_label)),
-                            )
-                        })
-                        .when(
-                            session_surface && session.is_some_and(|session| session.incognito),
-                            |element| {
-                                element.child(
-                                    div()
-                                        .id("incognito-badge")
-                                        .h(px(22.0))
-                                        .w(px(22.0))
-                                        .rounded(px(8.0))
-                                        .flex_none()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .bg(theme.overlay)
-                                        .child(icon("icons/ghost.svg", 11.0, theme.text_secondary))
-                                        .tooltip(Tooltip::text(tr!("session.incognito"))),
-                                )
-                            },
-                        ),
-                    cx,
-                ),
+                        .gap(px(4.0))
+                        .bg(theme.overlay)
+                        .text_size(sp(12.5))
+                        .text_color(theme.text_secondary)
+                        .child(icon("icons/archive.svg", 11.0, theme.text_tertiary))
+                        .child(tr_cow!("session.archived_chip")),
+                )
+            })
+            .children(
+                (managed_identity.is_none() && !deliverable_page)
+                    .then_some(employee_job_title)
+                    .flatten()
+                    .map(|job_title| {
+                        div()
+                            .h(px(22.0))
+                            .max_w(px(180.0))
+                            .px(px(6.0))
+                            .rounded(px(8.0))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .bg(theme.overlay)
+                            .text_size(sp(12.5))
+                            .text_color(theme.text_secondary)
+                            .child(icon(
+                                session
+                                    .and_then(|session| {
+                                        self.boss_ui
+                                            .employee_icons
+                                            .get(&session.id)
+                                            .copied()
+                                            .flatten()
+                                    })
+                                    .map(crate::custom_commands::icon_path)
+                                    .unwrap_or_else(|| super::boss::job_title_icon(job_title)),
+                                11.0,
+                                theme.text_tertiary,
+                            ))
+                            .child(div().min_w_0().truncate().child(job_title.clone()))
+                    }),
             )
+            .children(agent_preset_label.map(|label| {
+                div()
+                    .h(px(22.0))
+                    .max_w(px(180.0))
+                    .px(px(6.0))
+                    .rounded(px(8.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .bg(theme.overlay)
+                    .text_size(sp(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text_secondary)
+                    .child(icon("icons/bot.svg", 10.5, theme.text_tertiary))
+                    .child(div().min_w_0().truncate().child(SharedString::from(label)))
+            }))
+            // The environment's glyph only — the same icon the
+            // access menu and its chip use, with the name on the
+            // tooltip.
+            .when(!environment.is_local(), |element| {
+                let badge_label = match environment {
+                    SessionEnvironment::Sandbox => tr!("sandbox.badge"),
+                    SessionEnvironment::Cloud => tr!(
+                        "sandbox.cloud_badge",
+                        provider = session
+                            .map(|session| session.provider.display_name())
+                            .unwrap_or_default()
+                    ),
+                    SessionEnvironment::Local => unreachable!("filtered above"),
+                };
+                element.child(
+                    div()
+                        .id("environment-badge")
+                        .h(px(22.0))
+                        .w(px(22.0))
+                        .rounded(px(8.0))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(theme.overlay)
+                        .child(icon(environment.icon(), 11.0, theme.text_secondary))
+                        .tooltip(Tooltip::text(badge_label)),
+                )
+            })
+            .when(
+                session_surface && session.is_some_and(|session| session.incognito),
+                |element| {
+                    element.child(
+                        div()
+                            .id("incognito-badge")
+                            .h(px(22.0))
+                            .w(px(22.0))
+                            .rounded(px(8.0))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(theme.overlay)
+                            .child(icon("icons/ghost.svg", 11.0, theme.text_secondary))
+                            .tooltip(Tooltip::text(tr!("session.incognito"))),
+                    )
+                },
+            );
+        if let Some((_, controls)) = rush {
+            return header
+                .child(title)
+                .child(div().flex_1())
+                .child(controls)
+                .into_any_element();
+        }
+        header
+            .child(self.window_drag_region(title, cx))
             .child(
                 self.window_drag_region(
                     div().id("header-center-drag-region").h_full().flex_1(),
                     cx,
                 ),
             )
-            .when(!brain_page, |element| {
-                element.child(self.render_background_work_summary(cx))
-            })
+            .child(self.render_background_work_summary(cx))
             .children(self.render_reclaim_indicator(window, cx))
-            .when_some(self.selected_terminal, |element, terminal_id| {
-                element.child(self.render_terminal_split_button(
-                    "main-terminal-split",
-                    terminal_id,
-                    STANDALONE_TERMINAL_MAX_PANES,
-                    cx,
-                ))
-            })
             .when(!self.right_panel_slot_visible(), |element| {
                 element
                     .when(self.fps_counter_visible, |element| {
@@ -7734,7 +9243,7 @@ impl Waku {
                     })
                     .child(self.render_panel_toggles(cx))
             })
-            .children(right_window_controls)
+            .into_any_element()
     }
 
     // ── Empty states ───────────────────────────────────────────────────────
@@ -7848,8 +9357,7 @@ impl Waku {
                 }
             })
             .unwrap_or_else(|| tr!("project.your_project"));
-        let project_selector =
-            self.render_new_task_project_picker(project_name, projectless_selected, cx);
+        let project_selector = self.render_new_task_project_picker(project_name, cx);
         let sync_notice = self.render_sync_notice(cx);
         div()
             .flex_1()
@@ -7892,414 +9400,33 @@ impl Waku {
     fn render_new_task_project_picker(
         &mut self,
         project_name: String,
-        projectless_selected: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected_project_id = self.state.selected_project;
-        let weak = cx.entity().downgrade();
-        let search = self.project_search.clone();
-        let search_focus = search.read(cx).focus_handle(cx);
-        let handle = {
-            let toggle_weak = weak.clone();
-            let reset_search = search.clone();
-            let picker_focus = search_focus.clone();
-            self.menu_handle_with("empty-state-project", cx, move |open, window, cx| {
-                let _ = toggle_weak.update(cx, |this, cx| {
-                    if open {
-                        this.project_picker_highlight = None;
-                        reset_search.update(cx, |input, cx| input.clear(cx));
-                    } else {
-                        let focus = this.composer_focus(cx);
-                        window.focus(&focus, cx);
-                    }
-                    cx.notify();
-                });
-                if open {
-                    window.on_next_frame({
-                        let picker_focus = picker_focus.clone();
-                        move |window, _| {
-                            window.on_next_frame(move |window, cx| window.focus(&picker_focus, cx));
-                        }
-                    });
-                }
-            })
+        let handle = self.project_picker_handle("empty-state-project", cx);
+        let projects = if handle.is_open() {
+            self.state
+                .projects
+                .iter()
+                .filter(|project| !project.is_projectless())
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
         };
-
-        let normalized_query = search.read(cx).content().trim().to_ascii_lowercase();
-        let tokens = normalized_query.split_whitespace().collect::<Vec<_>>();
-        let home = self.home_directory.as_deref();
-        let mut projects = self
-            .state
-            .projects
-            .iter()
-            .filter(|project| !project.is_projectless())
-            .filter(|project| {
-                if tokens.is_empty() {
-                    return true;
-                }
-                let text = format!(
-                    "{} {}",
-                    project.display_name(),
-                    settings::abbreviate_home_path(&project.path, home)
-                )
-                .to_ascii_lowercase();
-                tokens.iter().all(|token| text.contains(token))
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        project_picker_order(&mut projects, &self.state.sessions, selected_project_id);
-        let rows = projects
-            .iter()
-            .map(|project| {
-                (
-                    project.id,
-                    SharedString::from(project.display_name()),
-                    self.is_remote_project(project.id),
-                    project.starred,
-                    project.is_friends() || project.friend_peer_id.is_some(),
-                    self.transcript_control_focus(
-                        format!("project-picker-star-{}", project.id),
-                        cx,
-                    ),
-                )
-            })
-            .collect::<Vec<_>>();
-        let actions = Rc::new(
-            rows.iter()
-                .map(|(project_id, ..)| ProjectPickerAction::Project(*project_id))
-                .chain(std::iter::once(ProjectPickerAction::NewProject))
-                .chain(std::iter::once(ProjectPickerAction::NoProject))
-                .collect::<Vec<_>>(),
-        );
-        let highlight = self
-            .project_picker_highlight
-            .filter(|index| *index < actions.len());
-        let list_state = self.project_picker_list_state.clone();
-        if handle.is_open() {
-            self.sync_project_picker_rows(&rows.iter().map(|(id, ..)| *id).collect::<Vec<_>>());
-        }
         let trigger = ProjectNameSelector::new("empty-state-project", project_name)
             .selected(handle.is_open());
-        let list_rows = Rc::new(rows);
-        let new_project_weak = weak.clone();
-        let no_project_weak = weak.clone();
-        popover(
+        self.render_task_project_picker(
             trigger,
             &handle,
             MenuAlign::BelowLeft,
-            move |popover, _window, cx| {
-                let theme = Theme::current(cx);
-                let list = render_new_task_project_rows(
-                    list_rows.clone(),
-                    actions.clone(),
-                    highlight,
-                    selected_project_id,
-                    list_state.clone(),
-                    weak.clone(),
-                    popover.clone(),
-                    cx,
-                );
-                let next_actions = actions.clone();
-                let previous_actions = actions.clone();
-                let confirm_actions = actions.clone();
-                let confirm_popover = popover.clone();
-                let next_weak = weak.clone();
-                let previous_weak = weak.clone();
-                let confirm_weak = weak.clone();
-                let new_project_popover = popover.clone();
-                let no_project_popover = popover.clone();
-                let new_project_weak = new_project_weak.clone();
-                let no_project_weak = no_project_weak.clone();
-                let new_project_highlighted = highlight.and_then(|index| actions.get(index))
-                    == Some(&ProjectPickerAction::NewProject);
-                let no_project_highlighted = highlight.and_then(|index| actions.get(index))
-                    == Some(&ProjectPickerAction::NoProject);
-                let new_project_row = div()
-                    .id("project-picker-new-project")
-                    .mx(px(4.0))
-                    .h(px(PICKER_ROW_HEIGHT))
-                    .px(px(8.0))
-                    .text_size(sp(12.5))
-                    .line_height(sp(15.0))
-                    .rounded(px(8.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .cursor_default()
-                    .when(new_project_highlighted, |element| {
-                        element.bg(theme.overlay_strong)
-                    })
-                    .hover(|element| element.bg(theme.overlay))
-                    .child(icon("icons/folder-new.svg", 12.0, theme.text_secondary))
-                    .child(tr!("project.new_project"))
-                    .on_click(move |_, window, cx| {
-                        new_project_popover.close(window, cx);
-                        let _ = new_project_weak.update(cx, |this, cx| this.add_project(cx));
-                        window.refresh();
-                    });
-                let no_project_row = div()
-                    .id("project-picker-no-project")
-                    .mx(px(4.0))
-                    .h(px(PICKER_ROW_HEIGHT))
-                    .px(px(8.0))
-                    .text_size(sp(12.5))
-                    .line_height(sp(15.0))
-                    .rounded(px(8.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .cursor_default()
-                    .when(no_project_highlighted, |element| {
-                        element.bg(theme.overlay_strong)
-                    })
-                    .hover(|element| element.bg(theme.overlay))
-                    .child(icon("icons/x.svg", 12.0, theme.text_secondary))
-                    .child(tr!("project.no_project"))
-                    .when(projectless_selected, |element| {
-                        element.child(icon("icons/check.svg", 11.0, theme.text_secondary))
-                    })
-                    .on_click(move |_, window, cx| {
-                        no_project_popover.close(window, cx);
-                        let _ = no_project_weak.update(cx, |this, cx| {
-                            this.create_projectless_session_from_composer(cx);
-                        });
-                        window.refresh();
-                    });
-                div()
-                    .w(px(360.0))
-                    .max_h(px(420.0))
-                    .rounded(px(16.0))
-                    .overflow_hidden()
-                    .border(hairline())
-                    .border_color(theme.border_subtle)
-                    .bg(theme.raised)
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .on_action(move |_: &SelectNextEntry, _, cx| {
-                        let _ = next_weak.update(cx, |this, cx| {
-                            this.move_project_picker_highlight("down", &next_actions, cx);
-                        });
-                    })
-                    .on_action(move |_: &SelectPreviousEntry, _, cx| {
-                        let _ = previous_weak.update(cx, |this, cx| {
-                            this.move_project_picker_highlight("up", &previous_actions, cx);
-                        });
-                    })
-                    .on_action(move |_: &ConfirmEntry, window, cx| {
-                        let should_close = confirm_weak
-                            .update(cx, |this, cx| {
-                                this.confirm_project_picker_action(&confirm_actions, window, cx)
-                            })
-                            .unwrap_or(false);
-                        if should_close {
-                            confirm_popover.close(window, cx);
-                            window.refresh();
-                        }
-                    })
-                    .child(
-                        div()
-                            .h(px(52.0))
-                            .px(px(12.0))
-                            .pt(px(10.0))
-                            .pb(px(8.0))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h(px(34.0))
-                                    .px(px(10.0))
-                                    .rounded(px(11.0))
-                                    .bg(theme.surface)
-                                    .text_size(sp(12.5))
-                                    .line_height(sp(15.0))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(icon("icons/search.svg", 15.0, theme.text_secondary))
-                                    .child(div().flex_1().min_w_0().child(search.clone())),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .px(px(14.0))
-                            .pt(px(3.0))
-                            .pb(px(7.0))
-                            .text_size(sp(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_tertiary)
-                            .child(tr!("projects.title")),
-                    )
-                    .child(list)
-                    .child(
-                        div()
-                            .mx(px(6.0))
-                            .my(px(4.0))
-                            .h(hairline())
-                            .bg(theme.separator),
-                    )
-                    .child(new_project_row)
-                    .child(no_project_row)
-                    .child(div().h(px(4.0)))
-                    .into_any_element()
-            },
+            ProjectPickerVariant::NewTask,
+            projects,
+            selected_project_id,
+            true,
+            cx,
         )
     }
-}
-
-fn render_new_task_project_rows(
-    rows: Rc<Vec<(Uuid, SharedString, bool, bool, bool, FocusHandle)>>,
-    actions: Rc<Vec<ProjectPickerAction>>,
-    highlight: Option<usize>,
-    selected_project_id: Option<Uuid>,
-    list_state: ListState,
-    weak: WeakEntity<Waku>,
-    popover: ContextMenuHandle,
-    cx: &App,
-) -> AnyElement {
-    if rows.is_empty() {
-        return div()
-            .id("project-picker-list-empty")
-            .h(px(64.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(sp(12.5))
-            .text_color(Theme::current(cx).text_ghost)
-            .child(tr!("projects.none_found"))
-            .into_any_element();
-    }
-
-    let height = (rows.len() as f32 * PICKER_ROW_HEIGHT).min(260.0);
-    div()
-        .id("project-picker-list")
-        .w_full()
-        .h(px(height))
-        .flex_none()
-        .px(px(4.0))
-        .child(
-            list(list_state, move |index, _window, cx| {
-                let Some((project_id, name, remote, starred, friend, star_focus)) = rows.get(index)
-                else {
-                    return div().into_any_element();
-                };
-                let project_id = *project_id;
-                let selected = Some(project_id) == selected_project_id;
-                let highlighted = highlight
-                    .and_then(|index| actions.get(index))
-                    .is_some_and(|action| {
-                        matches!(action, ProjectPickerAction::Project(id) if *id == project_id)
-                    });
-                let theme = Theme::current(cx);
-                let row_weak = weak.clone();
-                let row_popover = popover.clone();
-                let star_weak = weak.clone();
-                let star_key_weak = weak.clone();
-                let star_focus = star_focus.clone();
-                div()
-                    .id(SharedString::from(format!("project-row-{project_id}")))
-                    .w_full()
-                    .h(px(PICKER_ROW_HEIGHT))
-                    .px(px(8.0))
-                    .rounded(px(8.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .cursor_default()
-                    .when(highlighted, |element| element.bg(theme.overlay_strong))
-                    .hover(|element| element.bg(theme.overlay))
-                    .child(icon(
-                        if *remote {
-                            "icons/server.svg"
-                        } else if *friend {
-                            "icons/friends.svg"
-                        } else {
-                            "icons/folder.svg"
-                        },
-                        12.0,
-                        theme.text,
-                    ))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .text_size(sp(12.5))
-                            .line_height(sp(15.0))
-                            .text_color(theme.text)
-                            .child(name.clone()),
-                    )
-                    .when(selected, |element| {
-                        element.child(icon("icons/check.svg", 11.0, theme.text_secondary))
-                    })
-                    .child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "project-picker-star-{project_id}"
-                            )))
-                            .flex_none()
-                            .size(px(20.0))
-                            .rounded(px(6.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_default()
-                            .track_focus(&star_focus)
-                            .tab_index(0)
-                            .focus_visible(|element| element.bg(theme.focus_highlight()))
-                            .hover(|element| element.bg(theme.overlay_strong))
-                            .tooltip(Tooltip::text(if *starred {
-                                tr!("common.unstar")
-                            } else {
-                                tr!("common.star")
-                            }))
-                            .child(icon(
-                                if *starred {
-                                    "icons/star-filled.svg"
-                                } else {
-                                    "icons/star.svg"
-                                },
-                                12.0,
-                                if *starred {
-                                    theme.favorite
-                                } else {
-                                    theme.text_ghost
-                                },
-                            ))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                let _ = star_weak.update(cx, |this, cx| {
-                                    this.toggle_project_starred(project_id, cx);
-                                });
-                            })
-                            .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                    cx.stop_propagation();
-                                    let _ = star_key_weak.update(cx, |this, cx| {
-                                        this.toggle_project_starred(project_id, cx);
-                                    });
-                                }
-                            }),
-                    )
-                    .on_click(move |_, window, cx| {
-                        if Some(project_id) != selected_project_id {
-                            let _ = row_weak.update(cx, |this, cx| {
-                                this.select_project_from_composer(project_id, window, cx);
-                            });
-                        }
-                        row_popover.close(window, cx);
-                        window.refresh();
-                    })
-                    .into_any_element()
-            })
-            .size_full(),
-        )
-        .into_any_element()
 }
 
 /// Boss state and the session catalog arrive independently. Either channel's
@@ -8321,30 +9448,13 @@ fn sidebar_planning_session_visible(
         })
 }
 
-fn localized_session_title(session: &AgentSession) -> String {
+pub(super) fn localized_session_title(session: &AgentSession) -> String {
     let title = session.display_title();
     if title == AgentSession::DEFAULT_TITLE {
         tr!("session.new_task")
     } else {
         title.to_owned()
     }
-}
-
-/// The task the current selection stands for when a ⌘-click creates the
-/// set — the viewed, started task unless the click landed on it directly.
-/// Deliverable clicks seed the same way: the active task is the selection
-/// being extended no matter which row kind was clicked.
-fn sidebar_multi_selection_seed(
-    sessions: &[AgentSession],
-    selected_session: Option<Uuid>,
-    clicked: SidebarSelection,
-) -> Option<Uuid> {
-    selected_session.filter(|active| {
-        SidebarSelection::Session(*active) != clicked
-            && sessions.iter().any(|session| {
-                session.id == *active && session.has_started() && session.archived_at.is_none()
-            })
-    })
 }
 
 pub(super) fn sidebar_session_selected(
@@ -8361,6 +9471,73 @@ pub(super) fn sidebar_session_selected(
 mod tests {
     use super::*;
     use waku_client::boss::{BossDeliverable, BossIdentity, BossResourcePolicy, BossState};
+
+    #[test]
+    fn older_task_preview_keeps_unread_and_selected_rows_in_order() {
+        let make_task = || AgentSession::new(Uuid::nil(), ProviderKind::Codex);
+        let usual = make_task();
+        let hidden = make_task();
+        let unread = make_task();
+        let selected = make_task();
+        let (visible, fold) = sidebar_older_task_rows(
+            &[&usual, &hidden, &unread, &selected],
+            |_| 0,
+            1,
+            false,
+            1,
+            |id| id == unread.id || id == selected.id,
+        );
+
+        assert_eq!(visible, vec![usual.id, unread.id, selected.id]);
+        assert!(matches!(fold, Some(SidebarFold::OlderTasks(1))));
+    }
+
+    #[test]
+    fn employee_avatar_gate_reveals_on_raster_deadline_and_never_rehides() {
+        let id = Uuid::new_v4();
+        let now = Instant::now();
+        let mut waits = HashMap::new();
+        let mut released = HashSet::new();
+        // A missing raster arms the wait once and withholds the row.
+        assert_eq!(
+            sidebar_employee_avatar_gate(&mut waits, &mut released, id, false, now),
+            SidebarEmployeeAvatarGate::Waiting { fresh: true }
+        );
+        // Polls inside the window keep waiting without re-arming.
+        assert_eq!(
+            sidebar_employee_avatar_gate(&mut waits, &mut released, id, false, now),
+            SidebarEmployeeAvatarGate::Waiting { fresh: false }
+        );
+        // The raster landing reveals the row.
+        assert_eq!(
+            sidebar_employee_avatar_gate(&mut waits, &mut released, id, true, now),
+            SidebarEmployeeAvatarGate::Ready
+        );
+        // Once revealed a later cache miss never re-hides the row.
+        assert_eq!(
+            sidebar_employee_avatar_gate(&mut waits, &mut released, id, false, now),
+            SidebarEmployeeAvatarGate::Ready
+        );
+
+        // A render that never lands still reveals on its deadline.
+        let other = Uuid::new_v4();
+        assert_eq!(
+            sidebar_employee_avatar_gate(&mut waits, &mut released, other, false, now),
+            SidebarEmployeeAvatarGate::Waiting { fresh: true }
+        );
+        assert_eq!(
+            sidebar_employee_avatar_gate(
+                &mut waits,
+                &mut released,
+                other,
+                false,
+                now + SIDEBAR_EMPLOYEE_AVATAR_WAIT,
+            ),
+            SidebarEmployeeAvatarGate::Ready
+        );
+        assert!(released.contains(&other));
+        assert!(waits.is_empty());
+    }
 
     #[test]
     fn sidebar_group_header_status_distinguishes_queued_work_from_running() {
@@ -8414,6 +9591,9 @@ mod tests {
 
     fn boss_state_with_deliverables(deliverables: Vec<BossDeliverable>) -> BossState {
         BossState {
+            counsel: Default::default(),
+            require_verified_employees: true,
+            employee_prompt_controls: Default::default(),
             identity: BossIdentity {
                 id: Uuid::new_v4(),
                 name: "Boss".into(),
@@ -8429,12 +9609,13 @@ mod tests {
             rotation: None,
             personas: Vec::new(),
             employees: Vec::new(),
-            retired_employees: Vec::new(),
+            retired_employees: Default::default(),
             deliverables,
             goals_viewed_at: None,
             planning: Vec::new(),
             outcomes: Vec::new(),
             instruction_pins: Vec::new(),
+            completion_reports: Vec::new(),
             resource_policy: BossResourcePolicy::default(),
             next_sequence: 0,
             next_event_id: 0,
@@ -8728,31 +9909,131 @@ mod tests {
     }
 
     #[test]
-    fn groups_sessions_by_calendar_period() {
-        let today = NaiveDate::from_ymd_opt(2026, 8, 12).unwrap();
-        let cases = [
-            ((2026, 8, 12), SessionDateGroup::Today),
-            ((2026, 8, 11), SessionDateGroup::Yesterday),
-            ((2026, 8, 10), SessionDateGroup::ThisWeek),
-            ((2026, 8, 1), SessionDateGroup::ThisMonth),
-            ((2026, 1, 1), SessionDateGroup::ThisYear),
-            ((2025, 12, 31), SessionDateGroup::More),
-        ];
+    fn date_groups_use_the_selected_local_day_start() {
+        let local = |day, hour| {
+            Local
+                .with_ymd_and_hms(2026, 10, day, hour, 0, 0)
+                .earliest()
+                .unwrap()
+        };
+        let now = local(27, 12);
+        for hour in 0..=6 {
+            let dates = SidebarDateContext::new(now, hour);
+            let today = local(27, hour).timestamp() as u64;
+            let yesterday = local(26, hour).timestamp() as u64;
+            assert_eq!(session_date_group(today, dates), SessionDateGroup::Today);
+            assert_eq!(
+                session_date_group(today - 1, dates),
+                SessionDateGroup::Yesterday
+            );
+            assert_eq!(
+                session_date_group(yesterday, dates),
+                SessionDateGroup::Yesterday
+            );
+            assert_eq!(
+                session_date_group(yesterday - 1, dates),
+                SessionDateGroup::Last7Days
+            );
+            assert_eq!(
+                next_sidebar_day_start(dates.now, hour),
+                Some(local(28, hour).timestamp() as u64)
+            );
 
-        for ((year, month, day), expected) in cases {
-            let session_date = NaiveDate::from_ymd_opt(year, month, day).unwrap();
-            assert_eq!(session_date_group_for_dates(session_date, today), expected);
+            // Until the selected hour, the preceding evening remains Today.
+            let before = DateTime::from_timestamp(today as i64 - 1, 0)
+                .unwrap()
+                .with_timezone(&Local);
+            let before = SidebarDateContext::new(before, hour);
+            assert_eq!(
+                session_date_group(yesterday, before),
+                SessionDateGroup::Today
+            );
+            assert_eq!(next_sidebar_day_start(before.now, hour), Some(today));
         }
     }
 
     #[test]
-    fn future_sessions_stay_in_today() {
-        let today = NaiveDate::from_ymd_opt(2026, 8, 12).unwrap();
-        let tomorrow = NaiveDate::from_ymd_opt(2026, 8, 13).unwrap();
-        assert_eq!(
-            session_date_group_for_dates(tomorrow, today),
-            SessionDateGroup::Today
-        );
+    fn date_groups_keep_rolling_older_ages_across_year_and_dst_boundaries() {
+        for now in [
+            Local.with_ymd_and_hms(2026, 11, 2, 10, 0, 0),
+            Local.with_ymd_and_hms(2027, 1, 1, 5, 0, 0),
+            Local.with_ymd_and_hms(2026, 3, 9, 10, 0, 0),
+        ] {
+            let now = now.earliest().unwrap();
+            let dates = SidebarDateContext::new(now, 4);
+            for (age, expected) in [
+                (3 * 86_400, SessionDateGroup::Last7Days),
+                (7 * 86_400 - 1, SessionDateGroup::Last7Days),
+                (7 * 86_400, SessionDateGroup::Last30Days),
+                (30 * 86_400 - 1, SessionDateGroup::Last30Days),
+            ] {
+                assert_eq!(session_date_group(dates.now - age, dates), expected);
+            }
+            for age in [30, 365] {
+                let timestamp = dates.now - age * 86_400;
+                let local = DateTime::from_timestamp(timestamp as i64, 0)
+                    .unwrap()
+                    .with_timezone(&Local);
+                let expected = if local.year() == dates.calendar_year {
+                    SessionDateGroup::ThisYear
+                } else {
+                    SessionDateGroup::More
+                };
+                assert_eq!(session_date_group(timestamp, dates), expected);
+            }
+            assert_eq!(
+                session_date_group(dates.now + 86_400, dates),
+                SessionDateGroup::Today
+            );
+        }
+    }
+
+    #[test]
+    fn sidebar_day_start_wakes_follow_local_calendar_through_dst() {
+        // A local day can be shorter or longer than 24 elapsed hours.
+        for (month, day) in [(3, 7), (11, 1), (12, 31)] {
+            let now = Local
+                .with_ymd_and_hms(2026, month, day, 4, 0, 0)
+                .earliest()
+                .unwrap();
+            let tomorrow = now
+                .date_naive()
+                .succ_opt()
+                .unwrap()
+                .and_hms_opt(4, 0, 0)
+                .unwrap();
+            let expected = Local
+                .from_local_datetime(&tomorrow)
+                .earliest()
+                .unwrap()
+                .timestamp() as u64;
+            assert_eq!(
+                next_sidebar_day_start(now.timestamp() as u64, 4),
+                Some(expected)
+            );
+        }
+        // In zones with a spring gap at 2 AM, that boundary starts at 3 AM.
+        let missing = NaiveDate::from_ymd_opt(2026, 3, 8)
+            .unwrap()
+            .and_hms_opt(2, 0, 0)
+            .unwrap();
+        if matches!(
+            Local.from_local_datetime(&missing),
+            chrono::LocalResult::None
+        ) {
+            let before = Local
+                .with_ymd_and_hms(2026, 3, 8, 1, 59, 59)
+                .earliest()
+                .unwrap();
+            let after = Local
+                .with_ymd_and_hms(2026, 3, 8, 3, 0, 0)
+                .earliest()
+                .unwrap();
+            assert_eq!(
+                next_sidebar_day_start(before.timestamp() as u64, 2),
+                Some(after.timestamp() as u64)
+            );
+        }
     }
 
     #[test]
@@ -8818,6 +10099,56 @@ mod tests {
             assert!(rows.contains(&SidebarRow::Header(group)));
             assert!(!rows.contains(&SidebarRow::Employee(employee)));
         }
+    }
+
+    #[test]
+    fn expired_employee_groups_fold_without_overwriting_manual_choices() {
+        let group = SidebarGroup::Outcomes;
+        let mut folds = SidebarEmployeeFolds::default();
+        let mut manual = HashSet::new();
+        folds.refresh([]);
+        assert!(!folds.is_collapsed(group, &manual));
+
+        // The last live employee expires: member rows fold behind the header.
+        folds.refresh([(group, true)]);
+        let mut rows = Vec::new();
+        append_sidebar_employee_group(
+            &mut rows,
+            group,
+            waku_client::DaemonKey::Local,
+            &[],
+            &[Uuid::from_u128(1)],
+            folds.is_collapsed(group, &manual),
+            0,
+        );
+        assert_eq!(
+            rows,
+            vec![
+                SidebarRow::Header(group),
+                SidebarRow::CollapsibleGroupSpacer { collapsed: true },
+            ]
+        );
+
+        // A live arrival clears only the automatic fold.
+        folds.refresh([(group, true), (group, false)]);
+        assert!(!folds.is_collapsed(group, &manual));
+        folds.refresh([(group, true)]);
+        manual.insert(group);
+        folds.refresh([(group, true), (group, false)]);
+        assert!(folds.is_collapsed(group, &manual));
+        manual.clear();
+
+        // Opening an expired group survives unrelated snapshot refreshes.
+        folds.refresh([(group, true)]);
+        folds.collapsed.remove(&group);
+        folds.refresh([(group, true), (SidebarGroup::Employees, true)]);
+        assert!(!folds.is_collapsed(group, &manual));
+        assert!(folds.is_collapsed(SidebarGroup::Employees, &manual));
+
+        // A new live-to-expired transition folds it again.
+        folds.refresh([]);
+        folds.refresh([(group, true)]);
+        assert!(folds.is_collapsed(group, &manual));
     }
 
     #[test]
@@ -8934,7 +10265,7 @@ mod tests {
             let (faces, omitted) =
                 collapsed_employee_avatar_strip(&members(count), &identities, &HashSet::new());
             assert_eq!(
-                faces.iter().map(|face| face.id).collect::<Vec<_>>(),
+                faces.iter().map(|(face, _)| face.id).collect::<Vec<_>>(),
                 members(count)
             );
             assert_eq!(omitted, 0);
@@ -8957,21 +10288,26 @@ mod tests {
         assert_eq!(faces.len(), 4);
         assert_eq!(omitted, 1);
 
-        // Expired members neither take face slots nor inflate the tail,
-        // including when their identity is missing.
+        // Expired members retain roster order, share the face limit and
+        // overflow count, and carry the faded marker even in an all-expired group.
         let expired = HashSet::from([member_ids[0], member_ids[5], Uuid::from_u128(99)]);
         let mut mixed = members(7);
         mixed.push(Uuid::from_u128(99));
         let (faces, omitted) = collapsed_employee_avatar_strip(&mixed, &identities, &expired);
         assert_eq!(
-            faces.iter().map(|face| face.id).collect::<Vec<_>>(),
-            member_ids[1..5]
+            faces.iter().map(|(face, _)| face.id).collect::<Vec<_>>(),
+            members(4)
         );
-        assert_eq!(omitted, 1);
+        assert_eq!(
+            faces.iter().map(|(_, faded)| *faded).collect::<Vec<_>>(),
+            vec![true, false, false, false]
+        );
+        assert_eq!(omitted, 4);
         let expired = member_ids.iter().copied().collect();
         let (faces, omitted) = collapsed_employee_avatar_strip(&members(7), &identities, &expired);
-        assert!(faces.is_empty());
-        assert_eq!(omitted, 0);
+        assert_eq!(faces.len(), SIDEBAR_COLLAPSED_GROUP_AVATARS);
+        assert!(faces.iter().all(|(_, faded)| *faded));
+        assert_eq!(omitted, 3);
 
         // The strip rides the header the fold already leaves behind: a
         // collapsed employee group still emits only header and spacer.
@@ -8990,6 +10326,24 @@ mod tests {
             vec![
                 SidebarRow::Header(SidebarGroup::Employees),
                 SidebarRow::CollapsibleGroupSpacer { collapsed: true },
+            ]
+        );
+    }
+
+    #[test]
+    fn ungrouped_roster_keeps_planning_first_and_all_employees_without_headers() {
+        let planning = [Uuid::from_u128(1), Uuid::from_u128(2)];
+        let employees = [Uuid::from_u128(3), Uuid::from_u128(4), Uuid::from_u128(5)];
+        let mut rows = Vec::new();
+        append_sidebar_ungrouped_roster(&mut rows, &planning, employees.into_iter());
+        assert_eq!(
+            rows,
+            vec![
+                SidebarRow::Planning(planning[0]),
+                SidebarRow::Planning(planning[1]),
+                SidebarRow::Employee(employees[0]),
+                SidebarRow::Employee(employees[1]),
+                SidebarRow::Employee(employees[2]),
             ]
         );
     }
@@ -9413,7 +10767,14 @@ mod tests {
         let mut sessions = vec![&replied_today, &newcomer, &quiet_yesterday];
         sort_sidebar_sessions(&mut sessions, SidebarOrdering::LastCreated);
 
-        let groups = date_sidebar_groups(&sessions, today);
+        let dates = SidebarDateContext::new(
+            Local
+                .from_local_datetime(&today.and_hms_opt(16, 0, 0).unwrap())
+                .earliest()
+                .unwrap(),
+            4,
+        );
+        let groups = date_sidebar_groups(&sessions, dates, &HashMap::new());
         assert_eq!(
             groups[SessionDateGroup::Today.index()],
             vec![newcomer.id, replied_today.id]
@@ -9421,6 +10782,96 @@ mod tests {
         assert_eq!(
             groups[SessionDateGroup::Yesterday.index()],
             vec![quiet_yesterday.id]
+        );
+    }
+
+    #[test]
+    fn date_groups_keep_running_tasks_in_today_across_day_boundary() {
+        let boundary = Local
+            .with_ymd_and_hms(2026, 8, 12, 4, 0, 0)
+            .earliest()
+            .unwrap();
+        let before_boundary = boundary - chrono::Duration::minutes(1);
+        let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+        session.created_at = before_boundary.timestamp() as u64;
+        session.last_reply_at = Some(session.created_at);
+        session.status = SessionStatus::Working;
+
+        let before = date_sidebar_groups(
+            &[&session],
+            SidebarDateContext::new(before_boundary, 4),
+            &HashMap::new(),
+        );
+        let dates = SidebarDateContext::new(boundary, 4);
+        let after = date_sidebar_groups(&[&session], dates, &HashMap::new());
+        assert_eq!(before[SessionDateGroup::Today.index()], vec![session.id]);
+        assert_eq!(after[SessionDateGroup::Today.index()], vec![session.id]);
+        assert!(after[SessionDateGroup::Yesterday.index()].is_empty());
+
+        session.status = SessionStatus::Idle;
+        let settled = date_sidebar_groups(&[&session], dates, &HashMap::new());
+        assert!(settled[SessionDateGroup::Today.index()].is_empty());
+        assert_eq!(
+            settled[SessionDateGroup::Yesterday.index()],
+            vec![session.id]
+        );
+    }
+
+    #[test]
+    fn sidebar_related_tasks_follow_the_newest_member_and_keep_their_own_order() {
+        let now = Local.with_ymd_and_hms(2026, 8, 12, 16, 0, 0).unwrap();
+        let dates = SidebarDateContext::new(now, 4);
+        let now = now.timestamp() as u64;
+        let project = Uuid::new_v4();
+        let mut parent = AgentSession::new(project, ProviderKind::Codex);
+        parent.created_at = now - 3 * 86_400;
+        let mut child = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+        child.spawn_group_root = Some(parent.id);
+        child.created_at = now - 2 * 86_400;
+        let mut grandchild = AgentSession::new(project, ProviderKind::Codex);
+        grandchild.spawn_group_root = Some(parent.id);
+        grandchild.created_at = now - 120;
+        let mut standalone = AgentSession::new(project, ProviderKind::Codex);
+        standalone.created_at = now - 60;
+
+        let mut sessions = [parent, child, grandchild, standalone];
+        let [parent, child, grandchild, standalone] = sessions.each_ref().map(|task| task.id);
+        let roots = HashMap::from([(child, parent), (grandchild, parent)]);
+        let today = |sessions: &[AgentSession], ordering| {
+            let mut sorted = sessions.iter().collect();
+            sort_sidebar_sessions(&mut sorted, ordering);
+            let [today, ..] = date_sidebar_groups(&sorted, dates, &roots);
+            today
+        };
+        assert_eq!(
+            today(&sessions, SidebarOrdering::LastUpdated),
+            [standalone, grandchild, child, parent],
+        );
+
+        sessions[1].last_reply_at = Some(now);
+        let updated = today(&sessions, SidebarOrdering::LastUpdated);
+        assert_eq!(updated, [child, grandchild, parent, standalone]);
+        assert_eq!(
+            today(&sessions, SidebarOrdering::LastCreated),
+            [standalone, grandchild, child, parent],
+        );
+
+        let rows: Vec<_> = updated.into_iter().map(SidebarRow::Session).collect();
+        assert_eq!(
+            sidebar_task_group_connections(&rows, 0, child, &roots),
+            (false, true)
+        );
+        assert_eq!(
+            sidebar_task_group_connections(&rows, 1, grandchild, &roots),
+            (true, true)
+        );
+        assert_eq!(
+            sidebar_task_group_connections(&rows, 2, parent, &roots),
+            (true, false)
+        );
+        assert_eq!(
+            sidebar_task_group_connections(&rows, 3, standalone, &roots),
+            (false, false)
         );
     }
 
@@ -9712,56 +11163,51 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_multi_selection_skips_unstarted_and_archived_active_tasks() {
-        let mut active = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
-        let clicked = SidebarSelection::Session(Uuid::new_v4());
-        assert_eq!(
-            sidebar_multi_selection_seed(std::slice::from_ref(&active), Some(active.id), clicked),
-            None
-        );
-
-        active.begin_turn("Started task");
-        active.archived_at = Some(1);
-        assert_eq!(
-            sidebar_multi_selection_seed(std::slice::from_ref(&active), Some(active.id), clicked),
-            None
-        );
+    fn sidebar_multi_selection_range_includes_selected_deliverable_and_both_endpoints() {
+        let task = Uuid::new_v4();
+        let key = waku_client::DaemonKey::Local;
+        let first_id = Uuid::new_v4();
+        let last_id = Uuid::new_v4();
+        let first = SidebarSelection::Deliverable(key, first_id);
+        let last = SidebarSelection::Deliverable(key, last_id);
+        let rows = [
+            SidebarRow::Session(task),
+            SidebarRow::Deliverable(key, first_id),
+            SidebarRow::Session(Uuid::new_v4()),
+            SidebarRow::Deliverable(key, last_id),
+        ];
+        for (selected, clicked) in [(first, last), (last, first)] {
+            let range =
+                sidebar_multi_selection_range(&rows, None, Some(selected), Some(task), clicked)
+                    .unwrap();
+            let members: Vec<_> = range.iter().filter_map(sidebar_row_selection).collect();
+            assert_eq!(
+                members,
+                rows[1..]
+                    .iter()
+                    .filter_map(sidebar_row_selection)
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]
-    fn sidebar_multi_selection_seeds_a_started_active_task_once() {
-        let mut active = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
-        active.begin_turn("Started task");
-        assert_eq!(
-            sidebar_multi_selection_seed(
-                std::slice::from_ref(&active),
-                Some(active.id),
-                SidebarSelection::Session(Uuid::new_v4())
-            ),
-            Some(active.id)
-        );
-        assert_eq!(
-            sidebar_multi_selection_seed(
-                std::slice::from_ref(&active),
-                Some(active.id),
-                SidebarSelection::Session(active.id)
-            ),
-            None
-        );
-    }
-
-    /// A ⌘-click that opens on a deliverable still extends the selection
-    /// the viewed task represents — the seed rule does not depend on the
-    /// clicked row's kind.
-    #[test]
-    fn sidebar_multi_selection_seeds_the_active_task_for_a_deliverable_click() {
-        let mut active = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
-        active.begin_turn("Started task");
-        let clicked = SidebarSelection::Deliverable(waku_client::DaemonKey::Local, Uuid::new_v4());
-        assert_eq!(
-            sidebar_multi_selection_seed(std::slice::from_ref(&active), Some(active.id), clicked),
-            Some(active.id)
-        );
+    fn sidebar_multi_selection_range_uses_task_selection_or_existing_anchor() {
+        let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        let rows = ids.map(SidebarRow::Session);
+        let clicked = SidebarSelection::Session(ids[2]);
+        let initial =
+            sidebar_multi_selection_range(&rows, None, None, Some(ids[0]), clicked).unwrap();
+        assert_eq!(initial.len(), 3);
+        let extended = sidebar_multi_selection_range(
+            &rows,
+            Some(SidebarSelection::Session(ids[1])),
+            None,
+            Some(ids[0]),
+            clicked,
+        )
+        .unwrap();
+        assert_eq!(extended.len(), 2);
     }
 
     #[test]
@@ -9812,7 +11258,7 @@ mod tests {
     }
 
     #[test]
-    fn archive_landing_scrolls_only_when_the_destination_is_clipped() {
+    fn sidebar_reveal_scrolls_only_when_the_destination_is_clipped() {
         let rows: Vec<_> = (1..=40)
             .map(|id| SidebarRow::Session(Uuid::from_u128(id)))
             .collect();
@@ -9832,7 +11278,124 @@ mod tests {
     }
 
     #[test]
-    fn selected_session_uses_nearest_bottom_edge_for_an_unmeasured_lower_row() {
+    fn group_local_option_maps_rows_to_their_owning_header() {
+        let key = waku_client::DaemonKey::Local;
+        let rows = vec![
+            SidebarRow::Search,
+            SidebarRow::Boss(key),
+            SidebarRow::Header(SidebarGroup::Outcomes),
+            SidebarRow::Employee(Uuid::from_u128(1)),
+            SidebarRow::Header(SidebarGroup::Errands),
+            SidebarRow::Employee(Uuid::from_u128(2)),
+            SidebarRow::CollapsibleGroupSpacer { collapsed: false },
+            SidebarRow::Header(SidebarGroup::Date(SessionDateGroup::Today)),
+            SidebarRow::Session(Uuid::from_u128(3)),
+            SidebarRow::ShowMore(SidebarGroup::Date(SessionDateGroup::Today)),
+        ];
+        // Chrome rows and the boss row belong to no group.
+        assert_eq!(sidebar_row_group_header(&rows, 0), None);
+        assert_eq!(sidebar_row_group_header(&rows, 1), None);
+        // A header owns itself; member and fold rows own their header — the
+        // second boss section does not inherit the first's header.
+        assert_eq!(sidebar_row_group_header(&rows, 2), Some(2));
+        assert_eq!(sidebar_row_group_header(&rows, 3), Some(2));
+        assert_eq!(sidebar_row_group_header(&rows, 4), Some(4));
+        assert_eq!(sidebar_row_group_header(&rows, 5), Some(4));
+        assert_eq!(sidebar_row_group_header(&rows, 6), Some(4));
+        assert_eq!(sidebar_row_group_header(&rows, 7), Some(7));
+        assert_eq!(sidebar_row_group_header(&rows, 8), Some(7));
+        assert_eq!(sidebar_row_group_header(&rows, 9), Some(7));
+
+        // The engagement validates against the snapshot: only the armed
+        // header's own index and group pass, so a rebuild that shifts rows
+        // drops it rather than letting it drift onto a neighbor.
+        let engaged = SidebarGroupAlt {
+            row: 7,
+            group: SidebarGroup::Date(SessionDateGroup::Today),
+            boss: None,
+            sticky: false,
+        };
+        assert!(sidebar_group_alt_active(&rows, engaged));
+        assert!(!sidebar_group_alt_active(
+            &rows,
+            SidebarGroupAlt { row: 2, ..engaged }
+        ));
+        assert!(!sidebar_group_alt_active(
+            &rows,
+            SidebarGroupAlt {
+                row: 7,
+                group: SidebarGroup::Date(SessionDateGroup::Yesterday),
+                ..engaged
+            }
+        ));
+        let shifted = [&rows[..7], &rows[7..]].concat();
+        let mut shifted = shifted;
+        shifted.insert(0, SidebarRow::Inbox);
+        assert!(!sidebar_group_alt_active(&shifted, engaged));
+    }
+
+    #[test]
+    fn repeated_group_headers_get_distinct_occurrences() {
+        // Two boss blocks repeat the same employee-section headers; each
+        // header's occurrence — not just its group — names its focus handle
+        // and hover group, so controls never leak across sections.
+        let rows = vec![
+            SidebarRow::Search,
+            SidebarRow::Boss(waku_client::DaemonKey::Local),
+            SidebarRow::Header(SidebarGroup::Employees),
+            SidebarRow::Employee(Uuid::from_u128(1)),
+            SidebarRow::Boss(waku_client::DaemonKey::Remote(Uuid::from_u128(9))),
+            SidebarRow::Header(SidebarGroup::Employees),
+            SidebarRow::Employee(Uuid::from_u128(2)),
+            SidebarRow::Header(SidebarGroup::Employees),
+            SidebarRow::Employee(Uuid::from_u128(3)),
+            SidebarRow::Header(SidebarGroup::Date(SessionDateGroup::Today)),
+        ];
+        assert_eq!(sidebar_group_header_occurrence(&rows, 2), 0);
+        assert_eq!(sidebar_group_header_occurrence(&rows, 5), 1);
+        assert_eq!(sidebar_group_header_occurrence(&rows, 7), 2);
+        // Singleton groups always land on zero; non-header rows do too.
+        assert_eq!(sidebar_group_header_occurrence(&rows, 9), 0);
+        assert_eq!(sidebar_group_header_occurrence(&rows, 6), 0);
+        assert_eq!(sidebar_group_header_occurrence(&rows, 0), 0);
+    }
+
+    #[test]
+    fn group_local_option_date_label_marks_only_previous_years() {
+        let now = Local
+            .with_ymd_and_hms(2026, 11, 7, 15, 0, 0)
+            .earliest()
+            .unwrap()
+            .timestamp() as u64;
+        let this_year = Local
+            .with_ymd_and_hms(2026, 10, 25, 9, 0, 0)
+            .earliest()
+            .unwrap()
+            .timestamp() as u64;
+        assert_eq!(sidebar_short_date(this_year, now), "Oct 25");
+        let last_year = Local
+            .with_ymd_and_hms(2025, 10, 25, 9, 0, 0)
+            .earliest()
+            .unwrap()
+            .timestamp() as u64;
+        assert_eq!(sidebar_short_date(last_year, now), "Oct 25, 2025");
+        // The year boundary compares calendar years, not elapsed time — a
+        // December reply stays current-year on January first.
+        let new_year = Local
+            .with_ymd_and_hms(2027, 1, 1, 0, 30, 0)
+            .earliest()
+            .unwrap()
+            .timestamp() as u64;
+        let december = Local
+            .with_ymd_and_hms(2026, 12, 31, 23, 0, 0)
+            .earliest()
+            .unwrap()
+            .timestamp() as u64;
+        assert_eq!(sidebar_short_date(december, new_year), "Dec 31, 2026");
+    }
+
+    #[test]
+    fn sidebar_reveal_uses_nearest_bottom_edge_for_an_unmeasured_lower_row() {
         let target = Uuid::from_u128(31);
         let group = SidebarGroup::Date(SessionDateGroup::Today);
         let mut rows = vec![SidebarRow::Search, SidebarRow::Header(group)];
