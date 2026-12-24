@@ -1547,7 +1547,7 @@ pub struct AppSettings {
     #[serde(default = "default_enabled")]
     pub sidebar_employee_groups: bool,
     /// Open employee chats in the owning Boss chat’s right panel.
-    #[serde(default = "default_enabled")]
+    #[serde(default)]
     pub employee_chats_in_boss_panel: bool,
     /// Attach a project reference to the Boss draft with the New Task shortcut.
     #[serde(default)]
@@ -1847,7 +1847,7 @@ impl Default for AppSettings {
             sidebar_shortcut_tags: true,
             sidebar_composer_drafts: false,
             sidebar_employee_groups: true,
-            employee_chats_in_boss_panel: true,
+            employee_chats_in_boss_panel: false,
             boss_project_context_shortcut: false,
             composer_enter_steers: false,
             composer_paste_submit_enabled: false,
@@ -2512,7 +2512,7 @@ pub struct PersistedState {
     #[serde(default = "default_enabled")]
     pub sidebar_employee_groups: bool,
     /// Open employee chats in the owning Boss chat’s right panel.
-    #[serde(default = "default_enabled")]
+    #[serde(default)]
     pub employee_chats_in_boss_panel: bool,
     /// Attach a project reference to the Boss draft with the New Task shortcut.
     #[serde(default)]
@@ -3141,7 +3141,7 @@ impl PersistedState {
             sidebar_shortcut_tags: true,
             sidebar_composer_drafts: false,
             sidebar_employee_groups: true,
-            employee_chats_in_boss_panel: true,
+            employee_chats_in_boss_panel: false,
             boss_project_context_shortcut: false,
             composer_enter_steers: false,
             composer_paste_submit_enabled: false,
@@ -6116,17 +6116,18 @@ mod tests {
     }
 
     #[test]
-    fn employee_chat_panel_defaults_on_and_persists_opt_out() {
+    fn employee_chat_panel_defaults_off_and_persists_opt_in() {
         let older_settings: AppSettings = serde_json::from_str("{}").unwrap();
         let mut state = PersistedState::empty();
+        assert!(!state.employee_chats_in_boss_panel);
         state.apply_app_settings(older_settings);
-        assert!(state.employee_chats_in_boss_panel);
+        assert!(!state.employee_chats_in_boss_panel);
 
-        state.employee_chats_in_boss_panel = false;
+        state.employee_chats_in_boss_panel = true;
         let saved = serde_json::to_vec(&state.app_settings()).unwrap();
         let mut restored = PersistedState::empty();
         restored.apply_app_settings(serde_json::from_slice(&saved).unwrap());
-        assert!(!restored.employee_chats_in_boss_panel);
+        assert!(restored.employee_chats_in_boss_panel);
     }
 
     #[test]

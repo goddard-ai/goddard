@@ -12890,7 +12890,7 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
-    fn boss_task_handoff_opens_employee_panel_with_standalone_opt_out(
+    fn boss_task_handoff_opens_employee_panel_with_opt_in(
         cx: &mut gpui::TestAppContext,
     ) {
         use super::super::{NavigationLocation, RightPanelSurface, SessionActivationTransition};
@@ -12946,6 +12946,7 @@ mod live_employee_approvals {
                     .any(|session| session.id == employee_id)
         });
         update_app(vcx, &view, |waku, _, cx| {
+            waku.state.employee_chats_in_boss_panel = true;
             cx.set_reduce_motion(true);
             waku.request_session_activation(boss_id, SessionActivationTransition::Visit, cx);
             waku.open_right_panel_surface(RightPanelSurface::Goals, cx);
@@ -13079,6 +13080,7 @@ mod live_employee_approvals {
                 && waku.state.sessions.iter().any(|session| session.id == employee_id)
         });
         update_app(vcx, &view, |waku, _, cx| {
+            waku.state.employee_chats_in_boss_panel = true;
             cx.set_reduce_motion(true);
             waku.request_session_activation(boss_id, SessionActivationTransition::Visit, cx);
             let key = waku.boss_chat_key().unwrap();
