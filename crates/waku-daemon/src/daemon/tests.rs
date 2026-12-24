@@ -6681,6 +6681,7 @@ fn an_unanswered_ask_settles_with_its_question() {
         employee_id,
         "ask-1".into(),
         "Ship the release?".into(),
+        None,
         settled
     ));
     backend
@@ -6798,6 +6799,7 @@ fn an_unanswered_ask_expiry_reports_the_question() {
         employee_id,
         "ask-1".into(),
         "Ship the release?".into(),
+        None,
         settled,
     );
     backend

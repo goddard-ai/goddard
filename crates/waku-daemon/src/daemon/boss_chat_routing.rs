@@ -114,6 +114,19 @@ impl WakuBackend {
             if self.boss.chat_prompt_status(prompt.id) == Some(RequestStatus::Cancelled) {
                 return Ok(routing);
             }
+            if let (Some(employee), Some(blocker)) = (direct_employee, prompt.reply_to)
+                && let Some(runtime_id) = self.runtime_id_for(employee)
+                && let Some(ask_id) = self.agent.resolve_chat_blocker_ask(
+                    employee, blocker, &prompt.text,
+                    || self.boss.accept_chat_blocker_decision(prompt.id, blocker, employee),
+                )?
+            {
+                use crate::model::DriverEvent;
+                self.boss.clear_chat_blocker_after_reply(prompt.id, employee)?;
+                let sink = events.for_session(employee, runtime_id);
+                let _ = sink.send(super::event_to_wire(DriverEvent::RequestSettled { request_id: ask_id })?);
+                return Ok(Routing::Routed { request_id });
+            }
             match direct_employee {
                 Some(employee) => employee,
                 None => {
