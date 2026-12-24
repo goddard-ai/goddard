@@ -172,40 +172,7 @@ impl WakuBackend {
             _ => String::new(),
         };
         let briefing = if coordinator {
-            let state = self.boss.document();
-            let mut recent: Vec<_> = state
-                .chat_prompts
-                .iter()
-                .rev()
-                .filter(|other| other.id != prompt.id)
-                .take(6)
-                .map(|other| truncate_chars(&other.text, 480))
-                .collect();
-            recent.reverse();
-            let results: Vec<_> = state
-                .chat_events
-                .iter()
-                .rev()
-                .take(6)
-                .rev()
-                .map(|event| {
-                    let text = match &event.content {
-                        EventContent::Answer { text }
-                        | EventContent::Blocker { text, .. }
-                        | EventContent::Outcome { text } => truncate_chars(text, 480),
-                        EventContent::Deliverable { deliverable_id } => {
-                            format!("Deliverable {deliverable_id}")
-                        }
-                    };
-                    json!({ "requestId": event.request_id, "result": text })
-                })
-                .collect();
-            format!(
-                "Boss Chat context (previous prompts and results): {}\n\n",
-                json!({
-                    "requestId": request_id, "previousPrompts": recent, "recentResults": results,
-                })
-            )
+            self.chat_coordinator_briefing(prompt, request_id)
         } else {
             String::new()
         };
@@ -213,6 +180,92 @@ impl WakuBackend {
         queued.id = prompt.id;
         queued.attachments = attachments;
         Ok(queued)
+    }
+
+    fn chat_coordinator_briefing(&self, prompt: &Prompt, request_id: Uuid) -> String {
+        let state = self.boss.document();
+        let project_id = prompt.project_id.or_else(|| {
+            state.chat_requests.iter().find(|request| request.id == request_id)?.project_id
+        });
+        let project = project_id.and_then(|id| {
+            let tasks = self.task_state.lock();
+            let project = tasks.projects.iter().find(|project| project.id == id)?;
+            Some(json!({"id": id, "name": project.display_name(), "path": project.path}))
+        });
+        let in_scope = |id: Uuid, project: Option<Uuid>| id == request_id || project.is_none() || project == project_id;
+        let recent: Vec<_> = state.chat_prompts.iter().rev()
+            .filter(|other| {
+                other.id != prompt.id && in_scope(
+                    other.routing.request_id().unwrap_or(other.id),
+                    other.project_id.or_else(|| {
+                        let id = other.routing.request_id()?;
+                        state.chat_requests.iter().find(|request| request.id == id)?.project_id
+                    }),
+                )
+            })
+            .take(6)
+            .map(|other| json!({
+                "id": other.id, "replyTo": other.reply_to, "text": truncate_chars(&other.text, 480),
+            }))
+            .collect();
+        let results: Vec<_> = state.chat_events.iter().rev()
+            .filter(|event| in_scope(event.request_id, event.project_id))
+            .take(6)
+            .map(|event| {
+                let content = match &event.content {
+                    EventContent::Answer { text } => json!({"kind": "answer", "text": truncate_chars(text, 480)}),
+                    EventContent::Blocker { text, urgent } => json!({
+                        "kind": "blocker", "text": truncate_chars(text, 480), "urgent": urgent,
+                    }),
+                    EventContent::Outcome { text } => json!({"kind": "outcome", "text": truncate_chars(text, 480)}),
+                    EventContent::Deliverable { deliverable_id } => json!({
+                        "kind": "deliverable", "id": deliverable_id,
+                        "name": state.deliverables.iter().find(|artifact| artifact.id == *deliverable_id)
+                            .map(|artifact| artifact.name.as_str()),
+                    }),
+                };
+                json!({
+                    "id": event.id, "requestId": event.request_id, "parentId": event.parent_id,
+                    "taskId": event.task_id, "outcomeId": event.outcome_id, "result": content,
+                })
+            })
+            .collect();
+        let selected = state.chat_requests.iter().find(|request| request.id == request_id);
+        let active: Vec<_> = selected.into_iter()
+            .chain(state.chat_requests.iter().rev().filter(|request| request.id != request_id))
+            .filter(|other| {
+                in_scope(other.id, other.project_id)
+                    && matches!(other.status, RequestStatus::Received | RequestStatus::Active | RequestStatus::Blocked)
+            })
+            .take(6)
+            .map(|other| {
+                let current = other.employees.get(other.current_employees_from..).unwrap_or_default();
+                let employees: Vec<_> = state.employees.iter()
+                    .filter(|employee| current.contains(&employee.session_id) && !employee.cancelled)
+                    .take(4)
+                    .map(|employee| json!({
+                        "taskId": employee.session_id, "title": truncate_chars(&employee.job_title, 160),
+                        "blocker": employee.blocker.as_deref()
+                            .or_else(|| employee.expiry.as_ref()?.pending_question.as_deref())
+                            .map(|text| truncate_chars(text, 480))
+                    }))
+                    .collect();
+                json!({
+                    "id": other.id, "status": other.status, "projectId": other.project_id,
+                    "prompt": state.chat_prompts.iter()
+                        .find(|origin| origin.id == other.id && origin.id != prompt.id)
+                        .map(|origin| truncate_chars(&origin.text, 320)),
+                    "employees": employees,
+                })
+            })
+            .collect();
+        format!(
+            "Boss Chat briefing (latest entries first, use boss context or project tools for more detail): {}\n\n",
+            json!({
+                "requestId": request_id, "attachedProject": project, "activeRequests": active,
+                "previousPrompts": recent, "recentResults": results,
+            }),
+        )
     }
 
     /// Reconcile the dispatch receipt with the coordinator's durable queue and
@@ -965,6 +1018,57 @@ mod tests {
         fenced.prompt("A cancelled coordinator cannot dispatch".into());
         assert_eq!(first_driver.prompts.lock().len(), 1);
         assert_eq!(backend.boss.document().chat_events.len(), 1);
+        drop(backend);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn boss_chat_briefing_includes_live_work_and_scopes_canonical_context() {
+        use super::super::tests::surface_test_backend;
+        use crate::model::Project;
+        use waku_protocol::boss_chat::Event;
+
+        let root = std::env::temp_dir().join(format!("boss-chat-briefing-{}", Uuid::new_v4()));
+        let (backend, source) = surface_test_backend(&root);
+        let project = Project::from_path(root.join("repo"));
+        let other_project = Project::from_path(root.join("other"));
+        {
+            let mut tasks = backend.task_state.lock();
+            tasks.projects.retain(|existing| existing.id != project.id);
+            tasks.projects.extend([project.clone(), other_project.clone()]);
+        }
+        let register = |text: &str, project_id| {
+            let prompt = Prompt {
+                id: Uuid::new_v4(), text: text.into(), submitted_at: 0, project_id,
+                reply_to: None, reply_appearance: None, routing: Routing::Pending,
+            };
+            backend.boss.register_chat_prompt(prompt.clone()).unwrap();
+            prompt
+        };
+        let sibling = register("First assignment", Some(project.id));
+        let unrelated = register("Unrelated project prompt", Some(other_project.id));
+        let current = register("Check the release", Some(project.id));
+        backend.boss.bind_chat_coordinator(sibling.id, source, None).unwrap();
+
+        let result = |prompt: &Prompt, text: &str| Event {
+            id: Uuid::new_v4(), request_id: prompt.id, parent_id: Some(prompt.id), created_at: 2,
+            project_id: prompt.project_id, task_id: None, outcome_id: None,
+            content: EventContent::Blocker { text: text.into(), urgent: true },
+        };
+        let decision = result(&sibling, "Choose a reviewer");
+        backend.boss.record_chat_event(decision.clone()).unwrap();
+        backend.boss.record_chat_event(result(&unrelated, "Unrelated project result")).unwrap();
+
+        let prompt = backend.chat_delivery_message(&current, current.id, true, Vec::new()).unwrap().content;
+        assert!(prompt.contains(project.path.to_string_lossy().as_ref()));
+        assert!(prompt.contains(r#""status":"active""#));
+        assert!(prompt.contains("First assignment"));
+        assert!(prompt.contains(&decision.id.to_string()));
+        assert_eq!(prompt.matches("Choose a reviewer").count(), 1);
+        assert!(!prompt.contains("Unrelated project"));
+        assert!(prompt.ends_with(&current.text));
+        let employee = backend.chat_delivery_message(&current, current.id, false, Vec::new()).unwrap();
+        assert_eq!(employee.content, current.text);
         drop(backend);
         std::fs::remove_dir_all(root).unwrap();
     }
