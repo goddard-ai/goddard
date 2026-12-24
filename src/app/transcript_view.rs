@@ -6007,6 +6007,14 @@ impl Waku {
             right_panel::file_icon_for_path(&deliverable.path)
         };
         let context = self.boss_chat_context_label(state, event.project_id, event.outcome_id, event.task_id);
+        let context = if self.boss_ui.chat_reading.deliverable_completions.contains(&event.id) {
+            Some(context.map_or_else(
+                || tr!("boss.outcome_completed_card").to_string(),
+                |context| format!("{} · {context}", tr!("boss.outcome_completed_card")),
+            ))
+        } else {
+            context
+        };
         let appearance = appearance.unwrap_or(event.id);
         let id = format!("boss-chat-deliverable-{appearance}");
         let focus = self.transcript_control_focus(id.clone(), cx);

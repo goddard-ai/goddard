@@ -520,6 +520,13 @@ impl Waku {
             .collect();
         reader.events = state.chat_events
             .iter().enumerate().map(|(index, event)| (event.id, index)).collect();
+        reader.deliverable_completions = state.chat_events.iter().filter_map(|event| {
+            use waku_protocol::boss_chat::EventContent;
+            let parent = event.parent_id?;
+            let artifact = state.chat_events.get(*reader.events.get(&parent)?)?;
+            (matches!(event.content, EventContent::Outcome { .. })
+                && matches!(artifact.content, EventContent::Deliverable { .. })).then_some(parent)
+        }).collect();
         reader.prompts = state.chat_prompts
             .iter().enumerate().map(|(index, prompt)| (prompt.id, index)).collect();
     }

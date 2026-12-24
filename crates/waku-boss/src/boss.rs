@@ -10509,6 +10509,8 @@ mod tests {
         let dir_path = output.to_string_lossy().into_owned();
         let service = BossService::open(root.clone()).unwrap();
 
+        let outcome = service.create_outcome(None, "Publish the report", "The report is available").unwrap();
+
         // Only the boss or a human manages deliverables — an employee is refused.
         let employee_id = Uuid::new_v4();
         service
@@ -10549,8 +10551,14 @@ mod tests {
                     request_fingerprint: None,
                     plan_id: None,
                     item_id: None,
-                    assignment: None,
+                    assignment: Some(Assignment {
+                        outcome_id: outcome.id,
+                        after_success: String::new(),
+                        finishes_outcome: true,
+                        prerequisites: Vec::new(),
+                    }),
                 });
+                state.outcomes[0].finishing_assignment = Some(employee_id);
                 Ok(())
             })
             .unwrap();
@@ -10647,6 +10655,24 @@ mod tests {
         assert_eq!(deliverable.source_path.as_deref(), Some(file_path.as_str()));
         assert!(!deliverable.directory);
         assert_eq!(reference, format!("deliverable:{}", deliverable.id));
+        service.set_outcome_state(None, outcome.id, OutcomeState::Completed, Some("Published".into())).unwrap();
+        let artifact_event = chat.chat_events[0].id;
+        let completion = Uuid::new_v4();
+        assert!(!service.record_chat_outcome(employee_id, completion, Some(2), outcome.outcome.clone()).unwrap());
+        let combined = service.document();
+        assert_eq!(combined.chat_appearances, chat.chat_appearances);
+        assert_eq!(combined.chat_events[1].parent_id, Some(artifact_event));
+
+        use waku_protocol::boss_chat::{ChatReadPosition, ChatViewport};
+        service.set_chat_viewport(None, Some(ChatViewport {
+            first: artifact_event,
+            last: artifact_event,
+            read_position: Some(ChatReadPosition { first_unread: None }),
+        }), None).unwrap();
+        assert!(!service.record_chat_outcome(employee_id, completion, Some(2), outcome.outcome.clone()).unwrap());
+        let later_completion = Uuid::new_v4();
+        assert!(service.record_chat_outcome(employee_id, later_completion, Some(3), outcome.outcome).unwrap());
+        assert_eq!(service.document().chat_appearances.last().unwrap().id, later_completion);
         // Publishing is the only deliverable door that opens — the sidebar
         // affordances still refuse the employee.
         assert!(

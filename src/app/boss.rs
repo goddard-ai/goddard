@@ -701,6 +701,7 @@ pub(super) struct BossChatReading {
     pub appearances: HashMap<Uuid, usize>,
     pub repeated_groups: HashMap<Uuid, Vec<Uuid>>,
     pub coordinators: Vec<(Uuid, usize)>,
+    pub deliverable_completions: HashSet<Uuid>,
     pub events: HashMap<Uuid, usize>,
     pub prompts: HashMap<Uuid, usize>,
 }
