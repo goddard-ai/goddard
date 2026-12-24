@@ -1,0 +1,1 @@
+- Boss Chat can find older work by project, request, or result. When a reference is unclear, the Boss can answer or ask for the missing detail in chat.
