@@ -1,1 +1,1 @@
-- Open deliverables published by a linked employee directly from Boss Chat.
+- Open deliverables published by a linked employee directly from Boss Chat. `/clear` clears these entries from the conversation.

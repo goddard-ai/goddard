@@ -19154,11 +19154,66 @@ fn clear_replaces_the_boss_chat_and_removes_retired_generations() {
     use crate::boss_rotation::RotationJournal;
     use waku_boss::boss_rotation::RotationCause;
     use waku_protocol::boss::{BossOperation, BossResult};
+    use waku_protocol::boss_chat::{
+        ChatReadPosition, ChatViewport, Event, EventContent, Prompt, Routing,
+    };
     let root = std::env::temp_dir().join(format!("boss-clear-{}", Uuid::new_v4()));
     let (backend, _) = surface_test_backend(&root);
     let events = EventSink::detached();
     let active = rotation_boss(&backend);
     let identity = backend.boss.document().identity.id;
+    let request_id = Uuid::new_v4();
+    backend
+        .boss
+        .record_live_chat_prompt(
+            Prompt {
+                id: request_id,
+                text: "Review my changes".into(),
+                submitted_at: 1,
+                project_id: None,
+                reply_to: None,
+                reply_appearance: None,
+                routing: Routing::Pending,
+            },
+            active,
+        )
+        .unwrap();
+    let answer = Event {
+        id: Uuid::new_v4(),
+        request_id,
+        parent_id: Some(request_id),
+        created_at: 2,
+        project_id: None,
+        task_id: None,
+        outcome_id: None,
+        content: EventContent::Answer {
+            text: "First result".into(),
+        },
+    };
+    backend.boss.record_chat_event(answer.clone()).unwrap();
+    let old_viewport = ChatViewport {
+        first: request_id,
+        last: answer.id,
+        read_position: Some(ChatReadPosition {
+            first_unread: Some(answer.id),
+        }),
+    };
+    let publish_old_viewport = || {
+        backend
+            .handle_boss_operation(
+                None,
+                BossOperation::ChatViewport {
+                    viewport: Some(old_viewport),
+                },
+                &events,
+            )
+            .unwrap();
+    };
+    publish_old_viewport();
+    assert_eq!(
+        backend.boss.document().chat_read_position,
+        old_viewport.read_position
+    );
     // Earlier generations and boss surfaces: a retired chat, a planning
     // session in the same workspace, and an employee task in a user project.
     let mut retired = AgentSession::new(identity, ProviderKind::Codex);
@@ -19211,6 +19266,34 @@ fn clear_replaces_the_boss_chat_and_removes_retired_generations() {
     assert_eq!(cleared.project_id, identity);
     assert_eq!(project.id, identity);
     assert_eq!(backend.boss.document().session_id, Some(cleared.id));
+    publish_old_viewport();
+    backend.boss.record_chat_event(answer.clone()).unwrap();
+    let document = backend.boss.document();
+    assert!(document.chat_appearances.is_empty());
+    assert_eq!(document.chat_read_position, None);
+    backend
+        .post_boss_chat_message(
+            cleared.id,
+            answer.id,
+            MessageRole::Assistant,
+            "First result".into(),
+            None,
+        )
+        .unwrap();
+    assert!(!backend.boss_lineage_message_landed(cleared.id, answer.id));
+    let later = Event {
+        id: Uuid::new_v4(),
+        created_at: 3,
+        content: EventContent::Answer {
+            text: "Later result".into(),
+        },
+        ..answer
+    };
+    backend.boss.record_chat_event(later.clone()).unwrap();
+    backend.boss.record_chat_event(later.clone()).unwrap();
+    let document = backend.boss.document();
+    assert_eq!(document.chat_appearances.len(), 1);
+    assert_eq!(document.chat_appearances[0].event_id, later.id);
     {
         let state = backend.task_state.lock();
         assert!(
@@ -19263,6 +19346,11 @@ fn clear_replaces_the_boss_chat_and_removes_retired_generations() {
         panic!("expected the fresh boss chat")
     };
     assert_eq!(backend.boss.document().session_id, Some(cleared_next.id));
+    let persisted = reopen_boss_database(&backend).document();
+    assert_eq!(persisted.session_id, Some(cleared_next.id));
+    assert!(persisted.chat_appearances.is_empty());
+    assert_eq!(persisted.chat_read_position, None);
+    assert!(persisted.chat_requests.iter().any(|request| request.id == request_id));
     assert_eq!(
         RotationJournal::load(&backend.boss_journal_path())
             .unwrap()
