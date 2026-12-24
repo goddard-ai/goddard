@@ -408,6 +408,13 @@ impl Waku {
                     rows.insert(index, TranscriptRowKind::BossUnreadDivider(marker));
                 }
             }
+            self.append_pending_prompt_rows(session.id, &mut rows);
+            if !view.is_some_and(|view| view.has_more_after)
+                && self.boss_chat_working_since().is_some()
+                && !rows.contains(&TranscriptRowKind::WorkingIndicator)
+            {
+                rows.push(TranscriptRowKind::WorkingIndicator);
+            }
             return rows;
         }
         let mut rows = folded_transcript_rows_with_visibility(
@@ -943,6 +950,11 @@ impl Waku {
         }
     }
 
+    pub(super) fn boss_chat_working_since(&self) -> Option<u64> {
+        let key = self.transcript_boss_chat_key()?;
+        self.boss_ui.chat_working_since.get(&key).copied()
+    }
+
     pub(super) fn append_pending_prompt_rows(
         &self,
         session_id: Uuid,
@@ -961,6 +973,9 @@ impl Waku {
         rows.splice(
             status..status,
             self.pending_transcript_prompts(session_id)
+                .filter(|preview| !self.transcript_session().is_some_and(|session| {
+                    session.messages.iter().any(|message| message.id == preview.id)
+                }))
                 .map(|message| TranscriptRowKind::PendingPrompt(message.id)),
         );
     }

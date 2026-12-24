@@ -1159,7 +1159,7 @@ impl Waku {
         )
     }
 
-    fn scroll_transcript_to_bottom(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn scroll_transcript_to_bottom(&mut self, cx: &mut Context<Self>) {
         if let Some(session_id) = self.transcript_session_id()
             && let Some(view) = self.transcript_views.get_mut(&session_id)
         {
@@ -4486,6 +4486,8 @@ impl Waku {
         let label = if session.is_some_and(|session| self.transcript_prompt_is_sending(session.id))
         {
             tr!("transcript.sending_prompt")
+        } else if let Some(started) = self.boss_chat_working_since() {
+            tr!("transcript.working_for", duration = super::transcript::format_working_elapsed(unix_time().saturating_sub(started)))
         } else if let Some(status) = setup {
             match status {
                 crate::model::SandboxSetupStatus::DownloadingImage => {

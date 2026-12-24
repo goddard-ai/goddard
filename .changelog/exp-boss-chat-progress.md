@@ -1,0 +1,1 @@
+- Boss Chat shows sent messages immediately and displays one working indicator while coordinators respond, including after `/clear`.
