@@ -9270,7 +9270,6 @@ fn pending_approval_is_a_bell_target_without_an_unread_completion() {
     let mut session = started_session(id);
     session.status = SessionStatus::Waiting;
     let sessions = vec![session];
-    use crate::app::TranscriptRowKind;
     let rows = vec![SidebarRow::Session(id)];
     for selected in [None, Some(id)] {
         assert_eq!(
@@ -9359,6 +9358,7 @@ fn compact_task_view_snapshot_cannot_restore_a_retired_history() {
 /// WebSocket, so the evidence covers the whole path — roster, painted
 /// card, click, and the session-bound command that reaches the daemon.
 mod live_employee_approvals {
+    use crate::app::TranscriptRowKind;
     use super::super::{SessionRuntime, Waku};
     use super::*;
     use crate::model::{PendingPermission, PermissionOption, UserInputAnswer};
@@ -13027,7 +13027,11 @@ mod live_employee_approvals {
         let (view, vcx) = test_app(cx, supervisor);
         wait_for(vcx, &view, |waku| {
             !waku.boss_ui.states.is_empty()
-                && waku.state.sessions.iter().any(|session| session.id == employee_id)
+                && waku
+                    .state
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == employee_id)
         });
         update_app(vcx, &view, |waku, _, cx| {
             waku.state.employee_chats_in_boss_panel = true;
@@ -13161,11 +13165,7 @@ mod live_employee_approvals {
                 .values()
                 .flat_map(|rows| rows.iter())
                 .any(|row| row.outcome.id == outcome_id && row.attention)
-                && waku
-                    .state
-                    .sessions
-                    .iter()
-                    .any(|session| session.id == employee_id)
+                && waku.state.sessions.iter().any(|session| session.id == employee_id)
         });
         update_app(vcx, &view, |waku, _, cx| {
             waku.state.employee_chats_in_boss_panel = true;
@@ -13437,7 +13437,14 @@ mod live_employee_approvals {
         let (_env, daemon, _supervisor, view, vcx, session_id, _) = model_selection_app(cx, true);
         update_app(vcx, &view, |waku, window, cx| {
             let began = Instant::now();
-            waku.choose_model(ProviderKind::Claude, "selected-model".into(), None, false, window, cx);
+            waku.choose_model(
+                ProviderKind::Claude,
+                "selected-model".into(),
+                None,
+                false,
+                window,
+                cx,
+            );
             waku.submit_submission_for_session(
                 session_id,
                 ComposerSubmission::plain("use my selected model".into()),
@@ -13507,14 +13514,7 @@ mod live_employee_approvals {
         }));
         let preview_id = update_app(vcx, &view, |waku, window, cx| {
             waku.state.session_mut(session_id).unwrap().incognito = false;
-            waku.choose_model(
-                ProviderKind::Claude,
-                "selected-model".into(),
-                None,
-                false,
-                window,
-                cx,
-            );
+            waku.choose_model(ProviderKind::Claude, "selected-model".into(), None, false, window, cx);
             waku.submit_submission_for_session(
                 session_id,
                 ComposerSubmission::plain("validate the owner and my chosen model".into()),
@@ -14726,7 +14726,8 @@ mod live_employee_approvals {
                     command,
                     Command::Respond { request_id, option_id }
                         if request_id == "agent-rename-req" && option_id == "allow"
-                ))
+                )
+            })
         });
         // Reconnect: a fresh runtime attach starts empty, and the daemon's
         // replayed asks repopulate it. A settle naming a different request
@@ -14799,8 +14800,7 @@ mod live_employee_approvals {
             ),
         );
         wait_for(vcx, &view, |waku| {
-            waku
-                .runtimes
+            waku.runtimes
                 .get(&ids.first)
                 .is_some_and(|runtime| runtime.pending_permission.is_none())
         });
@@ -14823,7 +14823,8 @@ mod live_employee_approvals {
     fn computer_approval_card_answers_the_employee_it_names(cx: &mut gpui::TestAppContext) {
         let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
         update_app(vcx, &view, |waku, _, cx| {
-            waku.runtimes
+            waku
+                .runtimes
                 .get_mut(&ids.first)
                 .unwrap()
                 .pending_computer_approval = Some(crate::computer_use::PendingComputerApproval {
@@ -14860,8 +14861,7 @@ mod live_employee_approvals {
                 .any(|command| matches!(
                     command,
                     Command::RunComputerTool { request } if request.call_id == "call-1"
-                )
-            })
+                ))
         });
         read_app(vcx, &view, |waku| {
             assert!(waku.runtimes[&ids.first]
