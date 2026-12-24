@@ -6932,8 +6932,8 @@ fn employee_human_name<'a>(
     unreachable!("there is always an unused employee name suffix")
 }
 
-pub(crate) const LEADERSHIP_NAMES: [&str; 6] =
-    ["Atlas", "Nova", "Sage", "Orion", "Clover", "Quinn"];
+pub(crate) const COUNSEL_NAMES: [&str; 3] = ["Sage", "Clover", "Quinn"];
+const BOSS_NAMES: [&str; 3] = ["Atlas", "Nova", "Orion"];
 
 pub(crate) fn same_identity_name(left: &str, right: &str) -> bool {
     left.trim().to_lowercase() == right.trim().to_lowercase()
@@ -8177,7 +8177,7 @@ fn fresh_state() -> BossState {
     let id = Uuid::new_v4();
     let persona_id = Uuid::new_v4();
     let employee_id = Uuid::new_v4();
-    let names = LEADERSHIP_NAMES;
+    let names = BOSS_NAMES;
     let specialist_ids: BTreeMap<PersonaDefaultRole, Uuid> = PersonaDefaultRole::SPECIALISTS
         .iter()
         .copied()
@@ -8408,6 +8408,17 @@ mod tests {
         assert_eq!(reopened.counsel.identity.as_ref(), Some(counsel));
         assert_eq!(reopened.retired_employees[0].identity, retired.identity);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn default_leadership_names_are_reserved_from_each_other_and_employees() {
+        for name in BOSS_NAMES {
+            assert!(!COUNSEL_NAMES.contains(&name));
+            assert!(!EMPLOYEE_NAMES.contains(&name));
+        }
+        for name in COUNSEL_NAMES {
+            assert!(!EMPLOYEE_NAMES.contains(&name));
+        }
     }
 
     #[test]
