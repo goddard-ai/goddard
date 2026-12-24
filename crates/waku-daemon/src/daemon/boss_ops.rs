@@ -2385,6 +2385,12 @@ impl WakuBackend {
                     .into_iter()
                     .find(|outcome| outcome.id == assignment.outcome_id)
             {
+                self.boss.record_chat_outcome(
+                    session_id,
+                    id,
+                    employee.expired_at,
+                    outcome.outcome.clone(),
+                )?;
                 self.post_boss_transcript_message(
                     actor_events_target,
                     id,

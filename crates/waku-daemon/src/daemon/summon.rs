@@ -1747,16 +1747,13 @@ impl WakuBackend {
         if !resource_set_empty(&resources) {
             self.resource_broker()?.validate_set(&resources)?;
         }
-        let assistant_prompt = if assistant {
+        let chat_prompt = if assistant || self.boss.is_boss(supervisor) {
             let mut state = self.task_state.lock();
             let supervisor = state
                 .session_mut(supervisor)
                 .context("Boss session is missing")?;
             self.task_store.hydrate(supervisor)?;
-            let turn = supervisor
-                .active_turn_id()
-                .context("an Assistant needs an active user turn")?;
-            Some(
+            supervisor.active_turn_id().and_then(|turn| {
                 supervisor
                     .messages
                     .iter()
@@ -1767,9 +1764,13 @@ impl WakuBackend {
                             && !message.hidden
                             && message.sent_by_task.is_none()
                     })
-                    .context("an Assistant needs an originating user prompt")?
-                    .id,
-            )
+                    .map(|message| message.id)
+            })
+        } else {
+            None
+        };
+        let assistant_prompt = if assistant {
+            Some(chat_prompt.context("an Assistant needs an originating user prompt")?)
         } else {
             None
         };
@@ -1830,6 +1831,7 @@ impl WakuBackend {
                     finishes_outcome,
                     after_success,
                     prerequisites,
+                    chat_prompt,
                     Some(&mut host),
                 ) {
                     Ok(employee) => {
@@ -1850,13 +1852,15 @@ impl WakuBackend {
             let session_id = employee.session_id;
             // Outcome validation and publication share the employee's admission
             // transaction, including a new parent and its finishing designation.
-            let employee = match self.boss.enqueue_assignment(
+            let employee = match self.boss.enqueue_assignment_with(
                 employee,
                 ticket,
                 new_outcome,
                 finishes_outcome,
                 after_success,
                 prerequisites,
+                chat_prompt,
+                None,
             ) {
                 Ok(employee) => employee,
                 Err(error) => {

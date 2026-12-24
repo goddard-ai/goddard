@@ -3653,6 +3653,7 @@ impl BossService {
             after_success,
             prerequisites,
             None,
+            None,
         )
     }
 
@@ -3664,6 +3665,7 @@ impl BossService {
         finishes_outcome: bool,
         after_success: Option<String>,
         prerequisites: Vec<Uuid>,
+        chat_prompt: Option<Uuid>,
         host: Option<&mut dyn crate::SessionCommit>,
     ) -> anyhow::Result<BossEmployee> {
         let change = |state: &mut BossState| {
@@ -3690,6 +3692,7 @@ impl BossService {
                 outcome.finishing_assignment = Some(employee.session_id);
                 outcome.completion_conflict = None;
             }
+            crate::boss_chat::attach_employee(state, chat_prompt, &employee);
             Self::enqueue_employee(state, &mut employee, ticket)
         };
         if let Some(host) = host {
@@ -5219,6 +5222,15 @@ impl BossService {
                             viewed_at: None,
                             plan_id,
                         });
+                    }
+                    if let Some(publisher) = caller {
+                        crate::boss_chat::record_employee_event(
+                            state,
+                            publisher,
+                            Uuid::now_v7(),
+                            now.saturating_mul(1000),
+                            waku_protocol::boss_chat::EventContent::Deliverable { deliverable_id: id },
+                        )?;
                     }
                     Ok(())
                 });
@@ -10321,6 +10333,23 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+        let chat_id = Uuid::new_v4();
+        let prompt_id = Uuid::new_v4();
+        service.set_session_id(chat_id).unwrap();
+        service.record_live_chat_prompt(waku_protocol::boss_chat::Prompt {
+            id: prompt_id,
+            text: "Publish the report".into(),
+            submitted_at: 1,
+            project_id: None,
+            reply_to: None,
+            reply_appearance: None,
+            routing: waku_protocol::boss_chat::Routing::Pending,
+        }, chat_id).unwrap();
+        service.update(|state| {
+            let employee = state.employees.iter().find(|entry| entry.session_id == employee_id).unwrap().clone();
+            crate::boss_chat::attach_employee(state, Some(prompt_id), &employee);
+            Ok(())
+        }).unwrap();
         // Sidebar affordances stay owner-gated for employees; publish is
         // refused too until the employee has an assigned workspace.
         for op in [
@@ -10385,6 +10414,14 @@ mod tests {
         else {
             panic!("publish must return the stored deliverable record");
         };
+        let chat = service.document();
+        assert_eq!(chat.chat_events.len(), 1);
+        assert_eq!(chat.chat_events[0].request_id, prompt_id);
+        assert_eq!(chat.chat_events[0].task_id, Some(employee_id));
+        assert_eq!(
+            chat.chat_events[0].content,
+            waku_protocol::boss_chat::EventContent::Deliverable { deliverable_id: deliverable.id },
+        );
         assert_eq!(deliverable.name, "Employee Report");
         assert_eq!(deliverable.source_path.as_deref(), Some(file_path.as_str()));
         assert!(!deliverable.directory);
