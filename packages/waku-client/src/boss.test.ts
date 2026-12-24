@@ -79,6 +79,9 @@ const PERSONA_DEFAULTS: PersonaDefaultsState = {
 
 function bossState(overrides: Partial<BossState> = {}): BossState {
   return {
+    chatPrompts: [],
+    chatRequests: [],
+    chatEvents: [],
     counsel: {
       sessionId: null,
       recommendations: [],

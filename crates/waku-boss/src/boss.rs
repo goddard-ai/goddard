@@ -8212,6 +8212,9 @@ fn fresh_state() -> BossState {
     }
     BossState {
         counsel: Default::default(),
+        chat_prompts: Vec::new(),
+        chat_requests: Vec::new(),
+        chat_events: Vec::new(),
         require_verified_employees: true,
         employee_prompt_controls: Default::default(),
         identity: BossIdentity {
@@ -8251,6 +8254,9 @@ fn fresh_state() -> BossState {
 fn disabled_state() -> BossState {
     BossState {
         counsel: Default::default(),
+        chat_prompts: Vec::new(),
+        chat_requests: Vec::new(),
+        chat_events: Vec::new(),
         require_verified_employees: true,
         employee_prompt_controls: Default::default(),
         identity: BossIdentity {

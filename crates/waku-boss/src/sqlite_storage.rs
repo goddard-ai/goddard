@@ -27,6 +27,21 @@ struct Collection {
 
 const COLLECTIONS: &[Collection] = &[
     Collection {
+        field: "chatPrompts",
+        children: &[],
+        payloads: &["text"],
+    },
+    Collection {
+        field: "chatRequests",
+        children: &[],
+        payloads: &[],
+    },
+    Collection {
+        field: "chatEvents",
+        children: &[],
+        payloads: &["content"],
+    },
+    Collection {
         field: "chains",
         payloads: &["request"],
         children: &[

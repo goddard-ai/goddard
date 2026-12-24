@@ -1,6 +1,7 @@
 //! Boss service, policy, and eval runtime, isolated from the daemon host.
 
 pub mod boss;
+pub mod boss_chat;
 pub mod boss_context;
 pub mod boss_eval;
 pub mod boss_rotation;

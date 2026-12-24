@@ -233,6 +233,9 @@ fn fixture_session(project_id: Uuid, title: &str, last_reply_at: u64) -> AgentSe
 
 fn boss_state_fixture(identity_seed: u8, employees: Vec<waku_protocol::boss::BossEmployee>) -> BossState {
     BossState {
+        chat_prompts: Vec::new(),
+        chat_requests: Vec::new(),
+        chat_events: Vec::new(),
         counsel: Default::default(),
         require_verified_employees: true,
         employee_prompt_controls: Default::default(),
