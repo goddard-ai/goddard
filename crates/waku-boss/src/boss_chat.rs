@@ -109,6 +109,8 @@ impl BossService {
                     },
                     boss_sessions: session.into_iter().collect(),
                     coordinator_session: None,
+                    coordinator_turns: Default::default(),
+                    current_employees_from: 0,
                     employees: Vec::new(),
                 });
             }
@@ -329,13 +331,60 @@ impl BossService {
 
     /// Save the answer from the completion outbox under its existing report ID.
     /// Historical prompts without a conversation record still use the task transcript.
-    pub fn record_chat_coordinator_answer(
+    /// Keep an accepted follow-up on the same request, including after it completed.
+    /// A settled prompt ID is a receipt and must never start a second turn.
+    pub fn prepare_chat_coordinator_turn(
+        &self,
+        request_id: Uuid,
+        coordinator: Uuid,
+        prompt_id: Uuid,
+        intent: Intent,
+    ) -> anyhow::Result<bool> {
+        let mut dispatch = false;
+        self.update(|state| {
+            let request = state
+                .chat_requests
+                .iter_mut()
+                .find(|request| request.id == request_id)
+                .context("unknown Boss Chat request")?;
+            ensure!(
+                request.coordinator_session == Some(coordinator),
+                "Boss Chat coordinator changed"
+            );
+            if let Some(result) = request.coordinator_turns.get(&prompt_id) {
+                dispatch = result.is_none() && request.status != RequestStatus::Cancelled;
+                return Ok(());
+            }
+            ensure!(
+                request.status != RequestStatus::Cancelled,
+                "Boss Chat request was cancelled"
+            );
+            if matches!(
+                request.status,
+                RequestStatus::Completed | RequestStatus::Failed
+            ) {
+                ensure!(
+                    matches!(intent, Intent::FollowUp | Intent::Decision),
+                    "Boss Chat request has already ended"
+                );
+                request.current_employees_from = request.employees.len();
+                set_request_status(request, RequestStatus::Active)?;
+            }
+            request.coordinator_turns.insert(prompt_id, None);
+            dispatch = true;
+            Ok(())
+        })?;
+        Ok(dispatch)
+    }
+
+    pub fn settle_chat_coordinator_turn(
         &self,
         coordinator: Uuid,
         turn_id: Uuid,
         prompt_id: Uuid,
         completed_at: u64,
-        text: String,
+        success: bool,
+        text: Option<String>,
     ) -> anyhow::Result<()> {
         let viewport = *self.chat_viewport.lock();
         self.update(|state| {
@@ -345,22 +394,33 @@ impl BossService {
             let Some(request_id) = prompt.routing.request_id() else {
                 return Ok(());
             };
-            if !state.chat_requests.iter().any(|request| {
+            let Some(request) = state.chat_requests.iter_mut().find(|request| {
                 request.id == request_id && request.coordinator_session == Some(coordinator)
-            }) {
+            }) else {
+                return Ok(());
+            };
+            if request
+                .coordinator_turns
+                .get(&prompt_id)
+                .is_some_and(Option::is_some)
+            {
                 return Ok(());
             }
-            let event = Event {
-                id: turn_id,
-                request_id,
-                parent_id: Some(prompt_id),
-                task_id: Some(coordinator),
-                project_id: prompt.project_id,
-                outcome_id: None,
-                created_at: completed_at.saturating_mul(1000),
-                content: EventContent::Answer { text },
-            };
-            insert_event(state, event, viewport)
+            request.coordinator_turns.insert(prompt_id, Some(success));
+            if let Some(text) = text {
+                let event = Event {
+                    id: turn_id,
+                    request_id,
+                    parent_id: Some(prompt_id),
+                    task_id: Some(coordinator),
+                    project_id: prompt.project_id,
+                    outcome_id: None,
+                    created_at: completed_at.saturating_mul(1000),
+                    content: EventContent::Answer { text },
+                };
+                insert_event(state, event, viewport)?;
+            }
+            reconcile_chat_request(state, request_id)
         })
     }
 
@@ -410,6 +470,138 @@ impl BossService {
     }
 }
 
+fn set_request_status(request: &mut Request, status: RequestStatus) -> anyhow::Result<()> {
+    if request.status != status {
+        request.version = request
+            .version
+            .checked_add(1)
+            .context("request version exhausted")?;
+        request.status = status;
+    }
+    Ok(())
+}
+
+pub(crate) fn reconcile_chat_employee(state: &mut BossState, employee: Uuid) -> anyhow::Result<()> {
+    let Some(request) = state
+        .chat_requests
+        .iter()
+        .find(|request| request.employees.contains(&employee))
+    else {
+        return Ok(());
+    };
+    reconcile_chat_request(state, request.id)
+}
+
+pub(crate) fn reconcile_chat_outcome(state: &mut BossState, outcome: Uuid) -> anyhow::Result<()> {
+    let employees: std::collections::HashSet<_> = state
+        .employees
+        .iter()
+        .chain(state.retired_employees.iter())
+        .filter(|employee| {
+            employee
+                .assignment
+                .as_ref()
+                .is_some_and(|link| link.outcome_id == outcome)
+        })
+        .map(|employee| employee.session_id)
+        .collect();
+    let requests: Vec<_> = state
+        .chat_requests
+        .iter()
+        .filter(|request| {
+            request
+                .employees
+                .iter()
+                .any(|employee| employees.contains(employee))
+        })
+        .map(|request| request.id)
+        .collect();
+    for request in requests {
+        reconcile_chat_request(state, request)?;
+    }
+    Ok(())
+}
+
+fn reconcile_chat_request(state: &mut BossState, id: Uuid) -> anyhow::Result<()> {
+    let Some(request) = state
+        .chat_requests
+        .iter_mut()
+        .find(|request| request.id == id)
+    else {
+        return Ok(());
+    };
+    if !matches!(
+        request.status,
+        RequestStatus::Active | RequestStatus::Blocked
+    ) {
+        return Ok(());
+    }
+
+    let mut blocked = false;
+    let mut running = false;
+    let mut failed = false;
+    let current = request
+        .employees
+        .get(request.current_employees_from..)
+        .unwrap_or_default();
+    for employee in state
+        .employees
+        .iter()
+        .chain(state.retired_employees.iter())
+        .filter(|employee| current.contains(&employee.session_id))
+    {
+        if employee.cancelled {
+            continue;
+        }
+        running |= !employee.expired();
+        let outcome = employee.assignment.as_ref().and_then(|link| {
+            state
+                .outcomes
+                .iter()
+                .find(|outcome| outcome.id == link.outcome_id)
+        });
+        if let Some(outcome) = outcome
+            && outcome.terminal()
+        {
+            failed |= outcome.state == waku_protocol::boss::OutcomeState::Cancelled;
+            continue;
+        }
+        blocked |= employee.blocker.is_some()
+            || employee
+                .expiry
+                .as_ref()
+                .is_some_and(|expiry| expiry.pending_question.is_some())
+            || outcome.is_some_and(|outcome| {
+                outcome.completion_conflict.is_some()
+                    || outcome
+                        .pending_handoffs()
+                        .any(|handoff| handoff.assignment == employee.session_id)
+            });
+        failed |= employee
+            .expiry
+            .as_ref()
+            .is_some_and(|expiry| expiry.reports());
+    }
+    let coordinator_pending = request.coordinator_session.is_some()
+        && (request.coordinator_turns.is_empty()
+            || request.coordinator_turns.values().any(Option::is_none));
+    let last_turn = state
+        .chat_prompts
+        .iter()
+        .rev()
+        .find_map(|prompt| request.coordinator_turns.get(&prompt.id).copied().flatten());
+    let status = if blocked {
+        RequestStatus::Blocked
+    } else if running || coordinator_pending || (current.is_empty() && last_turn.is_none()) {
+        RequestStatus::Active
+    } else if failed || last_turn == Some(false) {
+        RequestStatus::Failed
+    } else {
+        RequestStatus::Completed
+    };
+    set_request_status(request, status)
+}
+
 pub(crate) fn attach_employee(
     state: &mut BossState,
     prompt_id: Option<Uuid>,
@@ -424,7 +616,9 @@ pub(crate) fn attach_employee(
     });
     let request = state.chat_requests.iter_mut().find(|request| {
         from_prompt == Some(request.id)
-            || (from_prompt.is_none() && request.employees.contains(&employee.supervisor_id))
+            || (from_prompt.is_none()
+                && (request.coordinator_session == Some(employee.supervisor_id)
+                    || request.employees.contains(&employee.supervisor_id)))
     });
     if let Some(request) =
         request.filter(|request| !request.employees.contains(&employee.session_id))
@@ -585,6 +779,134 @@ fn place_event(
 mod tests {
     use super::*;
     use waku_protocol::boss_chat::EventContent;
+
+    #[test]
+    fn boss_chat_request_settles_after_coordinator_and_employee_and_can_reopen() {
+        use waku_protocol::boss::{EmployeeExpiry, EmployeeGoal, ExpiryCause};
+
+        let request = Uuid::new_v4();
+        let root = std::env::temp_dir().join(format!("boss-chat-lifecycle-{request}"));
+        let database = root.join("boss.sqlite");
+        let service = BossService::open_database(root.clone(), database.clone()).unwrap();
+        let submit = |id, text: &str, intent| {
+            service
+                .register_chat_prompt(Prompt {
+                    id,
+                    text: text.into(),
+                    submitted_at: 1,
+                    project_id: None,
+                    reply_to: None,
+                    reply_appearance: None,
+                    routing: Routing::Pending,
+                })
+                .unwrap();
+            service
+                .route_chat_prompt(
+                    id,
+                    Routing::Classified {
+                        request_id: request,
+                        intent,
+                    },
+                )
+                .unwrap();
+        };
+        submit(request, "Review the guide", Intent::Request);
+        let coordinator = Uuid::new_v4();
+        service
+            .bind_chat_coordinator(request, coordinator, None)
+            .unwrap();
+        assert!(
+            service
+                .prepare_chat_coordinator_turn(request, coordinator, request, Intent::Request)
+                .unwrap()
+        );
+        let employee = service
+            .prepare_employee(
+                coordinator,
+                Some(service.document().personas[0].id),
+                "Reviewer".into(),
+                None,
+                false,
+                EmployeeGoal::Assistant,
+                None,
+            )
+            .unwrap();
+        service
+            .update(|state| {
+                attach_employee(state, Some(request), &employee);
+                state.employees.push(employee.clone());
+                Ok(())
+            })
+            .unwrap();
+        service
+            .settle_chat_coordinator_turn(coordinator, Uuid::new_v4(), request, 2, true, None)
+            .unwrap();
+        assert_eq!(
+            service.chat_coordinator_status(coordinator),
+            Some(RequestStatus::Active)
+        );
+
+        let id = employee.session_id;
+        service
+            .report_blocker_with_chat(id, "Choose a version".into(), true)
+            .unwrap();
+        assert_eq!(
+            service.chat_coordinator_status(coordinator),
+            Some(RequestStatus::Blocked)
+        );
+        service.clear_employee_blocker(id).unwrap();
+        assert_eq!(
+            service.chat_coordinator_status(coordinator),
+            Some(RequestStatus::Active)
+        );
+        service
+            .complete_expiry(id, Some(EmployeeExpiry::settle(ExpiryCause::Finished)))
+            .unwrap();
+        assert_eq!(
+            service.chat_coordinator_status(coordinator),
+            Some(RequestStatus::Completed)
+        );
+        assert!(
+            !service
+                .prepare_chat_coordinator_turn(request, coordinator, request, Intent::Request)
+                .unwrap()
+        );
+
+        let follow_up = Uuid::new_v4();
+        submit(follow_up, "Check the revised guide too", Intent::FollowUp);
+        assert!(
+            service
+                .prepare_chat_coordinator_turn(request, coordinator, follow_up, Intent::FollowUp)
+                .unwrap()
+        );
+        assert_eq!(
+            service.chat_coordinator_status(coordinator),
+            Some(RequestStatus::Active)
+        );
+        drop(service);
+
+        let reopened = BossService::open_database(root.clone(), database).unwrap();
+        assert_eq!(
+            reopened.chat_coordinator_status(coordinator),
+            Some(RequestStatus::Active)
+        );
+        reopened
+            .settle_chat_coordinator_turn(
+                coordinator,
+                Uuid::new_v4(),
+                follow_up,
+                5,
+                false,
+                Some("Could not finish".into()),
+            )
+            .unwrap();
+        assert_eq!(
+            reopened.chat_coordinator_status(coordinator),
+            Some(RequestStatus::Failed)
+        );
+        drop(reopened);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn boss_chat_live_prompt_stays_bound_across_rotation_and_replay() {

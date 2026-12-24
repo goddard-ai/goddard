@@ -111,6 +111,13 @@ impl WakuBackend {
             Some(employee) => employee,
             None => self.chat_request_coordinator(request_id, source)?,
         };
+        if direct_employee.is_none()
+            && !self
+                .boss
+                .prepare_chat_coordinator_turn(request_id, target, prompt.id, intent)?
+        {
+            return Ok(routing);
+        }
         let reply = match (prompt.reply_to, prompt.reply_appearance) {
             (Some(event_id), Some(appearance_id)) => {
                 let context =
@@ -180,6 +187,9 @@ impl WakuBackend {
             .into_iter()
             .find(|request| request.id == request_id)
             .context("unknown Boss Chat request")?;
+        if let Some(session) = request.coordinator_session {
+            return Ok(session);
+        }
         ensure!(
             matches!(
                 request.status,
@@ -187,9 +197,6 @@ impl WakuBackend {
             ),
             "Boss Chat request has already ended"
         );
-        if let Some(session) = request.coordinator_session {
-            return Ok(session);
-        }
         let mut state = self.task_state.lock();
         let template = state
             .sessions

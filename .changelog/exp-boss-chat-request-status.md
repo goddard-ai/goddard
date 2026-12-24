@@ -1,0 +1,1 @@
+- Boss Chat status answers reflect completed work, failures, and unresolved decisions. A follow-up can reopen completed work.
