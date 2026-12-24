@@ -1708,7 +1708,7 @@ pub(super) fn forward_driver_events(
                     keeps_working = true;
                     break;
                 }
-                if let Err(error) = deliver_agent_prompt(
+                match deliver_agent_prompt(
                     session_id,
                     &driver,
                     entry,
@@ -1724,10 +1724,17 @@ pub(super) fn forward_driver_events(
                         session_id,
                     ),
                 ) {
-                    eprintln!(
-                        "goddard-daemon could not deliver a queued employee prompt for task {session_id}: {error:#}"
-                    );
-                    break;
+                    Ok(true) => {}
+                    Ok(false) => {
+                        keeps_working = true;
+                        break;
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "goddard-daemon could not deliver a queued employee prompt for task {session_id}: {error:#}"
+                        );
+                        break;
+                    }
                 }
                 keeps_working = true;
             }
@@ -1774,7 +1781,7 @@ pub(super) fn forward_driver_events(
                     agent.requeue_front(session_id, entry);
                     break;
                 }
-                if let Err(error) = deliver_agent_prompt(
+                match deliver_agent_prompt(
                     session_id,
                     &driver,
                     entry,
@@ -1790,10 +1797,14 @@ pub(super) fn forward_driver_events(
                         session_id,
                     ),
                 ) {
-                    eprintln!(
-                        "goddard-daemon could not deliver a queued agent prompt for task {session_id}: {error:#}"
-                    );
-                    break;
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(error) => {
+                        eprintln!(
+                            "goddard-daemon could not deliver a queued agent prompt for task {session_id}: {error:#}"
+                        );
+                        break;
+                    }
                 }
             }
         }

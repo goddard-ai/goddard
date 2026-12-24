@@ -539,7 +539,7 @@ impl WakuBackend {
                 self.agent.requeue_front(session_id, entry);
                 break;
             }
-            deliver_agent_prompt(
+            if !deliver_agent_prompt(
                 session_id,
                 driver,
                 entry,
@@ -551,7 +551,9 @@ impl WakuBackend {
                 &self.boss,
                 &self.automations,
                 &self.boss_lineage_sessions(session_id),
-            )?;
+            )? {
+                break;
+            }
         }
         Ok(())
     }
