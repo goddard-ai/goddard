@@ -3044,6 +3044,11 @@ impl Waku {
             })
             .when(follows_opening_trigger, |element| element.pt(px(0.0)))
             .when(index + 1 == row_count, |element| element.pb(px(22.0)))
+            // The divider's own height includes its vertical spacing. Keep
+            // this row's measured height equal to the proposed geometry.
+            .when(matches!(kind, TranscriptRowKind::BossUnreadDivider(_)), |element| {
+                element.py(px(0.0))
+            })
             .child(
                 div()
                     .w_full()

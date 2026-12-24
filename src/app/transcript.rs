@@ -361,9 +361,7 @@ impl Waku {
                 self.place_boss_chat_replies(&mut rows, session, state);
                 if self.boss_ui.chat_reading.session == Some(session.id)
                     && let Some(marker) = self.boss_ui.chat_reading.marker
-                    && let Some(index) = rows.iter().position(|row| {
-                        self.boss_transcript_event_id(session, *row, state) == Some(marker)
-                    })
+                    && let Some(index) = self.boss_unread_group_start(session, &rows, state, marker)
                 {
                     rows.insert(index, TranscriptRowKind::BossUnreadDivider(marker));
                 }
@@ -481,6 +479,21 @@ impl Waku {
         }
     }
 
+    fn boss_unread_group_start(
+        &self,
+        session: &AgentSession,
+        rows: &[TranscriptRowKind],
+        state: &waku_protocol::boss::BossState,
+        event_id: Uuid,
+    ) -> Option<usize> {
+        let repeated = self.boss_ui.chat_reading.repeated_groups.get(&event_id);
+        rows.iter().position(|row| {
+            self.boss_transcript_event_id(session, *row, state).is_some_and(|id| {
+                id == event_id || repeated.is_some_and(|group| group.contains(&id))
+            })
+        })
+    }
+
     pub(super) fn index_boss_chat_rows(&mut self) {
         let Some(key) = self.transcript_boss_chat_key() else {
             return;
@@ -496,6 +509,10 @@ impl Waku {
         reader.indexed_state = indexed_state;
         reader.appearances = state.chat_appearances
             .iter().enumerate().map(|(index, row)| (row.id, index)).collect();
+        reader.repeated_groups.clear();
+        for row in state.chat_appearances.iter().filter(|row| row.repeated_context) {
+            reader.repeated_groups.entry(row.group_id).or_default().push(row.id);
+        }
         reader.events = state.chat_events
             .iter().enumerate().map(|(index, event)| (event.id, index)).collect();
         reader.prompts = state.chat_prompts
@@ -590,9 +607,7 @@ impl Waku {
         } else {
             reader.desired
         };
-        let locate = |id| rows.iter().position(|row| {
-            self.boss_transcript_event_id(session, *row, state) == Some(id)
-        });
+        let locate = |id| self.boss_unread_group_start(session, &rows, state, id);
         let search_landing = self.transcript_landing.as_ref().is_some_and(|(_, landing)| {
             matches!(landing, TranscriptLanding::MatchReveal(_))
         });
