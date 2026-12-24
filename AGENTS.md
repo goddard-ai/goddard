@@ -54,6 +54,8 @@ Read the doc before working in its area:
 
 - [.agents/docs/testing.md](.agents/docs/testing.md) — choosing, maintaining,
   and verifying tests
+- [.agents/docs/boss-thesis.md](.agents/docs/boss-thesis.md) — Boss Chat product
+  goals and principles for coordination, attention, and task UI reuse
 - [.agents/docs/boss-rotation-oracle.md](.agents/docs/boss-rotation-oracle.md) —
   rotation safety observations, test-only seams, and deterministic fixtures
 - [.agents/docs/performance.md](.agents/docs/performance.md) — render paths,
