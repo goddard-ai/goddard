@@ -980,7 +980,7 @@ impl BossService {
             {
                 employee.blocker = None;
             }
-            Ok(())
+            crate::boss_chat::reconcile_chat_employee(state, session_id)
         })
     }
 
@@ -1643,7 +1643,7 @@ impl BossService {
                     chain.finisher_reserved = false;
                 }
             }
-            Ok(())
+            crate::boss_chat::reconcile_chat_outcome(doc, outcome)
         })?;
         Ok((updated.unwrap(), stop))
     }
@@ -1742,7 +1742,7 @@ impl BossService {
                     .collect();
             }
             updated = Some(entry.clone());
-            Ok(())
+            crate::boss_chat::reconcile_chat_outcome(state, outcome)
         })?;
         Ok((updated.unwrap(), stop))
     }
@@ -3227,9 +3227,36 @@ impl BossService {
                     }
                 }
             }
-            Ok(())
+            crate::boss_chat::reconcile_chat_employee(state, caller)
         })?;
         Ok((flagged.unwrap(), chat_event))
+    }
+
+    pub fn clear_chat_blocker_after_reply(&self, reply_id: Uuid, employee: Uuid) -> anyhow::Result<()> {
+        use waku_protocol::boss_chat::EventContent;
+        let expected = {
+            let state = self.state.lock();
+            state.chat_prompts.iter().find(|prompt| prompt.id == reply_id)
+                .and_then(|prompt| prompt.reply_to)
+                .and_then(|target| state.chat_events.iter().find_map(|event| {
+                    if event.id == target && event.task_id == Some(employee)
+                        && let EventContent::Blocker { text, .. } = &event.content
+                    {
+                        return Some(text.clone());
+                    }
+                    None
+                }))
+        };
+        let Some(expected) = expected else { return Ok(()); };
+        self.update(|state| {
+            if let Some(entry) = state.employees.iter_mut().find(|entry| {
+                entry.session_id == employee && entry.blocker.as_deref() == Some(expected.as_str())
+            }) {
+                entry.blocker = None;
+                crate::boss_chat::reconcile_chat_employee(state, employee)?;
+            }
+            Ok(())
+        })
     }
 
     pub fn direct_chat_blocker(&self, employee: Uuid, text: &str) -> Option<Uuid> {
@@ -3598,6 +3625,7 @@ impl BossService {
             let employee = entry.clone();
             record_assignment_settle(state, &employee, now);
             completion.assignment = Self::finish_assignment(state, &employee, now);
+            crate::boss_chat::reconcile_chat_employee(state, session)?;
             if let Some((body, failed, final_message, settle)) = &report {
                 let id = report_id.expect("report identity created with payload");
                 completion.report_id = Some(id);

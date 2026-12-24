@@ -66,6 +66,12 @@ pub struct Request {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub coordinator_session: Option<Uuid>,
+    /// An admitted coordinator turn remains pending until the runtime settles it.
+    #[serde(default)]
+    pub coordinator_turns: std::collections::BTreeMap<Uuid, Option<bool>>,
+    /// Older employee attempts remain linked for history after a request reopens.
+    #[serde(default)]
+    pub current_employees_from: usize,
     pub employees: Vec<Uuid>,
 }
 

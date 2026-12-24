@@ -1265,9 +1265,27 @@ pub(super) fn forward_driver_events(
                     break;
                 }
             } else if !stale {
+                if matches!(event, DriverEvent::TurnStarted) && boss.is_employee(session_id) {
+                    let prompt = {
+                        let state = task_state.lock();
+                        state.sessions.iter().find(|session| session.id == session_id)
+                            .and_then(|session| {
+                                let turn = session.active_turn_id()?;
+                                session.messages.iter().rev().find(|message| {
+                                    message.turn_id == Some(turn)
+                                        && message.role == crate::model::MessageRole::User
+                                }).map(|message| message.id)
+                            })
+                    };
+                    if let Some(prompt) = prompt
+                        && boss.clear_chat_blocker_after_reply(prompt, session_id).is_err()
+                    {
+                        eprintln!("could not clear the delivered Boss Chat blocker for {session_id}");
+                    }
+                }
                 if let DriverEvent::TurnFinished { success, .. } = &event
                     && !interrupted
-                    && boss.is_chat_coordinator(session_id)
+                    && boss.chat_coordinator_status(session_id).is_some()
                 {
                     let reply = {
                         let state = task_state.lock();
@@ -1282,15 +1300,15 @@ pub(super) fn forward_driver_events(
                                         message.turn_id == Some(turn.id)
                                             && message.role == crate::model::MessageRole::Assistant
                                             && !message.hidden && !message.content.trim().is_empty()
-                                    })?.visible_content().to_owned()
+                                    }).map(|message| message.visible_content().to_owned())
                                 } else {
-                                    "The Boss coordinator could not finish this turn.".to_owned()
+                                    Some("The Boss coordinator could not finish this turn.".to_owned())
                                 };
                                 Some((turn.id, prompt.id, turn.completed_at.unwrap_or(turn.started_at), text))
                             })
                     };
                     if let Some((turn, prompt, at, text)) = reply
-                        && boss.record_chat_coordinator_answer(session_id, turn, prompt, at, text).is_err()
+                        && boss.settle_chat_coordinator_turn(session_id, turn, prompt, at, *success, text).is_err()
                     {
                         eprintln!("could not record Boss Chat coordinator result {turn}");
                     }
