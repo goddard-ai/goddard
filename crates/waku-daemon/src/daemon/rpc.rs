@@ -3685,6 +3685,29 @@ impl Backend for WakuBackend {
                     {
                         driver.trace_submission(*turn_id, *message_id);
                     }
+                    if agent.is_none()
+                        && !*hidden
+                        && !prompt_stopped
+                        && self.boss.is_boss(session_id)
+                    {
+                        let record = waku_protocol::boss_chat::Prompt {
+                            id: submitted_message_id,
+                            text: transcript_prompt.clone(),
+                            submitted_at: waku_protocol::model::unix_time_millis(),
+                            project_id: self
+                                .boss_chat_prompt_project(prompt_presentation.as_ref()),
+                            reply_to: None,
+                            reply_appearance: None,
+                            routing: waku_protocol::boss_chat::Routing::Pending,
+                        };
+                        if self.boss.record_live_chat_prompt(record, session_id).is_err() {
+                            // The task transcript has already durably accepted this input.
+                            // Preserve delivery through the existing Boss session.
+                            eprintln!(
+                                "could not record accepted Boss Chat prompt {submitted_message_id}"
+                            );
+                        }
+                    }
                     events.send(event_to_wire(submitted)?)?;
                     if prompt_stopped {
                         // Retain accepted input, then let the ordered Stop close

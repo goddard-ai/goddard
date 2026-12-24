@@ -21,6 +21,36 @@ impl WakuBackend {
         state.sessions[index].quarantined
     }
 
+    /// Use explicit composer project references. Multiple projects leave the
+    /// request unassigned until routing has selected a target.
+    pub(super) fn boss_chat_prompt_project(
+        &self,
+        presentation: Option<&waku_protocol::PromptPresentation>,
+    ) -> Option<Uuid> {
+        let presentation = presentation?;
+        let state = self.task_state.lock();
+        let mut selected = None;
+        for atom in &presentation.atoms {
+            let Some((_, path)) = atom
+                .payload
+                .strip_prefix("[project \"")
+                .and_then(|token| token.strip_suffix(")]"))
+                .and_then(|token| token.rsplit_once("\" (path: "))
+            else {
+                continue;
+            };
+            for project in state.projects.iter().filter(|project| {
+                !project.temporary && project.path == std::path::Path::new(path)
+            }) {
+                if selected.is_some_and(|id| id != project.id) {
+                    return None;
+                }
+                selected = Some(project.id);
+            }
+        }
+        selected
+    }
+
     /// The daemon's snapshot of the user's work — projects, live tasks,
     /// employees, and automations — as the context router both evaluates
     /// against and attaches.
@@ -275,6 +305,14 @@ impl WakuBackend {
                     && let waku_protocol::boss::BossResult::State { state } = &mut result
                 {
                     state.instruction_pins.clear();
+                }
+                if caller.is_some()
+                    && let waku_protocol::boss::BossResult::State { state } = &mut result
+                {
+                    state.chat_prompts.clear();
+                    state.chat_requests.clear();
+                    state.chat_events.clear();
+                    state.chat_appearances.clear();
                 }
                 if caller.is_some_and(|id| !self.boss.is_counsel(id))
                     && let waku_protocol::boss::BossResult::State { state } = &mut result
