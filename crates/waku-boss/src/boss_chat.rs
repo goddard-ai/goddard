@@ -73,12 +73,11 @@ impl BossService {
                         .find(|row| row.id == parent)
                         .map(|event| event.request_id)
                         .or_else(|| {
-                            state.chat_prompts.iter().find_map(|row| match row.routing {
-                                Routing::Routed { request_id } if row.id == parent => {
-                                    Some(request_id)
-                                }
-                                _ => None,
-                            })
+                            state
+                                .chat_prompts
+                                .iter()
+                                .find(|row| row.id == parent)
+                                .and_then(|row| row.routing.request_id())
                         });
                     existing_request = request_id.and_then(|id| {
                         state
@@ -130,10 +129,10 @@ impl BossService {
                 return Ok(());
             }
             ensure!(
-                !matches!(prompt.routing, Routing::Routed { .. }),
+                prompt.routing.request_id().is_none(),
                 "prompt already routed"
             );
-            if let Routing::Routed { request_id } = routing {
+            if let Some(request_id) = routing.request_id() {
                 ensure!(
                     state.chat_requests.iter().any(|row| row.id == request_id),
                     "unknown routing target"
@@ -149,9 +148,11 @@ impl BossService {
                         "provisional request has already changed"
                     );
                     ensure!(
-                        !state.chat_prompts.iter().any(|row| {
-                            matches!(row.routing, Routing::Routed { request_id } if request_id == id)
-                        }) && !state.chat_events.iter().any(|row| row.request_id == id),
+                        !state
+                            .chat_prompts
+                            .iter()
+                            .any(|row| { row.routing.request_id() == Some(id) })
+                            && !state.chat_events.iter().any(|row| row.request_id == id),
                         "provisional request already has related work"
                     );
                     state.chat_requests.retain(|row| row.id != id);
@@ -245,7 +246,7 @@ impl BossService {
             else {
                 return Ok(());
             };
-            let Routing::Routed { request_id } = prompt.routing else {
+            let Some(request_id) = prompt.routing.request_id() else {
                 return Ok(());
             };
             let event = Event {
@@ -283,10 +284,8 @@ pub(crate) fn attach_employee(
         state
             .chat_prompts
             .iter()
-            .find_map(|prompt| match prompt.routing {
-                Routing::Routed { request_id } if prompt.id == id => Some(request_id),
-                _ => None,
-            })
+            .find(|prompt| prompt.id == id)
+            .and_then(|prompt| prompt.routing.request_id())
     });
     let request = state.chat_requests.iter_mut().find(|request| {
         from_prompt == Some(request.id)

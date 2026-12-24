@@ -733,6 +733,7 @@ enum ReviewMove {
 
 mod agent_tasks;
 mod boss_ops;
+mod boss_chat_routing;
 mod boss_task_handoffs;
 mod boss_rotation;
 mod catalog_ops;

@@ -370,6 +370,10 @@ impl WakuBackend {
         }
         match operation {
             operation @ BossOperation::ChatViewport { .. } => self.boss.handle(caller, operation),
+            BossOperation::RouteChatPrompt { prompt } => {
+                anyhow::ensure!(caller.is_none(), "only a human client can route Boss Chat prompts");
+                Ok(BossResult::ChatRouting { routing: self.classify_chat_prompt(prompt)? })
+            }
             BossOperation::Duo { action } => self.handle_duo_operation(caller, action, events),
             BossOperation::ResourceStatus | BossOperation::ClearResourceLock { .. } => {
                 use waku_protocol::resources::ResourceOperation;

@@ -28,6 +28,29 @@ pub enum Routing {
     Pending,
     Retry { message: String },
     Routed { request_id: Uuid },
+    Clarify { message: String },
+    Classified { request_id: Uuid, intent: Intent },
+}
+
+impl Routing {
+    pub fn request_id(&self) -> Option<Uuid> {
+        match self {
+            Self::Routed { request_id } | Self::Classified { request_id, .. } => Some(*request_id),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "BossChatIntent")]
+pub enum Intent {
+    Request,
+    Question,
+    FollowUp,
+    Status,
+    Decision,
+    Cancel,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
