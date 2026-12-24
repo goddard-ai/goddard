@@ -1758,6 +1758,7 @@ fn project_map_paths_must_stay_inside_the_workspace() {
 #[derive(Default)]
 pub(super) struct CaptureDriver {
     pub(super) prompts: Mutex<Vec<String>>,
+    pub(super) prompt_attachments: Mutex<Vec<crate::model::MessageAttachment>>,
     steers: Mutex<Vec<String>>,
     shutdowns: Mutex<u32>,
     cancels: Mutex<u32>,
@@ -1772,6 +1773,10 @@ pub(super) struct CaptureDriver {
 impl crate::driver::DriverControl for CaptureDriver {
     fn prompt(&self, prompt: String) {
         self.prompts.lock().push(prompt);
+    }
+    fn prompt_with_attachments(&self, prompt: String, attachments: Vec<crate::model::MessageAttachment>) {
+        self.prompt_attachments.lock().extend(attachments);
+        self.prompt(prompt);
     }
     fn begin_shutdown(&self) {
         *self.shutdowns.lock() += 1;

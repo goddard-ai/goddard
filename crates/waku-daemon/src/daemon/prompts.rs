@@ -363,6 +363,17 @@ impl WakuBackend {
             trigger.event_id = queued_id;
         }
         let report_trigger = message.report_trigger.clone();
+        let managed = self.boss.is_managed(target) || target == self.duo_session_id();
+        if managed {
+            // Result indexes must survive a failed supervisor launch and a
+            // subsequent daemon restart, even when the supervisor was idle.
+            mirror_agent_queued_message(
+                &self.task_state,
+                &self.task_store,
+                target,
+                message.clone(),
+            )?;
+        }
         self.agent.enqueue(
             target,
             crate::agent::AgentPrompt {
@@ -378,17 +389,6 @@ impl WakuBackend {
                 report_trigger: report_trigger.clone(),
             },
         );
-        let managed = self.boss.is_managed(target) || target == self.duo_session_id();
-        if managed {
-            // Result indexes must survive a failed supervisor launch and a
-            // subsequent daemon restart, even when the supervisor was idle.
-            mirror_agent_queued_message(
-                &self.task_state,
-                &self.task_store,
-                target,
-                message.clone(),
-            )?;
-        }
         // A queued or dispatching ticket owns no settled runtime — park
         // the prompt in the mirrored queue; dispatch drains it when the
         // launch lands.

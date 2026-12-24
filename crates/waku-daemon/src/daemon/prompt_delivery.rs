@@ -267,6 +267,7 @@ pub(super) fn deliver_agent_prompt(
         && driver.supports_steer()
         && (agent.has_parked_turn(session_id)
             || (employee_report_interrupts(&entry) && agent.has_open_turn(session_id)))
+        && !agent_queued_prompt_has_attachments(task_state, task_store, session_id, entry.queued_id)?
     {
         let mut entry = entry;
         entry.transport =
@@ -318,7 +319,7 @@ pub(super) fn deliver_agent_prompt(
                 worktree: session.workspace.path().map(Path::to_path_buf),
             })
         });
-    match persist_agent_prompt(
+    let attachments = match persist_agent_prompt(
         task_state,
         task_store,
         session_id,
@@ -334,7 +335,7 @@ pub(super) fn deliver_agent_prompt(
         automation_prompt || automatic_counsel || _chat_dispatch.is_some(),
         lineage,
     )? {
-        PromptPersistence::Submitted => {}
+        PromptPersistence::Submitted { attachments } => attachments,
         PromptPersistence::Waiting => {
             agent.requeue_front(session_id, entry);
             return Ok(());
@@ -343,7 +344,7 @@ pub(super) fn deliver_agent_prompt(
             send_agent_queue_changed(task_state, sink, session_id);
             return Ok(());
         }
-    }
+    };
     automations.note_prompt_delivered(session_id, message_id, turn_id)?;
     driver.trace_submission(turn_id, message_id);
     if automation_prompt || _chat_dispatch.is_some() {
@@ -393,13 +394,18 @@ pub(super) fn deliver_agent_prompt(
             provider_context_block(&context)
         )
     });
-    driver.prompt(wrap_boss_outbound_prompt(
+    let prompt = wrap_boss_outbound_prompt(
         task_state,
         &automations.document(),
         boss,
         session_id,
         prompt,
-    ));
+    );
+    if attachments.is_empty() {
+        driver.prompt(prompt);
+    } else {
+        driver.prompt_with_attachments(prompt, attachments);
+    }
     Ok(())
 }
 
@@ -519,8 +525,23 @@ pub(super) fn wrap_boss_outbound_prompt(
     format!("<goddard-boss-context>\n{block}\n</goddard-boss-context>\n\n{prompt}")
 }
 
+fn agent_queued_prompt_has_attachments(
+    task_state: &Mutex<PersistedState>,
+    task_store: &StateStore,
+    session_id: Uuid,
+    queued_id: Option<Uuid>,
+) -> anyhow::Result<bool> {
+    let Some(queued_id) = queued_id else { return Ok(false); };
+    let mut state = task_state.lock();
+    let Some(session) = state.session_mut(session_id) else { return Ok(false); };
+    task_store.hydrate(session)?;
+    Ok(session.queued_messages.iter().any(|queued| {
+        queued.id == queued_id && !queued.attachments.is_empty()
+    }))
+}
+
 pub(super) enum PromptPersistence {
-    Submitted,
+    Submitted { attachments: Vec<crate::model::MessageAttachment> },
     Waiting,
     Duplicate,
 }
@@ -575,14 +596,13 @@ pub(super) fn persist_agent_prompt(
             return Ok(PromptPersistence::Waiting);
         }
     }
-    let dequeued = queued_id.is_some_and(|queued_id| {
-        let session = &mut state.sessions[index];
-        let before = session.queued_messages.len();
-        session
-            .queued_messages
-            .retain(|queued| queued.id != queued_id);
-        session.queued_messages.len() != before
+    let queued = queued_id.and_then(|queued_id| {
+        let queue = &mut state.sessions[index].queued_messages;
+        let position = queue.iter().position(|queued| queued.id == queued_id)?;
+        Some(queue.remove(position))
     });
+    let dequeued = queued.is_some();
+    let attachments = queued.map_or_else(Vec::new, |queued| queued.attachments);
     // A redriven delivery folds onto the copy that already landed — the
     // trigger's event id is the dedupe identity whether the first delivery
     // persisted by message id or a steered echo's own. For a Boss
@@ -632,11 +652,14 @@ pub(super) fn persist_agent_prompt(
             .find(|message| message.id == message_id)
         {
             prompt.reference_context = reference_context;
+            if !attachments.is_empty() {
+                prompt.attachments.clone_from(&attachments);
+            }
         }
         state.mark_session_dirty(session_id);
         task_store.save(&mut state)?;
     }
-    Ok(PromptPersistence::Submitted)
+    Ok(PromptPersistence::Submitted { attachments })
 }
 
 /// Revalidate at the shared delivery boundary, including event-forwarder

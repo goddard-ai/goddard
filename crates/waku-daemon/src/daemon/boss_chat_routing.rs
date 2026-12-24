@@ -40,7 +40,7 @@ impl WakuBackend {
         let atoms = presentation.map_or_else(Vec::new, |item| item.atoms);
         let mut message = Message::new(MessageRole::User, prompt.text.clone()).with_presentation(
             display,
-            attachments,
+            attachments.clone(),
             atoms,
         );
         message.id = prompt.id;
@@ -121,7 +121,7 @@ impl WakuBackend {
         }
         self.queue_agent_message(
             target,
-            self.chat_delivery_message(&prompt, request_id, direct_employee.is_none())?,
+            self.chat_delivery_message(&prompt, request_id, direct_employee.is_none(), attachments)?,
             events,
         )?;
         Ok(routing)
@@ -132,6 +132,7 @@ impl WakuBackend {
         prompt: &Prompt,
         request_id: Uuid,
         coordinator: bool,
+        attachments: Vec<crate::model::MessageAttachment>,
     ) -> anyhow::Result<crate::model::QueuedMessage> {
         use crate::model::QueuedMessage;
         let reply = match (prompt.reply_to, prompt.reply_appearance) {
@@ -189,6 +190,7 @@ impl WakuBackend {
         };
         let mut queued = QueuedMessage::agent(format!("{briefing}{reply}{}", prompt.text), None);
         queued.id = prompt.id;
+        queued.attachments = attachments;
         Ok(queued)
     }
 
@@ -326,12 +328,15 @@ impl WakuBackend {
         };
         match recovery {
             Recovery::Queued => Ok(()),
-            Recovery::Missing => mirror_agent_queued_message(
-                &self.task_state,
-                &self.task_store,
-                coordinator,
-                self.chat_delivery_message(prompt, request_id, true)?,
-            ),
+            Recovery::Missing => {
+                let attachments = self.recover_chat_prompt_attachments(prompt.id)?;
+                mirror_agent_queued_message(
+                    &self.task_state,
+                    &self.task_store,
+                    coordinator,
+                    self.chat_delivery_message(prompt, request_id, true, attachments)?,
+                )
+            }
             Recovery::Unconfirmed => self.boss.record_unconfirmed_chat_turn(
                 coordinator,
                 prompt.id,
@@ -351,6 +356,26 @@ impl WakuBackend {
                 text,
             ),
         }
+    }
+
+    fn recover_chat_prompt_attachments(
+        &self,
+        prompt_id: Uuid,
+    ) -> anyhow::Result<Vec<crate::model::MessageAttachment>> {
+        let Some(source) = self.boss.identity_and_session().1 else {
+            return Ok(Vec::new());
+        };
+        let lineage = self.boss_lineage_sessions(source);
+        let mut state = self.task_state.lock();
+        for session_id in lineage {
+            if let Some(session) = state.session_mut(session_id) {
+                self.task_store.hydrate(session)?;
+                if let Some(prompt) = session.messages.iter().find(|row| row.id == prompt_id) {
+                    return Ok(prompt.attachments.clone());
+                }
+            }
+        }
+        Ok(Vec::new())
     }
 
     fn chat_request_coordinator(&self, request_id: Uuid, source: Uuid) -> anyhow::Result<Uuid> {
@@ -671,6 +696,19 @@ fn read_route(evaluation: &Evaluation, routes: &BTreeMap<String, (Uuid, Intent)>
 mod tests {
     use super::*;
 
+    fn prompt_attachment(root: &std::path::Path) -> crate::model::MessageAttachment {
+        crate::model::MessageAttachment {
+            path: root.join("review.png"),
+            mention: "review.png".into(),
+            name: "review.png".into(),
+            is_dir: false,
+            is_image: true,
+            blob_reference: None,
+            pasted_text_preview: None,
+            session_id: None,
+        }
+    }
+
     #[test]
     fn boss_chat_jev_keeps_unavailable_prompt_and_routes_explicit_reply() {
         use super::super::{DaemonSettingsStore, EventSink, tests::surface_test_backend};
@@ -793,12 +831,16 @@ mod tests {
                 .submit_chat_prompt(prompt, None, Vec::new(), &EventSink::detached())
                 .unwrap()
         };
-        send(first.clone());
+        let attachment = prompt_attachment(&root);
+        backend.submit_chat_prompt(
+            first.clone(), None, vec![attachment.clone()], &EventSink::detached(),
+        ).unwrap();
         // The first fake driver has not settled its turn.
         send(second);
         send(first.clone());
         assert_eq!(first_driver.prompts.lock().len(), 1);
         assert_eq!(second_driver.prompts.lock().len(), 1);
+        assert_eq!(first_driver.prompt_attachments.lock().as_slice(), &[attachment]);
         assert!(first_driver.prompts.lock()[0].contains(&first.text));
 
         let cancel = Prompt {
@@ -880,6 +922,11 @@ mod tests {
             (id, coordinator)
         };
         let (missing, missing_coordinator) = prepare("Needs a durable mirror");
+        let attachment = prompt_attachment(&root);
+        let mut original = Message::new(MessageRole::User, "Needs a durable mirror");
+        original.id = missing;
+        original.attachments.push(attachment.clone());
+        backend.publish_boss_chat_message(source, original).unwrap();
         let (parked, parked_coordinator) = prepare("Already parked");
         let (sent, sent_coordinator) = prepare("Already submitted");
         let (finished, finished_coordinator) = prepare("Already completed");
@@ -957,6 +1004,9 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(queued(missing_coordinator), [missing]);
+        let recovered = reopened.task_store.load_session_detail(missing_coordinator)
+            .unwrap().unwrap().queued_messages;
+        assert_eq!(recovered[0].attachments, [attachment]);
         assert_eq!(queued(parked_coordinator), [parked]);
         assert!(queued(sent_coordinator).is_empty());
         assert!(queued(cancelled_coordinator).is_empty());
