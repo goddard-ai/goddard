@@ -443,7 +443,7 @@ impl BossService {
         success: bool,
         text: Option<String>,
     ) -> anyhow::Result<()> {
-        let viewport = *self.chat_viewport.lock();
+        let viewport = self.live_chat_viewport();
         self.update(|state| {
             let Some(prompt) = state.chat_prompts.iter().find(|row| row.id == prompt_id) else {
                 return Ok(());
@@ -501,7 +501,7 @@ impl BossService {
         finished_at: Option<u64>,
         text: String,
     ) -> anyhow::Result<()> {
-        let viewport = *self.chat_viewport.lock();
+        let viewport = self.live_chat_viewport();
         self.update(|state| {
             let Some(prompt) = state
                 .chat_prompts
@@ -1242,15 +1242,24 @@ mod tests {
         };
         let backlog = event(None, EventContent::Outcome { text: "Other work settled".into() });
         service.record_chat_event(backlog.clone()).unwrap();
-        service.handle(None, waku_protocol::boss::BossOperation::ChatViewport {
-            viewport: Some(ChatViewport {
-                first: request_id,
-                last: request_id,
-                read_position: Some(waku_protocol::boss_chat::ChatReadPosition {
-                    first_unread: Some(backlog.id),
-                }),
+        let viewport = ChatViewport {
+            first: request_id,
+            last: request_id,
+            read_position: Some(waku_protocol::boss_chat::ChatReadPosition {
+                first_unread: Some(backlog.id),
             }),
-        }).unwrap();
+        };
+        let previous = std::sync::Arc::new(());
+        let current = std::sync::Arc::new(());
+        service.set_chat_viewport(None, Some(viewport), Some(std::sync::Arc::downgrade(&previous))).unwrap();
+        service.set_chat_viewport(None, Some(viewport), Some(std::sync::Arc::downgrade(&current))).unwrap();
+        service.set_chat_viewport(None, None, Some(std::sync::Arc::downgrade(&previous))).unwrap();
+        assert_eq!(service.live_chat_viewport(), Some(viewport));
+        let expired = std::sync::Arc::downgrade(&current);
+        drop(current);
+        assert_eq!(service.live_chat_viewport(), None);
+        service.set_chat_viewport(None, Some(viewport), Some(expired)).unwrap();
+        assert_eq!(service.live_chat_viewport(), None);
         drop(service);
 
         let service = BossService::open_database(root.clone(), database).unwrap();
