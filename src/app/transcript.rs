@@ -524,6 +524,79 @@ impl Waku {
             .iter().enumerate().map(|(index, prompt)| (prompt.id, index)).collect();
     }
 
+    fn boss_incoming_events(state: &waku_protocol::boss::BossState) -> HashSet<Uuid> {
+        let artifacts: HashSet<_> = state.deliverables.iter().map(|artifact| artifact.id).collect();
+        state.chat_events.iter().filter_map(|event| {
+            use waku_protocol::boss_chat::EventContent;
+            match event.content {
+                EventContent::Deliverable { deliverable_id } if !artifacts.contains(&deliverable_id) => None,
+                _ => Some(event.id),
+            }
+        }).collect()
+    }
+
+    fn first_unseen_boss_event(
+        &self,
+        state: &waku_protocol::boss::BossState,
+        incoming: &HashSet<Uuid>,
+        crossed: &[Uuid],
+    ) -> Option<Uuid> {
+        let replied: HashSet<_> = state.chat_prompts.iter().filter_map(|prompt| prompt.reply_to).collect();
+        let crossed: HashSet<_> = crossed.iter().copied().collect();
+        state.chat_appearances.iter()
+            .find(|row| !row.repeated_context
+                && !self.state.boss_chat_seen_events.contains(&row.event_id)
+                && !crossed.contains(&row.event_id)
+                && !replied.contains(&row.event_id)
+                && incoming.contains(&row.event_id))
+            .map(|row| row.event_id)
+    }
+
+    /// Seed the divider and its landing before mounting the transcript list.
+    /// Keep the loading surface mounted while the target's page is fetched.
+    pub(super) fn prepare_boss_chat_landing(&mut self, cx: &mut Context<Self>) -> Option<Uuid> {
+        let key = self.transcript_boss_chat_key()?;
+        let session = self.transcript_session()?;
+        let session_id = session.id;
+        let state = self.boss_ui.states.get(&key)?;
+        let opening = self.boss_ui.chat_reading.session != Some(session_id);
+        if !opening && self.boss_ui.chat_reading.opening_landing.is_none() {
+            return None;
+        }
+        if opening {
+            let first = self.first_unseen_boss_event(state, &Self::boss_incoming_events(state), &[]);
+            let search_landing = self.transcript_landing.as_ref().is_some_and(|(_, landing)| {
+                matches!(landing, TranscriptLanding::MatchReveal(_))
+            });
+            let reader = &mut self.boss_ui.chat_reading;
+            reader.session = Some(session_id);
+            reader.marker = first;
+            reader.desired = first;
+            reader.opening_landing = first.filter(|_| !search_landing);
+            reader.wheel = self.transcript_last_wheel_scroll.get();
+            reader.scrollbar_input_revision = self.transcript_scrollbar.input_revision();
+        }
+        self.sync_transcript_rows();
+        let target = self.boss_ui.chat_reading.opening_landing?;
+        let divider = self.transcript_row_kinds.borrow().iter().position(|row| {
+            *row == TranscriptRowKind::BossUnreadDivider(target)
+        });
+        if let Some(index) = divider {
+            self.boss_ui.chat_reading.opening_landing = None;
+            self.transcript_anchor_following.set(false);
+            self.transcript_is_scrolled.set(true);
+            self.transcript_tail_recheck.set(false);
+            self.active_transcript_rows().scroll_to(ListOffset {
+                item_ix: index.saturating_sub(1),
+                offset_in_item: Pixels::ZERO,
+            });
+            return None;
+        }
+
+        self.load_older_boss_chat_for_landing(key, session_id, cx);
+        self.boss_ui.chat_reading.opening_landing.map(|_| session_id)
+    }
+
     pub(super) fn update_boss_chat_reading(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.transcript_boss_chat_key() else {
             self.boss_ui.chat_reading = Default::default();
@@ -591,14 +664,7 @@ impl Waku {
         }
         let rows = self.transcript_row_kinds.borrow();
         let incoming: HashSet<_> = if reading_changed {
-            let artifacts: HashSet<_> = state.deliverables.iter().map(|artifact| artifact.id).collect();
-            state.chat_events.iter().filter_map(|event| {
-                use waku_protocol::boss_chat::EventContent;
-                match event.content {
-                    EventContent::Deliverable { deliverable_id } if !artifacts.contains(&deliverable_id) => None,
-                    _ => Some(event.id),
-                }
-            }).collect()
+            Self::boss_incoming_events(state)
         } else {
             HashSet::new()
         };
@@ -611,30 +677,11 @@ impl Waku {
             Vec::new()
         };
         let desired = if reading_changed {
-            let replied: HashSet<_> = state.chat_prompts.iter().filter_map(|prompt| prompt.reply_to).collect();
-            let crossed: HashSet<_> = crossed.iter().copied().collect();
-            state.chat_appearances.iter()
-                .find(|row| !row.repeated_context
-                    && !self.state.boss_chat_seen_events.contains(&row.event_id)
-                    && !crossed.contains(&row.event_id)
-                    && !replied.contains(&row.event_id)
-                    && incoming.contains(&row.event_id))
-                .map(|row| row.event_id)
+            self.first_unseen_boss_event(state, &incoming, &crossed)
         } else {
             reader.desired
         };
         let locate = |id| self.boss_unread_group_start(session, &rows, state, id);
-        let search_landing = self.transcript_landing.as_ref().is_some_and(|(_, landing)| {
-            matches!(landing, TranscriptLanding::MatchReveal(_))
-        });
-        let opening_landing = if search_landing || moved || self.transcript_scrollbar.is_grabbed() {
-            None
-        } else if opening || reader.opening_landing.is_some() {
-            desired
-        } else {
-            None
-        };
-        let landing_index = opening_landing.and_then(locate);
         let marker_index = old_marker.and_then(|id| {
             rows.iter().position(|row| *row == TranscriptRowKind::BossUnreadDivider(id))
         });
@@ -675,7 +722,6 @@ impl Waku {
         self.boss_ui.chat_reading.wheel = wheel;
         self.boss_ui.chat_reading.scrollbar_input_revision = scrollbar_input_revision;
         self.boss_ui.chat_reading.desired = desired;
-        self.boss_ui.chat_reading.opening_landing = opening_landing;
         let mut changed = false;
         for event in crossed {
             changed |= self.state.boss_chat_seen_events.insert(event);
@@ -686,8 +732,7 @@ impl Waku {
         if let Some(previous_rows) = previous_rows {
             self.boss_ui.chat_reading.marker = desired;
             self.splice_transcript_rows_after_visibility_change(&previous_rows);
-            if landing_index.is_none()
-                && let Some(anchor) = anchor
+            if let Some(anchor) = anchor
                 && let Some(index) = self.transcript_row_kinds.borrow().iter().position(|row| *row == anchor)
             {
                 self.active_transcript_rows().scroll_to(ListOffset {
@@ -696,22 +741,6 @@ impl Waku {
                 });
             }
             cx.notify();
-        }
-        if let Some(target) = opening_landing {
-            if let Some(index) = landing_index {
-                let divider = self.transcript_row_kinds.borrow().iter().position(|row| {
-                    *row == TranscriptRowKind::BossUnreadDivider(target)
-                });
-                self.boss_ui.chat_reading.opening_landing = None;
-                self.pin_transcript_for_disclosure();
-                self.active_transcript_rows().scroll_to(ListOffset {
-                    item_ix: divider.unwrap_or(index).saturating_sub(1),
-                    offset_in_item: Pixels::ZERO,
-                });
-                cx.notify();
-            } else {
-                self.load_older_boss_chat_for_landing(key, session_id, cx);
-            }
         }
     }
 
@@ -724,7 +753,10 @@ impl Waku {
         if let Some(view) = self.transcript_views.get(&session)
             && view.has_more_before
         {
-            if view.before_error.is_some() {
+            if view.before_error.is_some() || view.previous.is_none()
+                || !self.daemon_for_session(session)
+                    .is_some_and(|daemon| daemon.client().transcript_windows_available())
+            {
                 self.boss_ui.chat_reading.opening_landing = None;
             } else if !view.loading_before {
                 self.load_transcript_history_before(session, cx);

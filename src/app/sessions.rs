@@ -1290,7 +1290,7 @@ impl Waku {
                 && self.state.sessions.iter().any(|session| {
                     session.id == session_id
                         && !session.detail_loaded
-                        && !session.boss_managed
+                        && (!session.boss_managed || self.boss_chat_key_for(session).is_some())
                         && !session.incognito
                         && session.side_chat_of.is_none()
                         && !session.uses_antigravity_terminal()
