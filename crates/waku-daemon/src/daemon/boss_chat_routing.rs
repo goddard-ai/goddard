@@ -108,17 +108,24 @@ impl WakuBackend {
         } else {
             None
         };
-        let target = match direct_employee {
-            Some(employee) => employee,
-            None => self.chat_request_coordinator(request_id, source)?,
+        let target = {
+            let _guard = self.boss.chat_delivery_guard();
+            if self.boss.chat_prompt_status(prompt.id) == Some(RequestStatus::Cancelled) {
+                return Ok(routing);
+            }
+            match direct_employee {
+                Some(employee) => employee,
+                None => {
+                    let coordinator = self.chat_request_coordinator(request_id, source)?;
+                    if !self.boss.prepare_chat_coordinator_turn(
+                        request_id, coordinator, prompt.id, intent,
+                    )? {
+                        return Ok(routing);
+                    }
+                    coordinator
+                }
+            }
         };
-        if direct_employee.is_none()
-            && !self
-                .boss
-                .prepare_chat_coordinator_turn(request_id, target, prompt.id, intent)?
-        {
-            return Ok(routing);
-        }
         self.queue_agent_message(
             target,
             self.chat_delivery_message(&prompt, request_id, direct_employee.is_none(), attachments)?,
@@ -481,8 +488,7 @@ impl WakuBackend {
                 },
             }
         };
-        self.boss.route_chat_prompt(prompt.id, decision.clone())?;
-        Ok(decision)
+        self.boss.route_chat_prompt(prompt.id, decision)
     }
 }
 
@@ -870,6 +876,63 @@ mod tests {
         );
         assert_eq!(first_driver.prompts.lock().len(), 1);
         assert_eq!(backend.boss.document().chat_events.len(), 1);
+        drop(backend);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn boss_chat_cancellation_wins_over_an_in_flight_evaluation() {
+        use super::super::{EventSink, tests::surface_test_backend};
+
+        let root = std::env::temp_dir().join(format!("boss-chat-cancel-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let (backend, source) = surface_test_backend(&root);
+        backend.boss.set_session_id(source).unwrap();
+        let prompt = Prompt {
+            id: Uuid::new_v4(),
+            text: "Review the release".into(),
+            submitted_at: 1,
+            project_id: None,
+            reply_to: None,
+            reply_appearance: None,
+            routing: Routing::Pending,
+        };
+        backend.boss.register_chat_prompt(prompt.clone()).unwrap();
+
+        let cancel = Prompt {
+            id: Uuid::new_v4(),
+            text: "Cancel the release review".into(),
+            ..prompt.clone()
+        };
+        let request_id = prompt.id;
+        backend.boss.register_chat_prompt(cancel.clone()).unwrap();
+        backend.boss.route_chat_prompt(cancel.id, Routing::Classified {
+            request_id,
+            intent: Intent::Cancel,
+        }).unwrap();
+        let send = |prompt| backend.submit_chat_prompt(
+            prompt, None, Vec::new(), &EventSink::detached(),
+        ).unwrap();
+        send(cancel.clone());
+
+        let expected = Routing::Routed { request_id };
+        for late_decision in [
+            Routing::Classified { request_id, intent: Intent::Question },
+            Routing::Retry { message: "Jev timed out".into() },
+        ] {
+            assert_eq!(
+                backend.boss.route_chat_prompt(prompt.id, late_decision).unwrap(),
+                expected,
+            );
+        }
+        assert_eq!(send(prompt), expected);
+        send(cancel);
+        let state = backend.boss.document();
+        assert_eq!(state.chat_requests.len(), 1);
+        assert_eq!(state.chat_requests[0].status, RequestStatus::Cancelled);
+        assert!(state.chat_requests[0].coordinator_session.is_none());
+        assert!(state.chat_requests[0].employees.is_empty());
+        assert_eq!(state.chat_events.len(), 1);
         drop(backend);
         std::fs::remove_dir_all(root).unwrap();
     }
