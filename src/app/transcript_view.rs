@@ -2476,6 +2476,10 @@ impl Waku {
             }
             _ => None,
         };
+        let boss_routing_notice = match kind {
+            TranscriptRowKind::Message(index) => self.boss_chat_routing_notice(index, &theme, cx),
+            _ => None,
+        };
         let inner = match kind {
             TranscriptRowKind::BossChatContext(index) => {
                 self.render_boss_chat_context(index, &theme, cx)
@@ -3034,6 +3038,7 @@ impl Waku {
                         )
                     })
                     .child(inner)
+                    .children(boss_routing_notice)
                     .when_some(match_flash_overlay, |column, overlay| {
                         column.relative().child(overlay)
                     }),
@@ -5761,6 +5766,50 @@ impl Waku {
             })
             .child(icon("icons/undo.svg", 14.0, theme.text_ghost))
             .into_any_element())
+    }
+
+    fn boss_chat_routing_notice(
+        &self,
+        index: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        use waku_protocol::boss_chat::Routing;
+        let key = self.transcript_boss_chat_key()?;
+        let message = self.transcript_display_session()?.messages.get(index)?;
+        let state = self.boss_ui.states.get(&key)?;
+        let prompt = state.chat_prompts.get(*self.boss_ui.chat_reading.prompts.get(&message.id)?)?;
+        if prompt.id != message.id {
+            return None;
+        }
+        let (explanation, retry) = match &prompt.routing {
+            Routing::Retry { message } => (message, true),
+            Routing::Clarify { message } => (message, false),
+            _ => return None,
+        };
+        let mut notice = div().flex().flex_wrap().items_center().gap(px(8.0)).pt(px(4.0))
+            .text_size(sp(12.0)).text_color(theme.text_secondary).child(explanation.clone());
+        if retry && !self.boss_ui.chat_retries_in_flight.contains(&prompt.id) {
+            let id = format!("boss-chat-retry-{}", prompt.id);
+            let focus = self.transcript_control_focus(id.clone(), cx);
+            let prompt = prompt.clone();
+            let message = message.clone();
+            notice = notice.child(div()
+                .id(SharedString::from(id))
+                .track_focus(&focus)
+                .tab_index(0)
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.overlay_strong))
+                .focus_visible(|style| style.bg(theme.focus_highlight()))
+                .on_activation(cx, move |this, _, cx| {
+                    this.retry_boss_chat_prompt(key, prompt.clone(), message.clone(), cx);
+                })
+                .child(tr!("common.retry")));
+        }
+        Some(notice.into_any_element())
     }
 
     fn boss_chat_row_context(&self, kind: TranscriptRowKind) -> Option<String> {

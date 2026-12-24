@@ -33,7 +33,7 @@ impl WakuBackend {
         if prompt.project_id.is_none() {
             prompt.project_id = self.boss_chat_prompt_project(presentation.as_ref());
         }
-        let routing = self.classify_chat_prompt(prompt.clone())?;
+        self.register_pending_chat_prompt(&mut prompt)?;
         let display = presentation
             .as_ref()
             .and_then(|item| item.display_content.clone());
@@ -45,6 +45,7 @@ impl WakuBackend {
         );
         message.id = prompt.id;
         self.publish_boss_chat_message(source, message)?;
+        let routing = self.classify_registered_chat_prompt(&prompt)?;
         let Routing::Classified { request_id, intent } = routing else {
             return Ok(routing);
         };
@@ -412,12 +413,20 @@ impl WakuBackend {
     }
 
     pub(super) fn classify_chat_prompt(&self, mut prompt: Prompt) -> anyhow::Result<Routing> {
+        self.register_pending_chat_prompt(&mut prompt)?;
+        self.classify_registered_chat_prompt(&prompt)
+    }
+
+    fn register_pending_chat_prompt(&self, prompt: &mut Prompt) -> anyhow::Result<()> {
         ensure!(
             prompt.routing == Routing::Pending,
             "new prompt must be pending"
         );
         prompt.submitted_at = unix_time_millis();
-        self.boss.register_chat_prompt(prompt.clone())?;
+        self.boss.register_chat_prompt(prompt.clone())
+    }
+
+    fn classify_registered_chat_prompt(&self, prompt: &Prompt) -> anyhow::Result<Routing> {
         let state = self.boss.document();
         let saved = state
             .chat_prompts
@@ -431,7 +440,7 @@ impl WakuBackend {
         let decision = if let Some(parent) = prompt.reply_to {
             explicit_reply(&state, parent)
         } else {
-            let input = RouterInput::new(&state, &prompt);
+            let input = RouterInput::new(&state, prompt);
             match evaluate_with_feature(
                 &self.settings,
                 &self.inference_secrets,
@@ -674,7 +683,8 @@ mod tests {
         settings.boss_experiment_enabled = true;
         settings.eval = None;
         store.replace(settings).unwrap();
-        let (backend, _) = surface_test_backend(&root);
+        let (backend, source) = surface_test_backend(&root);
+        backend.boss.set_session_id(source).unwrap();
         let send = |prompt| {
             backend
                 .handle_boss_operation(
@@ -696,10 +706,8 @@ mod tests {
         };
         for _ in 0..2 {
             assert!(matches!(
-                send(prompt.clone()),
-                BossResult::ChatRouting {
-                    routing: Routing::Retry { .. }
-                }
+                backend.submit_chat_prompt(prompt.clone(), None, Vec::new(), &EventSink::detached()).unwrap(),
+                Routing::Retry { .. }
             ));
         }
         assert!(matches!(
@@ -721,6 +729,12 @@ mod tests {
             state.chat_prompts[0].routing,
             Routing::Retry { .. }
         ));
+        {
+            let mut tasks = backend.task_state.lock();
+            let session = tasks.session_mut(source).unwrap();
+            backend.task_store.hydrate(session).unwrap();
+            assert_eq!(session.messages.iter().filter(|message| message.id == id).count(), 1);
+        }
         drop(backend);
         std::fs::remove_dir_all(root).unwrap();
     }
