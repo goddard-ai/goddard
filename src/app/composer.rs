@@ -6015,14 +6015,14 @@ impl Waku {
             div()
                 .flex_none()
                 .relative()
-                .px(px(20.0 - COMPOSER_OVERHANG))
+                .px(px(COMPOSER_GUTTER))
                 .child(super::autocomplete::composer_card_bounds_probe(
                     queue_bounds,
                 ))
                 .child(
                     div()
                         .w_full()
-                        .max_w(px(CONTENT_MAX_WIDTH + COMPOSER_OVERHANG * 2.0))
+                        .max_w(px(COMPOSER_MAX_WIDTH))
                         .mx_auto()
                         .px(px(14.0))
                         .child(card),
@@ -6668,12 +6668,12 @@ impl Waku {
         let theme = Theme::current(cx);
         div()
             .flex_none()
-            .px(px(20.0 - COMPOSER_OVERHANG))
+            .px(px(COMPOSER_GUTTER))
             .pb(px(8.0))
             .child(
                 div()
                     .w_full()
-                    .max_w(px(CONTENT_MAX_WIDTH + COMPOSER_OVERHANG * 2.0))
+                    .max_w(px(COMPOSER_MAX_WIDTH))
                     .mx_auto()
                     .rounded(px(18.0))
                     .border(hairline())
@@ -6794,7 +6794,7 @@ impl Waku {
         } else {
             div()
                 .flex_none()
-                .px(px(20.0 - COMPOSER_OVERHANG))
+                .px(px(COMPOSER_GUTTER))
                 .child(self.render_composer_card(&ComposerCard::Main, window, cx))
         };
         if save_draft_chip.is_none() && action_suggestion.is_none() {
@@ -6821,11 +6821,11 @@ impl Waku {
                         .bottom(px(8.0 + queue_height))
                         .left_0()
                         .right_0()
-                        .px(px(20.0 - COMPOSER_OVERHANG))
+                        .px(px(COMPOSER_GUTTER))
                         .child(
                             div()
                                 .w_full()
-                                .max_w(px(CONTENT_MAX_WIDTH + COMPOSER_OVERHANG * 2.0))
+                                .max_w(px(COMPOSER_MAX_WIDTH))
                                 .mx_auto()
                                 .pl(px(COMPOSER_CHIP_INSET))
                                 .flex()
@@ -7043,9 +7043,8 @@ impl Waku {
         let continue_route = surface.clone();
         div()
             .w_full()
-            .when(interactive, |card| {
-                card.max_w(px(CONTENT_MAX_WIDTH + COMPOSER_OVERHANG * 2.0))
-                    .mx_auto()
+            .when(interactive || self.panel_fullscreen_active(), |card| {
+                card.max_w(px(COMPOSER_MAX_WIDTH)).mx_auto()
             })
             .rounded(px(18.0))
             .border(hairline())
@@ -9103,13 +9102,13 @@ impl Waku {
         let briefing_controls = self.voice_briefing_playback_controls(&theme, cx);
         div()
             .flex_none()
-            .px(px(20.0 - COMPOSER_OVERHANG))
+            .px(px(COMPOSER_GUTTER))
             .pb(px(8.0))
             .pt(px(4.0))
             .child(
                 div()
                     .w_full()
-                    .max_w(px(CONTENT_MAX_WIDTH + COMPOSER_OVERHANG * 2.0))
+                    .max_w(px(COMPOSER_MAX_WIDTH))
                     .mx_auto()
                     .text_size(sp(12.5))
                     .line_height(sp(14.0))
@@ -9147,6 +9146,7 @@ impl Waku {
     pub(super) fn render_side_chat_workspace_footer(
         &mut self,
         session_id: Uuid,
+        expanded: bool,
         composer: Entity<ComposerInput>,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -9244,17 +9244,16 @@ impl Waku {
 
         div()
             .flex_none()
-            // The composer wrapper's px puts the card edge 10px in; matching
-            // it here keeps the row's own 10px inset — the same one the main
-            // footer's row uses — landing the chips under the card's
-            // controls and the meter under its send button.
-            .px(px(10.0))
+            .px(px(if expanded { COMPOSER_GUTTER } else { 10.0 }))
             .pt(px(4.0))
             .pb(px(8.0))
             .text_size(sp(12.5))
             .line_height(sp(14.0))
             .child(
                 div()
+                    .when(expanded, |row| {
+                        row.w_full().max_w(px(COMPOSER_MAX_WIDTH)).mx_auto()
+                    })
                     .h(px(28.0))
                     .px(px(10.0))
                     .flex()

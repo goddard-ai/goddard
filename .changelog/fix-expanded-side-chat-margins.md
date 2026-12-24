@@ -1,0 +1,1 @@
+- Expanded side chats now use the same transcript and composer margins as regular chats.

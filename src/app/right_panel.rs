@@ -7697,6 +7697,7 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let expanded = self.panel_fullscreen_active();
         let theme = Theme::current(cx);
         let Some(session) = self
             .state
@@ -7881,7 +7882,7 @@ impl Waku {
         let annotation_tooltip = self.render_side_chat_annotation_tooltip(session_id, cx);
         let annotation_ref_tooltip = self.render_side_chat_annotation_ref_tooltip(session_id, cx);
         let workspace_footer =
-            self.render_side_chat_workspace_footer(session_id, composer.clone(), cx);
+            self.render_side_chat_workspace_footer(session_id, expanded, composer.clone(), cx);
         // The lane is a transcript surface: clicks hand the region a
         // programmatic focus so ⌘L's Transcript-context binding reaches
         // `add_to_chat` here the way it does in the session column.
@@ -7913,7 +7914,7 @@ impl Waku {
                                 .upgrade()
                                 .map(|entity| {
                                     entity.update(cx, |this, cx| {
-                                        this.side_chat_row(session_id, index, window, cx)
+                                        this.side_chat_row(session_id, index, expanded, window, cx)
                                     })
                                 })
                                 .unwrap_or_else(|| div().into_any_element())
@@ -7983,7 +7984,7 @@ impl Waku {
             .child(
                 div()
                     .flex_none()
-                    .px(px(10.0))
+                    .px(px(if expanded { COMPOSER_GUTTER } else { 10.0 }))
                     .pt(px(8.0))
                     // Parked follow-ups tuck against the composer card's top
                     // edge, inset the same 14px the session column gives the
@@ -7999,6 +8000,9 @@ impl Waku {
                         match self.queued_messages_card(&session, cx) {
                             Some(card) => Some(
                                 div()
+                                    .when(expanded, |column| {
+                                        column.w_full().max_w(px(COMPOSER_MAX_WIDTH)).mx_auto()
+                                    })
                                     .px(px(14.0))
                                     .relative()
                                     .children(
@@ -8363,6 +8367,7 @@ impl Waku {
         &self,
         session_id: Uuid,
         index: usize,
+        expanded: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -8648,14 +8653,24 @@ impl Waku {
                 "side-chat-row-{session_id}-{index}"
             )))
             .w_full()
-            .px(px(20.0))
+            .when(expanded, |row| row.flex().justify_center())
+            .px(px(CHAT_GUTTER))
             .py(px(8.0))
             .when(index == 0, |element| element.pt(px(22.0)))
             .when(starts_followup_turn, |element| {
                 element.pt(px(FOLLOWUP_TURN_TOP_GAP))
             })
             .when(index + 1 == row_count, |element| element.pb(px(22.0)))
-            .child(inner)
+            .child(if expanded {
+                div()
+                    .w_full()
+                    .max_w(px(CONTENT_MAX_WIDTH))
+                    .min_w_0()
+                    .child(inner)
+                    .into_any_element()
+            } else {
+                inner
+            })
             .when_some(response_turn_id, |row, turn_id| {
                 row.on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
                     let Some(view) = this.side_chat_views.get_mut(&session_id) else {

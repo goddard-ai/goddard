@@ -2948,7 +2948,7 @@ impl Waku {
             .w_full()
             .flex()
             .justify_center()
-            .px(px(20.0))
+            .px(px(CHAT_GUTTER))
             .py(px(8.0))
             .when(
                 matches!(kind, TranscriptRowKind::ResponseFooter(_, _)),
