@@ -895,6 +895,38 @@ mod tests {
     }
 
     #[test]
+    fn boss_chat_settings_refuse_enabling_without_jev() {
+        use super::super::{EventSink, tests::surface_test_backend};
+        use waku_protocol::{Command, Request};
+        use waku_server::Backend as _;
+
+        let root = std::env::temp_dir().join(format!("boss-chat-jev-settings-{}", Uuid::new_v4()));
+        let (backend, _) = surface_test_backend(&root);
+        let mut settings = backend.settings.get();
+        settings.boss_experiment_enabled = false;
+        settings.eval = None;
+        backend.settings.replace(settings.clone()).unwrap();
+        let update = |settings| {
+            backend.handle(
+                Request {
+                    request_id: Uuid::new_v4(),
+                    session_id: Uuid::nil(),
+                    runtime_id: Uuid::nil(),
+                    command: Command::UpdateSettings { settings },
+                },
+                EventSink::detached(),
+                None,
+            )
+        };
+        settings.boss_experiment_enabled = true;
+        assert!(update(settings).unwrap_err().to_string().contains("Configure a Jev provider"));
+        assert!(!backend.settings.get().boss_experiment_enabled);
+
+        drop(backend);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn boss_chat_dispatches_independent_requests_without_waiting_and_reuses_receipts() {
         use super::super::{
             DaemonSettingsStore, EventSink,

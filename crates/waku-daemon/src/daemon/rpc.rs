@@ -1123,6 +1123,11 @@ impl Backend for WakuBackend {
                 // `credential_configured` flags before the document persists
                 // or echoes back to clients.
                 crate::inference::absorb(&mut settings, &self.inference_secrets);
+                anyhow::ensure!(
+                    boss_was_enabled || !settings.boss_experiment_enabled
+                        || crate::inference::resolve_eval(&settings, &self.inference_secrets).is_some(),
+                    "Configure a Jev provider before enabling Boss Chat"
+                );
                 self.settings.replace(settings)?;
                 if boss_was_enabled && !self.settings.get().boss_experiment_enabled {
                     self.boss.deactivate();
