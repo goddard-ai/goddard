@@ -745,7 +745,7 @@ impl WakuBackend {
             && let Some(boss_session) = self.boss.document().session_id
         {
             let handoff = format!(
-                "Planning session \"{}\" ({}) finalized its design at {} — the document is approved and frozen. Immediately confirm to the human that you received the finalized plan, then coordinate its implementation from here: summon employees for the work and keep the human posted. The planning session stays open during its grace period to answer questions about the design.",
+                "Planning session \"{}\" ({}) finalized its design at {} — the document is approved and frozen. Coordinate implementation by summoning employees. The plan card already shows approval. Skip any acknowledgement of approval. The planning session stays open during its grace period to answer questions about the design.",
                 finalized.idea, plan.session_id, finalized.plan_file,
             );
             let trigger = crate::model::ReportTrigger::plan_finalized(&finalized);

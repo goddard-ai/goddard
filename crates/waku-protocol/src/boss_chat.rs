@@ -72,6 +72,8 @@ pub struct Request {
     /// Prompts for which the coordinator admitted work to report directly.
     #[serde(default)]
     pub delegated_prompts: std::collections::BTreeSet<Uuid>,
+    #[serde(default)]
+    pub planning_sessions: Vec<Uuid>,
     /// Input was durably submitted, but no reliable settlement survived shutdown.
     #[serde(default)]
     pub unconfirmed_turns: std::collections::BTreeSet<Uuid>,

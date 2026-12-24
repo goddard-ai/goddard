@@ -224,7 +224,7 @@ impl WakuBackend {
             // after its task exists, and a failed launch leaves both the
             // record and the session behind — retrying the prompt revives
             // it like any managed session.
-            self.boss.add_plan(plan)?;
+            self.boss.add_plan_from(plan, sender)?;
         }
         // The adopted prompt above already persisted, so a launch failure
         // still leaves a normal task behind. Delivering it now starts the

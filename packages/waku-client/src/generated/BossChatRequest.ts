@@ -9,7 +9,7 @@ coordinatorTurns: { [key in string]: boolean | null },
 /**
  * Prompts for which the coordinator admitted work to report directly.
  */
-delegatedPrompts: Array<string>,
+delegatedPrompts: Array<string>, planningSessions: Array<string>,
 /**
  * Input was durably submitted, but no reliable settlement survived shutdown.
  */

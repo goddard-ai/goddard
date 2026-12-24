@@ -562,6 +562,19 @@ impl Waku {
             .collect();
         reader.events = state.chat_events
             .iter().enumerate().map(|(index, event)| (event.id, index)).collect();
+        let plans: HashMap<_, _> = state.deliverables.iter()
+            .filter_map(|file| Some((file.id, file.plan_id?)))
+            .collect();
+        reader.latest_plan_events.clear();
+        reader.revised_plan_events.clear();
+        for event in &state.chat_events {
+            if let waku_protocol::boss_chat::EventContent::Deliverable { deliverable_id } = event.content
+                && let Some(&plan) = plans.get(&deliverable_id)
+                && reader.latest_plan_events.insert(plan, event.id).is_some()
+            {
+                reader.revised_plan_events.insert(event.id);
+            }
+        }
         reader.deliverable_completions = state.chat_events.iter().filter_map(|event| {
             use waku_protocol::boss_chat::EventContent;
             let parent = event.parent_id?;
@@ -569,6 +582,7 @@ impl Waku {
             (matches!(event.content, EventContent::Outcome { .. })
                 && matches!(artifact.content, EventContent::Deliverable { .. })).then_some(parent)
         }).collect();
+        reader.replied = state.chat_prompts.iter().filter_map(|prompt| prompt.reply_to).collect();
         reader.prompts = state.chat_prompts
             .iter().enumerate().map(|(index, prompt)| (prompt.id, index)).collect();
         reader.active_outcomes = active_boss_chat_outcomes(state);
@@ -839,15 +853,6 @@ impl Waku {
         let mut positions: HashMap<_, _> = rows.iter().copied().enumerate()
             .filter_map(|(index, row)| Some((row_id(row)?, index)))
             .collect();
-        {
-            let mut sources = self.boss_ui.chat_reading.source_rows.borrow_mut();
-            sources.clear();
-            for appearance in state.chat_appearances.iter().filter(|row| row.repeated_context) {
-                if let Some(&index) = positions.get(&appearance.event_id) {
-                    sources.insert(appearance.event_id, rows[index]);
-                }
-            }
-        }
         let coordinators: HashSet<_> = state.chat_requests.iter().filter_map(|request| request.coordinator_session).collect();
         let coordinator_results: HashSet<_> = state.chat_events.iter()
             .filter(|event| event.task_id.is_some_and(|task| coordinators.contains(&task)))
@@ -2990,6 +2995,7 @@ pub(super) fn folded_transcript_rows_with_visibility(
             match message
                 .report_trigger
                 .as_ref()
+                .filter(|trigger| trigger.kind != crate::model::ReportTriggerKind::PlanFinalized)
                 .map(|trigger| trigger.boundary)
             {
                 Some(crate::model::ReportTriggerBoundary::Opening) => {
@@ -3709,7 +3715,8 @@ pub(super) fn boss_trigger_group(session: &AgentSession, anchor: Uuid) -> Vec<&M
             session.messages[*index]
                 .report_trigger
                 .as_ref()
-                .is_some_and(|trigger| seen.insert(trigger.event_id))
+                .is_some_and(|trigger| trigger.kind != crate::model::ReportTriggerKind::PlanFinalized
+                    && seen.insert(trigger.event_id))
         })
         .map(|index| &session.messages[index])
         .collect()

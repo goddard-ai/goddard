@@ -7125,7 +7125,7 @@ boss.avatar_style_mascots:
 boss.planning_label:
   en: Planning
 boss.plan_seed_opener:
-  en: This planning session is yours for the request above, and your role is product designer — think through the feature from the user's perspective. Explain your understanding of the request, then draft and revise the design doc at %{path} with `writeFile`. The doc covers the user experience, flows, states, edge cases, tradeoffs, open questions, and decisions with their rationale — implementation details like file paths, code structure, and migration steps are out of scope; the employees who implement it decide the technical how. While drafting you may summon employees for design research and audits, but never to build. When the design is ready for the user's approval, call `finalizePlan` — approval freezes the document and reports the design to the boss chat, which coordinates implementation from there. Approval is where your job ends.
+  en: This planning session is yours for the request above, and your role is product designer — think through the feature from the user's perspective. Explain your understanding of the request, then draft and revise the design doc at %{path} with `writeFile`. The doc covers the user experience, flows, states, edge cases, tradeoffs, open questions, and decisions with their rationale — implementation details like file paths, code structure, and migration steps are out of scope; the employees who implement it decide the technical how. While drafting you may summon employees for design research and audits, but never to build. When the design or a requested revision is ready for review, publish the plan once using `publishDeliverable` with its absolute stored path. The user approves in this planning session. Approval freezes the document and hands implementation to Boss. Approval is where your job ends.
 boss.plan_finalize_title:
   en: Finalize plan?
 boss.plan_finalize_detail:
@@ -8252,3 +8252,31 @@ boss.dismiss_reply:
 
 boss.chat_new_divider:
   en: New
+boss.chat_answer:
+  en: Answer
+boss.chat_blocker:
+  en: Needs you
+boss.chat_urgent:
+  en: Needs you · Urgent
+boss.chat_completed:
+  en: Completed
+boss.chat_file:
+  en: Deliverable
+boss.chat_plan:
+  en: Plan
+boss.chat_review:
+  en: Awaiting review
+boss.chat_approved:
+  en: Approved
+boss.chat_replied:
+  en: Replied
+boss.chat_resolved:
+  en: Resolved
+boss.chat_update:
+  en: Update
+boss.chat_permission:
+  en: Permission needed
+boss.chat_revised_plan:
+  en: Revised plan
+boss.chat_superseded:
+  en: Superseded · Open latest plan
