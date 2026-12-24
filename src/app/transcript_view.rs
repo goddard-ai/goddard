@@ -230,6 +230,7 @@ impl Waku {
         let started = self
             .session_hydrations
             .since(session_id)
+            .or_else(|| self.task_loading_reveal.filter(|(id, _)| *id == session_id).map(|(_, started)| started))
             .unwrap_or_else(Instant::now);
         if self.task_loading_reveal != Some((session_id, started)) {
             self.task_loading_reveal = Some((session_id, started));
@@ -301,11 +302,20 @@ impl Waku {
                 .child(self.render_loading_task_mark(session_id, &theme, cx))
                 .into_any_element();
         }
-        self.task_loading_reveal = None;
         self.begin_transcript_frame();
         self.prefetch_checkpoint_refs(cx);
         self.resolve_transcript_commit_refs(cx);
         self.index_boss_chat_rows();
+        if let Some(session_id) = self.prepare_boss_chat_landing(cx) {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(self.render_loading_task_mark(session_id, &Theme::current(cx), cx))
+                .into_any_element();
+        }
+        self.task_loading_reveal = None;
         self.sync_transcript_rows();
         self.load_boss_history_at_top(cx);
         // Use this frame's completed layout, including the first open and
