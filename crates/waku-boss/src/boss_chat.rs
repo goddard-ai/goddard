@@ -356,6 +356,38 @@ impl BossService {
         result.context("Boss Chat control result is unavailable")
     }
 
+    /// Returns None for work outside Boss Chat, or whether to publish the event.
+    pub fn record_chat_employee_failure(
+        &self,
+        employee_id: Uuid,
+        report_id: Uuid,
+        finished_at: Option<u64>,
+        text: String,
+    ) -> anyhow::Result<Option<bool>> {
+        let mut recorded = None;
+        self.update(|state| {
+            let Some(request) = state.chat_requests.iter()
+                .find(|request| request.employees.contains(&employee_id))
+            else {
+                return Ok(());
+            };
+            if request.status == RequestStatus::Cancelled {
+                recorded = Some(false);
+                return Ok(());
+            }
+            recorded = Some(record_employee_event(
+                state,
+                employee_id,
+                report_id,
+                finished_at.unwrap_or_default().saturating_mul(1000),
+                EventContent::Outcome { text },
+                None,
+            )?);
+            Ok(())
+        })?;
+        Ok(recorded)
+    }
+
     /// Returns whether the completion also needs a transcript message.
     pub fn record_chat_outcome(
         &self,

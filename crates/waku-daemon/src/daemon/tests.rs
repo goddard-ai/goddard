@@ -10511,11 +10511,45 @@ fn employee_purpose_admission_defaults_and_control_preserve_lifecycle() {
 #[cfg(unix)]
 #[test]
 fn a_summon_at_capacity_admits_a_durable_queued_ticket() {
+    assert_queued_summon_launch_failure(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn boss_chat_launch_failure_is_a_visible_outcome_without_a_supervisor_turn() {
+    assert_queued_summon_launch_failure(true);
+}
+
+#[cfg(unix)]
+fn assert_queued_summon_launch_failure(routed: bool) {
     use waku_protocol::boss::{AdmissionBlocker, BossResult, EmployeeLifecycle};
     let root = std::env::temp_dir().join(format!("summon-queued-{}", Uuid::new_v4()));
     let (backend, boss) = summon_test_backend(&root);
     set_model_policy(&backend, ProviderKind::Codex, "gpt-5.5", 1, 1);
     let (held_task, held) = hold_model_slot(&backend, ProviderKind::Codex, "gpt-5.5");
+
+    let request = routed.then(|| {
+        let id = {
+            let mut state = backend.task_state.lock();
+            let session = state.session_mut(boss).unwrap();
+            session.begin_turn("Run the queued job");
+            let id = session.messages.last().unwrap().id;
+            state.mark_session_dirty(boss);
+            backend.task_store.save(&mut state).unwrap();
+            id
+        };
+        backend.boss.record_live_chat_prompt(waku_protocol::boss_chat::Prompt {
+            id,
+            text: "Run the queued job".into(),
+            submitted_at: 1,
+            project_id: None,
+            reply_to: None,
+            reply_appearance: None,
+            routing: waku_protocol::boss_chat::Routing::Pending,
+        }, boss).unwrap();
+        backend.boss.bind_chat_coordinator(id, boss, None).unwrap();
+        id
+    });
 
     let result = backend
         .handle_boss_operation(
@@ -10538,6 +10572,10 @@ fn a_summon_at_capacity_admits_a_durable_queued_ticket() {
     else {
         panic!("expected a summoned result")
     };
+    if let Some(request) = request {
+        assert!(backend.boss.document().chat_requests.iter()
+            .any(|entry| entry.id == request && entry.employees.contains(&session_id)));
+    }
     assert_eq!(state, EmployeeLifecycle::Queued);
     let admission = admission.expect("queued results carry an admission");
     assert_eq!(admission.queue_position, Some(1));
@@ -10622,9 +10660,24 @@ fn a_summon_at_capacity_admits_a_durable_queued_ticket() {
             .is_some_and(|note| note.contains("Employee launch failed"))
     );
     let reports = supervisor_capture.prompts.lock();
-    assert_eq!(reports.len(), 1);
-    assert!(reports[0].contains("Employee launch failed"));
-    assert!(!reports[0].contains("has started working"));
+    if let Some(request) = request {
+        assert!(reports.is_empty());
+        let state = backend.boss.document();
+        let [event] = state.chat_events.as_slice() else { panic!("expected one failure outcome"); };
+        assert_eq!(event.request_id, request);
+        assert_eq!(event.task_id, Some(session_id));
+        assert!(matches!(&event.content, waku_protocol::boss_chat::EventContent::Outcome { text }
+            if text.contains("could not start") && text.contains("Employee launch failed")));
+        assert!(state.completion_reports.is_empty());
+        let mut tasks = backend.task_state.lock();
+        let transcript = tasks.session_mut(boss).unwrap();
+        backend.task_store.hydrate(transcript).unwrap();
+        assert_eq!(transcript.messages.iter().filter(|message| message.id == event.id).count(), 1);
+    } else {
+        assert_eq!(reports.len(), 1);
+        assert!(reports[0].contains("Employee launch failed"));
+        assert!(!reports[0].contains("has started working"));
+    }
     drop(reports);
     drop(backend);
     let _ = std::fs::remove_dir_all(root);
