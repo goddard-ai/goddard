@@ -26,7 +26,7 @@ impl RuntimeSubmissionCheck {
 
 impl ComposerSubmission {
     /// Give the provisional bubble and the admitted message the same identity.
-    fn transcript_preview(&mut self) -> Option<Message> {
+    pub(super) fn transcript_preview(&mut self) -> Option<Message> {
         if self.hidden {
             return None;
         }
@@ -8108,7 +8108,7 @@ impl Waku {
         .detach();
     }
 
-    fn show_employee_prompt_preview(
+    pub(super) fn show_employee_prompt_preview(
         &mut self,
         session_id: Uuid,
         preview: Message,
@@ -9089,7 +9089,7 @@ impl Waku {
         .detach();
     }
 
-    fn refresh_runtime_submission_indicator(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
+    pub(super) fn refresh_runtime_submission_indicator(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
         if self.transcript_session_id() == Some(session_id) {
             let previous_kinds = self.transcript_row_kinds.borrow().clone();
             if previous_kinds.len() == self.active_transcript_rows().item_count() {
@@ -9101,7 +9101,7 @@ impl Waku {
         cx.notify();
     }
 
-    fn recover_runtime_submissions(
+    pub(super) fn recover_runtime_submissions(
         &mut self,
         session_id: Uuid,
         project_id: Uuid,

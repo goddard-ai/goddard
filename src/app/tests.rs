@@ -14442,6 +14442,9 @@ mod live_employee_approvals {
             for text in prompts {
                 waku.submit_composer_submission(ComposerSubmission::plain(text.into()), cx);
             }
+            let rows = waku.selected_transcript_row_kinds();
+            assert_eq!(rows.iter().filter(|row| matches!(row, TranscriptRowKind::PendingPrompt(_))).count(), 2);
+            assert_eq!(rows.iter().filter(|row| **row == TranscriptRowKind::WorkingIndicator).count(), 1);
         });
         wait_for(vcx, &view, |_| {
             daemon.commands_for(Uuid::nil()).iter().filter(|command| matches!(
@@ -14455,10 +14458,109 @@ mod live_employee_approvals {
                 None
             }
         }).collect();
+        wait_for(vcx, &view, |waku| {
+            waku.selected_session().is_some_and(|session| {
+                routed.iter().all(|(id, _)| session.messages.iter().filter(|message| message.id == *id).count() == 1)
+            })
+        });
         assert_ne!(routed[0].0, routed[1].0);
         assert!(prompts.iter().all(|text| routed.iter().any(|(_, prompt)| prompt == text)));
         assert!(read_app(vcx, &view, |waku| waku.selected_session()
             .is_some_and(|session| session.is_busy() && session.queued_messages.len() == 2)));
+    }
+
+    #[gpui::test]
+    fn boss_chat_failed_send_recovers_the_prompt(cx: &mut gpui::TestAppContext) {
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        *daemon.response_hook.lock() = Some(Arc::new(|_, command| {
+            matches!(command, Command::Boss {
+                operation: waku_client::boss::BossOperation::SubmitChatPrompt { .. }
+            }).then(|| ResponseOutcome::Error {
+                error: anyhow::anyhow!("delivery failed").into(),
+            })
+        }));
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.submit_composer_submission(ComposerSubmission::plain("Keep this draft".into()), cx);
+            assert!(waku.transcript_prompt_is_sending(ids.boss));
+        });
+        wait_for(vcx, &view, |waku| !waku.transcript_prompt_is_sending(ids.boss));
+        update_app(vcx, &view, |waku, _, cx| {
+            assert_eq!(waku.composer.read(cx).content(cx), "Keep this draft");
+        });
+    }
+
+    #[gpui::test]
+    fn boss_chat_idle_transcript_receives_persisted_blocker_without_a_runtime(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use waku_protocol::boss_chat::{Event, EventContent};
+
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let mut chat = AgentSession::new(ids.project.id, ProviderKind::Codex);
+        chat.id = ids.boss;
+        chat.boss_managed = true;
+        chat.detail_loaded = true;
+        chat.push_message(MessageRole::System, "Boss session cleared.");
+        update_app(vcx, &view, |waku, _, _| {
+            *waku.state.session_mut(ids.boss).unwrap() = chat.clone();
+        });
+        chat.push_message(MessageRole::User, "Review the build.");
+        let request_id = chat.messages.last().unwrap().id;
+        chat.push_message(MessageRole::Assistant, "Choose a target.");
+        let id = chat.messages.last().unwrap().id;
+        *daemon.sessions.lock().iter_mut().find(|s| s.id == ids.boss).unwrap() = chat;
+        let blocker = Event {
+            id,
+            request_id,
+            created_at: 1,
+            project_id: Some(ids.project.id),
+            task_id: Some(ids.second),
+            outcome_id: None,
+            parent_id: None,
+            content: EventContent::Blocker { text: "Choose a target.".into(), urgent: true },
+        };
+        install_boss_chat_backlog(&daemon, &view, vcx, ids.first, vec![blocker]);
+        wait_for(vcx, &view, |waku| {
+            waku.selected_session().is_some_and(|chat| chat.messages.iter().any(|message| message.id == id))
+        });
+
+        // A coordinator can still be working after the send has returned.
+        // Clearing the timeline retains its receipt but retires its indicator.
+        {
+            use waku_protocol::boss_chat::{Appearance, Prompt, Routing};
+            let mut state = daemon.boss.lock();
+            state.chat_requests.last_mut().unwrap().coordinator_turns.insert(request_id, None);
+            state.chat_prompts.push(Prompt {
+                id: request_id,
+                submitted_at: 42_000,
+                text: "Review the build.".into(),
+                project_id: None,
+                reply_to: None,
+                reply_appearance: None,
+                routing: Routing::Routed { request_id },
+            });
+            state.chat_appearances.insert(0, Appearance {
+                id: request_id,
+                event_id: request_id,
+                group_id: request_id,
+                repeated_context: false,
+                priority_after: None,
+                priority_before: None,
+            });
+            state.revision += 1;
+        }
+        update_app(vcx, &view, |waku, _, cx| waku.refresh_boss_states(cx));
+        wait_for(vcx, &view, |waku| {
+            waku.boss_chat_working_since() == Some(42)
+                && waku.selected_transcript_row_kinds().contains(&TranscriptRowKind::WorkingIndicator)
+        });
+        {
+            let mut state = daemon.boss.lock();
+            state.chat_appearances.clear();
+            state.revision += 1;
+        }
+        update_app(vcx, &view, |waku, _, cx| waku.refresh_boss_states(cx));
+        wait_for(vcx, &view, |waku| waku.boss_chat_working_since().is_none());
     }
 
     #[gpui::test]

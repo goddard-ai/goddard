@@ -5548,6 +5548,7 @@ impl Waku {
         let target = target
             .into_iter()
             .chain(self.next_sidebar_older_tasks_boundary(now))
+            .chain(self.boss_chat_working_since().map(|_| now + 1))
             .min();
         if self.time_label_wake.get() == target {
             return;

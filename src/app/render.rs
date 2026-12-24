@@ -859,7 +859,10 @@ impl Render for Waku {
         self.schedule_time_label_wake(cx);
 
         let theme = Theme::current(cx);
-        let empty = should_render_empty_state(self.selected_session());
+        let empty = should_render_empty_state(self.selected_session())
+            && !self.selected_session().is_some_and(|session| {
+                self.boss_chat_key_for(session).is_some() && self.transcript_prompt_is_sending(session.id)
+            });
         let permission = self
             .big_picture
             .rush_session_id()

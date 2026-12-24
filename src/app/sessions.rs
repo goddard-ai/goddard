@@ -1780,6 +1780,9 @@ impl Waku {
             }
         }
         self.state.selected_session = Some(session_id);
+        if session_changed && self.boss_chat_key().is_some() {
+            self.refresh_boss_chat_transcript(cx);
+        }
         self.remember_transcript_visit(session_id);
         let detail_loaded = self
             .selected_session()

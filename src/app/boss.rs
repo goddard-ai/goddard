@@ -712,6 +712,8 @@ pub(super) struct BossChatReading {
 pub(super) struct BossUi {
     pub states: HashMap<DaemonKey, BossState>,
     pub(super) chat_reading: BossChatReading,
+    pub(super) chat_working_since: HashMap<DaemonKey, u64>,
+    deferred_chat_refresh: Option<Uuid>,
     pub(super) chat_viewport_sent: Option<(DaemonKey, waku_protocol::boss_chat::ChatViewport)>,
     pub(super) chat_viewport_in_flight: bool,
     pub(super) chat_retries_in_flight: HashSet<Uuid>,
@@ -964,6 +966,8 @@ impl Default for BossUi {
         Self {
             states: HashMap::new(),
             chat_reading: BossChatReading::default(),
+            chat_working_since: HashMap::new(),
+            deferred_chat_refresh: None,
             chat_viewport_sent: None,
             chat_viewport_in_flight: false,
             reply_drafts: HashMap::new(),
@@ -1690,6 +1694,30 @@ fn archived_employee_session(
         && employee_session(session, managed, boss_chat, experiment_enabled)
 }
 
+// Only turns still awaiting settlement on this timeline contribute to the
+// shared indicator. Clear retains request history for replay and deduplication.
+fn chat_working_since(state: &BossState) -> Option<u64> {
+    use waku_protocol::boss_chat::RequestStatus;
+
+    let pending: HashSet<_> = state.chat_requests.iter()
+        .filter(|request| matches!(request.status, RequestStatus::Active | RequestStatus::Blocked))
+        .flat_map(|request| request.coordinator_turns.iter().filter_map(|(id, result)| {
+            (result.is_none() && !request.unconfirmed_turns.contains(id)).then_some(*id)
+        }))
+        .collect();
+    if pending.is_empty() {
+        return None;
+    }
+    let visible: HashSet<_> = state.chat_appearances.iter()
+        .filter(|row| !row.repeated_context && pending.contains(&row.event_id))
+        .map(|row| row.event_id)
+        .collect();
+    state.chat_prompts.iter()
+        .filter(|prompt| visible.contains(&prompt.id))
+        .map(|prompt| prompt.submitted_at / 1000)
+        .min()
+}
+
 fn is_boss_chat_surface(
     state: &BossState,
     session_id: Uuid,
@@ -1868,6 +1896,66 @@ fn viewed_plan_just_finalized(
 }
 
 impl Waku {
+    // Coordinators publish into the idle Boss session. Its catalog row does
+    // not carry the transcript and it may have no runtime to stream deltas.
+    pub(super) fn refresh_boss_chat_transcript(&mut self, cx: &mut Context<Self>) {
+        self.boss_ui.deferred_chat_refresh = None;
+        let Some(key) = self.boss_chat_key() else { return };
+        let Some(state) = self.boss_ui.states.get(&key) else { return };
+        let Some(chat) = self.selected_session().filter(|chat| state.session_id == Some(chat.id)) else {
+            return;
+        };
+        let id = chat.id;
+        // A newer publish can overtake an earlier page or detail read.
+        // Coalesce those notifications and check again after the read lands.
+        let window = self.transcript_views.get(&id);
+        if self.session_hydrations.contains(id) || window.is_some_and(|view| view.loading_after) {
+            self.boss_ui.deferred_chat_refresh = Some(id);
+            return;
+        }
+        if !chat.detail_loaded || window.is_some_and(|view| view.has_more_after) {
+            return;
+        }
+        let visible: HashSet<_> = state.chat_appearances.iter()
+            .filter(|row| !row.repeated_context)
+            .map(|row| row.event_id)
+            .collect();
+        let prompt = state.chat_prompts.iter().rev().find(|p| visible.contains(&p.id));
+        // Coordinator responses are rendered directly from BossState.
+        let coordinators: HashSet<_> = state.chat_requests.iter()
+            .filter_map(|request| request.coordinator_session)
+            .collect();
+        let event = state.chat_events.iter().rev().find(|event| {
+            visible.contains(&event.id)
+                && !event.task_id.is_some_and(|task| coordinators.contains(&task))
+                && !matches!(event.content, waku_protocol::boss_chat::EventContent::Deliverable { .. })
+        });
+        // A cold window can exclude older unread messages. Leave those to
+        // the backward paging path that restores the reader's position.
+        let page_start = window
+            .filter(|view| view.has_more_before)
+            .and_then(|_| chat.messages.first())
+            .map_or(0, |message| message.created_at);
+        let targets = [
+            prompt.map(|prompt| (prompt.id, prompt.submitted_at)),
+            event.map(|event| (event.id, event.created_at)),
+        ];
+        let missing = targets.into_iter().flatten().any(|(target, at)| {
+            at / 1000 >= page_start
+                && !chat.messages.iter().rev().any(|message| message.id == target)
+                && !self.pending_transcript_prompts(id).any(|preview| preview.id == target)
+        });
+        if !missing {
+            return;
+        }
+        if window.is_some_and(|view| view.seq_hi > 0) {
+            self.extend_window_after_provider_refresh(id, cx);
+        } else {
+            self.stale_task_details.insert(id);
+            self.ensure_session_loaded(id, cx);
+        }
+    }
+
     pub(super) fn drain_boss_events(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
         let mut finalized_plan_host = None;
@@ -1972,6 +2060,10 @@ impl Waku {
                 self.boss_ui.reply_drafts.remove(&key);
             }
             self.sidebar_intents.observe_boss(key, &mut state);
+            self.boss_ui.chat_working_since.remove(&key);
+            if let Some(started) = chat_working_since(&state) {
+                self.boss_ui.chat_working_since.insert(key, started);
+            }
             self.boss_ui.states.insert(key, state);
             if let Some((from, to)) = rotated_session {
                 self.migrate_boss_annotations(key, from, to, cx);
@@ -2183,6 +2275,12 @@ impl Waku {
         }
         self.reconcile_boss_chat_refresh(cx);
         self.pump_boss_avatars(cx);
+        if changed || self.boss_ui.deferred_chat_refresh.is_some_and(|id| {
+            !self.session_hydrations.contains(id)
+                && !self.transcript_views.get(&id).is_some_and(|view| view.loading_after)
+        }) {
+            self.refresh_boss_chat_transcript(cx);
+        }
         if changed {
             self.sync_boss_tasks_panel(cx);
         }
@@ -3195,6 +3293,7 @@ impl Waku {
                             this.show_toast(tr!("boss.base_choice_saved"));
                         }
                         if matches!(reply, BossReply::Clear) {
+                            this.boss_ui.chat_working_since.remove(&key);
                             this.boss_ui.chat_retry.remove(&key);
                             this.show_success_toast(tr!("boss.cleared"));
                             // The Session arm above already landed the swap;
@@ -4055,7 +4154,7 @@ impl Waku {
         &mut self,
         key: DaemonKey,
         session: Uuid,
-        submission: ComposerSubmission,
+        mut submission: ComposerSubmission,
         cx: &mut Context<Self>,
     ) {
         use waku_protocol::boss_chat::{Prompt, Routing};
@@ -4069,6 +4168,13 @@ impl Waku {
             (text == &submission.prompt && *target == submission.boss_reply).then_some(*id)
         }).unwrap_or_else(Uuid::new_v4);
         self.boss_ui.chat_retry.remove(&key);
+        submission.queued_id = Some(id);
+        if let Some(preview) = submission.transcript_preview() {
+            self.show_employee_prompt_preview(session, preview, cx);
+            if self.transcript_session_id() == Some(session) && submission.boss_reply.is_none() {
+                self.scroll_transcript_to_bottom(cx);
+            }
+        }
         let prompt = Prompt {
             id,
             text: submission.prompt.clone(),
@@ -4094,6 +4200,11 @@ impl Waku {
                 client.request(Uuid::nil(), Uuid::nil(), waku_client::Command::Boss { operation })
             }).await;
             let _ = this.update(cx, |this, cx| {
+                let preview = this.take_employee_prompt_preview(session, id);
+                let recorded = matches!(
+                    &result,
+                    Ok(waku_client::ResponsePayload::Boss { result: BossResult::ChatRouting { .. } })
+                );
                 let failure = match result {
                     Ok(waku_client::ResponsePayload::Boss { result: BossResult::ChatRouting { routing } }) => match routing {
                         Routing::Retry { message } => Some((message, true)),
@@ -4103,11 +4214,21 @@ impl Waku {
                     Ok(_) => Some((tr!("boss.unreachable").to_string(), true)),
                     Err(error) => Some((error.to_string(), true)),
                 };
+                // The visible chat can be idle while a separate coordinator runs.
+                // Keep the acknowledged prompt visible until its stored copy arrives.
+                if recorded
+                    && let Some(preview) = preview
+                    && let Some(chat) = this.state.session_mut(session)
+                    && !chat.messages.iter().any(|message| message.id == id)
+                {
+                    chat.messages.push(preview);
+                }
+                this.refresh_runtime_submission_indicator(session, cx);
                 if let Some((message, retry)) = failure {
-                    if retry {
+                    if retry && this.boss_ui.states.get(&key).is_some_and(|state| state.session_id == Some(session)) {
                         this.boss_ui.chat_retry.insert(key, (id, submission.prompt.clone(), submission.boss_reply));
-                        if this.state.selected_session == Some(session) && this.composer.read(cx).content(cx).trim().is_empty() {
-                            this.restore_composer_submission(session, submission, cx);
+                        if let Some(chat) = this.state.sessions.iter().find(|chat| chat.id == session) {
+                            this.recover_runtime_submissions(session, chat.project_id, VecDeque::from([submission]), cx);
                         }
                     }
                     this.show_toast(message);
