@@ -237,6 +237,7 @@ fn boss_state_fixture(identity_seed: u8, employees: Vec<waku_protocol::boss::Bos
         chat_requests: Vec::new(),
         chat_events: Vec::new(),
         chat_appearances: Vec::new(),
+        chat_read_position: None,
         counsel: Default::default(),
         require_verified_employees: true,
         employee_prompt_controls: Default::default(),

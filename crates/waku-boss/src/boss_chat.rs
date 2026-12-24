@@ -772,7 +772,14 @@ fn insert_event(
             .any(|prompt| prompt.id == event.id),
         "Boss Chat event ID already used"
     );
-    place_event(state, &event, viewport);
+    let priority = place_event(state, &event, viewport);
+    if !priority
+        && viewport.is_none()
+        && let Some(position) = &mut state.chat_read_position
+        && position.first_unread.is_none()
+    {
+        position.first_unread = Some(event.id);
+    }
     state.chat_events.push(event);
     Ok(())
 }
@@ -784,6 +791,7 @@ fn original_appearance(event_id: Uuid) -> Appearance {
         group_id: event_id,
         repeated_context: false,
         priority_after: None,
+        priority_before: None,
     }
 }
 
@@ -799,7 +807,8 @@ fn place_event(
     state: &mut waku_protocol::boss::BossState,
     event: &Event,
     viewport: Option<ChatViewport>,
-) {
+) -> bool {
+    let saved = viewport.is_none().then_some(state.chat_read_position).flatten();
     let rows = &mut state.chat_appearances;
     let visible = viewport.and_then(|viewport| {
         let first = rows.iter().position(|row| row.id == viewport.first)?;
@@ -814,21 +823,36 @@ fn place_event(
         None
     };
     let question_row = question.and_then(|prompt| rows.iter().position(|row| row.id == prompt.id));
-    let late =
-        matches!((question_row, visible), (Some(question), Some((first, _))) if question < first);
+    let unread_boundary = saved.and_then(|position| {
+        let unread = position.first_unread?;
+        rows.iter().position(|row| row.group_id == unread)
+    });
+    let attention_boundary = visible.map(|(first, _)| first).or(unread_boundary)
+        .or_else(|| saved.map(|_| rows.len()));
+    let late = matches!((question_row, attention_boundary), (Some(question), Some(first)) if question < first);
     let urgent = matches!(event.content, EventContent::Blocker { urgent: true, .. });
     let mut appearance = original_appearance(event.id);
 
-    if let Some((_, last)) = visible.filter(|_| late || urgent) {
-        let boundary = group_end(rows, last);
-        let anchor = rows[boundary - 1].id;
-        // Keep priority arrivals at this boundary in arrival order.
-        let position = boundary
-            + rows[boundary..]
-                .iter()
-                .take_while(|row| row.priority_after == Some(anchor))
-                .count();
-        appearance.priority_after = Some(anchor);
+    let priority = if late || urgent {
+        if let Some((_, last)) = visible {
+            let boundary = group_end(rows, last);
+            let anchor = rows[boundary - 1].id;
+            appearance.priority_after = Some(anchor);
+            Some(boundary + rows[boundary..].iter()
+                .take_while(|row| row.priority_after == Some(anchor)).count())
+        } else if let Some(boundary) = unread_boundary {
+            appearance.priority_before = Some(rows[boundary].id);
+            Some(boundary)
+        } else {
+            saved.map(|_| {
+                appearance.priority_after = rows.last().map(|row| row.id);
+                rows.len()
+            })
+        }
+    } else {
+        None
+    };
+    if let Some(position) = priority {
         let mut group = Vec::new();
         if let Some(question) = question {
             for event_id in question.reply_to.into_iter().chain([question.id]) {
@@ -837,7 +861,8 @@ fn place_event(
                     event_id,
                     group_id: event.id,
                     repeated_context: true,
-                    priority_after: Some(anchor),
+                    priority_after: appearance.priority_after,
+                    priority_before: appearance.priority_before,
                 });
             }
         }
@@ -848,10 +873,12 @@ fn place_event(
         let position = group_end(rows, question);
         appearance.group_id = rows[question].group_id;
         appearance.priority_after = rows[question].priority_after;
+        appearance.priority_before = rows[question].priority_before;
         rows.insert(position, appearance);
     } else {
         rows.push(appearance);
     }
+    priority.is_some()
 }
 
 #[cfg(test)]
@@ -1068,6 +1095,7 @@ mod tests {
                     viewport: Some(ChatViewport {
                         first: visible,
                         last: visible,
+                        read_position: None,
                     }),
                 },
             )
@@ -1188,6 +1216,60 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn boss_chat_places_closed_priority_results_at_the_saved_unread_boundary() {
+        let request_id = Uuid::new_v4();
+        let root = std::env::temp_dir().join(format!("boss-chat-closed-{request_id}"));
+        let database = root.join("boss.sqlite");
+        let service = BossService::open_database(root.clone(), database.clone()).unwrap();
+        service.register_chat_prompt(Prompt {
+            id: request_id,
+            text: "What happened?".into(),
+            submitted_at: 1,
+            project_id: None,
+            reply_to: None,
+            reply_appearance: None,
+            routing: Routing::Pending,
+        }).unwrap();
+        let event = |parent_id, content| Event {
+            id: Uuid::new_v4(),
+            request_id,
+            parent_id,
+            created_at: 2,
+            project_id: None,
+            task_id: None,
+            outcome_id: None,
+            content,
+        };
+        let backlog = event(None, EventContent::Outcome { text: "Other work settled".into() });
+        service.record_chat_event(backlog.clone()).unwrap();
+        service.handle(None, waku_protocol::boss::BossOperation::ChatViewport {
+            viewport: Some(ChatViewport {
+                first: request_id,
+                last: request_id,
+                read_position: Some(waku_protocol::boss_chat::ChatReadPosition {
+                    first_unread: Some(backlog.id),
+                }),
+            }),
+        }).unwrap();
+        drop(service);
+
+        let service = BossService::open_database(root.clone(), database).unwrap();
+        let answer = event(Some(request_id), EventContent::Answer { text: "Done".into() });
+        let blocker = event(None, EventContent::Blocker {
+            text: "Choose a branch".into(), urgent: true,
+        });
+        service.record_chat_event(answer.clone()).unwrap();
+        service.record_chat_event(blocker.clone()).unwrap();
+        let rows = service.document().chat_appearances;
+        assert_eq!(rows.iter().map(|row| row.event_id).collect::<Vec<_>>(),
+            [request_id, request_id, answer.id, blocker.id, backlog.id]);
+        assert!(rows[1].repeated_context);
+        assert!(rows[1..4].iter().all(|row| row.priority_before == Some(backlog.id)));
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn boss_chat_places_late_answers_ahead_without_duplicate_events() {
         let root = std::env::temp_dir().join(format!("boss-chat-placement-{}", Uuid::new_v4()));
         let service = BossService::open_database(root.clone(), root.join("boss.sqlite")).unwrap();
@@ -1211,7 +1293,7 @@ mod tests {
         let last = submit(None);
         let next = submit(None);
         let question = submit(Some((parent, parent)));
-        let viewport = Some(ChatViewport { first, last });
+        let viewport = Some(ChatViewport { first, last, read_position: None });
         let event = |parent_id, content| Event {
             id: Uuid::new_v4(),
             request_id: parent,

@@ -4803,6 +4803,15 @@ impl BossService {
             BossOperation::ChatViewport { viewport } => {
                 anyhow::ensure!(caller.is_none(), "only a human client can set the Boss Chat viewport");
                 *self.chat_viewport.lock() = viewport;
+                if let Some(position) = viewport.and_then(|viewport| viewport.read_position) {
+                    let changed = self.state.lock().chat_read_position != Some(position);
+                    if changed {
+                        self.update(|state| {
+                            state.chat_read_position = Some(position);
+                            Ok(())
+                        })?;
+                    }
+                }
                 Ok(BossResult::Saved)
             }
             BossOperation::Duo { .. }
@@ -8385,6 +8394,7 @@ fn fresh_state() -> BossState {
         chat_requests: Vec::new(),
         chat_events: Vec::new(),
         chat_appearances: Vec::new(),
+        chat_read_position: None,
         require_verified_employees: true,
         employee_prompt_controls: Default::default(),
         identity: BossIdentity {
@@ -8428,6 +8438,7 @@ fn disabled_state() -> BossState {
         chat_requests: Vec::new(),
         chat_events: Vec::new(),
         chat_appearances: Vec::new(),
+        chat_read_position: None,
         require_verified_employees: true,
         employee_prompt_controls: Default::default(),
         identity: BossIdentity {

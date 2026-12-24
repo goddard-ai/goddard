@@ -3,4 +3,4 @@
 /**
  * A transcript row. Repeated context shares the original event identity.
  */
-export type BossChatAppearance = { id: string, eventId: string, groupId: string, repeatedContext: boolean, priorityAfter: string | null, };
+export type BossChatAppearance = { id: string, eventId: string, groupId: string, repeatedContext: boolean, priorityAfter: string | null, priorityBefore?: string, };
