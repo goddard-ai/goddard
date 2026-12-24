@@ -353,6 +353,22 @@ impl WakuBackend {
         } else {
             self.integrations.launch_mcp_servers(provider)
         };
+        if employee_snapshot.as_ref().is_some_and(|employee| {
+            employee.work_goal == waku_protocol::boss::EmployeeGoal::Assistant
+        }) && let Some(agent) = &options.agent
+        {
+            options.mcp_servers.retain(|server| match server {
+                driver::McpServerSpec::Stdio { name, .. } | driver::McpServerSpec::Http { name, .. } => {
+                    name != "goddard_workspace"
+                }
+            });
+            options.mcp_servers.push(driver::McpServerSpec::Stdio {
+                name: "goddard_workspace".into(),
+                command: agent.cli_path.clone(),
+                args: vec!["__workspace-mcp".into()],
+                env: Default::default(),
+            });
+        }
         options.http_mcp_capability_recorder = if crate::integrations::deliver::uses_acp(provider) {
             let integrations = self.integrations.clone();
             Some(Arc::new(move |supported| {
