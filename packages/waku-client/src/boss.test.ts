@@ -82,6 +82,7 @@ function bossState(overrides: Partial<BossState> = {}): BossState {
     chatPrompts: [],
     chatRequests: [],
     chatEvents: [],
+    chatAppearances: [],
     counsel: {
       sessionId: null,
       recommendations: [],

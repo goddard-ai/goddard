@@ -2,7 +2,9 @@
 
 use anyhow::{Context, ensure};
 use uuid::Uuid;
-use waku_protocol::boss_chat::{Event, Prompt, Request, RequestStatus, Routing};
+use waku_protocol::boss_chat::{
+    Appearance, Event, EventContent, Prompt, Request, RequestStatus, Routing,
+};
 
 use crate::BossService;
 
@@ -25,6 +27,25 @@ impl BossService {
                 "new prompt must be pending"
             );
             ensure!(!prompt.text.trim().is_empty(), "prompt cannot be empty");
+            ensure!(
+                !state.chat_events.iter().any(|event| event.id == prompt.id),
+                "Boss Chat event ID already used"
+            );
+            let mut row = original_appearance(prompt.id);
+            let position = match (prompt.reply_to, prompt.reply_appearance) {
+                (Some(event), Some(appearance)) => {
+                    let target = state
+                        .chat_appearances
+                        .iter()
+                        .position(|row| row.id == appearance && row.event_id == event)
+                        .context("unknown reply appearance")?;
+                    row.priority_after = state.chat_appearances[target].priority_after;
+                    target + 1
+                }
+                (None, None) => state.chat_appearances.len(),
+                _ => anyhow::bail!("reply requires both event and appearance"),
+            };
+            state.chat_appearances.insert(position, row);
             state.chat_requests.push(Request {
                 id: prompt.id,
                 project_id: prompt.project_id,
@@ -116,6 +137,14 @@ impl BossService {
     }
 
     pub fn record_chat_event(&self, event: Event) -> anyhow::Result<()> {
+        self.record_chat_event_at(event, None)
+    }
+
+    pub fn record_chat_event_at(
+        &self,
+        event: Event,
+        viewport: Option<ChatViewport>,
+    ) -> anyhow::Result<()> {
         self.update(|state| {
             if let Some(existing) = state.chat_events.iter().find(|row| row.id == event.id) {
                 ensure!(existing == &event, "Boss Chat event ID already used");
@@ -135,9 +164,101 @@ impl BossService {
                     "unknown parent event"
                 );
             }
+            ensure!(
+                !state
+                    .chat_prompts
+                    .iter()
+                    .any(|prompt| prompt.id == event.id),
+                "Boss Chat event ID already used"
+            );
+            place_event(state, &event, viewport);
             state.chat_events.push(event);
             Ok(())
         })
+    }
+}
+
+/// IDs of the first and last rows at least partially visible to the reader.
+#[derive(Clone, Copy, Debug)]
+pub struct ChatViewport {
+    pub first: Uuid,
+    pub last: Uuid,
+}
+
+fn original_appearance(event_id: Uuid) -> Appearance {
+    Appearance {
+        id: event_id,
+        event_id,
+        group_id: event_id,
+        repeated_context: false,
+        priority_after: None,
+    }
+}
+
+fn group_end(rows: &[Appearance], index: usize) -> usize {
+    let group = rows[index].group_id;
+    // Explicit replies may be interleaved with an existing context group.
+    rows.iter()
+        .rposition(|row| row.group_id == group)
+        .map_or(index + 1, |last| last + 1)
+}
+
+fn place_event(
+    state: &mut waku_protocol::boss::BossState,
+    event: &Event,
+    viewport: Option<ChatViewport>,
+) {
+    let rows = &mut state.chat_appearances;
+    let visible = viewport.and_then(|viewport| {
+        let first = rows.iter().position(|row| row.id == viewport.first)?;
+        let last = rows.iter().position(|row| row.id == viewport.last)?;
+        (first <= last).then_some((first, last))
+    });
+    let question = if matches!(event.content, EventContent::Answer { .. }) {
+        event
+            .parent_id
+            .and_then(|id| state.chat_prompts.iter().find(|prompt| prompt.id == id))
+    } else {
+        None
+    };
+    let question_row = question.and_then(|prompt| rows.iter().position(|row| row.id == prompt.id));
+    let late =
+        matches!((question_row, visible), (Some(question), Some((first, _))) if question < first);
+    let urgent = matches!(event.content, EventContent::Blocker { urgent: true, .. });
+    let mut appearance = original_appearance(event.id);
+
+    if let Some((_, last)) = visible.filter(|_| late || urgent) {
+        let boundary = group_end(rows, last);
+        let anchor = rows[boundary - 1].id;
+        // Keep priority arrivals at this boundary in arrival order.
+        let position = boundary
+            + rows[boundary..]
+                .iter()
+                .take_while(|row| row.priority_after == Some(anchor))
+                .count();
+        appearance.priority_after = Some(anchor);
+        let mut group = Vec::new();
+        if let Some(question) = question {
+            for event_id in question.reply_to.into_iter().chain([question.id]) {
+                group.push(Appearance {
+                    id: Uuid::new_v4(),
+                    event_id,
+                    group_id: event.id,
+                    repeated_context: true,
+                    priority_after: Some(anchor),
+                });
+            }
+        }
+        group.push(appearance);
+        rows.splice(position..position, group);
+    } else if let Some(question) = question_row {
+        // Keep earlier answers to this question together.
+        let position = group_end(rows, question);
+        appearance.group_id = rows[question].group_id;
+        appearance.priority_after = rows[question].priority_after;
+        rows.insert(position, appearance);
+    } else {
+        rows.push(appearance);
     }
 }
 
@@ -210,6 +331,87 @@ mod tests {
         assert_eq!(state.chat_requests[0].status, RequestStatus::Cancelled);
         assert_eq!(state.chat_events, vec![event]);
         drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn boss_chat_places_late_answers_ahead_without_duplicate_events() {
+        let root = std::env::temp_dir().join(format!("boss-chat-placement-{}", Uuid::new_v4()));
+        let service = BossService::open_database(root.clone(), root.join("boss.sqlite")).unwrap();
+        let submit = |reply_to: Option<(Uuid, Uuid)>| {
+            let id = Uuid::new_v4();
+            service
+                .register_chat_prompt(Prompt {
+                    id,
+                    text: "What happened?".into(),
+                    submitted_at: 1,
+                    project_id: None,
+                    reply_to: reply_to.map(|pair| pair.0),
+                    reply_appearance: reply_to.map(|pair| pair.1),
+                    routing: Routing::Pending,
+                })
+                .unwrap();
+            id
+        };
+        let parent = submit(None);
+        let first = submit(None);
+        let last = submit(None);
+        let next = submit(None);
+        let question = submit(Some((parent, parent)));
+        let viewport = Some(ChatViewport { first, last });
+        let event = |parent_id, content| Event {
+            id: Uuid::new_v4(),
+            request_id: parent,
+            parent_id,
+            created_at: 2,
+            project_id: None,
+            task_id: None,
+            outcome_id: None,
+            content,
+        };
+        let answer = event(
+            Some(question),
+            EventContent::Answer {
+                text: "Done".into(),
+            },
+        );
+        let blocker = event(
+            None,
+            EventContent::Blocker {
+                text: "Choose a branch".into(),
+                urgent: true,
+            },
+        );
+        service
+            .record_chat_event_at(answer.clone(), viewport)
+            .unwrap();
+        service
+            .record_chat_event_at(blocker.clone(), viewport)
+            .unwrap();
+        service
+            .record_chat_event_at(answer.clone(), viewport)
+            .unwrap();
+
+        let state = service.document();
+        let repeated_parent = state.chat_appearances[4].id;
+        assert!(state.chat_appearances[4].repeated_context);
+        assert_ne!(repeated_parent, parent);
+        let reply = submit(Some((parent, repeated_parent)));
+        drop(service);
+        let reopened = BossService::open_database(root.clone(), root.join("boss.sqlite")).unwrap();
+        let state = reopened.document();
+        let order: Vec<_> = state
+            .chat_appearances
+            .iter()
+            .map(|row| row.event_id)
+            .collect();
+        assert_eq!(
+            order,
+            [
+                parent, question, first, last, parent, reply, question, answer.id, blocker.id, next
+            ]
+        );
+        assert_eq!(state.chat_events, [answer, blocker]);
+        drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

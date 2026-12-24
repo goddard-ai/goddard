@@ -8215,6 +8215,7 @@ fn fresh_state() -> BossState {
         chat_prompts: Vec::new(),
         chat_requests: Vec::new(),
         chat_events: Vec::new(),
+        chat_appearances: Vec::new(),
         require_verified_employees: true,
         employee_prompt_controls: Default::default(),
         identity: BossIdentity {
@@ -8257,6 +8258,7 @@ fn disabled_state() -> BossState {
         chat_prompts: Vec::new(),
         chat_requests: Vec::new(),
         chat_events: Vec::new(),
+        chat_appearances: Vec::new(),
         require_verified_employees: true,
         employee_prompt_controls: Default::default(),
         identity: BossIdentity {
