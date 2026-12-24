@@ -3104,7 +3104,13 @@ impl RequestDispatcher {
             RequestPoolKind::ResourceCleanup
         } else if is_long_control_wait(&request.command) {
             RequestPoolKind::LongControl
-        } else if matches!(&request.command, Command::Evaluate { .. }) {
+        } else if matches!(
+            &request.command,
+            Command::Evaluate { .. }
+                | Command::Boss {
+                    operation: waku_protocol::boss::BossOperation::RouteChatPrompt { .. }
+                }
+        ) {
             RequestPoolKind::Evaluation
         } else if is_subprocess_heavy(&request.command) {
             RequestPoolKind::Heavy
@@ -4391,6 +4397,7 @@ fn is_subprocess_heavy(command: &Command) -> bool {
             | Command::EmployeeComposerPrompt { .. }
             | Command::Boss {
                 operation: waku_protocol::boss::BossOperation::Duo { .. }
+                    | waku_protocol::boss::BossOperation::SubmitChatPrompt { .. }
                     | waku_protocol::boss::BossOperation::Summon { .. }
                     | waku_protocol::boss::BossOperation::TaskHandoffs
                     | waku_protocol::boss::BossOperation::Counsel { .. }
