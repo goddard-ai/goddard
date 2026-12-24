@@ -284,8 +284,8 @@ impl WakuBackend {
     }
 
     /// The last daemon-owned boundary every Boss provider handle crosses.
-    /// Sessions the journal names get the ownership fence; other Boss
-    /// principals keep the observation-only test wrapper.
+    /// Boss principals and generations named in the journal get the ownership
+    /// fence. Other sessions keep the observation-only test wrapper.
     pub(super) fn boss_driver_boundary(
         &self,
         session_id: Uuid,
@@ -1769,6 +1769,11 @@ struct BossOwnershipDriver {
 
 impl BossOwnershipDriver {
     fn hold_prompt(&self, prompt: &str) {
+        // Request-scoped coordinators recover through their own receipts.
+        // A denied request must never enter the primary rotation's intake.
+        if self.boss.chat_coordinator_status(self.session_id).is_some() {
+            return;
+        }
         let result = (|| -> anyhow::Result<()> {
             use waku_boss::coordinator_contract::{CoordinatorBinding, CoordinatorPackage};
             use waku_boss::rotation_continuity::{ContinuityPackage, ContinuityScope};
@@ -1901,12 +1906,12 @@ impl BossOwnershipDriver {
         })
     }
 
-    /// `true` for the pointed Boss chat or a registered planning session
-    /// while unarchived and outside an unresolved ownership transition.
-    /// A staged successor answers `false` until the pointer publishes it —
-    /// no authority exists before ownership commits.
+    /// Current Boss principals can submit while unarchived and outside an
+    /// unresolved ownership transition. A staged rotation successor acquires
+    /// authority only when the pointer publishes it. A request coordinator
+    /// acquires authority from its active or blocked request.
     fn admit(&self, boundary: &str) -> bool {
-        let active = self.boss.is_boss(self.session_id);
+        let active = self.boss.is_boss_principal(self.session_id);
         let archived = self
             .task_state
             .lock()
@@ -1917,7 +1922,7 @@ impl BossOwnershipDriver {
         // Ordinary chat retains durable ownership/continuity fencing without
         // claiming the strict provider-budget guarantee used for replacement.
         let incident = super::prompt_delivery::boss_incident_fenced(&self.boss, self.session_id);
-        let allowed = (active || self.boss.is_planning(self.session_id)) && !archived && !incident;
+        let allowed = active && !archived && !incident;
         if !allowed {
             eprintln!(
                 "Boss driver fence denied {boundary} for session {} (active={active} archived={archived} incident={incident})",
