@@ -537,14 +537,21 @@ impl Waku {
         };
         let reading_changed = opening || moved || reader.revision != Some(revision);
         let old_marker = reader.marker;
-        if !reading_changed && reader.desired == old_marker {
+        if !reading_changed && reader.desired == old_marker && reader.opening_landing.is_none() {
             self.boss_ui.chat_reading.top = top;
             self.send_boss_chat_viewport(visible.map(|viewport| (key, viewport)), cx);
             return;
         }
         let rows = self.transcript_row_kinds.borrow();
         let incoming: HashSet<_> = if reading_changed {
-            state.chat_events.iter().map(|event| event.id).collect()
+            let artifacts: HashSet<_> = state.deliverables.iter().map(|artifact| artifact.id).collect();
+            state.chat_events.iter().filter_map(|event| {
+                use waku_protocol::boss_chat::EventContent;
+                match event.content {
+                    EventContent::Deliverable { deliverable_id } if !artifacts.contains(&deliverable_id) => None,
+                    _ => Some(event.id),
+                }
+            }).collect()
         } else {
             HashSet::new()
         };
@@ -572,7 +579,17 @@ impl Waku {
         let locate = |id| rows.iter().position(|row| {
             self.boss_transcript_event_id(session, *row, state) == Some(id)
         });
-        let desired_index = desired.and_then(locate);
+        let search_landing = self.transcript_landing.as_ref().is_some_and(|(_, landing)| {
+            matches!(landing, TranscriptLanding::MatchReveal(_))
+        });
+        let opening_landing = if search_landing || moved || self.transcript_scrollbar.is_grabbed() {
+            None
+        } else if opening || reader.opening_landing.is_some() {
+            desired
+        } else {
+            None
+        };
+        let landing_index = opening_landing.and_then(locate);
         let marker_index = old_marker.and_then(|id| {
             rows.iter().position(|row| *row == TranscriptRowKind::BossUnreadDivider(id))
         });
@@ -596,7 +613,7 @@ impl Waku {
         let update_marker = opening
             || (desired != old_marker
                 && offscreen(marker_index, false)
-                && offscreen(desired_index, true));
+                && offscreen(desired.and_then(locate), true));
         let previous_rows = (update_marker && old_marker != desired).then(|| rows.clone());
         let anchor = rows.get(logical.item_ix).copied();
         drop(rows);
@@ -606,6 +623,7 @@ impl Waku {
         self.boss_ui.chat_reading.top = top;
         self.boss_ui.chat_reading.wheel = wheel;
         self.boss_ui.chat_reading.desired = desired;
+        self.boss_ui.chat_reading.opening_landing = opening_landing;
         let mut changed = false;
         for event in crossed {
             changed |= self.state.boss_chat_seen_events.insert(event);
@@ -616,18 +634,8 @@ impl Waku {
         if let Some(previous_rows) = previous_rows {
             self.boss_ui.chat_reading.marker = desired;
             self.splice_transcript_rows_after_visibility_change(&previous_rows);
-            if opening
-                && !self.transcript_landing.as_ref().is_some_and(|(_, landing)| {
-                    matches!(landing, TranscriptLanding::MatchReveal(_))
-                })
-                && let Some(index) = desired_index
-            {
-                self.pin_transcript_for_disclosure();
-                self.active_transcript_rows().scroll_to(ListOffset {
-                    item_ix: index.saturating_sub(1),
-                    offset_in_item: Pixels::ZERO,
-                });
-            } else if let Some(anchor) = anchor
+            if landing_index.is_none()
+                && let Some(anchor) = anchor
                 && let Some(index) = self.transcript_row_kinds.borrow().iter().position(|row| *row == anchor)
             {
                 self.active_transcript_rows().scroll_to(ListOffset {
@@ -636,6 +644,53 @@ impl Waku {
                 });
             }
             cx.notify();
+        }
+        if let Some(target) = opening_landing {
+            if let Some(index) = landing_index {
+                let divider = self.transcript_row_kinds.borrow().iter().position(|row| {
+                    *row == TranscriptRowKind::BossUnreadDivider(target)
+                });
+                self.boss_ui.chat_reading.opening_landing = None;
+                self.pin_transcript_for_disclosure();
+                self.active_transcript_rows().scroll_to(ListOffset {
+                    item_ix: divider.unwrap_or(index).saturating_sub(1),
+                    offset_in_item: Pixels::ZERO,
+                });
+                cx.notify();
+            } else {
+                self.load_older_boss_chat_for_landing(key, session_id, cx);
+            }
+        }
+    }
+
+    fn load_older_boss_chat_for_landing(
+        &mut self,
+        key: waku_client::DaemonKey,
+        session: Uuid,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(view) = self.transcript_views.get(&session)
+            && view.has_more_before
+        {
+            if view.before_error.is_some() {
+                self.boss_ui.chat_reading.opening_landing = None;
+            } else if !view.loading_before {
+                self.load_transcript_history_before(session, cx);
+            }
+            return;
+        }
+        let (_, boundary) = self.boss_history_chain();
+        if let Some(id) = boundary {
+            let history = self.boss_ui.chat_history.get(&key);
+            if self.daemons.supervisor(key).is_none()
+                || history.is_some_and(|history| history.errors.contains_key(&id))
+            {
+                self.boss_ui.chat_reading.opening_landing = None;
+            } else if history.is_none_or(|history| history.can_load(id)) {
+                self.load_boss_history(key, id, cx);
+            }
+        } else {
+            self.boss_ui.chat_reading.opening_landing = None;
         }
     }
 

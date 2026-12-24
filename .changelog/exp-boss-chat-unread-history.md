@@ -1,0 +1,1 @@
+- Reopening Boss Chat finds the first unread event even when it requires loading older conversation history.

@@ -691,6 +691,7 @@ pub(super) struct BossChatReading {
     pub revision: Option<u64>,
     pub marker: Option<Uuid>,
     pub desired: Option<Uuid>,
+    pub opening_landing: Option<Uuid>,
     pub top: usize,
     pub wheel: Option<Instant>,
     pub appearances: HashMap<Uuid, usize>,

@@ -247,6 +247,10 @@ impl BossChatHistory {
         true
     }
 
+    pub(super) fn can_load(&self, id: Uuid) -> bool {
+        !self.sessions.contains_key(&id) && !self.loading.contains(&id) && !self.errors.contains_key(&id)
+    }
+
     fn begin_load(&mut self, id: Uuid) -> bool {
         if self.sessions.contains_key(&id) || !self.loading.insert(id) {
             return false;
@@ -511,9 +515,7 @@ impl Waku {
         let Some(key) = self.transcript_boss_chat_key() else {
             return;
         };
-        let loadable = self.boss_ui.chat_history.get(&key).is_none_or(|history| {
-            !history.loading.contains(&id) && !history.errors.contains_key(&id)
-        });
+        let loadable = self.boss_ui.chat_history.get(&key).is_none_or(|history| history.can_load(id));
         if !loadable || self.daemons.supervisor(key).is_none() {
             return;
         }
