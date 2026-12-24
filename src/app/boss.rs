@@ -697,6 +697,7 @@ pub(super) struct BossChatReading {
     pub source_rows: RefCell<HashMap<Uuid, TranscriptRowKind>>,
     pub indexed_state: Option<(DaemonKey, u64)>,
     pub appearances: HashMap<Uuid, usize>,
+    pub repeated_groups: HashMap<Uuid, Vec<Uuid>>,
     pub events: HashMap<Uuid, usize>,
     pub prompts: HashMap<Uuid, usize>,
 }
