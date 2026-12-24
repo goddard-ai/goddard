@@ -121,7 +121,8 @@ impl BossService {
     }
 
     /// Apply a routing result once. A timeout can be replaced by a later result.
-    pub fn route_chat_prompt(&self, id: Uuid, routing: Routing) -> anyhow::Result<()> {
+    pub fn route_chat_prompt(&self, id: Uuid, routing: Routing) -> anyhow::Result<Routing> {
+        let mut recorded = routing.clone();
         self.update(|state| {
             let index = state
                 .chat_prompts
@@ -129,13 +130,15 @@ impl BossService {
                 .position(|row| row.id == id)
                 .context("unknown Boss Chat prompt")?;
             let prompt = &state.chat_prompts[index];
+            if prompt.routing.request_id().is_some() {
+                // Another submission or cancellation committed the route
+                // while this caller was waiting for its evaluation.
+                recorded = prompt.routing.clone();
+                return Ok(());
+            }
             if prompt.routing == routing {
                 return Ok(());
             }
-            ensure!(
-                prompt.routing.request_id().is_none(),
-                "prompt already routed"
-            );
             if let Some(request_id) = routing.request_id() {
                 ensure!(
                     state.chat_requests.iter().any(|row| row.id == request_id),
@@ -164,7 +167,8 @@ impl BossService {
             }
             state.chat_prompts[index].routing = routing;
             Ok(())
-        })
+        })?;
+        Ok(recorded)
     }
 
     /// Atomically publish a coordinator with its request and task shell.
@@ -292,6 +296,13 @@ impl BossService {
                 content: EventContent::Outcome { text: text.into() },
             };
             if intent == Intent::Cancel && request.status == RequestStatus::Cancelled {
+                if let Some(origin) = state.chat_prompts.iter_mut().find(|prompt| {
+                    prompt.id == request_id && prompt.routing.request_id().is_none()
+                }) {
+                    // Finalize the provisional association before a late
+                    // evaluation can assign this prompt to other work.
+                    origin.routing = Routing::Routed { request_id };
+                }
                 for employee in &mut state.employees {
                     if request.employees.contains(&employee.session_id) && !employee.expired() {
                         employee.cancelled = true;
