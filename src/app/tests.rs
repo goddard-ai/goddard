@@ -14396,6 +14396,72 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn busy_boss_routes_two_new_prompts_while_single_session_send_waits(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use waku_client::boss::{BossOperation, BossResult};
+        use waku_protocol::boss_chat::Routing;
+
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        *daemon.response_hook.lock() = Some(Arc::new(|_, command| {
+            let Command::Boss { operation: BossOperation::SubmitChatPrompt { prompt, .. } } = command
+            else { return None; };
+            Some(ResponseOutcome::Ok {
+                payload: ResponsePayload::Boss {
+                    result: BossResult::ChatRouting { routing: Routing::Routed { request_id: prompt.id } },
+                },
+            })
+        }));
+        let prompts = ["Review the sample", "Summarize the guide"];
+        update_app(vcx, &view, |waku, _, cx| {
+            let session = waku.state.session_mut(ids.boss).unwrap();
+            session.status = SessionStatus::Working;
+            *daemon.sessions.lock().iter_mut().find(|session| session.id == ids.boss).unwrap() = session.clone();
+            waku.state.selected_project = Some(ids.project.id);
+            // Without the experiment route, Send still exercises the
+            // single-session busy guard and durable follow-up queue.
+            waku.state.boss_experiment_enabled = false;
+            for text in prompts {
+                waku.submit_composer_submission(ComposerSubmission::plain(text.into()), cx);
+            }
+        });
+        wait_for(vcx, &view, |waku| {
+            waku.state.sessions.iter().find(|session| session.id == ids.boss)
+                .is_some_and(|session| session.queued_messages.len() == 2)
+        });
+        cx.executor().advance_clock(Duration::from_secs(10));
+        vcx.run_until_parked();
+        assert!(read_app(vcx, &view, |waku| waku.selected_session()
+            .is_some_and(|session| session.is_busy() && session.queued_messages.len() == 2)));
+        assert!(!daemon.commands_for(ids.boss).iter().any(|command| matches!(
+            command, Command::Prompt { .. } | Command::PromptWithConfiguration { .. }
+        )));
+
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.state.boss_experiment_enabled = true;
+            for text in prompts {
+                waku.submit_composer_submission(ComposerSubmission::plain(text.into()), cx);
+            }
+        });
+        wait_for(vcx, &view, |_| {
+            daemon.commands_for(Uuid::nil()).iter().filter(|command| matches!(
+                command, Command::Boss { operation: BossOperation::SubmitChatPrompt { .. } }
+            )).count() == 2
+        });
+        let routed: Vec<_> = daemon.commands_for(Uuid::nil()).into_iter().filter_map(|command| {
+            if let Command::Boss { operation: BossOperation::SubmitChatPrompt { prompt, .. } } = command {
+                Some((prompt.id, prompt.text))
+            } else {
+                None
+            }
+        }).collect();
+        assert_ne!(routed[0].0, routed[1].0);
+        assert!(prompts.iter().all(|text| routed.iter().any(|(_, prompt)| prompt == text)));
+        assert!(read_app(vcx, &view, |waku| waku.selected_session()
+            .is_some_and(|session| session.is_busy() && session.queued_messages.len() == 2)));
+    }
+
+    #[gpui::test]
     fn boss_chat_keyboard_reply_and_deliverable_navigation(cx: &mut gpui::TestAppContext) {
         use waku_client::DaemonKey;
         use waku_protocol::boss_chat::{Appearance, Event, EventContent};
