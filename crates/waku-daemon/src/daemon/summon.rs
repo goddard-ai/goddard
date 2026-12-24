@@ -99,6 +99,12 @@ impl WakuBackend {
             .into_iter()
             .filter(|target| !self.memory_guard.paused(*target))
             .filter(|target| {
+                use waku_protocol::boss_chat::RequestStatus;
+                self.boss.chat_coordinator_status(*target).is_none_or(|status| {
+                    matches!(status, RequestStatus::Active | RequestStatus::Blocked)
+                })
+            })
+            .filter(|target| {
                 // Admission and workspace moves own their continuation;
                 // a parked queue must not revive a finished employee.
                 self.boss

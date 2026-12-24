@@ -69,6 +69,9 @@ pub struct Request {
     /// An admitted coordinator turn remains pending until the runtime settles it.
     #[serde(default)]
     pub coordinator_turns: std::collections::BTreeMap<Uuid, Option<bool>>,
+    /// Input was durably submitted, but no reliable settlement survived shutdown.
+    #[serde(default)]
+    pub unconfirmed_turns: std::collections::BTreeSet<Uuid>,
     /// Older employee attempts remain linked for history after a request reopens.
     #[serde(default)]
     pub current_employees_from: usize,

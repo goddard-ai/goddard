@@ -24,7 +24,7 @@ impl WakuBackend {
         attachments: Vec<crate::model::MessageAttachment>,
         events: &super::EventSink,
     ) -> anyhow::Result<Routing> {
-        use crate::model::{Message, MessageRole, QueuedMessage};
+        use crate::model::{Message, MessageRole};
         let source = self
             .boss
             .identity_and_session()
@@ -118,6 +118,21 @@ impl WakuBackend {
         {
             return Ok(routing);
         }
+        self.queue_agent_message(
+            target,
+            self.chat_delivery_message(&prompt, request_id, direct_employee.is_none())?,
+            events,
+        )?;
+        Ok(routing)
+    }
+
+    fn chat_delivery_message(
+        &self,
+        prompt: &Prompt,
+        request_id: Uuid,
+        coordinator: bool,
+    ) -> anyhow::Result<crate::model::QueuedMessage> {
+        use crate::model::QueuedMessage;
         let reply = match (prompt.reply_to, prompt.reply_appearance) {
             (Some(event_id), Some(appearance_id)) => {
                 let context =
@@ -133,7 +148,7 @@ impl WakuBackend {
             }
             _ => String::new(),
         };
-        let briefing = if direct_employee.is_none() {
+        let briefing = if coordinator {
             let state = self.boss.document();
             let mut recent: Vec<_> = state
                 .chat_prompts
@@ -173,8 +188,168 @@ impl WakuBackend {
         };
         let mut queued = QueuedMessage::agent(format!("{briefing}{reply}{}", prompt.text), None);
         queued.id = prompt.id;
-        self.queue_agent_message(target, queued, events)?;
-        Ok(routing)
+        Ok(queued)
+    }
+
+    /// Reconcile the dispatch receipt with the coordinator's durable queue and
+    /// transcript before the scheduler can deliver parked work.
+    pub(super) fn recover_chat_coordinators(&self) -> anyhow::Result<()> {
+        if !self.boss.is_active() {
+            return Ok(());
+        }
+        let document = self.boss.document();
+        let mut failure = None;
+        for request in &document.chat_requests {
+            if request.status == RequestStatus::Cancelled {
+                let running = document
+                    .employees
+                    .iter()
+                    .filter(|employee| {
+                        !employee.expired() && request.employees.contains(&employee.session_id)
+                    })
+                    .map(|employee| employee.session_id)
+                    .collect();
+                if let Err(error) =
+                    self.stop_outcome_assignments(running, "Boss Chat request cancelled")
+                {
+                    failure.get_or_insert(error);
+                }
+            }
+            let Some(coordinator) = request.coordinator_session else {
+                continue;
+            };
+            if self.runtime_id_for(coordinator).is_some() {
+                continue;
+            }
+            for prompt in document.chat_prompts.iter().filter(|prompt| {
+                request.coordinator_turns.get(&prompt.id) == Some(&None)
+                    && !request.unconfirmed_turns.contains(&prompt.id)
+            }) {
+                if let Err(error) = self.recover_chat_coordinator_prompt(
+                    request.id,
+                    coordinator,
+                    request.status,
+                    prompt,
+                ) {
+                    eprintln!(
+                        "could not reconcile Boss Chat delivery {}: {error:#}",
+                        prompt.id
+                    );
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
+    fn recover_chat_coordinator_prompt(
+        &self,
+        request_id: Uuid,
+        coordinator: Uuid,
+        status: RequestStatus,
+        prompt: &Prompt,
+    ) -> anyhow::Result<()> {
+        use super::prompt_delivery::{mirror_agent_queued_message, unmirror_agent_queued_prompt};
+        use crate::model::{MessageRole, TurnStatus};
+
+        if status == RequestStatus::Cancelled {
+            return unmirror_agent_queued_prompt(
+                &self.task_state,
+                &self.task_store,
+                coordinator,
+                prompt.id,
+            )
+            .map(|_| ());
+        }
+        enum Recovery {
+            Queued,
+            Missing,
+            Unconfirmed,
+            Settled {
+                turn: Uuid,
+                at: u64,
+                success: bool,
+                text: Option<String>,
+            },
+        }
+        let recovery = {
+            let mut state = self.task_state.lock();
+            let session = state
+                .session_mut(coordinator)
+                .context("missing Boss Chat coordinator")?;
+            self.task_store.hydrate(session)?;
+            if let Some(message) = session
+                .messages
+                .iter()
+                .find(|message| message.id == prompt.id)
+            {
+                if let Some(turn) = message
+                    .turn_id
+                    .and_then(|id| session.turns.iter().find(|turn| turn.id == id))
+                    && matches!(turn.status, TurnStatus::Completed | TurnStatus::Failed)
+                {
+                    let success = turn.status == TurnStatus::Completed;
+                    let text = session
+                        .messages
+                        .iter()
+                        .rev()
+                        .find(|message| {
+                            message.turn_id == Some(turn.id)
+                                && message.role == MessageRole::Assistant
+                                && !message.hidden
+                                && !message.content.trim().is_empty()
+                        })
+                        .map(|message| message.visible_content().to_owned())
+                        .or_else(|| {
+                            (!success)
+                                .then(|| "The Boss coordinator could not finish this turn.".into())
+                        });
+                    Recovery::Settled {
+                        turn: turn.id,
+                        at: turn.completed_at.unwrap_or(turn.started_at),
+                        success,
+                        text,
+                    }
+                } else {
+                    Recovery::Unconfirmed
+                }
+            } else if session
+                .queued_messages
+                .iter()
+                .any(|message| message.id == prompt.id)
+            {
+                Recovery::Queued
+            } else {
+                Recovery::Missing
+            }
+        };
+        match recovery {
+            Recovery::Queued => Ok(()),
+            Recovery::Missing => mirror_agent_queued_message(
+                &self.task_state,
+                &self.task_store,
+                coordinator,
+                self.chat_delivery_message(prompt, request_id, true)?,
+            ),
+            Recovery::Unconfirmed => self.boss.record_unconfirmed_chat_turn(
+                coordinator,
+                prompt.id,
+                waku_protocol::model::unix_time(),
+            ),
+            Recovery::Settled {
+                turn,
+                at,
+                success,
+                text,
+            } => self.boss.settle_chat_coordinator_turn(
+                coordinator,
+                turn,
+                prompt.id,
+                at,
+                success,
+                text,
+            ),
+        }
     }
 
     fn chat_request_coordinator(&self, request_id: Uuid, source: Uuid) -> anyhow::Result<Uuid> {
@@ -640,6 +815,169 @@ mod tests {
         assert_eq!(first_driver.prompts.lock().len(), 1);
         assert_eq!(backend.boss.document().chat_events.len(), 1);
         drop(backend);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn boss_chat_restart_recovers_pending_work_without_replaying_submitted_turns() {
+        use super::super::{DaemonSettingsStore, StateStore, tests::surface_test_backend};
+        use crate::model::{Message, MessageRole, QueuedMessage, TurnStatus};
+        let root = std::env::temp_dir().join(format!("boss-chat-recovery-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let settings_path = root.join("settings.json");
+        let settings = DaemonSettingsStore::open(settings_path.clone()).unwrap();
+        let mut config = settings.get();
+        config.boss_experiment_enabled = true;
+        settings.replace(config).unwrap();
+
+        let (backend, source) = surface_test_backend(&root);
+        backend.boss.set_session_id(source).unwrap();
+        let prepare = |text: &str| {
+            let id = Uuid::new_v4();
+            backend
+                .boss
+                .register_chat_prompt(Prompt {
+                    id,
+                    text: text.into(),
+                    submitted_at: 1,
+                    project_id: None,
+                    reply_to: None,
+                    reply_appearance: None,
+                    routing: Routing::Pending,
+                })
+                .unwrap();
+            backend
+                .boss
+                .route_chat_prompt(
+                    id,
+                    Routing::Classified {
+                        request_id: id,
+                        intent: Intent::Request,
+                    },
+                )
+                .unwrap();
+            let coordinator = backend.chat_request_coordinator(id, source).unwrap();
+            assert!(
+                backend
+                    .boss
+                    .prepare_chat_coordinator_turn(id, coordinator, id, Intent::Request)
+                    .unwrap()
+            );
+            (id, coordinator)
+        };
+        let (missing, missing_coordinator) = prepare("Needs a durable mirror");
+        let (parked, parked_coordinator) = prepare("Already parked");
+        let (sent, sent_coordinator) = prepare("Already submitted");
+        let (finished, finished_coordinator) = prepare("Already completed");
+        let (cancelled, cancelled_coordinator) = prepare("Cancelled while parked");
+        let cancelled_version = backend
+            .boss
+            .document()
+            .chat_requests
+            .into_iter()
+            .find(|request| request.id == cancelled)
+            .unwrap()
+            .version;
+        backend
+            .boss
+            .transition_chat_request(cancelled, cancelled_version, RequestStatus::Cancelled)
+            .unwrap();
+
+        let sent_turn = Uuid::new_v4();
+        {
+            let mut tasks = backend.task_state.lock();
+            for (prompt, coordinator) in [
+                (parked, parked_coordinator),
+                (cancelled, cancelled_coordinator),
+            ] {
+                let mut queued = QueuedMessage::agent("Saved transport input", None);
+                queued.id = prompt;
+                tasks
+                    .session_mut(coordinator)
+                    .unwrap()
+                    .queued_messages
+                    .push(queued);
+                tasks.mark_session_dirty(coordinator);
+            }
+            for (prompt, coordinator, turn) in [
+                (sent, sent_coordinator, sent_turn),
+                (finished, finished_coordinator, Uuid::new_v4()),
+            ] {
+                let session = tasks.session_mut(coordinator).unwrap();
+                assert!(session.adopt_submitted_prompt(
+                    "Submitted",
+                    turn,
+                    prompt,
+                    None,
+                    false,
+                    None
+                ));
+                if prompt == finished {
+                    let mut answer = Message::new(MessageRole::Assistant, "The durable answer");
+                    answer.turn_id = Some(turn);
+                    session.messages.push(answer);
+                    session.finish_active_turn(TurnStatus::Completed);
+                }
+                tasks.mark_session_dirty(coordinator);
+            }
+            backend.task_store.save(&mut tasks).unwrap();
+        }
+        drop(backend);
+
+        let reopened = WakuBackend::new(
+            DaemonSettingsStore::open(settings_path).unwrap(),
+            StateStore::daemon(root.join("app.db")),
+        )
+        .unwrap();
+        reopened.recover_chat_coordinators().unwrap();
+        reopened.recover_chat_coordinators().unwrap();
+        let queued = |session| {
+            reopened
+                .task_store
+                .load_session_detail(session)
+                .unwrap()
+                .unwrap()
+                .queued_messages
+                .into_iter()
+                .map(|message| message.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(queued(missing_coordinator), [missing]);
+        assert_eq!(queued(parked_coordinator), [parked]);
+        assert!(queued(sent_coordinator).is_empty());
+        assert!(queued(cancelled_coordinator).is_empty());
+        assert!(
+            !reopened
+                .boss
+                .prepare_chat_coordinator_turn(sent, sent_coordinator, sent, Intent::Request)
+                .unwrap()
+        );
+        assert_eq!(
+            reopened.boss.chat_coordinator_status(sent_coordinator),
+            Some(RequestStatus::Failed)
+        );
+        assert_eq!(
+            reopened.boss.chat_coordinator_status(finished_coordinator),
+            Some(RequestStatus::Completed)
+        );
+        assert_eq!(reopened.boss.document().chat_events.len(), 2);
+        reopened
+            .boss
+            .settle_chat_coordinator_turn(
+                sent_coordinator,
+                sent_turn,
+                sent,
+                5,
+                true,
+                Some("Late confirmed result".into()),
+            )
+            .unwrap();
+        assert_eq!(
+            reopened.boss.chat_coordinator_status(sent_coordinator),
+            Some(RequestStatus::Completed)
+        );
+        assert_eq!(reopened.boss.document().chat_events.len(), 3);
+        drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
     }
 

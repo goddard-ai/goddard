@@ -110,6 +110,7 @@ impl BossService {
                     boss_sessions: session.into_iter().collect(),
                     coordinator_session: None,
                     coordinator_turns: Default::default(),
+                    unconfirmed_turns: Default::default(),
                     current_employees_from: 0,
                     employees: Vec::new(),
                 });
@@ -290,6 +291,13 @@ impl BossService {
                 outcome_id: None,
                 content: EventContent::Outcome { text: text.into() },
             };
+            if intent == Intent::Cancel && request.status == RequestStatus::Cancelled {
+                for employee in &mut state.employees {
+                    if request.employees.contains(&employee.session_id) && !employee.expired() {
+                        employee.cancelled = true;
+                    }
+                }
+            }
             insert_event(state, event.clone(), None)?;
             result = Some(event);
             Ok(())
@@ -352,7 +360,9 @@ impl BossService {
                 "Boss Chat coordinator changed"
             );
             if let Some(result) = request.coordinator_turns.get(&prompt_id) {
-                dispatch = result.is_none() && request.status != RequestStatus::Cancelled;
+                dispatch = result.is_none()
+                    && !request.unconfirmed_turns.contains(&prompt_id)
+                    && request.status != RequestStatus::Cancelled;
                 return Ok(());
             }
             ensure!(
@@ -375,6 +385,42 @@ impl BossService {
             Ok(())
         })?;
         Ok(dispatch)
+    }
+
+    /// The transcript accepted the input before shutdown. Its provider effect
+    /// is uncertain, so preserve the receipt and never send it again.
+    pub fn record_unconfirmed_chat_turn(
+        &self,
+        coordinator: Uuid,
+        prompt_id: Uuid,
+        at: u64,
+    ) -> anyhow::Result<()> {
+        self.update(|state| {
+            let Some(request) = state.chat_requests.iter_mut().find(|request| {
+                request.coordinator_session == Some(coordinator)
+                    && request.coordinator_turns.get(&prompt_id) == Some(&None)
+            }) else {
+                return Ok(());
+            };
+            if request.status == RequestStatus::Cancelled || !request.unconfirmed_turns.insert(prompt_id) {
+                return Ok(());
+            }
+            let request_id = request.id;
+            let event = Event {
+                id: Uuid::from_u128(prompt_id.as_u128() ^ 2),
+                request_id,
+                parent_id: Some(prompt_id),
+                task_id: Some(coordinator),
+                project_id: request.project_id,
+                outcome_id: None,
+                created_at: at.saturating_mul(1000),
+                content: EventContent::Outcome {
+                    text: "The daemon restarted before this Boss turn confirmed a result. Check any work it started before retrying.".into(),
+                },
+            };
+            insert_event(state, event, None)?;
+            reconcile_chat_request(state, request_id)
+        })
     }
 
     pub fn settle_chat_coordinator_turn(
@@ -406,7 +452,19 @@ impl BossService {
             {
                 return Ok(());
             }
+            let was_unconfirmed = request.unconfirmed_turns.remove(&prompt_id);
             request.coordinator_turns.insert(prompt_id, Some(success));
+            if was_unconfirmed
+                && request.status == RequestStatus::Failed
+                && state
+                    .chat_prompts
+                    .iter()
+                    .rev()
+                    .find(|prompt| request.coordinator_turns.contains_key(&prompt.id))
+                    .is_some_and(|prompt| prompt.id == prompt_id)
+            {
+                set_request_status(request, RequestStatus::Active)?;
+            }
             if let Some(text) = text {
                 let event = Event {
                     id: turn_id,
@@ -584,12 +642,22 @@ fn reconcile_chat_request(state: &mut BossState, id: Uuid) -> anyhow::Result<()>
     }
     let coordinator_pending = request.coordinator_session.is_some()
         && (request.coordinator_turns.is_empty()
-            || request.coordinator_turns.values().any(Option::is_none));
-    let last_turn = state
-        .chat_prompts
-        .iter()
-        .rev()
-        .find_map(|prompt| request.coordinator_turns.get(&prompt.id).copied().flatten());
+            || request.coordinator_turns.iter().any(|(prompt, result)| {
+                result.is_none() && !request.unconfirmed_turns.contains(prompt)
+            }));
+    let last_turn = state.chat_prompts.iter().rev().find_map(|prompt| {
+        request
+            .coordinator_turns
+            .get(&prompt.id)
+            .and_then(|result| {
+                result.or_else(|| {
+                    request
+                        .unconfirmed_turns
+                        .contains(&prompt.id)
+                        .then_some(false)
+                })
+            })
+    });
     let status = if blocked {
         RequestStatus::Blocked
     } else if running || coordinator_pending || (current.is_empty() && last_turn.is_none()) {
