@@ -42,6 +42,11 @@ const COLLECTIONS: &[Collection] = &[
         payloads: &["content"],
     },
     Collection {
+        field: "chatAppearances",
+        children: &[],
+        payloads: &[],
+    },
+    Collection {
         field: "chains",
         payloads: &["request"],
         children: &[

@@ -83,3 +83,15 @@ pub enum EventContent {
     Outcome { text: String },
     Deliverable { deliverable_id: Uuid },
 }
+
+/// A transcript row. Repeated context shares the original event identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "BossChatAppearance")]
+pub struct Appearance {
+    pub id: Uuid,
+    pub event_id: Uuid,
+    pub group_id: Uuid,
+    pub repeated_context: bool,
+    pub priority_after: Option<Uuid>,
+}
