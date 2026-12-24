@@ -475,6 +475,19 @@ impl CodexDriver {
         configure_computer_use_command(command.command_mut(), announce_computer_use, &mcp_servers);
         if let Some(agent) = &agent {
             crate::command_env::apply_agent_environment(command.command_mut(), agent);
+            if mcp_servers.iter().any(|server| matches!(
+                server,
+                super::McpServerSpec::Stdio { name, command, args, .. }
+                    if name == "goddard_workspace" && *command == agent.cli_path
+                        && args.as_slice() == ["__workspace-mcp"]
+            )) {
+                // Replace the whole entry so inherited MCP settings cannot redirect
+                // the credential. Pass only environment names on the command line.
+                let cli = toml::Value::String(agent.cli_path.display().to_string());
+                command.arg("-c").arg(format!(
+                    "mcp_servers.goddard_workspace={{command={cli}, args=[\"__workspace-mcp\"], enabled=true, env_vars=[\"GODDARD_AGENT_TOKEN\",\"GODDARD_DAEMON_ADDRESS\",\"GODDARD_TASK_ID\"]}}"
+                ));
+            }
         }
         // `goddard-agent` is on PATH but nothing else tells the model it
         // exists — `thread/start`'s developer instructions are this

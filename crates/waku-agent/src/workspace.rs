@@ -70,6 +70,72 @@ pub(super) fn run(mut args: Vec<String>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Serve the same scoped workspace queries over Codex's MCP subprocess.
+pub(super) fn serve_mcp() -> anyhow::Result<()> {
+    use std::io::{BufRead as _, Read as _, Write as _};
+
+    let mut input = std::io::stdin().lock();
+    let mut output = std::io::stdout().lock();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if (&mut input).take(64 * 1024).read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        ensure!(line.ends_with('\n'), "oversized or incomplete MCP request");
+        let request: Value = serde_json::from_str(&line)?;
+        let Some(id) = request.get("id") else { continue; };
+        let response = match request["method"].as_str() {
+            Some("initialize") => json!({"result": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "goddard_workspace", "version": env!("CARGO_PKG_VERSION")}
+            }}),
+            Some("ping") => json!({"result": {}}),
+            Some("tools/list") => json!({"result": {"tools": [{
+                "name": "inspect",
+                "description": "Read or inspect the assigned worktree. Paths are relative to it. For read, lines are an optional pair of inclusive 1-based line numbers.",
+                "inputSchema": {"type":"object", "required":["type"], "additionalProperties":false,
+                    "properties": {
+                        "type":{"type":"string","enum":["files","grep","read","status","diff"]},
+                        "path":{"type":"string"}, "glob":{"type":"string"}, "pattern":{"type":"string"},
+                        "lines":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1}}
+                    }
+                },
+                "annotations": {"readOnlyHint": true}
+            }]}}),
+            Some("tools/call") if request["params"]["name"] == "inspect" => {
+                let read = (|| -> anyhow::Result<String> {
+                    let operation = serde_json::from_value(request["params"]["arguments"].clone())?;
+                    let response = connect()?.request(
+                        request_session_id(), Uuid::nil(), Command::AgentWorkspaceInspect { operation },
+                    )?;
+                    let ResponsePayload::AgentWorkspaceInspection { mut text, truncated } = response else {
+                        bail!("unexpected workspace inspection response");
+                    };
+                    if truncated {
+                        text.push_str("\n[Workspace output is partial. Narrow the path or line range.]");
+                    }
+                    Ok(text)
+                })();
+                let (text, is_error) = match read {
+                    Ok(text) => (text, false),
+                    Err(error) => (error.to_string(), true),
+                };
+                json!({"result":{"content":[{"type":"text","text":text}], "isError":is_error}})
+            }
+            Some("tools/call") => json!({"error":{"code":-32602,"message":"Unknown workspace tool"}}),
+            _ => json!({"error":{"code":-32601,"message":"Method not found"}}),
+        };
+        let mut response = response.as_object().unwrap().clone();
+        response.insert("jsonrpc".into(), json!("2.0"));
+        response.insert("id".into(), id.clone());
+        serde_json::to_writer(&mut output, &response)?;
+        writeln!(output)?;
+        output.flush()?;
+    }
+}
+
 fn parse(action: &str, mut args: Vec<String>) -> anyhow::Result<WorkspaceInspection> {
     let (allowed, positional) = match action {
         "files" => (&["path", "glob"][..], false),

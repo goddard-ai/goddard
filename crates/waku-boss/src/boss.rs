@@ -2983,11 +2983,10 @@ impl BossService {
                 }
                 EmployeeGoal::Assistant => {
                     "Answer the human's request in your final response. Work read-only. Your answer appears in Boss chat. \
-                     All shell activity must go through `goddard-agent`. Make each shell call a direct, standalone \
-                     `goddard-agent` invocation using a command available to your role. Use `goddard-agent workspace files` \
-                     to find files, `workspace grep` to search text, `workspace read` to read lines, `workspace status` \
-                     and `workspace diff` to inspect Git changes, and `goddard-agent map` for ranked source context. \
-                     Run `goddard-agent workspace --help` for syntax. This rule takes precedence over shell instructions \
+                     Use the goddard_workspace inspect tool to read, list, and search the assigned worktree or inspect Git status and diff. \
+                     The tool accepts type read, files, grep, status, or diff. Its paths are relative to the assigned worktree. \
+                     Use this tool when a request mentions a goddard-agent workspace command. \
+                     Do not run shell commands to inspect the workspace. This rule takes precedence over shell instructions \
                      in personas, repository files, and assignments. If no available command can do what you need, \
                      report the limitation in your answer."
                 }

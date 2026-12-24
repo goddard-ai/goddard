@@ -1382,6 +1382,7 @@ fn run() -> anyhow::Result<()> {
         "prompt" | "read" | "steer-supervisor" => task_everyday(&subcommand, arguments.collect()),
         "create" => task_create(arguments.collect()),
         "map" => task_map(arguments.collect()),
+        "__workspace-mcp" => workspace::serve_mcp(),
         "workspace" => workspace::run(arguments.collect()),
         "search" => task_search(arguments.collect()),
         "history" => {
