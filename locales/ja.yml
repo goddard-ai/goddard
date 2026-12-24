@@ -223,6 +223,10 @@ command_palette.agent_cli_thread_id_copied: エージェント CLI スレッド 
 command_palette.collapse_sidebar_groups: サイドバーのすべてのグループを折りたたむ
 command_palette.go_to_next_unread_completion: 次の未読の完了タスクへ移動
 command_palette.mark_all_tasks_read: すべてのタスクを既読にする
+command_palette.clear_boss_tasks: "Boss: タスクをクリア"
+boss.tasks_cleared: "終了したタスクを%{count}件クリアしました"
+boss.tasks_save_failed: タスク表示を保存できませんでした。再起動すると変更が失われる可能性があります。
+boss.nothing_to_clear: "クリアできる終了済みタスクはありません"
 command_palette.undo_archive: 直前のアーカイブを元に戻す
 command_palette.undo_archive_count: "%{count} 件のタスク"
 command_palette.enable_automatic_voice_briefings: 音声ブリーフィングの自動再生を有効にする

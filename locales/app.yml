@@ -444,6 +444,14 @@ command_palette.go_to_next_unread_completion:
   en: Go to next unread completion
 command_palette.mark_all_tasks_read:
   en: Mark all tasks as read
+command_palette.clear_boss_tasks:
+  en: "Boss: Clear Tasks"
+boss.tasks_cleared:
+  en: "Finished tasks cleared (%{count})"
+boss.tasks_save_failed:
+  en: Could not save the Tasks view. Changes may be lost on restart.
+boss.nothing_to_clear:
+  en: "No finished tasks to clear"
 command_palette.undo_archive:
   en: Undo last archive
 command_palette.undo_archive_count:

@@ -2221,6 +2221,8 @@ struct AppState {
     transcript_scroll_positions: HashMap<Uuid, PersistedTranscriptScrollPosition>,
     #[serde(default, skip_serializing_if = "HashSet::is_empty")]
     boss_chat_seen_events: HashSet<Uuid>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    cleared_boss_outcomes: HashMap<Uuid, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sidebar_scroll: Option<PersistedListOffset>,
     /// The Projects page claiming the main column, if it was on screen.
@@ -2816,6 +2818,8 @@ pub struct PersistedState {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub transcript_scroll_positions: HashMap<Uuid, PersistedTranscriptScrollPosition>,
     pub boss_chat_seen_events: HashSet<Uuid>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub cleared_boss_outcomes: HashMap<Uuid, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_scroll: Option<PersistedListOffset>,
     /// The Projects page claiming the main column, if it was on screen.
@@ -3260,6 +3264,7 @@ impl PersistedState {
             navigation_forward: Vec::new(),
             transcript_scroll_positions: HashMap::new(),
             boss_chat_seen_events: HashSet::new(),
+            cleared_boss_outcomes: HashMap::new(),
             sidebar_scroll: None,
             projects_page: None,
             settings_page: None,
@@ -3927,6 +3932,7 @@ impl PersistedState {
             navigation_forward: self.navigation_forward.clone(),
             transcript_scroll_positions: self.transcript_scroll_positions.clone(),
             boss_chat_seen_events: self.boss_chat_seen_events.clone(),
+            cleared_boss_outcomes: self.cleared_boss_outcomes.clone(),
             sidebar_scroll: self.sidebar_scroll,
             projects_page: self.projects_page,
             settings_page: self.settings_page,
@@ -4170,6 +4176,7 @@ impl PersistedState {
         self.navigation_forward = app_state.navigation_forward;
         self.transcript_scroll_positions = app_state.transcript_scroll_positions;
         self.boss_chat_seen_events = app_state.boss_chat_seen_events;
+        self.cleared_boss_outcomes = app_state.cleared_boss_outcomes;
         self.sidebar_scroll = app_state.sidebar_scroll;
         self.projects_page = app_state.projects_page;
         self.settings_page = app_state.settings_page;

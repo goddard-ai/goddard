@@ -1772,6 +1772,9 @@ impl Waku {
                             ToastActionKind::SidebarArchive(batch) => {
                                 this.undo_sidebar_archive_batch(*batch, cx);
                             }
+                            ToastActionKind::RestoreBossTasks(ids) => {
+                                this.restore_boss_tasks(ids, cx)
+                            }
                             ToastActionKind::Unarchive(session_ids) => {
                                 this.undo_archived_sessions(session_ids, cx)
                             }
@@ -1810,6 +1813,9 @@ impl Waku {
                             }
                             ToastActionKind::SidebarArchive(batch) => {
                                 this.undo_sidebar_archive_batch(*batch, cx);
+                            }
+                            ToastActionKind::RestoreBossTasks(ids) => {
+                                this.restore_boss_tasks(ids, cx)
                             }
                             ToastActionKind::Unarchive(session_ids) => {
                                 this.undo_archived_sessions(session_ids, cx)

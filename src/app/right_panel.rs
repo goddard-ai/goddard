@@ -4564,6 +4564,26 @@ mod tests {
     }
 
     #[test]
+    fn clear_boss_tasks_preserves_unresolved_work() {
+        use waku_protocol::boss::{EmployeeLifecycle, OutcomeState};
+        let mut row = outcome_row(OutcomeState::Completed, vec![]);
+        assert!(clearable_boss_task(&row));
+        row.outcome.state = OutcomeState::Open;
+        assert!(!clearable_boss_task(&row));
+        row.outcome.state = OutcomeState::Cancelled;
+        assert!(clearable_boss_task(&row));
+        row.attention = true;
+        assert!(!clearable_boss_task(&row));
+        for lifecycle in [EmployeeLifecycle::Queued, EmployeeLifecycle::Working] {
+            let row = outcome_row(
+                OutcomeState::Completed,
+                vec![boss_employee(lifecycle, None)],
+            );
+            assert!(!clearable_boss_task(&row));
+        }
+    }
+
+    #[test]
     fn archived_outcome_rows_hide_pending_and_blocked_but_keep_live_or_finished() {
         use waku_protocol::boss::{EmployeeLifecycle, OutcomeState};
 
@@ -14039,7 +14059,137 @@ fn boss_goals_section_fold(
     (visible, hidden)
 }
 
+// A later completion of the same outcome belongs in Tasks again.
+fn boss_task_stamp(row: &boss::BossOutcomeRow) -> u64 {
+    row.outcome
+        .completed_at
+        .unwrap_or(row.outcome.last_activity_at)
+}
+
+fn clearable_boss_task(row: &boss::BossOutcomeRow) -> bool {
+    row.outcome.state.terminal()
+        && !row.attention
+        && boss_outcome_live_member(row).is_none()
+        && !row.members.iter().any(boss_outcome_queued)
+        && row.outcome.pending_handoffs().next().is_none()
+}
+
 impl Waku {
+    fn matches_boss_task_filters(
+        &self,
+        row: &boss::BossOutcomeRow,
+        sessions: &HashMap<Uuid, &AgentSession>,
+        project_filter: Option<Uuid>,
+    ) -> bool {
+        if !self.boss_ui.goals_query.is_empty()
+            && !row
+                .outcome
+                .outcome
+                .to_lowercase()
+                .contains(&self.boss_ui.goals_query)
+        {
+            return false;
+        }
+        if let Some(project_id) = project_filter {
+            let project = self
+                .state
+                .projects
+                .iter()
+                .find(|project| project.id == project_id)
+                .or_else(|| self.boss_ui.projects.get(&project_id));
+            let member_matches = row.members.iter().any(|member| {
+                if let Some(session) = sessions.get(&member.employee.session_id) {
+                    return session.project_id == project_id;
+                }
+                member.employee.ticket.as_ref().is_some_and(|ticket| {
+                    project.is_some_and(|project| {
+                        ticket.project == project.name
+                            || ticket.project == project.display_name()
+                            || Path::new(&ticket.project) == project.path
+                    })
+                })
+            });
+            let history_matches = row.outcome.assignments.iter().any(|assignment| {
+                sessions
+                    .get(&assignment.session)
+                    .is_some_and(|session| session.project_id == project_id)
+            });
+            if !member_matches && !history_matches {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(super) fn restore_boss_tasks(&mut self, ids: &[Uuid], cx: &mut Context<Self>) {
+        for id in ids {
+            self.state.cleared_boss_outcomes.remove(id);
+        }
+        self.hide_toast();
+        if !self.save() {
+            self.show_toast(tr!("boss.tasks_save_failed"));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn clear_boss_tasks(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.boss_chat_key() else {
+            return;
+        };
+        let options = self.boss_history_project_options(key);
+        let project = self
+            .boss_ui
+            .goals_project
+            .get(&key)
+            .copied()
+            .filter(|id| options.iter().any(|(option, _)| option == id));
+        let sessions = self.state.sessions.iter().map(|s| (s.id, s)).collect();
+        let ids: Vec<_> = self
+            .boss_ui
+            .outcome_rows
+            .get(&key)
+            .into_iter()
+            .flat_map(|rows| rows.iter())
+            .filter(|row| {
+                clearable_boss_task(row)
+                    && self.state.cleared_boss_outcomes.get(&row.outcome.id)
+                        != Some(&boss_task_stamp(row))
+                    && self.matches_boss_task_filters(row, &sessions, project)
+            })
+            .map(|row| (row.outcome.id, boss_task_stamp(row)))
+            .collect();
+        if ids.is_empty() {
+            self.show_success_toast(tr!("boss.nothing_to_clear"));
+        } else {
+            self.state.cleared_boss_outcomes.extend(ids.iter().copied());
+            let saved = self.save();
+            if !self.boss_ui.goals_query.is_empty() {
+                self.boss_ui.goals_query.clear();
+                self.boss_goals_search
+                    .update(cx, |input, cx| input.clear(cx));
+            }
+            self.show_toast_with_tone(
+                if saved {
+                    tr!("boss.tasks_cleared", count = ids.len())
+                } else {
+                    tr!("boss.tasks_save_failed")
+                },
+                if saved {
+                    ToastTone::Success
+                } else {
+                    ToastTone::Alert
+                },
+                Some(ToastAction {
+                    label: tr!("common.undo").into(),
+                    kind: ToastActionKind::RestoreBossTasks(
+                        ids.into_iter().map(|(id, _)| id).collect(),
+                    ),
+                }),
+            );
+        }
+        cx.notify();
+    }
+
     fn render_boss_goals_panel(
         &mut self,
         window: &mut Window,
@@ -14174,45 +14324,16 @@ impl Waku {
         // sections keeps its expansion and its focus-friendly outcome id.
         let mut entries: HashMap<Uuid, Vec<BossOutcomeItem>> = HashMap::new();
         for row in rows.iter() {
-            if searching
-                && !row
-                    .outcome
-                    .outcome
-                    .to_lowercase()
-                    .contains(&self.boss_ui.goals_query)
-            {
-                continue;
-            }
             if hide_archived_outcome_row(row, &sessions, now) {
                 continue;
             }
-            if let Some(project_id) = project_filter {
-                let project = self
-                    .state
-                    .projects
-                    .iter()
-                    .find(|project| project.id == project_id)
-                    .or_else(|| self.boss_ui.projects.get(&project_id));
-                let member_matches = row.members.iter().any(|member| {
-                    if let Some(session) = sessions.get(&member.employee.session_id) {
-                        return session.project_id == project_id;
-                    }
-                    member.employee.ticket.as_ref().is_some_and(|ticket| {
-                        project.is_some_and(|project| {
-                            ticket.project == project.name
-                                || ticket.project == project.display_name()
-                                || Path::new(&ticket.project) == project.path
-                        })
-                    })
-                });
-                let history_matches = row.outcome.assignments.iter().any(|assignment| {
-                    sessions
-                        .get(&assignment.session)
-                        .is_some_and(|session| session.project_id == project_id)
-                });
-                if !member_matches && !history_matches {
-                    continue;
-                }
+            if !self.matches_boss_task_filters(row, &sessions, project_filter)
+                || (!searching
+                    && (self.state.cleared_boss_outcomes.get(&row.outcome.id)
+                        == Some(&boss_task_stamp(row)))
+                    && clearable_boss_task(row))
+            {
+                continue;
             }
             let focus = self
                 .boss_ui

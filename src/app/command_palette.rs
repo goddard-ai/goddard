@@ -315,6 +315,7 @@ enum PaletteAction {
     WeeklyInsights,
     MarkAllSessionsRead,
     UndoArchive,
+    ClearBossTasks,
     OpenUnarchive,
     UnarchiveTask(Uuid),
     ToggleSidebar,
@@ -3111,6 +3112,18 @@ impl Waku {
             "unarchive restore archived chats tasks sessions conversations",
             next(),
         ));
+
+        if self.boss_chat_key().is_some() {
+            commands.push(CommandPaletteItem::command(
+                display_section(PaletteSection::Suggested),
+                tr!("command_palette.clear_boss_tasks"),
+                "icons/archive.svg",
+                None,
+                PaletteAction::ClearBossTasks,
+                "boss clear finished tasks archive completed cancelled",
+                next(),
+            ));
+        }
 
         // The toast's Undo survives dismissal here: the most recent archive
         // — a batch counts as one — stays restorable until it's used or the
@@ -7006,6 +7019,7 @@ impl Waku {
             }
             PaletteAction::WeeklyInsights => self.open_weekly(window, cx),
             PaletteAction::MarkAllSessionsRead => self.mark_all_sessions_read(cx),
+            PaletteAction::ClearBossTasks => self.clear_boss_tasks(cx),
             PaletteAction::UndoArchive => self.undo_last_archive(cx),
             PaletteAction::UnarchiveTask(id) => self.unarchive_session(id, true, cx),
             PaletteAction::CheckForUpdates => {
