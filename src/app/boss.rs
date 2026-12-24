@@ -698,6 +698,7 @@ pub(super) struct BossChatReading {
     pub indexed_state: Option<(DaemonKey, u64)>,
     pub appearances: HashMap<Uuid, usize>,
     pub repeated_groups: HashMap<Uuid, Vec<Uuid>>,
+    pub coordinators: Vec<(Uuid, usize)>,
     pub events: HashMap<Uuid, usize>,
     pub prompts: HashMap<Uuid, usize>,
 }

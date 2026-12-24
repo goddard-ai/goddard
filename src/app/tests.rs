@@ -14395,6 +14395,49 @@ mod live_employee_approvals {
         });
     }
 
+    #[gpui::test]
+    fn boss_chat_surfaces_coordinator_and_employee_approvals(cx: &mut gpui::TestAppContext) {
+        use waku_protocol::boss_chat::{Request, RequestStatus};
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let built = update_app(vcx, &view, |waku, window, cx| {
+            let state = waku.boss_ui.states.values_mut()
+                .find(|state| state.session_id == Some(ids.boss)).unwrap();
+            state.employees.retain(|employee| employee.session_id != ids.first);
+            state.employees[0].supervisor_id = ids.first;
+            state.chat_requests.push(Request {
+                id: Uuid::new_v4(),
+                project_id: Some(ids.project.id),
+                version: 1,
+                status: RequestStatus::Active,
+                boss_sessions: vec![ids.first],
+                coordinator_session: Some(ids.first),
+                coordinator_turns: Default::default(),
+                unconfirmed_turns: Default::default(),
+                current_employees_from: 0,
+                employees: vec![ids.second],
+            });
+            state.revision += 1;
+            for session_id in [ids.first, ids.second] {
+                waku.runtimes.get_mut(&session_id).unwrap().pending_permission =
+                    Some(pending_permission("request-approval"));
+            }
+            waku.index_boss_chat_rows();
+            waku.render_employee_requests(window, cx).len()
+        });
+        assert_eq!(built, 2);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.respond_permission(ids.first, "request-approval".into(), "allow".into(), cx);
+        });
+        wait_for(vcx, &view, |_| {
+            daemon.wire_responses(ids.first).iter().any(|command| matches!(
+                command,
+                Command::Respond { request_id, option_id }
+                    if request_id == "request-approval" && option_id == "allow"
+            ))
+        });
+        assert!(daemon.wire_responses(ids.second).is_empty());
+    }
+
     /// Two employees pinned atop the boss transcript: each card's click
     /// resolves its own session's request on its own runtime — the same
     /// named request id on a sibling is never touched.

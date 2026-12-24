@@ -847,21 +847,47 @@ impl Waku {
             .collect();
         self.employee_input_answers
             .retain(|session_id, _| keep.contains(session_id));
-        // Every live roster entry supervised by the session on screen.
-        // `resolve_boss_chat_session` follows a boss rotation so an
-        // employee summoned by a retired chat still reports to its
-        // replacement.
-        let mut employees: Vec<(Uuid, String, String)> = Vec::new();
+        // The Boss chat also owns attention from its request coordinators
+        // and their employees. Other transcripts keep their own supervisor's
+        // requests, including those inherited across a rotation.
+        let mut participants: Vec<(Uuid, String, String)> = Vec::new();
         let mut seen = HashSet::new();
-        for state in self.boss_ui.states.values() {
-            for employee in &state.employees {
-                if employee.expired()
-                    || !seen.insert(employee.session_id)
-                    || self.resolve_boss_chat_session(employee.supervisor_id) != selected
+        let reader = &self.boss_ui.chat_reading;
+        for (key, state) in &self.boss_ui.states {
+            let coordinator_rows = if state.session_id == Some(selected)
+                && reader.indexed_state == Some((*key, state.revision))
+            {
+                reader.coordinators.as_slice()
+            } else {
+                &[]
+            };
+            let coordinators: HashSet<_> = coordinator_rows.iter().map(|&(id, _)| id).collect();
+            for &(session_id, index) in coordinator_rows {
+                if !self.runtimes.get(&session_id).is_some_and(|runtime| {
+                    runtime.pending_daemon_request.is_some()
+                        || runtime.pending_user_input.is_some()
+                        || runtime.pending_computer_approval.is_some()
+                        || runtime.pending_permission.is_some()
+                }) || !seen.insert(session_id)
                 {
                     continue;
                 }
-                employees.push((
+                let request = &state.chat_requests[index];
+                let job_title = reader.prompts.get(&request.id)
+                    .and_then(|&index| state.chat_prompts.get(index))
+                    .map(|prompt| crate::model::truncate_chars(prompt.text.trim(), 100))
+                    .unwrap_or_default();
+                participants.push((session_id, state.identity.name.clone(), job_title));
+            }
+            for employee in &state.employees {
+                if employee.expired()
+                    || (self.resolve_boss_chat_session(employee.supervisor_id) != selected
+                        && !coordinators.contains(&employee.supervisor_id))
+                    || !seen.insert(employee.session_id)
+                {
+                    continue;
+                }
+                participants.push((
                     employee.session_id,
                     employee.identity.name.clone(),
                     employee.job_title.clone(),
@@ -869,7 +895,7 @@ impl Waku {
             }
         }
         let mut cards: Vec<AnyElement> = Vec::new();
-        for (session_id, name, job_title) in employees {
+        for (session_id, name, job_title) in participants {
             let Some(runtime) = self.runtimes.get(&session_id) else {
                 continue;
             };
