@@ -14,6 +14,7 @@ use super::{WakuBackend, evaluate_with_feature};
 
 const FEATURE: &str = "boss-chat-request-routing";
 const MIN_PROBABILITY: f64 = 0.7;
+const MIN_STATUS_PROBABILITY: f64 = 0.5;
 const MIN_MARGIN: f64 = 0.15;
 
 impl WakuBackend {
@@ -470,7 +471,7 @@ impl WakuBackend {
         }
 
         let decision = if let Some(parent) = prompt.reply_to {
-            explicit_reply(&state, parent)
+            explicit_reply(&state, parent, &prompt.text)
         } else {
             let input = RouterInput::new(&state, prompt);
             match evaluate_with_feature(
@@ -492,7 +493,7 @@ impl WakuBackend {
     }
 }
 
-fn explicit_reply(state: &BossState, parent: Uuid) -> Routing {
+fn explicit_reply(state: &BossState, parent: Uuid, text: &str) -> Routing {
     let request = state
         .chat_events
         .iter()
@@ -505,10 +506,22 @@ fn explicit_reply(state: &BossState, parent: Uuid) -> Routing {
                 .find(|prompt| prompt.id == parent)
                 .map(|prompt| prompt.routing.request_id().unwrap_or(prompt.id))
         });
+    let text = text.trim().trim_end_matches(['.', '!', '?']).trim_end();
+    let intent = if text.eq_ignore_ascii_case("status")
+        || text.eq_ignore_ascii_case("what is the status")
+    {
+        Intent::Status
+    } else if text.eq_ignore_ascii_case("cancel this request")
+        || text.eq_ignore_ascii_case("stop this request")
+    {
+        Intent::Cancel
+    } else {
+        Intent::FollowUp
+    };
     match request {
         Some(request_id) => Routing::Classified {
             request_id,
-            intent: Intent::FollowUp,
+            intent,
         },
         None => Routing::Clarify {
             message: "Which Boss Chat request does this refer to?".into(),
@@ -701,7 +714,11 @@ fn read_route(evaluation: &Evaluation, routes: &BTreeMap<String, (Uuid, Intent)>
     if !(0.0..=1.0 + f64::EPSILON).contains(&confidence) {
         return retry();
     }
-    if confidence >= MIN_PROBABILITY
+    // A status inquiry reads the selected request without dispatching,
+    // changing or cancelling work. Keep the same separation requirement
+    // between targets, with a lower floor for this read-only intent.
+    let minimum = if intent == Intent::Status { MIN_STATUS_PROBABILITY } else { MIN_PROBABILITY };
+    if confidence >= minimum
         && probabilities
             .iter()
             .all(|(label, probability)| same_action(label) || confidence - probability >= MIN_MARGIN)
@@ -780,9 +797,23 @@ mod tests {
                 routing: Routing::Classified { request_id, intent: Intent::FollowUp },
             } if request_id == id
         ));
+        assert!(matches!(
+            send(Prompt {
+                id: Uuid::new_v4(),
+                text: "Status?".into(),
+                submitted_at: 0,
+                project_id: None,
+                reply_to: Some(id),
+                reply_appearance: Some(id),
+                routing: Routing::Pending,
+            }),
+            BossResult::ChatRouting {
+                routing: Routing::Classified { request_id, intent: Intent::Status },
+            } if request_id == id
+        ));
         let state = backend.boss.document();
         assert_eq!(state.chat_requests.len(), 1);
-        assert_eq!(state.chat_prompts.len(), 2);
+        assert_eq!(state.chat_prompts.len(), 3);
         assert!(matches!(
             state.chat_prompts[0].routing,
             Routing::Retry { .. }
@@ -1143,6 +1174,7 @@ mod tests {
         let independent = Uuid::new_v4();
         let routes = BTreeMap::from([
             ("r0_cancel".into(), (target, Intent::Cancel)),
+            ("r0_status".into(), (target, Intent::Status)),
             ("new_request".into(), (independent, Intent::Request)),
             ("new_question".into(), (independent, Intent::Question)),
         ]);
@@ -1178,6 +1210,14 @@ mod tests {
                 intent: Intent::Cancel
             },
         );
+        assert_eq!(
+            read_route(&evaluate("r0_status", 0.54, 0.27), &routes),
+            Routing::Classified { request_id: target, intent: Intent::Status },
+        );
+        assert!(matches!(
+            read_route(&evaluate("r0_status", 0.54, 0.46), &routes),
+            Routing::Clarify { .. }
+        ));
         assert!(matches!(
             read_route(&evaluate("r9_cancel", 0.98, 0.02), &routes),
             Routing::Retry { .. }
