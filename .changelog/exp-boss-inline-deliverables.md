@@ -1,0 +1,1 @@
+- Open deliverables published by a linked employee directly from Boss Chat.

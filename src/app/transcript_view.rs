@@ -2468,6 +2468,9 @@ impl Waku {
             .transcript_display_session()
             .and_then(|session| response_row_turn_id(session, kind));
         let inner = match kind {
+            TranscriptRowKind::BossChatDeliverable(index) => {
+                self.render_chat_deliverable(index, &theme, cx)
+            }
             TranscriptRowKind::BossHistory(..)
             | TranscriptRowKind::BossHistoryBoundary(_)
             | TranscriptRowKind::HistoryBoundary
@@ -5668,6 +5671,83 @@ impl Waku {
         } else {
             cluster.child(items).children(standalone).into_any_element()
         }
+    }
+
+    #[track_caller]
+    fn render_chat_deliverable(
+        &self,
+        index: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use waku_protocol::boss_chat::EventContent;
+        let Some(key) = self.transcript_boss_chat_key() else {
+            return div().into_any_element();
+        };
+        let Some(state) = self.boss_ui.states.get(&key) else {
+            return div().into_any_element();
+        };
+        let Some(event) = state.chat_events.get(index) else {
+            return div().into_any_element();
+        };
+        let EventContent::Deliverable { deliverable_id } = event.content else {
+            return div().into_any_element();
+        };
+        let Some(deliverable) = self.boss_deliverable(key, deliverable_id) else {
+            return div().into_any_element();
+        };
+        let icon_path = if deliverable.directory {
+            "icons/folder.svg"
+        } else {
+            right_panel::file_icon_for_path(&deliverable.path)
+        };
+        let project = event.project_id.and_then(|id| {
+            self.state.projects.iter().find(|project| project.id == id)
+        }).map(Project::display_name);
+        let task = event.outcome_id.and_then(|id| {
+            state.outcomes.iter().find(|outcome| outcome.id == id).map(|outcome| &outcome.outcome)
+        }).or_else(|| {
+            let id = event.task_id?;
+            state.employees.iter().chain(state.retired_employees.iter())
+                .find(|employee| employee.session_id == id).map(|employee| &employee.job_title)
+        });
+        let context = match (project, task.filter(|task| !task.trim().is_empty())) {
+            (Some(project), Some(task)) => Some(format!("{project} · {task}")),
+            (Some(project), None) => Some(project),
+            (None, Some(task)) => Some(task.clone()),
+            (None, None) => None,
+        };
+        let id = format!("boss-chat-deliverable-{}", event.id);
+        let focus = self.transcript_control_focus(id.clone(), cx);
+        div()
+            .id(SharedString::from(id))
+            .track_focus(&focus)
+            .tab_index(0)
+            .w_full()
+            .min_w_0()
+            .px(px(10.0))
+            .py(px(8.0))
+            .rounded(px(8.0))
+            .bg(theme.surface)
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.overlay))
+            .focus_visible(|style| style.bg(theme.focus_highlight()))
+            .on_activation(cx, move |this, _, cx| this.open_deliverable_task(key, deliverable_id, cx))
+            .child(icon(icon_path, 16.0, theme.text_secondary).flex_none())
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(deliverable.name.clone())
+                    .when_some(context, |row, context| {
+                        row.child(div().text_size(sp(12.0)).text_color(theme.text_secondary).child(context))
+                    }),
+            )
+            .into_any_element()
     }
 
     /// The live card a `boss_summon` transcript marker becomes: avatar,
