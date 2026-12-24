@@ -1582,7 +1582,7 @@ impl WakuBackend {
         let assistant = work_goal == EmployeeGoal::Assistant;
         if assistant {
             anyhow::ensure!(
-                self.boss.is_boss(supervisor),
+                self.boss.is_boss(supervisor) || self.boss.is_chat_coordinator(supervisor),
                 "only Boss can summon an Assistant"
             );
             anyhow::ensure!(
