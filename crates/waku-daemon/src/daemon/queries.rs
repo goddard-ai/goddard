@@ -1334,10 +1334,13 @@ impl WakuBackend {
             request_id: request_id.clone(),
             questions,
         })?;
+        let chat_blocker = self.boss.employee(target).and_then(|employee| {
+            self.boss.direct_chat_blocker(target, employee.blocker.as_deref()?)
+        });
         let (settled, settle_rx) = crossbeam_channel::bounded(1);
         if !self
             .agent
-            .try_park_ask(target, request_id.clone(), question_text, settled)
+            .try_park_ask(target, request_id.clone(), question_text, chat_blocker, settled)
         {
             bail!("task {target} already has an `ask` waiting on the user");
         }

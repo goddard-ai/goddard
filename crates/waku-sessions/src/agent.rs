@@ -109,6 +109,7 @@ struct AgentSurface {
 /// as cancelled.
 struct ParkedAsk {
     question: String,
+    chat_blocker: Option<Uuid>,
     settled: Sender<AgentAskOutcome>,
 }
 
@@ -736,6 +737,7 @@ impl AgentState {
         session_id: Uuid,
         request_id: String,
         question: String,
+        chat_blocker: Option<Uuid>,
         settled: Sender<AgentAskOutcome>,
     ) -> bool {
         let mut asks = self.pending_asks.lock();
@@ -743,8 +745,35 @@ impl AgentState {
         if !pending.is_empty() {
             return false;
         }
-        pending.insert(request_id, ParkedAsk { question, settled });
+        pending.insert(request_id, ParkedAsk { question, chat_blocker, settled });
         true
+    }
+
+    /// A reply to an explicitly linked blocker can answer its parked ask
+    /// without becoming a second provider turn. Commit the reply receipt
+    /// while the ask is still reserved so a card answer cannot race it.
+    pub fn resolve_chat_blocker_ask(
+        &self,
+        session_id: Uuid,
+        event_id: Uuid,
+        content: &str,
+        commit: impl FnOnce() -> anyhow::Result<bool>,
+    ) -> anyhow::Result<Option<String>> {
+        let mut asks = self.pending_asks.lock();
+        let Some(pending) = asks.get_mut(&session_id) else { return Ok(None); };
+        let Some(request_id) = pending.iter().find_map(|(id, ask)| {
+            (ask.chat_blocker == Some(event_id)).then(|| id.clone())
+        }) else { return Ok(None); };
+        if !commit()? {
+            return Ok(None);
+        }
+        let ask = pending.remove(&request_id).expect("ask was reserved");
+        if pending.is_empty() {
+            asks.remove(&session_id);
+        }
+        ask.settled.try_send(AgentAskOutcome::Clarified { content: content.to_owned() })
+            .map_err(|_| anyhow::anyhow!("the worker's question is no longer waiting"))?;
+        Ok(Some(request_id))
     }
 
     /// The `agentAsk` text still unanswered for the session — captured at
@@ -1401,6 +1430,7 @@ mod tests {
             session,
             "agent-ask-one".into(),
             "a question".into(),
+            None,
             answered
         ));
         assert!(state.resolve_user_input(
@@ -1428,6 +1458,7 @@ mod tests {
             session,
             "agent-ask-two".into(),
             "a question".into(),
+            None,
             clarified
         ));
         assert!(state.resolve_user_input(
@@ -1449,6 +1480,7 @@ mod tests {
             session,
             "agent-ask-three".into(),
             "a question".into(),
+            None,
             dismissed
         ));
         assert!(state.resolve_user_input(
@@ -1461,13 +1493,41 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_reply_only_resolves_the_associated_blocker_ask() {
+        let state = AgentState::default();
+        let session = Uuid::new_v4();
+        let blocker = Uuid::new_v4();
+        let (settled, outcome) = crossbeam_channel::bounded(1);
+        assert!(state.try_park_ask(
+            session,
+            "agent-ask-color".into(),
+            "Blue or Green?".into(),
+            Some(blocker),
+            settled,
+        ));
+        assert_eq!(
+            state.resolve_chat_blocker_ask(session, Uuid::new_v4(), "Blue", || {
+                panic!("an unrelated blocker must never write a receipt")
+            }).unwrap(),
+            None,
+        );
+        assert_eq!(state.resolve_chat_blocker_ask(session, blocker, "Blue", || Ok(false)).unwrap(), None);
+        assert!(outcome.try_recv().is_err());
+        assert_eq!(
+            state.resolve_chat_blocker_ask(session, blocker, "Blue", || Ok(true)).unwrap().as_deref(),
+            Some("agent-ask-color"),
+        );
+        assert_eq!(outcome.recv().unwrap(), AgentAskOutcome::Clarified { content: "Blue".into() });
+    }
+
+    #[test]
     fn a_second_parked_ask_is_refused_until_the_first_resolves() {
         let state = AgentState::default();
         let session = Uuid::new_v4();
         let (first, _first_rx) = crossbeam_channel::bounded(1);
         let (second, _second_rx) = crossbeam_channel::bounded(1);
-        assert!(state.try_park_ask(session, "agent-ask-one".into(), "a question".into(), first));
-        assert!(!state.try_park_ask(session, "agent-ask-two".into(), "a question".into(), second));
+        assert!(state.try_park_ask(session, "agent-ask-one".into(), "a question".into(), None, first));
+        assert!(!state.try_park_ask(session, "agent-ask-two".into(), "a question".into(), None, second));
 
         state.remove_ask(session, "agent-ask-one");
         let (third, _third_rx) = crossbeam_channel::bounded(1);
@@ -1475,6 +1535,7 @@ mod tests {
             session,
             "agent-ask-three".into(),
             "a question".into(),
+            None,
             third
         ));
     }
@@ -1488,6 +1549,7 @@ mod tests {
             session,
             "agent-ask-mine".into(),
             "a question".into(),
+            None,
             settled
         ));
 
@@ -1516,6 +1578,7 @@ mod tests {
             session,
             "agent-ask-one".into(),
             "a question".into(),
+            None,
             settled
         ));
 
@@ -1539,6 +1602,7 @@ mod tests {
             session,
             "agent-ask-one".into(),
             "a question".into(),
+            None,
             settled
         ));
 

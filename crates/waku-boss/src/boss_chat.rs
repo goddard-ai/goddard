@@ -244,6 +244,45 @@ impl BossService {
         })
     }
 
+    /// Persist consumption of a reply before handing it to a parked ask.
+    /// A routed prompt returns its receipt on retry without issuing a turn.
+    pub fn accept_chat_blocker_decision(
+        &self,
+        reply_id: Uuid,
+        blocker_id: Uuid,
+        employee_id: Uuid,
+    ) -> anyhow::Result<bool> {
+        let mut accepted = false;
+        self.update(|state| {
+            let Some(reply) = state.chat_prompts.iter_mut().find(|prompt| prompt.id == reply_id) else {
+                return Ok(());
+            };
+            let Routing::Classified { request_id, intent: Intent::FollowUp | Intent::Decision } = reply.routing else {
+                return Ok(());
+            };
+            if reply.reply_to != Some(blocker_id)
+                || !state.chat_requests.iter().any(|request| {
+                    request.id == request_id && request.status == RequestStatus::Blocked
+                        && request.employees.contains(&employee_id)
+                })
+                || !state.chat_events.iter().any(|event| {
+                    event.id == blocker_id && event.request_id == request_id && event.task_id == Some(employee_id)
+                        && matches!(&event.content, EventContent::Blocker { text, .. }
+                            if state.employees.iter().any(|employee| {
+                                employee.session_id == employee_id && !employee.expired()
+                                    && employee.blocker.as_deref() == Some(text.as_str())
+                            }))
+                })
+            {
+                return Ok(());
+            }
+            reply.routing = Routing::Routed { request_id };
+            accepted = true;
+            Ok(())
+        })?;
+        Ok(accepted)
+    }
+
     pub fn record_chat_control(
         &self,
         prompt_id: Uuid,
@@ -973,14 +1012,35 @@ mod tests {
         assert!(service.document().chat_requests[0].delegated_prompts.contains(&request));
 
         let id = employee.session_id;
-        service
+        let (_, blocker) = service
             .report_blocker_with_chat(id, "Choose a version".into(), true)
             .unwrap();
+        let blocker = blocker.unwrap();
         assert_eq!(
             service.chat_coordinator_status(coordinator),
             Some(RequestStatus::Blocked)
         );
-        service.clear_employee_blocker(id).unwrap();
+        let decision = Uuid::new_v4();
+        service.register_chat_prompt(Prompt {
+            id: decision,
+            text: "Use the current version".into(),
+            submitted_at: 3,
+            project_id: None,
+            reply_to: Some(blocker),
+            reply_appearance: Some(blocker),
+            routing: Routing::Pending,
+        }).unwrap();
+        service.route_chat_prompt(decision, Routing::Classified {
+            request_id: request, intent: Intent::Decision,
+        }).unwrap();
+        assert!(!service.accept_chat_blocker_decision(decision, Uuid::new_v4(), id).unwrap());
+        assert!(service.accept_chat_blocker_decision(decision, blocker, id).unwrap());
+        assert!(!service.accept_chat_blocker_decision(decision, blocker, id).unwrap());
+        assert_eq!(
+            service.route_chat_prompt(decision, Routing::Pending).unwrap(),
+            Routing::Routed { request_id: request },
+        );
+        service.clear_chat_blocker_after_reply(decision, id).unwrap();
         assert_eq!(
             service.chat_coordinator_status(coordinator),
             Some(RequestStatus::Active)
