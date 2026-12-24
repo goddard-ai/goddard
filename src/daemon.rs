@@ -2,7 +2,8 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Context as _, anyhow, bail};
+use anyhow::{Context as _, bail};
+use waku_base::daemon_path::daemon_executable_beside;
 
 pub fn start_process() -> anyhow::Result<waku_client::DaemonSupervisor> {
     let address = std::env::var(waku_client::DAEMON_ADDRESS_ENV)
@@ -203,7 +204,7 @@ fn scan_new_crash_reports(_analytics: &crate::analytics::Analytics) {}
 /// is a JSON metadata header, the rest is the report body. Returns the
 /// termination namespace bucket, the crashing signal name, and the
 /// process uptime in seconds.
-#[cfg(target_os = "macos")]
+#[cfg(any(test, target_os = "macos"))]
 fn report_fields(contents: &str) -> Option<(&'static str, Option<String>, Option<u64>)> {
     let (_, body) = contents.split_once('\n')?;
     let body: serde_json::Value = serde_json::from_str(body).ok()?;
@@ -223,7 +224,7 @@ fn report_fields(contents: &str) -> Option<(&'static str, Option<String>, Option
 /// The `termination.namespace` values macOS writes — `EXC_RESOURCE` is how
 /// jetsam and CPU/wakeup limits present, `SIGNAL` covers crashes and
 /// kills.
-#[cfg(target_os = "macos")]
+#[cfg(any(test, target_os = "macos"))]
 fn termination_bucket(namespace: &str) -> &'static str {
     match namespace {
         "SIGNAL" => "signal",
@@ -244,80 +245,9 @@ pub(crate) fn daemon_executable_path() -> anyhow::Result<PathBuf> {
     daemon_executable_beside(&current)
 }
 
-fn daemon_executable_beside(current: &std::path::Path) -> anyhow::Result<PathBuf> {
-    let executable = format!("goddard-daemon{}", std::env::consts::EXE_SUFFIX);
-
-    let directory = current
-        .parent()
-        .ok_or_else(|| anyhow!("Goddard executable has no parent directory"))?;
-    // Packaged debug and release apps own their daemon sibling. Never let a
-    // debug-named ancestor redirect a bundle to another runtime.
-    #[cfg(all(target_os = "macos", debug_assertions))]
-    {
-        let sibling = directory.join("goddard-debug-daemon");
-        if sibling.is_file() {
-            return Ok(sibling);
-        }
-    }
-    let sibling = directory.join(&executable);
-    if sibling.is_file() {
-        return Ok(sibling);
-    }
-    // Only an unbundled cargo run uses the ancestor debug directory fallback.
-    #[cfg(debug_assertions)]
-    if !current
-        .ancestors()
-        .any(|path| path.extension().is_some_and(|ext| ext == "app"))
-    {
-        if let Some(debug_directory) = current
-            .ancestors()
-            .find(|candidate| candidate.file_name().is_some_and(|name| name == "debug"))
-        {
-            let external = debug_directory.join(&executable);
-            if external.is_file() {
-                return Ok(external);
-            }
-        }
-    }
-    #[cfg(debug_assertions)]
-    bail!(
-        "Goddard daemon was not found in Cargo's debug directory or next to the app executable: {}",
-        sibling.display(),
-    );
-    #[cfg(not(debug_assertions))]
-    bail!(
-        "Goddard daemon is missing next to the app executable: {}",
-        sibling.display(),
-    )
-}
-
-#[cfg(all(test, target_os = "macos"))]
-mod tests {
-    use super::*;
-
-    #[cfg(all(target_os = "macos", debug_assertions))]
-    #[test]
-    fn bundled_daemon_wins_over_a_debug_ancestor() {
-        let root = std::env::temp_dir().join(format!("daemon-lookup-{}", uuid::Uuid::new_v4()));
-        let debug = root.join("debug");
-        let macos = debug.join("lane/Goddard Debug.app/Contents/MacOS");
-        std::fs::create_dir_all(&macos).unwrap();
-        std::fs::write(debug.join("goddard-daemon"), b"foreign").unwrap();
-        let sibling = macos.join("goddard-debug-daemon");
-        std::fs::write(&sibling, b"bundled").unwrap();
-        assert_eq!(
-            super::daemon_executable_beside(&macos.join("Goddard Debug")).unwrap(),
-            sibling
-        );
-        std::fs::remove_file(sibling).unwrap();
-        // A broken bundle must fail rather than adopting the foreign runtime.
-        assert!(super::daemon_executable_beside(&macos.join("Goddard Debug")).is_err());
-        assert_eq!(
-            super::daemon_executable_beside(&debug.join("goddard")).unwrap(),
-            debug.join("goddard-daemon")
-        );
-        std::fs::remove_dir_all(root).unwrap();
-    }
+#[cfg(test)]
+mod logic_tests {
+    use super::report_fields;
 
     #[test]
     fn crash_report_fields_pull_termination_signal_and_uptime() {

@@ -636,15 +636,16 @@ impl Waku {
             .position(|kind| *kind == row)
     }
 
-    pub(super) fn scroll_transcript_to_anchor(&self) {
+    pub(super) fn scroll_transcript_to_anchor(&self) -> bool {
         let Some(item_ix) = self.selected_transcript_anchor_row() else {
-            return;
+            return false;
         };
         self.active_transcript_rows().scroll_to(ListOffset {
             item_ix,
             offset_in_item: Pixels::ZERO,
         });
         self.transcript_is_scrolled.set(true);
+        true
     }
 
     /// Whether the transcript's tail is on screen right now — the same test
@@ -683,10 +684,20 @@ impl Waku {
         };
         self.refresh_transcript_row_kinds();
         let row_kinds = self.transcript_row_kinds.borrow();
-        let Some(first_row) = row_kinds
-            .iter()
-            .position(|row| row_turn_id(session, *row) == Some(turn_id))
-        else {
+        let mut live_report_ids = None;
+        let Some(first_row) = row_kinds.iter().position(|row| match *row {
+            TranscriptRowKind::BossTrigger(id) => live_report_ids
+                .get_or_insert_with(|| {
+                    session
+                        .messages
+                        .iter()
+                        .filter(|message| message.turn_id == Some(turn_id))
+                        .map(|message| message.id)
+                        .collect::<HashSet<_>>()
+                })
+                .contains(&id),
+            row => row_turn_id(session, row) == Some(turn_id),
+        }) else {
             return false;
         };
         // The turn runs to the end of the list, so its first row not being
@@ -722,7 +733,15 @@ impl Waku {
             .sessions
             .iter()
             .any(|session| session.id == session_id && session.is_busy());
-        Some(transcript_position_landing(position, busy))
+        let landing = transcript_position_landing(position, busy);
+        if self.transcript_views.contains_key(&session_id)
+            && matches!(landing, TranscriptLanding::Position(_))
+        {
+            // Legacy positions use row numbers from the complete transcript.
+            // A bounded page has its own row numbers and starts at the tail.
+            return Some(TranscriptLanding::Tail);
+        }
+        Some(landing)
     }
 
     /// Park the transcript where a session activation should land. Runs after
@@ -749,7 +768,8 @@ impl Waku {
         let landing = if attention {
             // Open on the last turn so the new work — or the pending
             // question — is what's on screen.
-            (!self.navigation_turns().is_empty())
+            self.last_transcript_prompt()
+                .is_some()
                 .then_some(TranscriptLanding::LastTurn)
                 .or(saved)
         } else {
@@ -759,6 +779,34 @@ impl Waku {
         if let Some(landing) = landing {
             self.scroll_to_transcript_landing(landing, cx);
         }
+    }
+
+    /// Rebuild the selected transcript after replacing its contents.
+    pub(super) fn reset_transcript_after_refresh(
+        &mut self,
+        session_id: Uuid,
+        cx: &mut Context<Self>,
+    ) {
+        let following_anchor = self.transcript_anchor.get().filter(|anchor| {
+            anchor.session_id == session_id && self.transcript_anchor_following.get()
+        });
+        let end_space = self.transcript_anchor_end_space.get();
+        self.reset_visible_state();
+        self.reset_transcript_rows(self.transcript_row_count());
+
+        // A transcript replacement can arrive during startup or settlement.
+        // Keep the sent prompt's padding and resolve its row in the new list.
+        if let Some(anchor) = following_anchor {
+            self.transcript_anchor.set(Some(anchor));
+            if self.scroll_transcript_to_anchor() {
+                self.transcript_anchor_end_space.set(end_space);
+                self.transcript_anchor_following.set(true);
+                self.transcript_landing = None;
+                return;
+            }
+            self.transcript_anchor.set(None);
+        }
+        self.reapply_transcript_landing(session_id, cx);
     }
 
     /// Re-apply the landing activation chose after a late runtime attach or
@@ -786,13 +834,45 @@ impl Waku {
                 self.active_transcript_rows().scroll_to(offset);
                 self.transcript_is_scrolled.set(true);
             }
+            TranscriptLanding::EntryPosition { entry_id, offset } => {
+                self.refresh_transcript_row_kinds();
+                let row = self.transcript_session().and_then(|session| {
+                    let kinds = self.transcript_row_kinds.borrow();
+                    kinds.iter().position(|&kind| {
+                        transcript_row_entry(session, kind) == Some(entry_id)
+                            || matches!(kind, TranscriptRowKind::TurnBlock(index)
+                                if session.transcript_blocks.get(index).is_some_and(|block|
+                                    block.activities.iter().any(|activity| activity.id == entry_id)))
+                    })
+                });
+                if let Some(item_ix) = row {
+                    self.scroll_to_transcript_landing(
+                        TranscriptLanding::Position(ListOffset {
+                            item_ix,
+                            offset_in_item: offset,
+                        }),
+                        cx,
+                    );
+                } else {
+                    self.pin_transcript_to_tail();
+                }
+            }
             TranscriptLanding::Tail => {
                 self.pin_transcript_to_tail();
             }
             TranscriptLanding::LastTurn => {
-                if let Some(message_id) = self.navigation_turns().last().map(|turn| turn.message_id)
-                {
-                    self.scroll_to_navigation_turn(message_id, cx);
+                if let Some(message_id) = self.last_transcript_prompt() {
+                    if self.navigation_turns().is_empty() {
+                        self.scroll_to_transcript_landing(
+                            TranscriptLanding::EntryPosition {
+                                entry_id: message_id,
+                                offset: Pixels::ZERO,
+                            },
+                            cx,
+                        );
+                    } else {
+                        self.scroll_to_navigation_turn(message_id, cx);
+                    }
                 }
             }
             TranscriptLanding::MatchReveal(pending) => {
@@ -804,6 +884,26 @@ impl Waku {
                 }
             }
         }
+    }
+
+    fn last_transcript_prompt(&self) -> Option<Uuid> {
+        self.navigation_turns()
+            .last()
+            .map(|turn| turn.message_id)
+            .or_else(|| {
+                self.transcript_session()?
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|message| message.role == MessageRole::User && !message.hidden)
+                    .map(|message| message.id)
+            })
+    }
+
+    pub(super) fn transcript_scroll_entry(&self, row: usize) -> Option<Uuid> {
+        let session = self.transcript_session()?;
+        let kinds = self.transcript_row_kinds.borrow();
+        transcript_row_entry(session, *kinds.get(row)?)
     }
 
     pub(super) fn update_transcript_anchor_end_space(&self, window: &Window) -> Pixels {
@@ -1641,30 +1741,60 @@ pub(super) fn assistant_response_footer(
         return Some(message.content.clone());
     };
     let rows = turn_rows(session, turn_id);
-    Some(
-        rows[turn_answer_start(session, &rows)..]
-            .iter()
-            .filter_map(|row| match *row {
-                TranscriptRowKind::Message(index) => session.messages.get(index),
-                TranscriptRowKind::TurnBlock(_)
-                | TranscriptRowKind::TurnFold(_)
-                | TranscriptRowKind::ResponseFooter(_, _)
-                | TranscriptRowKind::ChangedFiles(_)
-                | TranscriptRowKind::WorkingIndicator
-                | TranscriptRowKind::BossTrigger(_)
-                | TranscriptRowKind::BossHistory(..)
-                | TranscriptRowKind::BossHistoryBoundary(_)
-                | TranscriptRowKind::HistoryBoundary
-                | TranscriptRowKind::FutureBoundary
-                | TranscriptRowKind::PendingPrompt(_)
-                | TranscriptRowKind::QueuedEmployee
-                | TranscriptRowKind::CounselRecommendation(_) => None,
-            })
-            .filter(|part| !part.content.trim().is_empty())
-            .map(|part| part.content.as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n"),
-    )
+    Some(response_footer_copy(session, &rows))
+}
+
+fn response_footer_copy(session: &AgentSession, rows: &[TranscriptRowKind]) -> String {
+    rows[turn_answer_start(session, rows)..]
+        .iter()
+        .filter_map(|row| match *row {
+            TranscriptRowKind::Message(index) => session.messages.get(index),
+            _ => None,
+        })
+        .filter(|part| !part.content.trim().is_empty())
+        .map(|part| part.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Precompute an immutable transcript's footers together. Looking up the
+/// final part and answer rows separately for every message rescans the
+/// whole transcript once per reply.
+pub(super) fn archived_response_footers(
+    session: &AgentSession,
+) -> HashMap<usize, (SharedString, u64)> {
+    let rows_by_turn = response_rows_by_turn(session, raw_transcript_row_kinds(session));
+    let mut turns = HashMap::new();
+    for turn in &session.turns {
+        turns.entry(turn.id).or_insert(turn);
+    }
+    let mut footers = HashMap::new();
+    for (id, rows) in rows_by_turn {
+        let turn = turns.get(&id);
+        if turn.is_some_and(|turn| turn.status == TurnStatus::Running) {
+            continue;
+        }
+        let Some(index) = rows.iter().rev().find_map(|row| match *row {
+            TranscriptRowKind::Message(index) => Some(index),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let message = &session.messages[index];
+        if !message.streaming {
+            let time = turn
+                .and_then(|turn| turn.completed_at)
+                .unwrap_or(message.created_at);
+            footers.insert(index, (response_footer_copy(session, &rows).into(), time));
+        }
+    }
+    for (index, message) in session.messages.iter().enumerate() {
+        if message.role == MessageRole::Assistant && message.turn_id.is_none() && !message.streaming
+        {
+            footers.insert(index, (message.content.clone().into(), message.created_at));
+        }
+    }
+    footers
 }
 
 pub(super) fn assistant_response_footer_time(
@@ -1965,6 +2095,33 @@ fn mix_turn_id(hash: u64, turn_id: Option<Uuid>) -> u64 {
     }
 }
 
+fn raw_transcript_row_kinds(session: &AgentSession) -> Vec<TranscriptRowKind> {
+    let anchors = session
+        .transcript_blocks
+        .iter()
+        .map(|block| block.after_message)
+        .collect::<Vec<_>>();
+    transcript_row_kinds(session.messages.len(), &anchors)
+}
+
+fn response_rows_by_turn(
+    session: &AgentSession,
+    raw_rows: impl IntoIterator<Item = TranscriptRowKind>,
+) -> HashMap<Uuid, Vec<TranscriptRowKind>> {
+    // Bucket every turn's rows in one pass: the owner of a row is the turn
+    // id its assistant message or block already carries, and `raw_rows`
+    // order is the transcript order `turn_rows` reproduces. Rebuilding each
+    // turn's list with a full scan instead made the fold O(turns × rows) on
+    // the render thread.
+    let mut rows_by_turn: HashMap<Uuid, Vec<TranscriptRowKind>> = HashMap::new();
+    for row in raw_rows {
+        if let Some(turn_id) = response_row_turn_id(session, row) {
+            rows_by_turn.entry(turn_id).or_default().push(row);
+        }
+    }
+    rows_by_turn
+}
+
 /// A settled turn presents its answer — the trailing run of assistant text —
 /// under a single work summary row standing in for everything that came
 /// before it: reasoning, tool activity and interim commentary alike.
@@ -1982,36 +2139,19 @@ pub(super) fn folded_transcript_row_kinds(
     expanded_turns: &HashSet<Uuid>,
     pending_turn: Option<Uuid>,
 ) -> Vec<TranscriptRowKind> {
-    let anchors = session
-        .transcript_blocks
-        .iter()
-        .map(|block| block.after_message)
-        .collect::<Vec<_>>();
     // Compaction is provider bookkeeping, not transcript content.
-    let raw_rows = transcript_row_kinds(session.messages.len(), &anchors)
-        .into_iter()
-        .filter(|row| match row {
-            TranscriptRowKind::TurnBlock(index) => {
-                let activities = &session.transcript_blocks[*index].activities;
-                activities.is_empty()
-                    || activities
-                        .iter()
-                        .any(|activity| !crate::model::is_context_compaction(activity))
-            }
-            _ => true,
-        })
-        .collect::<Vec<_>>();
-    // Bucket every turn's rows in one pass: the owner of a row is the turn
-    // id its assistant message or block already carries, and `raw_rows`
-    // order is the transcript order `turn_rows` reproduces. Rebuilding each
-    // turn's list with a full scan instead made the fold O(turns × rows) on
-    // the render thread.
-    let mut rows_by_turn: HashMap<Uuid, Vec<TranscriptRowKind>> = HashMap::new();
-    for row in raw_rows.iter().copied() {
-        if let Some(turn_id) = response_row_turn_id(session, row) {
-            rows_by_turn.entry(turn_id).or_default().push(row);
+    let mut raw_rows = raw_transcript_row_kinds(session);
+    raw_rows.retain(|row| match row {
+        TranscriptRowKind::TurnBlock(index) => {
+            let activities = &session.transcript_blocks[*index].activities;
+            activities.is_empty()
+                || activities
+                    .iter()
+                    .any(|activity| !crate::model::is_context_compaction(activity))
         }
-    }
+        _ => true,
+    });
+    let rows_by_turn = response_rows_by_turn(session, raw_rows.iter().copied());
     let mut hidden_rows = HashSet::new();
     let mut fold_anchors = HashMap::new();
     let mut response_footers = HashMap::new();
@@ -2050,6 +2190,7 @@ pub(super) fn folded_transcript_row_kinds(
     // report of a turn collapses into the first one's row, and an accepted
     // steer run shares one row only while no boss output separates it.
     let mut opened_trigger_turns = HashSet::new();
+    let mut trigger_turns = HashMap::new();
     let mut steer_run_open = false;
     let opening_finish_turns = session
         .messages
@@ -2083,6 +2224,7 @@ pub(super) fn folded_transcript_row_kinds(
                 Some(crate::model::ReportTriggerBoundary::Opening) => {
                     if opened_trigger_turns.insert(message.turn_id.unwrap_or(message.id)) {
                         rows.push(TranscriptRowKind::BossTrigger(message.id));
+                        trigger_turns.insert(message.id, message.turn_id);
                     }
                     steer_run_open = false;
                 }
@@ -2096,6 +2238,7 @@ pub(super) fn folded_transcript_row_kinds(
                     }
                     if !steer_run_open {
                         rows.push(TranscriptRowKind::BossTrigger(message.id));
+                        trigger_turns.insert(message.id, message.turn_id);
                         steer_run_open = true;
                     }
                 }
@@ -2132,6 +2275,12 @@ pub(super) fn folded_transcript_row_kinds(
     }
     // Pending steers close the transcript, stacked in the order they parked.
     rows.extend(pending_steer_rows);
+    let folded_row_turn = |row| match row {
+        // A report row carries a message id, so the general lookup would
+        // scan the transcript for every marker in these full-row passes.
+        TranscriptRowKind::BossTrigger(id) => trigger_turns.get(&id).copied().flatten(),
+        row => row_turn_id(session, row),
+    };
 
     // A response with copyable assistant text renders its file summary inside
     // the footer row. Only turns without a footer need a standalone row;
@@ -2154,7 +2303,7 @@ pub(super) fn folded_transcript_row_kinds(
     if !changed_turns.is_empty() {
         let mut last_row_by_turn = HashMap::new();
         for (index, row) in rows.iter().copied().enumerate() {
-            if let Some(turn_id) = row_turn_id(session, row)
+            if let Some(turn_id) = folded_row_turn(row)
                 && changed_turns.contains(&turn_id)
             {
                 last_row_by_turn.insert(turn_id, index);
@@ -2182,7 +2331,7 @@ pub(super) fn folded_transcript_row_kinds(
     if !response_footers.is_empty() {
         let mut last_row_by_turn = HashMap::new();
         for (index, row) in rows.iter().copied().enumerate() {
-            if let Some(turn_id) = row_turn_id(session, row)
+            if let Some(turn_id) = folded_row_turn(row)
                 && response_footers.contains_key(&turn_id)
             {
                 last_row_by_turn.insert(turn_id, index);
@@ -2344,8 +2493,36 @@ pub(super) fn transcript_position_landing(
 ) -> TranscriptLanding {
     if position.tail_while_busy && session_busy {
         TranscriptLanding::Tail
+    } else if let Some(entry_id) = position.entry_id {
+        TranscriptLanding::EntryPosition {
+            entry_id,
+            offset: position.offset.offset_in_item,
+        }
     } else {
         TranscriptLanding::Position(position.offset)
+    }
+}
+
+fn transcript_row_entry(session: &AgentSession, row: TranscriptRowKind) -> Option<Uuid> {
+    match row {
+        TranscriptRowKind::Message(index) | TranscriptRowKind::ResponseFooter(_, index) => {
+            session.messages.get(index).map(|message| message.id)
+        }
+        TranscriptRowKind::TurnBlock(index) => session
+            .transcript_blocks
+            .get(index)?
+            .activities
+            .first()
+            .map(|activity| activity.id),
+        TranscriptRowKind::BossTrigger(message_id) => Some(message_id),
+        _ => {
+            let turn_id = row_turn_id(session, row)?;
+            session
+                .messages
+                .iter()
+                .find(|m| m.turn_id == Some(turn_id))
+                .map(|m| m.id)
+        }
     }
 }
 

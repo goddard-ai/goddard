@@ -30,11 +30,15 @@ zip = { version = "8.6.0", default-features = false, features = ["deflate-flate2
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "NSArray",
+    "NSData",
     "NSLocale",
+    "NSError",
     "NSString",
+    "NSURL",
 ] }
 
 [target.'cfg(windows)'.dependencies]

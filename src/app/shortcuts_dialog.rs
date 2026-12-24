@@ -1031,7 +1031,11 @@ impl Waku {
         cx.stop_propagation();
     }
 
-    pub(super) fn render_shortcuts_dialog(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_shortcuts_dialog(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let dialog = self.shortcuts_dialog.as_ref()?;
         let theme = Theme::current(cx);
         let weak = cx.entity().downgrade();
@@ -1115,6 +1119,13 @@ impl Waku {
                     .truncate()
                     .child(tr!("shortcuts.done")),
             )
+            .children(super::modal_shortcut::hint(
+                &DismissShortcutsDialog,
+                DIALOG_CONTEXT,
+                &theme,
+                window,
+                cx,
+            ))
             .on_click(move |_, window, cx| {
                 let _ = done_weak.update(cx, |waku, cx| waku.close_shortcuts_dialog(window, cx));
             })

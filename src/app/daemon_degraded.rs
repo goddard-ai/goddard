@@ -1,5 +1,5 @@
-//! Degraded-daemon surface: a persistent banner while the local daemon
-//! stays alive but unreachable, and the confirmation that explains the
+//! Degraded-daemon surface: a floating notice after repeated
+//! connection failures, and the confirmation that explains the
 //! restart's blast radius — running tasks and terminals stop — before the
 //! only action that still kills a live daemon.
 
@@ -82,13 +82,15 @@ impl Waku {
         cx.notify();
     }
 
-    /// The banner mounts while the local daemon is alive but unreachable —
-    /// the supervisor keeps reconnecting, and the action is the only way a
-    /// live daemon still gets replaced.
-    pub(super) fn daemon_degraded_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.local_daemon_status != waku_client::DaemonStatus::Degraded {
-            return None;
-        }
+    /// The supervisor keeps transient failures in Recovering until its retry threshold.
+    pub(super) fn daemon_outage_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use waku_client::DaemonStatus;
+        let message = match self.local_daemon_status {
+            DaemonStatus::Connected | DaemonStatus::Recovering => return None,
+            DaemonStatus::Unreachable => tr!("daemon.unreachable_notice"),
+            DaemonStatus::Degraded => tr!("daemon.degraded_notice"),
+        };
+        let degraded = self.local_daemon_status == DaemonStatus::Degraded;
         let theme = Theme::current(cx);
         let pending = self.daemon_restart_pending;
         let label = if pending {
@@ -98,60 +100,92 @@ impl Waku {
         };
         Some(
             div()
-                .flex_none()
-                .px(px(12.0))
-                .h(px(28.0))
+                .id("daemon-outage")
+                .occlude()
+                .max_w(px(560.0))
+                .min_w_0()
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(12.0))
+                .border(hairline())
+                .border_color(theme.border_subtle)
+                .bg(theme.raised)
+                .shadow_lg()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(8.0))
-                .bg(theme.inset)
-                .border_b(hairline())
-                .border_color(theme.border)
+                .text_size(sp(12.5))
+                .line_height(sp(16.0))
+                .text_color(theme.text)
+                .child(div().min_w_0().whitespace_normal().child(message))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(sp(11.5))
-                        .text_color(theme.text_secondary)
-                        .child(tr!("daemon.degraded_banner")),
-                )
-                .child(
-                    div()
-                        .id("daemon-restart")
+                        .id("daemon-reconnect")
+                        .debug_selector(|| "daemon-reconnect".into())
                         .tab_index(0)
                         .px(px(8.0))
-                        .h(px(20.0))
                         .rounded(px(6.0))
-                        .flex()
-                        .items_center()
-                        .cursor_default()
                         .text_size(sp(11.5))
-                        .text_color(if pending {
-                            theme.text_tertiary
-                        } else {
-                            theme.danger
-                        })
+                        .text_color(theme.text)
                         .focus_visible(|style| style.bg(theme.focus_highlight()))
-                        .hover(|element| element.bg(theme.overlay).text_color(theme.text))
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_daemon_restart_dialog(window, cx);
+                        .hover(|style| style.bg(theme.overlay))
+                        .child(tr!("daemon.reconnect"))
+                        .on_click(cx.listener(|this, _, _, _| {
+                            this.daemons.local().retry_connection();
                         }))
-                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                             if !event.keystroke.modifiers.modified()
                                 && matches!(event.keystroke.key.as_str(), "enter" | "space")
                             {
-                                this.open_daemon_restart_dialog(window, cx);
+                                this.daemons.local().retry_connection();
                                 cx.stop_propagation();
                             }
                         })),
                 )
+                .when(degraded, |row| {
+                    row.child(
+                        div()
+                            .id("daemon-restart")
+                            .debug_selector(|| "daemon-restart".into())
+                            .tab_index(0)
+                            .px(px(8.0))
+                            .h(px(20.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .cursor_default()
+                            .text_size(sp(11.5))
+                            .text_color(if pending {
+                                theme.text_tertiary
+                            } else {
+                                theme.danger
+                            })
+                            .focus_visible(|style| style.bg(theme.focus_highlight()))
+                            .hover(|element| element.bg(theme.overlay).text_color(theme.text))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_daemon_restart_dialog(window, cx);
+                            }))
+                            .on_key_down(cx.listener(
+                                move |this, event: &KeyDownEvent, window, cx| {
+                                    if !event.keystroke.modifiers.modified()
+                                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                    {
+                                        this.open_daemon_restart_dialog(window, cx);
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            )),
+                    )
+                })
                 .into_any_element(),
         )
     }
 
     pub(super) fn render_daemon_restart_dialog(
         &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let dialog = self.daemon_restart_dialog.as_ref()?;
@@ -166,7 +200,14 @@ impl Waku {
             weak.clone(),
             &theme,
             |waku, window, cx| waku.confirm_daemon_restart(window, cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &ConfirmDaemonRestart,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
         let cancel_row = render_daemon_restart_row(
             "daemon-restart-dialog-cancel",
             &dialog.cancel_focus,
@@ -175,7 +216,14 @@ impl Waku {
             weak,
             &theme,
             |waku, window, cx| waku.dismiss_daemon_restart(window, cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &DismissDaemonRestart,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
 
         let card = div()
             .id("daemon-restart-dialog-card")

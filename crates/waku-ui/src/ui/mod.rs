@@ -276,14 +276,6 @@ impl Element for RemScale {
     }
 }
 
-impl IntoElement for RemScale {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 /// Add conventional mouse and keyboard activation to a focusable element.
 pub trait ActivationExt: Sized {
     fn on_activation<E>(
@@ -773,9 +765,9 @@ impl RenderOnce for ProjectNameSelector {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = Theme::current(cx);
         let underline_color = if self.selected {
-            theme.text_secondary
+            theme.text
         } else {
-            theme.text_tertiary
+            theme.text_secondary
         };
 
         self.base
@@ -790,7 +782,7 @@ impl RenderOnce for ProjectNameSelector {
                     move |bounds, _, window, _| {
                         let y = bounds.origin.y + bounds.size.height - px(0.5);
                         let mut builder =
-                            PathBuilder::stroke(hairline()).dash_array(&[px(1.0), px(2.0)]);
+                            PathBuilder::stroke(px(1.0)).dash_array(&[px(2.0), px(2.0)]);
                         builder.move_to(point(bounds.origin.x, y));
                         builder.line_to(point(bounds.origin.x + bounds.size.width, y));
                         if let Ok(line) = builder.build() {

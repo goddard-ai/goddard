@@ -30,8 +30,8 @@ use crate::computer_use::{
 use crate::driver::{self, DriverHandle, DriverStartOptions, SessionOptions};
 use crate::git_branch::{BranchSnapshot, RemoteFileRef};
 use crate::input::{
-    ComposerAttachmentPaste, ComposerEvent, ComposerInput, ComposerSplice, ComposerTextPaste,
-    INLINE_ATOM_MARKER, InputEvent, TextInput, Undo,
+    ComposerAttachmentPaste, ComposerEvent, ComposerInput, ComposerPasteSubmit, ComposerSplice,
+    ComposerTextPaste, INLINE_ATOM_MARKER, InputEvent, TextInput, Undo,
 };
 use crate::md;
 use crate::model::{
@@ -71,8 +71,8 @@ use crate::persistence::{
     PersistedRightPanelState, PersistedRightPanelSurface, PersistedSettingsPage,
     PersistedSidebarGroup, PersistedState, PersistedTerminal, PersistedTranscriptScrollPosition,
     PersistedWindowState, RecentModelUse, SidebarDraftPreviewColor, SidebarGrouping,
-    SidebarOrdering, SidebarProjectOrdering, StateStore, TerminalLinkModifier, UpdateChannel,
-    VoiceBriefingSummaryModel, VoiceBriefingTtsModel,
+    SidebarOrdering, SidebarProjectOrdering, StateStore, TaskReadDelay, TerminalLinkModifier,
+    UpdateChannel, VoiceBriefingSummaryModel, VoiceBriefingTtsModel,
 };
 use crate::query::{Query, QueryCache};
 use crate::review_diff::{Snapshot as ReviewDiffSnapshot, Source as ReviewDiffSource};
@@ -88,7 +88,7 @@ use crate::{
     AddToChat, ArchiveSession, CancelProjectSwitch, CancelTaskSwitch, CancelTurn, CheckForUpdates,
     CloseDockedTerminal, CloseFind, CloseWindow, ConfirmProjectSwitch, ConfirmTaskSwitch,
     CopySelection, CopyWorkingDirectory, CycleFavoriteModel, CycleReasoningEffort,
-    DismissDockedTerminal, DismissDraftsLayer, DismissInbox, DismissProjectsLayer,
+    DismissDockedTerminal, DismissInbox, DismissProjectsLayer,
     EffortCycleDirection, ExitPanelFullscreen, FindNext, FindPrevious, FocusComposer,
     FocusProjectsFilter, FocusTerminal, GoToNextTurn, GoToNextUnreadCompletion, GoToPreviousTurn,
     MarkSessionUnread, MarkUnreadAndGoToNextIdle, Minimize, NavigateBack, NavigateForward,
@@ -100,6 +100,7 @@ use crate::{
     SwitchProjectForward, SwitchTaskBackward, SwitchTaskForward, SyncBranch, ToggleAutomationsPage,
     ToggleBigPicture, ToggleBranchPicker, ToggleCommandPalette, ToggleEmployeeAttention,
     ToggleEnvironment, ToggleFileFinder, ToggleFindCaseSensitive, ToggleFindRegex,
+    LandChanges,
     ToggleFindWholeWord, ToggleFpsCounter, ToggleFullScreen, ToggleGitPanel, ToggleInboxPage,
     ToggleModelPicker, ToggleProjectsPage, ToggleRightPanel, ToggleRuntimeModePicker,
     ToggleSessionPin, ToggleSidebar, ToggleTerminalMaximize, ToggleTerminals, ToggleUsagePanel,
@@ -321,7 +322,7 @@ enum SettingsPage {
 }
 
 impl SettingsPage {
-    /// Git, Computer Use, Friends, and Integrations each sit behind a single
+    /// Boss, Git, Computer Use, Friends, and Integrations each sit behind a single
     /// Experiments opt-in; Jev's page configures the eval backend that
     /// several experiments share, so it stays while any of them is on.
     /// Keeping this decision on the page itself makes the Settings sidebar
@@ -333,6 +334,7 @@ impl SettingsPage {
         jev_in_use: bool,
         integrations_enabled: bool,
         git_worktree_management_enabled: bool,
+        boss_experiment_enabled: bool,
     ) -> bool {
         match self {
             Self::ComputerUse => computer_use_experiment_enabled,
@@ -340,6 +342,7 @@ impl SettingsPage {
             Self::Jev => jev_in_use,
             Self::Integrations => integrations_enabled,
             Self::Git => git_worktree_management_enabled,
+            Self::Boss => boss_experiment_enabled,
             _ => true,
         }
     }
@@ -580,6 +583,7 @@ struct ComposerSubmission {
     /// the daemon's stored copy included, retires the queue entry in the
     /// same write that records the delivery instead of rehydrating it.
     queued_id: Option<Uuid>,
+    from_durable_queue: bool,
     /// Provider-facing text no transcript renders — the internal "continue"
     /// nudge. Never user input: no title, no restored draft, no bubble.
     hidden: bool,
@@ -629,6 +633,7 @@ impl ComposerSubmission {
             atoms: Vec::new(),
             annotations: Vec::new(),
             queued_id: None,
+            from_durable_queue: false,
             hidden: false,
         }
     }
@@ -652,6 +657,7 @@ impl ComposerSubmission {
         message.atoms = self.message_atoms;
         message.hidden = self.hidden;
         message.configuration = self.configuration;
+        message.durable = self.from_durable_queue;
         // A re-parked submission keeps the chip it came from: the stored
         // queue entry stays the same row delivery will later consume.
         if let Some(queued_id) = self.queued_id {
@@ -684,6 +690,7 @@ impl ComposerSubmission {
             // cleared.
             annotations: Vec::new(),
             queued_id,
+            from_durable_queue: message.durable,
             hidden: message.hidden,
         }
     }
@@ -937,6 +944,8 @@ enum RightPanelSurface {
     },
     /// The employee roster and goal status for the owning Boss chat.
     Goals,
+    Resources,
+    BossCommits,
     /// A pasted block opened from a "Pasted text" chip — the
     /// paste's text read-only in a tab. `key` names the paste so a second
     /// click reactivates rather than duplicating; the strip's
@@ -1044,6 +1053,7 @@ struct SideChatComposer {
     composer: Entity<ComposerInput>,
     autocomplete: autocomplete::AutocompleteUi,
     atoms: Vec<composer::ComposerInlineAtom>,
+    attachments: Vec<ComposerAttachment>,
     /// The drawn command index and the `(provider, workspace, binary)` key it
     /// was filtered for — the same contract `slash_command_index` and
     /// `slash_command_index_key` keep for the selected session.
@@ -1549,10 +1559,11 @@ enum RightPanelOwner {
     /// The Projects page, keyed by the project it is scoped to. Admits only
     /// issue/PR details and project-rooted files.
     Projects(Uuid),
+    /// Project files opened from a view without a workspace.
+    ProjectFiles(Uuid),
     /// The notification inbox — a page in the same "claims the main area"
     /// sense; it admits issue/PR details only.
     Inbox,
-    Drafts,
     Automations,
     Boss(waku_client::DaemonKey),
     /// Nothing selected and no page open — the strip that was live keeps a
@@ -1560,9 +1571,8 @@ enum RightPanelOwner {
     Bare,
 }
 
-/// The commit a Review tab is pinned to — set when a transcript SHA opens a
-/// commit review on an owner the Git panel cannot host. `CommitDiff` fetches
-/// it where `CollectReviewDiff` only takes ranges.
+/// The exact commit shown in Review for a submission or a transcript link.
+/// `CommitDiff` fetches it by SHA from the checkout that holds it.
 #[derive(Clone, Debug)]
 struct RightPanelDiffCommit {
     /// The full commit SHA when a lookup already resolved it.
@@ -1570,6 +1580,8 @@ struct RightPanelDiffCommit {
     /// The checkout holding the commit — a reference-decoded SHA can point
     /// at a different worktree than the selected session's.
     workspace: PathBuf,
+    /// A submission names its daemon explicitly because hosts can share paths.
+    daemon: Option<waku_client::DaemonKey>,
 }
 
 struct RightPanelSessionState {
@@ -1757,8 +1769,6 @@ struct SessionRuntime {
     /// Presentation metadata for steering messages awaiting the provider's
     /// accepted/rejected acknowledgement, in transport order.
     pending_steers: VecDeque<ComposerSubmission>,
-    /// Unsent steers waiting for a safe phase of their original turn.
-    deferred_steers: VecDeque<runtime::DeferredSteer>,
     stream_phase: Option<StreamPhase>,
     /// Last server-confirmed detail mode. None denotes legacy/friend streams.
     detail_visible: Option<bool>,
@@ -1868,7 +1878,7 @@ struct ComputerUsePreview {
 }
 
 /// One spot back/forward history can point at. A task transcript, a
-/// full-width terminal, and the pages (Projects, Drafts, Automations,
+/// full-width terminal, and the pages (Projects, Automations,
 /// Inbox) share the main column, so they share the one history; the
 /// Projects entry remembers which project it was scoped to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1876,7 +1886,6 @@ enum NavigationLocation {
     Task(Uuid),
     Terminal(Uuid),
     ProjectsPage(Uuid),
-    DraftsPage,
     AutomationsPage,
     BossPage(waku_client::DaemonKey, boss::BossTab),
     /// A deliverable's preview page mounted over its boss chat. History
@@ -2058,6 +2067,8 @@ impl SettingsNavigation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SessionActivationTransition {
     Visit,
+    /// Select a replacement for a task that just left the active sidebar.
+    Handoff,
     /// A read-only look at a retained record — history search hits open
     /// archived sources without restoring them to the active list.
     Inspect,
@@ -2105,7 +2116,6 @@ fn persisted_location(location: NavigationLocation) -> Option<PersistedNavigatio
     match location {
         NavigationLocation::Task(id) => Some(PersistedNavigationLocation::Task(id)),
         NavigationLocation::ProjectsPage(id) => Some(PersistedNavigationLocation::ProjectsPage(id)),
-        NavigationLocation::DraftsPage => Some(PersistedNavigationLocation::DraftsPage),
         NavigationLocation::AutomationsPage => Some(PersistedNavigationLocation::AutomationsPage),
         NavigationLocation::Inbox => Some(PersistedNavigationLocation::Inbox),
         NavigationLocation::Terminal(_)
@@ -2136,6 +2146,7 @@ fn persisted_transcript_scroll_position(
         item_ix: position.offset.item_ix,
         offset_in_item: f32::from(position.offset.offset_in_item),
         tail_while_busy: position.tail_while_busy,
+        entry_id: position.entry_id,
     }
 }
 
@@ -2148,6 +2159,7 @@ fn transcript_scroll_position_from_persisted(
             offset_in_item: px(position.offset_in_item),
         },
         tail_while_busy: position.tail_while_busy,
+        entry_id: position.entry_id,
     }
 }
 
@@ -2171,7 +2183,7 @@ fn persisted_panel_surface(surface: &RightPanelSurface) -> Option<PersistedRight
         RightPanelSurface::SideChat(session_id) => {
             Some(PersistedRightPanelSurface::SideChat(*session_id))
         }
-        RightPanelSurface::Goals | RightPanelSurface::Git => None,
+        RightPanelSurface::Goals | RightPanelSurface::Resources | RightPanelSurface::BossCommits | RightPanelSurface::Git => None,
         RightPanelSurface::Terminal(terminal_id) => {
             Some(PersistedRightPanelSurface::Terminal(*terminal_id))
         }
@@ -2453,6 +2465,10 @@ enum TranscriptLanding {
     /// The reading position the session held when the reader left it;
     /// back/forward history restores it.
     Position(ListOffset),
+    EntryPosition {
+        entry_id: Uuid,
+        offset: Pixels,
+    },
     /// The streaming tail — the reader left a busy session while its live
     /// turn was on screen and the session is still working.
     Tail,
@@ -2472,6 +2488,7 @@ enum TranscriptLanding {
 struct TranscriptScrollPosition {
     offset: ListOffset,
     tail_while_busy: bool,
+    entry_id: Option<Uuid>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2688,12 +2705,8 @@ pub struct Waku {
     /// The session ⌘⇧D is flying to — lets `activate_session` tell the
     /// chain's own landing from an outside selection change.
     sweep_target: Option<Uuid>,
-    /// Every session the current ⌘D sweep has shown — the session each
-    /// press departed plus each landing. While the sweep is live the idle
-    /// rotation skips them, so a drained unread queue walks each non-busy
-    /// task once instead of re-landing on one it just showed; unread
-    /// candidates are never filtered — fresh attention always leads. A
-    /// sweep that has shown everything restarts clean.
+    /// Sessions already shown by the current ⌘D sweep. A new completion
+    /// makes a task eligible again even if the sweep is still live.
     unread_sweep_visited: HashSet<Uuid>,
     /// The last ⌘D press as `unix_time()`. A press more than
     /// `UNREAD_SWEEP_TIMEOUT` after it retires the seen set — the next
@@ -2708,6 +2721,8 @@ pub struct Waku {
     /// keeps draining the attention queue; without the stamp, selection
     /// continues down the sidebar from the departed row's slot instead.
     attention_when_selected: Option<Uuid>,
+    /// Each visible transcript owns one countdown for its current visit.
+    task_read_visits: [Option<(Uuid, TaskReadDelay, gpui::Task<()>)>; 2],
     /// A turn settled while this session was on screen — selected or
     /// pending activation — the other half of that signal. Kept across the
     /// pending activation's landing, cleared when a different session is
@@ -2740,12 +2755,10 @@ pub struct Waku {
     keyboard_options: keyboard_options::KeyboardOptionsUi,
     big_picture: big_picture::BigPictureUi,
     settings_search: Entity<TextInput>,
+    composer_paste_submit_word_input: Entity<TextInput>,
     /// The Appearance page's two font pickers — one per configurable face.
     ui_font_selector: settings::FontSelector,
     code_font_selector: settings::FontSelector,
-    piper_speaker_list: ListState,
-    piper_speaker_scrollbar: Rc<ScrollbarState>,
-    piper_speaker_highlight: u32,
     daemon_port_input: Entity<TextInput>,
     daemon_origins_input: Entity<TextInput>,
     /// The review-train branch name, edited live on the Daemon settings
@@ -3176,8 +3189,10 @@ pub struct Waku {
     /// Sessions mid-switch: the compaction eval is in flight. Submissions
     /// queue behind it like they would behind a busy turn.
     provider_switch_in_flight: HashSet<Uuid>,
+    weekly: weekly::Weekly,
     /// The keyboard-shortcut cheatsheet opened from the sidebar footer.
     shortcuts_dialog: Option<shortcuts_dialog::ShortcutsDialogState>,
+    chat_intro_focus: Option<(Uuid, FocusHandle)>,
     goal_dialog: Option<goal_dialog::GoalDialogState>,
     goal_dialog_request: Option<goal_dialog::GoalDialogRequest>,
     /// Window-modal note composer for Settings → Friends file sends, opened
@@ -3278,13 +3293,13 @@ pub struct Waku {
     daemon_status_tx: Sender<(waku_client::DaemonKey, waku_client::DaemonStatus)>,
     daemon_status_events: Receiver<(waku_client::DaemonKey, waku_client::DaemonStatus)>,
     /// The local daemon's latest announced reachability — mirrors the
-    /// supervisor's status for the banner.
+    /// supervisor's status for the outage notice.
     local_daemon_status: waku_client::DaemonStatus,
     /// The restart confirmation is open — the only path that replaces a
     /// still-alive daemon.
     daemon_restart_dialog: Option<daemon_degraded::DaemonRestartDialogState>,
     /// A confirmed restart is spawning its replacement on a background
-    /// thread — the banner action goes inert until it lands.
+    /// thread — the restart action goes inert until it lands.
     daemon_restart_pending: bool,
     /// `friendsChanged` broadcasts forwarded by the task-state sync worker:
     /// the authoritative daemon document each time a friend request, offer,
@@ -3342,6 +3357,9 @@ pub struct Waku {
     /// Shared single-line editor for a friend's local nickname; one friend
     /// row borrows it at a time.
     friend_nickname_input: Entity<TextInput>,
+    friend_status_input: Entity<TextInput>,
+    editing_status: Option<Uuid>,
+    status_settings: Option<(String, waku_client::friends::StatusPolicy)>,
     /// Node id of the friend whose nickname is being edited, if any.
     editing_friend_nickname: Option<String>,
     /// Node id of the friend whose project-sharing panel is expanded in
@@ -3358,7 +3376,7 @@ pub struct Waku {
     friends_probe_generation: Cell<u64>,
     /// Turn-status-marker evaluations answered by the daemon, keyed by turn.
     /// Runtime-only: the decision log is the durable record of these calls.
-    turn_status_markers: HashMap<Uuid, waku_protocol::eval::Evaluation>,
+    turn_status_markers: HashMap<Uuid, status_markers::StatusMarkerVerdict>,
     turn_status_suggestions: HashMap<Uuid, Vec<status_markers::StatusSuggestedAction>>,
     /// Turns that settled while their session was off screen, queued as
     /// (turn, finish-summary) pairs per session until it is next opened.
@@ -3370,8 +3388,8 @@ pub struct Waku {
     /// Turns with an evaluation in flight, so a queued drain cannot double-
     /// request a turn whose answer is still outstanding.
     status_marker_in_flight: HashSet<Uuid>,
-    status_marker_tx: Sender<(Uuid, Result<waku_protocol::eval::Evaluation, String>)>,
-    status_marker_events: Receiver<(Uuid, Result<waku_protocol::eval::Evaluation, String>)>,
+    status_marker_tx: Sender<(Uuid, Result<status_markers::StatusMarkerVerdict, String>)>,
+    status_marker_events: Receiver<(Uuid, Result<status_markers::StatusMarkerVerdict, String>)>,
     title_quality_in_flight: HashSet<Uuid>,
     title_quality_tx: Sender<(Uuid, String, Option<String>)>,
     title_quality_events: Receiver<(Uuid, String, Option<String>)>,
@@ -3385,6 +3403,7 @@ pub struct Waku {
     /// The gated pick floating above the composer, cleared when its
     /// prediction resolves.
     action_suggestion: Option<action_predictions::ActionSuggestion>,
+    turn_land_suggestions: QueryCache<action_predictions::TurnLandQuery, bool>,
     /// Focus handle for the suggestion chip — stored so tab focus survives
     /// re-renders instead of resetting every frame.
     action_suggestion_focus: FocusHandle,
@@ -3466,6 +3485,10 @@ pub struct Waku {
     /// being collected; it then reuses the runtime after the event drain has
     /// re-inserted it.
     pending_queue_drains: Vec<Uuid>,
+    /// Unsent steering requests belong to the task while its driver attaches.
+    deferred_steers: HashMap<Uuid, VecDeque<runtime::DeferredSteer>>,
+    /// Queue entries explicitly selected to start a turn after Stop.
+    stopped_queue_sends: HashMap<Uuid, HashSet<Uuid>>,
     /// Sessions whose retained driver is still settling the cancelled turn on
     /// the wire — the worker is parked inside the in-flight prompt until the
     /// provider finishes killing its foreground work. Submissions during the
@@ -3479,6 +3502,7 @@ pub struct Waku {
     /// detached work, or a queued turn-checkpoint capture — and drain once it
     /// goes quiet. Unarchived or removed sessions drop out on the next pass.
     pending_workspace_cleanups: HashSet<Uuid>,
+    workspace_cleanups_in_flight: HashSet<Uuid>,
     /// Explicit clean-and-archive choices; lost intent defaults to preserving work.
     clean_archive_workspaces: HashSet<Uuid>,
     archive_cleanup_wake_scheduled: bool,
@@ -3601,6 +3625,7 @@ pub struct Waku {
     /// Number of dormant sessions revealed inside each project section via
     /// the "Show dormant" fold — runtime-only like the live reveal counts.
     sidebar_project_dormant_reveals: HashMap<SidebarGroup, usize>,
+    sidebar_older_tasks: sidebar::SidebarOlderTasks,
     /// Stable keyboard focus for each virtualized sidebar group header and
     /// its hover-revealed New Task and open-library controls. The key pairs
     /// the group with the header's occurrence among same-group headers,
@@ -3742,14 +3767,17 @@ pub struct Waku {
     right_panel_content_width: f32,
     /// The closed sidebar's hover-peek overlay — see [`SidebarPeek`].
     sidebar_peek: SidebarPeek,
+    /// Edge entry awaiting the overlay's first paint.
+    sidebar_peek_first_frame: Option<Instant>,
     /// A hover exit the peek overlay deferred because a menu card — or the
     /// root-mounted dock, which occludes the exit probe — held the pointer.
     /// Settled once neither does by re-checking the pointer.
     sidebar_peek_exit_hold: bool,
-    /// A row action (pin, archive) ran from the peek-mounted sidebar, so the
-    /// deferred exit at menu close is suppressed — the overlay stays until
-    /// the pointer next enters and leaves it.
+    /// Keep the peek open through a sidebar action or right-panel shortcut
+    /// that temporarily interrupts hover.
     sidebar_peek_action_hold: bool,
+    sidebar_hovered_session: Option<Uuid>,
+    sidebar_hovered_terminal: Option<Uuid>,
     /// Pointer is inside the sidebar's bottom strip — the whole footer row,
     /// not just the settings button — which raises the quick-action dock.
     sidebar_dock_zone_hovered: bool,
@@ -3798,7 +3826,9 @@ pub struct Waku {
     /// `active_right_panel_owner` to drive the swap; diverges from it only
     /// between a flag change and the sync that follows.
     right_panel_live_owner: RightPanelOwner,
+    project_files_panel: Option<(RightPanelOwner, Uuid)>,
     right_panel_surfaces: Vec<RightPanelSurface>,
+    boss_resources: boss_resources::ResourcesPanel,
     /// Content behind the live strip's `PastedText` surfaces — atom
     /// snapshots and blob reads, parked with the strip on an owner swap.
     right_panel_pasted_texts: HashMap<PastedTextKey, PastedTextTab>,
@@ -3811,6 +3841,7 @@ pub struct Waku {
     /// A freshly opened side-chat tab's composer takes focus on its first
     /// rendered frame, like the terminal and browser pending-focus flags.
     right_panel_pending_side_chat_focus: Option<Uuid>,
+    right_panel_pending_chat_match: Option<PendingTranscriptMatch>,
     right_panel_tabs_scroll_handle: ScrollHandle,
     right_panel_files_scroll_handle: ScrollHandle,
     right_panel_files_scrollbar: Rc<ScrollbarState>,
@@ -4067,6 +4098,7 @@ pub struct Waku {
     boss_memory_search: Entity<TextInput>,
     /// Filters Tasks by outcome title.
     boss_goals_search: Entity<TextInput>,
+    boss_commits_search: Entity<TextInput>,
     /// Virtualized list over the filtered skill rows.
     skills_list_state: ListState,
     skills_scrollbar: Rc<ScrollbarState>,
@@ -4190,12 +4222,18 @@ pub struct Waku {
     /// Virtualized list backing the sidebar session history, so only visible
     /// rows are built and laid out regardless of how many sessions exist.
     sidebar_list_state: ListState,
+    /// Height available to the list and its sticky task together.
+    sidebar_history_height: Cell<Pixels>,
     sidebar_scrollbar: Rc<ScrollbarState>,
     /// Snapshot of the sidebar rows the list state currently corresponds to.
     sidebar_row_cache: RefCell<Vec<SidebarRow>>,
     /// Fingerprint + snapshot pair backing `sidebar_rows_cached`.
     sidebar_rows_fingerprint: Cell<Option<u64>>,
     sidebar_rows_snapshot: RefCell<Rc<Vec<SidebarRow>>>,
+    sidebar_task_group_roots: RefCell<HashMap<Uuid, Uuid>>,
+    sidebar_sticky_task: Cell<Option<sidebar::SidebarStickyTask>>,
+    /// Active task lookup for the current list snapshot, including a cached miss.
+    sidebar_active_row: Cell<Option<(Uuid, Option<usize>)>>,
     /// Member session ids per collapsed group, rebuilt with the row
     /// snapshot so a folded header can aggregate its hidden rows' unread
     /// state without re-running the grouping.
@@ -4252,27 +4290,9 @@ pub struct Waku {
     last_projects_page_project: Option<Uuid>,
     /// Per-project page state kept across page toggles.
     projects_page_states: HashMap<Uuid, projects::ProjectsPageState>,
-    /// The Drafts page claiming the main column, like `projects_page`.
-    drafts_page: bool,
-    /// Drafts whose "Use" is still undoable: each was consumed from the
-    /// list, and ⌘Z puts it back and returns to the page.
-    draft_use_undos: Vec<saved_drafts::DraftUseUndo>,
-    /// Filter query over the Drafts page's cards.
-    drafts_search: Entity<TextInput>,
-    /// The page's shown/hidden switch — hidden drafts only appear under
-    /// the Hidden view.
-    drafts_show_hidden: bool,
-    /// Virtualized list over the filtered draft cards.
-    drafts_list_state: ListState,
-    drafts_scrollbar: Rc<ScrollbarState>,
-    /// The draft ids the current filter leaves visible, newest first —
-    /// refreshed once per frame so card builders read only this.
-    drafts_rows: RefCell<Vec<Uuid>>,
-    /// The card in inline-edit mode; its field lives in
-    /// `drafts_edit_input`.
-    drafts_editing: Option<Uuid>,
-    drafts_edit_input: Entity<TextInput>,
-    /// The Automations page claiming the main column, like `drafts_page`.
+    draft_picker: Option<saved_drafts::DraftPicker>,
+    /// Recent draft operations that can be reversed with ⌘Z.
+    draft_undos: Vec<saved_drafts::DraftUndo>,
     boss_ui: boss::BossUi,
     boss_tx: Sender<(waku_client::DaemonKey, waku_client::boss::BossState)>,
     boss_events: Receiver<(waku_client::DaemonKey, waku_client::boss::BossState)>,
@@ -4280,6 +4300,8 @@ pub struct Waku {
     /// `(daemon, request id, utterance fragments)` for the speech pipeline.
     speech_tx: Sender<(waku_client::DaemonKey, Uuid, Vec<String>)>,
     speech_events: Receiver<(waku_client::DaemonKey, Uuid, Vec<String>)>,
+    task_terminal_tx: Sender<(waku_client::DaemonKey, Uuid)>,
+    task_terminal_events: Receiver<(waku_client::DaemonKey, Uuid)>,
     wireframe_tx: Sender<(waku_client::DaemonKey, Uuid, String)>,
     wireframe_events: Receiver<(waku_client::DaemonKey, Uuid, String)>,
     wireframe_comment_tx: Sender<(waku_client::DaemonKey, Option<(Uuid, String)>)>,
@@ -4537,6 +4559,10 @@ pub struct Waku {
     /// Sets drained into a queued follow-up, keyed by `QueuedMessage::id`;
     /// the message picks them back up when it leaves the queue.
     queued_annotations: HashMap<Uuid, Vec<TranscriptAnnotation>>,
+    pending_desktop_queue_writes: HashMap<Uuid, VecDeque<QueuedMessage>>,
+    pending_desktop_queue_removals: HashSet<Uuid>,
+    paused_desktop_queue_sends: HashSet<Uuid>,
+    desktop_queue_preparations: HashMap<Uuid, ComposerSubmission>,
     /// File annotations from the selected session's draft whose editor does
     /// not exist yet, keyed by workspace-relative path. Seeded into the
     /// editor when the file opens (or comes back with parked panel state);
@@ -4629,8 +4655,11 @@ mod automations;
 mod background_work;
 mod big_picture;
 mod boss;
+mod boss_commits;
 mod boss_history;
 mod boss_moods;
+mod boss_resources;
+mod boss_task_handoffs;
 mod branches;
 mod checkout_status;
 mod close_dialog;
@@ -4638,6 +4667,7 @@ mod command_palette;
 mod commit_dialog;
 mod components;
 mod composer;
+mod chat_intro;
 mod counsel;
 mod daemon_degraded;
 mod deep_link;
@@ -4662,10 +4692,11 @@ mod keyboard_options;
 mod landing;
 mod memory_annotations;
 mod memory_card;
+mod modal_shortcut;
 mod model_picker;
 mod notifications;
 mod phases;
-mod piper;
+mod phonon;
 mod plan_approval;
 mod plan_wireframe;
 mod press_to_talk;
@@ -4713,6 +4744,7 @@ mod usage_meter;
 mod usage_page;
 mod voice_briefing;
 mod voice_scratchpad;
+pub(crate) mod weekly;
 mod window_chrome;
 mod wireframe;
 mod worktrees;
@@ -4746,6 +4778,7 @@ pub use full_access_dialog::init as init_full_access_dialog_keys;
 pub use git_panel::init as init_git_panel_keys;
 pub use goal_dialog::init as init_goal_dialog_keys;
 pub use image_preview::init as init_image_preview_keys;
+pub use chat_intro::init as init_chat_intro_keys;
 pub use incognito_dialog::init as init_incognito_dialog_keys;
 pub use issue_dialog::init as init_issue_dialog_keys;
 pub use provider_switch_dialog::init as init_provider_switch_dialog_keys;
@@ -4753,6 +4786,7 @@ pub use push_base::init as init_push_base_dialog_keys;
 pub use reclaim_dialog::init as init_reclaim_dialog_keys;
 pub use reset_credit_dialog::init as init_reset_credit_dialog_keys;
 pub use saved_drafts::init as init_drafts_keys;
+pub(crate) use saved_drafts::{DeleteSavedDraft, UndoDraftDeletion};
 pub use send_file_dialog::init as init_send_file_dialog_keys;
 pub use settings::init as init_settings_keys;
 pub use shortcuts_dialog::init as init_shortcuts_dialog_keys;
@@ -4775,7 +4809,9 @@ pub use command_palette::{
     SelectPageUp, SelectPrevious,
 };
 pub use commit_dialog::{ConfirmCommitDialog, DismissCommitDialog, GenerateCommitDialog};
-pub use git_panel::{ConfirmGitPanelModal, DismissGitPanelModal, GitPanelPrimaryAction};
+pub use git_panel::{
+    ConfirmGitPanelModal, DismissGitPanelModal, FocusCommitSearch, GitPanelPrimaryAction,
+};
 pub use goal_dialog::{ConfirmGoalDialog, DismissGoalDialog};
 pub use image_preview::DismissImagePreview;
 pub use provider_switch_dialog::{ConfirmProviderSwitchDialog, DismissProviderSwitchDialog};
@@ -5494,6 +5530,10 @@ impl Waku {
             .map_or(target, |seconds| {
                 Some(target.map_or(now + seconds, |t| t.min(now + seconds)))
             });
+        let target = target
+            .into_iter()
+            .chain(self.next_sidebar_older_tasks_boundary(now))
+            .min();
         if self.time_label_wake.get() == target {
             return;
         }
@@ -5798,9 +5838,11 @@ impl Waku {
         });
 
         let composer = cx.new(|cx| {
-            ComposerInput::new(window, cx)
+            let mut input = ComposerInput::new(window, cx)
                 .padding_x(px(14.0), cx)
-                .collapsed_paste(cx)
+                .collapsed_paste(cx);
+            composer::configure_paste_submit(&mut input, &state, cx);
+            input
         });
         let user_input_answer = cx.new(|cx| {
             TextInput::new(window, cx)
@@ -5855,7 +5897,8 @@ impl Waku {
         // which is the only point that outranks a focused TextInput's
         // own secondary-z binding.
         let press_to_talk_undo_guard = cx.intercept_keystrokes(|event, window, cx| {
-            if event.keystroke.key != "z" || event.keystroke.modifiers != Modifiers::secondary_key()
+            if event.keystroke.key != "z"
+                || event.keystroke.modifiers != Modifiers::secondary_key(cx)
             {
                 return;
             }
@@ -5930,6 +5973,13 @@ impl Waku {
                 .accessibility_label(tr!("settings.search"))
                 .placeholder(tr!("settings.search"))
         });
+        let composer_paste_submit_word_input = cx.new(|cx| {
+            let mut input = TextInput::new(window, cx)
+                .tab_index(0)
+                .accessibility_label(tr!("settings.composer_paste_submit_word"));
+            input.set_content(state.composer_paste_submit_word.as_str(), cx);
+            input
+        });
         let friend_code_input = cx.new(|cx| {
             TextInput::new(window, cx)
                 .tab_index(0)
@@ -5942,6 +5992,13 @@ impl Waku {
                 .tab_index(0)
                 .accessibility_label(tr!("friends.display_name"))
                 .placeholder(tr!("friends.display_name_placeholder"))
+        });
+        let friend_status_input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .tab_index(0)
+                .multi_line()
+                .max_lines(12)
+                .accessibility_label(tr!("friends.update_draft"))
         });
         let friend_nickname_input = cx.new(|cx| {
             TextInput::new(window, cx)
@@ -6129,26 +6186,19 @@ impl Waku {
                 .accessibility_label(tr!("boss.goals_search"))
                 .placeholder(tr!("boss.goals_search"))
         });
+        let boss_commits_search = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .tab_index(0)
+                .clear_on_escape()
+                .accessibility_label(tr!("boss.commits_search"))
+                .placeholder(tr!("boss.commits_search"))
+        });
         let boss_memory_search = cx.new(|cx| {
             TextInput::new(window, cx)
                 .tab_index(0)
                 .clear_on_escape()
                 .accessibility_label(tr!("boss.memory_search"))
                 .placeholder(tr!("boss.memory_search_placeholder"))
-        });
-        let drafts_search = cx.new(|cx| {
-            TextInput::new(window, cx)
-                .clear_on_escape()
-                .accessibility_label(tr!("drafts.search"))
-                .placeholder(tr!("drafts.search"))
-        });
-        let drafts_edit_input = cx.new(|cx| {
-            TextInput::new(window, cx)
-                .multi_line()
-                .auto_height()
-                .max_lines(12)
-                .accessibility_label(tr!("a11y.draft_edit"))
-                .placeholder(tr!("drafts.edit_placeholder"))
         });
         let automations_search = cx.new(|cx| {
             TextInput::new(window, cx)
@@ -6417,6 +6467,7 @@ impl Waku {
         let (automations_tx, automations_events) = unbounded();
         let (boss_tx, boss_events) = unbounded();
         let (speech_tx, speech_events) = unbounded();
+        let (task_terminal_tx, task_terminal_events) = unbounded();
         let (wireframe_tx, wireframe_events) = unbounded();
         let (wireframe_comment_tx, wireframe_comment_events) = unbounded();
         let (boss_browse_tx, boss_browse_events) = unbounded();
@@ -6486,6 +6537,7 @@ impl Waku {
         let transcript_rows = ListState::new(0, ListAlignment::Bottom, px(2048.0));
         let anchored_transcript_rows = ListState::new(0, ListAlignment::Top, px(2048.0));
         let sidebar_list_state = ListState::new(0, ListAlignment::Top, px(256.0));
+        let sidebar_scrollbar = ScrollbarState::new();
         let usage_projects_list = ListState::new(0, ListAlignment::Top, px(256.0));
         let branch_picker_list_state = ListState::new(0, ListAlignment::Top, px(152.0));
         let transcript_is_scrolled = Rc::new(Cell::new(false));
@@ -6523,17 +6575,10 @@ impl Waku {
                 window.refresh();
             }
         });
-        // Enable GPUI's experimental overlay plane so deferred draws (menus,
-        // tooltips, popovers) composite above native content — without it the
-        // browser surface would cover them.
-        //
-        // Both backends of the pinned fork implement it, and both browser
-        // hosts render somewhere it can reach: a sibling NSView below GPUI's
-        // overlay layer on macOS, a DirectComposition visual between GPUI's
-        // base and overlay planes on Windows. When it is unavailable the
-        // surface falls back to freezing the page to a bitmap while an
-        // overlay is open.
-        let scene_overlay_enabled = window.enable_scene_overlay().is_ok();
+        // NativeView participates in ordinary paint order on macOS. WebView2
+        // needs a separate DirectComposition plane for deferred menus.
+        let scene_overlay_enabled =
+            cfg!(target_os = "macos") || window.enable_scene_overlay().is_ok();
         let (updater_status, updater_events) = cx
             .try_global::<crate::updater::UpdaterState>()
             .filter(|_| qa_window.is_none())
@@ -6641,6 +6686,8 @@ impl Waku {
             .detach();
 
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+                this.maybe_weekly(window, cx);
+                this.sync_task_read_visits(window, cx);
                 if window.is_window_active() {
                     this.reload_clean_right_panel_file_editors(cx);
                     // The working tree and branch may have moved while another
@@ -6817,6 +6864,7 @@ impl Waku {
                         }
                     }
                     ComposerEvent::Edited => {
+                        this.draft_picker = None;
                         this.schedule_composer_draft_save(cx);
                         cx.notify();
                     }
@@ -6900,7 +6948,11 @@ impl Waku {
             cx.subscribe(
                 &composer,
                 |this: &mut Self, _, event: &ComposerAttachmentPaste, cx| {
-                    this.stage_pasted_attachments(event.0.clone(), cx);
+                    this.stage_pasted_attachments(
+                        &composer::ComposerCard::Main,
+                        event.0.clone(),
+                        cx,
+                    );
                 },
             )
             .detach();
@@ -6911,6 +6963,15 @@ impl Waku {
                 &composer,
                 |this: &mut Self, _, event: &ComposerTextPaste, cx| {
                     this.stage_pasted_text(event.0.clone(), cx);
+                },
+            )
+            .detach();
+
+            cx.subscribe_in(
+                &composer,
+                window,
+                |this: &mut Self, _, _: &ComposerPasteSubmit, window, cx| {
+                    this.submit_composer_marked_paste(window, cx);
                 },
             )
             .detach();
@@ -7114,6 +7175,19 @@ impl Waku {
             )
             .detach();
             cx.subscribe(
+                &composer_paste_submit_word_input,
+                |this: &mut Self, input, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Edited) {
+                        let word = input.read(cx).content().trim().to_owned();
+                        if this.state.composer_paste_submit_word != word {
+                            this.state.composer_paste_submit_word = word;
+                            this.update_composer_paste_submit(cx);
+                        }
+                    }
+                },
+            )
+            .detach();
+            cx.subscribe(
                 &archived_search,
                 |this: &mut Self, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Edited) {
@@ -7272,6 +7346,16 @@ impl Waku {
             )
             .detach();
             cx.subscribe(
+                &boss_commits_search,
+                |this: &mut Self, input, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Edited) {
+                        let query = input.read(cx).content().trim().to_lowercase();
+                        this.set_boss_commits_query(query, cx);
+                    }
+                },
+            )
+            .detach();
+            cx.subscribe(
                 &boss_memory_search,
                 |this: &mut Self, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Edited) {
@@ -7283,12 +7367,6 @@ impl Waku {
                     }
                 },
             )
-            .detach();
-            cx.subscribe(&drafts_search, |_: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Edited) {
-                    cx.notify();
-                }
-            })
             .detach();
             cx.subscribe(
                 &session_rename_input,
@@ -7569,6 +7647,8 @@ impl Waku {
                 unread_sweep_at: None,
                 unread_when_selected: None,
                 attention_when_selected: None,
+                weekly: weekly::Weekly::load(&store),
+                task_read_visits: [None, None],
                 turn_settled_while_visible: None,
                 analytics,
                 state,
@@ -7603,20 +7683,21 @@ impl Waku {
                 project_switch_pending: HashSet::new(),
                 project_switch_reset_pending: HashSet::new(),
                 settings_search,
+                composer_paste_submit_word_input,
                 friend_code_input,
                 friend_add_open: false,
                 friend_profile_open: false,
                 friend_name_input,
                 friend_nickname_input,
                 editing_friend_nickname: None,
+                friend_status_input,
+                editing_status: None,
+                status_settings: None,
                 expanded_share_friend: None,
                 sync_link_branches: HashMap::new(),
                 sync_branch_fetch_pending: HashSet::new(),
                 ui_font_selector,
                 code_font_selector,
-                piper_speaker_list: ListState::new(0, ListAlignment::Top, px(30.0)),
-                piper_speaker_scrollbar: ScrollbarState::new(),
-                piper_speaker_highlight: 0,
                 daemon_port_input,
                 daemon_origins_input,
                 qa_branch_input,
@@ -7797,6 +7878,7 @@ impl Waku {
                 full_access_dialog: None,
                 incognito_dialog: None,
                 shortcuts_dialog: None,
+                chat_intro_focus: None,
                 goal_dialog: None,
                 goal_dialog_request: None,
                 send_file_dialog: None,
@@ -7866,6 +7948,7 @@ impl Waku {
                 action_journal: action_predictions::load_action_journal(),
                 pending_action_predictions: Vec::new(),
                 action_suggestion: None,
+                turn_land_suggestions: QueryCache::coalescing(MAX_CACHED_WORKSPACES),
                 action_suggestion_focus: cx.focus_handle(),
                 status_suggestion_focuses: (0..3).map(|_| cx.focus_handle()).collect(),
                 pending_action_prediction_turns: HashMap::new(),
@@ -7892,8 +7975,11 @@ impl Waku {
                 escape_stop_confirmation: EscapeStopConfirmation::default(),
                 response_fork_preparations: HashMap::new(),
                 pending_queue_drains: Vec::new(),
+                deferred_steers: HashMap::new(),
+                stopped_queue_sends: HashMap::new(),
                 cancel_drains: HashMap::new(),
                 pending_workspace_cleanups: intent_workspace_cleanups,
+                workspace_cleanups_in_flight: HashSet::new(),
                 clean_archive_workspaces: HashSet::new(),
                 archive_cleanup_wake_scheduled: false,
                 stream_state_dirty: false,
@@ -7944,6 +8030,7 @@ impl Waku {
                 sidebar_shortcut_hint_chord_used: false,
                 sidebar_project_reveal_counts: HashMap::new(),
                 sidebar_project_dormant_reveals: HashMap::new(),
+                sidebar_older_tasks: sidebar::SidebarOlderTasks::default(),
                 sidebar_group_header_focuses: RefCell::new(HashMap::new()),
                 sidebar_group_compose_focuses: RefCell::new(HashMap::new()),
                 sidebar_group_open_focuses: RefCell::new(HashMap::new()),
@@ -8026,8 +8113,11 @@ impl Waku {
                     0.0
                 },
                 sidebar_peek: SidebarPeek::Hidden,
+                sidebar_peek_first_frame: None,
                 sidebar_peek_exit_hold: false,
                 sidebar_peek_action_hold: false,
+                sidebar_hovered_session: None,
+                sidebar_hovered_terminal: None,
                 sidebar_dock_zone_hovered: false,
                 sidebar_dock_hovered: false,
                 sidebar_dock_hover_item: None,
@@ -8046,11 +8136,14 @@ impl Waku {
                 computer_use_preview_position: None,
                 right_panel_states: HashMap::new(),
                 right_panel_live_owner: RightPanelOwner::Bare,
+                project_files_panel: None,
                 right_panel_surfaces: Vec::new(),
+                boss_resources: Default::default(),
                 right_panel_pasted_texts: HashMap::new(),
                 side_chat_views: HashMap::new(),
                 side_chat_composers: HashMap::new(),
                 right_panel_pending_side_chat_focus: None,
+                right_panel_pending_chat_match: None,
                 right_panel_active_surface: None,
                 right_panel_tabs_scroll_handle: ScrollHandle::new(),
                 right_panel_files_scroll_handle: ScrollHandle::new(),
@@ -8160,6 +8253,7 @@ impl Waku {
                 boss_history_search,
                 boss_memory_search,
                 boss_goals_search,
+                boss_commits_search,
                 skills_list_state: ListState::new(0, ListAlignment::Top, px(512.0)),
                 skills_scrollbar: ScrollbarState::new(),
                 skills_rows: RefCell::new(Vec::new()),
@@ -8229,10 +8323,14 @@ impl Waku {
                 transcript_rows,
                 anchored_transcript_rows,
                 sidebar_list_state,
-                sidebar_scrollbar: ScrollbarState::new(),
+                sidebar_history_height: Cell::new(Pixels::ZERO),
+                sidebar_scrollbar,
                 sidebar_row_cache: RefCell::new(Vec::new()),
                 sidebar_rows_fingerprint: Cell::new(None),
                 sidebar_rows_snapshot: RefCell::new(Rc::new(Vec::new())),
+                sidebar_task_group_roots: RefCell::default(),
+                sidebar_sticky_task: Cell::new(None),
+                sidebar_active_row: Cell::new(None),
                 sidebar_collapsed_group_members: RefCell::new(Rc::new(HashMap::new())),
                 sidebar_deliverables_unread: Cell::new(false),
                 sidebar_employee_avatar_waits: RefCell::new(HashMap::new()),
@@ -8257,20 +8355,15 @@ impl Waku {
                 projects_page: None,
                 last_projects_page_project: None,
                 projects_page_states: HashMap::new(),
-                drafts_page: false,
-                draft_use_undos: Vec::new(),
-                drafts_search,
-                drafts_show_hidden: false,
-                drafts_list_state: ListState::new(0, ListAlignment::Top, px(640.0)),
-                drafts_scrollbar: ScrollbarState::new(),
-                drafts_rows: RefCell::new(Vec::new()),
-                drafts_editing: None,
-                drafts_edit_input,
+                draft_picker: None,
+                draft_undos: Vec::new(),
                 boss_ui: boss::BossUi::default(),
                 boss_tx,
                 boss_events,
                 speech_tx,
                 speech_events,
+                task_terminal_tx,
+                task_terminal_events,
                 wireframe_tx,
                 wireframe_events,
                 wireframe_comment_tx,
@@ -8365,6 +8458,10 @@ impl Waku {
                 annotation_press: None,
                 sent_annotations: HashMap::new(),
                 queued_annotations: HashMap::new(),
+                pending_desktop_queue_writes: HashMap::new(),
+                pending_desktop_queue_removals: HashSet::new(),
+                paused_desktop_queue_sends: HashSet::new(),
+                desktop_queue_preparations: HashMap::new(),
                 pending_file_annotations,
                 annotation_ref_hover: None,
                 annotation_ref_sets: RefCell::new(HashMap::new()),
@@ -8418,7 +8515,7 @@ impl Waku {
             // A dormant task keeps its collapsed home on relaunch — the
             // reveal only gives the restored selection a visible row.
             if let Some(session_id) = this.state.selected_session {
-                this.reveal_dormant_sidebar_session(session_id, cx);
+                this.reveal_landed_or_dormant_sidebar_session(session_id, cx);
             }
             this.start_task_state_sync(waku_client::DaemonKey::Local, this.daemon.clone());
             this.connect_remote_hosts(cx);
@@ -8453,6 +8550,7 @@ impl Waku {
             // Reconcile project paths with the filesystem: bookmark backfill,
             // rename auto-heal, and missing-folder marking.
             this.refresh_project_locations(cx);
+            this.maybe_weekly(window, cx);
         });
         entity
     }

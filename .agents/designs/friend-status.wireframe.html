@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="goddard-wireframe-version" content="1">
+  <meta name="goddard-wireframe-id" content="friend-status">
+  <title>Friends · Status updates</title>
+  <style>
+    * { box-sizing: border-box }
+    section {
+      --line: 1px solid var(--wf-border);
+      --tint: color-mix(in srgb, var(--wf-info) 9%, var(--wf-surface));
+      display: flex; flex-direction: column; background: var(--wf-canvas);
+      color: var(--wf-text); font: 15px/1.45 system-ui;
+    }
+    header, footer, .row, label { display: flex; align-items: center; gap: 12px }
+    header { padding: 16px 22px; border-bottom: var(--line) }
+    .avatar {
+      display: grid; place-items: center; width: 38px; height: 38px;
+      border-radius: 50%; background: var(--tint); font-weight: 650;
+    }
+    .end { margin-left: auto }
+    small, time, .muted { color: var(--wf-secondary); font-size: 13px }
+    small { display: block }
+    time { margin-left: 8px; font-weight: 400 }
+    main { padding: 20px 24px; flex: 1 }
+    p, h2, h3 { margin: 0 }
+    h2 { font-size: 20px; letter-spacing: -.5px }
+    h3 { font-size: 15px }
+    .message { margin-bottom: 20px }
+    .message p { margin-top: 3px }
+    .event { display: flex; align-items: center; gap: 12px; margin: 20px 0 }
+    .event::before, .event::after { content: ""; flex: 1; border-top: var(--line) }
+    article { border: var(--line); border-radius: 14px; background: var(--wf-surface) }
+    .pad { padding: 18px 20px }
+    .label { font-size: 12px; font-weight: 650; letter-spacing: 1.2px; text-transform: uppercase }
+    .summary h2 { margin: 6px 0 }
+    .detail { display: grid; grid-template-columns: 100px 1fr; gap: 16px 10px; border-top: var(--line) }
+    .detail b { font-size: 14px }
+    .decision { background: var(--tint); border-radius: 0 0 13px 13px; border-top: var(--line) }
+    .decision p, article p { margin-top: 5px }
+    button { font: 550 14px system-ui; padding: 8px 13px; border: var(--line); border-radius: 8px;
+      background: var(--wf-surface); color: var(--wf-text) }
+    button.primary { color: var(--wf-canvas); background: var(--wf-text) }
+    footer { padding: 10px 12px 10px 16px; border: var(--line); border-radius: 12px;
+      margin: 0 24px 22px; background: var(--wf-surface) }
+    .actions { margin-top: 20px; justify-content: flex-end }
+    .settings h3 { margin: 24px 0 10px }
+    label { padding: 13px 16px }
+    label + label { border-top: var(--line) }
+    input { width: 17px; height: 17px; accent-color: var(--wf-info) }
+  </style>
+</head>
+<body>
+  <section data-wireframe-screen="update" aria-label="Maya receives the update" data-wireframe-width="520" data-wireframe-height="680">
+    <header>
+      <div class="avatar">A</div><div><b>Alec</b><small>Friend</small></div>
+      <button class="end">Request status</button>
+    </header>
+    <main>
+      <div class="message"><b>Alec</b><time>9:08 AM</time><p>I’ll take a look at the reconnect bug today.</p></div>
+      <div class="event muted">You requested an update at 5:00 PM</div>
+      <article data-wireframe-id="summary" aria-label="Agent summary in the conversation">
+        <div class="pad summary">
+          <div class="label">Goddard · Last 8 hours</div>
+          <h2>Mobile reconnect is fixed</h2>
+          <small>From Alec’s agent · Today, 9 AM – 5 PM</small>
+        </div>
+        <div class="pad detail">
+          <b>Completed</b>
+          <div>Fixed a bug that dropped queued messages when the phone switched from Wi-Fi to cellular. Added a regression test.</div>
+          <b>In progress</b>
+          <div>Checking whether large attachments also resume after a network change.</div>
+        </div>
+        <div class="pad decision" data-wireframe-id="blocker" aria-label="Open decision">
+          <h3>Waiting on a decision</h3>
+          <p>Should large transfers resume automatically on cellular or wait for Wi-Fi?</p>
+        </div>
+      </article>
+    </main>
+    <footer data-wireframe-id="reply" aria-label="Reply directly to Alec">
+      <span class="muted">Message Alec</span><button disabled class="end">Send</button>
+    </footer>
+  </section>
+
+  <section data-wireframe-screen="request" aria-label="Maya requests an update" data-wireframe-width="520" data-wireframe-height="560">
+    <header>
+      <div class="avatar">A</div><div><b>Alec</b><small>Friend</small></div>
+      <button class="end primary" data-wireframe-id="trigger">Request status</button>
+    </header>
+    <main>
+      <article class="pad" data-wireframe-id="request" aria-label="Confirm the project and time window">
+        <h2>Get Alec’s status update?</h2>
+        <p>Alec’s agent will summarize recent work and post the update here. Alec won’t need to reply.</p>
+        <div class="row" style="margin:20px 0 10px"><span class="muted">Shared project</span><b class="end">Goddard</b></div>
+        <div class="row"><span class="muted">Last 8 hours</span><b class="end">Today, 9 AM – 5 PM</b></div>
+        <div class="row actions"><button>Cancel</button><button class="primary">Request update</button></div>
+      </article>
+      <div class="event muted">Today</div>
+      <div class="message"><b>Alec</b><time>9:08 AM</time><p>I’ll take a look at the reconnect bug today.</p></div>
+    </main>
+    <footer><span class="muted">Message Alec</span><button disabled class="end">Send</button></footer>
+  </section>
+
+  <section data-wireframe-screen="sharing" aria-label="Alec chooses what Maya can see" data-wireframe-width="520" data-wireframe-height="670">
+    <header>
+      <div class="avatar">M</div><div><b>Maya</b><small>Friend settings</small></div>
+    </header>
+    <main class="settings">
+      <h2>Status updates for Maya</h2>
+      <p>When Maya asks, your agent can summarize the last 8 hours of work in the projects you select.</p>
+      <h3>When Maya requests an update</h3>
+      <article data-wireframe-id="permission" aria-label="Sharing permission for Maya">
+        <label><input type="radio" name="sharing"><span>Off <span class="muted">(default)</span></span></label>
+        <label><input type="radio" name="sharing"><span>Review before sending<small>Edit or decline each draft.</small></span></label>
+        <label><input type="radio" name="sharing" checked><span>Send automatically<small>You’ll see each update in your chat with Maya.</small></span></label>
+      </article>
+      <h3>Include work from</h3>
+      <article data-wireframe-id="projects" aria-label="Projects included in Maya’s updates">
+        <label><input type="checkbox" checked>Goddard</label>
+        <label><input type="checkbox">Website</label>
+      </article>
+      <small style="margin-top:12px">Maya receives the summary only. Task transcripts, files and links stay private.</small>
+      <div class="row actions"><button>Cancel</button><button class="primary">Save changes</button></div>
+    </main>
+  </section>
+</body>
+</html>

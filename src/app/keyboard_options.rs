@@ -347,7 +347,7 @@ impl Waku {
         // a menu dispatch arrives with none held and must not commit on the
         // next stray release.
         self.keyboard_options.armed = chord.is_some_and(|chord| {
-            chord.hold_down(window.modifiers().secondary(), window.modifiers().alt)
+            chord.hold_down(window.modifiers().secondary(cx), window.modifiers().alt)
         });
         self.keyboard_options.cycled = false;
         self.keyboard_options.search = match chord {
@@ -852,7 +852,7 @@ impl Waku {
         // A chord tap while the modal is open starts the hold even when a
         // menu click opened it — the release that follows commits.
         self.keyboard_options.armed =
-            chord.hold_down(window.modifiers().secondary(), window.modifiers().alt);
+            chord.hold_down(window.modifiers().secondary(cx), window.modifiers().alt);
         self.move_keyboard_option_highlight_for_chord(direction, cx);
         true
     }
@@ -886,7 +886,7 @@ impl Waku {
         let Some(chord) = self.keyboard_options.chord else {
             return;
         };
-        if chord.hold_down(event.secondary(), event.alt) {
+        if chord.hold_down(event.secondary(cx), event.alt) {
             return;
         }
         match chord {

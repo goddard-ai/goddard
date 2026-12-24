@@ -563,6 +563,24 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         builtin_label: None,
     },
     CommandDescriptor {
+        id: "draft_picker.delete",
+        action: || Box::new(crate::app::DeleteSavedDraft),
+        title_key: "drafts.delete_selected",
+        title_index: None,
+        category: C::Menus,
+        editability: MODAL_NAV,
+        builtin_label: None,
+    },
+    CommandDescriptor {
+        id: "draft_picker.undo_deletion",
+        action: || Box::new(crate::app::UndoDraftDeletion),
+        title_key: "drafts.undo_deletion",
+        title_index: None,
+        category: C::Menus,
+        editability: MODAL_NAV,
+        builtin_label: None,
+    },
+    CommandDescriptor {
         id: "menu.next_tab",
         action: || Box::new(crate::ui::menu::SelectNextTab),
         title_key: "shortcuts.select_next",
@@ -731,6 +749,24 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         title_index: None,
         category: C::Dialogs,
         editability: TEXT_ENTRY,
+        builtin_label: None,
+    },
+    CommandDescriptor {
+        id: "git.land_changes",
+        action: || Box::new(crate::LandChanges),
+        title_key: "command_palette.land_changes",
+        title_index: None,
+        category: C::Git,
+        editability: EDITABLE,
+        builtin_label: None,
+    },
+    CommandDescriptor {
+        id: "git.search_commits",
+        action: || Box::new(crate::app::FocusCommitSearch),
+        title_key: "git_panel.search_commits",
+        title_index: None,
+        category: C::Git,
+        editability: EDITABLE,
         builtin_label: None,
     },
     CommandDescriptor {
@@ -1265,6 +1301,15 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         builtin_label: None,
     },
     CommandDescriptor {
+        id: "app.resume",
+        action: || Box::new(crate::OpenResumePicker),
+        title_key: "command_palette.resume",
+        title_index: None,
+        category: C::Global,
+        editability: EDITABLE,
+        builtin_label: None,
+    },
+    CommandDescriptor {
         id: "app.file_finder",
         action: || Box::new(crate::ToggleFileFinder),
         title_key: "shortcuts.file_finder",
@@ -1313,6 +1358,24 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         id: "app.projects_page",
         action: || Box::new(crate::ToggleProjectsPage),
         title_key: "shortcuts.projects_page",
+        title_index: None,
+        category: C::Projects,
+        editability: EDITABLE,
+        builtin_label: None,
+    },
+    CommandDescriptor {
+        id: "app.focus_project",
+        action: || Box::new(crate::OpenFocusProject),
+        title_key: "command_palette.focus_project",
+        title_index: None,
+        category: C::Projects,
+        editability: EDITABLE,
+        builtin_label: None,
+    },
+    CommandDescriptor {
+        id: "app.unfocus_project",
+        action: || Box::new(crate::UnfocusProject),
+        title_key: "command_palette.unfocus_project",
         title_index: None,
         category: C::Projects,
         editability: EDITABLE,
@@ -1511,6 +1574,33 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         id: "workspace.add_to_chat",
         action: || Box::new(crate::AddToChat),
         title_key: "shortcuts.add_to_chat",
+        title_index: None,
+        category: C::Workspace,
+        editability: EDITABLE,
+        builtin_label: None,
+    },
+    CommandDescriptor {
+        id: "workspace.create_draft",
+        action: || Box::new(crate::CreateDraft),
+        title_key: "command_palette.create_draft",
+        title_index: None,
+        category: C::Workspace,
+        editability: EDITABLE,
+        builtin_label: None,
+    },
+    CommandDescriptor {
+        id: "workspace.view_drafts",
+        action: || Box::new(crate::ViewDrafts),
+        title_key: "command_palette.view_drafts",
+        title_index: None,
+        category: C::Workspace,
+        editability: EDITABLE,
+        builtin_label: None,
+    },
+    CommandDescriptor {
+        id: "workspace.unarchive",
+        action: || Box::new(crate::OpenUnarchive),
+        title_key: "command_palette.unarchive",
         title_index: None,
         category: C::Workspace,
         editability: EDITABLE,
@@ -1807,15 +1897,6 @@ pub static COMMANDS: &[CommandDescriptor] = &[
     CommandDescriptor {
         id: "projects.dismiss_layer",
         action: || Box::new(crate::DismissProjectsLayer),
-        title_key: "shortcuts.dismiss",
-        title_index: None,
-        category: C::Projects,
-        editability: EDITABLE,
-        builtin_label: None,
-    },
-    CommandDescriptor {
-        id: "drafts.dismiss_layer",
-        action: || Box::new(crate::DismissDraftsLayer),
         title_key: "shortcuts.dismiss",
         title_index: None,
         category: C::Projects,
@@ -2700,6 +2781,7 @@ pub static ENTRIES: &[CatalogEntry] = &[
     e("dialog.commit.generate", All, "secondary-g", CommitDialog),
     e("dialog.commit.dismiss", All, "escape", CommitDialog),
     // === app::init_git_panel_keys ===================================================
+    e("git.search_commits", All, "secondary-f", GitPanel),
     e("dialog.git.primary", All, "secondary-enter", GitPanelInput),
     e("dialog.git.primary", All, "secondary-enter", GitPanel),
     e("dialog.git.dismiss", All, "escape", GitPanel),
@@ -2711,12 +2793,6 @@ pub static ENTRIES: &[CatalogEntry] = &[
     // === app::init_reclaim_dialog_keys ===============================================
     e("dialog.reclaim.confirm", All, "enter", ReclaimDialog),
     // === app::init_terminal_close_dialog_keys ==========================================
-    e(
-        "dialog.terminal_close.confirm",
-        All,
-        "enter",
-        TerminalCloseDialog,
-    ),
     e(
         "dialog.terminal_close.dismiss",
         All,
@@ -2743,12 +2819,6 @@ pub static ENTRIES: &[CatalogEntry] = &[
     e("dialog.push_base.confirm", All, "enter", PushBaseDialog),
     e("dialog.push_base.dismiss", All, "escape", PushBaseDialog),
     // === app::init_reset_credit_dialog_keys ======================================
-    e(
-        "dialog.reset_credit.confirm",
-        All,
-        "enter",
-        ResetCreditDialog,
-    ),
     e(
         "dialog.reset_credit.dismiss",
         All,
@@ -2830,7 +2900,14 @@ pub static ENTRIES: &[CatalogEntry] = &[
     e("menu.select_previous", All, "up", SkillsSearch),
     // === app::init_drafts_keys ================================================================
     e("text.undo", All, "secondary-z", Workspace),
-    e("drafts.dismiss_layer", All, "escape", DraftsPage),
+    e("menu.select_previous", All, "up", DraftReady),
+    e("menu.select_previous", All, "up", DraftPicker),
+    e("menu.select_next", All, "down", DraftPicker),
+    e("menu.confirm", All, "enter", DraftPicker),
+    e("draft_picker.delete", All, "backspace", DraftPicker),
+    e("draft_picker.delete", All, "delete", DraftPicker),
+    e("draft_picker.undo_deletion", All, "secondary-z", DraftDeletionPending),
+    e("menu.dismiss", All, "escape", DraftPicker),
     // === app::init_shortcuts_dialog_keys ======================================================
     e("dialog.shortcuts.dismiss", All, "escape", ShortcutsDialog),
     // === terminal::init_command_bar_keys ======================================================
@@ -2886,6 +2963,7 @@ pub static ENTRIES: &[CatalogEntry] = &[
     e("sidebar.task.9", All, "secondary-9", ""),
     e("app.big_picture", All, "ctrl-`", ""),
     e("app.projects_page", All, "secondary-shift-p", ""),
+    e("app.focus_project", All, "secondary-alt-shift-p", ""),
     e("app.inbox_page", All, "secondary-shift-i", ""),
     e(
         "workspace.toggle_employee_attention",
@@ -3165,7 +3243,8 @@ use PlatformSet::*;
 #[allow(non_upper_case_globals)]
 mod ctx {
     pub const TextInput: &str = "TextInput";
-    pub const ComposerInput: &str = "(Composer > TextInput) && !ComposerAutocomplete";
+    pub const ComposerInput: &str =
+        "(Composer > TextInput) && !ComposerAutocomplete && !DraftPicker";
     pub const Menu: &str = "Menu";
     pub const MenuPanelField: &str = "Menu > TextInput";
     pub const KeyboardOptionsSearch: &str = "KeyboardOptions > TextInput";
@@ -3223,7 +3302,9 @@ mod ctx {
     pub const AutomationsPage: &str = "AutomationsPage";
     pub const GitSettingsPage: &str = "GitSettingsPage";
     pub const InboxPage: &str = "InboxPage";
-    pub const DraftsPage: &str = "DraftsPage";
+    pub const DraftReady: &str = "DraftReady > TextInput";
+    pub const DraftPicker: &str = "DraftPicker > TextInput";
+    pub const DraftDeletionPending: &str = "DraftDeletionPending > TextInput";
     pub const WorkspaceNotTerminal: &str = "Workspace && !Terminal";
     pub const WorkspaceNotTerminalMaximize: &str =
         "Workspace && !StandaloneTerminal && !(RightPanel > Terminal)";

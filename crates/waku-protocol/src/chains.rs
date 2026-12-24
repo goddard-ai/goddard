@@ -133,6 +133,10 @@ pub struct ChainStepDefinition {
     /// Concrete selection, never inherited or auto-routed at dispatch.
     pub model: String,
     pub reasoning_effort: Option<String>,
+    /// Provider tier ID. Omit to inherit when compatible, or use "default" to override it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub service_tier: Option<String>,
     pub permissions: PersonaPermissions,
     pub resources: ResourceSet,
     pub workspace: AgentWorkspace,

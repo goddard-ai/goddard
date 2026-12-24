@@ -174,6 +174,12 @@ impl WakuBackend {
             .find(|session| session.id == session_id)
             .map(|session| session.environment())
             .unwrap_or_default();
+        if employee_snapshot.as_ref().is_some_and(|employee| {
+            employee.work_goal == waku_protocol::boss::EmployeeGoal::Assistant
+        }) {
+            anyhow::ensure!(provider == ProviderKind::Codex, "Assistants require Codex");
+            options.mode = crate::model::RuntimeMode::Ask;
+        }
         if managed {
             self.boss
                 .set_project_context(session_id, options.cwd.clone());
@@ -543,10 +549,29 @@ impl WakuBackend {
         if let Some(start) = &self.runtime_test_start {
             return start(provider, options, sender).map(|handle| (handle, None));
         }
-        if let Some(root) = self.stable_runtime_root(provider) {
-            // The opt-in seam: this launch attaches through the surviving
-            // runtime host. Every other provider keeps the legacy
-            // in-process driver until Stage 4.
+        // Both launch paths hold the session lifecycle gate. Use the same
+        // ownership snapshot for routing and for the legacy launch guard.
+        let owner = self.task_store.stable_link(session_id)?;
+        let root = self.stable_runtime_root(provider);
+        #[cfg(unix)]
+        let root = if root.is_some() || provider != ProviderKind::Codex || cloud {
+            root
+        } else if let Some(owner) = &owner {
+            // Switching the experiment off stops new admissions. Only a
+            // matching default host may take back an existing attachment.
+            crate::stable_runtime::existing_default_root(&self.data_dir, owner)
+        } else if self.settings.stable_runtime_experiment_enabled()
+            && !crate::stable_runtime::configured(None)
+            && crate::stable_runtime::eligible_codex_launch(&options)
+            && self.task_state.lock().sessions.iter().any(|session| {
+                session.id == session_id && session.has_started() && !session.incognito
+            })
+        {
+            Some(crate::stable_runtime::default_root(&self.data_dir))
+        } else {
+            None
+        };
+        if let Some(root) = root {
             #[cfg(not(unix))]
             anyhow::bail!(
                 "stable runtime requires a Unix host (requested {})",
@@ -585,6 +610,12 @@ impl WakuBackend {
                 return Ok((handle, Some(stable)));
             }
         }
+        // Opt-in controls new admissions. Losing it on restart cannot
+        // transfer a surviving task to a second, in-process provider.
+        anyhow::ensure!(
+            owner.is_none(),
+            "this task belongs to the stable runtime; restore its original runtime settings to reconnect before switching drivers"
+        );
         let handle = if cloud {
             driver::start_cloud(provider, options, sender)?
         } else {
@@ -701,10 +732,10 @@ impl WakuBackend {
         #[cfg(test)]
         let cli_path = match &self.runtime_test_cli {
             Some(path) => path.clone(),
-            None => crate::agent::agent_cli_path()?,
+            None => crate::agent::agent_cli_path(self.build_commit)?,
         };
         #[cfg(not(test))]
-        let cli_path = crate::agent::agent_cli_path()?;
+        let cli_path = crate::agent::agent_cli_path(self.build_commit)?;
         let shim_directory = self
             .task_store
             .path()

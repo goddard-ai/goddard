@@ -32,9 +32,11 @@ mod agy;
 mod analytics;
 mod app;
 mod assets;
-mod bookmarks;
+use waku_base::bookmarks;
 mod browser;
 mod computer_use;
+#[cfg(target_os = "macos")]
+mod completion_sound;
 mod custom_commands;
 pub mod daemon;
 mod diagnostics;
@@ -49,6 +51,8 @@ mod shell_integration;
 mod ssh;
 mod terminal;
 mod updater;
+#[cfg(target_os = "macos")]
+pub use updater::check_sparkle_protocol;
 
 // The GPUI foundation cluster — theme, text input, shared UI elements, and
 // markdown rendering — lives in `waku-ui`; these re-exports keep `crate::…`
@@ -87,17 +91,22 @@ actions!(
         ToggleSidebar,
         ToggleRightPanel,
         ToggleGitPanel,
+        LandChanges,
         ToggleCommandPalette,
         SavePromptAsTemplate,
         DoubleCheck,
         ToggleFileFinder,
         ToggleProjectsPage,
+        OpenFocusProject,
+        UnfocusProject,
+        CreateDraft,
+        ViewDrafts,
+        OpenUnarchive,
         SelectAllProjectsRows,
         FocusProjectsFilter,
         DismissProjectsLayer,
         ToggleInboxPage,
         DismissInbox,
-        DismissDraftsLayer,
         ToggleAutomationsPage,
         ToggleEmployeeAttention,
         ToggleBigPicture,
@@ -421,6 +430,7 @@ pub fn run() {
         crate::app::init_full_access_dialog_keys(cx);
         crate::app::init_daemon_degraded_keys(cx);
         crate::app::init_incognito_dialog_keys(cx);
+        crate::app::init_chat_intro_keys(cx);
         crate::app::init_terminal_close_dialog_keys(cx);
         crate::app::init_close_dialog_keys(cx);
         crate::app::init_provider_switch_dialog_keys(cx);
@@ -437,6 +447,7 @@ pub fn run() {
         crate::app::init_skills_keys(cx);
         crate::app::init_drafts_keys(cx);
         crate::app::init_shortcuts_dialog_keys(cx);
+        crate::app::weekly::init(cx);
         crate::terminal::init_command_bar_keys(cx);
         // Platform appearance/material primitives stay in the host; the
         // foundation crate reaches them through this installed hook set.
@@ -485,7 +496,7 @@ pub fn run() {
         .detach();
 
         let (window_bounds, display_id) = restored_window_placement(cx);
-        let window = cx
+        let opening = cx
             .open_window(
                 WindowOptions {
                     titlebar: Some(TitlebarOptions {
@@ -529,102 +540,107 @@ pub fn run() {
                     window.focus(&composer_focus, cx);
                     waku
                 },
-            )
-            .expect("failed to open Goddard window");
+            );
+        let on_open = move |window: gpui::WindowHandle<Waku>, cx: &mut App| {
+            cx.spawn(async move |cx| {
+                while let Ok(url) = deep_link_receiver.recv().await {
+                    cx.update(|cx| {
+                        // Resolve the window per link: a closed one invalidates
+                        // any handle captured at launch.
+                        let Some(window) = cx.windows().into_iter().next() else {
+                            return;
+                        };
+                        window
+                            .update(cx, |root, window, cx| {
+                                let handled = root
+                                    .downcast::<Waku>()
+                                    .ok()
+                                    .map(|waku| {
+                                        waku.update(cx, |waku, cx| {
+                                            waku.handle_deep_link(&url, window, cx)
+                                        })
+                                    })
+                                    .unwrap_or(false);
+                                if handled {
+                                    window.activate_window();
+                                    cx.activate(true);
+                                }
+                            })
+                            .ok();
+                    });
+                }
+            })
+            .detach();
 
-        cx.spawn(async move |cx| {
-            while let Ok(url) = deep_link_receiver.recv().await {
-                cx.update(|cx| {
-                    // Resolve the window per link: a closed one invalidates
-                    // any handle captured at launch.
-                    let Some(window) = cx.windows().into_iter().next() else {
+            cx.on_system_notification_response({
+                let window = window;
+                move |response, cx| {
+                    let Some(session_id) = crate::app::task_id_from_notification_tag(&response.tag)
+                    else {
                         return;
                     };
                     window
-                        .update(cx, |root, window, cx| {
-                            let handled = root
-                                .downcast::<Waku>()
-                                .ok()
-                                .map(|waku| {
-                                    waku.update(cx, |waku, cx| {
-                                        waku.handle_deep_link(&url, window, cx)
-                                    })
-                                })
-                                .unwrap_or(false);
-                            if handled {
-                                window.activate_window();
-                                cx.activate(true);
-                            }
+                        .update(cx, |waku, window, cx| {
+                            waku.open_task_from_notification(session_id, cx);
+                            window.activate_window();
+                            cx.activate(true);
                         })
                         .ok();
-                });
-            }
-        })
-        .detach();
+                    cx.dismiss_system_notification(&response.tag).detach();
+                }
+            });
 
-        cx.on_system_notification_response({
-            let window = window;
-            move |response, cx| {
-                let Some(session_id) = crate::app::task_id_from_notification_tag(&response.tag)
-                else {
-                    return;
-                };
-                window
-                    .update(cx, |waku, window, cx| {
-                        waku.open_task_from_notification(session_id, cx);
-                        window.activate_window();
-                        cx.activate(true);
-                    })
-                    .ok();
-                cx.dismiss_system_notification(&response.tag);
-            }
-        });
-
-        window
-            .update(cx, |waku, window, cx| {
-                let theme = crate::theme::Theme::current(cx);
-                crate::platform::configure_sidebar_material(
-                    window,
-                    theme.sidebar_drag_background,
-                    theme.is_dark,
-                    waku.sidebar_transparency(),
-                );
-                cx.activate(true);
-            })
-            .ok();
-
-        if migration.failed() {
-            let paths = migration
-                .failures
-                .iter()
-                .map(|failure| {
-                    format!(
-                        "• {} → {}",
-                        failure.legacy.display(),
-                        failure.destination.display()
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
             window
-                .update(cx, move |_, window, cx| {
-                    let _ = window.prompt(
-                        gpui::PromptLevel::Warning,
-                        "Some of your previous Goddard data could not be copied",
-                        Some(&format!(
-                            "Goddard moved its data to a new location and the copy did not finish:\n\n{paths}\n\nYour old data was left untouched and the app is running with fresh state. Restart Goddard to retry the copy."
-                        )),
-                        &["OK"],
-                        cx,
+                .update(cx, |waku, window, cx| {
+                    let theme = crate::theme::Theme::current(cx);
+                    crate::platform::configure_sidebar_material(
+                        window,
+                        theme.sidebar_drag_background,
+                        theme.is_dark,
+                        waku.sidebar_transparency(),
                     );
+                    cx.activate(true);
                 })
                 .ok();
-        }
 
-        set_app_menus(cx, updater_available);
-        // A Linux handoff retains the previous prefix until this freshly
-        // relaunched build has successfully opened its main window.
-        crate::updater::signal_relaunch_ready();
+            if migration.failed() {
+                let paths = migration
+                    .failures
+                    .iter()
+                    .map(|failure| {
+                        format!(
+                            "• {} → {}",
+                            failure.legacy.display(),
+                            failure.destination.display()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                window
+                    .update(cx, move |_, window, cx| {
+                        let _ = window.prompt(
+                            gpui::PromptLevel::Warning,
+                            "Some of your previous Goddard data could not be copied",
+                            Some(&format!(
+                                "Goddard moved its data to a new location and the copy did not finish:\n\n{paths}\n\nYour old data was left untouched and the app is running with fresh state. Restart Goddard to retry the copy."
+                            )),
+                            &["OK"],
+                            cx,
+                        );
+                    })
+                    .ok();
+            }
+
+            set_app_menus(cx, updater_available);
+            // A Linux handoff retains the previous prefix until this freshly
+            // relaunched build has successfully opened its main window.
+            crate::updater::signal_relaunch_ready();
+        };
+        cx.spawn(async move |cx| {
+            let window = opening.await.expect("failed to open Goddard window");
+            cx.update(move |cx| on_open(window, cx));
+        })
+        .detach();
     });
 }
 
@@ -683,6 +699,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // ⌘⇧P opens the Projects page; pressed while open, it starts
         // the recent-project cycle the modifier release commits.
         KeyBinding::new("secondary-shift-p", ToggleProjectsPage, None),
+        KeyBinding::new("secondary-alt-shift-p", OpenFocusProject, None),
         // ⌘⇧I opens the notification inbox — the same page contract the
         // Projects page has.
         KeyBinding::new("secondary-shift-i", ToggleInboxPage, None),
@@ -1083,6 +1100,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new("secondary-alt-p", ToggleSessionPin, Some("Workspace")),
         KeyBinding::new("secondary-c", CopySelection, Some("Workspace")),
+        KeyBinding::new("secondary-c", input::Copy, Some("Toast")),
         KeyBinding::new("secondary-shift-c", CopyWorkingDirectory, Some("Workspace")),
         // Find and replace in the right panel's file editor, on the
         // conventional VS Code bindings. The primary shortcut + G cycles matches from

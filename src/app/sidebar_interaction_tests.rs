@@ -117,6 +117,7 @@ fn fixture_daemon_connection(
                     task_views_available: false,
                     transcript_windows_available: false,
                     landing_queue_available: false,
+                    landing_receipts_available: false,
                 };
                 if socket
                     .send(tungstenite::Message::Text(
@@ -199,6 +200,7 @@ fn install_test_app(cx: &mut App) {
     crate::app::init_composer_autocomplete(cx);
     crate::app::init_sidebar_keys(cx);
     crate::app::init_command_palette(cx);
+    crate::app::weekly::init(cx);
     // The real platform hooks call `HasWindowHandle::window_handle`, which
     // test windows `unimplemented!` rather than fail — theme application
     // reaches them on every frame. No-ops keep the contract installed.
@@ -378,27 +380,25 @@ fn open_waku_fixture(cx: &mut gpui::TestAppContext) -> (WakuFixture, &mut gpui::
             boss1_employee_managed.clone(),
             boss2_employee_managed.clone(),
         ];
-        let daemon = FixtureDaemon::start((
-            vec![project.clone()],
-            sessions,
-            data_dir.clone(),
-        ));
+        let daemon = FixtureDaemon::start((vec![project.clone()], sessions, data_dir.clone()));
         let supervisor = daemon.connect();
 
         cx.update(|cx| install_test_app(cx));
         // `Waku::new` builds its own entity, so `add_window_view`'s
         // `Context<V>` closure does not fit — open the window through `App`
         // the way `lib.rs` does and bind a `VisualTestContext` to it.
-        let window = cx
-            .update(|cx| {
-                cx.open_window(
-                    gpui::WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds::maximized(None, cx))),
-                        ..Default::default()
-                    },
-                    |window, cx| Waku::new(window, cx, supervisor),
-                )
-            })
+        let window = cx.update(|cx| {
+            cx.open_window(
+                gpui::WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::maximized(None, cx))),
+                    ..Default::default()
+                },
+                |window, cx| Waku::new(window, cx, supervisor),
+            )
+        });
+        cx.run_until_parked();
+        let window = futures::FutureExt::now_or_never(window)
+            .expect("window opening stalled")
             .unwrap();
         let view = window.root(cx).unwrap();
         use std::ops::Deref as _;
@@ -567,6 +567,276 @@ fn bounds_of(cx: &mut gpui::VisualTestContext, selector: String) -> gpui::Bounds
         .unwrap_or_else(|| panic!("{selector} did not paint"))
 }
 
+#[gpui::test]
+fn clicking_a_task_terminal_opens_its_task_and_focuses_its_panel(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let owner = fixture.sessions.today.id;
+    let other = fixture.sessions.yesterday.id;
+    let terminal_id = fixture.view.update(cx, |this, cx| {
+        this.request_session_activation(owner, SessionActivationTransition::Visit, cx);
+        this.set_right_panel_visible(false, cx);
+        let terminal_id = this
+            .create_terminal(fixture._data_dir.clone(), Some(owner), None, cx)
+            .unwrap();
+        this.request_session_activation(other, SessionActivationTransition::Visit, cx);
+        this.set_sidebar_group_collapsed(SidebarGroup::Terminals, false, cx);
+        this.reveal_sidebar_terminal(terminal_id);
+        terminal_id
+    });
+    cx.run_until_parked();
+
+    let row = bounds_of(cx, format!("sidebar-terminal-{terminal_id}"));
+    cx.simulate_click(row.center(), Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        let app = fixture.view.read(cx);
+        assert_eq!(app.state.selected_session, Some(owner));
+        assert!(app.right_panel_visible);
+        assert_eq!(
+            app.focused_right_panel_terminal(window, cx),
+            Some(terminal_id)
+        );
+    });
+}
+
+#[gpui::test]
+fn a_terminal_requested_by_a_background_task_opens_in_its_panel(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let workspace = &fixture.sessions.project.path;
+    std::fs::create_dir(workspace).unwrap();
+    let owner = fixture.sessions.today.id;
+    let other = fixture.sessions.yesterday.id;
+
+    fixture.view.update(cx, |app, cx| {
+        app.request_session_activation(other, SessionActivationTransition::Visit, cx);
+        app.set_right_panel_visible(false, cx);
+        app.task_terminal_tx.send((DaemonKey::Local, owner)).unwrap();
+        assert!(app.drain_task_terminal_events(cx));
+        assert_eq!(app.state.selected_session, Some(other));
+        assert!(!app.right_panel_visible);
+
+        app.request_session_activation(owner, SessionActivationTransition::Visit, cx);
+        assert!(app.right_panel_visible);
+        let terminal_id = app
+            .active_right_panel_surface()
+            .and_then(RightPanelSurface::terminal_id)
+            .unwrap();
+        let record = &app.terminal_records[&terminal_id];
+        assert_eq!(record.session, Some(owner));
+        assert_eq!(
+            app.terminal_spawn_directory(record).as_deref(),
+            Some(workspace.as_path())
+        );
+    });
+}
+
+#[gpui::test]
+fn command_j_reopens_the_terminal_when_its_workspace_returns(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let workspace = &fixture.sessions.project.path;
+    let parked_workspace = fixture._data_dir.join("parked-workspace");
+    std::fs::create_dir(workspace).unwrap();
+    fixture.view.update(cx, |this, cx| {
+        this.request_session_activation(
+            fixture.sessions.today.id,
+            SessionActivationTransition::Visit,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let app = fixture.view.read(cx);
+        assert_eq!(app.state.selected_session, Some(fixture.sessions.today.id));
+        window.focus(&app.composer_focus(cx), cx);
+    });
+    cx.simulate_keystrokes("secondary-j");
+    let terminal_id = fixture.view.read_with(cx, |app, _| {
+        let terminal_id = app
+            .active_right_panel_surface()
+            .and_then(RightPanelSurface::terminal_id)
+            .expect("Command-J should open the terminal tab");
+        assert!(app.right_panel_terminals.contains_key(&terminal_id));
+        terminal_id
+    });
+
+    std::fs::rename(workspace, &parked_workspace).unwrap();
+    cx.update(|window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.ensure_right_panel_terminals(cx);
+            assert!(!app.right_panel_terminals.contains_key(&terminal_id));
+            window.focus(&app.composer_focus(cx), cx);
+        });
+    });
+    std::fs::rename(&parked_workspace, workspace).unwrap();
+
+    cx.simulate_keystrokes("secondary-j");
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        let app = fixture.view.read(cx);
+        assert_eq!(
+            app.focused_right_panel_terminal(window, cx),
+            Some(terminal_id)
+        );
+        assert_eq!(
+            app.right_panel_terminals[&terminal_id]
+                .read(cx)
+                .spawn_directory(),
+            workspace
+        );
+    });
+}
+
+#[gpui::test]
+fn sidebar_landed_group_tracks_latest_activity(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let first = fixture.sessions.today.id;
+    let second = fixture.sessions.yesterday.id;
+    fixture.view.update(cx, |this, cx| {
+        this.state.boss_experiment_enabled = false;
+        this.state.sidebar_ordering = SidebarOrdering::LastCreated;
+        this.state.sessions.retain(|task| [first, second].contains(&task.id));
+        for task in &mut this.state.sessions {
+            task.status = SessionStatus::Idle;
+            task.pinned_at = None;
+            task.landed_at = None;
+            task.updated_at = 1;
+            let at = if task.id == first { 3_000 } else { 2_000 };
+            task.work_activity = Some(
+                serde_json::from_value(serde_json::json!({ "at": at, "landed": true })).unwrap(),
+            );
+        }
+
+        this.state.sidebar_grouping = SidebarGrouping::Date;
+        let project_id = fixture.sessions.project.id;
+        let mut pinned = fixture_session(project_id, "Pinned task", unix_time());
+        pinned.pinned_at = Some(unix_time());
+        this.state.sessions.push(pinned);
+        let regular = fixture_session(project_id, "Regular task", unix_time());
+        let regular_id = regular.id;
+        this.state.sessions.push(regular);
+
+        let header = SidebarRow::Header(SidebarGroup::Landed);
+        assert!(!this.sidebar_rows_cached().contains(&header));
+        this.state.sidebar_show_landed = true;
+        let assert_order = |this: &Waku, first, second| {
+            let rows = this.sidebar_rows_cached();
+            let index = rows.iter().position(|row| row == &header).unwrap();
+            assert_eq!(
+                rows[index + 1..index + 3],
+                [SidebarRow::Session(first), SidebarRow::Session(second)]
+            );
+        };
+        assert_order(this, first, second);
+        let rows = this.sidebar_rows_cached();
+        let pinned = rows
+            .iter()
+            .position(|row| *row == SidebarRow::Header(SidebarGroup::Pinned))
+            .unwrap();
+        let landed = rows.iter().position(|row| row == &header).unwrap();
+        let regular = rows
+            .iter()
+            .position(|row| *row == SidebarRow::Session(regular_id))
+            .unwrap();
+        assert_eq!(landed, pinned + 3);
+        assert!(landed < regular);
+
+
+        let second_task = this.state.sessions.iter_mut().find(|task| task.id == second).unwrap();
+        second_task.updated_at = 4;
+        assert_order(this, second, first);
+
+        let second_task = this.state.sessions.iter_mut().find(|task| task.id == second).unwrap();
+        second_task.record_steer_accepted();
+        let rows = this.sidebar_rows_cached();
+        let index = rows.iter().position(|row| row == &header).unwrap();
+        assert_eq!(rows[index + 1], SidebarRow::Session(first));
+        assert_ne!(rows[index + 2], SidebarRow::Session(second));
+
+        let mut older = (0..5)
+            .map(|offset| {
+                let mut task = fixture_session(project_id, "Older landed task", 1);
+                task.status = SessionStatus::Idle;
+                task.updated_at = 1;
+                task.work_activity = Some(
+                    serde_json::from_value(serde_json::json!({
+                        "at": 2_000 + offset, "landed": true
+                    })).unwrap(),
+                );
+                task
+            })
+            .collect::<Vec<_>>();
+        let oldest = older[0].id;
+        this.state.sessions.append(&mut older);
+        let fold = SidebarRow::ShowOlderTasks(SidebarGroup::Landed, 1);
+        let rows = this.sidebar_rows_cached();
+        assert!(rows.contains(&fold));
+        assert!(!rows.contains(&SidebarRow::Session(oldest)));
+
+        this.reveal_landed_or_dormant_sidebar_session(oldest, cx);
+        let rows = this.sidebar_rows_cached();
+        assert!(!rows.contains(&fold));
+        assert!(rows.contains(&SidebarRow::Session(oldest)));
+        cx.notify();
+    });
+}
+
+#[gpui::test]
+fn sidebar_related_tasks_only_group_when_enabled(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let child = fixture.sessions.today.id;
+    let parent = fixture.sessions.yesterday.id;
+    let parent_line = leaked(format!("sidebar-related-task-line-{parent}"));
+    let child_line = leaked(format!("sidebar-related-task-line-{child}"));
+    fixture.view.update(cx, |this, cx| {
+        this.state.boss_experiment_enabled = false;
+        this.state.sidebar_grouping = SidebarGrouping::Date;
+        this.state.sidebar_ordering = SidebarOrdering::LastUpdated;
+        this.state
+            .sessions
+            .retain(|task| [child, parent].contains(&task.id));
+        let child = this
+            .state
+            .sessions
+            .iter_mut()
+            .find(|task| task.id == child)
+            .unwrap();
+        child.spawn_group_root = Some(parent);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(child_line).is_none());
+    assert!(cx.debug_bounds(parent_line).is_none());
+
+    fixture.view.update(cx, |this, cx| {
+        this.state.sidebar_group_related_tasks = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    assert!(
+        painted_rows(&fixture.view, cx)
+            .windows(2)
+            .any(|rows| { rows == [SidebarRow::Session(child), SidebarRow::Session(parent)] })
+    );
+    let top = cx.debug_bounds(child_line).unwrap();
+    let bottom = cx.debug_bounds(parent_line).unwrap();
+    let child_row = bounds_of(cx, format!("session-row-{child}"));
+    let parent_row = bounds_of(cx, format!("session-row-{parent}"));
+    assert_eq!(top.origin.x, bottom.origin.x);
+    assert_eq!(top.bottom(), bottom.top());
+    assert!(top.top() > child_row.top());
+    assert!(bottom.bottom() < parent_row.bottom());
+
+    fixture.view.update(cx, |this, cx| {
+        this.state.sidebar_group_related_tasks = false;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(child_line).is_none());
+    assert!(cx.debug_bounds(parent_line).is_none());
+}
+
 fn engaged_alt(view: &Entity<Waku>, cx: &mut gpui::VisualTestContext) -> Option<SidebarGroupAlt> {
     cx.read(|app| view.read(app).sidebar_group_alt.get())
 }
@@ -596,6 +866,70 @@ fn eye_center(
         format!("sidebar-group-alt-eye-{}-{index}", group.element_key()),
     )
     .center()
+}
+
+#[gpui::test]
+fn employee_header_controls_align_with_boss_row(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let group = SidebarGroup::Outcomes;
+    let boss_sessions = [
+        (DaemonKey::Local, fixture.sessions.today.id),
+        (fixture.sessions.remote_key, fixture.sessions.yesterday.id),
+    ];
+
+    for collapsed in [false, true] {
+        fixture.view.update(cx, |this, cx| {
+            this.set_sidebar_group_collapsed(group, collapsed, cx);
+            for (key, session_id) in boss_sessions {
+                this.boss_ui.states.get_mut(&key).unwrap().session_id = Some(session_id);
+                let session = this
+                    .state
+                    .sessions
+                    .iter_mut()
+                    .find(|session| session.id == session_id)
+                    .unwrap();
+                session.status = if collapsed {
+                    SessionStatus::Working
+                } else {
+                    SessionStatus::Idle
+                };
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let rows = painted_rows(&fixture.view, cx);
+        let headers = header_row_indexes(&rows, group);
+        assert_eq!(headers.len(), boss_sessions.len());
+        for (occurrence, &index) in headers.iter().enumerate() {
+            let key = rows[..index]
+                .iter()
+                .rev()
+                .find_map(|row| match row {
+                    SidebarRow::Boss(key) => Some(*key),
+                    _ => None,
+                })
+                .expect("employee group must follow its Boss row");
+            let center = header_center(cx, group, occurrence);
+            move_pointer(cx, center);
+            let eye = eye_center(cx, group, index);
+            let brain = bounds_of(cx, format!("boss-brain-{key:?}")).center();
+            assert_eq!(eye.x, brain.x);
+            assert_eq!(eye.y, center.y);
+
+            let header_status =
+                format!("sidebar-group-status-{}-{occurrence}", group.element_key());
+            let boss_status = format!("boss-sidebar-status-{key:?}");
+            if collapsed {
+                let status = bounds_of(cx, header_status).center();
+                assert_eq!(status.x, bounds_of(cx, boss_status).center().x);
+                assert_eq!(status.y, center.y);
+            } else {
+                assert!(cx.debug_bounds(leaked(header_status)).is_none());
+                assert!(cx.debug_bounds(leaked(boss_status)).is_none());
+            }
+        }
+    }
 }
 
 fn session_row_center(cx: &mut gpui::VisualTestContext, id: Uuid) -> gpui::Point<gpui::Pixels> {
@@ -942,4 +1276,356 @@ fn selection_rebuild_and_deactivation_each_end_the_engagement(cx: &mut gpui::Tes
         !cx.read(|app| fixture.view.read(app).sidebar_alt_held),
         "deactivation kept the Option hold latched"
     );
+}
+
+#[gpui::test]
+fn sidebar_keeps_latest_unpinned_task_at_bottom_while_pinned_overflows(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let view = &fixture.view;
+    let project = fixture.sessions.project.id;
+    let updated = fixture.sessions.today.id;
+    let created = fixture.sessions.yesterday.id;
+    let now = unix_time();
+    assert!(cx.debug_bounds("sidebar-sticky-task").is_none());
+    let full_viewport = cx.read(|app| view.read(app).sidebar_list_state.viewport_bounds());
+    view.update(cx, |this, cx| {
+        this.state.sidebar_grouping = SidebarGrouping::Project;
+        this.state.sidebar_ordering = SidebarOrdering::LastUpdated;
+        for (id, created_at) in [(updated, now - 180), (created, now - 30)] {
+            let session = this.state.sessions.iter_mut().find(|s| s.id == id).unwrap();
+            session.created_at = created_at;
+        }
+        this.state.sessions.extend((0..48).map(|_| {
+            let mut session = fixture_session(project, "pinned task", now - 120);
+            session.pinned_at = Some(now);
+            session
+        }));
+        this.set_sidebar_group_collapsed(SidebarGroup::Pinned, false, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    for (ordering, expected) in [
+        (SidebarOrdering::LastUpdated, updated),
+        (SidebarOrdering::LastCreated, created),
+    ] {
+        view.update(cx, |this, cx| {
+            this.state.sidebar_ordering = ordering;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let sticky = bounds_of(cx, "sidebar-sticky-task".into());
+        let row = bounds_of(cx, format!("session-row-{expected}"));
+        let header = bounds_of(
+            cx,
+            format!(
+                "sidebar-group-toggle-{}-0",
+                SidebarGroup::Project(project).element_key()
+            ),
+        );
+        let viewport = cx.read(|app| view.read(app).sidebar_list_state.viewport_bounds());
+        assert_eq!(viewport, full_viewport);
+        assert_eq!(sticky.bottom(), viewport.bottom());
+        assert!(header.top() >= sticky.top() && header.bottom() <= row.top());
+        assert!(row.bottom() <= sticky.bottom());
+    }
+
+    let position = session_row_center(cx, created);
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-4000.0))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("sidebar-sticky-task").is_none());
+    let viewport = cx.read(|app| view.read(app).sidebar_list_state.viewport_bounds());
+    assert_eq!(viewport, full_viewport);
+    assert!(
+        cx.debug_bounds(leaked(format!("session-row-{created}")))
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn sidebar_sticks_the_active_task_at_the_edge_until_revealed(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let view = &fixture.view;
+    let project = fixture.sessions.project.id;
+    let today = fixture.sessions.today.id;
+    let yesterday = fixture.sessions.yesterday.id;
+    let now = unix_time();
+    let mut first = fixture_session(project, "first pinned task", now);
+    first.pinned_at = Some(now);
+    let first_id = first.id;
+    fixture
+        .daemon
+        .sessions
+        .lock()
+        .unwrap()
+        .insert(first_id, first.clone());
+    view.update(cx, |this, cx| {
+        this.state.sidebar_grouping = SidebarGrouping::Project;
+        this.state.sidebar_ordering = SidebarOrdering::LastUpdated;
+        this.state.sessions.push(first);
+        this.state.sessions.extend((0..48).map(|_| {
+            let mut session = fixture_session(project, "pinned task", now - 120);
+            session.pinned_at = Some(now - 120);
+            session
+        }));
+        this.set_sidebar_group_collapsed(SidebarGroup::Pinned, false, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let scroll_top = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|app| {
+            let top = view.read(app).sidebar_list_state.logical_scroll_top();
+            (top.item_ix, top.offset_in_item)
+        })
+    };
+    let viewport = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|app| view.read(app).sidebar_list_state.viewport_bounds())
+    };
+    let activate = |id, cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |this, cx| {
+            this.request_session_activation(id, SessionActivationTransition::Visit, cx);
+        });
+        cx.run_until_parked();
+    };
+
+    let full_viewport = viewport(cx);
+    let first_row = bounds_of(cx, format!("session-row-{first_id}"));
+    assert!(cx.debug_bounds("sidebar-sticky-task").is_some());
+
+    let top = scroll_top(cx);
+    activate(yesterday, cx);
+    assert_eq!(scroll_top(cx), top);
+    assert_eq!(viewport(cx), full_viewport);
+    assert!(cx.debug_bounds("sidebar-sticky-task").is_none());
+    let below = bounds_of(cx, "sidebar-active-below".into());
+    let row = bounds_of(cx, format!("session-row-{yesterday}"));
+    assert_eq!(below.bottom(), full_viewport.bottom());
+    assert!(row.top() >= below.top() && row.bottom() <= below.bottom());
+
+    activate(today, cx);
+    assert_eq!(scroll_top(cx), top);
+    assert_eq!(viewport(cx), full_viewport);
+    assert!(cx.debug_bounds("sidebar-sticky-task").is_none());
+    let offscreen_row = bounds_of(cx, format!("session-row-{today}"));
+    cx.simulate_click(offscreen_row.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("sidebar-active-below").is_none());
+    let row = bounds_of(cx, format!("session-row-{today}"));
+    assert!(row.top() >= viewport(cx).top());
+    assert_eq!(row.bottom(), offscreen_row.bottom());
+    assert_eq!(row.size, offscreen_row.size);
+    assert_eq!(row.left(), offscreen_row.left());
+
+    // Scroll into the pinned group so the first pinned task is above the
+    // viewport and the latest unpinned task can occupy the bottom edge again.
+    view.update(cx, |this, cx| {
+        let first_index = sidebar::sidebar_session_row_index(&this.sidebar_rows_cached(), first_id)
+            .expect("first pinned task should be in the list");
+        this.sidebar_list_state.scroll_to(ListOffset {
+            item_ix: first_index + 4,
+            offset_in_item: px(5.0),
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let top = scroll_top(cx);
+    activate(first_id, cx);
+    assert_eq!(scroll_top(cx), top);
+    assert_eq!(viewport(cx), full_viewport);
+    assert!(cx.debug_bounds("sidebar-active-below").is_none());
+    assert!(cx.debug_bounds("sidebar-sticky-task").is_some());
+    let above = bounds_of(cx, "sidebar-active-above".into());
+    assert_eq!(above.top(), full_viewport.top());
+    let row = bounds_of(cx, format!("session-row-{first_id}"));
+    assert_eq!(row.size, first_row.size);
+    assert_eq!(row.left(), first_row.left());
+    assert!(row.top() >= above.top() && row.bottom() <= above.bottom());
+
+    let focus = view.update(cx, |this, cx| {
+        this.menu_handle(format!("session-{first_id}"), cx)
+            .trigger_focus_handle()
+            .clone()
+    });
+    cx.update(|window, cx| window.focus(&focus, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("sidebar-active-above").is_none());
+    let row = bounds_of(cx, format!("session-row-{first_id}"));
+    assert_eq!(row.top(), above.top());
+    assert!(row.bottom() <= viewport(cx).bottom());
+}
+
+#[gpui::test]
+fn pinned_older_tasks_refold_after_inactivity_or_closing_the_group(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let view = &fixture.view;
+    let group = SidebarGroup::Pinned;
+    let recent = fixture.sessions.today.id;
+    let older = fixture.sessions.yesterday.id;
+    let project_id = fixture.sessions.project.id;
+    let now = unix_time();
+    view.update(cx, |this, cx| {
+        this.state.sidebar_grouping = SidebarGrouping::Project;
+        this.state.sidebar_ordering = SidebarOrdering::LastUpdated;
+        for (id, updated_at, created_at) in [
+            (recent, now - 60, now - 2 * 86_400),
+            (older, now - 3 * 86_400, now - 3 * 86_400),
+        ] {
+            let session = this.state.sessions.iter_mut().find(|s| s.id == id).unwrap();
+            session.pinned_at = Some(now);
+            session.created_at = created_at;
+            session.last_reply_at = Some(updated_at);
+        }
+        this.state.sessions.extend((1..=5).map(|offset| {
+            let mut session = fixture_session(project_id, "Pinned task", now - offset);
+            session.pinned_at = Some(now);
+            session.created_at = now - 2 * 86_400;
+            session
+        }));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let rows = painted_rows(view, cx);
+    assert!(rows.contains(&SidebarRow::Session(recent)));
+    assert!(!rows.contains(&SidebarRow::Session(older)));
+    assert!(rows.contains(&SidebarRow::ShowOlderTasks(group, 1)));
+
+    for (status, visible) in [(SessionStatus::Working, true), (SessionStatus::Idle, false)] {
+        view.update(cx, |this, cx| {
+            let session = this
+                .state
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == older)
+                .unwrap();
+            session.status = status;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let rows = painted_rows(view, cx);
+        assert_eq!(rows.contains(&SidebarRow::Session(older)), visible);
+        assert_eq!(
+            rows.contains(&SidebarRow::ShowOlderTasks(group, 1)),
+            !visible
+        );
+    }
+
+    view.update(cx, |this, cx| {
+        this.state.sidebar_ordering = SidebarOrdering::LastCreated;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let rows = painted_rows(view, cx);
+    assert!(!rows.contains(&SidebarRow::Session(recent)));
+    assert!(rows.contains(&SidebarRow::ShowOlderTasks(group, 2)));
+
+    let show_older_focus =
+        cx.read(|app| view.read(app).sidebar_show_more_focuses.borrow()[&group].clone());
+    cx.update(|window, cx| window.focus(&show_older_focus, cx));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(painted_rows(view, cx).contains(&SidebarRow::Session(older)));
+
+    cx.executor().advance_clock(Duration::from_secs(14 * 60));
+    cx.simulate_keystrokes("tab");
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert!(painted_rows(view, cx).contains(&SidebarRow::Session(older)));
+    cx.executor().advance_clock(Duration::from_secs(14 * 60));
+    cx.run_until_parked();
+    let rows = painted_rows(view, cx);
+    assert!(!rows.contains(&SidebarRow::Session(older)));
+    assert!(rows.contains(&SidebarRow::ShowOlderTasks(group, 2)));
+
+    cx.update(|window, cx| window.focus(&show_older_focus, cx));
+    cx.simulate_keystrokes("space");
+    cx.run_until_parked();
+    assert!(painted_rows(view, cx).contains(&SidebarRow::Session(older)));
+    let header = header_center(cx, group, 0);
+    cx.simulate_click(header, Modifiers::none());
+    cx.run_until_parked();
+    let header = header_center(cx, group, 0);
+    cx.simulate_click(header, Modifiers::none());
+    cx.run_until_parked();
+    let rows = painted_rows(view, cx);
+    assert!(!rows.contains(&SidebarRow::Session(older)));
+    assert!(rows.contains(&SidebarRow::ShowOlderTasks(group, 2)));
+}
+
+#[gpui::test]
+fn dormant_older_tasks_refold_after_revealing_a_selected_task(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let view = &fixture.view;
+    let group = SidebarGroup::Dormant;
+    let recent = fixture.sessions.today.id;
+    let older = fixture.sessions.yesterday.id;
+    let now = unix_time();
+    let project_id = fixture.sessions.today.project_id;
+    let dormant_sessions: Vec<_> = (1..=19)
+        .map(|offset| {
+            let mut session = fixture_session(project_id, "Dormant task", now - 86_400 - offset);
+            session.dormant_at = Some(now);
+            session.updated_at = now;
+            session
+        })
+        .collect();
+    let visible_older = dormant_sessions[0].id;
+    view.update(cx, |this, cx| {
+        this.state.sidebar_grouping = SidebarGrouping::Date;
+        this.state.sidebar_ordering = SidebarOrdering::LastUpdated;
+        for (id, last_reply_at) in [(recent, now - 60), (older, now - 2 * 86_400)] {
+            let session = this.state.sessions.iter_mut().find(|s| s.id == id).unwrap();
+            session.dormant_at = Some(now);
+            session.updated_at = now;
+            session.last_reply_at = Some(last_reply_at);
+        }
+        this.state.sessions.extend(dormant_sessions);
+        this.set_sidebar_group_collapsed(group, false, cx);
+    });
+    cx.run_until_parked();
+    let rows = painted_rows(view, cx);
+    assert!(rows.contains(&SidebarRow::Session(recent)));
+    assert!(rows.contains(&SidebarRow::Session(visible_older)));
+    assert!(!rows.contains(&SidebarRow::Session(older)));
+    assert!(rows.contains(&SidebarRow::ShowOlderTasks(group, 1)));
+
+    view.update(cx, |this, cx| {
+        this.reveal_landed_or_dormant_sidebar_session(visible_older, cx)
+    });
+    cx.run_until_parked();
+    assert!(painted_rows(view, cx).contains(&SidebarRow::ShowOlderTasks(group, 1)));
+
+    view.update(cx, |this, cx| {
+        this.reveal_landed_or_dormant_sidebar_session(older, cx)
+    });
+    cx.run_until_parked();
+    assert!(painted_rows(view, cx).contains(&SidebarRow::Session(older)));
+
+    cx.executor().advance_clock(Duration::from_secs(15 * 60));
+    cx.run_until_parked();
+    let rows = painted_rows(view, cx);
+    assert!(rows.contains(&SidebarRow::Session(recent)));
+    assert!(!rows.contains(&SidebarRow::Session(older)));
+    assert!(rows.contains(&SidebarRow::ShowOlderTasks(group, 1)));
+}
+
+#[gpui::test]
+fn weekly_recap_dismisses_with_escape_and_done(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let view = fixture.view.clone();
+    for key in ["escape", "enter"] {
+        cx.update(|window, cx| view.update(cx, |this, cx| this.open_weekly(window, cx)));
+        cx.run_until_parked();
+        assert!(cx.read(|app| view.read(app).weekly.dialog.is_some()));
+        cx.simulate_keystrokes(key);
+        assert!(cx.read(|app| view.read(app).weekly.dialog.is_none()), "{key}");
+    }
 }

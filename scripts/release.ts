@@ -20,6 +20,7 @@ const appName = "Goddard";
 const executableName = "Goddard";
 const jsReplExecutableName = "goddard_js_repl";
 const daemonExecutableName = "goddard-daemon";
+const runtimeHostName = "waku-runtime-host";
 const computerUseHelperName = "Goddard Computer Use";
 const packageName = "waku";
 const defaultNotaryProfile = "NOTARY";
@@ -48,8 +49,8 @@ Options:
                                 default derives a monotonic number from the
                                 Cargo version)
   --volume-name <name>          Mounted DMG name (default: Goddard)
-  --skip-build                  Reuse target/release/goddard, goddard_js_repl, and
-                                goddard-daemon
+  --skip-build                  Reuse the app, daemon, waku-runtime-host and helpers
+                                already built in target/release
   --skip-notarize               Unnotarized signed DMG
   --adhoc                       Ad-hoc sign, no notarization
   --help                        Show this help
@@ -195,6 +196,7 @@ const bundledDaemonExecutable = join(
   "MacOS",
   daemonExecutableName,
 );
+const bundledRuntimeHost = join(contentsDirectory, "MacOS", runtimeHostName);
 const bundledComputerUseSkill = join(
   contentsDirectory,
   "Resources",
@@ -325,6 +327,7 @@ try {
       releaseExecutable,
       releaseJsReplExecutable,
       releaseDaemonExecutable,
+      join(releaseDirectory, runtimeHostName),
     ]) {
       try {
         await access(executable);
@@ -346,6 +349,7 @@ try {
   for (const artifact of [
     join(contentsDirectory, "MacOS", executableName),
     bundledDaemonExecutable,
+    bundledRuntimeHost,
     bundledJsReplExecutable,
     bundledComputerUseSkill,
     bundledPiComputerUseExtension,
@@ -360,6 +364,7 @@ try {
 
   await $`codesign --verify --strict --verbose=2 ${bundledJsReplExecutable}`;
   await $`codesign --verify --strict --verbose=2 ${bundledDaemonExecutable}`;
+  await $`codesign --verify --strict --verbose=2 ${bundledRuntimeHost}`;
   await $`codesign --verify --deep --strict --verbose=2 ${bundledComputerUseHelper}`;
   await verifyJavaScriptRepl(bundledJsReplExecutable);
   logStep(
@@ -447,6 +452,7 @@ try {
     "MacOS",
     daemonExecutableName,
   );
+  const mountedRuntimeHost = join(mountedContents, "MacOS", runtimeHostName);
   const mountedComputerUseHelper = join(
     mountedContents,
     "Helpers",
@@ -460,6 +466,7 @@ try {
   for (const artifact of [
     join(mountedContents, "MacOS", executableName),
     mountedDaemon,
+    mountedRuntimeHost,
     mountedJsRepl,
     join(
       mountedContents,
@@ -490,6 +497,7 @@ try {
   }
   await $`codesign --verify --strict --verbose=2 ${mountedJsRepl}`;
   await $`codesign --verify --strict --verbose=2 ${mountedDaemon}`;
+  await $`codesign --verify --strict --verbose=2 ${mountedRuntimeHost}`;
   await $`codesign --verify --deep --strict --verbose=2 ${mountedComputerUseHelper}`;
   await $`codesign --verify --strict --verbose=2 ${mountedSparkleFramework}`;
   await $`codesign --verify --deep --strict --verbose=2 ${mountedApp}`;

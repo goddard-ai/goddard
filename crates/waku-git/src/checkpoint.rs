@@ -103,12 +103,36 @@ pub fn with_turn_capture_deadline<T>(
     with_capture_deadline(TURN_CAPTURE_TIMEOUT, capture)
 }
 
+/// An absolute cutoff that can follow a capture across an admission wait.
+pub fn turn_capture_deadline() -> Instant {
+    TURN_CAPTURE_DEADLINE
+        .with(Cell::get)
+        .unwrap_or_else(|| Instant::now() + TURN_CAPTURE_TIMEOUT)
+}
+
+pub fn with_turn_capture_deadline_at<T>(
+    deadline: Instant,
+    capture: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    with_capture_cutoff(deadline, capture)
+}
+
 fn with_capture_deadline<T>(
     timeout: Duration,
     capture: impl FnOnce() -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
+    let deadline = TURN_CAPTURE_DEADLINE
+        .with(Cell::get)
+        .unwrap_or_else(|| Instant::now() + timeout);
+    with_capture_cutoff(deadline, capture)
+}
+
+fn with_capture_cutoff<T>(
+    deadline: Instant,
+    capture: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
     let previous = TURN_CAPTURE_DEADLINE.with(Cell::get);
-    let deadline = previous.unwrap_or_else(|| Instant::now() + timeout);
+    let deadline = previous.map_or(deadline, |previous| previous.min(deadline));
     TURN_CAPTURE_DEADLINE.with(|current| current.set(Some(deadline)));
     let _scope = TurnCaptureDeadlineScope { previous };
     let result = capture();
@@ -421,7 +445,69 @@ fn capture_worktree_commit_from_turn_start(
     start_ref: &str,
     head: Option<&str>,
 ) -> anyhow::Result<String> {
-    capture_worktree_commit_with_base(cwd, head, "Goddard worktree snapshot", &[], Some(start_ref))
+    // Pin the real ending HEAD. The snapshot tree can also contain dirty
+    // files, so neither its object ID nor its tree identifies a user commit.
+    let parents = head.into_iter().map(str::to_owned).collect::<Vec<_>>();
+    capture_worktree_commit_with_base(
+        cwd,
+        head,
+        "Goddard worktree snapshot",
+        &parents,
+        Some(start_ref),
+    )
+}
+
+/// Whether a commit introduced during this turn is still reachable from the
+/// checkout and missing from the branch the Land action would update.
+pub fn turn_has_unlanded_commits(
+    cwd: &Path,
+    session_id: Uuid,
+    turn_count: usize,
+    recorded_base: Option<&str>,
+) -> anyhow::Result<bool> {
+    let start_ref = turn_start_ref(session_id, turn_count);
+    let Some(start_snapshot) = resolve_ref(cwd, &start_ref) else {
+        return Ok(false);
+    };
+    let Some(end_snapshot) = resolve_ref(cwd, &checkpoint_ref(session_id, turn_count)) else {
+        return Ok(false);
+    };
+    // An untouched turn reuses the start snapshot. Older ending snapshots
+    // have no parent and provide no evidence of the real ending HEAD.
+    if start_snapshot == end_snapshot {
+        return Ok(false);
+    }
+    let Some(end_head) = resolve_ref(cwd, &format!("{end_snapshot}^1")) else {
+        return Ok(false);
+    };
+    let start = turn_start_metadata(cwd, &start_snapshot)?;
+    if start.head.as_deref() == Some(&end_head) {
+        return Ok(false);
+    }
+    let Some(base) = crate::git_panel::land_base(cwd, recorded_base)? else {
+        return Ok(false);
+    };
+    let Some(current_head) = resolve_ref(cwd, "HEAD") else {
+        return Ok(false);
+    };
+    // Common ancestors restrict the walk to commits that were present at
+    // settle and are still reachable now, even after a later ref change.
+    let common = if current_head == end_head {
+        end_head
+    } else {
+        git_output(cwd, ["merge-base", "--all", &end_head, &current_head])?
+    };
+    let input = format!(
+        "{}\n--not\nrefs/heads/{base}\n{}",
+        common.trim(),
+        turn_start_exclusions(&start_snapshot, &start),
+    );
+    let commits = git_stdin(
+        cwd,
+        ["rev-list", "--max-count=1", "--stdin"],
+        input.as_bytes(),
+    )?;
+    Ok(!commits.trim().is_empty())
 }
 
 fn capture_worktree_commit_with_base(
@@ -1050,27 +1136,28 @@ fn target_branch_start(
     // own capped parent list cannot carry the whole set on its own. The revs
     // go over stdin so a very ref-heavy repository stays inside the spawn
     // limit.
-    let mut input = end_head.to_owned().into_bytes();
-    input.extend_from_slice(b"\n--not\n");
-    input.extend_from_slice(start_ref.as_bytes());
-    input.push(b'\n');
-    if let Some(head) = metadata.head.as_ref() {
-        input.extend_from_slice(head.as_bytes());
-        input.push(b'\n');
-    }
-    for commit in metadata.refs.values() {
-        input.extend_from_slice(commit.as_bytes());
-        input.push(b'\n');
-    }
+    let input = format!(
+        "{end_head}\n--not\n{}",
+        turn_start_exclusions(start_ref, metadata)
+    );
     let new_commits = git_stdin(
         cwd,
         ["rev-list", "--first-parent", "--reverse", "--stdin"],
-        &input,
+        input.as_bytes(),
     )?;
     let Some(first_new_commit) = new_commits.lines().find(|line| !line.trim().is_empty()) else {
         return Ok(end_head.to_owned());
     };
     resolve_ref(cwd, &format!("{first_new_commit}^1")).map_or_else(|| empty_tree_commit(cwd), Ok)
+}
+
+fn turn_start_exclusions(start: &str, metadata: &TurnStartMetadata) -> String {
+    let mut exclusions = format!("{start}\n");
+    for commit in metadata.head.iter().chain(metadata.refs.values()) {
+        exclusions.push_str(commit);
+        exclusions.push('\n');
+    }
+    exclusions
 }
 
 fn virtual_branch_start(
@@ -1240,6 +1327,37 @@ pub fn delete_session_refs(
 pub fn delete_all_session_refs(cwd: &Path, session_id: Uuid) -> anyhow::Result<()> {
     let refs = session_checkpoint_ref_commits(cwd, session_id);
     let mut commands = String::new();
+    append_session_ref_deletes(&mut commands, session_id, refs);
+    update_refs(cwd, commands)
+}
+
+/// Reclaim expired sessions in bounded groups. If a group fails, retain the
+/// per-session failure isolation of ordinary checkpoint removal.
+pub fn delete_expired_session_refs(cwd: &Path, session_ids: &[Uuid]) {
+    const BATCH_SIZE: usize = 32;
+    for batch in session_ids.chunks(BATCH_SIZE) {
+        if batch.len() > 1 && delete_session_ref_batch(cwd, batch).is_ok() {
+            continue;
+        }
+        for session_id in batch {
+            let _ = delete_all_session_refs(cwd, *session_id);
+        }
+    }
+}
+
+fn delete_session_ref_batch(cwd: &Path, session_ids: &[Uuid]) -> anyhow::Result<()> {
+    let mut commands = String::new();
+    for (id, refs) in list_session_checkpoint_refs(cwd, session_ids)? {
+        append_session_ref_deletes(&mut commands, id, refs);
+    }
+    update_refs(cwd, commands)
+}
+
+fn append_session_ref_deletes(
+    commands: &mut String,
+    session_id: Uuid,
+    refs: SessionCheckpointRefs,
+) {
     for turn_count in refs.turns.keys() {
         commands.push_str(&format!(
             "delete {}\n",
@@ -1264,7 +1382,6 @@ pub fn delete_all_session_refs(cwd: &Path, session_id: Uuid) -> anyhow::Result<(
             turn_base_ref(session_id, *turn_count)
         ));
     }
-    update_refs(cwd, commands)
 }
 
 pub fn copy_session_refs(
@@ -1319,56 +1436,59 @@ struct SessionCheckpointRefs {
     bases: HashMap<usize, String>,
 }
 
+impl SessionCheckpointRefs {
+    fn insert_turn_ref(&mut self, suffix: &str, commit: &str) {
+        let (turn_count, refs) = if let Some(turn_count) = suffix.strip_prefix("base-") {
+            (turn_count, &mut self.bases)
+        } else if let Some(turn_count) = suffix.strip_prefix("start-") {
+            (turn_count, &mut self.starts)
+        } else if let Some(turn_count) = suffix.strip_prefix("diff-") {
+            (turn_count, &mut self.diff_bases)
+        } else {
+            (suffix, &mut self.turns)
+        };
+        if let Ok(turn_count) = turn_count.parse() {
+            refs.insert(turn_count, commit.to_owned());
+        }
+    }
+}
+
 /// Every checkpoint ref for `session_id`, resolved in one `git for-each-ref`.
 fn session_checkpoint_ref_commits(cwd: &Path, session_id: Uuid) -> SessionCheckpointRefs {
-    let prefix = format!("refs/waku/session-{session_id}-");
-    git_output(
-        cwd,
-        [
-            "for-each-ref",
-            "--format=%(refname) %(objectname)",
-            &format!("{prefix}*"),
-        ],
-    )
-    .map(|output| {
-        let mut refs = SessionCheckpointRefs::default();
-        for line in output.lines() {
-            let Some((refname, commit)) = line.trim().split_once(' ') else {
-                continue;
-            };
-            let Some(suffix) = refname.strip_prefix(prefix.as_str()) else {
-                continue;
-            };
-            let target = if let Some(turn_count) = suffix.strip_prefix("turn-base-") {
-                turn_count
-                    .parse()
-                    .ok()
-                    .map(|turn_count| (&mut refs.bases, turn_count))
-            } else if let Some(turn_count) = suffix.strip_prefix("turn-start-") {
-                turn_count
-                    .parse()
-                    .ok()
-                    .map(|turn_count| (&mut refs.starts, turn_count))
-            } else if let Some(turn_count) = suffix.strip_prefix("turn-diff-") {
-                turn_count
-                    .parse()
-                    .ok()
-                    .map(|turn_count| (&mut refs.diff_bases, turn_count))
-            } else if let Some(turn_count) = suffix.strip_prefix("turn-") {
-                turn_count
-                    .parse()
-                    .ok()
-                    .map(|turn_count| (&mut refs.turns, turn_count))
-            } else {
-                None
-            };
-            if let Some((target, turn_count)) = target {
-                target.insert(turn_count, commit.to_owned());
-            }
+    list_session_checkpoint_refs(cwd, &[session_id])
+        .ok()
+        .and_then(|mut refs| refs.remove(&session_id))
+        .unwrap_or_default()
+}
+
+fn list_session_checkpoint_refs(
+    cwd: &Path,
+    session_ids: &[Uuid],
+) -> anyhow::Result<HashMap<Uuid, SessionCheckpointRefs>> {
+    let prefixes = session_ids
+        .iter()
+        .map(|id| (format!("refs/waku/session-{id}"), *id))
+        .collect::<HashMap<_, _>>();
+    let args = [
+        "for-each-ref".to_owned(),
+        "--format=%(refname) %(objectname)".to_owned(),
+    ]
+    .into_iter()
+    .chain(prefixes.keys().map(|prefix| format!("{prefix}-turn-*")));
+    let output = git_output(cwd, args)?;
+    let mut refs = HashMap::<Uuid, SessionCheckpointRefs>::new();
+    for line in output.lines() {
+        let Some((refname, commit)) = line.split_once(' ') else {
+            continue;
+        };
+        let Some((prefix, suffix)) = refname.split_once("-turn-") else {
+            continue;
+        };
+        if let Some(id) = prefixes.get(prefix) {
+            refs.entry(*id).or_default().insert_turn_ref(suffix, commit);
         }
-        refs
-    })
-    .unwrap_or_default()
+    }
+    Ok(refs)
 }
 
 /// Applies a batch of ref updates through one `git update-ref --stdin`.
@@ -1705,7 +1825,7 @@ fn command_error(output: &Output) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+mod host_tests {
     use super::*;
 
     fn git_ok(cwd: &Path, args: &[&str]) {
@@ -1794,6 +1914,40 @@ mod tests {
         assert_eq!(session_turn_refs(&directory, other), HashSet::from([5]));
         assert!(session_turn_refs(&directory, Uuid::new_v4()).is_empty());
         fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn expired_session_batch_removes_only_owned_checkpoint_refs() {
+        let directory = diverged_repository();
+        let expired = [Uuid::new_v4(), Uuid::new_v4()];
+        let current = Uuid::new_v4();
+        let retained = [
+            checkpoint_ref(current, 1),
+            format!("refs/waku/session-{}-turn-custom", expired[0]),
+        ];
+        let refs = expired.into_iter().flat_map(|id| {
+            [
+                checkpoint_ref(id, 1),
+                turn_start_ref(id, 1),
+                turn_diff_base_ref(id, 1),
+                turn_base_ref(id, 1),
+            ]
+        });
+        for reference in refs.chain(retained.iter().cloned()) {
+            git_ok(&directory, &["update-ref", &reference, "HEAD"]);
+        }
+
+        delete_expired_session_refs(&directory, &expired);
+        delete_expired_session_refs(&directory, &expired);
+        let remaining = git_text(
+            &directory,
+            &["for-each-ref", "--format=%(refname)", "refs/waku/"],
+        );
+        assert_eq!(
+            remaining.lines().collect::<HashSet<_>>(),
+            retained.iter().map(String::as_str).collect()
+        );
+        fs::remove_dir_all(&directory).unwrap();
     }
 
     /// Deletes and copies go through one batched `git update-ref --stdin`
@@ -2290,6 +2444,45 @@ mod tests {
             "a branch switch alone is not a file edit: {:?}",
             turn.files
         );
+        assert!(!turn_has_unlanded_commits(&directory, session_id, 1, Some("main")).unwrap());
+        fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn turn_land_requires_a_commit_from_the_turn_that_is_still_unlanded() {
+        let directory = diverged_repository();
+        let session_id = Uuid::new_v4();
+        git_ok(&directory, &["switch", "--quiet", "feature"]);
+        let pre_turn = git_text(&directory, &["rev-parse", "HEAD"]);
+        let can_land =
+            |turn| turn_has_unlanded_commits(&directory, session_id, turn, Some("main")).unwrap();
+
+        capture_turn_start(&directory, session_id, 1).unwrap();
+        fs::write(directory.join("target.txt"), "uncommitted change\n").unwrap();
+        capture_turn(&directory, session_id, 1).unwrap();
+        assert!(!can_land(1), "a dirty snapshot is not a commit");
+
+        git_ok(&directory, &["commit", "-qam", "between turns"]);
+        assert!(!can_land(1), "a later commit does not belong to the turn");
+        capture_turn_start(&directory, session_id, 2).unwrap();
+        git_ok(
+            &directory,
+            &["commit", "-q", "--allow-empty", "-m", "during turn"],
+        );
+        capture_turn(&directory, session_id, 2).unwrap();
+        assert!(can_land(2), "an actual commit need not change the tree");
+
+        git_ok(
+            &directory,
+            &["commit", "-q", "--allow-empty", "-m", "after turn"],
+        );
+        assert!(can_land(2), "the turn commit is still reachable");
+        git_ok(&directory, &["branch", "-f", "main", "HEAD"]);
+        assert!(!can_land(2), "the landing base already contains the commit");
+        git_ok(&directory, &["branch", "-f", "main", &pre_turn]);
+        git_ok(&directory, &["reset", "--hard", &pre_turn]);
+        assert!(!can_land(2), "the checkout no longer contains the commit");
+
         fs::remove_dir_all(directory).ok();
     }
 

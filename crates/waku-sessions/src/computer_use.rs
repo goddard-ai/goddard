@@ -140,7 +140,7 @@ pub fn probe_permissions(prompt: bool) -> anyhow::Result<ComputerPermissions> {
     };
     let helper = mcp_server_command()?;
     let active_helper_pid = AtomicU32::new(0);
-    let response = invoke_helper_direct(&helper, &operation, &active_helper_pid)?;
+    let response = invoke_helper_direct(&helper.path, &operation, &active_helper_pid)?;
     if !response.success {
         bail!(
             "{}",
@@ -231,7 +231,14 @@ pub fn helper_display_name() -> String {
         .unwrap_or_else(|| "Goddard Computer Use".into())
 }
 
-pub fn mcp_server_command() -> anyhow::Result<PathBuf> {
+/// Keep the install pinned even when the REPL has no native process.
+#[derive(Clone)]
+pub struct HelperCommand {
+    pub path: PathBuf,
+    pub lease: Option<std::sync::Arc<fs::File>>,
+}
+
+pub fn mcp_server_command() -> anyhow::Result<HelperCommand> {
     if !cfg!(target_os = "macos") {
         let executable = host_executable_path()?;
         let name = helper_executable_name();
@@ -247,14 +254,12 @@ pub fn mcp_server_command() -> anyhow::Result<PathBuf> {
                 staged_resource(source.is_file().then_some(source.as_path()), sibling, None);
             }
         }
-        return Ok(helper);
+        return Ok(HelperCommand {
+            path: helper,
+            lease: None,
+        });
     }
-    let bundled_helper = helper_app_path()?;
-    let helper = install_helper_app(&bundled_helper)?;
-    let executable = helper
-        .file_stem()
-        .ok_or_else(|| anyhow!("Computer Use helper name is invalid"))?;
-    Ok(helper.join("Contents").join("MacOS").join(executable))
+    install_helper_app_at(&helper_install_root()?, helper_app_path)
 }
 
 fn helper_executable_name() -> &'static str {
@@ -311,8 +316,8 @@ pub use waku_exec::runtime_resources::{runtime_install_root, staged_resource};
 /// exist. Runs once at daemon startup so a later loss of the executable's
 /// directory leaves working fallbacks; resolvers also stage lazily on each
 /// call, so this only narrows the unprotected window after boot.
-pub fn stage_runtime_resources() {
-    let _ = crate::agent::agent_cli_path();
+pub fn stage_runtime_resources(build_commit: Option<&str>) {
+    let _ = crate::agent::agent_cli_path(build_commit);
     let _ = js_repl_server_path();
     let _ = mcp_server_command();
     let _ = skill_root_path();
@@ -356,37 +361,63 @@ pub fn helper_install_root() -> anyhow::Result<PathBuf> {
 /// and once a running process's executable is deleted macOS can no longer
 /// resolve its code identity — every TCC check it answers then fails. Side by
 /// side installs keep a newer build from breaking sessions already running.
-fn install_helper_app(source: &Path) -> anyhow::Result<PathBuf> {
-    install_helper_app_at(source, &helper_install_root()?)
-}
-
-fn install_helper_app_at(source: &Path, install_root: &Path) -> anyhow::Result<PathBuf> {
-    crate::fs_ext::create_private_dir_all(install_root)
-        .with_context(|| format!("could not create {}", install_root.display()))?;
-    let bundle_name = source
-        .file_name()
-        .ok_or_else(|| anyhow!("Computer Use helper bundle name is invalid"))?;
-    let fingerprint = helper_fingerprint(source)?;
+fn install_helper_app_at(
+    root: &Path,
+    resolve_source: impl FnOnce() -> anyhow::Result<PathBuf>,
+) -> anyhow::Result<HelperCommand> {
+    crate::fs_ext::create_private_dir_all(root)?;
+    // Serialize Runtime refresh, publication and lease acquisition with cleanup
+    // in other daemons. Never wait on a task's long-lived lease.
+    let installer = lock_file(&root.join(".install-lock"))?;
+    installer.lock()?;
+    let source = resolve_source()?;
+    let executable = source.file_stem().context("Invalid Computer Use bundle")?;
+    // Older daemons prune any immediate child containing an app. Nesting by
+    // helper name also keeps release and debug cleanup independent.
+    let install_root = root.join(executable);
+    let fingerprint = helper_fingerprint(&source)?;
     let version_root = install_root.join(&fingerprint);
-    let destination = version_root.join(bundle_name);
-    if !helper_install_matches(source, &destination)? {
-        if helper_executables_running(&destination) {
+    crate::fs_ext::create_private_dir_all(&version_root)?;
+    let lease = lock_file(&version_root.join(".lease"))?;
+    let destination = version_root.join(source.file_name().context("Invalid Computer Use bundle")?);
+    let relative = Path::new("Contents/MacOS").join(executable);
+    let path = destination.join(&relative);
+    if !path.is_file() || !helper_install_matches(&source, &destination)? {
+        if !source.join(&relative).is_file() {
+            bail!(
+                "Computer Use helper executable is missing from {}",
+                source.display()
+            );
+        }
+        if lease.try_lock().is_err() || helper_executables_running(&destination) {
             bail!(
                 "the Computer Use helper at {} is in use",
                 destination.display()
             );
         }
-        crate::fs_ext::create_private_dir_all(&version_root)
-            .with_context(|| format!("could not create {}", version_root.display()))?;
         let staging = version_root.join(format!(".install-{}.app", Uuid::new_v4().simple()));
-        copy_directory(source, &staging)?;
+        copy_directory(&source, &staging)?;
         if destination.exists() {
-            let _ = fs::remove_dir_all(&destination);
+            fs::remove_dir_all(&destination)?;
         }
         fs::rename(&staging, &destination).context("could not install Computer Use helper")?;
+        lease.unlock()?;
     }
-    prune_stale_helper_installs(install_root, &fingerprint);
-    Ok(destination)
+    lease.lock_shared()?;
+    prune_stale_helper_installs(&install_root, &fingerprint);
+    Ok(HelperCommand {
+        path,
+        lease: Some(std::sync::Arc::new(lease)),
+    })
+}
+
+fn lock_file(path: &Path) -> std::io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
 }
 
 fn helper_fingerprint(source: &Path) -> anyhow::Result<String> {
@@ -394,6 +425,7 @@ fn helper_fingerprint(source: &Path) -> anyhow::Result<String> {
         .context("Computer Use helper has no build fingerprint")?;
     let fingerprint = fingerprint.trim();
     if fingerprint.is_empty()
+        || fingerprint.starts_with('.')
         || !fingerprint
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
@@ -403,9 +435,8 @@ fn helper_fingerprint(source: &Path) -> anyhow::Result<String> {
     Ok(fingerprint.to_owned())
 }
 
-/// Remove installs nothing still executes from — including flat `.app` bundles
-/// left by pre-fingerprint installs. A directory a live helper runs from stays:
-/// deleting its files would break the process's TCC identity.
+/// Caller holds the installer lock. Only reclaim managed versions with
+/// neither a task lease nor a surviving helper process.
 fn prune_stale_helper_installs(install_root: &Path, current_fingerprint: &str) {
     let Ok(entries) = fs::read_dir(install_root) else {
         return;
@@ -415,30 +446,20 @@ fn prune_stale_helper_installs(install_root: &Path, current_fingerprint: &str) {
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        // Dotfiles also cover in-progress .install-* staging directories, which
-        // a concurrent daemon may still be filling — only finished installs
-        // (a directory holding a .app, or a legacy flat .app) are candidates.
-        if name.starts_with('.') || name == current_fingerprint || !path.is_dir() {
+        if name.starts_with('.')
+            || name == current_fingerprint
+            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
             continue;
         }
-        let installed = name.ends_with(".app") || contains_app_bundle(&path);
-        if !installed || helper_executables_running(&path) {
+        let Ok(lease) = fs::File::open(path.join(".lease")) else {
+            continue;
+        };
+        if lease.try_lock().is_err() || helper_executables_running(&path) {
             continue;
         }
         let _ = fs::remove_dir_all(&path);
     }
-}
-
-fn contains_app_bundle(directory: &Path) -> bool {
-    fs::read_dir(directory).is_ok_and(|entries| {
-        entries.flatten().any(|entry| {
-            entry.file_type().is_ok_and(|kind| kind.is_dir())
-                && entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| name.ends_with(".app"))
-        })
-    })
 }
 
 /// proc_pidpath keeps resolving a helper's launch path after its bundle is
@@ -593,10 +614,10 @@ mod tests {
         assert!(target.persistable());
     }
 
-    fn bundled_helper(root: &Path, fingerprint: &str) -> PathBuf {
+    fn bundled_helper(root: &Path, name: &str, fingerprint: &str) -> PathBuf {
         let source = root
             .join(format!("bundled-{fingerprint}"))
-            .join("Goddard Computer Use.app");
+            .join(format!("{name}.app"));
         fs::create_dir_all(source.join("Contents/MacOS")).unwrap();
         fs::create_dir_all(source.join("Contents/Resources")).unwrap();
         fs::write(
@@ -604,54 +625,48 @@ mod tests {
             format!("{fingerprint}\n"),
         )
         .unwrap();
-        fs::write(
-            source.join("Contents/MacOS/Goddard Computer Use"),
-            b"helper",
-        )
-        .unwrap();
+        fs::write(source.join("Contents/MacOS").join(name), b"helper").unwrap();
         source
     }
 
     #[test]
-    fn helper_installs_keyed_by_fingerprint_prune_finished_stale_roots() {
+    fn idle_tasks_pin_helpers_across_debug_and_release_installs() {
         let root = std::env::temp_dir().join(format!("helper-install-{}", Uuid::new_v4()));
-        let install_root = root.join("installed");
-        let first_source = bundled_helper(&root, "aaaa1111");
-        let second_source = bundled_helper(&root, "bbbb2222");
+        let installs = root.join("installed");
+        let install =
+            |source: &Path| install_helper_app_at(&installs, || Ok(source.to_owned())).unwrap();
+        let release = bundled_helper(&root, "Goddard Computer Use", "aaaa1111");
+        let newer = bundled_helper(&root, "Goddard Computer Use", "bbbb2222");
+        let debug = bundled_helper(&root, "Goddard Debug Computer Use", "cccc3333");
+        // Older daemons have no leases. Their installs must stay untouched.
+        let legacy = installs.join("old/Goddard Computer Use.app");
+        let staging = installs.join("Goddard Computer Use/.install-leftover.app");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::create_dir_all(&staging).unwrap();
 
-        let first = install_helper_app_at(&first_source, &install_root).unwrap();
-        assert_eq!(
-            first,
-            install_root.join("aaaa1111/Goddard Computer Use.app")
-        );
-        assert!(first.join("Contents/MacOS/Goddard Computer Use").is_file());
-
-        // A different build installs beside the first, then prunes it — no
-        // process executes from this test's temp directory.
-        let second = install_helper_app_at(&second_source, &install_root).unwrap();
-        assert_eq!(
-            second,
-            install_root.join("bbbb2222/Goddard Computer Use.app")
-        );
-        assert!(!first.exists());
-        assert!(second.exists());
-
-        // Reinstalling the same fingerprint reuses it; a flat pre-fingerprint
-        // install prunes like any other stale root, while staging leftovers
-        // and unrelated directories stay.
-        let legacy = install_root.join("Goddard Computer Use.app");
-        let staging = install_root.join(".install-leftover.app");
-        let unrelated = install_root.join("unrelated");
-        for directory in [&legacy, &staging, &unrelated] {
-            fs::create_dir_all(directory).unwrap();
-        }
-        let again = install_helper_app_at(&second_source, &install_root).unwrap();
-        assert_eq!(again, second);
-        assert!(!legacy.exists());
+        let task = install(&release);
+        let service = task.clone();
+        let original = task.path.clone();
+        drop(task);
+        let debug_path = install(&debug).path;
+        assert!(original.is_file());
+        drop(install(&newer));
+        assert!(original.is_file());
+        assert!(debug_path.is_file());
+        let other = install(&release);
+        drop(service);
+        drop(install(&newer));
+        assert!(original.is_file());
+        drop(other);
+        let latest = install(&newer).path;
+        assert!(!original.exists());
+        assert!(legacy.exists());
         assert!(staging.exists());
-        assert!(unrelated.exists());
-        assert!(second.exists());
+        assert!(debug_path.is_file());
 
+        // An intact fingerprint alone cannot make a partial install usable.
+        fs::remove_file(&latest).unwrap();
+        assert!(install(&newer).path.is_file());
         fs::remove_dir_all(&root).unwrap();
     }
 

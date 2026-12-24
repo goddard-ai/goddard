@@ -2,11 +2,17 @@ import { beforeEach, describe, expect, test } from 'bun:test';
 import type { AgentSession } from '@waku/client';
 
 import { nativeStorage } from './test-support/async-storage';
-const { hydratePersistentStorage, persistentStorageSync } = await import('./composer-preferences-store');
+const {
+  hydratePersistentStorage,
+  persistentStorageSync,
+  TASK_READ_DELAY_KEY,
+} = await import('./composer-preferences-store');
 
 const {
+  loadTaskReadDelay,
   markSessionRepliesSeen,
   resetUnseenReplyStore,
+  saveTaskReadDelay,
   seedUnseenReplyWatermarks,
   sessionHasUnseenReply,
   subscribeUnseenReplies,
@@ -19,6 +25,16 @@ beforeEach(async () => {
   await hydratePersistentStorage();
   persistentStorageSync()!.setItem('waku.mobile.unseen-replies.v1', '{}');
   resetUnseenReplyStore();
+});
+
+test('task read delay accepts Short and treats a saved four-second delay as Long', async () => {
+  const storage = persistentStorageSync()!;
+  storage.setItem(TASK_READ_DELAY_KEY, '4');
+  expect(await loadTaskReadDelay()).toBe(3);
+  saveTaskReadDelay(1.5);
+  expect(await loadTaskReadDelay()).toBe(1.5);
+  expect(nativeStorage.get(TASK_READ_DELAY_KEY)).toBe('1.5');
+  saveTaskReadDelay(0);
 });
 
 describe('unseen reply watermarks', () => {

@@ -797,7 +797,17 @@ impl Waku {
             "icons/check.svg",
             save_label,
             can_save,
-            Some(crate::platform::primary_shortcut("⌘↩", "Ctrl+Enter")),
+            can_save
+                .then(|| {
+                    super::modal_shortcut::hint(
+                        &ConfirmGoalDialog,
+                        DIALOG_CONTEXT,
+                        &theme,
+                        window,
+                        cx,
+                    )
+                })
+                .flatten(),
             theme.text,
             weak.clone(),
             &theme,
@@ -869,7 +879,7 @@ fn render_goal_action_row(
     icon_path: &'static str,
     label: String,
     enabled: bool,
-    shortcut: Option<&'static str>,
+    shortcut: Option<Div>,
     tint: gpui::Hsla,
     weak: WeakEntity<Waku>,
     theme: &Theme,
@@ -899,27 +909,7 @@ fn render_goal_action_row(
         })
         .child(icon(icon_path, 15.0, foreground))
         .child(div().min_w_0().flex_1().truncate().child(label))
-        .when_some(shortcut, |row, shortcut| {
-            row.child(
-                div()
-                    .h(px(22.0))
-                    .min_w(px(34.0))
-                    .px(px(7.0))
-                    .rounded(px(13.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(theme.overlay_strong)
-                    .text_size(sp(12.5))
-                    .text_color(if enabled {
-                        theme.text_secondary
-                    } else {
-                        theme.text_ghost
-                    })
-                    .child(shortcut),
-            )
-        })
+        .children(shortcut)
         .when(enabled, |row| {
             row.on_click(move |_, window, cx| {
                 let _ = click_weak.update(cx, |waku, cx| click_activate(waku, window, cx));

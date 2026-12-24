@@ -4387,7 +4387,7 @@ fn render_table(
     // calling this listener, so the offset change identifies what the table
     // actually consumed without maintaining a second gesture-axis state.
     let previous_offset_x = scroll.as_ref().map(|handle| Cell::new(handle.offset().x));
-    viewport = viewport.on_scroll_wheel(move |_, _, cx| {
+    viewport = viewport.on_scroll(move |_, _, cx| {
         let Some(handle) = &wheel_scroll else {
             return;
         };
@@ -6286,7 +6286,8 @@ mod tests {
         delta: Point<Pixels>,
     ) {
         let bounds = handle.bounds();
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
+            source: gpui::ScrollSource::Pointer,
             position: point(
                 bounds.origin.x + bounds.size.width / 2.0,
                 bounds.origin.y + bounds.size.height / 2.0,

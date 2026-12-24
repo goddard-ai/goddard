@@ -524,6 +524,7 @@ pub struct WakuBackend {
     #[cfg(all(test, unix))]
     terminal_shell: Option<alacritty_terminal::tty::Shell>,
     settings: Arc<DaemonSettingsStore>,
+    merge_submit_backups: Arc<crate::merge_submit_backup::MergeSubmitBackups>,
     /// The host sleep assertion held while `DaemonSettings::keep_awake` is
     /// on — released on drop or when the setting flips off.
     wake: Mutex<Option<crate::power::SleepAssertion>>,
@@ -572,13 +573,17 @@ pub struct WakuBackend {
     runtime_test_env: Option<Arc<dyn Fn(&crate::agent::AgentLaunchEnv) + Send + Sync>>,
     #[cfg(test)]
     runtime_test_forward: Option<RuntimeForwardHook>,
+    archive_expiry_sweep: Mutex<()>,
     /// Whether an archive-detail prune sweep is running on its own thread.
     /// `LoadTaskState` retriggers the sweep; the flag keeps one in flight.
     archive_detail_prune_running: Arc<std::sync::atomic::AtomicBool>,
+    scratch_sweep_running: Arc<std::sync::atomic::AtomicBool>,
     /// Guards spawning the idle-runtime reaper — `set_event_source` may be
     /// installed more than once in tests that bind two servers to one
     /// backend.
     idle_reaper_started: std::sync::atomic::AtomicBool,
+    /// Build identity supplied by the executable for resolving its companion CLI.
+    build_commit: Option<&'static str>,
     /// The address the daemon bound, published to provider sessions as
     /// `GODDARD_DAEMON_ADDRESS` when agent tools are enabled. Set once by the
     /// daemon executable after it binds its listener. `Arc` so the link
@@ -718,6 +723,7 @@ enum ReviewMove {
 
 mod agent_tasks;
 mod boss_ops;
+mod boss_task_handoffs;
 mod boss_rotation;
 mod catalog_ops;
 mod chain_exec;
@@ -744,6 +750,7 @@ mod sidebar_intents;
 mod summon;
 mod task_creation;
 mod transfer;
+mod workspace_inspection;
 mod workspace_recovery;
 
 use driver_commands::*;

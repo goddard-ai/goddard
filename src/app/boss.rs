@@ -619,7 +619,7 @@ pub(super) struct BossUi {
     pub states: HashMap<DaemonKey, BossState>,
     /// Recommendation ids whose "Message to Boss" disclosure is expanded —
     /// view state only, the cards live inline in transcript rows.
-    pub(super) counsel_message_expanded: HashSet<Uuid>,
+    pub(super) counsel_review_expanded: HashMap<Uuid, u64>,
     pin_rows: HashMap<(DaemonKey, Uuid), waku_protocol::instruction_pins::InstructionPin>,
     pin_scope_labels: HashMap<(DaemonKey, Uuid), String>,
     pin_history: HashSet<DaemonKey>,
@@ -631,13 +631,16 @@ pub(super) struct BossUi {
     /// The Goals panel's single virtualized scroll surface. Fold and history
     /// choices are honored per Boss daemon across snapshots.
     pub(super) goals_list: ListState,
+    pub(super) commits: super::boss_commits::BossCommits,
     pub(super) goals_scrollbar: Rc<ScrollbarState>,
     pub(super) goals_list_owner: Option<DaemonKey>,
     pub(super) goals_signature: Option<u64>,
+    pub(super) goals_reveal: Option<(DaemonKey, Uuid)>,
     /// Selected project per Tasks host; no entry means all projects.
     pub(super) goals_project: HashMap<DaemonKey, Uuid>,
     /// Normalized title query, mirrored from the search input on edits.
     pub(super) goals_query: String,
+    pub(super) task_handoffs: HashMap<DaemonKey, super::boss_task_handoffs::TaskHandoffView>,
     pub(super) goals_collapsed: HashSet<(DaemonKey, BossGoalSection)>,
     /// Daemons whose Pending section was seeded collapsed — the fold is a
     /// first-visit default; toggles after that win freely.
@@ -859,7 +862,7 @@ impl Default for BossUi {
     fn default() -> Self {
         Self {
             states: HashMap::new(),
-            counsel_message_expanded: HashSet::new(),
+            counsel_review_expanded: HashMap::new(),
             pin_rows: HashMap::new(),
             pin_scope_labels: HashMap::new(),
             pin_history: HashSet::new(),
@@ -868,11 +871,14 @@ impl Default for BossUi {
             history_render_session: Cell::new(None),
             outcome_rows: HashMap::new(),
             goals_list: ListState::new(0, ListAlignment::Top, px(640.0)),
+            commits: super::boss_commits::BossCommits::default(),
             goals_scrollbar: ScrollbarState::new(),
             goals_list_owner: None,
             goals_signature: None,
+            goals_reveal: None,
             goals_project: HashMap::new(),
             goals_query: String::new(),
+            task_handoffs: HashMap::new(),
             goals_collapsed: HashSet::new(),
             goals_collapsed_seeded: HashSet::new(),
             goals_history_expanded: HashSet::new(),
@@ -1698,13 +1704,9 @@ fn is_retired_boss_chat(session: &AgentSession, identities: &HashSet<Uuid>) -> b
         && identities.contains(&session.project_id)
 }
 
-/// The chat a boss-row `Open` may activate locally while another request
-/// holds the pipe: the document's pointer resolved through the recorded
-/// swaps and the catalog. `None` parks the request — a pointer naming a
-/// retired chat, or a session the catalog has not received yet, is stale
-/// state only the daemon's reply can heal; activating it would strand the
-/// click on the archived predecessor or do nothing at all.
-fn pending_boss_open_session<'a>(
+/// The chat an `Open` can activate from the catalog. An unresolved pointer
+/// still needs the daemon to create or recover the chat.
+fn cataloged_boss_open_session<'a>(
     sessions: &'a [AgentSession],
     identities: &HashSet<Uuid>,
     rotated: &HashMap<Uuid, Uuid>,
@@ -2483,7 +2485,6 @@ impl Waku {
         }
         self.settings_page = None;
         self.projects_page = None;
-        self.drafts_page = false;
         self.automations_page = false;
         self.notifications.open = false;
         self.selected_terminal = None;
@@ -2549,50 +2550,46 @@ impl Waku {
         if !self.state.boss_experiment_enabled {
             return;
         }
+        let opens_chat =
+            reply == BossReply::Open && matches!(operation, BossOperation::Open { .. });
+        // Open a known chat directly. Deliverables normally wait for the
+        // daemon to confirm the pointer their preview is tied to.
+        if opens_chat && (self.boss_ui.pending || self.boss_ui.pending_deliverable.is_none()) {
+            let identities = self
+                .boss_ui
+                .states
+                .values()
+                .map(|state| state.identity.id)
+                .collect();
+            let state = self.boss_ui.states.get(&key);
+            let recorded = state.and_then(|state| state.session_id);
+            if let Some(session) = cataloged_boss_open_session(
+                &self.state.sessions,
+                &identities,
+                &self.boss_ui.rotated_chat_drafts,
+                recorded,
+            )
+            .filter(|session| {
+                self.boss_ui.pending
+                    || state.is_some_and(|state| {
+                        session.project_id == state.identity.id
+                            && self.boss_ui.projects.contains_key(&session.project_id)
+                            && session.workspace == SessionWorkspace::default()
+                    })
+            }) {
+                self.boss_ui.queued_open = None;
+                self.request_session_activation(session.id, SessionActivationTransition::Visit, cx);
+                return;
+            }
+        }
         if self.boss_ui.pending {
             // Passive pseudo-project recovery can wait for the next state
             // arrival; it must never use the click's activation shortcut.
             if reply == BossReply::List && matches!(operation, BossOperation::Open { .. }) {
                 return;
             }
-            // A boss-chat click while a request is in flight must not die —
-            // under exactly the slowness an Open suffers, a dropped click
-            // reads as a broken sidebar. A live session the app already
-            // holds activates straight from its copy; anything else (first
-            // open, a session the catalog lost, a pointer still naming the
-            // chat a rotation retired) parks the operation so the
-            // completion re-issues it against the daemon — only the
-            // daemon's reply can heal a stale pointer. Last click wins.
-            if let BossOperation::Open { .. } = operation {
-                let identities: HashSet<Uuid> = self
-                    .boss_ui
-                    .states
-                    .values()
-                    .map(|state| state.identity.id)
-                    .collect();
-                // The document pointer trails the catalog across a
-                // rotation — resolve it through the recorded swaps, and
-                // treat a retired or missing target as stale state only a
-                // real Open can heal.
-                let session_id = pending_boss_open_session(
-                    &self.state.sessions,
-                    &identities,
-                    &self.boss_ui.rotated_chat_drafts,
-                    self.boss_ui
-                        .states
-                        .get(&key)
-                        .and_then(|state| state.session_id),
-                )
-                .map(|session| session.id);
-                if let Some(session_id) = session_id {
-                    self.request_session_activation(
-                        session_id,
-                        SessionActivationTransition::Visit,
-                        cx,
-                    );
-                } else {
-                    self.boss_ui.queued_open = Some((key, operation, self.state.selected_session));
-                }
+            if opens_chat {
+                self.boss_ui.queued_open = Some((key, operation, self.state.selected_session));
             } else if let BossOperation::HistorySearch { .. } = operation {
                 // A lookup submitted mid-flight parks instead of dropping —
                 // the next completion re-issues the freshest one.
@@ -3532,6 +3529,16 @@ impl Waku {
     /// instead. Callers gate on `!submission.hidden`, so system nudges and
     /// continuations never count as either.
     pub(super) fn note_user_message_target(&mut self, session_id: Uuid) {
+        if let Some(project_id) = self
+            .state
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id && !session.incognito)
+            .map(|session| session.project_id)
+        {
+            self.state.record_project_access(project_id);
+        }
+
         let boss_key = self
             .boss_ui
             .states
@@ -3677,13 +3684,18 @@ impl Waku {
             }
         }
         let employee_id = self.state.selected_session?;
-        // The user never messages an employee directly — a finished one's
-        // page keeps the same composer, so expiry is not a command context
-        // boundary either. Only the boss's own chat opts out: it already
-        // is the destination.
         if !self.boss_ui.identities.contains_key(&employee_id) {
             return None;
         }
+        self.employee_boss_command(employee_id)
+    }
+
+    pub(super) fn employee_panel_command(&self, session_id: Uuid) -> Option<BossCommand> {
+        self.panel_employee_session(session_id)?;
+        self.employee_boss_command(session_id)
+    }
+
+    fn employee_boss_command(&self, employee_id: Uuid) -> Option<BossCommand> {
         let key = self.daemons.session_owner(employee_id);
         let state = self.boss_ui.states.get(&key)?;
         Some(BossCommand {
@@ -3772,20 +3784,25 @@ impl Waku {
 
     /// Record the destination chip's pick for one boss daemon — `None`
     /// restores the boss chat as the landing.
-    pub(super) fn set_composer_target(
+    pub(super) fn set_composer_target_for(
         &mut self,
         key: DaemonKey,
         target: Option<Uuid>,
+        panel_employee: Option<Uuid>,
         cx: &mut Context<Self>,
     ) {
         if self.boss_ui.composer_targets.get(&key).copied() == target {
             return;
         }
-        let interaction = self.composer_boss_command().and_then(|command| {
+        let command = match panel_employee {
+            Some(employee) => self.employee_panel_command(employee),
+            None => self.composer_boss_command(),
+        };
+        let interaction = command.and_then(|command| {
             let was_boss = matches!(self.composer_target(&command), ComposerTarget::Boss);
             employee_composer_interaction(
                 &command.context,
-                self.state.selected_session,
+                panel_employee.or(self.state.selected_session),
                 target,
                 was_boss,
             )
@@ -3868,7 +3885,12 @@ impl Waku {
         steer: bool,
         cx: &mut Context<Self>,
     ) {
-        let restore_session = self.state.selected_session.unwrap_or(command.session_id);
+        let restore_session = match command.context {
+            BossCommandContext::Employee(id) => id,
+            _ => self.state.selected_session.unwrap_or(command.session_id),
+        };
+        let navigate = self.state.selected_session == Some(restore_session)
+            || !matches!(command.context, BossCommandContext::Employee(_));
         let Some(key) = self.composer_command_daemon(&command) else {
             self.restore_composer_submission(restore_session, submission, cx);
             return;
@@ -3945,7 +3967,7 @@ impl Waku {
                     state.session_id = Some(id);
                 }
                 let (id, submission) =
-                    this.boss_command_submission_parts(send.command, send.submission, cx);
+                    this.boss_command_submission_parts(send.command, send.submission, navigate, cx);
                 if steer && !queue_background {
                     this.steer_session_submission(id, submission, cx);
                 } else {
@@ -3966,10 +3988,11 @@ impl Waku {
     /// folds into the submission, the armed deliverable clears, and the boss
     /// chat comes on screen so the command's destination is visible.
     /// Returns the boss chat session the caller submits or steers to.
-    pub(super) fn boss_command_submission_parts(
+    fn boss_command_submission_parts(
         &mut self,
         command: BossCommand,
         mut submission: ComposerSubmission,
+        navigate: bool,
         cx: &mut Context<Self>,
     ) -> (Uuid, ComposerSubmission) {
         if let BossCommandContext::MemoryFeedback(daemon) = command.context {
@@ -4042,18 +4065,19 @@ impl Waku {
             format!("{prompt} {token}")
         };
         submission.attachments.push(attachment);
-        self.boss_ui.command_deliverable = None;
-        self.unmount_deliverable_page(cx);
-        self.note_user_message_target(command.session_id);
-        // Re-activating the already-viewed boss chat resets its transcript
-        // before the send path can honor the reader's scroll preference.
-        if self.state.selected_session != Some(command.session_id) {
-            self.request_session_activation(
-                command.session_id,
-                SessionActivationTransition::Visit,
-                cx,
-            );
+        if navigate {
+            self.boss_ui.command_deliverable = None;
+            self.unmount_deliverable_page(cx);
+            // Preserve the existing scroll position when the Boss chat is already open.
+            if self.state.selected_session != Some(command.session_id) {
+                self.request_session_activation(
+                    command.session_id,
+                    SessionActivationTransition::Visit,
+                    cx,
+                );
+            }
         }
+        self.note_user_message_target(command.session_id);
         // Activation only syncs the hint when the session actually changed;
         // commanding the already-viewed boss chat leaves it to re-read.
         self.sync_composer_placeholder(cx);
@@ -4067,13 +4091,19 @@ impl Waku {
     pub(super) fn direct_employee_prompt_control(
         &self,
     ) -> Option<waku_client::boss::EmployeePromptControl> {
-        let command = self.composer_boss_command()?;
-        let target = self.composer_target(&command);
+        self.employee_prompt_control(&self.composer_boss_command()?)
+    }
+
+    pub(super) fn employee_prompt_control(
+        &self,
+        command: &BossCommand,
+    ) -> Option<waku_client::boss::EmployeePromptControl> {
+        let target = self.composer_target(command);
         let employee = match target {
             ComposerTarget::Employee(employee) | ComposerTarget::Stale { employee, .. } => employee,
             ComposerTarget::Boss => return None,
         };
-        let key = self.composer_command_daemon(&command)?;
+        let key = self.composer_command_daemon(command)?;
         let state = self.boss_ui.states.get(&key)?;
         let mut control = state
             .employee_prompt_controls
@@ -4108,33 +4138,37 @@ impl Waku {
         if self.big_picture.is_open() {
             return;
         }
-        let placeholder = match self.composer_boss_command() {
-            Some(command) => match self.composer_target(&command) {
-                ComposerTarget::Employee(employee) => tr!(
-                    "boss.command_placeholder_direct",
-                    name = self.employee_target_name(employee)
-                ),
-                // The chip keeps naming the picked employee — the send
-                // itself refuses, so the hint stays honest about intent.
-                ComposerTarget::Stale { name, .. } => {
-                    tr!("boss.command_placeholder_direct", name = name)
-                }
-                ComposerTarget::Boss => match command.context {
-                    BossCommandContext::Employee(..) => {
-                        tr!("boss.command_placeholder_employee")
-                    }
-                    BossCommandContext::Deliverable { .. } => {
-                        tr!("boss.command_placeholder_deliverable")
-                    }
-                    BossCommandContext::MemoryFeedback(_) => {
-                        tr!("boss.command_placeholder_memory_feedback")
-                    }
-                },
-            },
-            None => tr!("input.do_anything"),
-        };
+        let placeholder = self.composer_boss_command().as_ref().map_or_else(
+            || tr!("input.do_anything"),
+            |command| self.boss_command_placeholder(command),
+        );
         self.composer
             .update(cx, |composer, cx| composer.set_placeholder(placeholder, cx));
+    }
+
+    pub(super) fn boss_command_placeholder(&self, command: &BossCommand) -> String {
+        match self.composer_target(command) {
+            ComposerTarget::Employee(employee) => tr!(
+                "boss.command_placeholder_direct",
+                name = self.employee_target_name(employee)
+            ),
+            // The chip keeps naming the picked employee — the send
+            // itself refuses, so the hint stays honest about intent.
+            ComposerTarget::Stale { name, .. } => {
+                tr!("boss.command_placeholder_direct", name = name)
+            }
+            ComposerTarget::Boss => match command.context {
+                BossCommandContext::Employee(..) => {
+                    tr!("boss.command_placeholder_employee")
+                }
+                BossCommandContext::Deliverable { .. } => {
+                    tr!("boss.command_placeholder_deliverable")
+                }
+                BossCommandContext::MemoryFeedback(_) => {
+                    tr!("boss.command_placeholder_memory_feedback")
+                }
+            },
+        }
     }
 
     /// The composer's destination chip while a boss command is armed: the
@@ -4143,16 +4177,20 @@ impl Waku {
     /// control channel instead of commanding the boss. A stale pick keeps
     /// its employee's name so the chip never claims a destination a send
     /// would silently miss.
-    pub(super) fn render_boss_command_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let command = self.composer_boss_command()?;
+    pub(super) fn render_boss_command_chip(
+        &self,
+        command: &BossCommand,
+        panel_employee: Option<Uuid>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         // The workspace footer already names the boss when the command's
         // own chat is the viewed session — one avatar and name, not two.
-        if self.workspace_subject().0 == Some(command.session_id) {
+        if panel_employee.is_none() && self.workspace_subject().0 == Some(command.session_id) {
             return None;
         }
         let theme = Theme::current(cx);
-        let key = self.composer_command_daemon(&command)?;
-        let target = self.composer_target(&command);
+        let key = self.composer_command_daemon(command)?;
+        let target = self.composer_target(command);
         let (chip_name, chip_identity) = match &target {
             ComposerTarget::Boss => (
                 command.identity.name.clone(),
@@ -4225,7 +4263,11 @@ impl Waku {
             .map(|(_, identity, _)| self.boss_avatar_cached(identity, 18.0))
             .collect();
         let weak = cx.entity().downgrade();
-        let handle = self.menu_handle("boss-composer-target", cx);
+        let menu_id = panel_employee.map_or_else(
+            || "boss-composer-target".to_owned(),
+            |id| format!("boss-composer-target-{id}"),
+        );
+        let handle = self.menu_handle(menu_id.clone(), cx);
         let trigger = div()
             .id("boss-command-chip")
             .flex_none()
@@ -4263,7 +4305,7 @@ impl Waku {
             ));
         Some(dropdown_menu(
             trigger,
-            "boss-composer-target-menu",
+            SharedString::from(format!("{menu_id}-menu")),
             &handle,
             MenuAlign::AboveLeft,
             move |cx| {
@@ -4291,7 +4333,7 @@ impl Waku {
                         })
                         .on_click(move |_, cx| {
                             let _ = weak.update(cx, |this, cx| {
-                                this.set_composer_target(key, None, cx);
+                                this.set_composer_target_for(key, None, panel_employee, cx);
                             });
                         }),
                     );
@@ -4327,7 +4369,12 @@ impl Waku {
                             })
                             .on_click(move |_, cx| {
                                 let _ = weak.update(cx, |this, cx| {
-                                    this.set_composer_target(key, Some(employee), cx);
+                                    this.set_composer_target_for(
+                                        key,
+                                        Some(employee),
+                                        panel_employee,
+                                        cx,
+                                    );
                                 });
                             }),
                         );
@@ -4511,6 +4558,30 @@ impl Waku {
                 .any(|state| state.session_id == Some(session.id)),
             self.state.boss_experiment_enabled,
         )
+    }
+
+    pub(super) fn panel_employee_session(&self, session_id: Uuid) -> Option<&AgentSession> {
+        self.state.sessions.iter().find(|session| {
+            session.id == session_id
+                && !session.is_side_chat()
+                && self.session_is_employee(session)
+                && !self.session_is_boss_owned(session)
+                && !self.session_is_retired_boss_chat(session)
+        })
+    }
+
+    pub(super) fn employee_panel_boss(&self, session_id: Uuid) -> Option<(DaemonKey, Uuid)> {
+        if !self.state.employee_chats_in_boss_panel || !self.state.boss_experiment_enabled {
+            return None;
+        }
+        self.panel_employee_session(session_id)?;
+        let key = self.daemons.session_owner(session_id);
+        let boss_id = self.resolve_boss_chat_session(self.boss_ui.states.get(&key)?.session_id?);
+        self.state
+            .sessions
+            .iter()
+            .any(|boss| boss.id == boss_id && self.boss_chat_key_for(boss) == Some(key))
+            .then_some((key, boss_id))
     }
 
     /// Whether the session is a Boss chat a rotation retired — an archived
@@ -5268,10 +5339,10 @@ impl Waku {
             .tab_index(0)
             .h(px(42.0))
             .w_full()
-            .px(px(8.0))
+            .px(px(sidebar::BOSS_SIDEBAR_ROW_INSET))
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(sidebar::BOSS_SIDEBAR_ROW_GAP))
             .rounded(px(6.0))
             .cursor_pointer()
             .when(selected, |row| row.bg(theme.sidebar_item_background))
@@ -5342,6 +5413,7 @@ impl Waku {
             .child(
                 div()
                     .id(format!("boss-brain-{key:?}"))
+                    .debug_selector(|| format!("boss-brain-{key:?}"))
                     .tab_index(0)
                     .w(px(20.0))
                     .h(px(20.0))
@@ -5370,7 +5442,10 @@ impl Waku {
                     .child(icon("icons/brain.svg", 14.0, theme.text_secondary)),
             )
             .when_some(status_indicator, |row, indicator| {
-                row.child(Waku::sidebar_status_slot(indicator))
+                row.child(
+                    Waku::sidebar_status_slot(indicator)
+                        .debug_selector(|| format!("boss-sidebar-status-{key:?}")),
+                )
             })
             .into_any_element()
     }
@@ -5935,6 +6010,7 @@ impl Waku {
         &self,
         id: Uuid,
         shortcut_index: Option<usize>,
+        reveal_on_activation: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Theme::current(cx);
@@ -6042,8 +6118,12 @@ impl Waku {
             .when(selected, |row| row.bg(theme.sidebar_item_background))
             .hover(|style| style.bg(theme.overlay))
             .focus_visible(|style| style.bg(theme.focus_highlight()))
-            .on_activation(cx, move |this, _, cx| {
-                this.request_session_activation(id, SessionActivationTransition::Visit, cx)
+            .on_activation(cx, move |this, window, cx| {
+                if reveal_on_activation {
+                    this.reveal_sticky_sidebar_task(id, window, cx);
+                } else {
+                    this.request_session_activation(id, SessionActivationTransition::Visit, cx);
+                }
             })
             .on_drag(
                 composer::SidebarSessionDrag {
@@ -6353,17 +6433,17 @@ impl Waku {
             // opens the deliverable's task page.
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 let modifiers = event.modifiers();
-                if modifiers.secondary() {
+                if modifiers.secondary(cx) {
                     // Selection owns the next keyboard action, even when a
                     // native preview held the keyboard before this click.
                     window.focus(&row_focus, cx);
                 }
-                if modifiers.secondary() && modifiers.shift {
+                if modifiers.secondary(cx) && modifiers.shift {
                     this.extend_sidebar_multi_selection(
                         sidebar::SidebarSelection::Deliverable(key, deliverable_id),
                         cx,
                     );
-                } else if modifiers.secondary() {
+                } else if modifiers.secondary(cx) {
                     this.toggle_sidebar_multi_selection(
                         sidebar::SidebarSelection::Deliverable(key, deliverable_id),
                         cx,
@@ -13644,6 +13724,7 @@ mod tests {
             provider: ProviderKind::Codex,
             model: "swe-2".into(),
             reasoning_effort: None,
+            service_tier: None,
             prompt: "do it".into(),
             project: "/tmp".into(),
             workspace: None,
@@ -13654,6 +13735,7 @@ mod tests {
             human_interaction: false,
             force_start: false,
             composer_receipts: Vec::new(),
+            assistant_prompt: None,
             pending_prompts: Vec::new(),
             transferred_prompt_ids: Vec::new(),
             group_id: None,
@@ -14656,7 +14738,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_boss_open_activates_the_live_chat() {
+    fn cataloged_boss_open_activates_the_live_chat() {
         let project = Uuid::new_v4();
         let old = Uuid::new_v4();
         let next = Uuid::new_v4();
@@ -14664,7 +14746,7 @@ mod tests {
         // A live pointer activates straight from the client's copy.
         let sessions = vec![boss_chat_session(project, old, false)];
         assert_eq!(
-            pending_boss_open_session(&sessions, &identities, &HashMap::new(), Some(old))
+            cataloged_boss_open_session(&sessions, &identities, &HashMap::new(), Some(old))
                 .map(|session| session.id),
             Some(old)
         );
@@ -14675,14 +14757,14 @@ mod tests {
             boss_chat_session(project, next, false),
         ];
         assert_eq!(
-            pending_boss_open_session(&sessions, &identities, &HashMap::new(), Some(old))
+            cataloged_boss_open_session(&sessions, &identities, &HashMap::new(), Some(old))
                 .map(|session| session.id),
             Some(next)
         );
     }
 
     #[test]
-    fn pending_boss_open_parks_on_a_stale_pointer() {
+    fn cataloged_boss_open_rejects_a_stale_pointer() {
         let project = Uuid::new_v4();
         let old = Uuid::new_v4();
         let next = Uuid::new_v4();
@@ -14691,12 +14773,13 @@ mod tests {
         // pointer — activating it would land the click on the archive.
         let sessions = vec![boss_chat_session(project, old, true)];
         assert!(
-            pending_boss_open_session(&sessions, &identities, &HashMap::new(), Some(old)).is_none()
+            cataloged_boss_open_session(&sessions, &identities, &HashMap::new(), Some(old))
+                .is_none()
         );
         // A recorded swap alone cannot make the retired pointer safe: the
         // replacement's row must be in the catalog first.
         assert!(
-            pending_boss_open_session(
+            cataloged_boss_open_session(
                 &sessions,
                 &identities,
                 &HashMap::from([(old, next)]),
@@ -14707,10 +14790,10 @@ mod tests {
         // A pointer naming a session the catalog has not received — and no
         // pointer at all — park the same way.
         assert!(
-            pending_boss_open_session(&sessions, &identities, &HashMap::new(), Some(next))
+            cataloged_boss_open_session(&sessions, &identities, &HashMap::new(), Some(next))
                 .is_none()
         );
-        assert!(pending_boss_open_session(&sessions, &identities, &HashMap::new(), None).is_none());
+        assert!(cataloged_boss_open_session(&sessions, &identities, &HashMap::new(), None).is_none());
     }
 
     #[test]
@@ -15260,6 +15343,7 @@ mod tests {
                 provider: ProviderKind::Codex,
                 model: "gpt-5".into(),
                 reasoning_effort: None,
+                service_tier: None,
                 permissions: PersonaPermissions::default(),
                 resources: Default::default(),
                 workspace: Default::default(),

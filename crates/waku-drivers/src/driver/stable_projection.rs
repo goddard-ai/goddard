@@ -150,7 +150,9 @@ mod tests {
         projection.set_codex_thread(Some("thread-1".into()));
         projection.project(ProviderKind::Codex, &json!({"method":"turn/started", "params":{"threadId":"thread-1","turn":{"id":"turn-1"}}}));
         let text = projection.project(ProviderKind::Codex, &json!({"method":"item/agentMessage/delta", "params":{"threadId":"thread-1","turnId":"turn-1","itemId":"a","delta":"hello"}}));
-        assert!(matches!(&text[..], [DriverEvent::TextDelta(text)] if text == "hello"));
+        assert!(
+            matches!(&text[..], [DriverEvent::TextItem(item)] if item.id == "a" && item.text == "hello")
+        );
         let reasoning = projection.project(ProviderKind::Codex, &json!({"method":"item/reasoning/textDelta", "params":{"threadId":"thread-1","turnId":"turn-1","itemId":"r","delta":"thinking"}}));
         assert!(
             matches!(&reasoning[..], [DriverEvent::ReasoningDelta(text)] if text == "thinking")

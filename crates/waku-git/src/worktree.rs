@@ -908,13 +908,17 @@ fn command_error(output: &Output) -> String {
 /// last-resort uniqueness.
 fn worktree_slug() -> String {
     let entropy = Uuid::new_v4().into_bytes();
-    let adjective = SLUG_ADJECTIVES[entropy[0] as usize % SLUG_ADJECTIVES.len()];
-    let noun = SLUG_NOUNS[entropy[1] as usize % SLUG_NOUNS.len()];
+    format_worktree_slug(entropy[0], entropy[1])
+}
+
+fn format_worktree_slug(adjective_index: u8, noun_index: u8) -> String {
+    let adjective = SLUG_ADJECTIVES[usize::from(adjective_index) % SLUG_ADJECTIVES.len()];
+    let noun = SLUG_NOUNS[usize::from(noun_index) % SLUG_NOUNS.len()];
     format!("{adjective}-{noun}")
 }
 
 #[cfg(test)]
-mod tests {
+mod host_tests {
     use super::*;
 
     fn run_git(cwd: &Path, args: &[&str]) {
@@ -1560,11 +1564,16 @@ mod tests {
 
         fs::remove_dir_all(repository.parent().unwrap()).ok();
     }
+}
+
+#[cfg(test)]
+mod logic_tests {
+    use super::*;
 
     #[test]
     fn generated_slugs_are_branch_safe_adjective_noun_pairs() {
-        for _ in 0..64 {
-            let slug = worktree_slug();
+        for index in 0..=u8::MAX {
+            let slug = format_worktree_slug(index, u8::MAX - index);
             let (first, second) = slug.split_once('-').unwrap();
             assert!(SLUG_ADJECTIVES.contains(&first), "{slug}");
             assert!(SLUG_NOUNS.contains(&second), "{slug}");

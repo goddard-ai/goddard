@@ -137,6 +137,7 @@ impl Waku {
 
     pub(super) fn render_provider_switch_dialog(
         &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let dialog = self.provider_switch_dialog.as_ref()?;
@@ -168,7 +169,14 @@ impl Waku {
             weak.clone(),
             &theme,
             |waku, window, cx| waku.confirm_provider_switch(window, cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &ConfirmProviderSwitchDialog,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
         let jev_row = render_provider_switch_action_row(
             "provider-switch-dialog-jev-settings",
             &dialog.jev_focus,
@@ -186,7 +194,14 @@ impl Waku {
             weak,
             &theme,
             |waku, window, cx| waku.close_provider_switch_dialog(window, cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &DismissProviderSwitchDialog,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
 
         let description = if dialog.returning {
             tr!(

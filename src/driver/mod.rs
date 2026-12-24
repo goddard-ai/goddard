@@ -324,7 +324,14 @@ impl RemoteDriverControl {
         let _ = std::thread::Builder::new()
             .name("goddard-daemon-retry".into())
             .spawn(move || {
-                let deadline = Instant::now() + REPLACEMENT_WAIT;
+                // Compaction can wait through a full daemon startup. Keep
+                // time-sensitive controls such as cancellation on the short budget.
+                let deadline = Instant::now()
+                    + if matches!(command, waku_client::Command::Compact) {
+                        Duration::from_secs(20)
+                    } else {
+                        REPLACEMENT_WAIT
+                    };
                 loop {
                     if closed.load(Ordering::Acquire) {
                         return;
@@ -358,6 +365,10 @@ impl RemoteDriverControl {
 }
 
 impl DriverControl for RemoteDriverControl {
+    fn daemon_disconnected(&self) -> bool {
+        self.client.lock().is_disconnected()
+    }
+
     fn daemon_runtime_id(&self) -> Option<uuid::Uuid> {
         Some(self.runtime_id)
     }
@@ -437,6 +448,10 @@ impl DriverControl for RemoteDriverControl {
 
     fn cancel_computer_use(&self) {
         self.notify(waku_client::Command::CancelComputerUse);
+    }
+
+    fn reload_mcp_servers(&self) {
+        self.notify(waku_client::Command::ReloadMcpServers);
     }
 
     fn refresh_background_work(&self) {

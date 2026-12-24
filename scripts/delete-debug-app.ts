@@ -120,6 +120,10 @@ const debugHelperNames = new Set([
 ]);
 for (const root of ["Goddard", "Waku"]) {
   const installs = join(library, "Application Support", root, "Computer Use");
+  // Current installs group fingerprints under the helper executable name.
+  for (const name of debugHelperNames) {
+    addCandidate(join(installs, name.slice(0, -4)));
+  }
   let versions;
   try {
     versions = await readdir(installs, { withFileTypes: true });

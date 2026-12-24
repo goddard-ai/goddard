@@ -26,6 +26,7 @@ use waku_protocol::model::{AgentSession, SessionWorkspace};
 use waku_protocol::routing::SessionPhase;
 use waku_protocol::workspace::{
     NotificationReason, NotificationSubjectType, NotificationThread, PullRequestSummary,
+    WorkspaceOperation, WorkspaceResult,
 };
 
 use crate::ui::shortcut::ShortcutHint;
@@ -104,6 +105,7 @@ pub(super) const CANNED_PROMPTS: &[(&str, &str)] = &[
     ("keep-going", "suggestions.keep_going"),
     ("done", "suggestions.done"),
     ("run-tests", "suggestions.run_tests"),
+    ("fix-bug", "suggestions.fix_bug"),
     ("fix-errors", "suggestions.fix_errors"),
     ("commit-changes", "suggestions.commit_changes"),
     ("add-tests", "suggestions.add_tests"),
@@ -143,13 +145,14 @@ pub(super) fn default_prompt_condition(action: &str) -> &'static str {
         }
         "proceed" => "The agent is waiting for permission to continue with an agreed approach.",
         "make-it-happen" => {
-            "The user needs to perform an action that the agent could handle instead."
+            "The agent agrees with or recommends one concrete approach it can carry out. The work is ready to start with the user's go-ahead."
         }
         "keep-going" => {
             "Requested work remains unfinished and the agent can make progress without more user input."
         }
         "done" => "The requested work is complete and the task can be closed.",
         "run-tests" => "Executable code changed and relevant tests have not been run.",
+        "fix-bug" => "The turn identified a specific, unfixed bug the assistant can work on.",
         "fix-errors" => "An unresolved error prevents completion of the requested work.",
         "commit-changes" => "Changes are ready to be committed.",
         "add-tests" => "The changes need additional test coverage.",
@@ -215,6 +218,7 @@ pub(super) fn canned_prompt_id(
 pub(super) const ACTIONABLE_SUGGESTIONS: &[&str] = &[
     "do-that",
     "run-tests",
+    "fix-bug",
     "fix-errors",
     "commit-changes",
     "add-tests",
@@ -347,6 +351,8 @@ pub(super) struct ActionSuggestion {
     /// `None` for deterministic follow-ups that are not part of Jev.
     pub prediction_id: Option<Uuid>,
     pub session_id: Uuid,
+    /// Prevent a deferred activation from picking up a different turn's Land.
+    pub turn_id: Option<Uuid>,
     /// The candidate id; `suggestion_parts` maps it to label, icon, and
     /// dispatch.
     pub action: &'static str,
@@ -356,6 +362,26 @@ pub(super) struct ActionSuggestion {
     /// deterministic follow-up does — the notification is fresher than
     /// the settled turn's verdict.
     pub preempts_status: bool,
+}
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub(super) struct TurnLandQuery {
+    pub(super) cwd: PathBuf,
+    session_id: Uuid,
+    turn_id: Uuid,
+    turn_count: usize,
+    base: Option<String>,
+}
+
+enum DisplayedSuggestion {
+    Status(Uuid, StatusSuggestedAction),
+    Action(ActionSuggestion),
+}
+
+impl ActionSuggestion {
+    fn is_preemptive(&self) -> bool {
+        self.prediction_id.is_none() || self.preempts_status
+    }
 }
 
 /// What a chip does when clicked.
@@ -377,6 +403,7 @@ enum SuggestionDispatch {
     PushBase,
     /// Archive the task after its base was pushed.
     Archive,
+    ToggleQueuedArchive,
 }
 
 /// The dispatch behind an actionable candidate id.
@@ -388,6 +415,9 @@ fn suggestion_dispatch(action: &str) -> Option<SuggestionDispatch> {
         "land" => Some(SuggestionDispatch::Land),
         "push-base" => Some(SuggestionDispatch::PushBase),
         "archive" => Some(SuggestionDispatch::Archive),
+        "archive-after-push" | "cancel-queued-archive" => {
+            Some(SuggestionDispatch::ToggleQueuedArchive)
+        }
         canned => CANNED_PROMPTS
             .iter()
             .find(|(id, _)| *id == canned)
@@ -621,7 +651,11 @@ fn next_action_candidates(
         candidates.push(("fix-errors", "Ask the agent to fix the errors"));
     }
     if matches!(session.workspace, SessionWorkspace::Worktree { .. }) {
-        candidates.push(("land", "Land the worktree's commits onto its base"));
+        candidates.push((
+            "land",
+            "Land the worktree's current commits onto its base. A positive unlandedCommits count \
+             means there is new work to land, even if the user landed the worktree before.",
+        ));
     }
     candidates
 }
@@ -679,6 +713,19 @@ fn action_prediction_questions(
     ])
 }
 
+fn apply_unlanded_commits(
+    state: &mut serde_json::Value,
+    questions: &mut BTreeMap<String, EvalQuestion>,
+    ahead: u64,
+) {
+    state["unlandedCommits"] = json!(ahead);
+    if ahead == 0
+        && let Some(EvalQuestion::Choice { criteria, .. }) = questions.get_mut("nextAction")
+    {
+        criteria.remove("land");
+    }
+}
+
 /// Whether a session's composer surface takes predicted actions at all.
 /// A planning session's meaningful move is the plan flow's Finalize
 /// chip — generic next-action picks have no slot there, so neither the
@@ -688,6 +735,102 @@ fn action_predictions_apply(session: &AgentSession) -> bool {
 }
 
 impl Waku {
+    fn turn_land_query(&self, session: &AgentSession) -> Option<TurnLandQuery> {
+        if !self.state.action_predictions_enabled
+            || self.state.disabled_suggested_actions.contains("land")
+            || !action_predictions_apply(session)
+            || session.is_busy()
+            || session.active_turn_id().is_some()
+            || self.session_is_landing(session)
+        {
+            return None;
+        }
+        let SessionWorkspace::Worktree { base_branch, .. } = &session.workspace else {
+            return None;
+        };
+        let turn = session.turns.last()?;
+        if turn.status != TurnStatus::Completed
+            || !turn
+                .checkpoint
+                .as_ref()
+                .is_some_and(|checkpoint| checkpoint.status == CheckpointStatus::Ready)
+        {
+            return None;
+        }
+        Some(TurnLandQuery {
+            cwd: self.workspace_path_for_session(session)?.to_path_buf(),
+            session_id: session.id,
+            turn_id: turn.id,
+            turn_count: turn.turn_count,
+            base: base_branch.clone(),
+        })
+    }
+
+    pub(super) fn refresh_turn_land_suggestion(&mut self, cx: &mut Context<Self>) {
+        let Some(query) = self
+            .composer_session()
+            .and_then(|session| self.turn_land_query(session))
+        else {
+            return;
+        };
+        let Some(workspace) = self.workspace_client_for_session(query.session_id) else {
+            return;
+        };
+        let Query::Missing(token) = self.turn_land_suggestions.read(&query) else {
+            return;
+        };
+        cx.spawn(async move |waku, cx| {
+            let available = cx
+                .background_executor()
+                .spawn(async move {
+                    matches!(
+                        workspace.request(WorkspaceOperation::InspectTurnLand {
+                            cwd: query.cwd,
+                            session_id: query.session_id,
+                            turn_count: query.turn_count,
+                            base: query.base,
+                        }),
+                        Ok(WorkspaceResult::Bool { value: true })
+                    )
+                })
+                .await;
+            let _ = waku.update(cx, |waku, cx| {
+                if !waku.turn_land_suggestions.fulfill(token, available) {
+                    waku.refresh_turn_land_suggestion(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn turn_land_suggestion(&self, session: &AgentSession) -> Option<ActionSuggestion> {
+        if self.git_panel_operation.is_some()
+            || self.branch_operation_pending
+            || self.plan_approval_pending(session)
+        {
+            return None;
+        }
+        let query = self.turn_land_query(session)?;
+        if self.action_prediction_in_flight.contains(&query.turn_id)
+            || self.status_marker_in_flight.contains(&query.turn_id)
+            || !self
+                .turn_land_suggestions
+                .peek(&query)
+                .is_some_and(|ready| *ready)
+        {
+            return None;
+        }
+        Some(ActionSuggestion {
+            prediction_id: None,
+            session_id: session.id,
+            turn_id: Some(query.turn_id),
+            action: "land",
+            base: None,
+            preempts_status: false,
+        })
+    }
+
     /// Route a settled turn into prediction: score it now when its session
     /// is on screen, queue it behind the session otherwise — the next open
     /// drains the queue. Same shape as the status-marker routing a line up.
@@ -701,6 +844,11 @@ impl Waku {
         let Some(turn_id) = turn_id else {
             return;
         };
+        if !self.state.sessions.iter().any(|session| {
+            session.id == session_id && session.turns.last().is_some_and(|turn| turn.id == turn_id)
+        }) {
+            return;
+        }
         if !self.state.action_predictions_enabled {
             return;
         }
@@ -713,27 +861,34 @@ impl Waku {
         {
             return;
         }
-        if self.state.selected_session == Some(session_id) {
-            self.request_action_prediction_eval(session_id, turn_id, summary, cx);
-        } else {
-            self.pending_action_prediction_turns
-                .entry(session_id)
-                .or_default()
-                .push((turn_id, summary));
-        }
+        self.pending_action_prediction_turns
+            .insert(session_id, vec![(turn_id, summary)]);
+        self.drain_pending_action_prediction_turns(session_id, cx);
     }
 
-    /// Evaluate every turn that settled while `session_id` was off screen.
-    /// Called when the session becomes the selected one.
+    /// Evaluate the newest pending turn once the selected session is eligible.
     pub(super) fn drain_pending_action_prediction_turns(
         &mut self,
         session_id: Uuid,
         cx: &mut Context<Self>,
     ) {
-        let Some(pending) = self.pending_action_prediction_turns.remove(&session_id) else {
+        let eligible = self.state.selected_session == Some(session_id)
+            && self
+                .pending_action_prediction_turns
+                .get(&session_id)
+                .and_then(|pending| pending.last())
+                .is_some_and(|(turn_id, _)| {
+                    self.state.sessions.iter().any(|session| {
+                        session.id == session_id
+                            && super::status_markers::turn_eval_eligible(session, *turn_id)
+                    })
+                });
+        if !eligible {
             return;
-        };
-        for (turn_id, summary) in pending {
+        }
+        if let Some(mut pending) = self.pending_action_prediction_turns.remove(&session_id)
+            && let Some((turn_id, summary)) = pending.pop()
+        {
             self.request_action_prediction_eval(session_id, turn_id, summary, cx);
         }
     }
@@ -786,6 +941,12 @@ impl Waku {
         else {
             return;
         };
+        let land_checkout = match &session.workspace {
+            SessionWorkspace::Worktree { base_branch, .. } => {
+                workspace_path.map(|cwd| (cwd, base_branch.clone()))
+            }
+            _ => None,
+        };
         let mut state = status_markers::turn_eval_state(session, turn_id, summary.as_deref());
         if let Some(object) = state.as_object_mut() {
             object.insert("contextUsage".to_owned(), json!(session.context_usage));
@@ -825,8 +986,18 @@ impl Waku {
         self.action_prediction_in_flight.insert(turn_id);
         cx.background_executor()
             .spawn(async move {
-                let result = daemon
-                    .client()
+                let client = daemon.client();
+                // Keep Land eligible when the daemon cannot inspect the checkout.
+                if let Some((cwd, base)) = land_checkout
+                    && let Ok(WorkspaceResult::GitPanel {
+                        snapshot: Some(snapshot),
+                    }) = waku_client::WorkspaceClient::new(client.clone())
+                        .request(WorkspaceOperation::InspectGitPanel { cwd, base })
+                {
+                    let ahead = snapshot.land_target.map_or(0, |target| target.ahead);
+                    apply_unlanded_commits(&mut state, &mut questions, ahead);
+                }
+                let result = client
                     .request(
                         Uuid::nil(),
                         session_id,
@@ -856,10 +1027,25 @@ impl Waku {
         let mut changed = false;
         while let Ok((session_id, turn_id, result)) = self.action_prediction_events.try_recv() {
             self.action_prediction_in_flight.remove(&turn_id);
+            changed = true;
             match result {
                 Ok(evaluation) => {
+                    if self.state.selected_session != Some(session_id)
+                        || !self.state.sessions.iter().any(|session| {
+                            session.id == session_id
+                                && super::status_markers::turn_eval_eligible(session, turn_id)
+                        })
+                    {
+                        if self.state.sessions.iter().any(|session| {
+                            session.id == session_id
+                                && session.turns.last().is_some_and(|turn| turn.id == turn_id)
+                        }) {
+                            self.pending_action_prediction_turns
+                                .entry(session_id).or_insert_with(|| vec![(turn_id, None)]);
+                        }
+                        continue;
+                    }
                     self.log_prediction(session_id, turn_id, &evaluation, cx);
-                    changed = true;
                 }
                 Err(error) => {
                     eprintln!("Goddard: action prediction evaluation failed: {error}");
@@ -1118,6 +1304,7 @@ impl Waku {
         self.action_suggestion = Some(ActionSuggestion {
             prediction_id: Some(prediction_id),
             session_id,
+            turn_id: None,
             action,
             base: None,
             preempts_status: true,
@@ -1213,6 +1400,7 @@ impl Waku {
             self.action_suggestion = Some(ActionSuggestion {
                 prediction_id: Some(prediction.id),
                 session_id,
+                turn_id: None,
                 action,
                 base: None,
                 preempts_status: false,
@@ -1286,7 +1474,7 @@ impl Waku {
                     });
                 if let Some(workspace) = workspace {
                     if action == "push" {
-                        self.start_workspace_push(workspace, cx);
+                        self.start_workspace_push_with_follow_up(workspace, Some(session_id), cx);
                     } else {
                         self.start_workspace_sync(workspace, PullStrategy::Rebase, cx);
                     }
@@ -1475,6 +1663,7 @@ impl Waku {
         self.action_suggestion = Some(ActionSuggestion {
             prediction_id: None,
             session_id,
+            turn_id: None,
             action,
             base,
             preempts_status: true,
@@ -1513,6 +1702,13 @@ impl Waku {
             "push" => Some(("icons/arrow-up.svg", tr!("suggestions.push"))),
             "push-base" => Some(("icons/arrow-up.svg", tr!("suggestions.push_changes"))),
             "archive" => Some(("icons/archive.svg", tr!("suggestions.archive"))),
+            "archive-after-push" => {
+                Some(("icons/archive.svg", tr!("suggestions.archive_after_push")))
+            }
+            "cancel-queued-archive" => Some((
+                "icons/archive.svg",
+                tr!("suggestions.cancel_queued_archive"),
+            )),
             "sync" => Some(("icons/arrow-down.svg", tr!("suggestions.sync"))),
             "land" => Some(("icons/git-merge.svg", tr!("suggestions.land"))),
             // These canned ids label the action rather than echoing the
@@ -1529,27 +1725,27 @@ impl Waku {
         }
     }
 
-    fn has_preemptive_suggestion(&self, session_id: Uuid) -> bool {
-        self.action_suggestion.as_ref().is_some_and(|suggestion| {
-            suggestion.session_id == session_id
-                && (suggestion.prediction_id.is_none() || suggestion.preempts_status)
+    fn stored_action_suggestion(&self, session: &AgentSession) -> Option<&ActionSuggestion> {
+        self.action_suggestion.as_ref().filter(|suggestion| {
+            suggestion.session_id == session.id
+                && (suggestion.action != "land" || !self.session_is_landing(session))
         })
     }
 
-    /// Resolve the same action for visibility, rendering, and activation.
-    /// Pull eligibility comes only from a current daemon snapshot; no render
-    /// path performs Git I/O or launches another query.
-    fn current_action_suggestion(&self) -> Option<ActionSuggestion> {
-        let session = self.composer_session()?;
-        let stored = self
-            .action_suggestion
-            .as_ref()
-            .filter(|suggestion| suggestion.session_id == session.id);
-        if stored.is_some_and(|suggestion| {
-            suggestion.prediction_id.is_none() || suggestion.preempts_status
-        }) {
-            return stored.cloned();
-        }
+    fn preemptive_suggestion(&self, session: &AgentSession) -> Option<&ActionSuggestion> {
+        self.stored_action_suggestion(session)
+            .filter(|suggestion| suggestion.is_preemptive())
+    }
+
+    fn has_preemptive_suggestion(&self, session_id: Uuid) -> bool {
+        self.action_suggestion.as_ref().is_some_and(|suggestion| {
+            suggestion.session_id == session_id && suggestion.is_preemptive()
+        })
+    }
+
+    /// Pull eligibility comes from the current daemon snapshot.
+    fn regular_action_suggestion(&self, session: &AgentSession) -> Option<ActionSuggestion> {
+        let stored = self.stored_action_suggestion(session);
         if !self.state.action_predictions_enabled
             || self.state.disabled_suggested_actions.contains("sync")
             || !action_predictions_apply(session)
@@ -1572,53 +1768,70 @@ impl Waku {
         Some(ActionSuggestion {
             prediction_id: None,
             session_id: session.id,
+            turn_id: None,
             action: "sync",
             base: None,
             preempts_status: false,
         })
     }
 
-    /// Whether the suggestion row renders this frame, mirroring
-    /// `render_action_suggestion`'s layering: a deterministic Git follow-up
-    /// or an inbox-event pick claims the slot first. Otherwise, a settled
-    /// turn's status row claims
-    /// it — even an empty entry suppresses the prediction fallback — and the
-    /// predicted action chip appears only when no entry does. Floating
-    /// markers and approval controls use this gate to avoid overlapping it.
-    pub(super) fn action_suggestion_row_visible(&self, cx: &App) -> bool {
-        if !self.composer_is_empty(cx) {
-            return false;
+    /// Resolve visibility, rendering and activation from the same cached
+    /// state. This path never starts a Git query.
+    fn displayed_suggestion(&self) -> Option<DisplayedSuggestion> {
+        let session = self.composer_session()?;
+        if let Some(follow_up) = self
+            .git_panel_operation
+            .as_ref()
+            .and_then(|op| op.archive_follow_up)
+            .filter(|follow_up| follow_up.session_id == session.id)
+        {
+            return Some(DisplayedSuggestion::Action(ActionSuggestion {
+                prediction_id: None,
+                session_id: session.id,
+                turn_id: None,
+                action: if follow_up.queued {
+                    "cancel-queued-archive"
+                } else {
+                    "archive-after-push"
+                },
+                base: None,
+                preempts_status: true,
+            }));
         }
-        let Some(session) = self.composer_session() else {
-            return false;
-        };
-        let preemptive = self.has_preemptive_suggestion(session.id);
-        // A next-step prediction belongs to the turn that just finished.
-        // Keep only preemptive suggestions that can still be acted on while
-        // this turn is open; Save draft has its own composer row.
-        if session.active_turn_id().is_some() && !preemptive {
-            return false;
-        }
-        if preemptive {
+        if let Some(suggestion) = self.preemptive_suggestion(session) {
             return self
-                .action_suggestion
-                .as_ref()
-                .is_some_and(|suggestion| self.suggestion_parts(suggestion.action).is_some());
+                .suggestion_parts(suggestion.action)
+                .map(|_| DisplayedSuggestion::Action(suggestion.clone()));
+        }
+        if session.active_turn_id().is_some() {
+            return None;
         }
         if let Some(turn) = session.turns.last()
             && let Some(actions) = self.turn_status_suggestions.get(&turn.id)
         {
-            return self.state.status_markers_enabled
+            if self.state.status_markers_enabled
                 && turn.status == TurnStatus::Completed
-                && status_markers::enabled_status_suggestions(
+                && let Some(action) = status_markers::enabled_status_suggestions(
                     actions,
                     &self.state.disabled_suggested_actions,
                 )
                 .next()
-                .is_some();
+            {
+                return Some(DisplayedSuggestion::Status(turn.id, action.clone()));
+            }
+            // The status verdict owns the ordinary prediction slot even
+            // when it has no enabled chip. Land can fill the empty row.
+        } else if let Some(suggestion) = self.regular_action_suggestion(session)
+            && self.suggestion_parts(suggestion.action).is_some()
+        {
+            return Some(DisplayedSuggestion::Action(suggestion));
         }
-        self.current_action_suggestion()
-            .is_some_and(|suggestion| self.suggestion_parts(suggestion.action).is_some())
+        self.turn_land_suggestion(session)
+            .map(DisplayedSuggestion::Action)
+    }
+
+    pub(super) fn action_suggestion_row_visible(&self, cx: &App) -> bool {
+        self.composer_is_empty(cx) && self.displayed_suggestion().is_some()
     }
 
     /// Suggested actions sit in the composer's accessory row and wrap before
@@ -1639,24 +1852,10 @@ impl Waku {
             return None;
         }
         let session = self.composer_session()?;
-        let preemptive = self.has_preemptive_suggestion(session.id);
-        // Don't carry a prediction from a completed turn into a new running
-        // turn. Inbox and deterministic preemptive actions remain available.
-        if session.active_turn_id().is_some() && !preemptive {
-            return None;
-        }
-        if !preemptive
-            && session
-                .turns
-                .last()
-                .is_some_and(|turn| self.turn_status_suggestions.contains_key(&turn.id))
-        {
-            return self.render_status_suggestion(window, cx);
-        }
-        let suggestion = self.current_action_suggestion()?;
-        if session.id != suggestion.session_id {
-            return None;
-        }
+        let suggestion = match self.displayed_suggestion()? {
+            DisplayedSuggestion::Status(_, _) => return self.render_status_suggestion(window, cx),
+            DisplayedSuggestion::Action(suggestion) => suggestion,
+        };
         let (icon_path, label) = self.suggestion_parts(suggestion.action)?;
         // ⌘⏎ fires the chip while the composer is empty — advertise the
         // chord exactly when it is bound, resolved as if the field were
@@ -1755,7 +1954,7 @@ impl Waku {
         if !self.composer_is_empty(cx) {
             return;
         }
-        let Some(suggestion) = self.current_action_suggestion() else {
+        let Some(DisplayedSuggestion::Action(suggestion)) = self.displayed_suggestion() else {
             return;
         };
         // A refresh or selection change must never turn a queued click or
@@ -1796,16 +1995,16 @@ impl Waku {
                 }
             }
             Some(SuggestionDispatch::Archive) => {
+                self.archive_session(suggestion.session_id, window, cx);
+            }
+            Some(SuggestionDispatch::ToggleQueuedArchive) => {
                 if let Some(op) = self.git_panel_operation.as_mut()
                     && let Some(follow_up) = op.archive_follow_up.as_mut()
                     && follow_up.session_id == suggestion.session_id
                 {
-                    follow_up.queued = true;
-                    self.action_suggestion = None;
+                    follow_up.queued = !follow_up.queued;
                     cx.notify();
-                    return;
                 }
-                self.archive_session(suggestion.session_id, window, cx);
             }
             Some(dispatch) => {
                 let workspace = self
@@ -1819,7 +2018,11 @@ impl Waku {
                     });
                 if let Some(workspace) = workspace {
                     match dispatch {
-                        SuggestionDispatch::Push => self.start_workspace_push(workspace, cx),
+                        SuggestionDispatch::Push => self.start_workspace_push_with_follow_up(
+                            workspace,
+                            Some(suggestion.session_id),
+                            cx,
+                        ),
                         SuggestionDispatch::Sync => {
                             self.start_workspace_pull_changes(workspace, cx)
                         }
@@ -1852,8 +2055,7 @@ impl Waku {
     /// flow's Finalize chip whatever else the lane is showing. Otherwise a
     /// deterministic Git follow-up wins first; a settled turn's status row
     /// claims the slot after that and its leftmost chip is the one the
-    /// chord hits, and a predicted action appears only when no status row
-    /// does. Returns whether a suggestion fired —
+    /// chord hits. Land can fill an otherwise empty row. Returns whether a suggestion fired —
     /// `false` means the keystroke falls through to its usual empty-draft
     /// meaning.
     ///
@@ -1864,86 +2066,31 @@ impl Waku {
         if !self.composer_is_empty(cx) {
             return false;
         }
-        enum Displayed {
-            PlanApproval(Uuid),
-            Status(Uuid, StatusSuggestedAction),
-            Action(ActionSuggestion),
-        }
         let approval_session = self
             .composer_session()
             .filter(|session| self.plan_approval_pending(session))
             .map(|session| session.id);
-        let has_follow_up = self
-            .composer_session()
-            .is_some_and(|session| self.has_preemptive_suggestion(session.id));
-        let active_turn = self
-            .composer_session()
-            .is_some_and(|session| session.active_turn_id().is_some());
-        let displayed = if let Some(session_id) = approval_session {
-            Some(Displayed::PlanApproval(session_id))
-        } else if has_follow_up {
-            self.current_action_suggestion().map(Displayed::Action)
-        } else if active_turn {
-            // The regular next-step chip is hidden while a turn runs, so its
-            // shortcut must propagate as well. Preemptive actions and plan
-            // approval are handled above.
-            None
-        } else {
-            let displayed = self
-                .composer_session()
-                .and_then(|session| session.turns.last())
-                .filter(|turn| {
-                    self.state.status_markers_enabled && turn.status == TurnStatus::Completed
-                })
-                .and_then(|turn| {
-                    self.turn_status_suggestions
-                        .get(&turn.id)
-                        .and_then(|actions| {
-                            status_markers::enabled_status_suggestions(
-                                actions,
-                                &self.state.disabled_suggested_actions,
-                            )
-                            .next()
-                        })
-                        .map(|action| Displayed::Status(turn.id, action.clone()))
-                });
-            match displayed {
-                Some(displayed) => Some(displayed),
-                // Without a deterministic follow-up, the status slot yields to
-                // prediction only when no entry claims it — same gate as render.
-                None if self
-                    .composer_session()
-                    .and_then(|session| session.turns.last())
-                    .is_some_and(|turn| self.turn_status_suggestions.contains_key(&turn.id)) =>
-                {
-                    None
-                }
-                None => self
-                    .current_action_suggestion()
-                    .filter(|suggestion| {
-                        self.composer_session().map(|session| session.id)
-                            == Some(suggestion.session_id)
-                            && self.suggestion_parts(&suggestion.action).is_some()
-                    })
-                    .map(Displayed::Action),
-            }
-        };
-        let Some(displayed) = displayed else {
+        let displayed = self.displayed_suggestion();
+        if approval_session.is_none() && displayed.is_none() {
             return false;
-        };
+        }
         let waku = cx.entity();
         let window_handle = self.window_handle;
         cx.defer(move |cx| {
             let _ = window_handle.update(cx, move |_, window, cx| {
-                let _ = waku.update(cx, |this, cx| match &displayed {
-                    Displayed::PlanApproval(session_id) => {
-                        this.request_plan_finalization(*session_id, cx);
+                let _ = waku.update(cx, |this, cx| {
+                    if let Some(session_id) = approval_session {
+                        this.request_plan_finalization(session_id, cx);
+                        return;
                     }
-                    Displayed::Status(turn_id, action) => {
-                        this.accept_status_suggestion(*turn_id, action, cx);
-                    }
-                    Displayed::Action(suggestion) => {
-                        this.accept_action_suggestion(suggestion, window, cx)
+                    match &displayed {
+                        Some(DisplayedSuggestion::Status(turn_id, action)) => {
+                            this.accept_status_suggestion(*turn_id, action, cx);
+                        }
+                        Some(DisplayedSuggestion::Action(suggestion)) => {
+                            this.accept_action_suggestion(suggestion, window, cx);
+                        }
+                        None => {}
                     }
                 });
             });
@@ -2258,7 +2405,7 @@ mod tests {
     }
 
     #[test]
-    fn a_worktree_session_offers_land() {
+    fn land_candidate_tracks_new_commits_after_a_previous_landing() {
         let (mut session, turn_id) = session_with_turn(None);
         session.workspace = SessionWorkspace::Worktree {
             path: PathBuf::from("/tmp/worktree"),
@@ -2268,7 +2415,18 @@ mod tests {
             adopted_by: None,
             borrowed: false,
         };
-        assert!(candidate_ids(&session, turn_id).contains(&"land"));
+        session.landed_at = Some(1);
+        let land_offered = |ahead| {
+            let mut questions =
+                action_prediction_questions(next_action_candidates(&session, turn_id, true), false);
+            let mut state = json!({});
+            apply_unlanded_commits(&mut state, &mut questions, ahead);
+            assert_eq!(state["unlandedCommits"], json!(ahead));
+            matches!(&questions["nextAction"], EvalQuestion::Choice { criteria, .. }
+                if criteria.contains_key("land"))
+        };
+        assert!(!land_offered(0));
+        assert!(land_offered(1));
     }
 
     #[test]

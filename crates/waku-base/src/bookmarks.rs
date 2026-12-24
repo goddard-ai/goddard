@@ -30,7 +30,7 @@ pub fn resolve(data: &[u8]) -> Option<(PathBuf, bool)> {
     use objc2::runtime::Bool;
     use objc2_foundation::{NSData, NSURL, NSURLBookmarkResolutionOptions};
 
-    let data = NSData::from_vec(data.to_vec());
+    let data = NSData::with_bytes(data);
     let mut stale = Bool::NO;
     let url = unsafe {
         NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(
@@ -57,7 +57,7 @@ pub fn resolve(_data: &[u8]) -> Option<(PathBuf, bool)> {
 }
 
 #[cfg(all(test, target_os = "macos"))]
-mod tests {
+mod native_tests {
     use uuid::Uuid;
 
     #[test]

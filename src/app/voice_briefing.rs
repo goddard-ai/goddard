@@ -19,7 +19,7 @@ use uuid::Uuid;
 use waku_protocol::eval::{EvalAnswer, EvalQuestion};
 use waku_protocol::inference::InferenceProvider;
 
-use super::piper::{piper_voice_or_default, synthesize_piper};
+use super::phonon::{synthesize_phonon, voice_or_default};
 use super::status_markers::tail_chars;
 use super::*;
 use crate::ui::ActivationExt;
@@ -1038,17 +1038,15 @@ impl Waku {
         }
     }
 
-    /// What would voice a briefing rendered now: `piper:<voice>` for the
+    /// What would voice a briefing rendered now: `phonon:<voice>` for the
     /// local engine, `provider:model` for a gateway voice. A cached clip
     /// whose key differs was rendered under an older setting.
     pub(super) fn voice_briefing_voice_key(&self) -> String {
         let provider = self.state.voice_briefing_provider;
         let tts_model = self.state.voice_briefing_tts_model;
-        if tts_model.is_piper() {
-            return super::piper::piper_voice_key(
-                &self.state.voice_briefing_piper_voice,
-                self.state.voice_briefing_piper_speaker,
-            );
+        if tts_model.is_local() {
+            let voice = voice_or_default(&self.state.voice_briefing_phonon_voice);
+            return format!("phonon:{}", voice.id);
         }
         let model_id = if tts_model.is_custom() {
             self.state.voice_briefing_tts_custom_model.trim()
@@ -1956,18 +1954,17 @@ impl Waku {
                 .to_owned(),
         };
         let gateway_voice = self.voice_briefing_gateway_voice().to_owned();
-        let piper_speaker = self.state.voice_briefing_piper_speaker;
-        let piper_voice = piper_voice_or_default(&self.state.voice_briefing_piper_voice).to_owned();
+        let phonon_voice = voice_or_default(&self.state.voice_briefing_phonon_voice);
         let http = cx.http_client();
         let daemon = self.daemon.client();
         let executor = cx.background_executor().clone();
         let audio = executor.spawn({
             let executor = executor.clone();
             async move {
-                // Piper voices entirely offline — only a gateway engine
+                // Phonon voices entirely offline — only a gateway engine
                 // needs the provider credential.
-                let audio = if tts_model.is_piper() {
-                    synthesize_piper(&http, &executor, &piper_voice, piper_speaker, &transcript)
+                let audio = if tts_model.is_local() {
+                    synthesize_phonon(&http, &executor, phonon_voice, &transcript)
                         .await
                         .context("speech generation")?
                 } else {
@@ -2041,8 +2038,7 @@ impl Waku {
                 .to_owned(),
         };
         let gateway_voice = self.voice_briefing_gateway_voice().to_owned();
-        let piper_speaker = self.state.voice_briefing_piper_speaker;
-        let piper_voice = piper_voice_or_default(&self.state.voice_briefing_piper_voice).to_owned();
+        let phonon_voice = voice_or_default(&self.state.voice_briefing_phonon_voice);
         let http = cx.http_client();
         let daemon = self.daemon.client();
         let executor = cx.background_executor().clone();
@@ -2062,9 +2058,9 @@ impl Waku {
                 .await
                 .context("summary generation")?;
                 // The gateway still wrote the transcript; only the voicing
-                // switches to the local engine when Piper is selected.
-                let audio = if tts_model.is_piper() {
-                    synthesize_piper(&http, &executor, &piper_voice, piper_speaker, &transcript)
+                // switches to the local engine when Phonon is selected.
+                let audio = if tts_model.is_local() {
+                    synthesize_phonon(&http, &executor, phonon_voice, &transcript)
                         .await
                         .context("speech generation")?
                 } else {

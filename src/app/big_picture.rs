@@ -193,6 +193,11 @@ struct ParkedTranscript {
     message_edit: Option<MessageEdit>,
 }
 
+struct PendingBigPictureSubmission {
+    submission: ComposerSubmission,
+    navigate_after_send: bool,
+}
+
 /// Runtime-only overlay state; nothing here persists across windows.
 pub(super) struct BigPictureUi {
     open: bool,
@@ -233,7 +238,7 @@ pub(super) struct BigPictureUi {
     open_seq: u64,
     /// A prompt that arrived before its projectless workspace did; drained by
     /// the completion that materializes the session it belongs to.
-    pending_submission: Option<ComposerSubmission>,
+    pending_submission: Option<PendingBigPictureSubmission>,
     /// Sessions whose transcript hydration this open already requested, so a
     /// persistently failing load cannot re-spawn (and re-toast) every frame.
     hydrate_requested: HashSet<Uuid>,
@@ -1215,6 +1220,16 @@ impl Waku {
         submission: ComposerSubmission,
         cx: &mut Context<Self>,
     ) {
+        self.submit_big_picture_draft(submission, false, cx);
+    }
+
+    /// Returns whether the draft was handed off without deferring to workspace creation.
+    pub(super) fn submit_big_picture_draft(
+        &mut self,
+        submission: ComposerSubmission,
+        navigate_after_send: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         match self.big_picture.target {
             Some(session_id) => {
                 self.submit_composer_submission_to(session_id, submission, cx);
@@ -1257,13 +1272,18 @@ impl Waku {
                     // session exists. A reused projectless draft resolves
                     // synchronously, so drain right away too.
                     _ => {
-                        self.big_picture.pending_submission = Some(submission);
+                        self.big_picture.pending_submission = Some(PendingBigPictureSubmission {
+                            submission,
+                            navigate_after_send,
+                        });
                         self.create_projectless_session(cx);
                         self.drain_big_picture_pending_submission(cx);
+                        return false;
                     }
                 }
             }
         }
+        true
     }
 
     /// Sends the stashed prompt once a fresh draft is selected — called both
@@ -1276,11 +1296,26 @@ impl Waku {
         if !ready {
             return;
         }
-        if let Some(submission) = self.big_picture.pending_submission.take() {
-            self.submit_composer_submission(submission, cx);
+        if let Some(pending) = self.big_picture.pending_submission.take() {
+            self.submit_composer_submission(pending.submission, cx);
             if let Some(session_id) = self.state.selected_session {
                 self.big_picture.highlighted = Some(session_id);
                 self.set_big_picture_target(Some(session_id), cx);
+            }
+            if pending.navigate_after_send {
+                let waku = cx.entity().downgrade();
+                let window_handle = self.window_handle;
+                cx.defer(move |cx| {
+                    let _ = window_handle.update(cx, move |_, window, cx| {
+                        let _ = waku.update(cx, |this, cx| {
+                            this.go_to_next_unread_completion_action(
+                                &GoToNextUnreadCompletion,
+                                window,
+                                cx,
+                            );
+                        });
+                    });
+                });
             }
         }
     }
@@ -1366,7 +1401,7 @@ impl Waku {
                     .border_color(theme.separator)
                     .rounded_t(px(CARD_RADIUS - 1.0))
                     .bg(theme.surface)
-                    .child(self.render_session_row_body(session_id, false, false, cx)),
+                    .child(self.render_session_row_body(session_id, false, false, None, cx)),
             )
             .child(
                 div()
@@ -1787,7 +1822,7 @@ impl Waku {
                         cx,
                     );
                     if animate_streaming && view.is_some_and(MarkdownView::is_fading) {
-                        motion::pulse_lease(window.current_view(), cx);
+                        motion::pulse_lease(window, cx);
                     }
                     rendered
                 })
@@ -1847,7 +1882,7 @@ impl Waku {
                 self.render_card_checkpoint_pending_row(turn_id, &theme)
             }
             TranscriptRowKind::CounselRecommendation(id) => {
-                self.render_counsel_recommendation_row(session_id, id, &theme, window, cx)
+                self.render_counsel_recommendation_row(session_id, id, &theme, cx)
             }
             // Folded out of `card_kinds` entirely; the fallback renders nothing.
             TranscriptRowKind::ResponseFooter(..) | TranscriptRowKind::ChangedFiles(_) => {
@@ -2390,10 +2425,20 @@ impl Waku {
                     .rounded(px(8.0))
                     .flex()
                     .items_center()
+                    .gap(px(6.0))
                     .cursor_default()
                     .text_color(theme.text_secondary)
                     .focus_visible(|style| style.bg(theme.focus_highlight()))
                     .child(tr!("rush.dismiss"))
+                    .when(!self.transcript_search_open(), |button| {
+                        button.children(super::modal_shortcut::hint(
+                            &DismissBigPicture,
+                            "RushModal",
+                            &theme,
+                            window,
+                            cx,
+                        ))
+                    })
                     .on_activation(cx, |this, window, cx| this.close_big_picture(window, cx)),
             );
         let header =

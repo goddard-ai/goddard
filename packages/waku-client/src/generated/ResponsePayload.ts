@@ -20,6 +20,8 @@ import type { EvalUsageStats } from "./EvalUsageStats";
 import type { Evaluation } from "./Evaluation";
 import type { FriendsState } from "./FriendsState";
 import type { IntegrationSnapshot } from "./IntegrationSnapshot";
+import type { MergeSubmitBackupOutcome } from "./MergeSubmitBackupOutcome";
+import type { MergeSubmitBackupProject } from "./MergeSubmitBackupProject";
 import type { PairingState } from "./PairingState";
 import type { PlanUsage } from "./PlanUsage";
 import type { Project } from "./Project";
@@ -36,6 +38,7 @@ import type { SharedSessionSummary } from "./SharedSessionSummary";
 import type { SidebarIntentResult } from "./SidebarIntentResult";
 import type { SkillsCatalog } from "./SkillsCatalog";
 import type { StoredAttachment } from "./StoredAttachment";
+import type { SubmittedCommit } from "./SubmittedCommit";
 import type { TranscriptFindResult } from "./TranscriptFindResult";
 import type { TranscriptPayload } from "./TranscriptPayload";
 import type { TranscriptWindow } from "./TranscriptWindow";
@@ -45,7 +48,7 @@ import type { WireframeCommentsPage } from "./WireframeCommentsPage";
 import type { WorkspaceResult } from "./WorkspaceResult";
 import type { JsonValue } from "./serde_json/JsonValue";
 
-export type ResponsePayload = { "type": "sidebarIntent", result: SidebarIntentResult, } | { "type": "wireframeComments", page: WireframeCommentsPage, } | { "type": "whistleStatus", available: boolean, downloaded: boolean, } | { "type": "transcription", text: string, language: string, words: Array<WhistleWord>, } | { "type": "agentMergeSubmitted", sha: string, } | { "type": "agentResources", status: ResourceStatus, } | { "type": "boss", result: BossResult, } | { "type": "ack" } | { "type": "projectSyncInfo", projectPath: string, originUrl: string, branch: string, } | { "type": "managedGoalTurnClaimed", claimed: boolean, } | { "type": "sessionRuntime", runtimeId: string | null, supportsSteer: boolean,
+export type ResponsePayload = { "type": "sidebarIntent", result: SidebarIntentResult, } | { "type": "wireframeComments", page: WireframeCommentsPage, } | { "type": "whistleStatus", available: boolean, downloaded: boolean, } | { "type": "transcription", text: string, language: string, words: Array<WhistleWord>, } | { "type": "agentMergeSubmitted", sha: string, backup?: MergeSubmitBackupOutcome | null, } | { "type": "mergeSubmitBackupProject", project: MergeSubmitBackupProject, } | { "type": "mergeSubmitBackupRetried", sha: string, backup: MergeSubmitBackupOutcome, } | { "type": "submittedCommits", commits: Array<SubmittedCommit>, } | { "type": "agentResources", status: ResourceStatus, } | { "type": "boss", result: BossResult, } | { "type": "ack" } | { "type": "projectSyncInfo", projectPath: string, originUrl: string, branch: string, } | { "type": "managedGoalTurnClaimed", claimed: boolean, } | { "type": "sessionRuntime", runtimeId: string | null, supportsSteer: boolean,
 /**
  * The transport can settle a user-input request without structured
  * answers — clarify and dismiss are both offered on this bit.
@@ -67,4 +70,4 @@ status: ProviderSessionCatalogStatus, } | { "type": "providerSessionHistory", hi
  * `cwd_missing` catalog entry resumes in the nearest surviving
  * ancestor rather than the recorded path.
  */
-resolvedCwd: string | null, } | { "type": "composerDrafts", drafts: ComposerDrafts, } | { "type": "evaluation", evaluation: Evaluation, } | { "type": "inferenceCredential", credential: string | null, } | { "type": "evalUsage", stats: EvalUsageStats, } | { "type": "routeDecision", decision: RouteDecision, } | { "type": "blobStored", reference: string, path: string, } | { "type": "attachmentStored", attachment: StoredAttachment, } | { "type": "blobData", bytes: string, } | { "type": "providerSessionForked", result: ProviderSessionFork, } | { "type": "sessionForked", session: AgentSession, checkpointWarning: string | null, } | { "type": "sessionRewound", session: AgentSession, cleanupWarning: string | null, } | { "type": "workspace", result: WorkspaceResult, } | { "type": "agentSessionCreated", sessionId: string, } | { "type": "agentSessionTranscript", transcript: AgentSessionTranscript, } | { "type": "agentSessionSearch", hits: Array<AgentSessionSearchHit>, } | { "type": "agentHistorySearch", result: AgentHistorySearchResult, } | { "type": "agentProjectMap", result: AgentProjectMapResult, } | { "type": "agentAskResult", outcome: AgentAskOutcome, } | { "type": "agentScratch", path: string, entries: Array<ScratchEntry>, } | { "type": "agentComputerUseResult", result: JsonValue, } | { "type": "agentModelOptions", options: Array<AgentModelOption>, };
+resolvedCwd: string | null, } | { "type": "composerDrafts", drafts: ComposerDrafts, } | { "type": "evaluation", evaluation: Evaluation, } | { "type": "inferenceCredential", credential: string | null, } | { "type": "evalUsage", stats: EvalUsageStats, } | { "type": "routeDecision", decision: RouteDecision, } | { "type": "blobStored", reference: string, path: string, } | { "type": "attachmentStored", attachment: StoredAttachment, } | { "type": "blobData", bytes: string, } | { "type": "providerSessionForked", result: ProviderSessionFork, } | { "type": "sessionForked", session: AgentSession, checkpointWarning: string | null, } | { "type": "sessionRewound", session: AgentSession, cleanupWarning: string | null, } | { "type": "workspace", result: WorkspaceResult, } | { "type": "agentSessionCreated", sessionId: string, } | { "type": "agentSessionTranscript", transcript: AgentSessionTranscript, } | { "type": "agentSessionSearch", hits: Array<AgentSessionSearchHit>, } | { "type": "agentHistorySearch", result: AgentHistorySearchResult, } | { "type": "agentProjectMap", result: AgentProjectMapResult, } | { "type": "agentWorkspaceInspection", text: string, truncated: boolean, } | { "type": "agentAskResult", outcome: AgentAskOutcome, } | { "type": "agentScratch", path: string, entries: Array<ScratchEntry>, } | { "type": "agentComputerUseResult", result: JsonValue, } | { "type": "agentModelOptions", options: Array<AgentModelOption>, };

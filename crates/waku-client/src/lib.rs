@@ -24,7 +24,7 @@ pub use discover::DaemonDiscovery;
 pub use process::{
     DEFAULT_EXPOSED_DAEMON_PORT, DaemonExit, DaemonExposureSettings, DaemonProcess, DaemonRecovery,
     DaemonRecoveryCause, DaemonRecoveryOutcome, DaemonStatus, DaemonSupervisor,
-    parse_allowed_origins,
+    parse_allowed_origins, redact_daemon_diagnostic,
 };
 pub use waku_protocol::*;
 pub use workspace_client::WorkspaceClient;

@@ -3,7 +3,11 @@
 Release notes for the Goddard mobile app. Changes shared with Desktop are in
 [the main changelog](CHANGELOG.md).
 
-## [0.19.0]
+## [0.20.0]
+
+### Features
+
+- Opening an unread task marks it as read immediately by default. Choose Short (1.5 seconds) or Long (3 seconds) in Task options to keep tasks unread during quick visits.
 
 ### Fixed
 

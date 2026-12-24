@@ -371,6 +371,7 @@ fn configured_prompt_presentation_survives_reload_without_a_desktop_save() {
     *message_id = Some(message);
     *prompt = "expanded provider input".into();
     *presentation = Some(waku_protocol::PromptPresentation {
+        from_durable_queue: false,
         content: Some("typed transcript text".into()),
         display_content: Some("displayed text".into()),
         atoms: atoms.clone(),
@@ -388,6 +389,135 @@ fn configured_prompt_presentation_survives_reload_without_a_desktop_save() {
     assert_eq!(submitted.content, "typed transcript text");
     assert_eq!(submitted.visible_content(), "displayed text");
     assert_eq!(submitted.atoms, atoms);
+    drop(backend);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn durable_desktop_follow_ups_survive_stale_saves_and_runtime_replacement() {
+    let root = std::env::temp_dir().join(format!("desktop-follow-ups-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let mut stale = backend.task_state.lock().sessions[0].clone();
+    backend.task_store.hydrate(&mut stale).unwrap();
+    stale.provider = ProviderKind::Claude;
+    let call = |command| {
+        backend.handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id,
+                runtime_id: Uuid::nil(),
+                command,
+            },
+            EventSink::detached(),
+            None,
+        )
+    };
+    let save = |session| {
+        call(Command::SaveTaskState {
+            projects: Vec::new(),
+            live_session_ids: Vec::new(),
+            sessions: vec![session],
+            session_tails: Vec::new(),
+        })
+        .unwrap();
+    };
+    save(stale.clone());
+    let first = crate::model::QueuedMessage::new("first follow-up");
+    let second = crate::model::QueuedMessage::new("second follow-up");
+    for message in [&first, &second, &first] {
+        assert!(matches!(
+            call(Command::SetDesktopQueuedPrompt {
+                queued_message_id: message.id,
+                message: Some(Box::new(message.clone())),
+            })
+            .unwrap(),
+            ResponsePayload::Ack
+        ));
+    }
+    save(stale.list_projection());
+    {
+        let mut state = backend.task_state.lock();
+        state.sessions[0] = state.sessions[0].list_projection();
+    }
+    save(stale.clone());
+    let reopened = StateStore::daemon(root.join("app.db"));
+    let reload = || reopened.load_session_detail(session_id).unwrap().unwrap();
+    let queue_ids = || {
+        reload()
+            .queued_messages
+            .into_iter()
+            .map(|message| message.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(queue_ids(), [first.id, second.id]);
+    let mut preview = stale.clone();
+    preview.begin_turn(&first.content);
+    preview.messages.last_mut().unwrap().id = first.id;
+    save(preview);
+    assert_eq!(queue_ids(), [first.id, second.id]);
+    assert!(reload().active_turn_id().is_none());
+
+    let capture = Arc::new(CaptureDriver::default());
+    let runtime_id = Uuid::new_v4();
+    let mut entry = runtime_generation_entry(runtime_id, capture.clone(), &root);
+    entry.provider = ProviderKind::Claude;
+    entry.mode = RuntimeMode::FullAccess;
+    entry.driver =
+        DriverHandle::from_control(capture.clone()).with_initial_options(options("initial"));
+    backend.sessions.lock().insert(session_id, entry);
+    let send = |runtime_id| {
+        let mut request = configured(session_id, runtime_id, "initial");
+        let Command::PromptWithConfiguration {
+            prompt,
+            message_id,
+            presentation,
+            ..
+        } = &mut request.command
+        else {
+            unreachable!()
+        };
+        prompt.clone_from(&first.content);
+        *message_id = Some(first.id);
+        *presentation = Some(waku_protocol::PromptPresentation {
+            content: None,
+            display_content: None,
+            atoms: Vec::new(),
+            from_durable_queue: true,
+        });
+        backend.handle(request, EventSink::detached(), None)
+    };
+    assert!(send(Uuid::new_v4()).is_err());
+    assert!(capture.prompts.lock().is_empty());
+    assert_eq!(queue_ids(), [first.id, second.id]);
+    assert!(matches!(send(runtime_id).unwrap(), ResponsePayload::Ack));
+    assert!(send(runtime_id).is_err());
+    assert_eq!(
+        &*capture.prompts.lock(),
+        std::slice::from_ref(&first.content)
+    );
+    assert_eq!(queue_ids(), [second.id]);
+    assert!(
+        reload()
+            .messages
+            .iter()
+            .any(|message| message.id == first.id)
+    );
+
+    let old_queue = reload();
+    call(Command::SetDesktopQueuedPrompt {
+        queued_message_id: second.id,
+        message: None,
+    })
+    .unwrap();
+    save(old_queue);
+    assert!(queue_ids().is_empty());
+    assert!(
+        reload()
+            .messages
+            .iter()
+            .any(|message| message.id == first.id)
+    );
+    drop(reopened);
     drop(backend);
     std::fs::remove_dir_all(root).unwrap();
 }

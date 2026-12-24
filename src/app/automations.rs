@@ -140,12 +140,10 @@ impl Waku {
         self.show_automations_page(window, cx);
     }
 
-    /// Put the page on screen. Recording the move is the caller's job, same
-    /// split as `show_drafts_page`: opens `visit`, restores `go_back`.
+    /// Put the page on screen. The caller records the navigation.
     pub(super) fn show_automations_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_page = None;
         self.projects_page = None;
-        self.drafts_page = false;
         self.notifications.open = false;
         self.selected_terminal = None;
         // An activation still in flight must not hand the area back once
@@ -2766,7 +2764,7 @@ fn automation_matches(automation: &Automation, needle: &str) -> bool {
             .contains(needle)
 }
 
-/// Empty/loading state — same shape as the Drafts page's status row.
+/// Empty/loading state.
 fn automations_status_row(theme: &Theme, title: String, hint: String) -> Div {
     div()
         .flex_1()

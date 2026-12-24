@@ -5,4 +5,8 @@ import type { MessageAtom } from "./MessageAtom";
  * The user's transcript text and inline presentation, when the provider
  * receives expanded text or the composer displays rich content.
  */
-export type PromptPresentation = { content?: string | null, displayContent?: string | null, atoms?: Array<MessageAtom>, };
+export type PromptPresentation = { content?: string | null, displayContent?: string | null, atoms?: Array<MessageAtom>,
+/**
+ * Require the queued message to still exist at the dispatch boundary.
+ */
+fromDurableQueue?: boolean, };

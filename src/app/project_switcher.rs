@@ -31,18 +31,22 @@ const VERTICAL_BIAS_MAX: f32 = 96.0;
 const TEMPORARY_CHAT_PICKER_ID: Uuid = Uuid::from_u128(u128::MAX);
 const NEW_CHAT_PICKER_ID: Uuid = Uuid::from_u128(u128::MAX - 1);
 
-/// What a commit retargets: the draft the ⌘N gesture was opened on, the
-/// open Projects page's own project — the ⌘⇧P gesture's — Big Picture's
-/// standing new-task draft, the boss chat, whose pick lands on a New
-/// Task page like the draft's, or a standalone terminal — the ⌘T
-/// gesture's — whose pick becomes the terminal's working directory.
+/// What the project selection applies to when the switcher commits.
 #[derive(Clone, Copy, PartialEq)]
 enum ProjectSwitcherTarget {
     Draft,
     ProjectsPage,
     BigPicture,
     BossChat,
+    BossProjectContext,
     Terminal,
+    FileFinder,
+}
+
+impl ProjectSwitcherTarget {
+    fn is_new_task_picker(self) -> bool {
+        matches!(self, Self::Draft | Self::BossChat | Self::BigPicture)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +148,21 @@ impl ProjectSwitcherUi {
         self.generation = self.generation.wrapping_add(1);
         self.previous_focus.take()
     }
+}
+
+fn recently_used_project_ids(recent: &[Uuid], projects: &[Project]) -> Vec<Uuid> {
+    let eligible: HashSet<_> = projects
+        .iter()
+        .filter(|project| !project.is_projectless())
+        .map(|project| project.id)
+        .collect();
+    let mut seen = HashSet::new();
+    recent
+        .iter()
+        .copied()
+        .filter(|id| eligible.contains(id) && seen.insert(*id))
+        .take(MAX_PROJECTS)
+        .collect()
 }
 
 pub(super) fn ordered_project_ids(
@@ -390,7 +409,7 @@ impl Waku {
     ) {
         if self.project_switcher.open
             && (!self.project_switcher.searching || self.project_switcher.cycling)
-            && !event.secondary()
+            && !event.secondary(cx)
         {
             self.finish_project_switcher(false, window, cx);
         }
@@ -405,13 +424,20 @@ impl Waku {
         if self.project_switcher.open {
             if self.project_switcher.searching
                 && !self.project_switcher.cycling
-                && window.modifiers().secondary()
+                && window.modifiers().secondary(cx)
             {
+                let target = self.project_switcher.target;
+                if target.is_new_task_picker()
+                    && self.project_switcher.recent_project_ids.is_empty()
+                {
+                    return;
+                }
                 self.project_switcher.cycling = true;
-                self.project_switcher.ordered_project_ids = picker_ids(
-                    &self.project_switcher.recent_project_ids,
-                    self.project_switcher.target,
-                );
+                self.project_switcher.ordered_project_ids = if target.is_new_task_picker() {
+                    self.project_switcher.recent_project_ids.clone()
+                } else {
+                    picker_ids(&self.project_switcher.recent_project_ids, target)
+                };
                 self.project_switcher.highlighted_project_id = self
                     .project_switcher
                     .recent_project_ids
@@ -423,10 +449,25 @@ impl Waku {
             self.advance_project_switcher(reverse, window, cx);
             return;
         }
-        // ⌘⇧N never opens the switcher — the chord is "New task in…" and
-        // only ever reverse-cycles the overlay ⌘N already raised.
         if reverse {
-            cx.propagate();
+            if self.state.shortcut_selects_no_project
+                && self.settings_page.is_none()
+                && !self.big_picture.is_open()
+                && !self.command_palette.is_open()
+                && self.main_screen(self.live_deliverable_page().is_some())
+                    == render::MainScreen::Session
+                && self.boss_chat_key().is_none()
+                && self.selected_session().is_some_and(|session| {
+                    !session.has_started()
+                        && !session.is_busy()
+                        && !session.is_side_chat()
+                        && !self.session_is_boss_managed(session)
+                })
+            {
+                self.create_projectless_session_from_composer(cx);
+            } else {
+                cx.propagate();
+            }
             return;
         }
         // Over Big Picture the ⌘N chord's "which project" job belongs to the
@@ -455,8 +496,7 @@ impl Waku {
         }
         // ⌘N lands wherever the user worked most recently: a boss chat
         // messaged since the last New Task start wins over the page. On
-        // the boss chat itself the chord asks "which project" — the
-        // picker's commit lands on the New Task page.
+        // the Boss chat itself the chord opens the project switcher.
         if self.boss_chat_key().is_some() && self.session_surface_active() {
             if self.open_boss_chat_project_switcher(window, cx) {
                 return;
@@ -527,8 +567,8 @@ impl Waku {
     /// switcher answers "which project" for the draft on screen. On any
     /// other surface (a page, a full-width terminal, Settings) the open
     /// fails and the chord falls through to New Session, which navigates
-    /// to the New Task page. The draft's own project pins the head of the
-    /// list; the first press opens search, and another press starts cycling.
+    /// to the New Task page. The first press opens search, and another
+    /// press starts cycling recent projects.
     fn open_project_switcher(
         &mut self,
         reverse: bool,
@@ -538,15 +578,14 @@ impl Waku {
         if !self.session_surface_active() {
             return false;
         }
-        let Some(current_project) = self
+        if !self
             .selected_session()
-            .filter(|session| !session.has_started() && !session.is_busy())
-            .map(|session| session.project_id)
-        else {
+            .is_some_and(|session| !session.has_started() && !session.is_busy())
+        {
             return false;
-        };
+        }
         let opened = self.open_switcher(
-            Some(current_project),
+            None,
             self.state.selected_session,
             ProjectSwitcherTarget::Draft,
             false,
@@ -560,31 +599,39 @@ impl Waku {
         opened
     }
 
-    /// ⌘N over the boss chat: the same searching switcher the New Task
-    /// page raises, headed by the boss's own row. Its project picks land
-    /// on the New Task page; its boss pick stays on the chat.
+    /// ⌘N over the Boss chat opens project context or the New Task picker,
+    /// depending on the shortcut setting.
     fn open_boss_chat_project_switcher(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(key) = self.boss_chat_key() else {
+        if self.boss_chat_key().is_none() {
             return false;
+        }
+        let target = if self.state.boss_project_context_shortcut {
+            ProjectSwitcherTarget::BossProjectContext
+        } else {
+            ProjectSwitcherTarget::BossChat
         };
-        let current = self.boss_ui.states.get(&key).map(|state| state.identity.id);
-        if !self.open_switcher(
-            current,
+        if self.open_switcher(
+            None,
             self.state.selected_session,
-            ProjectSwitcherTarget::BossChat,
+            target,
             false,
             false,
             window,
             cx,
         ) {
-            return false;
+            self.begin_project_switcher_search(window, cx);
+            return true;
         }
-        self.begin_project_switcher_search(window, cx);
-        true
+        if target == ProjectSwitcherTarget::BossProjectContext {
+            self.show_toast(tr!("boss.project_context_no_projects"));
+            cx.notify();
+            return true;
+        }
+        false
     }
 
     /// ⌘T over the boss chat: the switcher asks which project the new
@@ -611,6 +658,34 @@ impl Waku {
         opened
     }
 
+    pub(super) fn toggle_file_finder_project_switcher(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project_switcher.is_open() {
+            let was_file_finder = self.project_switcher.target == ProjectSwitcherTarget::FileFinder;
+            self.cancel_project_switcher(window, cx);
+            if was_file_finder {
+                return;
+            }
+        }
+        if self.open_switcher(
+            None,
+            self.state.selected_session,
+            ProjectSwitcherTarget::FileFinder,
+            true,
+            false,
+            window,
+            cx,
+        ) {
+            self.begin_project_switcher_search(window, cx);
+        } else {
+            self.show_toast(tr!("file_finder.no_projects"));
+            cx.notify();
+        }
+    }
+
     /// The first ⌘N opens the switcher searching — a focused field over the
     /// recency list — which the boss chat and the New Task page share.
     /// ⌘T's terminal pick reuses the same searching overlay.
@@ -623,7 +698,7 @@ impl Waku {
             .copied()
             .filter(|id| !is_picker_action_id(*id))
             .collect();
-        let terminal_target = self.project_switcher.target == ProjectSwitcherTarget::Terminal;
+        let target = self.project_switcher.target;
         let search = self
             .project_switcher
             .search
@@ -644,10 +719,13 @@ impl Waku {
             })
             .clone();
         search.update(cx, |input, cx| {
-            let label = if terminal_target {
-                tr!("project_switcher.terminal_placeholder")
-            } else {
-                tr!("command_palette.new_task_in_placeholder")
+            let label = match target {
+                ProjectSwitcherTarget::BossProjectContext => {
+                    tr!("boss.project_context_picker_placeholder")
+                }
+                ProjectSwitcherTarget::Terminal => tr!("project_switcher.terminal_placeholder"),
+                ProjectSwitcherTarget::FileFinder => tr!("file_finder.project_placeholder"),
+                _ => tr!("command_palette.new_task_in_placeholder"),
             };
             input.set_placeholder(label.clone(), cx);
             input.set_accessibility_label(label, cx);
@@ -657,22 +735,25 @@ impl Waku {
     }
 
     /// ⌘N over Big Picture: the same overlay, answering "which project" for
-    /// the standing new-task draft — the pick the untargeted composer
-    /// submits into — headed by the draft's current destination.
+    /// the standing new-task draft that the untargeted composer submits into.
     fn open_big_picture_project_switcher(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.open_switcher(
-            self.big_picture.new_task_project,
+        let opened = self.open_switcher(
+            None,
             None,
             ProjectSwitcherTarget::BigPicture,
             false,
             false,
             window,
             cx,
-        )
+        );
+        if opened {
+            self.begin_project_switcher_search(window, cx);
+        }
+        opened
     }
 
     /// ⌘⇧P's switcher: only while the Projects page is open, headed by the
@@ -706,17 +787,17 @@ impl Waku {
         target: ProjectSwitcherTarget,
         exclude_projectless: bool,
     ) -> Vec<Project> {
-        if target == ProjectSwitcherTarget::Terminal {
+        if matches!(
+            target,
+            ProjectSwitcherTarget::BossProjectContext
+                | ProjectSwitcherTarget::Terminal
+                | ProjectSwitcherTarget::FileFinder
+        ) {
             return self
                 .state
                 .projects
                 .iter()
-                .filter(|project| {
-                    !project.temporary
-                        && !project.is_projectless()
-                        && !project.is_friends()
-                        && !self.boss_ui.projects.contains_key(&project.id)
-                })
+                .filter(|project| self.is_composer_project_reference(project))
                 .cloned()
                 .collect();
         }
@@ -749,13 +830,18 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let recent = self.task_switcher.recent_project_ids(&self.state.sessions);
         let projects = self.project_switcher_pool(target, exclude_projectless);
-        let project_ids = ordered_project_ids(current_project, &recent, &projects);
-        let ordered = picker_ids(&project_ids, target);
-        let Some(highlighted) = initial_picker_highlight(&project_ids, target) else {
-            return false;
+        let project_ids = if target.is_new_task_picker() {
+            recently_used_project_ids(&self.state.recent_projects, &projects)
+        } else {
+            let recent = self.task_switcher.recent_project_ids(&self.state.sessions);
+            ordered_project_ids(current_project, &recent, &projects)
         };
+        let ordered = picker_ids(&project_ids, target);
+        let highlighted = initial_picker_highlight(&project_ids, target);
+        if highlighted.is_none() && (projects.is_empty() || !target.is_new_task_picker()) {
+            return false;
+        }
 
         if self.task_switcher.is_open() {
             self.cancel_task_switcher(window, cx);
@@ -785,7 +871,7 @@ impl Waku {
         self.project_switcher.open = true;
         self.project_switcher.cycling = false;
         self.project_switcher.ordered_project_ids = ordered;
-        self.project_switcher.highlighted_project_id = Some(highlighted);
+        self.project_switcher.highlighted_project_id = highlighted;
         self.project_switcher.original_session_id = original_session_id;
         self.project_switcher.target = target;
         self.project_switcher.reveal_highlight();
@@ -836,6 +922,9 @@ impl Waku {
     }
 
     fn filter_project_switcher(&mut self, query: &str, cx: &mut Context<Self>) {
+        if self.project_switcher.cycling && self.project_switcher.target.is_new_task_picker() {
+            return;
+        }
         let projects = self.project_switcher_pool(self.project_switcher.target, false);
         let project_ids = filtered_project_ids(
             &self.project_switcher.recent_project_ids,
@@ -890,6 +979,52 @@ impl Waku {
         let original = self.project_switcher.original_session_id;
         let target = self.project_switcher.target;
         let previous_focus = self.project_switcher.dismiss();
+        if target == ProjectSwitcherTarget::BossProjectContext {
+            if self.state.boss_project_context_shortcut
+                && self.state.selected_session == original
+                && self.session_surface_active()
+                && self.live_deliverable_page().is_none()
+                && !self.big_picture.is_open()
+                && self.boss_chat_key().is_some()
+                && let Some(project_id) = selected
+                && let Some(project) = self
+                    .state
+                    .projects
+                    .iter()
+                    .find(|project| project.id == project_id)
+                && self.is_composer_project_reference(project)
+            {
+                let surface = composer::ComposerCard::Main;
+                let reference =
+                    self.composer_project_reference(project, project.path.display().to_string());
+                if self.surface_ref_atom_allowed(&surface, reference.kind, &reference.target) {
+                    let marker = self.composer.update(cx, |input, cx| {
+                        let content = input.content(cx);
+                        let end = content.len();
+                        let separator =
+                            if content.ends_with(char::is_whitespace) || content.is_empty() {
+                                ""
+                            } else {
+                                " "
+                            };
+                        input.replace_range(
+                            end..end,
+                            &format!("{separator}{} ", waku_ui::input::INLINE_ATOM_MARKER),
+                            cx,
+                        );
+                        (input.content(cx).len() > end).then_some(end + separator.len())
+                    });
+                    if let Some(marker) = marker {
+                        self.record_ref_atom_for(&surface, reference, marker, cx);
+                    }
+                }
+                window.focus(&self.composer_focus(cx), cx);
+            } else if let Some(previous_focus) = previous_focus {
+                window.focus(&previous_focus, cx);
+            }
+            cx.notify();
+            return;
+        }
         if target == ProjectSwitcherTarget::Draft
             && !pointer_selection
             && self.state.selected_session != original
@@ -967,6 +1102,21 @@ impl Waku {
             }
             if let Some(previous_focus) = previous_focus {
                 window.focus(&previous_focus, cx);
+            }
+            cx.notify();
+            return;
+        }
+        if target == ProjectSwitcherTarget::FileFinder {
+            if let Some(previous_focus) = previous_focus {
+                window.focus(&previous_focus, cx);
+            }
+            if let Some(project_id) = selected
+                && self
+                    .project_switcher_pool(target, true)
+                    .iter()
+                    .any(|project| project.id == project_id)
+            {
+                self.open_file_finder(Some(project_id), window, cx);
             }
             cx.notify();
             return;
@@ -1541,8 +1691,11 @@ mod tests {
             .collect::<Vec<_>>();
         projects[0].name = "Forgotten Orchard".into();
         projects[0].path = PathBuf::from("/home/dev/archived-orchard");
-        let recent = ordered_project_ids(None, &[], &projects);
-        assert!(!recent.contains(&projects[0].id));
+        let alpha = projects[1].id;
+        let beta = projects[2].id;
+        projects[2].starred = true;
+        let recent = recently_used_project_ids(&[alpha, beta, alpha], &projects);
+        assert_eq!(recent, vec![alpha, beta]);
         assert_eq!(filtered_project_ids(&recent, &projects, None, "  "), recent);
         assert_eq!(
             filtered_project_ids(&recent, &projects, None, "FORG ORCH"),

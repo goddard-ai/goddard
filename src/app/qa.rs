@@ -318,6 +318,8 @@ impl Waku {
         cx: &mut Context<Self>,
     ) {
         let id = record.session_id;
+        let project_id = record.project_id;
+        self.qa_pending_projects.insert(project_id);
         let qa = QaWindow {
             record,
             parent: cx.entity().downgrade(),
@@ -342,12 +344,20 @@ impl Waku {
             },
             move |window, cx| Waku::new_window(window, cx, daemon, Some(qa)),
         );
-        match result {
-            Ok(handle) => {
-                self.qa_windows.insert(id, handle);
-            }
-            Err(error) => self.show_toast(format!("{error:#}")),
-        }
+        cx.spawn(async move |this, cx| {
+            let result = result.await;
+            let _ = this.update(cx, |this, cx| {
+                this.qa_pending_projects.remove(&project_id);
+                cx.notify();
+                match result {
+                    Ok(handle) => {
+                        this.qa_windows.insert(id, handle);
+                    }
+                    Err(error) => this.show_toast(format!("{error:#}")),
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn initialize_qa_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -932,7 +942,7 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.sync_browser_webviews(cx);
+        self.sync_browser_webviews(window, cx);
         self.schedule_time_label_wake(cx);
         let theme = Theme::current(cx);
         let qa = self.qa_window.as_ref().expect("QA window renderer");
@@ -1171,14 +1181,14 @@ impl Waku {
                             .child(panel.cached(StyleRefinement::default().size_full())),
                     ),
             )
-            .children(self.render_full_access_dialog(cx))
-            .children(self.render_close_dialog(cx))
-            .children(self.render_daemon_restart_dialog(cx))
+            .children(self.render_full_access_dialog(window, cx))
+            .children(self.render_close_dialog(window, cx))
+            .children(self.render_daemon_restart_dialog(window, cx))
             .children(self.render_image_preview(cx))
             .children(self.render_computer_use_overlay(window, cx))
-            .children(self.render_provider_switch_dialog(cx))
-            .children(self.render_terminal_close_dialog(cx))
-            .children(self.render_active_toast(window, cx));
+            .children(self.render_provider_switch_dialog(window, cx))
+            .children(self.render_terminal_close_dialog(window, cx))
+            .children(self.render_notifications(window, cx));
         self.render_window_frame(content.into_any_element(), window, cx)
     }
 }

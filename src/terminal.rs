@@ -31,7 +31,7 @@ use gpui::{
     FocusHandle, Focusable, FontFallbacks, FontStyle, FontWeight, Global, Hsla, InteractiveElement,
     IntoElement, KeyBinding, KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent,
     MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    Pixels, Point, Render, ScrollDelta, ScrollWheelEvent, SharedString, StrikethroughStyle, Styled,
+    Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, StrikethroughStyle, Styled,
     StyledText, Subscription, Task, TextAlign, TextRun, UnderlineStyle, Window, actions, canvas,
     div, fill, font, point, px, rgb, size,
 };
@@ -134,7 +134,7 @@ pub fn install_copy_on_select(enabled: bool, cx: &mut App) {
 #[inline]
 fn link_modifier_pressed(modifiers: &Modifiers, cx: &App) -> bool {
     match link_modifier(cx) {
-        crate::persistence::TerminalLinkModifier::CmdOrCtrl => modifiers.secondary(),
+        crate::persistence::TerminalLinkModifier::CmdOrCtrl => modifiers.secondary(cx),
         crate::persistence::TerminalLinkModifier::Alt => modifiers.alt,
     }
 }
@@ -142,7 +142,7 @@ fn link_modifier_pressed(modifiers: &Modifiers, cx: &App) -> bool {
 #[inline]
 fn terminal_clipboard_modifier_pressed(modifiers: &Modifiers) -> bool {
     if cfg!(target_os = "macos") {
-        modifiers.secondary() && !modifiers.control && !modifiers.alt
+        modifiers.platform && !modifiers.control && !modifiers.alt
     } else {
         // Preserve Ctrl+C for SIGINT and follow Linux terminal convention.
         modifiers.control && modifiers.shift && !modifiers.alt && !modifiers.platform
@@ -3031,12 +3031,7 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn on_scroll_wheel(
-        &mut self,
-        event: &ScrollWheelEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_scroll_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = &self.session else {
             return;
         };
@@ -3507,7 +3502,7 @@ impl Render for TerminalView {
                 }
             }))
             .on_key_down(cx.listener(Self::on_key_down))
-            .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
+            .on_scroll(cx.listener(Self::on_scroll_wheel))
     }
 }
 
@@ -3770,7 +3765,7 @@ impl MouseButtonCode {
         }
     }
 
-    fn from_scroll(event: &ScrollWheelEvent) -> Self {
+    fn from_scroll(event: &ScrollEvent) -> Self {
         let is_positive = match event.delta {
             ScrollDelta::Pixels(pixels) => pixels.y > px(0.),
             ScrollDelta::Lines(lines) => lines.y > 0.,
@@ -3793,7 +3788,7 @@ impl MouseButtonCode {
 fn scroll_report(
     point: TerminalPoint,
     scroll_lines: i32,
-    event: &ScrollWheelEvent,
+    event: &ScrollEvent,
     mode: TermMode,
 ) -> Option<impl Iterator<Item = Vec<u8>>> {
     if mode.intersects(TermMode::MOUSE_MODE) {
@@ -4753,7 +4748,12 @@ mod tests {
             ..Default::default()
         };
 
-        assert!(control.secondary());
+        assert!(
+            gpui::Keystroke::parse_native("secondary-c")
+                .unwrap()
+                .modifiers
+                == control
+        );
         assert!(!terminal_clipboard_modifier_pressed(&control));
         assert!(terminal_clipboard_modifier_pressed(&control_shift));
     }
@@ -4994,8 +4994,8 @@ mod tests {
         );
     }
 
-    fn scroll_event(lines: f32) -> ScrollWheelEvent {
-        ScrollWheelEvent {
+    fn scroll_event(lines: f32) -> ScrollEvent {
+        ScrollEvent {
             delta: ScrollDelta::Lines(point(0., lines)),
             ..Default::default()
         }

@@ -8,16 +8,20 @@ mod startup_tests;
 #[path = "persistence/remote_tests.rs"]
 mod remote_tests;
 
+mod app_writer;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 
+use app_writer::{AppFileSnapshot, AppFileWriter};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -47,7 +51,7 @@ pub use waku_protocol::persistence::{
     parse_session_message_search, resolve_named_search_project, session_message_match_ranges,
 };
 
-/// A globally ranked snapshot as independent transcript-search hosts reply.
+/// A globally ranked snapshot as independent transcript-search requests reply.
 #[derive(Clone, Debug)]
 pub struct SessionMessageSearchProgress {
     pub matches: Vec<SessionMessageMatch>,
@@ -413,10 +417,9 @@ pub enum VoiceBriefingTtsModel {
     FishAudioS1,
     FishAudioS2Pro,
     FishAudioS21ProFree,
-    /// piper-rs: a local ONNX voice model, synthesized offline — the gateway
-    /// still writes the transcript, but no speech call or voice leaves the
-    /// machine.
-    Piper,
+    /// On-device English speech.
+    #[serde(alias = "piper")]
+    Phonon,
     Custom,
 }
 
@@ -431,7 +434,7 @@ impl VoiceBriefingTtsModel {
         Self::FishAudioS1,
         Self::FishAudioS2Pro,
         Self::FishAudioS21ProFree,
-        Self::Piper,
+        Self::Phonon,
         Self::Custom,
     ];
 
@@ -448,7 +451,7 @@ impl VoiceBriefingTtsModel {
             Self::FishAudioS1 => Some("fish-audio/s1"),
             Self::FishAudioS2Pro => Some("fish-audio/s2-pro"),
             Self::FishAudioS21ProFree => Some("fish-audio/s2.1-pro-free"),
-            Self::Piper | Self::Custom => None,
+            Self::Phonon | Self::Custom => None,
         }
     }
 
@@ -479,7 +482,7 @@ impl VoiceBriefingTtsModel {
         provider: waku_protocol::inference::InferenceProvider,
     ) -> impl Iterator<Item = Self> {
         Self::ALL.into_iter().filter(move |model| {
-            model.is_custom() || model.is_piper() || model.model_id_for(provider).is_some()
+            model.is_custom() || model.is_local() || model.model_id_for(provider).is_some()
         })
     }
 
@@ -495,7 +498,7 @@ impl VoiceBriefingTtsModel {
             Self::FishAudioS1 => "Fish Audio S1",
             Self::FishAudioS2Pro => "Fish Audio S2 Pro",
             Self::FishAudioS21ProFree => "Fish Audio S2.1 Pro Free",
-            Self::Piper => "Piper (local)",
+            Self::Phonon => "Phonon (local)",
             Self::Custom => "Custom model",
         }
     }
@@ -504,8 +507,8 @@ impl VoiceBriefingTtsModel {
         matches!(self, Self::Custom)
     }
 
-    pub fn is_piper(self) -> bool {
-        matches!(self, Self::Piper)
+    pub fn is_local(self) -> bool {
+        matches!(self, Self::Phonon)
     }
 }
 
@@ -544,6 +547,10 @@ fn default_notification_enabled() -> bool {
     true
 }
 
+fn default_composer_paste_submit_word() -> String {
+    "bo".to_owned()
+}
+
 fn default_dictation_enabled() -> bool {
     true
 }
@@ -552,13 +559,6 @@ fn default_dictation_enabled() -> bool {
 /// ~45-second summary; the settings field accepts any chat slug.
 pub fn default_voice_briefing_summary_model() -> String {
     "google/gemini-3-flash".to_owned()
-}
-
-/// The default Piper voice — an id from the rhasspy/piper-voices dataset,
-/// downloaded on demand. Lessac is Piper's reference voice; the catalog
-/// only offers US English voices at the high quality tier.
-pub fn default_voice_briefing_piper_voice() -> String {
-    "en_US-lessac-high".to_owned()
 }
 
 fn default_voice_briefing_eager() -> bool {
@@ -1111,6 +1111,7 @@ pub enum PersistedNavigationLocation {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PersistedSidebarGroup {
+    Landed,
     Pinned,
     Terminals,
     Dormant,
@@ -1147,6 +1148,8 @@ pub struct PersistedTranscriptScrollPosition {
     pub offset_in_item: f32,
     #[serde(default)]
     pub tail_while_busy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_id: Option<Uuid>,
 }
 
 /// A right-panel tab that can be reopened without runtime objects. Browser
@@ -1375,10 +1378,61 @@ impl GitHubFeatures {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskReadDelay {
+    #[default]
+    Immediately,
+    Short,
+    TwoSeconds,
+    Long,
+    EightSeconds,
+    FifteenSeconds,
+}
+
+impl TaskReadDelay {
+    pub fn duration(self) -> Duration {
+        match self {
+            Self::Immediately => Duration::ZERO,
+            Self::Short => Duration::from_millis(1500),
+            Self::TwoSeconds => Duration::from_secs(2),
+            Self::Long => Duration::from_secs(3),
+            Self::EightSeconds => Duration::from_secs(8),
+            Self::FifteenSeconds => Duration::from_secs(15),
+        }
+    }
+}
+
+fn deserialize_task_read_delay<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<TaskReadDelay, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum SavedDelay {
+        Choice(TaskReadDelay),
+        Seconds(u32),
+    }
+
+    Ok(match SavedDelay::deserialize(deserializer)? {
+        SavedDelay::Choice(choice) => choice,
+        SavedDelay::Seconds(2) => TaskReadDelay::TwoSeconds,
+        SavedDelay::Seconds(4) => TaskReadDelay::Long,
+        SavedDelay::Seconds(8) => TaskReadDelay::EightSeconds,
+        SavedDelay::Seconds(15) => TaskReadDelay::FifteenSeconds,
+        SavedDelay::Seconds(_) => TaskReadDelay::Immediately,
+    })
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AppSettings {
     pub analytics_enabled: bool,
+    #[serde(
+        default,
+        alias = "task_read_delay_seconds",
+        deserialize_with = "deserialize_task_read_delay"
+    )]
+    pub task_read_delay: TaskReadDelay,
     pub favorite_models: Vec<FavoriteModel>,
     /// Auto routing occupies this slot in the combined favorite order.
     #[serde(default)]
@@ -1482,6 +1536,7 @@ pub struct AppSettings {
     /// macOS-only: move back and forward between tasks with a three-finger
     /// horizontal trackpad swipe.
     pub three_finger_swipe_navigation: bool,
+    pub shortcut_selects_no_project: bool,
     /// Tag the sidebar's first tasks with their ⌘n chords while the shortcut
     /// modifier is held. The chords keep working with the tags off.
     pub sidebar_shortcut_tags: bool,
@@ -1491,9 +1546,20 @@ pub struct AppSettings {
     /// Show purpose and queue headers for Boss employees in the sidebar.
     #[serde(default = "default_enabled")]
     pub sidebar_employee_groups: bool,
+    /// Open employee chats in the owning Boss chat’s right panel.
+    #[serde(default = "default_enabled")]
+    pub employee_chats_in_boss_panel: bool,
+    /// Attach a project reference to the Boss draft with the New Task shortcut.
+    #[serde(default)]
+    pub boss_project_context_shortcut: bool,
     /// Swap the composer's Enter chords: Enter steers into the running turn
     /// and ⌘⏎ submits the draft instead of the other way around.
     pub composer_enter_steers: bool,
+    /// Enable sending and navigating when a paste ends with the configured word.
+    #[serde(default)]
+    pub composer_paste_submit_enabled: bool,
+    #[serde(default = "default_composer_paste_submit_word")]
+    pub composer_paste_submit_word: String,
     /// Sending a prompt leaves a scrolled-up transcript where the reader left
     /// it instead of jumping to the new message.
     pub transcript_keep_scroll_on_send: bool,
@@ -1514,6 +1580,11 @@ pub struct AppSettings {
     /// Local hour at which Today and Yesterday roll over in the sidebar (0–6).
     #[serde(default = "default_sidebar_day_start_hour")]
     pub sidebar_day_start_hour: u32,
+    /// Group parent tasks with the tasks they spawn in the sidebar.
+    #[serde(default)]
+    pub sidebar_group_related_tasks: bool,
+    #[serde(default)]
+    pub sidebar_show_landed: bool,
     /// ⌘-click (Ctrl-click on Linux and Windows) keeps opening links and
     /// file paths in the integrated terminal even while the running program
     /// reports mouse input. Off forwards those clicks to the program
@@ -1690,7 +1761,7 @@ pub struct AppSettings {
     /// built-in default while the user is editing it.
     #[serde(default, skip_serializing_if = "waku_protocol::model::is_false")]
     pub voice_briefing_summary_custom: bool,
-    /// Which gateway speech model voices the transcript.
+    /// Which speech model voices the transcript.
     pub voice_briefing_tts_model: VoiceBriefingTtsModel,
     /// Gateway model ID used when the TTS selector is set to Custom.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1699,14 +1770,9 @@ pub struct AppSettings {
     /// Missing entries retain the model's default voice.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub voice_briefing_tts_voices: BTreeMap<String, String>,
-    /// Piper voice id used when the TTS selector is set to Piper — a
-    /// `rhasspy/piper-voices` model name like `en_US-lessac-medium`,
-    /// downloaded into the voices directory on first use.
-    #[serde(default = "default_voice_briefing_piper_voice")]
-    pub voice_briefing_piper_voice: String,
-    /// Speaker index within a multi-speaker Piper model; ignored by single-speaker models.
-    #[serde(default)]
-    pub voice_briefing_piper_speaker: u32,
+    /// Voice ID for the local Phonon model. An empty ID selects its default voice.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub voice_briefing_phonon_voice: String,
     /// Full system instructions used by the transcript writer.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub voice_briefing_summary_instructions: String,
@@ -1745,6 +1811,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             analytics_enabled: default_analytics_enabled(),
+            task_read_delay: TaskReadDelay::default(),
             favorite_models: Vec::new(),
             auto_favorite_position: None,
             auto_favorite_eligible: false,
@@ -1776,10 +1843,15 @@ impl Default for AppSettings {
             border_intensity: DEFAULT_BORDER_INTENSITY,
             high_contrast: false,
             three_finger_swipe_navigation: false,
+            shortcut_selects_no_project: false,
             sidebar_shortcut_tags: true,
             sidebar_composer_drafts: false,
             sidebar_employee_groups: true,
+            employee_chats_in_boss_panel: true,
+            boss_project_context_shortcut: false,
             composer_enter_steers: false,
+            composer_paste_submit_enabled: false,
+            composer_paste_submit_word: default_composer_paste_submit_word(),
             transcript_keep_scroll_on_send: false,
             transcript_compact_on_send: false,
             composer_dictation_enabled: default_dictation_enabled(),
@@ -1787,6 +1859,8 @@ impl Default for AppSettings {
             sidebar_draft_preview_color: SidebarDraftPreviewColor::default(),
             dormant_after_days: default_dormant_after_days(),
             sidebar_day_start_hour: DEFAULT_SIDEBAR_DAY_START_HOUR,
+            sidebar_group_related_tasks: false,
+            sidebar_show_landed: false,
             terminal_open_links_in_mouse_mode: true,
             terminal_link_modifier: TerminalLinkModifier::default(),
             terminal_copy_on_select: true,
@@ -1841,8 +1915,7 @@ impl Default for AppSettings {
             voice_briefing_tts_model: VoiceBriefingTtsModel::default(),
             voice_briefing_tts_custom_model: String::new(),
             voice_briefing_tts_voices: BTreeMap::new(),
-            voice_briefing_piper_voice: default_voice_briefing_piper_voice(),
-            voice_briefing_piper_speaker: 0,
+            voice_briefing_phonon_voice: String::new(),
             voice_briefing_summary_instructions: String::new(),
             voice_briefing_summary_instructions_full_prompt: false,
             voice_briefing_autoplay: false,
@@ -1959,14 +2032,24 @@ pub struct QaSessionRecord {
     pub config: waku_protocol::workspace::QaConfig,
 }
 
-/// A compact, client-local frequency counter for explicit new-task project picks.
+/// A client-local frequency counter whose score decays with time.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
-pub struct NewTaskProjectUse {
+pub struct PickerUse {
     score: f64,
     updated_at: u64,
 }
 
-impl NewTaskProjectUse {
+impl PickerUse {
+    pub fn record(&mut self, now: u64) {
+        self.score = self.score_at(now) + 1.0;
+        self.updated_at = now.max(self.updated_at);
+    }
+
+    pub fn rank_key(&self, now: u64) -> std::cmp::Reverse<u64> {
+        // Nonnegative finite floats sort in the same order as their bits.
+        std::cmp::Reverse(self.score_at(now).max(0.0).to_bits())
+    }
+
     fn score_at(&self, now: u64) -> f64 {
         const HALF_LIFE_SECONDS: f64 = 30.0 * 24.0 * 60.0 * 60.0;
         if !self.score.is_finite() || self.score < 0.0 {
@@ -1998,11 +2081,19 @@ struct AppState {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     recent_sessions: Vec<Uuid>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recent_projects: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     recent_project_scripts: Vec<RecentProjectScript>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     mention_uses: HashMap<Uuid, HashMap<String, u64>>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    new_task_project_uses: HashMap<Uuid, NewTaskProjectUse>,
+    new_task_project_uses: HashMap<Uuid, PickerUse>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    sync_branch_uses: HashMap<String, HashMap<String, PickerUse>>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    sync_branch_project_uses: HashMap<Uuid, PickerUse>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    slash_command_uses: HashMap<String, PickerUse>,
     /// Replies the voice briefing already played, so a restart does not
     /// re-speak them. Bounded by the runtime cap; dead ids are inert.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2027,6 +2118,10 @@ struct AppState {
     /// not an added security or privacy boundary.
     #[serde(default, skip_serializing_if = "waku_protocol::model::is_false")]
     incognito_disclosure_acknowledged: bool,
+    #[serde(default)]
+    boss_intro_dismissed: bool,
+    #[serde(default)]
+    counsel_intro_dismissed: bool,
     /// The environment the last session ran in, seeded into the next draft.
     #[serde(default, skip_serializing_if = "SessionEnvironment::is_local")]
     last_environment: SessionEnvironment,
@@ -2192,6 +2287,12 @@ pub struct PersistedState {
     pub analytics_id: Uuid,
     #[serde(default = "default_analytics_enabled")]
     pub analytics_enabled: bool,
+    #[serde(
+        default,
+        alias = "task_read_delay_seconds",
+        deserialize_with = "deserialize_task_read_delay"
+    )]
+    pub task_read_delay: TaskReadDelay,
     pub projects: Vec<Project>,
     pub sessions: Vec<AgentSession>,
     pub selected_project: Option<Uuid>,
@@ -2206,6 +2307,9 @@ pub struct PersistedState {
     /// like the selection, not task state.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_sessions: Vec<Uuid>,
+    /// Projects the user last opened a task in or sent a prompt to, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_projects: Vec<Uuid>,
     /// Project scripts run from the command palette, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_project_scripts: Vec<RecentProjectScript>,
@@ -2216,7 +2320,15 @@ pub struct PersistedState {
     pub mention_uses_revision: u64,
     /// Explicit new-task picker choices, with a 30-day frequency half-life.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub new_task_project_uses: HashMap<Uuid, NewTaskProjectUse>,
+    pub new_task_project_uses: HashMap<Uuid, PickerUse>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub sync_branch_uses: HashMap<String, HashMap<String, PickerUse>>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub sync_branch_project_uses: HashMap<Uuid, PickerUse>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub slash_command_uses: HashMap<String, PickerUse>,
+    #[serde(skip)]
+    pub slash_command_uses_revision: u64,
     /// Replies the voice briefing already played, so a restart does not
     /// re-speak them. Bounded by the runtime cap; dead ids are inert.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2240,6 +2352,8 @@ pub struct PersistedState {
     /// not an added security or privacy boundary.
     #[serde(default, skip_serializing_if = "waku_protocol::model::is_false")]
     pub incognito_disclosure_acknowledged: bool,
+    pub boss_intro_dismissed: bool,
+    pub counsel_intro_dismissed: bool,
     /// The environment the last session ran in, seeded into the next draft.
     /// Read through [`Self::last_environment`], which folds in the legacy
     /// `last_sandboxed` flag.
@@ -2384,6 +2498,8 @@ pub struct PersistedState {
     /// three-finger horizontal trackpad swipe.
     #[serde(default)]
     pub three_finger_swipe_navigation: bool,
+    #[serde(default)]
+    pub shortcut_selects_no_project: bool,
     /// Whether holding the shortcut modifier tags the sidebar's first tasks
     /// with their ⌘n chords. The chords keep working with the tags off.
     #[serde(default = "default_sidebar_shortcut_tags")]
@@ -2395,10 +2511,21 @@ pub struct PersistedState {
     /// Show purpose and queue headers for Boss employees in the sidebar.
     #[serde(default = "default_enabled")]
     pub sidebar_employee_groups: bool,
+    /// Open employee chats in the owning Boss chat’s right panel.
+    #[serde(default = "default_enabled")]
+    pub employee_chats_in_boss_panel: bool,
+    /// Attach a project reference to the Boss draft with the New Task shortcut.
+    #[serde(default)]
+    pub boss_project_context_shortcut: bool,
     /// Whether the composer's Enter chords are swapped: Enter steers into
     /// the running turn and ⌘⏎ submits the draft.
     #[serde(default)]
     pub composer_enter_steers: bool,
+    /// Enable sending and navigating when a paste ends with the configured word.
+    #[serde(default)]
+    pub composer_paste_submit_enabled: bool,
+    #[serde(default = "default_composer_paste_submit_word")]
+    pub composer_paste_submit_word: String,
     /// Whether sending a prompt leaves a scrolled-up transcript where the
     /// reader left it instead of jumping to the new message.
     #[serde(default)]
@@ -2422,6 +2549,10 @@ pub struct PersistedState {
     /// Local hour at which Today and Yesterday roll over in the sidebar (0–6).
     #[serde(default = "default_sidebar_day_start_hour")]
     pub sidebar_day_start_hour: u32,
+    #[serde(default)]
+    pub sidebar_group_related_tasks: bool,
+    #[serde(default)]
+    pub sidebar_show_landed: bool,
     /// ⌘-click (Ctrl-click on Linux and Windows) keeps opening links and
     /// file paths in the integrated terminal even while the running program
     /// reports mouse input.
@@ -2585,12 +2716,8 @@ pub struct PersistedState {
     /// Missing entries retain the model's default voice.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub voice_briefing_tts_voices: BTreeMap<String, String>,
-    /// Piper voice id for the local engine — see the AppSettings twin.
-    #[serde(default = "default_voice_briefing_piper_voice")]
-    pub voice_briefing_piper_voice: String,
-    /// Speaker index within a multi-speaker Piper model; ignored by single-speaker models.
-    #[serde(default)]
-    pub voice_briefing_piper_speaker: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub voice_briefing_phonon_voice: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub voice_briefing_summary_instructions: String,
     #[serde(default, skip_serializing_if = "waku_protocol::model::is_false")]
@@ -2813,6 +2940,9 @@ pub struct PersistedState {
     /// and preview surfaces.
     #[serde(default = "default_experiment_enabled")]
     pub wireframes_experiment_enabled: bool,
+    /// Daemon-owned. Enabling this only changes new, compatible launches.
+    #[serde(default)]
+    pub stable_runtime_experiment_enabled: bool,
     /// Connected integrations. Daemon-owned; mirrored in memory so a client
     /// `UpdateSettings` round-trips them instead of wiping the list. Writes
     /// go through the integration commands.
@@ -2941,16 +3071,22 @@ impl PersistedState {
             version: STATE_VERSION,
             analytics_id: Uuid::new_v4(),
             analytics_enabled: true,
+            task_read_delay: TaskReadDelay::default(),
             projects: Vec::new(),
             sessions: Vec::new(),
             selected_project: None,
             selected_session: None,
             unseen_completions: HashMap::new(),
             recent_sessions: Vec::new(),
+            recent_projects: Vec::new(),
             recent_project_scripts: Vec::new(),
             mention_uses: HashMap::new(),
             mention_uses_revision: 0,
             new_task_project_uses: HashMap::new(),
+            sync_branch_uses: HashMap::new(),
+            sync_branch_project_uses: HashMap::new(),
+            slash_command_uses: HashMap::new(),
+            slash_command_uses_revision: 0,
             briefed_messages: Vec::new(),
             last_provider: ProviderKind::Codex,
             last_auto_route: false,
@@ -2958,6 +3094,8 @@ impl PersistedState {
             project_runtime_modes: HashMap::new(),
             full_access_acknowledged: false,
             incognito_disclosure_acknowledged: false,
+            boss_intro_dismissed: false,
+            counsel_intro_dismissed: false,
             last_environment: SessionEnvironment::Local,
             last_sandboxed: false,
             last_model: None,
@@ -2999,10 +3137,15 @@ impl PersistedState {
             border_intensity: DEFAULT_BORDER_INTENSITY,
             high_contrast: false,
             three_finger_swipe_navigation: false,
+            shortcut_selects_no_project: false,
             sidebar_shortcut_tags: true,
             sidebar_composer_drafts: false,
             sidebar_employee_groups: true,
+            employee_chats_in_boss_panel: true,
+            boss_project_context_shortcut: false,
             composer_enter_steers: false,
+            composer_paste_submit_enabled: false,
+            composer_paste_submit_word: default_composer_paste_submit_word(),
             transcript_keep_scroll_on_send: false,
             transcript_compact_on_send: false,
             composer_dictation_enabled: default_dictation_enabled(),
@@ -3010,6 +3153,8 @@ impl PersistedState {
             sidebar_draft_preview_color: SidebarDraftPreviewColor::default(),
             dormant_after_days: default_dormant_after_days(),
             sidebar_day_start_hour: DEFAULT_SIDEBAR_DAY_START_HOUR,
+            sidebar_group_related_tasks: false,
+            sidebar_show_landed: false,
             terminal_open_links_in_mouse_mode: true,
             terminal_link_modifier: TerminalLinkModifier::default(),
             terminal_copy_on_select: true,
@@ -3064,8 +3209,7 @@ impl PersistedState {
             voice_briefing_tts_model: VoiceBriefingTtsModel::default(),
             voice_briefing_tts_custom_model: String::new(),
             voice_briefing_tts_voices: BTreeMap::new(),
-            voice_briefing_piper_voice: default_voice_briefing_piper_voice(),
-            voice_briefing_piper_speaker: 0,
+            voice_briefing_phonon_voice: String::new(),
             voice_briefing_summary_instructions: String::new(),
             voice_briefing_summary_instructions_full_prompt: false,
             voice_briefing_autoplay: false,
@@ -3138,6 +3282,7 @@ impl PersistedState {
             sandbox_experiment_enabled: default_experiment_enabled(),
             sandbox_default_enabled: false,
             wireframes_experiment_enabled: default_experiment_enabled(),
+            stable_runtime_experiment_enabled: false,
             runtime_idle_timeout_secs: None,
             agent_memory_limit_mb: None,
             daemon_settings_extra: BTreeMap::new(),
@@ -3288,7 +3433,7 @@ impl PersistedState {
         true
     }
 
-    /// Records the workspace mode chosen for a draft in `project_id`; the
+    /// Records the workspace mode used to start a task in `project_id`; the
     /// project's next fresh task reopens with it. A materialized `Worktree`
     /// is the result of a choice, not a choice, so it is never stored. A
     /// picked base branch lands in `project_worktree_bases`, where choosing
@@ -3427,8 +3572,7 @@ impl PersistedState {
 
     pub fn record_new_task_project_pick(&mut self, project_id: Uuid, now: u64) {
         let usage = self.new_task_project_uses.entry(project_id).or_default();
-        usage.score = usage.score_at(now) + 1.0;
-        usage.updated_at = now.max(usage.updated_at);
+        usage.record(now);
     }
 
     pub fn new_task_project_score(&self, project_id: Uuid, now: u64) -> f64 {
@@ -3447,6 +3591,18 @@ impl PersistedState {
             .or_default();
         *count = count.saturating_add(1);
         self.mention_uses_revision = self.mention_uses_revision.wrapping_add(1);
+    }
+
+    pub fn record_project_access(&mut self, project_id: Uuid) {
+        if self
+            .projects
+            .iter()
+            .any(|project| project.id == project_id && project.is_projectless())
+        {
+            return;
+        }
+        self.recent_projects.retain(|id| *id != project_id);
+        self.recent_projects.insert(0, project_id);
     }
 
     /// Records a script run, moving its project-scoped key to the front.
@@ -3520,6 +3676,7 @@ impl PersistedState {
             sandbox_experiment_enabled: self.sandbox_experiment_enabled,
             sandbox_default_enabled: self.sandbox_default_enabled,
             wireframes_experiment_enabled: self.wireframes_experiment_enabled,
+            stable_runtime_experiment_enabled: self.stable_runtime_experiment_enabled,
             runtime_idle_timeout_secs: self.runtime_idle_timeout_secs,
             agent_memory_limit_mb: self.agent_memory_limit_mb,
             extra: self.daemon_settings_extra.clone(),
@@ -3561,6 +3718,7 @@ impl PersistedState {
         self.sandbox_experiment_enabled = settings.sandbox_experiment_enabled;
         self.sandbox_default_enabled = settings.sandbox_default_enabled;
         self.wireframes_experiment_enabled = settings.wireframes_experiment_enabled;
+        self.stable_runtime_experiment_enabled = settings.stable_runtime_experiment_enabled;
         self.runtime_idle_timeout_secs = settings.runtime_idle_timeout_secs;
         self.agent_memory_limit_mb = settings.agent_memory_limit_mb;
         self.daemon_settings_extra = settings.extra;
@@ -3569,6 +3727,7 @@ impl PersistedState {
     fn app_settings(&self) -> AppSettings {
         AppSettings {
             analytics_enabled: self.analytics_enabled,
+            task_read_delay: self.task_read_delay,
             favorite_models: self.favorite_models.clone(),
             auto_favorite_position: self.auto_favorite_position,
             auto_favorite_eligible: self.auto_favorite_eligible,
@@ -3600,10 +3759,15 @@ impl PersistedState {
             border_intensity: self.border_intensity,
             high_contrast: self.high_contrast,
             three_finger_swipe_navigation: self.three_finger_swipe_navigation,
+            shortcut_selects_no_project: self.shortcut_selects_no_project,
             sidebar_shortcut_tags: self.sidebar_shortcut_tags,
             sidebar_composer_drafts: self.sidebar_composer_drafts,
             sidebar_employee_groups: self.sidebar_employee_groups,
+            employee_chats_in_boss_panel: self.employee_chats_in_boss_panel,
+            boss_project_context_shortcut: self.boss_project_context_shortcut,
             composer_enter_steers: self.composer_enter_steers,
+            composer_paste_submit_enabled: self.composer_paste_submit_enabled,
+            composer_paste_submit_word: self.composer_paste_submit_word.clone(),
             transcript_keep_scroll_on_send: self.transcript_keep_scroll_on_send,
             transcript_compact_on_send: self.transcript_compact_on_send,
             composer_dictation_enabled: self.composer_dictation_enabled,
@@ -3611,6 +3775,8 @@ impl PersistedState {
             sidebar_draft_preview_color: self.sidebar_draft_preview_color,
             dormant_after_days: self.dormant_after_days,
             sidebar_day_start_hour: self.sidebar_day_start_hour.min(6),
+            sidebar_group_related_tasks: self.sidebar_group_related_tasks,
+            sidebar_show_landed: self.sidebar_show_landed,
             terminal_open_links_in_mouse_mode: self.terminal_open_links_in_mouse_mode,
             terminal_link_modifier: self.terminal_link_modifier,
             terminal_copy_on_select: self.terminal_copy_on_select,
@@ -3668,8 +3834,7 @@ impl PersistedState {
             voice_briefing_tts_model: self.voice_briefing_tts_model,
             voice_briefing_tts_custom_model: self.voice_briefing_tts_custom_model.clone(),
             voice_briefing_tts_voices: self.voice_briefing_tts_voices.clone(),
-            voice_briefing_piper_voice: self.voice_briefing_piper_voice.clone(),
-            voice_briefing_piper_speaker: self.voice_briefing_piper_speaker,
+            voice_briefing_phonon_voice: self.voice_briefing_phonon_voice.clone(),
             voice_briefing_summary_instructions: self.voice_briefing_summary_instructions.clone(),
             voice_briefing_summary_instructions_full_prompt: self
                 .voice_briefing_summary_instructions_full_prompt,
@@ -3694,9 +3859,13 @@ impl PersistedState {
             selected_session: self.persistable_selected_session(),
             unseen_completions: self.unseen_completions.clone(),
             recent_sessions: self.recent_sessions.clone(),
+            recent_projects: self.recent_projects.clone(),
             recent_project_scripts: self.recent_project_scripts.clone(),
             mention_uses: self.mention_uses.clone(),
             new_task_project_uses: self.new_task_project_uses.clone(),
+            sync_branch_uses: self.sync_branch_uses.clone(),
+            sync_branch_project_uses: self.sync_branch_project_uses.clone(),
+            slash_command_uses: self.slash_command_uses.clone(),
             briefed_messages: self.briefed_messages.clone(),
             last_provider: self.last_provider,
             last_auto_route: self.last_auto_route,
@@ -3704,6 +3873,8 @@ impl PersistedState {
             project_runtime_modes: self.project_runtime_modes.clone(),
             full_access_acknowledged: self.full_access_acknowledged,
             incognito_disclosure_acknowledged: self.incognito_disclosure_acknowledged,
+            boss_intro_dismissed: self.boss_intro_dismissed,
+            counsel_intro_dismissed: self.counsel_intro_dismissed,
             last_environment: self.last_environment(),
             last_sandboxed: false,
             last_model: self.last_model.clone(),
@@ -3764,6 +3935,7 @@ impl PersistedState {
 
     fn apply_app_settings(&mut self, settings: AppSettings) {
         self.analytics_enabled = settings.analytics_enabled;
+        self.task_read_delay = settings.task_read_delay;
         self.favorite_models = settings.favorite_models;
         self.auto_favorite_position = settings.auto_favorite_position;
         self.auto_favorite_eligible = settings.auto_favorite_eligible;
@@ -3801,10 +3973,15 @@ impl PersistedState {
         self.border_intensity = sanitized_border_intensity(settings.border_intensity);
         self.high_contrast = settings.high_contrast;
         self.three_finger_swipe_navigation = settings.three_finger_swipe_navigation;
+        self.shortcut_selects_no_project = settings.shortcut_selects_no_project;
         self.sidebar_shortcut_tags = settings.sidebar_shortcut_tags;
         self.sidebar_composer_drafts = settings.sidebar_composer_drafts;
         self.sidebar_employee_groups = settings.sidebar_employee_groups;
+        self.employee_chats_in_boss_panel = settings.employee_chats_in_boss_panel;
+        self.boss_project_context_shortcut = settings.boss_project_context_shortcut;
         self.composer_enter_steers = settings.composer_enter_steers;
+        self.composer_paste_submit_enabled = settings.composer_paste_submit_enabled;
+        self.composer_paste_submit_word = settings.composer_paste_submit_word;
         self.transcript_keep_scroll_on_send = settings.transcript_keep_scroll_on_send;
         self.transcript_compact_on_send = settings.transcript_compact_on_send;
         self.composer_dictation_enabled = settings.composer_dictation_enabled;
@@ -3812,6 +3989,8 @@ impl PersistedState {
         self.sidebar_draft_preview_color = settings.sidebar_draft_preview_color;
         self.dormant_after_days = settings.dormant_after_days;
         self.sidebar_day_start_hour = settings.sidebar_day_start_hour.min(6);
+        self.sidebar_group_related_tasks = settings.sidebar_group_related_tasks;
+        self.sidebar_show_landed = settings.sidebar_show_landed;
         self.terminal_open_links_in_mouse_mode = settings.terminal_open_links_in_mouse_mode;
         self.terminal_link_modifier = settings.terminal_link_modifier;
         self.terminal_copy_on_select = settings.terminal_copy_on_select;
@@ -3875,8 +4054,7 @@ impl PersistedState {
         self.voice_briefing_tts_model = settings.voice_briefing_tts_model;
         self.voice_briefing_tts_custom_model = settings.voice_briefing_tts_custom_model;
         self.voice_briefing_tts_voices = settings.voice_briefing_tts_voices;
-        self.voice_briefing_piper_voice = settings.voice_briefing_piper_voice;
-        self.voice_briefing_piper_speaker = settings.voice_briefing_piper_speaker;
+        self.voice_briefing_phonon_voice = settings.voice_briefing_phonon_voice;
         self.voice_briefing_summary_instructions = settings.voice_briefing_summary_instructions;
         self.voice_briefing_summary_instructions_full_prompt =
             settings.voice_briefing_summary_instructions_full_prompt;
@@ -3907,10 +4085,15 @@ impl PersistedState {
         self.selected_session = app_state.selected_session;
         self.unseen_completions = app_state.unseen_completions;
         self.recent_sessions = app_state.recent_sessions;
+        self.recent_projects = app_state.recent_projects;
         self.recent_project_scripts = app_state.recent_project_scripts;
         self.mention_uses = app_state.mention_uses;
         self.mention_uses_revision = self.mention_uses_revision.wrapping_add(1);
         self.new_task_project_uses = app_state.new_task_project_uses;
+        self.sync_branch_uses = app_state.sync_branch_uses;
+        self.sync_branch_project_uses = app_state.sync_branch_project_uses;
+        self.slash_command_uses = app_state.slash_command_uses;
+        self.slash_command_uses_revision = self.slash_command_uses_revision.wrapping_add(1);
         self.briefed_messages = app_state.briefed_messages;
         self.last_provider = app_state.last_provider;
         self.last_auto_route = app_state.last_auto_route;
@@ -3918,6 +4101,8 @@ impl PersistedState {
         self.project_runtime_modes = app_state.project_runtime_modes;
         self.full_access_acknowledged = app_state.full_access_acknowledged;
         self.incognito_disclosure_acknowledged = app_state.incognito_disclosure_acknowledged;
+        self.boss_intro_dismissed = app_state.boss_intro_dismissed;
+        self.counsel_intro_dismissed = app_state.counsel_intro_dismissed;
         self.last_environment =
             resolve_last_environment(app_state.last_environment, app_state.last_sandboxed);
         self.last_sandboxed = false;
@@ -4091,6 +4276,23 @@ impl PersistedState {
         // while the app was away would resurrect nothing.
         self.recent_sessions
             .retain(|session_id| live.contains(session_id));
+        if self.recent_projects.is_empty() {
+            let mut seen = HashSet::new();
+            self.recent_projects = self
+                .recent_sessions
+                .iter()
+                .filter_map(|id| self.sessions.iter().find(|session| session.id == *id))
+                .filter(|session| session.has_started() && !session.incognito)
+                .map(|session| session.project_id)
+                .filter(|id| seen.insert(*id))
+                .filter(|id| {
+                    !self
+                        .projects
+                        .iter()
+                        .any(|project| project.id == *id && project.is_projectless())
+                })
+                .collect();
+        }
         self.version = STATE_VERSION;
         normalize_computer_app_grants(&mut self.computer_use_allowed_apps);
         self.backfill_remembered_selection();
@@ -4204,14 +4406,12 @@ pub fn speech_clips_directory() -> PathBuf {
     }
 }
 
-/// Downloaded Piper voice models: `<id>.onnx` plus its `<id>.onnx.json`
-/// config, fetched on demand from the rhasspy/piper-voices dataset when the
-/// local voice engine is selected.
-pub fn piper_voices_directory() -> PathBuf {
+/// Downloaded model assets for local speech.
+pub fn phonon_model_directory() -> PathBuf {
     if uses_development_data_dir() {
-        StateStore::default_path().with_file_name("voices")
+        StateStore::default_path().with_file_name("phonon")
     } else {
-        configuration_directory().join("voices")
+        configuration_directory().join("phonon")
     }
 }
 
@@ -4456,10 +4656,7 @@ pub struct StateStore {
     /// Per-session send baselines for incremental saves. Cursors live only
     /// for this client boot, so a restart always begins with a full save.
     save_cursors: Mutex<HashMap<Uuid, SaveCursor>>,
-    /// Content hashes of the app files as last written — a save runs every
-    /// stream tick and skips the atomic rewrite while they are unchanged.
-    written_app_settings: Mutex<u64>,
-    written_app_state: Mutex<u64>,
+    app_writer: Mutex<Option<AppFileWriter>>,
 }
 
 /// One provider's resumable sessions merged across connected daemons, plus
@@ -4510,8 +4707,7 @@ impl StateStore {
             remote_default_cwd: Mutex::new(None),
             task_state_loaded: AtomicBool::new(false),
             save_cursors: Mutex::new(HashMap::new()),
-            written_app_settings: Mutex::new(0),
-            written_app_state: Mutex::new(0),
+            app_writer: Mutex::new(None),
         }
     }
 
@@ -4584,15 +4780,39 @@ impl StateStore {
         limit: usize,
         scope: SessionMessageSearchScope,
         session_ids: Option<Vec<Uuid>>,
+        on_update: impl FnMut(SessionMessageSearchProgress) + Send + 'static,
+    ) -> impl FnOnce() -> io::Result<Vec<SessionMessageMatch>> + Send + 'static {
+        self.session_message_search_with_priority(
+            query,
+            limit,
+            scope,
+            session_ids,
+            HashSet::new(),
+            on_update,
+        )
+    }
+
+    /// With an allowlist, search preferred tasks in their own batches so the
+    /// per-host result cap cannot discard them before the merge applies priority.
+    pub fn session_message_search_with_priority(
+        &self,
+        query: String,
+        limit: usize,
+        scope: SessionMessageSearchScope,
+        session_ids: Option<Vec<Uuid>>,
+        preferred_session_ids: HashSet<Uuid>,
         mut on_update: impl FnMut(SessionMessageSearchProgress) + Send + 'static,
     ) -> impl FnOnce() -> io::Result<Vec<SessionMessageMatch>> + Send + 'static {
         let daemons = self.daemons.clone();
         move || {
             let mut by_host = session_ids.map(|ids| {
-                let mut grouped: HashMap<DaemonKey, Vec<Uuid>> = HashMap::new();
+                let mut grouped: HashMap<(DaemonKey, bool), Vec<Uuid>> = HashMap::new();
                 for id in ids {
                     grouped
-                        .entry(daemons.session_owner(id))
+                        .entry((
+                            daemons.session_owner(id),
+                            preferred_session_ids.contains(&id),
+                        ))
                         .or_default()
                         .push(id);
                 }
@@ -4600,15 +4820,15 @@ impl StateStore {
             });
             let mut jobs = Vec::new();
             for (key, daemon) in daemons.connected() {
-                let ids = if let Some(grouped) = by_host.as_mut() {
-                    let Some(ids) = grouped.remove(&key) else {
-                        continue;
-                    };
-                    Some(ids)
+                if let Some(grouped) = by_host.as_mut() {
+                    for preferred in [true, false] {
+                        if let Some(ids) = grouped.remove(&(key, preferred)) {
+                            jobs.push((daemon.clone(), Some(ids)));
+                        }
+                    }
                 } else {
-                    None
-                };
-                jobs.push((daemon, ids));
+                    jobs.push((daemon, None));
+                }
             }
             // Cached tasks can belong to a host that is currently disconnected.
             let unavailable = by_host.as_ref().map_or(0, HashMap::len);
@@ -4658,9 +4878,12 @@ impl StateStore {
                     match result {
                         Ok(found) => {
                             progress.matches.extend(found);
-                            progress
-                                .matches
-                                .sort_by(SessionMessageMatch::compare_relevance);
+                            progress.matches.sort_by(|a, b| {
+                                preferred_session_ids
+                                    .contains(&b.session_id)
+                                    .cmp(&preferred_session_ids.contains(&a.session_id))
+                                    .then_with(|| a.compare_relevance(b))
+                            });
                             let mut seen = HashSet::new();
                             progress.matches.retain(|hit| seen.insert(hit.session_id));
                             // Taking the best N after every merge is equivalent to
@@ -4878,6 +5101,12 @@ impl StateStore {
         Ok(())
     }
 
+    /// A targeted receipt can change the daemon's transcript prefix without
+    /// going through the desktop's incremental save.
+    pub fn invalidate_session_save_cursor(&self, session_id: Uuid) {
+        self.save_cursors.lock().remove(&session_id);
+    }
+
     /// Fetch authoritative detail and seed its incremental-save baseline.
     /// A missing row stays missing, so asynchronous navigation cannot turn a
     /// removed task into a new empty, detail-loaded session.
@@ -4927,9 +5156,24 @@ impl StateStore {
     /// or is unreachable keeps its dirty ids queued for the next save while
     /// the rest still commit.
     pub fn save(&self, state: &mut PersistedState) -> io::Result<()> {
+        self.save_with_app_files(state, true)
+    }
+
+    /// Checkpoint the desktop files in the background during routine streaming
+    /// saves. Task updates still go through the existing daemon transport.
+    pub fn save_deferred_app_files(&self, state: &mut PersistedState) -> io::Result<()> {
+        self.save_with_app_files(state, false)
+    }
+
+    fn save_with_app_files(&self, state: &mut PersistedState, wait: bool) -> io::Result<()> {
         state.retire_started_remote_submission_drafts();
-        self.write_app_settings(&state.app_settings())?;
-        self.write_app_state(&state.app_state())?;
+        self.save_app_files(
+            AppFileSnapshot {
+                settings: (!self.is_auxiliary()).then(|| state.app_settings()),
+                state: Some(state.app_state()),
+            },
+            wait,
+        )?;
         if !self.task_state_loaded.load(Ordering::Acquire) {
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
@@ -5119,15 +5363,43 @@ impl StateStore {
         if self.is_auxiliary() {
             return Ok(());
         }
-        write_app_file(
-            settings,
-            &self.app_settings_path,
-            &self.written_app_settings,
+        self.save_app_files(
+            AppFileSnapshot {
+                settings: Some(settings.clone()),
+                state: None,
+            },
+            true,
         )
     }
 
     fn write_app_state(&self, state: &AppState) -> io::Result<()> {
-        write_app_file(state, &self.app_state_path, &self.written_app_state)
+        self.save_app_files(
+            AppFileSnapshot {
+                settings: None,
+                state: Some(state.clone()),
+            },
+            true,
+        )
+    }
+
+    fn save_app_files(&self, snapshot: AppFileSnapshot, wait: bool) -> io::Result<()> {
+        let completion = {
+            let mut writer = self.app_writer.lock();
+            let writer = match &*writer {
+                Some(writer) => writer,
+                None => writer.insert(AppFileWriter::new(
+                    self.app_settings_path.clone(),
+                    self.app_state_path.clone(),
+                )?),
+            };
+            writer.submit(snapshot, wait)?
+        };
+        match completion {
+            Some(completion) => completion
+                .recv()
+                .map_err(|_| io::Error::other("desktop state writer stopped"))?,
+            None => Ok(()),
+        }
     }
 }
 
@@ -5157,15 +5429,14 @@ pub fn hydrate_session(
 /// Serializes to memory and rewrites the file only when the content
 /// actually changed — `save` calls this every stream tick and the app
 /// files are mostly stable.
-fn write_app_file(value: &impl Serialize, path: &Path, written: &Mutex<u64>) -> io::Result<()> {
+fn write_app_file(value: &impl Serialize, path: &Path, written: &mut u64) -> io::Result<()> {
     let data = serde_json::to_vec_pretty(value).map_err(to_io_error)?;
     let fingerprint = content_fingerprint(&data);
-    let mut last = written.lock();
-    if *last == fingerprint {
+    if *written == fingerprint {
         return Ok(());
     }
     write_bytes_atomically(path, &data)?;
-    *last = fingerprint;
+    *written = fingerprint;
     Ok(())
 }
 
@@ -5369,19 +5640,19 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("waku-app-file-{}", Uuid::new_v4()));
         fs::create_dir_all(&directory).unwrap();
         let path = directory.join("settings.json");
-        let written = Mutex::new(0);
+        let mut written = 0;
         let settings = serde_json::json!({"sidebarWidth": 252.0});
 
-        write_app_file(&settings, &path, &written).unwrap();
+        write_app_file(&settings, &path, &mut written).unwrap();
         assert!(path.exists());
         // A save whose app file content did not move never touches the file.
         fs::remove_file(&path).unwrap();
-        write_app_file(&settings, &path, &written).unwrap();
+        write_app_file(&settings, &path, &mut written).unwrap();
         assert!(!path.exists());
 
         // Changed content writes again.
         let changed = serde_json::json!({"sidebarWidth": 300.0});
-        write_app_file(&changed, &path, &written).unwrap();
+        write_app_file(&changed, &path, &mut written).unwrap();
         assert!(path.exists());
 
         fs::remove_dir_all(&directory).ok();
@@ -5830,6 +6101,35 @@ mod tests {
     }
 
     #[test]
+    fn shortcut_selects_no_project_defaults_off_and_round_trips() {
+        let older_settings: AppSettings = serde_json::from_str("{}").unwrap();
+        assert!(!older_settings.shortcut_selects_no_project);
+
+        let mut state = PersistedState::empty();
+        assert!(!state.shortcut_selects_no_project);
+        state.shortcut_selects_no_project = true;
+        let settings = serde_json::to_value(state.app_settings()).unwrap();
+
+        let mut restored = PersistedState::empty();
+        restored.apply_app_settings(serde_json::from_value(settings).unwrap());
+        assert!(restored.shortcut_selects_no_project);
+    }
+
+    #[test]
+    fn employee_chat_panel_defaults_on_and_persists_opt_out() {
+        let older_settings: AppSettings = serde_json::from_str("{}").unwrap();
+        let mut state = PersistedState::empty();
+        state.apply_app_settings(older_settings);
+        assert!(state.employee_chats_in_boss_panel);
+
+        state.employee_chats_in_boss_panel = false;
+        let saved = serde_json::to_vec(&state.app_settings()).unwrap();
+        let mut restored = PersistedState::empty();
+        restored.apply_app_settings(serde_json::from_slice(&saved).unwrap());
+        assert!(!restored.employee_chats_in_boss_panel);
+    }
+
+    #[test]
     fn sidebar_employee_groups_default_on_and_persist_as_an_app_preference() {
         let defaults: AppSettings = serde_json::from_str("{}").unwrap();
         assert!(defaults.sidebar_employee_groups);
@@ -5890,6 +6190,32 @@ mod tests {
     }
 
     #[test]
+    fn task_read_delay_defaults_to_immediate_and_preserves_saved_delay() {
+        let defaults: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.task_read_delay, TaskReadDelay::Immediately);
+
+        let mut state = PersistedState::empty();
+        assert_eq!(state.task_read_delay, TaskReadDelay::Immediately);
+        state.task_read_delay = TaskReadDelay::Short;
+        let settings = serde_json::to_value(state.app_settings()).unwrap();
+        assert_eq!(settings["task_read_delay"], "short");
+        let mut restored = PersistedState::empty();
+        restored.apply_app_settings(serde_json::from_value(settings).unwrap());
+        assert_eq!(
+            restored.task_read_delay.duration(),
+            Duration::from_millis(1500)
+        );
+
+        let legacy = serde_json::from_str(r#"{"task_read_delay_seconds":4}"#).unwrap();
+        restored.apply_app_settings(legacy);
+        assert_eq!(restored.task_read_delay, TaskReadDelay::Long);
+        assert_eq!(restored.task_read_delay.duration(), Duration::from_secs(3));
+        let settings = serde_json::to_value(restored.app_settings()).unwrap();
+        assert_eq!(settings["task_read_delay"], "long");
+        assert!(settings.get("task_read_delay_seconds").is_none());
+    }
+
+    #[test]
     fn sidebar_day_start_defaults_to_four_and_round_trips_as_an_app_preference() {
         let defaults: AppSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(defaults.sidebar_day_start_hour, 4);
@@ -5914,6 +6240,21 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_related_tasks_default_off_and_round_trip_in_settings() {
+        let mut state = PersistedState::empty();
+        assert!(!state.sidebar_group_related_tasks);
+        state.sidebar_group_related_tasks = true;
+        let settings = serde_json::to_value(state.app_settings()).unwrap();
+        assert_eq!(settings["sidebar_group_related_tasks"], true);
+
+        let mut restored = PersistedState::empty();
+        restored.apply_app_settings(serde_json::from_value(settings).unwrap());
+        assert!(restored.sidebar_group_related_tasks);
+        restored.apply_app_settings(serde_json::from_str("{}").unwrap());
+        assert!(!restored.sidebar_group_related_tasks);
+    }
+
+    #[test]
     fn sidebar_composer_drafts_defaults_off_and_persists_as_an_app_preference() {
         let defaults: AppSettings = serde_json::from_str("{}").unwrap();
         assert!(!defaults.sidebar_composer_drafts);
@@ -5931,6 +6272,24 @@ mod tests {
         let mut restored = PersistedState::empty();
         restored.apply_app_settings(serde_json::from_value(settings).unwrap());
         assert!(restored.sidebar_composer_drafts);
+    }
+
+    #[test]
+    fn composer_paste_submit_defaults_off_and_persists_the_trigger() {
+        let defaults: AppSettings = serde_json::from_str("{}").unwrap();
+        assert!(!defaults.composer_paste_submit_enabled);
+        assert_eq!(defaults.composer_paste_submit_word, "bo");
+
+        let mut state = PersistedState::empty();
+        assert!(!state.composer_paste_submit_enabled);
+        state.composer_paste_submit_enabled = true;
+        state.composer_paste_submit_word = "send now".into();
+
+        let saved = serde_json::to_string(&state.app_settings()).unwrap();
+        let mut restored = PersistedState::empty();
+        restored.apply_app_settings(serde_json::from_str(&saved).unwrap());
+        assert!(restored.composer_paste_submit_enabled);
+        assert_eq!(restored.composer_paste_submit_word, "send now");
     }
 
     #[test]
@@ -6358,8 +6717,7 @@ mod tests {
             VoiceBriefingTtsModel::Flash.model_id().unwrap().to_owned(),
             "Puck".to_owned(),
         );
-        state.voice_briefing_piper_voice = "en_US-libritts-high".to_owned();
-        state.voice_briefing_piper_speaker = 42;
+        state.voice_briefing_phonon_voice = "LMDIYE0Oa377Qh6Z".to_owned();
         let settings = serde_json::to_value(state.app_settings()).unwrap();
 
         let mut restored = PersistedState::empty();
@@ -6375,8 +6733,10 @@ mod tests {
             restored.voice_briefing_tts_voices,
             state.voice_briefing_tts_voices
         );
-        assert_eq!(restored.voice_briefing_piper_voice, "en_US-libritts-high");
-        assert_eq!(restored.voice_briefing_piper_speaker, 42);
+        assert_eq!(
+            restored.voice_briefing_phonon_voice,
+            state.voice_briefing_phonon_voice
+        );
 
         let legacy: AppSettings = serde_json::from_str(
             r#"{
@@ -6392,7 +6752,27 @@ mod tests {
         );
         assert!(legacy.voice_briefing_tts_custom_model.is_empty());
         assert!(legacy.voice_briefing_tts_voices.is_empty());
-        assert_eq!(legacy.voice_briefing_piper_speaker, 0);
+        assert!(legacy.voice_briefing_phonon_voice.is_empty());
+    }
+
+    #[test]
+    fn saved_piper_settings_migrate_to_phonon() {
+        let settings: AppSettings = serde_json::from_value(serde_json::json!({
+            "voice_briefing_tts_model": "piper",
+            "voice_briefing_piper_voice": "en_US-libritts-high",
+            "voice_briefing_piper_speaker": 42,
+            "voice_briefing_volume": 0.5,
+        }))
+        .unwrap();
+
+        let mut state = PersistedState::empty();
+        state.apply_app_settings(settings);
+        assert_eq!(state.voice_briefing_tts_model, VoiceBriefingTtsModel::Phonon);
+        assert!(state.voice_briefing_phonon_voice.is_empty());
+        assert_eq!(state.voice_briefing_volume, 0.5);
+
+        let saved = serde_json::to_value(state.app_settings()).unwrap();
+        assert_eq!(saved["voice_briefing_tts_model"], "phonon");
     }
 
     #[test]
@@ -6777,6 +7157,23 @@ mod tests {
     }
 
     #[test]
+    fn project_recency_survives_restart_without_the_original_tasks() {
+        let mut state = PersistedState::empty();
+        let alpha = Uuid::new_v4();
+        let beta = Uuid::new_v4();
+        state.record_project_access(alpha);
+        state.record_project_access(beta);
+        state.record_project_access(alpha);
+
+        let app_state = serde_json::to_value(state.app_state()).unwrap();
+        let mut restored = PersistedState::empty();
+        restored.apply_app_state(serde_json::from_value(app_state).unwrap());
+        restored.migrate_loaded();
+
+        assert_eq!(restored.recent_projects, vec![alpha, beta]);
+    }
+
+    #[test]
     fn new_task_project_frequency_decays_and_survives_restart() {
         const MONTH: u64 = 30 * 24 * 60 * 60;
         let mut state = PersistedState::empty();
@@ -6812,6 +7209,47 @@ mod tests {
             .remove("new_task_project_uses");
         restored.apply_app_state(serde_json::from_value(app_state).unwrap());
         assert_eq!(restored.new_task_project_score(frequent, MONTH * 3), 0.0);
+    }
+
+    #[test]
+    fn picker_usage_survives_restart_and_defaults_for_older_state() {
+        let mut state = PersistedState::empty();
+        state
+            .slash_command_uses
+            .entry("review".into())
+            .or_default()
+            .record(1);
+        state
+            .sync_branch_uses
+            .entry("/repo".into())
+            .or_default()
+            .entry("main".into())
+            .or_default()
+            .record(1);
+
+        let project = Uuid::new_v4();
+        state
+            .sync_branch_project_uses
+            .entry(project)
+            .or_default()
+            .record(1);
+
+        let mut encoded = serde_json::to_value(state.app_state()).unwrap();
+        let mut restored = PersistedState::empty();
+        restored.apply_app_state(serde_json::from_value(encoded.clone()).unwrap());
+        assert_eq!(restored.slash_command_uses["review"].score_at(1), 1.0);
+        assert_eq!(restored.sync_branch_uses["/repo"]["main"].score_at(1), 1.0);
+
+        assert_eq!(restored.sync_branch_project_uses[&project].score_at(1), 1.0);
+
+        let fields = encoded.as_object_mut().unwrap();
+        fields.remove("slash_command_uses");
+        fields.remove("sync_branch_uses");
+        fields.remove("sync_branch_project_uses");
+        restored.apply_app_state(serde_json::from_value(encoded).unwrap());
+        assert!(restored.slash_command_uses.is_empty());
+        assert!(restored.sync_branch_uses.is_empty());
+        assert!(restored.sync_branch_project_uses.is_empty());
     }
 
     #[test]
@@ -6910,6 +7348,27 @@ mod tests {
             serde_json::from_value(serde_json::to_value(state.app_state()).unwrap()).unwrap(),
         );
         assert!(restored.sidebar_collapsed_groups.is_empty());
+    }
+
+    #[test]
+    fn chat_intro_dismissals_round_trip_independently() {
+        let mut state = PersistedState::empty();
+        let legacy = serde_json::from_str(r#"{"app_state_version":1}"#).unwrap();
+        state.apply_app_state(legacy);
+        assert!(!state.boss_intro_dismissed);
+        assert!(!state.counsel_intro_dismissed);
+
+        for (boss, counsel) in [(true, false), (false, true), (true, true)] {
+            state.boss_intro_dismissed = boss;
+            state.counsel_intro_dismissed = counsel;
+            let encoded = serde_json::to_value(state.app_state()).unwrap();
+            let mut restored = PersistedState::empty();
+            restored.apply_app_state(serde_json::from_value(encoded).unwrap());
+            assert_eq!(
+                (restored.boss_intro_dismissed, restored.counsel_intro_dismissed),
+                (boss, counsel)
+            );
+        }
     }
 
     #[test]
@@ -7215,6 +7674,18 @@ mod tests {
         // A provider with no hosted environment falls back to the host.
         let session = state.new_session(Uuid::new_v4(), ProviderKind::Pi);
         assert_eq!(session.environment(), SessionEnvironment::Local);
+    }
+
+    #[test]
+    fn stable_runtime_experiment_is_opt_in_and_round_trips_through_daemon_settings() {
+        let mut state = PersistedState::empty();
+        assert!(!state.stable_runtime_experiment_enabled);
+        state.stable_runtime_experiment_enabled = true;
+        let mut mirror = PersistedState::empty();
+        mirror.apply_daemon_settings(state.daemon_settings());
+        assert!(mirror.stable_runtime_experiment_enabled);
+        mirror.apply_daemon_settings(serde_json::from_str("{}").unwrap());
+        assert!(!mirror.stable_runtime_experiment_enabled);
     }
 
     #[test]

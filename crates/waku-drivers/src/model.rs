@@ -1,6 +1,8 @@
 //! Daemon-only provider discovery layered over shared protocol models.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use waku_exec::capture::{CaptureOptions, OutputLimit, capture};
 
 pub use waku_protocol::model::*;
 
@@ -73,8 +75,17 @@ pub fn discover_provider_models(mut probe: ProviderProbe) -> ProviderProbe {
 /// normalized value rather than subprocess output.
 pub fn probe_provider_version(binary: &Path) -> Option<String> {
     let mut command = crate::command_env::command(binary);
-    let command = command.arg("--version").stdin(std::process::Stdio::null());
-    let output = command.output().ok()?;
+    command.arg("--version");
+    let output = capture(
+        &mut command,
+        CaptureOptions {
+            deadline: Instant::now() + Duration::from_secs(10),
+            stdout: OutputLimit::Prefix(16 * 1024),
+            stderr: OutputLimit::Prefix(16 * 1024),
+        },
+        None,
+    )
+    .ok()?;
     let combined = format!(
         "{}\n{}",
         String::from_utf8_lossy(&output.stdout),

@@ -31,6 +31,31 @@
 
 - Report verification gaps and provide concrete manual steps when automated verification is unavailable.
 
+## Release CI
+
+- Use `logic_tests` for cases that exercise in-memory behavior with explicit
+  inputs. Examples include parsing a saved crash report, formatting command
+  arguments, and verifying a fixed signature. Compile portable helpers into
+  the shared test suite even when their production caller is platform-specific.
+- Use `host_tests` when a test or any helper needs the filesystem, environment,
+  clock, system randomness, sockets, subprocesses, or external tools. A
+  temporary repository created through a fixture still runs real Git. Run
+  shared logic, host-backed integration tests, and Linux-native tests in the
+  Linux workspace suite.
+- Use [the native test list](../../scripts/test-native.sh) for contracts that
+  need a specific host. Prefer explicit selectors or a `native_tests` module
+  with a host-specific purpose. Keep representative Git tests here when
+  they exercise actual platform differences such as symlink resolution,
+  worktree paths, or Windows checkout behavior.
+- Use a named Cargo test target or a scoped test filter. The native runner
+  fails when a filter stops matching passing tests. Run the **Tests**
+  workflow manually with `full_native_suite` to investigate broader
+  cross-platform coverage.
+
+Run `cargo test --locked -p waku-git --lib logic_tests::` for Git-related
+logic and `cargo test --locked -p waku-git --lib host_tests::` for tests
+that create real repositories or run Git.
+
 ## Focused verification gaps
 
 Source-text assertions cannot prove keyboard operation, layout, or the absence
@@ -69,9 +94,7 @@ or file finder rendering:
   installed, run `cargo test -p waku-core sandbox_sign_in_returns_the_guest_invocation -- --ignored`.
   This check may initialize/download sandbox assets; use a sandbox-enabled
   development environment.
-- Sparkle protocol registration requires macOS and a packaged debug app. After
-  the existing dev watcher has built the bundle, run
-  `cargo test --bin goddard routing_user_driver_satisfies_sparkle_protocols -- --ignored`.
-  Set `CARGO_TARGET_DIR` to the watcher's target directory if it is customized.
-  This explicitly ignored check fails when the framework is absent; ordinary
-  test runs do not verify the packaged framework's protocol compatibility.
+- Sparkle protocol registration requires macOS and a packaged app. Run its executable
+  with `--check-sparkle-protocol`, for example
+  `"target/release/Goddard.app/Contents/MacOS/Goddard" --check-sparkle-protocol`.
+  Release CI runs this check with the Sparkle framework embedded in the packaged app.

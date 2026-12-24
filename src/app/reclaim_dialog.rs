@@ -699,9 +699,9 @@ impl Waku {
             trigger,
             &handle,
             MenuAlign::BelowRight,
-            move |handle, _, cx| {
+            move |handle, window, cx| {
                 if let Some(discovery) = &discovery {
-                    render_reclaim_discovery_card(handle, discovery, weak.clone(), cx)
+                    render_reclaim_discovery_card(handle, discovery, weak.clone(), window, cx)
                 } else {
                     render_reclaim_progress_card(
                         handle,
@@ -749,6 +749,7 @@ fn render_reclaim_discovery_card(
     handle: &ContextMenuHandle,
     discovery: &ReclaimDiscovery,
     weak: WeakEntity<Waku>,
+    window: &Window,
     cx: &mut App,
 ) -> AnyElement {
     let theme = Theme::current(cx);
@@ -873,7 +874,14 @@ fn render_reclaim_discovery_card(
         weak.clone(),
         &theme,
         |waku, window, cx| waku.confirm_reclaim_dialog(window, cx),
-    );
+    )
+    .children(super::modal_shortcut::hint(
+        &ConfirmReclaimDialog,
+        DIALOG_CONTEXT,
+        &theme,
+        window,
+        cx,
+    ));
     let retry_row = archive_dialog::render_archive_action_row(
         "reclaim-dialog-retry",
         &discovery.retry_focus,

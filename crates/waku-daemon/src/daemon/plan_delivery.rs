@@ -550,7 +550,13 @@ impl PlanGate {
     /// drain follow-ups as though implementation had completed.
     pub(super) fn observe(&self, event: &DriverEvent) -> bool {
         let mut review = self.review.lock();
-        if let DriverEvent::TextDelta(text) = event {
+        if let DriverEvent::TextDelta(text)
+        | DriverEvent::TextItem(crate::model::TextItem {
+            text,
+            complete: false,
+            ..
+        }) = event
+        {
             // Reports can be long; retain a bounded tail so a trailing
             // control notice stays observable in every phase.
             review.response.push_str(text);
@@ -1115,6 +1121,10 @@ impl driver::DriverControl for PlanGate {
     fn cancel_computer_use(&self) {
         self.driver.cancel_computer_use();
     }
+    fn reload_mcp_servers(&self) {
+        self.driver.reload_mcp_servers();
+    }
+
     fn refresh_background_work(&self) {
         self.driver.refresh_background_work();
     }

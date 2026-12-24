@@ -533,7 +533,7 @@ impl Executor {
 }
 
 #[cfg(test)]
-mod tests {
+mod host_tests {
     use super::*;
     use crate::git_commit::{git_stdout, git_success};
     use std::sync::mpsc;
@@ -574,7 +574,10 @@ mod tests {
         .unwrap()
     }
     fn done() -> anyhow::Result<LandingResult> {
-        Ok(LandingResult::Submitted { sha: "test".into() })
+        Ok(LandingResult::Submitted {
+            sha: "test".into(),
+            backup: None,
+        })
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use super::boss::QueuedCardPhase;
 use super::right_panel::{DiffRowStyle, render_diff_code_row};
+use super::transcript_window::TranscriptJump;
 use super::*;
 use crate::ui::ActivationExt;
 use base64::Engine as _;
@@ -310,7 +311,10 @@ impl Waku {
         // resizes, so short windows fill without waiting for a scroll gesture.
         let entity = cx.entity().downgrade();
         window.on_next_frame(move |_, cx| {
-            let _ = entity.update(cx, |this, cx| this.load_transcript_history_at_top(cx));
+            let _ = entity.update(cx, |this, cx| {
+                this.load_transcript_history_at_top(cx);
+                this.load_transcript_navigation(cx);
+            });
         });
         self.retire_fading_working_indicator(cx);
         self.retire_fading_queued_card(cx);
@@ -405,16 +409,21 @@ impl Waku {
                 self.pin_transcript_to_tail();
             }
         }
-        let scroll_to_bottom_visible = should_show_scroll_to_bottom(
-            self.transcript_is_scrolled.get(),
-            self.transcript_anchor_following.get(),
-            transcript_scrollable,
-            viewport_bottom,
-            tail_bottom,
-            end_space,
-            scroll_top,
-            scroll_max,
-        );
+        let has_more_after = self
+            .transcript_session_id()
+            .and_then(|id| self.transcript_views.get(&id))
+            .is_some_and(|view| view.has_more_after);
+        let scroll_to_bottom_visible = has_more_after
+            || should_show_scroll_to_bottom(
+                self.transcript_is_scrolled.get(),
+                self.transcript_anchor_following.get(),
+                transcript_scrollable,
+                viewport_bottom,
+                tail_bottom,
+                end_space,
+                scroll_top,
+                scroll_max,
+            );
         const NAVIGATION_RAIL_ENABLED: bool = true;
         let navigation_rail_fits = navigation_rail_fits_width(chat_viewport_width);
         let navigation_rail = NAVIGATION_RAIL_ENABLED.then(|| {
@@ -429,11 +438,7 @@ impl Waku {
                 chat_viewport_width,
             );
             let scroll_top_row = transcript_rows.logical_scroll_top().item_ix;
-            let at_full_tail = !self.transcript_is_scrolled.get()
-                && self
-                    .transcript_session_id()
-                    .and_then(|id| self.transcript_views.get(&id))
-                    .is_none_or(|view| !view.has_more_after);
+            let at_full_tail = !self.transcript_is_scrolled.get() && !has_more_after;
             let active_turn = self
                 .active_navigation_turn(scroll_top_row, at_full_tail)
                 .map(|index| navigation_turns[index].message_id);
@@ -480,6 +485,7 @@ impl Waku {
                 .child(
                     div()
                         .id("transcript-scroll-to-bottom")
+                        .debug_selector(|| "transcript-scroll-to-bottom".into())
                         .track_focus(&focus)
                         .tab_index(0)
                         .size(px(32.0))
@@ -1045,6 +1051,16 @@ impl Waku {
     }
 
     fn scroll_transcript_to_bottom(&mut self, cx: &mut Context<Self>) {
+        if let Some(session_id) = self.transcript_session_id()
+            && let Some(view) = self.transcript_views.get_mut(&session_id)
+        {
+            if view.has_more_after {
+                self.load_transcript_jump(TranscriptJump::End, cx);
+                return;
+            }
+            view.navigation_request = None;
+        }
+        self.transcript_landing = None;
         self.sync_transcript_rows();
         self.pin_transcript_to_tail();
         cx.notify();
@@ -1334,7 +1350,7 @@ impl Render for ConversationNavigationRail {
             // Its list handles the wheel first; stop the same gesture here so
             // it never falls through to the transcript, including when the
             // rail is already at either end.
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(tick_list)
             .when(show_top_fade, |rail| {
                 rail.child(
@@ -1640,7 +1656,7 @@ impl Waku {
             );
             cx.notify();
         } else {
-            self.load_navigation_turn(message_id, cx);
+            self.load_transcript_jump(TranscriptJump::Turn(message_id), cx);
         }
     }
 
@@ -2437,6 +2453,9 @@ impl Waku {
                     {
                         return self.render_landing_status(message.id, &message.content, cx);
                     }
+                    if let Some(card) = self.render_boss_event_card(&message, &theme, cx) {
+                        return card;
+                    }
                     let display_content = super::transcript::display_message_content(&message);
                     let copied = self.copied_message_feedback.contains_key(&message.id);
                     let (assistant_footer_copy_content, assistant_footer_time) = message_index
@@ -2706,7 +2725,68 @@ impl Waku {
                         // make, and the lease parks once the last chunk
                         // settles. Leasing `current_view` (the transcript
                         // pane) keeps the tick from busting sibling islands.
-                        motion::pulse_lease(window.current_view(), cx);
+                        motion::pulse_lease(window, cx);
+                    }
+                    if let Some(TranscriptNotice::BossAnswer { prompt, excerpt }) = &message.notice
+                    {
+                        let prompt = *prompt;
+                        let focus = self
+                            .transcript_control_focus(format!("boss-answer-{}", message.id), cx);
+                        return div()
+                            .w_full()
+                            .min_w_0()
+                            .border_l(hairline())
+                            .border_color(theme.border_subtle)
+                            .pl(px(12.0))
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("boss-answer-{}", message.id)))
+                                    .track_focus(&focus)
+                                    .tab_index(0)
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .gap(px(6.0))
+                                    .px(px(6.0))
+                                    .py(px(4.0))
+                                    .rounded(px(6.0))
+                                    .hover(|style| style.bg(theme.overlay))
+                                    .focus_visible(|style| style.bg(theme.focus_highlight()))
+                                    .on_activation(cx, move |this, _, cx| {
+                                        this.scroll_to_navigation_turn(prompt, cx);
+                                    })
+                                    .text_size(sp(12.0))
+                                    .text_color(theme.text_secondary)
+                                    .child(
+                                        icon(
+                                            "icons/arrow-up-right.svg",
+                                            11.0,
+                                            theme.text_secondary,
+                                        )
+                                        .flex_none(),
+                                    )
+                                    .child(div().flex_none().child(if excerpt.is_empty() {
+                                        tr!("boss.answer_original_prompt")
+                                    } else {
+                                        tr!("boss.answer_in_reply_to")
+                                    }))
+                                    .when(!excerpt.is_empty(), |link| {
+                                        link.child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(SharedString::from(excerpt.clone())),
+                                        )
+                                    }),
+                            )
+                            .child(rendered)
+                            .into_any_element();
                     }
                     rendered
                 })
@@ -2742,7 +2822,7 @@ impl Waku {
                 let session_id = self.transcript_display_session().map(|session| session.id);
                 session_id
                     .map(|session_id| {
-                        self.render_counsel_recommendation_row(session_id, id, &theme, window, cx)
+                        self.render_counsel_recommendation_row(session_id, id, &theme, cx)
                     })
                     .unwrap_or_else(|| div().into_any_element())
             }
@@ -3775,9 +3855,7 @@ impl Waku {
                                     .track_scroll(&scroll_handle)
                                     .flex()
                                     .flex_col()
-                                    .on_scroll_wheel(move |_, _, cx| {
-                                        contain_scroll(&wheel_scroll, cx)
-                                    })
+                                    .on_scroll(move |_, _, cx| contain_scroll(&wheel_scroll, cx))
                                     .child(rows),
                             )
                             // Overlays ride a layer that ends at the scroll
@@ -4801,9 +4879,20 @@ impl Waku {
             } else {
                 activity_preview(activity)
             };
-            let action_label = activity_action_label(activity);
+            let mcp_status = activity.mcp_status_server();
+            let unavailable = mcp_status.filter(|_| activity.failed);
+            let action_label = if let Some(server) = unavailable {
+                tr!("transcript.mcp_unavailable", name = server.to_owned()).to_string()
+            } else if let Some(server) = mcp_status {
+                tr!("transcript.mcp_connected", name = server.to_owned()).to_string()
+            } else {
+                activity_action_label(activity)
+            };
             let mut row_detail = activity_row_detail(activity, reasoning_live);
-            if row_detail.trim().is_empty() {
+            if unavailable.is_some() {
+                // Transport diagnostics belong only in the expandable output.
+                row_detail = tr!("transcript.mcp_details").to_string();
+            } else if row_detail.trim().is_empty() {
                 row_detail = preview;
             }
             let file_change_stats = activity_file_change_stats(activity);
@@ -4918,6 +5007,60 @@ impl Waku {
                             )
                         })
                         .children(background_badge)
+                        .when_some(unavailable, |element, server| {
+                            let mut element = element;
+                            let sketch =
+                                cfg!(target_os = "macos") && server.eq_ignore_ascii_case("sketch");
+                            for open in [true, false] {
+                                if (open && !sketch)
+                                    || (!open && !self.runtimes.contains_key(&session_id))
+                                {
+                                    continue;
+                                }
+                                let key = format!("mcp-{id}-{open}");
+                                let focus = self.transcript_control_focus(key.clone(), cx);
+                                let label = if open {
+                                    tr!("transcript.mcp_open_sketch")
+                                } else {
+                                    tr!("transcript.mcp_retry")
+                                };
+                                element = element.child(
+                                    div()
+                                        .id(SharedString::from(key))
+                                        .track_focus(&focus)
+                                        .tab_index(0)
+                                        .flex_none()
+                                        .px(px(6.0))
+                                        .rounded(px(5.0))
+                                        .bg(theme.inset)
+                                        .hover(|style| style.bg(theme.overlay))
+                                        .focus_visible(|style| style.bg(theme.focus_highlight()))
+                                        .child(label)
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_activation(cx, move |this, _, cx| {
+                                            cx.stop_propagation();
+                                            if open {
+                                                cx.background_executor()
+                                                    .spawn(async {
+                                                        let _ = std::process::Command::new(
+                                                            "/usr/bin/open",
+                                                        )
+                                                        .args(["-b", "com.bohemiancoding.sketch3"])
+                                                        .status();
+                                                    })
+                                                    .detach();
+                                            } else if let Some(runtime) =
+                                                this.runtimes.get(&session_id)
+                                            {
+                                                runtime.driver.reload_mcp_servers();
+                                            }
+                                        }),
+                                );
+                            }
+                            element
+                        })
                         .children(open_file_button)
                         .when(has_detail, |element| {
                             element.child(icon(
@@ -5008,7 +5151,7 @@ impl Waku {
                     // tick rebuilds each visible transcript row, and 15 fps
                     // alpha on the dim compact peek is indistinguishable. The
                     // answer text keeps the full-rate dissolve.
-                    motion::pulse_lease_slow(window.current_view(), cx);
+                    motion::pulse_lease_slow(window, cx);
                 }
                 item = item.child(
                     div()
@@ -5030,7 +5173,7 @@ impl Waku {
                                 .px(px(12.0))
                                 .py(px(8.0))
                                 .children(markdown)
-                                .on_scroll_wheel(move |_, window, cx| {
+                                .on_scroll(move |_, window, cx| {
                                     contain_scroll(&wheel_scroll, cx);
                                     let scroll = wheel_scroll.clone();
                                     let follow_tail = wheel_follow_tail.clone();
@@ -5231,7 +5374,7 @@ impl Waku {
                                                 theme.text_secondary,
                                                 &ctx,
                                             ))
-                                            .on_scroll_wheel(move |_, window, cx| {
+                                            .on_scroll(move |_, window, cx| {
                                                 contain_scroll(&wheel_scroll, cx);
                                                 let scroll = wheel_scroll.clone();
                                                 let follow_tail = wheel_follow_tail.clone();
@@ -5314,6 +5457,171 @@ impl Waku {
     /// while the employee is on it — tracking renames and avatar re-rolls —
     /// and falls back to the marker's frozen summon-time payload once the
     /// record retires or the task archives.
+    fn render_boss_event_card(
+        &self,
+        message: &Message,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (icon_path, title, detail, metadata, project) = match message.notice.as_ref()? {
+            TranscriptNotice::BossOutcomeCompleted { .. } => (
+                "icons/circle-check.svg",
+                tr!("boss.outcome_completed_card"),
+                message.content.clone(),
+                None,
+                None,
+            ),
+            TranscriptNotice::BossNeedsHandoff {
+                project, outcome, ..
+            } => (
+                "icons/arrow-right.svg",
+                tr!("boss.handoff_filter"),
+                message.content.clone(),
+                outcome.clone().filter(|title| title != &message.content),
+                Some(project.clone()),
+            ),
+            TranscriptNotice::BossDecision { blocker, .. } => (
+                "icons/corner-down-right.svg",
+                tr!("boss.decision_card"),
+                tr!("boss.decision_instruction", instruction = &message.content),
+                Some(tr!("boss.decision_blocker", blocker = blocker)),
+                None,
+            ),
+            _ => return None,
+        };
+        let project_icon = if self.boss_chat_key().is_some_and(|key| key.is_remote()) {
+            "icons/globe.svg"
+        } else {
+            "icons/folder.svg"
+        };
+        let notice = message.notice.clone()?;
+        let focus = self.transcript_control_focus(format!("boss-event-{}", message.id), cx);
+        Some(
+            div()
+                .id(SharedString::from(format!("boss-event-{}", message.id)))
+                .track_focus(&focus)
+                .tab_index(0)
+                .cursor_pointer()
+                .w_full()
+                .min_w_0()
+                .rounded(px(11.0))
+                .border(hairline())
+                .border_color(theme.border_subtle)
+                .bg(theme.surface.blend(theme.overlay.opacity(0.7)))
+                .px(px(10.0))
+                .py(px(8.0))
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .focus_visible(|style| style.bg(theme.focus_highlight()))
+                .hover(|style| style.bg(theme.surface.blend(theme.overlay)))
+                .on_activation(cx, move |this, _, cx| match &notice {
+                    TranscriptNotice::BossDecision { employee, .. } => {
+                        this.open_sent_by_task(*employee, cx)
+                    }
+                    TranscriptNotice::BossOutcomeCompleted { outcome } => {
+                        if let Some(key) = this.boss_chat_key() {
+                            this.clear_boss_event_task_filters(key, cx);
+                            this.boss_ui.goals_reveal = Some((key, *outcome));
+                            this.boss_ui.task_handoffs.entry(key).or_default().selected = false;
+                            this.boss_ui.goals_row_expanded.insert((key, *outcome));
+                            this.boss_ui
+                                .goals_history_expanded
+                                .insert((key, boss::BossGoalSection::Finished));
+                            this.boss_ui
+                                .goals_collapsed
+                                .remove(&(key, boss::BossGoalSection::Finished));
+                            this.open_right_panel_surface(RightPanelSurface::Goals, cx);
+                        }
+                    }
+                    TranscriptNotice::BossNeedsHandoff { employee, .. } => {
+                        if let Some(key) = this.boss_chat_key() {
+                            this.clear_boss_event_task_filters(key, cx);
+                            let view = this.boss_ui.task_handoffs.entry(key).or_default();
+                            view.selected = true;
+                            view.reveal = Some(*employee);
+                            this.open_right_panel_surface(RightPanelSurface::Goals, cx);
+                        }
+                    }
+                    _ => {}
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .min_w_0()
+                        .gap(px(8.0))
+                        .child(icon(icon_path, 16.0, theme.text_secondary).flex_none())
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(sp(13.0))
+                                .line_height(sp(18.0))
+                                .child(title),
+                        )
+                        .when_some(project, |row, project| {
+                            row.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .min_w_0()
+                                    .gap(px(4.0))
+                                    .text_color(theme.text_secondary)
+                                    .child(
+                                        icon(project_icon, 12.0, theme.text_secondary).flex_none(),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(sp(12.0))
+                                            .line_height(sp(18.0))
+                                            .child(project),
+                                    ),
+                            )
+                        })
+                        .child(div().ml_auto().flex_none().child(icon(
+                            "icons/chevron-right.svg",
+                            12.0,
+                            theme.text_secondary,
+                        ))),
+                )
+                .when_some(metadata, |row, metadata| {
+                    row.child(
+                        div()
+                            .pl(px(24.0))
+                            .text_size(sp(12.0))
+                            .text_color(theme.text_secondary)
+                            .line_clamp(2)
+                            .child(metadata),
+                    )
+                })
+                .child(
+                    div()
+                        .pl(px(24.0))
+                        .text_size(sp(12.5))
+                        .text_color(theme.text)
+                        .line_clamp(2)
+                        .child(detail),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn clear_boss_event_task_filters(
+        &mut self,
+        key: waku_client::DaemonKey,
+        cx: &mut Context<Self>,
+    ) {
+        self.boss_ui.goals_project.remove(&key);
+        if !self.boss_ui.goals_query.is_empty() {
+            self.boss_ui.goals_query.clear();
+            self.boss_goals_search
+                .update(cx, |input, cx| input.clear(cx));
+        }
+    }
+
     pub(super) fn render_summon_card(
         &self,
         owner_session: Uuid,
@@ -5321,6 +5629,16 @@ impl Waku {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        use waku_protocol::boss::EmployeeGoal;
+
+        let role = match card.work_goal {
+            EmployeeGoal::Assistant => {
+                Some(("icons/message-square.svg", tr!("boss.assistant_role")))
+            }
+            EmployeeGoal::Actor => Some(("icons/hammer.svg", tr!("boss.actor_role"))),
+            _ => None,
+        };
+        let typed_role = role.is_some();
         let employee_id = card.session_id;
         let employee = self
             .state
@@ -5349,6 +5667,7 @@ impl Waku {
             .get(&employee_id)
             .cloned()
             .unwrap_or_else(|| card.job_title.clone());
+        let job_title: SharedString = job_title.into();
         // Freshest assistant message, tail-first: while the employee streams
         // its newest message lands here chunk by chunk.
         let commentary = employee
@@ -5375,9 +5694,11 @@ impl Waku {
             tr!("boss.goals_status_queued")
         } else {
             match employee.map(|session| session.status) {
-                Some(SessionStatus::Working | SessionStatus::Connecting) => {
-                    tr!("sidebar.status_working")
-                }
+                Some(SessionStatus::Working | SessionStatus::Connecting) => match card.work_goal {
+                    EmployeeGoal::Assistant => tr!("boss.answer_pending"),
+                    EmployeeGoal::Actor => tr!("boss.actor_in_progress"),
+                    _ => tr!("sidebar.status_working"),
+                },
                 Some(SessionStatus::Waiting) => tr!("sidebar.status_waiting"),
                 Some(SessionStatus::Background) => tr!("sidebar.status_background"),
                 Some(SessionStatus::Failed) => tr!("sidebar.status_failed"),
@@ -5415,7 +5736,7 @@ impl Waku {
             .py(px(8.0))
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(px(4.0))
             .cursor_pointer()
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .hover(|style| style.bg(theme.surface.blend(theme.overlay)))
@@ -5446,7 +5767,7 @@ impl Waku {
                             .flex_1()
                             .min_w_0()
                             .flex()
-                            .items_baseline()
+                            .items_center()
                             .gap(px(6.0))
                             .child(
                                 div()
@@ -5457,35 +5778,41 @@ impl Waku {
                                     .line_height(sp(16.0))
                                     .child(SharedString::from(name)),
                             )
-                            .when(!job_title.is_empty(), |row| {
+                            .when_some(role, |row, (path, label)| {
                                 row.child(
-                                    icon(
-                                        self.boss_ui
-                                            .employee_icons
-                                            .get(&employee_id)
-                                            .copied()
-                                            .unwrap_or(card.icon)
-                                            .map(crate::custom_commands::icon_path)
-                                            .unwrap_or_else(|| boss::job_title_icon(&job_title)),
-                                        11.0,
-                                        theme.text_tertiary,
-                                    )
-                                    // gpui reports no text baselines to
-                                    // taffy, so `items_baseline` sits the
-                                    // icon's bottom edge on the shared
-                                    // line — center it on the text line
-                                    // instead.
-                                    .self_center(),
+                                    div()
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .text_size(sp(12.0))
+                                        .line_height(sp(16.0))
+                                        .text_color(theme.text_secondary)
+                                        .child(icon(path, 14.0, theme.text_secondary))
+                                        .child(label),
                                 )
+                            })
+                            .when(!typed_role && !job_title.is_empty(), |row| {
+                                row.child(icon(
+                                    self.boss_ui
+                                        .employee_icons
+                                        .get(&employee_id)
+                                        .copied()
+                                        .unwrap_or(card.icon)
+                                        .map(crate::custom_commands::icon_path)
+                                        .unwrap_or_else(|| boss::job_title_icon(&job_title)),
+                                    11.0,
+                                    theme.text_tertiary,
+                                ))
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
                                         .text_size(sp(12.0))
-                                        .line_height(sp(15.0))
+                                        .line_height(sp(16.0))
                                         .text_color(theme.text_tertiary)
-                                        .child(SharedString::from(job_title)),
+                                        .child(job_title.clone()),
                                 )
                             }),
                     )
@@ -5494,35 +5821,47 @@ impl Waku {
                         div()
                             .flex_none()
                             .text_size(sp(12.0))
-                            .line_height(sp(15.0))
+                            .line_height(sp(16.0))
                             .text_color(theme.text_secondary)
                             .child(SharedString::from(status_label)),
                     ),
             )
-            .child(
-                // A fixed two-line slot keeps the row height stable — the
-                // commentary text repaints in place as the employee streams.
-                // The hard clamp caps shaped lines at two and truncates what
-                // doesn't fit; soft overflow let a third line's glyph tops
-                // bleed into the slot's spare pixels.
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .pl(px(36.0))
-                    .h(sp(30.0))
-                    .text_size(sp(12.5))
-                    .line_height(sp(15.0))
-                    .text_color(theme.text_tertiary)
-                    .whitespace_normal()
-                    .line_clamp(2)
-                    .text_overflow(gpui::TextOverflow::Truncate("...".into()))
-                    .overflow_hidden()
-                    .child(if commentary.is_empty() {
-                        SharedString::from("…").into_any_element()
-                    } else {
-                        summon_card_preview(commentary, theme, cx)
-                    }),
-            )
+            .when(typed_role && !job_title.is_empty(), |row| {
+                row.child(
+                    div()
+                        .pl(px(36.0))
+                        .text_size(sp(12.0))
+                        .line_height(sp(16.0))
+                        .truncate()
+                        .child(job_title),
+                )
+            })
+            .when(!commentary.is_empty() || !typed_role, |row| {
+                row.child(
+                    // A fixed two-line slot keeps the row height stable — the
+                    // commentary text repaints in place as the employee streams.
+                    // The hard clamp caps shaped lines at two and truncates what
+                    // doesn't fit; soft overflow let a third line's glyph tops
+                    // bleed into the slot's spare pixels.
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .pl(px(36.0))
+                        .h(sp(30.0))
+                        .text_size(sp(12.5))
+                        .line_height(sp(15.0))
+                        .text_color(theme.text_tertiary)
+                        .whitespace_normal()
+                        .line_clamp(2)
+                        .text_overflow(gpui::TextOverflow::Truncate("...".into()))
+                        .overflow_hidden()
+                        .child(if commentary.is_empty() {
+                            SharedString::from("…").into_any_element()
+                        } else {
+                            summon_card_preview(commentary, theme, cx)
+                        }),
+                )
+            })
             .into_any_element()
     }
 
@@ -5694,7 +6033,7 @@ impl Waku {
             .font_family(crate::fonts::current(cx).code)
             .text_size(px(diff_mono_size))
             .line_height(px(diff_mono_line))
-            .on_scroll_wheel(move |_, _, cx| contain_scroll(&wheel_scroll, cx));
+            .on_scroll(move |_, _, cx| contain_scroll(&wheel_scroll, cx));
         for (index, line) in diff.snapshot.lines.iter().enumerate() {
             rows = rows.child(self.render_activity_diff_row(
                 id,
@@ -6189,8 +6528,8 @@ fn decode_activity_image(image_url: &str) -> Option<std::sync::Arc<gpui::Image>>
 #[cfg(test)]
 mod navigation_rail_scroll_tests {
     use gpui::{
-        Context, Entity, IntoElement, ListAlignment, ListState, Render, ScrollDelta,
-        ScrollWheelEvent, TestAppContext, Window, div, list, point, px,
+        Context, Entity, IntoElement, ListAlignment, ListState, Render, ScrollDelta, ScrollEvent,
+        TestAppContext, Window, div, list, point, px,
     };
 
     use super::*;
@@ -6257,7 +6596,7 @@ mod navigation_rail_scroll_tests {
         let rail = cx.read_entity(&harness, |harness, _| harness.rail.clone());
         let transcript_offset = transcript.logical_scroll_top();
 
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: point(px(20.0), px(300.0)),
             delta: ScrollDelta::Pixels(point(px(0.0), px(60.0))),
             ..Default::default()
@@ -6271,7 +6610,7 @@ mod navigation_rail_scroll_tests {
             "a gesture at the rail boundary must not move the transcript",
         );
 
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: point(px(20.0), px(300.0)),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-60.0))),
             ..Default::default()

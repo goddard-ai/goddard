@@ -244,7 +244,8 @@ impl Global for ActiveComposerEnterSwap {}
 /// operand, where it only inspects contexts *below* `Composer` — the menu's
 /// context sits above it, the negation never sees it, and this binding
 /// shadows the popup's `enter` → `ConfirmEntry`.
-const COMPOSER_ENTER_CONTEXT: &str = "(Composer > TextInput) && !ComposerAutocomplete";
+const COMPOSER_ENTER_CONTEXT: &str =
+    "(Composer > TextInput) && !ComposerAutocomplete && !DraftPicker";
 
 /// Publish the composer Enter mode and rebind the pair. Later registrations
 /// outrank earlier ones in the keymap, so each call appends whichever pair
@@ -646,6 +647,11 @@ pub struct MediaPaste(pub Vec<ClipboardEntry>);
 #[derive(Clone)]
 pub struct CollapsedPaste(pub String);
 
+/// The field inserted a paste that its owner marked for submission.
+struct PasteSubmit;
+
+type PasteSubmitParser = Box<dyn for<'a> Fn(&'a str) -> Option<&'a str>>;
+
 /// Byte-level splice report emitted whenever `content` changes, ahead of
 /// [`InputEvent::Edited`], so an owner anchoring state to text offsets — the
 /// composer's inline atoms — can remap it without diffing the whole
@@ -940,6 +946,7 @@ pub struct TextInput {
     /// Large text pastes surface as [`CollapsedPaste`] instead of splicing
     /// into the field.
     accepts_collapsed_paste: bool,
+    paste_submit_text: Option<PasteSubmitParser>,
     /// One atom per [`INLINE_ATOM_MARKER`] in content order — what each
     /// marker substitutes to in the painted text. The owner keeps it in step
     /// with its atom list; a marker beyond the list paints as nothing.
@@ -1062,6 +1069,7 @@ impl TextInput {
             line_height: 22.0,
             accepts_media_paste: false,
             accepts_collapsed_paste: false,
+            paste_submit_text: None,
             inline_atoms: Vec::new(),
             history_atoms: Arc::default(),
             clear_on_escape: false,
@@ -2723,25 +2731,50 @@ impl TextInput {
         if self.accepts_collapsed_paste
             && let Some(content) = ChipContent::from_clipboard(clipboard)
         {
-            self.replace_range_with_atoms(self.selected_range(), &content.text, content.atoms, cx);
+            let submit_text = self
+                .paste_submit_text
+                .as_ref()
+                .and_then(|parse| parse(&content.text));
+            let text = submit_text.unwrap_or(&content.text);
+            if submit_text != Some("") {
+                self.replace_range_with_atoms(self.selected_range(), text, content.atoms, cx);
+            }
+            if submit_text.is_some() {
+                cx.emit(PasteSubmit);
+            }
             return;
         }
         let Some(text) = clipboard.text() else {
             return;
         };
-        let text = pasted_text_for_mode(self.mode, &text);
+        let submit_text = self
+            .paste_submit_text
+            .as_ref()
+            .and_then(|parse| parse(&text));
+        if submit_text == Some("") {
+            cx.emit(PasteSubmit);
+            return;
+        }
+        let submit = submit_text.is_some();
+        let text = submit_text.unwrap_or(&text);
+        let text = pasted_text_for_mode(self.mode, text);
         // A paste is its own undo step, never part of the typing around it —
         // the native NSTextView boundary, stricter than Zed's time grouping.
         self.history.seal();
         // Inside a Markdown blockquote the paste continues the quote — each
         // pasted line after the first opens with the caret line's `>` run.
         let text = self.quote_continued(&text).unwrap_or(text);
-        if self.accepts_collapsed_paste && collapsible_paste(self.mode, &text) {
+        // A marked paste must be part of the draft before the submit event,
+        // including when normal paste would stage a text attachment.
+        if !submit && self.accepts_collapsed_paste && collapsible_paste(self.mode, &text) {
             cx.emit(CollapsedPaste(text));
             return;
         }
         self.replace_committed(None, &text, false, cx);
         self.history.seal();
+        if submit {
+            cx.emit(PasteSubmit);
+        }
     }
 
     /// A multi-line paste landing inside a Markdown blockquote continues the
@@ -3280,6 +3313,7 @@ fn word_range_at(content: &str, offset: usize) -> Range<usize> {
 impl EventEmitter<InputEvent> for TextInput {}
 impl EventEmitter<MediaPaste> for TextInput {}
 impl EventEmitter<CollapsedPaste> for TextInput {}
+impl EventEmitter<PasteSubmit> for TextInput {}
 impl EventEmitter<ContentSplice> for TextInput {}
 
 impl EntityInputHandler for TextInput {
@@ -3968,14 +4002,6 @@ fn push_text_run_boundary(text: &str, boundaries: &mut Vec<usize>, offset: usize
     }
 }
 
-impl IntoElement for InputElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for InputElement {
     type RequestLayoutState = InputLayoutState;
     type PrepaintState = PrepaintState;
@@ -4634,6 +4660,9 @@ pub struct ComposerAttachmentPaste(pub Vec<ClipboardEntry>);
 #[derive(Clone)]
 pub struct ComposerTextPaste(pub String);
 
+/// The owner should submit the current draft after a marked paste.
+pub struct ComposerPasteSubmit;
+
 /// Byte-level splice report, re-emitted from the embedded field's
 /// [`ContentSplice`]. The owner remaps its inline-atom markers through it.
 #[derive(Clone)]
@@ -4704,6 +4733,9 @@ impl ComposerInput {
             cx.subscribe(&input, |_, _, event: &CollapsedPaste, cx| {
                 cx.emit(ComposerTextPaste(event.0.clone()));
             }),
+            cx.subscribe(&input, |_, _, _: &PasteSubmit, cx| {
+                cx.emit(ComposerPasteSubmit);
+            }),
             cx.subscribe(&input, |_, _, event: &ContentSplice, cx| {
                 cx.emit(ComposerSplice(event.clone()));
             }),
@@ -4744,6 +4776,17 @@ impl ComposerInput {
         self.input
             .update(cx, |input, _| input.set_collapsed_paste(true));
         self
+    }
+
+    /// Recognize a submit marker and paste the prefix returned by `parse`.
+    pub fn set_paste_submit_parser(
+        &mut self,
+        parse: Option<impl for<'a> Fn(&'a str) -> Option<&'a str> + 'static>,
+        cx: &mut Context<Self>,
+    ) {
+        self.input.update(cx, |input, _| {
+            input.paste_submit_text = parse.map(|parse| Box::new(parse) as PasteSubmitParser);
+        });
     }
 
     /// Splice an [`INLINE_ATOM_MARKER`] over the current selection, inline:
@@ -4921,6 +4964,7 @@ impl Focusable for ComposerInput {
 impl EventEmitter<ComposerEvent> for ComposerInput {}
 impl EventEmitter<ComposerAttachmentPaste> for ComposerInput {}
 impl EventEmitter<ComposerTextPaste> for ComposerInput {}
+impl EventEmitter<ComposerPasteSubmit> for ComposerInput {}
 impl EventEmitter<ComposerSplice> for ComposerInput {}
 
 #[cfg(test)]
@@ -6219,7 +6263,7 @@ mod tests {
     #[test]
     fn image_and_file_first_clipboards_become_attachments() {
         let image = Image {
-            format: ImageFormat::Png,
+            format: ImageFormat::PNG,
             bytes: vec![1, 2, 3],
             id: 7,
         };
@@ -6248,7 +6292,7 @@ mod tests {
             entries: vec![
                 ClipboardEntry::from("keep this text".to_owned()),
                 ClipboardEntry::Image(Image {
-                    format: ImageFormat::Png,
+                    format: ImageFormat::PNG,
                     bytes: vec![1, 2, 3],
                     id: 8,
                 }),

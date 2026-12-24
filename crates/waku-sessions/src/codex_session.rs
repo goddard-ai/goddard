@@ -21,7 +21,9 @@ use crate::model::{
     ProviderSessionSummary, TurnInterruption, TurnStatus,
 };
 
-const RPC_TIMEOUT: Duration = Duration::from_secs(10);
+const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(20);
+const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
 struct SessionMethodNotFound(String);
@@ -55,10 +57,39 @@ fn with_app_server_in<T>(
     cancelled: Option<&dyn Fn() -> bool>,
     operation: impl FnOnce(&mut dyn FnMut(Value) -> anyhow::Result<Value>) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
+    // Consuming the operation is the retry boundary. Even a lost fork reply
+    // must never cause the session operation to run twice.
+    let mut operation = Some(operation);
+    let first = app_server_attempt(binary, cwd, cancelled, 1, &mut operation);
+    let Err(error) = &first else { return first };
+    let transient = error.downcast_ref::<std::io::Error>().is_some_and(|e| {
+        use std::io::ErrorKind::*;
+        matches!(
+            e.kind(),
+            TimedOut | UnexpectedEof | BrokenPipe | ConnectionReset | WouldBlock | Interrupted
+        )
+    });
+    if operation.is_none() || !transient || cancelled.is_some_and(|stop| stop()) {
+        return first;
+    }
+    eprintln!("Codex app-server startup failed, retrying once: {error}");
+    app_server_attempt(binary, cwd, cancelled, 2, &mut operation)
+}
+
+fn app_server_attempt<T>(
+    binary: &Path,
+    cwd: &Path,
+    cancelled: Option<&dyn Fn() -> bool>,
+    attempt: u8,
+    operation: &mut Option<
+        impl FnOnce(&mut dyn FnMut(Value) -> anyhow::Result<Value>) -> anyhow::Result<T>,
+    >,
+) -> anyhow::Result<T> {
+    let started = Instant::now();
     let check_cancelled = || -> anyhow::Result<()> {
         anyhow::ensure!(
             !cancelled.is_some_and(|cancelled| cancelled()),
-            "rewind stopped before selecting new provider history"
+            "Codex session request cancelled"
         );
         Ok(())
     };
@@ -72,6 +103,7 @@ fn with_app_server_in<T>(
         .stderr(Stdio::piped());
     let mut child = crate::sandbox::spawn(command.command_ref(), None)
         .with_context(|| format!("could not start {} app-server", binary.display()))?;
+    let spawned = Instant::now();
     let mut stdin = child
         .stdin
         .take()
@@ -98,13 +130,20 @@ fn with_app_server_in<T>(
         }
     });
 
-    let deadline = Instant::now() + RPC_TIMEOUT;
-    let receive_response = |id| -> anyhow::Result<Value> {
+    let receive_response = |id, deadline: Instant, stage: &str| -> anyhow::Result<Value> {
         loop {
             check_cancelled()?;
             let remaining = deadline
                 .checked_duration_since(Instant::now())
-                .ok_or_else(|| anyhow!("Codex app-server session request timed out"))?;
+                .ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        format!(
+                            "Codex app-server {stage} timed out after {} ms (attempt {attempt})",
+                            started.elapsed().as_millis()
+                        ),
+                    )
+                })?;
             let wait = if cancelled.is_some() {
                 remaining.min(Duration::from_millis(10))
             } else {
@@ -114,7 +153,11 @@ fn with_app_server_in<T>(
                 Ok(value) => value,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    bail!("Codex app-server disconnected before its session reply");
+                    let elapsed = started.elapsed().as_millis();
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        format!("Codex app-server disconnected during {stage} after {elapsed} ms (attempt {attempt})"),
+                    ).into());
                 }
             };
             if value.get("method").is_none() && value.get("id").and_then(Value::as_u64) == Some(id)
@@ -123,12 +166,14 @@ fn with_app_server_in<T>(
                     if value.pointer("/error/code").and_then(Value::as_i64) == Some(-32601) {
                         return Err(SessionMethodNotFound(error.to_owned()).into());
                     }
-                    bail!("Codex rejected the session request: {error}");
+                    bail!("Codex rejected {stage}: {error}");
                 }
                 return Ok(value);
             }
         }
     };
+    let mut initialized = None;
+    let mut method = String::from("initialize");
     let response = (|| -> anyhow::Result<T> {
         write_json_line(
             &mut stdin,
@@ -144,30 +189,42 @@ fn with_app_server_in<T>(
                     "capabilities": { "experimentalApi": true }
                 }
             }),
-        )?;
-        receive_response(0)?;
-        write_json_line(&mut stdin, &json!({"method": "initialized", "params": {}}))?;
+        )
+        .context("could not send Codex initialize")?;
+        receive_response(0, spawned + INITIALIZE_TIMEOUT, "initialize")?;
+        write_json_line(&mut stdin, &json!({"method": "initialized", "params": {}}))
+            .context("could not finish Codex initialization")?;
+        let ready = Instant::now();
+        initialized = Some(ready);
+        // Bound the entire operation, including paginated rewind reads.
+        let deadline = ready + SESSION_TIMEOUT;
+        let operation = operation.take().expect("session operation runs only once");
         let mut next_id = 0_u64;
         operation(&mut |mut request| {
             check_cancelled()?;
             next_id += 1;
             request["id"] = json!(next_id);
-            write_json_line(&mut stdin, &request)?;
-            receive_response(next_id)
+            method = request["method"]
+                .as_str()
+                .unwrap_or("session request")
+                .to_owned();
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "Codex session timed out before {method}"
+            );
+            write_json_line(&mut stdin, &request)
+                .with_context(|| format!("could not send Codex {method}"))?;
+            receive_response(next_id, deadline, &method)
         })
     })();
 
     // A fork response still leaves a live writer in this app-server. Let EOF
     // flush and close it before handing the new thread to another process.
     // Also wait for stdout to close: the configured CLI may wrap Codex in Node.
+    let finished = Instant::now();
     drop(stdin);
-    // A cancelled fork may leave an unreferenced copy, but never changes the
-    // original history. Retire this owned process instead of waiting for EOF.
-    if cancelled.is_some_and(|cancelled| cancelled()) {
-        let _ = child.kill();
-    }
-    let shutdown_deadline = Instant::now() + RPC_TIMEOUT;
-    let shutdown = (|| -> anyhow::Result<()> {
+    let shutdown_deadline = finished + SHUTDOWN_TIMEOUT;
+    let wait_for_close = || -> anyhow::Result<()> {
         loop {
             check_cancelled()?;
             if let Some(status) = child.try_wait()? {
@@ -183,13 +240,36 @@ fn with_app_server_in<T>(
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-    })();
-    if shutdown.is_err() {
+    };
+    // A hung peer gets no extra grace period before the next attempt.
+    let shutdown = response.is_ok().then(wait_for_close).transpose();
+    if response.is_err() || shutdown.is_err() {
         let _ = child.kill();
         let _ = child.wait();
     }
     let _ = reader.join();
     let _ = stderr_reader.join();
+    if response.is_err()
+        || shutdown.is_err()
+        || started.elapsed() >= Duration::from_secs(5)
+        || attempt > 1
+    {
+        let ready = initialized.unwrap_or(finished);
+        eprintln!(
+            "Codex app-server attempt={attempt} method={method} spawn_ms={} initialize_ms={} operation_ms={} shutdown_ms={} outcome={}",
+            spawned.duration_since(started).as_millis(),
+            ready.duration_since(spawned).as_millis(),
+            finished.duration_since(ready).as_millis(),
+            finished.elapsed().as_millis(),
+            if response.is_err() {
+                "request_error"
+            } else if shutdown.is_err() {
+                "shutdown_error"
+            } else {
+                "ok"
+            }
+        );
+    }
     let response = response?;
     shutdown?;
     Ok(response)
@@ -523,20 +603,25 @@ pub fn provider_session_history(
     thread_id: &str,
     visible_turn_limit: usize,
 ) -> anyhow::Result<ProviderSessionHistory> {
+    provider_session_history_cancellable(binary, thread_id, visible_turn_limit, None)
+}
+
+pub fn provider_session_history_cancellable(
+    binary: &Path,
+    thread_id: &str,
+    visible_turn_limit: usize,
+    cancelled: Option<&dyn Fn() -> bool>,
+) -> anyhow::Result<ProviderSessionHistory> {
     if thread_id.trim().is_empty() || visible_turn_limit == 0 {
         return Ok(ProviderSessionHistory::default());
     }
-    let response = app_server_request(
-        binary,
-        json!({
+    let cwd = crate::acp_session::catalog_working_directory()?;
+    let response = with_app_server_in(binary, &cwd, cancelled, |rpc| {
+        rpc(json!({
             "method": "thread/read",
-            "id": 1,
-            "params": {
-                "threadId": thread_id,
-                "includeTurns": true
-            }
-        }),
-    )?;
+            "params": {"threadId": thread_id, "includeTurns": true}
+        }))
+    })?;
     let mut history = parse_session_history(&response);
     retain_recent_messages(&mut history, visible_turn_limit);
     Ok(history)
@@ -548,10 +633,67 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn retry_is_limited_to_one_transient_handshake_failure() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for (mode, attempts, forks) in [
+            ("recover", 2, 1),
+            ("disconnect", 2, 0),
+            ("reject", 1, 0),
+            ("lost_reply", 1, 1),
+        ] {
+            let root = std::env::temp_dir().join(format!("codex-start-{}", Uuid::new_v4()));
+            std::fs::create_dir(&root).unwrap();
+            let binary = root.join(mode);
+            std::fs::write(
+                &binary,
+                r#"#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+mode = Path(__file__).name
+for line in sys.stdin:
+    req = json.loads(line)
+    if req['method'] == 'initialize':
+        with open('attempts', 'a') as log:
+            log.write('1')
+        if mode == 'disconnect' or (mode == 'recover' and Path('attempts').read_text() == '1'):
+            sys.exit(1)
+        if mode == 'reject':
+            print(json.dumps({'id': 0, 'error': {'message': 'unsupported'}}), flush=True)
+            continue
+    elif req['method'] == 'thread/fork':
+        with open('forks', 'a') as log:
+            log.write('1')
+        if mode == 'lost_reply':
+            sys.exit(1)
+    else:
+        continue
+    print(json.dumps({'id': req['id'], 'result': {}}), flush=True)
+"#,
+            )
+            .unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let result = app_server_request_in(&binary, &root, json!({"method":"thread/fork"}));
+            assert_eq!(result.is_ok(), mode == "recover", "{mode}: {result:?}");
+            assert_eq!(
+                std::fs::read(root.join("attempts")).unwrap().len(),
+                attempts,
+                "{mode}"
+            );
+            assert_eq!(
+                std::fs::read(root.join("forks")).unwrap_or_default().len(),
+                forks,
+                "{mode}"
+            );
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn stopping_a_native_fork_reaps_its_owned_peer_without_selecting_history() {
         use std::os::unix::fs::PermissionsExt as _;
         use std::sync::atomic::{AtomicBool, Ordering};
-        for phase in ["read", "fork", "close"] {
+        for phase in ["initialize", "read", "fork", "close"] {
             let root = std::env::temp_dir().join(format!("codex-stop-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir(&root).unwrap();
             let binary = root.join("peer");

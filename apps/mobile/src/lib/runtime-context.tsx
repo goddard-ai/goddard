@@ -1,3 +1,4 @@
+import { markSessionRepliesSeen } from './unseen-replies';
 import { useQueryClient } from '@tanstack/react-query';
 import type {
   AgentSession,
@@ -105,7 +106,7 @@ const STREAM_COMMIT_MS = 120;
 
 function deferrableEvent(event: SequencedEvent): boolean {
   const kind = event.event.kind;
-  return kind === 'textDelta' || kind === 'reasoningDelta' || kind === 'usageUpdated';
+  return kind === 'textItem' || kind === 'textDelta' || kind === 'reasoningDelta' || kind === 'usageUpdated';
 }
 
 interface RuntimeContextValue {
@@ -336,7 +337,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       await managedGoalSettleRef.current?.(latest);
       return;
     }
-    if (latest.status !== 'idle') return;
+    if (latest.status !== 'idle' || latest.turns.at(-1)?.status !== 'completed') return;
     // Daemon-owned entries drain on the daemon's schedule — submitting one
     // here would double-deliver it once the daemon's drain fires.
     const next = latest.queued_messages?.find((message) => !isAgentQueuedMessage(message));
@@ -420,6 +421,8 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
         // here; another client's is not, and its message belongs in this
         // transcript just the same — the desktop mirrors it too.
         const pending = pendingSteers.current.get(session.id)?.shift();
+        const daemonAddress = daemon.activeProfile?.address;
+        if (pending && daemonAddress) void markSessionRepliesSeen(daemonAddress, state.current);
         const content = payload.message ?? pending?.providerPrompt;
         if (content) {
           const queuedId = pending?.queuedId ?? (state.current.boss_managed
@@ -536,22 +539,27 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
         drainQueue: false,
         removeRuntime: false,
       };
-      let run: { kind: 'textDelta' | 'reasoningDelta'; text: string; envelope: SequencedEvent } | null = null;
+      let run: { kind: 'textDelta' | 'reasoningDelta' | 'textItem'; itemId?: string; text: string; envelope: SequencedEvent } | null = null;
       const flushRun = () => {
         if (!run) return;
-        reduceOne(state, { ...run.envelope, event: { kind: run.kind, payload: run.text } });
+        const payload = run.itemId ? { id: run.itemId, text: run.text, complete: false } : run.text;
+        reduceOne(state, { ...run.envelope, event: { kind: run.kind, payload } });
         run = null;
       };
       for (const event of batch) {
         if (!shouldApplyRuntimeEvent(state.current, event)) continue;
-        const kind = event.event.kind;
-        if ((kind === 'textDelta' || kind === 'reasoningDelta') && typeof event.event.payload === 'string') {
-          if (run && run.kind === kind) {
-            run.text += event.event.payload;
+        const { kind, payload } = event.event;
+        const item = kind === 'textItem' && payload && typeof payload === 'object' && !Array.isArray(payload)
+          && payload.complete === false && typeof payload.id === 'string' && typeof payload.text === 'string'
+          ? { id: payload.id, text: payload.text } : null;
+        const text = item?.text ?? payload;
+        if ((kind === 'textDelta' || kind === 'reasoningDelta' || (kind === 'textItem' && item)) && typeof text === 'string') {
+          if (run && run.kind === kind && run.itemId === item?.id) {
+            run.text += text;
             run.envelope = event;
           } else {
             flushRun();
-            run = { kind, text: event.event.payload, envelope: event };
+            run = { kind, itemId: item?.id, text, envelope: event };
           }
           continue;
         }
@@ -603,7 +611,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
     if (entries.current.get(session.id) === entry) entry.unsubscribe = teardown;
     else teardown();
     return entry;
-  }, [cacheSession, daemon.activeProfile?.id, daemon.client, drainQueue, persistOrdered, queryClient, removeRuntime, schedulePersist]);
+  }, [cacheSession, daemon.activeProfile?.address, daemon.activeProfile?.id, daemon.client, drainQueue, persistOrdered, queryClient, removeRuntime, schedulePersist]);
 
   const attachSession = useCallback((session: AgentSession): Promise<boolean> => {
     const client = daemon.client;
@@ -727,6 +735,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       startup = { binary: probe.path, cwd: sessionCwd(current, project) };
     }
 
+    const daemonAddress = daemon.activeProfile?.address;
     current = beginTurn(current, prompt, clock, attachments, providerPrompt, hidden);
     // The ids beginTurn gave the turn and its user message ride along with
     // the prompt, so every other client attached to the runtime mirrors the
@@ -791,6 +800,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
         current.id,
         runtime.runtimeId,
       );
+      if (!hidden && daemonAddress) void markSessionRepliesSeen(daemonAddress, current);
       setErrors((values) => removeKey(values, current.id));
       return current;
     } catch (cause) {
@@ -816,7 +826,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       try { await managedGoalSettleRef.current?.(failed); } catch { /* retain the provider error */ }
       throw cause;
     }
-  }, [attachSession, cacheSession, daemon.activeProfile?.id, daemon.client, daemon.phase, loadFullSession, persistOrdered, queryClient, removeRuntime, subscribe]);
+  }, [attachSession, cacheSession, daemon.activeProfile?.address, daemon.activeProfile?.id, daemon.client, daemon.phase, loadFullSession, persistOrdered, queryClient, removeRuntime, subscribe]);
 
   useEffect(() => {
     sendPromptRef.current = sendPrompt;

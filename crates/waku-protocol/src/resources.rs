@@ -82,6 +82,11 @@ pub enum ResourceOperation {
         id: Uuid,
         workload_pid: u32,
     },
+    /// Hand completed work back to its turn, keeping the capacity reserved.
+    Finish {
+        id: Uuid,
+        holder_pid: u32,
+    },
     /// Daemon-internal lease transfer: rebind the reservation's daemon and
     /// daemon-held liveness anchors to a surviving owner process (the
     /// stable runtime host) so a daemon reload cannot silently release work
@@ -100,7 +105,25 @@ pub enum ResourceOperation {
         #[serde(default)]
         id: Option<Uuid>,
     },
+    /// Check a running reservation without refreshing host device inventory.
+    /// Advertised by a successful attach so older daemons can use Status.
+    LeaseStatus {
+        id: Uuid,
+    },
 }
+
+impl ResourceOperation {
+    /// Whether granting this request requires a fresh host device observation.
+    pub fn needs_fresh_inventory(&self) -> bool {
+        match self {
+            Self::Acquire { resources, .. } | Self::Admission { resources, .. } => {
+                !resources.exclusive.is_empty() || resources.resident_devices > 0
+            }
+            _ => false,
+        }
+    }
+}
+
 pub fn default_wait() -> u32 {
     600
 }
@@ -130,6 +153,9 @@ pub struct Reservation {
     pub resources: ResourceSet,
     pub holder_pid: u32,
     pub daemon_pid: u32,
+    /// Daemon-assigned turn scope for an agent acquisition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<Uuid>,
     /// When set, the surviving process that owns this reservation's
     /// liveness instead of the transacting daemon — the runtime host for
     /// runtime-owned sessions. `holder_pid` anchors that matched the old
@@ -196,6 +222,8 @@ pub struct ResourceStatus {
     pub observation_errors: Vec<String>,
     pub request_id: Option<Uuid>,
     pub borrowed: bool,
+    #[serde(default, skip_serializing_if = "crate::model::is_false")]
+    pub lease_status_supported: bool,
     /// Why a denied `Admission` could not take capacity this pass —
     /// empty for granted admissions and every other operation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -236,6 +264,7 @@ mod tests {
             },
             holder_pid: 0,
             daemon_pid: 0,
+            turn_id: None,
             owner_pid: None,
             workload_pid: None,
             workload_started: None,

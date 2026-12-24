@@ -145,7 +145,7 @@ pub fn sequence_label(sequence: &str) -> String {
     sequence
         .split_whitespace()
         .map(|stroke| {
-            Keystroke::parse(stroke)
+            Keystroke::parse_native(stroke)
                 .map(|keystroke| keystroke_label(&KeybindingKeystroke::from_keystroke(keystroke)))
                 .unwrap_or_else(|_| stroke.to_string())
         })

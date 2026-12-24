@@ -21,6 +21,8 @@ use uuid::Uuid;
 use waku_protocol::model::ProviderKind;
 use waku_protocol::{DaemonChildKind, DaemonChildSample, DaemonSessionSample, DaemonStatsSample};
 
+mod slowdown;
+
 /// One sample per minute keeps the process-table walk cheap while catching
 /// growth between turns; eviction leaks move on hour timescales anyway.
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(60);
@@ -193,6 +195,10 @@ impl DaemonStats {
         probe: impl Fn() -> Option<StatsProbe> + Send + Sync + 'static,
     ) {
         *self.probe.lock() = Some(Box::new(probe));
+        slowdown::start(
+            self.path.with_file_name("daemon-slowdowns.jsonl"),
+            self.boot.clone(),
+        );
         let stats = self.clone();
         let path = self.path.clone();
         let boot = self.boot.clone();

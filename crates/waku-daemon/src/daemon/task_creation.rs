@@ -16,7 +16,7 @@ impl WakuBackend {
         events: EventSink,
     ) -> anyhow::Result<ResponsePayload> {
         self.require_agent_tools()?;
-        if sender.is_some_and(|id| self.boss.is_managed(id)) {
+        if sender.is_some_and(|id| self.boss.is_managed(id) && !self.boss.is_boss(id)) {
             bail!("Boss roles summon employees through `goddard-agent boss`, not `create`");
         }
         let session_id = self.create_agent_task(
@@ -196,6 +196,16 @@ impl WakuBackend {
         session.adopt_submitted_prompt(&prompt, turn_id, message_id, sender, false, None);
         {
             let mut state = self.task_state.lock();
+            if employee.is_none() && planning.is_none() {
+                session.spawn_group_root = sender.map(|sender| {
+                    state
+                        .sessions
+                        .iter()
+                        .find(|task| task.id == sender)
+                        .and_then(|task| task.spawn_group_root)
+                        .unwrap_or(sender)
+                });
+            }
             state.push_session(session);
             self.task_store.save(&mut state)?;
         }

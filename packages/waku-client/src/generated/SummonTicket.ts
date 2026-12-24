@@ -31,6 +31,10 @@ generation: number,
  */
 provider: ProviderKind, model: string, reasoningEffort?: string,
 /**
+ * The explicit tier override, including "default", for shell recovery.
+ */
+serviceTier?: string,
+/**
  * The assignment as the summoner wrote it — dispatch resolves the
  * Boss employee wrapper and appends `pending_prompts` in order.
  */
@@ -68,7 +72,7 @@ forceStart: boolean,
  * Kept across generations so a lost-response retry cannot start a
  * second turn, including after expiry or daemon replacement.
  */
-composerReceipts?: Array<EmployeeComposerReceipt>,
+composerReceipts?: Array<EmployeeComposerReceipt>, assistantPrompt?: string | null,
 /**
  * Prompts parked while the ticket waits — they join the dispatch
  * envelope in submission order and survive restart.

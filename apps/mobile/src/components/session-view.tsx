@@ -5,12 +5,14 @@ import { MenuView, type MenuAction } from '@expo/ui/community/menu';
 import {
   router,
   Stack,
+  useFocusEffect,
   type NativeStackHeaderItem,
   type NativeStackNavigationOptions,
 } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  AppState,
   Platform,
   Pressable,
   StyleSheet,
@@ -39,6 +41,7 @@ import {
   useScreenHeaderInset,
   type HeaderActionSpec,
 } from '@/components/screen-header';
+import { Sheet, SheetRow } from '@/components/sheet';
 import {
   TaskSurfaceSheet,
   type TaskSurface,
@@ -64,7 +67,19 @@ import {
   forkableTurnIds,
   rewindableTurnIds,
 } from '@/lib/session-presentation';
-import { markSessionRepliesSeen } from '@/lib/unseen-replies';
+import {
+  loadTaskReadDelay,
+  markSessionRepliesSeen,
+  saveTaskReadDelay,
+  type TaskReadDelaySeconds,
+} from '@/lib/unseen-replies';
+
+const TASK_READ_DELAY_OPTIONS = [
+  { seconds: 0, label: 'Immediately' },
+  { seconds: 1.5, label: 'Short (1.5 seconds)' },
+  { seconds: 3, label: 'Long (3 seconds)' },
+  { seconds: 8, label: '8 seconds' },
+] as const;
 
 const SURFACE_MENU_COMMANDS = [
   { id: 'terminal', title: 'Terminal', symbol: 'terminal' },
@@ -75,6 +90,7 @@ const SURFACE_MENU_COMMANDS = [
 ] as const;
 
 const TASK_MENU_COMMANDS = [
+  { id: 'read-delay', title: 'Task read delay', symbol: 'hourglass', destructive: false },
   { id: 'rename', title: 'Rename task', symbol: 'pencil', destructive: false },
   {
     id: 'copy-last-response',
@@ -134,6 +150,7 @@ export function SessionView({
   const [taskSurface, setTaskSurface] = useState<TaskSurface | null>(null);
   const [taskSurfaceOpen, setTaskSurfaceOpen] = useState(false);
   const [modelSheetOpen, setModelSheetOpen] = useState(false);
+  const [readDelaySelection, setReadDelaySelection] = useState<TaskReadDelaySeconds | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [turnRefs, setTurnRefs] = useState<ReadonlySet<number> | null>(null);
   const [findOpen, setFindOpen] = useState(false);
@@ -158,15 +175,46 @@ export function SessionView({
     // started the runtime after this screen mounted).
   }, [daemon.phase, runtime.attachSession, session?.id, running]);
 
-  // The drawer's new-content dot tracks `last_reply_at` against the newest
-  // stamp the user has had on screen; keep that watermark current for as
-  // long as this transcript is showing.
   const daemonAddress = daemon.activeProfile?.address;
+  const [readDelayRevision, setReadDelayRevision] = useState(0);
+  const visibleSessionId = session?.id === mountedTranscriptSessionId ? session?.id : undefined;
+  const readVisitReady = useRef(false);
+  useFocusEffect(useCallback(() => {
+    if (!visibleSessionId || !daemonAddress) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    let visit = 0;
+    const updateVisit = async (state: typeof AppState.currentState) => {
+      clearTimeout(timer);
+      readVisitReady.current = false;
+      const generation = ++visit;
+      if (state !== 'active') return;
+      const seconds = await loadTaskReadDelay();
+      if (stopped || generation !== visit) return;
+      const markRead = () => {
+        const current = sessionRef.current;
+        if (AppState.currentState !== 'active' || current?.id !== visibleSessionId) return;
+        readVisitReady.current = true;
+        void markSessionRepliesSeen(daemonAddress, current);
+      };
+      if (seconds === 0) markRead();
+      else timer = setTimeout(markRead, seconds * 1000);
+    };
+    const subscription = AppState.addEventListener('change', updateVisit);
+    void updateVisit(AppState.currentState);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      readVisitReady.current = false;
+      subscription.remove();
+    };
+  }, [daemonAddress, readDelayRevision, visibleSessionId]));
+
   useEffect(() => {
-    if (session && daemonAddress) {
+    if (readVisitReady.current && daemonAddress && session?.id === visibleSessionId && session) {
       void markSessionRepliesSeen(daemonAddress, session);
     }
-  }, [daemonAddress, session?.id, session?.last_reply_at]);
+  }, [daemonAddress, session?.id, session?.last_reply_at, visibleSessionId]);
 
   // Transient task chrome belongs to one session. A route reuse must not show
   // the previous task's file, review, or terminal surface.
@@ -174,6 +222,7 @@ export function SessionView({
     setTaskSurfaceOpen(false);
     setTaskSurface(null);
     setModelSheetOpen(false);
+    setReadDelaySelection(null);
     setFindOpen(false);
     setFindQuery('');
     setFindIndex(0);
@@ -323,6 +372,8 @@ export function SessionView({
         compactSession();
       } else if (command === 'rollback') {
         confirmRollback();
+      } else if (command === 'read-delay') {
+        void loadTaskReadDelay().then(setReadDelaySelection);
       } else if (command === 'reload') {
         void queryRef.current.refetch();
       } else if (command === 'delete') {
@@ -758,6 +809,23 @@ export function SessionView({
           visible={modelSheetOpen}
         />
       )}
+      <Sheet
+        onDismiss={() => setReadDelaySelection(null)}
+        title="Task read delay"
+        visible={readDelaySelection !== null}>
+        {TASK_READ_DELAY_OPTIONS.map(({ seconds, label }) => (
+          <SheetRow
+            key={seconds}
+            label={label}
+            onPress={() => {
+              saveTaskReadDelay(seconds);
+              setReadDelayRevision((revision) => revision + 1);
+              setReadDelaySelection(null);
+            }}
+            selected={readDelaySelection === seconds}
+          />
+        ))}
+      </Sheet>
       {session && (
         <RenameDialog
           initialValue={displaySessionTitle(session)}

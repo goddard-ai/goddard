@@ -64,11 +64,13 @@ transcript-plus-replay-cursor transaction.
 `daemon-stats.jsonl` now includes a `persistence` array in its periodic samples.
 No per-save file I/O is added. Each lane reports lifetime attempts/failures,
 p95 over its last 256 attempts, and the latest sample. Phase fields use
-microseconds: `prepare_us`, `writer_wait_us`, `transaction_us`, `commit_us`, and
-`total_us`; samples also include `rows_changed` and `success`. Failed attempts
+microseconds and include `prepare_us`, `storage_wait_us`, `writer_wait_us`,
+`transaction_us`, `commit_us`, and `total_us`. Samples also include
+`rows_changed` and `success`. Failed attempts
 remain in the window. A phase that was not completed can have zero duration.
-Preparation includes application mutex waits, serialization and diffing; the
-writer wait specifically measures acquisition of an immediate SQLite transaction.
+Preparation includes application mutex waits, serialization and diffing. The
+storage wait measures the application mutex portion of preparation, while the
+writer wait measures acquisition of an immediate SQLite transaction.
 Total time includes setup and cleanup beyond the named phases.
 
 Lanes are `sessions` (ordinary batch saves), `boss` (standalone Boss saves),
@@ -89,3 +91,11 @@ The JSON output includes elapsed time and the same phase metrics. This is a
 repeatable diagnostic, not a performance gate or a model of a large live history.
 Use live periodic samples to assess workload-specific contention before choosing
 a separate database.
+
+Pass a second argument to benchmark transcript appends, streaming edits, and
+clean and dirty window reads at a fixed initial history size. This mode includes
+tool output and a concurrent writer for another task:
+
+```sh
+goddard-agent resource run --json '{"resources":{"native_builds":1},"purpose":"transcript persistence probe"}' -- mbx run -p waku-store --example persistence_contention -- 20 10000
+```

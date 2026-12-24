@@ -7,5 +7,15 @@
 )]
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--check-sparkle-protocol"))
+    {
+        if let Err(error) = waku::check_sparkle_protocol() {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     waku::run();
 }

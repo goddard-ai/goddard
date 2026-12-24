@@ -319,6 +319,7 @@ pub(super) fn visible_settings_pages(
     jev_in_use: bool,
     integrations_enabled: bool,
     git_worktree_management_enabled: bool,
+    boss_experiment_enabled: bool,
 ) -> impl Iterator<Item = (SettingsPage, String, &'static str)> + '_ {
     SETTINGS_PAGES
         .into_iter()
@@ -329,6 +330,7 @@ pub(super) fn visible_settings_pages(
                 jev_in_use,
                 integrations_enabled,
                 git_worktree_management_enabled,
+                boss_experiment_enabled,
             )
         })
         .filter_map(move |(page, label_key, icon, keywords_key)| {
@@ -350,12 +352,18 @@ pub(super) const SETTINGS_SEARCH_TITLES: &[(SettingsPage, &[&str])] = &[
             "settings.check_for_updates",
             "settings.update_channel",
             "settings.default_workspace",
+            "settings.shortcut_selects_no_project",
+            "settings.sidebar_group_related_tasks",
+            "settings.sidebar_show_landed",
+            "settings.task_read_delay",
             "settings.dormant_after",
             "settings.starred_idle_before_unseen",
             "settings.prefer_starred_when_nothing_unread",
             "settings.sidebar_shortcut_tags",
             "settings.sidebar_composer_drafts",
             "settings.composer_enter_steers",
+            "settings.composer_paste_submit",
+            "settings.composer_paste_submit_word",
             "settings.transcript_keep_scroll_on_send",
             "settings.composer_dictation",
             "settings.three_finger_swipe_navigation",
@@ -381,7 +389,6 @@ pub(super) const SETTINGS_SEARCH_TITLES: &[(SettingsPage, &[&str])] = &[
     (
         SettingsPage::Boss,
         &[
-            "experiments.boss_title",
             "boss.avatar_style",
             "boss.employee_groups",
             "experiments.employee_search_window",
@@ -469,6 +476,8 @@ pub(super) const SETTINGS_SEARCH_TITLES: &[(SettingsPage, &[&str])] = &[
         SettingsPage::Experiments,
         &[
             "experiments.subagents_title",
+            #[cfg(unix)]
+            "experiments.stable_runtime_title",
             "experiments.automations_title",
             "experiments.boss_title",
             "experiments.counsel_title",
@@ -1122,7 +1131,14 @@ impl Waku {
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
-                this.request_window_close(window, cx)
+                if this.right_panel_content_visible() {
+                    this.set_right_panel_visible(false, cx);
+                    window.focus(&this.settings_focus, cx);
+                } else if this.git_panel_visible {
+                    this.set_git_panel_visible(false, window, cx);
+                } else {
+                    this.request_window_close(window, cx);
+                }
             }))
             .on_action(cx.listener(Self::new_session_action))
             .on_action(cx.listener(Self::new_project_action))
@@ -1216,6 +1232,7 @@ impl Waku {
                 self.jev_in_use(),
                 self.state.integrations_enabled,
                 self.state.git_worktree_management_enabled,
+                self.state.boss_experiment_enabled,
             )
             .enumerate()
             .map(|(index, (page, label, icon))| (page, label, icon, index))
@@ -1448,6 +1465,7 @@ impl Waku {
             self.jev_in_use(),
             self.state.integrations_enabled,
             self.state.git_worktree_management_enabled,
+            self.state.boss_experiment_enabled,
         )
         .map(|(page, ..)| page)
         .collect::<Vec<_>>();
@@ -1781,6 +1799,7 @@ impl Waku {
                     self.jev_in_use(),
                     self.state.integrations_enabled,
                     self.state.git_worktree_management_enabled,
+                    self.state.boss_experiment_enabled,
                 ) {
                     continue;
                 }
@@ -2189,6 +2208,100 @@ impl Waku {
                 theme,
                 search,
             ),
+            setting_card(
+                "icons/fork.svg",
+                tr!("settings.sidebar_group_related_tasks"),
+                tr!("settings.sidebar_group_related_tasks_description"),
+                toggle_switch(
+                    "sidebar-group-related-tasks-toggle",
+                    self.state.sidebar_group_related_tasks,
+                    false,
+                    theme,
+                    cx,
+                    {
+                        let enabled = self.state.sidebar_group_related_tasks;
+                        move |this, _, cx| this.set_sidebar_group_related_tasks(!enabled, cx)
+                    },
+                ),
+                theme,
+                search,
+            ),
+            setting_card(
+                "icons/check.svg",
+                tr!("settings.sidebar_show_landed"),
+                tr!("settings.sidebar_show_landed_description"),
+                toggle_switch(
+                    "sidebar-show-landed-toggle",
+                    self.state.sidebar_show_landed,
+                    false,
+                    theme,
+                    cx,
+                    {
+                        let enabled = self.state.sidebar_show_landed;
+                        move |this, _, cx| {
+                            this.state.sidebar_show_landed = !enabled;
+                            this.save();
+                            cx.notify();
+                        }
+                    },
+                ),
+                theme,
+                search,
+            ),
+            {
+                let delay = self.state.task_read_delay;
+                let label = |choice: TaskReadDelay| match choice {
+                    TaskReadDelay::Immediately => tr!("settings.task_read_delay_immediate"),
+                    TaskReadDelay::Short => tr!("settings.task_read_delay_short"),
+                    TaskReadDelay::Long => tr!("settings.task_read_delay_long"),
+                    _ => tr!(
+                        "settings.task_read_delay_seconds",
+                        count = choice.duration().as_secs()
+                    ),
+                };
+                let weak = cx.entity().downgrade();
+                let handle = self.menu_handle("task-read-delay", cx);
+                let selector = dropdown_menu(
+                    MenuChip::new("task-read-delay")
+                        .label(label(delay))
+                        .outlined()
+                        .selected(handle.is_open()),
+                    "task-read-delay-menu",
+                    &handle,
+                    MenuAlign::BelowRight,
+                    move |_| {
+                        [
+                            TaskReadDelay::Immediately,
+                            TaskReadDelay::Short,
+                            TaskReadDelay::TwoSeconds,
+                            TaskReadDelay::Long,
+                            TaskReadDelay::EightSeconds,
+                            TaskReadDelay::FifteenSeconds,
+                        ]
+                        .into_iter()
+                        .map(|choice| {
+                            let weak = weak.clone();
+                            MenuItem::new(label(choice), move |_, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.state.task_read_delay = choice;
+                                    this.save();
+                                    cx.notify();
+                                });
+                            })
+                            .selected(choice == delay)
+                        })
+                        .collect()
+                    },
+                );
+                setting_card(
+                    "icons/hourglass.svg",
+                    tr!("settings.task_read_delay"),
+                    tr!("settings.task_read_delay_description"),
+                    selector,
+                    theme,
+                    search,
+                )
+            },
             {
                 let dormant_after = self.state.dormant_after_days;
                 let weak = cx.entity().downgrade();
@@ -2310,6 +2423,29 @@ impl Waku {
                 search,
             ),
             setting_card(
+                "icons/keyboard.svg",
+                tr!("settings.shortcut_selects_no_project"),
+                tr!(
+                    "settings.shortcut_selects_no_project_description",
+                    keys = crate::platform::primary_shortcut("⌘⇧N", "Ctrl+Shift+N")
+                ),
+                toggle_switch(
+                    "shortcut-selects-no-project-toggle",
+                    self.state.shortcut_selects_no_project,
+                    false,
+                    theme,
+                    cx,
+                    |this, _, cx| {
+                        this.state.shortcut_selects_no_project =
+                            !this.state.shortcut_selects_no_project;
+                        this.save();
+                        cx.notify();
+                    },
+                ),
+                theme,
+                search,
+            ),
+            setting_card(
                 "icons/corner-down-right.svg",
                 tr!("settings.composer_enter_steers"),
                 tr!(
@@ -2327,6 +2463,39 @@ impl Waku {
                         move |this, _, cx| this.set_composer_enter_steers(!enabled, cx)
                     },
                 ),
+                theme,
+                search,
+            ),
+            setting_card(
+                "icons/corner-down-right.svg",
+                tr!("settings.composer_paste_submit"),
+                tr!(
+                    "settings.composer_paste_submit_description",
+                    action = unread_action.clone()
+                ),
+                toggle_switch(
+                    "composer-paste-submit-toggle",
+                    self.state.composer_paste_submit_enabled,
+                    false,
+                    theme,
+                    cx,
+                    |this, _, cx| {
+                        this.state.composer_paste_submit_enabled =
+                            !this.state.composer_paste_submit_enabled;
+                        this.update_composer_paste_submit(cx);
+                    },
+                ),
+                theme,
+                search,
+            ),
+            setting_card(
+                "icons/corner-down-right.svg",
+                tr!("settings.composer_paste_submit_word"),
+                tr!("settings.composer_paste_submit_word_description"),
+                div().w(px(160.0)).flex_shrink_0().child(TextField::new(
+                    "composer-paste-submit-word",
+                    self.composer_paste_submit_word_input.clone(),
+                )),
                 theme,
                 search,
             ),
@@ -5780,6 +5949,18 @@ impl Waku {
                 eval_backed: false,
                 tuning: None,
             },
+            #[cfg(unix)]
+            ExperimentDef {
+                group: ExperimentGroup::Sessions,
+                id: "stable-runtime-experiment-toggle",
+                icon: "icons/server.svg",
+                title_key: "experiments.stable_runtime_title",
+                description_key: "experiments.stable_runtime_description",
+                enabled: self.state.stable_runtime_experiment_enabled,
+                set: Self::set_stable_runtime_experiment_enabled,
+                eval_backed: false,
+                tuning: None,
+            },
             ExperimentDef {
                 group: ExperimentGroup::Sessions,
                 id: "automations-experiment-toggle",
@@ -7495,6 +7676,9 @@ impl Waku {
     ) {
         if enabled {
             self.state.disabled_suggested_actions.remove(id);
+            if id == "land" {
+                self.refresh_turn_land_suggestion(cx);
+            }
         } else {
             self.state.disabled_suggested_actions.insert(id.to_owned());
             if self
@@ -7571,6 +7755,7 @@ impl Waku {
                 let enabled = !self.state.disabled_suggested_actions.contains(id);
                 let description_key = match id {
                     "run-tests" => "suggestions.action_run_tests",
+                    "fix-bug" => "suggestions.action_fix_bug",
                     "fix-errors" => "suggestions.action_fix_errors",
                     "commit-changes" => "suggestions.action_commit_changes",
                     "add-tests" => "suggestions.action_add_tests",
@@ -7872,124 +8057,140 @@ impl Waku {
 
     fn render_boss_settings(&self, search: &SettingSearch, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::current(cx);
-        if !self.state.experiments_warning_acknowledged {
-            return if search.active() {
-                div().into_any_element()
-            } else {
-                self.render_experiments_gate(theme, cx)
-            };
-        }
-        let enabled = self.state.boss_experiment_enabled;
-        let mut cards: Vec<AnyElement> = setting_card(
-            "icons/brain.svg",
-            tr!("experiments.boss_title"),
-            tr!("experiments.boss_description"),
-            toggle_switch(
-                "boss-settings-toggle",
-                enabled,
-                false,
-                theme,
+        let mut cards = Vec::new();
+        let key = self
+            .selected_surface_boss_key()
+            .unwrap_or(waku_client::DaemonKey::Local);
+        let selected_style = self
+            .boss_ui
+            .states
+            .get(&key)
+            .map(|state| state.identity.avatar_style)
+            .unwrap_or_default();
+        let avatar_style_row = settings_row(
+            "icons/user-round.svg",
+            tr!("boss.avatar_style"),
+            tr!("boss.avatar_style_description"),
+            self.setting_selector(
+                "boss-avatar-style-selector",
+                vec![
+                    (AvatarStyle::Gaze, tr!("boss.avatar_style_gaze")),
+                    (AvatarStyle::DiceBear, tr!("boss.avatar_style_dicebear")),
+                    (AvatarStyle::LineFace, tr!("boss.avatar_style_line_face")),
+                    (AvatarStyle::AgentAvatars, tr!("boss.avatar_style_agent")),
+                    (AvatarStyle::Avvvatars, tr!("boss.avatar_style_avvvatars")),
+                    (AvatarStyle::Mascots, tr!("boss.avatar_style_mascots")),
+                ],
+                selected_style,
+                160.0,
                 cx,
-                move |this, _, cx| this.set_boss_experiment_enabled(!enabled, cx),
+                move |this, style, _, cx| this.set_boss_avatar_style(key, style, cx),
             ),
             theme,
             search,
-        )
-        .into_iter()
-        .collect();
-        if enabled {
-            let key = self
-                .selected_surface_boss_key()
-                .unwrap_or(waku_client::DaemonKey::Local);
-            let selected_style = self
-                .boss_ui
-                .states
-                .get(&key)
-                .map(|state| state.identity.avatar_style)
-                .unwrap_or_default();
-            let avatar_style_row = settings_row(
-                "icons/user-round.svg",
-                tr!("boss.avatar_style"),
-                tr!("boss.avatar_style_description"),
-                self.setting_selector(
-                    "boss-avatar-style-selector",
-                    vec![
-                        (AvatarStyle::Gaze, tr!("boss.avatar_style_gaze")),
-                        (AvatarStyle::DiceBear, tr!("boss.avatar_style_dicebear")),
-                        (AvatarStyle::LineFace, tr!("boss.avatar_style_line_face")),
-                        (AvatarStyle::AgentAvatars, tr!("boss.avatar_style_agent")),
-                        (AvatarStyle::Avvvatars, tr!("boss.avatar_style_avvvatars")),
-                        (AvatarStyle::Mascots, tr!("boss.avatar_style_mascots")),
-                    ],
-                    selected_style,
-                    160.0,
-                    cx,
-                    move |this, style, _, cx| this.set_boss_avatar_style(key, style, cx),
-                ),
-                theme,
-                search,
-            );
+        );
 
-            let days = self.state.employee_chat_search_days;
-            let handle = self.menu_handle("employee-chat-search-days".to_owned(), cx);
-            let weak = cx.entity().downgrade();
-            let selector = dropdown_menu(
-                MenuChip::new("employee-chat-search-days")
-                    .label(employee_chat_search_days_label(days))
-                    .outlined()
-                    .selected(handle.is_open())
-                    .w(px(140.0))
-                    .justify_between(),
-                "employee-chat-search-days-menu",
-                &handle,
-                MenuAlign::BelowRight,
-                move |_| {
-                    crate::persistence::EMPLOYEE_CHAT_SEARCH_DAYS_OPTIONS
-                        .into_iter()
-                        .map(|option| {
-                            let weak = weak.clone();
-                            MenuItem::new(employee_chat_search_days_label(option), move |_, cx| {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.set_employee_chat_search_days(option, cx)
-                                });
-                            })
-                            .selected(option == days)
+        let days = self.state.employee_chat_search_days;
+        let handle = self.menu_handle("employee-chat-search-days".to_owned(), cx);
+        let weak = cx.entity().downgrade();
+        let selector = dropdown_menu(
+            MenuChip::new("employee-chat-search-days")
+                .label(employee_chat_search_days_label(days))
+                .outlined()
+                .selected(handle.is_open())
+                .w(px(140.0))
+                .justify_between(),
+            "employee-chat-search-days-menu",
+            &handle,
+            MenuAlign::BelowRight,
+            move |_| {
+                crate::persistence::EMPLOYEE_CHAT_SEARCH_DAYS_OPTIONS
+                    .into_iter()
+                    .map(|option| {
+                        let weak = weak.clone();
+                        MenuItem::new(employee_chat_search_days_label(option), move |_, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.set_employee_chat_search_days(option, cx)
+                            });
                         })
-                        .collect()
+                        .selected(option == days)
+                    })
+                    .collect()
+            },
+        );
+        let project_context_shortcut = self.state.boss_project_context_shortcut;
+        cards.extend(setting_card(
+            "icons/folder.svg",
+            tr!("boss.project_context_shortcut"),
+            tr!("boss.project_context_shortcut_description"),
+            toggle_switch(
+                "boss-project-context-shortcut",
+                project_context_shortcut,
+                false,
+                theme,
+                cx,
+                move |this, _, cx| {
+                    this.state.boss_project_context_shortcut = !project_context_shortcut;
+                    this.save();
+                    cx.notify();
                 },
-            );
-            let grouped = self.state.sidebar_employee_groups;
-            cards.extend(setting_card(
-                "icons/panel-left.svg",
-                tr!("boss.employee_groups"),
-                tr!("boss.employee_groups_description"),
-                toggle_switch(
-                    "sidebar-employee-groups-toggle",
-                    grouped,
-                    false,
-                    theme,
-                    cx,
-                    move |this, _, cx| {
-                        this.state.sidebar_employee_groups = !grouped;
-                        this.save();
-                        cx.notify();
-                    },
-                ),
+            ),
+            theme,
+            search,
+        ));
+
+        let in_panel = self.state.employee_chats_in_boss_panel;
+        cards.extend(setting_card(
+            "icons/chat.svg",
+            tr!("boss.employee_chats_in_panel"),
+            tr!("boss.employee_chats_in_panel_description"),
+            toggle_switch(
+                "employee-chats-in-boss-panel-toggle",
+                in_panel,
+                false,
                 theme,
-                search,
-            ));
-            if let Some(card) = settings_row_card(vec![avatar_style_row], theme) {
-                cards.push(card.into_any_element());
-            }
-            cards.extend(setting_card(
-                "icons/search.svg",
-                tr!("experiments.employee_search_window"),
-                tr!("boss.employee_search_description"),
-                selector,
+                cx,
+                move |this, _, cx| {
+                    this.state.employee_chats_in_boss_panel = !in_panel;
+                    this.save();
+                    cx.notify();
+                },
+            ),
+            theme,
+            search,
+        ));
+
+        let grouped = self.state.sidebar_employee_groups;
+        cards.extend(setting_card(
+            "icons/panel-left.svg",
+            tr!("boss.employee_groups"),
+            tr!("boss.employee_groups_description"),
+            toggle_switch(
+                "sidebar-employee-groups-toggle",
+                grouped,
+                false,
                 theme,
-                search,
-            ));
+                cx,
+                move |this, _, cx| {
+                    this.state.sidebar_employee_groups = !grouped;
+                    this.save();
+                    cx.notify();
+                },
+            ),
+            theme,
+            search,
+        ));
+        if let Some(card) = settings_row_card(vec![avatar_style_row], theme) {
+            cards.push(card.into_any_element());
         }
+        cards.extend(setting_card(
+            "icons/search.svg",
+            tr!("experiments.employee_search_window"),
+            tr!("boss.employee_search_description"),
+            selector,
+            theme,
+            search,
+        ));
         div()
             .mt(px(15.0))
             .flex()
@@ -8264,6 +8465,13 @@ impl Waku {
         cx.notify();
     }
 
+    #[cfg(unix)]
+    fn set_stable_runtime_experiment_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.state.stable_runtime_experiment_enabled = enabled;
+        self.save();
+        cx.notify();
+    }
+
     fn set_subagents_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.state.subagents_enabled = enabled;
         self.save();
@@ -8289,6 +8497,9 @@ impl Waku {
     fn set_boss_experiment_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.state.boss_experiment_enabled = enabled;
         if !enabled {
+            if self.settings_page == Some(SettingsPage::Boss) {
+                self.settings_page = Some(SettingsPage::General);
+            }
             self.boss_ui.page = None;
             self.boss_ui.command_deliverable = None;
             self.boss_ui.pending_deliverable = None;
@@ -8397,6 +8608,9 @@ impl Waku {
             self.clear_action_predictions();
         }
         self.state.action_predictions_enabled = enabled;
+        if enabled {
+            self.refresh_turn_land_suggestion(cx);
+        }
         self.close_jev_page_if_unused();
         self.save();
         cx.notify();
@@ -8600,34 +8814,30 @@ impl Waku {
             },
         );
 
-        // Show the voice that would actually render — a stale or
-        // out-of-catalog setting resolves to the default rather than
-        // displaying a voice the engine will never use.
-        let piper_voice =
-            super::piper::piper_voice_or_default(&self.state.voice_briefing_piper_voice).to_owned();
-        let piper_handle = self.menu_handle("voice-briefing-piper-voice".to_owned(), cx);
-        let piper_weak = cx.entity().downgrade();
-        let piper_selector = dropdown_menu(
-            MenuChip::new("voice-briefing-piper-voice")
-                .label(super::piper::piper_voice_label(&piper_voice))
+        let phonon_voice = super::phonon::voice_or_default(&self.state.voice_briefing_phonon_voice);
+        let phonon_handle = self.menu_handle("voice-briefing-phonon-voice".to_owned(), cx);
+        let phonon_weak = cx.entity().downgrade();
+        let phonon_selector = dropdown_menu(
+            MenuChip::new("voice-briefing-phonon-voice")
+                .label(phonon_voice.label)
                 .outlined()
-                .selected(piper_handle.is_open())
+                .selected(phonon_handle.is_open())
                 .w(px(280.0))
                 .justify_between(),
-            "voice-briefing-piper-voice-menu",
-            &piper_handle,
+            "voice-briefing-phonon-voice-menu",
+            &phonon_handle,
             MenuAlign::BelowRight,
             move |_| {
-                super::piper::PIPER_VOICES
+                super::phonon::VOICES
                     .iter()
                     .map(|option| {
-                        let weak = piper_weak.clone();
+                        let weak = phonon_weak.clone();
                         MenuItem::new(option.label, move |_, cx| {
                             let _ = weak.update(cx, |this, cx| {
-                                this.set_voice_briefing_piper_voice(option.id, cx)
+                                this.set_voice_briefing_phonon_voice(option.id, cx)
                             });
                         })
-                        .selected(option.id == piper_voice)
+                        .selected(option.id == phonon_voice.id)
                     })
                     .collect()
             },
@@ -8796,7 +9006,7 @@ impl Waku {
                     .into_any_element(),
                 ))
             })
-            .when(!tts.is_piper(), |card| {
+            .when(!tts.is_local(), |card| {
                 card.child(row(
                     tr!("experiments.voice_briefing_tts_voice"),
                     TextField::new(
@@ -8816,30 +9026,19 @@ impl Waku {
                         )),
                 )
             })
-            .when(tts.is_piper(), |card| {
+            .when(tts.is_local(), |card| {
                 card.child(row(
-                    tr!("experiments.voice_briefing_piper_voice"),
-                    piper_selector.into_any_element(),
+                    tr!("experiments.voice_briefing_phonon_voice"),
+                    phonon_selector.into_any_element(),
                 ))
                 .child(
                     div()
                         .text_size(sp(11.5))
                         .line_height(sp(15.0))
                         .text_color(theme.text_tertiary)
-                        .child(tr!("experiments.voice_briefing_piper_caption")),
+                        .child(tr!("experiments.voice_briefing_phonon_caption")),
                 )
             })
-            .when(
-                tts.is_piper()
-                    && super::piper::piper_speaker_count(&self.state.voice_briefing_piper_voice)
-                        > 1,
-                |card| {
-                    card.child(row(
-                        tr!("experiments.voice_briefing_piper_speaker"),
-                        self.piper_speaker_selector(theme, cx),
-                    ))
-                },
-            )
             .child(row(
                 tr!("experiments.voice_briefing_volume"),
                 volume_control.into_any_element(),
@@ -9158,7 +9357,7 @@ impl Waku {
         cx.notify();
     }
 
-    fn set_voice_briefing_autoplay(&mut self, autoplay: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_voice_briefing_autoplay(&mut self, autoplay: bool, cx: &mut Context<Self>) {
         self.state.voice_briefing_autoplay = autoplay;
         if !autoplay {
             self.voice_briefing_sleep_slider.cancel();
@@ -9239,9 +9438,9 @@ impl Waku {
         // served model — the picker's own list does the same filtering, and
         // the local and custom entries ride every provider.
         let tts = self.state.voice_briefing_tts_model;
-        if !tts.is_custom() && !tts.is_piper() && tts.model_id_for(provider).is_none() {
+        if !tts.is_custom() && !tts.is_local() && tts.model_id_for(provider).is_none() {
             self.state.voice_briefing_tts_model = VoiceBriefingTtsModel::for_provider(provider)
-                .find(|model| !model.is_custom() && !model.is_piper())
+                .find(|model| !model.is_custom() && !model.is_local())
                 .unwrap_or_default();
         }
         self.retire_stale_briefing_voices();
@@ -9310,173 +9509,11 @@ impl Waku {
     /// LibriTTS has hundreds of speakers: render only the visible rows, using
     /// the same popover/list conventions as the Appearance font pickers.
     #[track_caller]
-    fn piper_speaker_selector(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
-        let count = super::piper::piper_speaker_count(&self.state.voice_briefing_piper_voice);
-        let selected = super::piper::piper_speaker_or_default(
-            &self.state.voice_briefing_piper_voice,
-            self.state.voice_briefing_piper_speaker,
-        );
-        let weak = cx.entity().downgrade();
-        let handle = self.menu_handle_with("voice-briefing-piper-speaker", cx, {
-            let weak = weak.clone();
-            move |open, window, cx| {
-                if open {
-                    let focus = weak
-                        .update(cx, |this, cx| {
-                            let selected = super::piper::piper_speaker_or_default(
-                                &this.state.voice_briefing_piper_voice,
-                                this.state.voice_briefing_piper_speaker,
-                            );
-                            let count = super::piper::piper_speaker_count(
-                                &this.state.voice_briefing_piper_voice,
-                            );
-                            this.piper_speaker_highlight = selected;
-                            this.piper_speaker_list
-                                .reset_with_uniform_height(count as usize, px(30.0));
-                            this.piper_speaker_list
-                                .scroll_to_reveal_item(selected as usize);
-                            cx.notify();
-                            this.menu_handle("voice-briefing-piper-speaker", cx)
-                                .focus_handle()
-                                .clone()
-                        })
-                        .ok();
-                    if let Some(focus) = focus {
-                        window.on_next_frame(move |window, _| {
-                            window.on_next_frame(move |window, cx| window.focus(&focus, cx));
-                        });
-                    }
-                }
-            }
-        });
-        let focus = handle.focus_handle().clone();
-        let list_state = self.piper_speaker_list.clone();
-        let scrollbar_state = self.piper_speaker_scrollbar.clone();
-        let highlighted = self.piper_speaker_highlight;
-        popover(
-            MenuChip::new("voice-briefing-piper-speaker")
-                .label(tr!(
-                    "experiments.voice_briefing_piper_speaker_number",
-                    number = selected + 1
-                ))
-                .outlined()
-                .selected(handle.is_open())
-                .w(px(280.0))
-                .justify_between(),
-            &handle,
-            MenuAlign::BelowRight,
-            move |popover, _, _| {
-                let key_weak = weak.clone();
-                let key_popover = popover.clone();
-                let row_weak = weak.clone();
-                let row_popover = popover.clone();
-                div()
-                    .track_focus(&focus)
-                    .w(px(280.0))
-                    .h(px(300.0))
-                    .p(px(4.0))
-                    .rounded(px(11.0))
-                    .border(hairline())
-                    .border_color(theme.border_subtle)
-                    .bg(theme.raised)
-                    .shadow_lg()
-                    .relative()
-                    .on_key_down(move |event, window, cx| {
-                        let key = event.keystroke.key.as_str();
-                        if !matches!(
-                            key,
-                            "up" | "down" | "home" | "end" | "enter" | "space" | "escape"
-                        ) {
-                            return;
-                        }
-                        cx.stop_propagation();
-                        if key == "escape" {
-                            key_popover.close(window, cx);
-                            return;
-                        }
-                        let _ = key_weak.update(cx, |this, cx| {
-                            if matches!(key, "enter" | "space") {
-                                this.set_voice_briefing_piper_speaker(
-                                    this.piper_speaker_highlight,
-                                    cx,
-                                );
-                            } else {
-                                this.piper_speaker_highlight = match key {
-                                    "up" => this.piper_speaker_highlight.saturating_sub(1),
-                                    "down" => (this.piper_speaker_highlight + 1).min(count - 1),
-                                    "home" => 0,
-                                    "end" => count - 1,
-                                    _ => unreachable!(),
-                                };
-                                this.piper_speaker_list
-                                    .scroll_to_reveal_item(this.piper_speaker_highlight as usize);
-                                cx.notify();
-                            }
-                        });
-                        if matches!(key, "enter" | "space") {
-                            key_popover.close(window, cx);
-                        }
-                        window.refresh();
-                    })
-                    .child(
-                        list(list_state.clone(), move |index, _, _| {
-                            let weak = row_weak.clone();
-                            let popover = row_popover.clone();
-                            div()
-                                .id(SharedString::from(format!("piper-speaker-{index}")))
-                                .w_full()
-                                .h(px(30.0))
-                                .px(px(8.0))
-                                .rounded(px(8.0))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .text_size(sp(12.5))
-                                .text_color(theme.text)
-                                .when(highlighted as usize == index, |row| {
-                                    row.bg(theme.focus_highlight())
-                                })
-                                .hover(|row| row.bg(theme.overlay))
-                                .child(tr!(
-                                    "experiments.voice_briefing_piper_speaker_number",
-                                    number = index + 1
-                                ))
-                                .when(selected as usize == index, |row| {
-                                    row.child(icon("icons/check.svg", 11.0, theme.text_secondary))
-                                })
-                                .on_click(move |_, window, cx| {
-                                    let _ = weak.update(cx, |this, cx| {
-                                        this.set_voice_briefing_piper_speaker(index as u32, cx);
-                                    });
-                                    popover.close(window, cx);
-                                    window.refresh();
-                                })
-                                .into_any_element()
-                        })
-                        .size_full(),
-                    )
-                    .child(scrollbar::vertical(&list_state, &scrollbar_state))
-                    .into_any_element()
-            },
-        )
-    }
-
-    fn set_voice_briefing_piper_speaker(&mut self, speaker: u32, cx: &mut Context<Self>) {
-        let speaker =
-            super::piper::piper_speaker_or_default(&self.state.voice_briefing_piper_voice, speaker);
-        if self.state.voice_briefing_piper_speaker != speaker {
-            self.state.voice_briefing_piper_speaker = speaker;
-            self.retire_stale_briefing_voices();
-            self.save();
-            cx.notify();
-        }
-    }
-
-    fn set_voice_briefing_piper_voice(&mut self, voice: &str, cx: &mut Context<Self>) {
-        if self.state.voice_briefing_piper_voice.trim() == voice {
+    fn set_voice_briefing_phonon_voice(&mut self, voice: &str, cx: &mut Context<Self>) {
+        if self.state.voice_briefing_phonon_voice.trim() == voice {
             return;
         }
-        self.state.voice_briefing_piper_voice = voice.to_owned();
+        self.state.voice_briefing_phonon_voice = voice.to_owned();
         self.retire_stale_briefing_voices();
         self.save();
         cx.notify();
@@ -9514,7 +9551,7 @@ impl Waku {
             .content()
             .trim()
             .to_owned();
-        if !self.state.voice_briefing_tts_model.is_piper() {
+        if !self.state.voice_briefing_tts_model.is_local() {
             let key = self
                 .state
                 .voice_briefing_tts_model
@@ -13043,6 +13080,15 @@ impl Waku {
         cx.notify();
     }
 
+    fn set_sidebar_group_related_tasks(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.state.sidebar_group_related_tasks == enabled {
+            return;
+        }
+        self.state.sidebar_group_related_tasks = enabled;
+        self.save();
+        cx.notify();
+    }
+
     fn set_dormant_after_days(&mut self, days: Option<u32>, cx: &mut Context<Self>) {
         if self.state.dormant_after_days == days {
             return;
@@ -13139,6 +13185,16 @@ impl Waku {
         self.state.composer_enter_steers = enabled;
         crate::input::install_composer_enter_swap(enabled, cx);
         self.save();
+        cx.notify();
+    }
+
+    pub(super) fn update_composer_paste_submit(&mut self, cx: &mut Context<Self>) {
+        self.composer.update(cx, |input, cx| {
+            composer::configure_paste_submit(input, &self.state, cx);
+        });
+        if let Err(error) = self.store.save_app_settings(&self.state) {
+            eprintln!("could not save the composer paste shortcut: {error}");
+        }
         cx.notify();
     }
 
@@ -15830,6 +15886,10 @@ impl Waku {
             input.set_accessibility_label(tr!("settings.search"), cx);
             input.set_placeholder(tr!("settings.search"), cx)
         });
+        self.composer_paste_submit_word_input
+            .update(cx, |input, cx| {
+                input.set_accessibility_label(tr!("settings.composer_paste_submit_word"), cx);
+            });
         self.archived_search.update(cx, |input, cx| {
             input.set_accessibility_label(tr!("settings.archived_search"), cx);
             input.set_placeholder(tr!("settings.archived_search"), cx)
@@ -15840,6 +15900,10 @@ impl Waku {
                 input.set_placeholder(tr!("input.search_fonts"), cx)
             });
         }
+        self.boss_commits_search.update(cx, |input, cx| {
+            input.set_accessibility_label(tr!("boss.commits_search"), cx);
+            input.set_placeholder(tr!("boss.commits_search"), cx)
+        });
         self.boss_goals_search.update(cx, |input, cx| {
             input.set_accessibility_label(tr!("boss.goals_search"), cx);
             input.set_placeholder(tr!("boss.goals_search"), cx)

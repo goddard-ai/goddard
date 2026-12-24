@@ -16,10 +16,11 @@ actions!(
 const DIALOG_CONTEXT: &str = "ResetCreditDialog";
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("enter", ConfirmResetCreditDialog, Some(DIALOG_CONTEXT)),
-        KeyBinding::new("escape", DismissResetCreditDialog, Some(DIALOG_CONTEXT)),
-    ]);
+    cx.bind_keys([KeyBinding::new(
+        "escape",
+        DismissResetCreditDialog,
+        Some(DIALOG_CONTEXT),
+    )]);
 }
 
 pub(super) struct ResetCreditDialogState {
@@ -28,16 +29,16 @@ pub(super) struct ResetCreditDialogState {
 }
 
 impl Waku {
-    /// Opens the redemption confirmation. Returns the confirm row's focus
+    /// Opens the redemption confirmation. Returns the cancel row's focus
     /// handle — callers run the two-frame deferred-focus handoff.
     pub(super) fn open_reset_credit_dialog(&mut self, cx: &mut Context<Self>) -> FocusHandle {
-        let confirm_focus = cx.focus_handle();
+        let cancel_focus = cx.focus_handle();
         self.reset_credit_dialog = Some(ResetCreditDialogState {
-            confirm_focus: confirm_focus.clone(),
-            cancel_focus: cx.focus_handle(),
+            confirm_focus: cx.focus_handle(),
+            cancel_focus: cancel_focus.clone(),
         });
         cx.notify();
-        confirm_focus
+        cancel_focus
     }
 
     /// Confirming closes the dialog and spends one credit through the
@@ -125,6 +126,7 @@ impl Waku {
 
     pub(super) fn render_reset_credit_dialog(
         &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let dialog = self.reset_credit_dialog.as_ref()?;
@@ -139,7 +141,14 @@ impl Waku {
             weak.clone(),
             &theme,
             |waku, window, cx| waku.confirm_reset_credit_dialog(window, cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &ConfirmResetCreditDialog,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
         let cancel_row = render_reset_credit_action_row(
             "reset-credit-dialog-cancel",
             &dialog.cancel_focus,
@@ -148,7 +157,14 @@ impl Waku {
             weak,
             &theme,
             |waku, window, cx| waku.close_reset_credit_dialog(window, cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &DismissResetCreditDialog,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
 
         let card = div()
             .id("reset-credit-dialog-card")

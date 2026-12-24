@@ -4,9 +4,54 @@ Release notes for Goddard Desktop and features shared across clients.
 Changes specific to the mobile app are in
 [the mobile changelog](CHANGELOG.mobile.md).
 
-## [0.19.0]
+## [0.20.0]
 
 ### Features
+
+- **Sessions**
+  - **Background streaming:** Tasks running out of view use less desktop work while retaining permissions and completion notifications. Transcripts retry loading automatically. Queued follow-ups send when a turn finishes out of view. Follow-ups keep their worktree, with recovery offering an existing checkout or saved snapshot when needed.
+  - When searching sessions in the command palette, transcript results that match every term as a whole word appear ahead of partial-word matches.
+  - Opening an unread task marks it as read immediately by default. Choose Short (1.5 seconds) or Long (3 seconds) in General settings to keep tasks unread during quick visits.
+  - Agent tasks keep host resource reservations until the turn ends, so later builds or device commands can reuse them. Use `goddard-agent resource release` to free capacity sooner.
+- **Sidebar**
+  - **Dormant older tasks:** In Date view, Dormant shows working tasks and tasks from the last 24 hours based on sidebar Ordering, plus older tasks to reach 20 when available. Reveal the rest with one click. They hide again after 15 minutes of inactivity or when you close the group. Older unread tasks and the selected task stay visible above the button.
+  - **Landed group:** Turn on **Show Landed group** in General settings to see landed tasks directly below Pinned, ordered by their latest update or landing. Like Pinned, Landed tucks tasks older than a day behind **Show older tasks** while keeping at least five visible when available. Older unread tasks and the selected task stay visible above the button.
+  - Idle sidebar tasks show a checkmark after a successful landing, including `merge submit`, or when `/land` stops on rebase conflicts. The working spinner takes precedence during an active turn.
+  - **Pinned older tasks:** Pinned shows working tasks and tasks from the last 24 hours based on sidebar Ordering, plus older tasks to reach five when available. Reveal the rest with one click. They hide again after 15 minutes of inactivity or when you close the group. Older unread tasks and the selected task stay visible above the button.
+  - Turn on **Group related tasks** in General settings to keep agent-spawned tasks together in the sidebar. The newest task in your chosen sort order determines where the group appears.
+  - **Sticky active task:** When the active task scrolls out of view, its row stays at the edge of the sidebar. Select it to scroll just enough to bring the task back into view. At the bottom edge, the active task takes priority over the latest unpinned task.
+  - When Pinned fills the sidebar, the latest unpinned task and its group header stay visible at the bottom.
+- **Composer**
+  - Suggested pushes now show progress in a toast. Choose Archive after push to queue archiving, or cancel it while the push runs. If the push fails, the task stays open and Push is available again.
+  - Attach files or a folder from the paperclip menu in the prompt composer.
+  - **Draft picker:** Press Up in an empty composer to browse saved drafts. Use the arrow keys to select one and Enter to move it into the composer without sending. Find hidden drafts under **View hidden drafts** in the command palette. Press Delete to remove the selected draft and Cmd-Z to bring it back.
+  - **Paste send and navigate:** In Settings → General, turn on **Send and navigate on paste** and enter one or more trigger words separated by commas (defaults to `bo`). Pasting text that ends with a trigger sends the draft without the trigger and runs your next-unread-task shortcut.
+  - The composer suggests **Land** when the last turn added commits to a task worktree and there’s no other suggested action.
+- **Transcript**
+  - With turn status markers enabled, choose **Make it happen** after an **Aligned** reply when the assistant agrees with a concrete suggestion it can carry out.
+  - With turn status markers enabled, replies that mainly propose a direction show **Proposed**. Choose **Make it happen** when the assistant recommends one concrete path it can carry out.
+  - **Transcript:** Find-in-transcript searches the full retained history, including tool output that has not been downloaded. Long tasks open with recent messages and activity while retaining saved permissions and provider settings. Paged history shows a muted loading spinner and preserves your position. Turn navigation represents all retained visible prompts and jumps directly to unloaded turns. Jump to End goes straight to the latest messages when newer history is still unloaded. Paging retains messages at page boundaries, including final responses. Task navigation keeps the current screen visible for up to 100 ms while the destination loads, then switches immediately when ready or shows loading feedback. Opening or paging one task avoids saving unrelated transcripts.
+- **Terminals**
+  - Close idle terminals across projects from the command palette, including restored terminals. Pinned terminals stay open, as do split terminals with a running command in any pane.
+  - After picking a project in Run project script, choose Custom to run a shell command in a standalone terminal at the project root.
+  - Ask a task to open an interactive terminal in its workspace and use the shell in the desktop app’s right panel.
+- **Keyboard**
+  - Assign a shortcut to Land changes in Key Bindings to land the current task’s worktree.
+  - See active keyboard shortcuts beside desktop dialog actions. Confirm killing a terminal, redeeming a reset credit, or discarding Git changes by activating the action button.
+  - Enable “Select No project with a shortcut” in Settings → General to choose No project directly from a New Task draft with ⌘⇧N. The shortcut still cycles backward in the open project switcher.
+- Computer Use can now perform a sequence of desktop actions and check the resulting window in one call.
+- Computer Use can wait for a window change locally and report whether it succeeded without sending screenshots.
+- Open “Focus project…” with Cmd+Option+Shift+P on macOS or Ctrl+Alt+Shift+P elsewhere. Change the shortcut in Settings > Keybindings.
+- Request an eight-hour status update in Settings → Friends. Sharing is off by default. Choose projects per Friend and review each Codex summary or send it automatically.
+- Copy the current branch name from the command palette.
+- Cmd+K puts exact task titles first, favors tasks in the sidebar and recent updates, and searches messages only when no task title matches.
+- Assign shortcuts for Unfocus project, Resume, Create draft, View drafts, and Unarchive in Settings > Keybindings. All five start unassigned.
+- Press ⌘W to hide the right panel before closing the window, keeping its tabs open.
+- The Sync Branch picker and slash command menu favor entries you use often and recently.
+- Open relative file links in task transcripts from the task workspace.
+- The Sync Branch project picker favors frequently and recently selected projects within each ahead or behind group.
+- Filter tasks in Command K by title, project, branch, or worktree, with pinned tasks first. Press Command Enter to search conversation history, or see history automatically when no tasks match.
+- See your average time to first view, completed tasks, agent time, and input waits in a private weekly recap. Open Weekly insights from the command palette to review it or turn off automatic recaps.
 
 - **Sessions**
   - Tasks running out of view use less desktop work while retaining permissions and completion notifications. Transcripts retry loading automatically. Follow-ups keep their worktree, with recovery offering an existing checkout or saved snapshot when needed.
@@ -57,6 +102,48 @@ Changes specific to the mobile app are in
 ### Experiments
 
 - **Boss**
+  - Use `boss assist` for read-only answers and `boss act` for outcome work. Assistants can search, read, and inspect Git changes with `goddard-agent workspace`. Existing errands and goals can still finish or resume.
+  - Boss delegates questions to Assistants and outcome work to Actors. Answers, decisions, handoffs, and completed outcomes appear in the transcript as they happen.
+  - Open Boss or Counsel for the first time to see how that chat works and an example of what to ask.
+  - Reopening Boss chat switches immediately when the chat is already known. Leaving it for a task switches to that task while its transcript loads.
+  - Open Commits beside Tasks in the Boss panel to search and review commits landed by employees in the last 30 days.
+  - **Counsel recommendations:** Counsel can suggest a next step after answering. Review the exact message and sources before approving it for Boss. The card tracks delivery, offers a retry on failure, and folds completed recommendations into one line.
+  - **Counsel:** Counsel has its own chat after the Boss section. Open it with `/counsel` to discuss next steps grounded in recent sessions, revise or defer recommendations, and send an approved instruction to Boss with linked conversation history. The composer shows Counsel’s name and avatar. Use `/clear` to start a fresh Counsel conversation.
+  - The Boss can start a normal Goddard task with `goddard-agent create` when you ask for one.
+  - Employee chats now open in the Boss chat’s right panel by default. Turn off **Open employee chats in the right panel** in Boss settings to open them as separate chats.
+  - Employee group buttons and status indicators now align with the Boss row in the sidebar.
+  - Set an employee’s service tier with `--service-tier` on `boss act` or `boss assist`, or with `serviceTier` on a Boss chain step.
+  - Boss handoff cards show the project and its local or remote icon beside the title.
+  - Switching to or from Boss chat does less work when the conversation contains a long history of employee reports and replies.
+  - Use **Configure Merge Submit Backup** in the command palette to send successful employee submissions to a dedicated remote backup branch, with a retry available if the push fails.
+  - Open Needs handoff in Boss Tasks to find employees who stopped with changes still waiting to be handed over.
+  - Phonon replaces Piper for local voice briefings and Boss speech. Existing Piper selections switch to Phonon’s default English voice, and additional English voices are available in Voice briefing settings.
+  - Turn on the project context shortcut in Boss settings to attach a project to your next Boss message with ⌘N.
+  - Open Resources next to Tasks in Boss chat to see host capacity, pending reservations, and clear locks held by attached workloads.
+  - Enable Boss in Settings → Experiments to reveal its settings pane and open it directly.
+  - **Sidebar archiving:** Tasks and deliverables disappear immediately when archived, retain pending changes across restarts, and offer grouped Undo. Undoing a single task archive reopens the task and keeps its pin or other sidebar edits. Routine saves stay quiet; slow saves and failures appear above the sidebar footer without shifting rows, with Retry and expandable recovery details. Archive confirmations retain the task or deliverable wording and count.
+  - Aligned employee names, role icons, and status labels on Boss summon cards and tightened the spacing between rows.
+  - Open retained employee tasks from older blocked outcomes in the Boss Tasks tab, including employees whose work never started.
+- **Providers**
+  - Turn on **Keep Codex running during daemon restarts** in Settings → Experiments to keep supported local Codex tasks running when Goddard restarts its daemon. The setting is off by default.
+  - With the stable runtime enabled, opening a third or fourth task on the same host no longer crowds out provider updates or agent CLI requests.
+  - Emergency stop can now reach other tasks while a provider in the stable runtime is waiting for a reply to a prompt or cancellation.
+  - With the stable runtime enabled, a daemon restart during a text-only or reasoning update can now resume the reply without repeating or losing that update.
+  - With the stable runtime enabled, restarting the daemon after a failed launch or a settings change no longer starts a second provider for the same task.
+- **Git**
+  - Hover over a commit in the Git panel to preview it beside the history list. Click the short hash or press ⌘C on a focused commit row to copy the full hash.
+  - Search the Git panel by commit message, author, or SHA across the current branch or all locally available branches and tags.
+  - Search commits, copy the open commit’s GitHub link, or show the active file’s history from the command palette. File history follows renames and is also available on tracked changes in the Git panel.
+  - The Git panel collapses the commit area on a clean worktree. Double-click the divider to maximize or restore history, and use Up and Down in an open commit to browse neighboring commits.
+  - **Landing queue:** See `/land` queue position in desktop, web, and mobile, and cancel a landing before it starts. `/land` and `merge submit` share each repository’s queue. Duplicate requests attach to existing jobs, and reconnecting checks status without submitting again. Desktop `/land` uses one transcript element for progress and results, retaining conflict details when resolution continues in chat. You can keep the Git panel open and switch tasks while a landing continues.
+  - **Panel tab:** Open Git as a right-panel tab from the top bar or with ⌘⌥G. When Git is the selected tab, ⌘⌥G hides the panel even if you’re typing in the composer. Select a commit to open its overview in the main area. ⌘W closes the overview before the panel.
+  - Sync branch opens conflict-resolution tasks in the checkout where Git paused, even when new tasks default to a worktree.
+- Enable or disable automatic voice briefings from the command palette.
+- Saving a wireframe comment attaches it to your draft as a context chip. Use **Add thread to message** to attach the full discussion.
+- With turn status markers enabled, use **Fix the bug** to follow up when a turn identifies a bug that still needs fixing.
+- Wireframe previews keep your selected screen and open comments when an agent updates the file.
+
+- **Boss**
   - Boss and employee chats now retain access-mode changes before their first message; newly summoned employees inherit the supervisor’s saved access mode, including Full access after a restart.
   - **Boss:** employee chains paused on approval gates are now resolvable — the Boss view's new Chains section lists every chain, records an explicit approve or reject per required gate, and offers pause, resume, retry, accept handoff, and cancel for the current state. Retries of committed-workspace chains retain the original checkout, including uncommitted work, once its previous employee has released it. Clean descendant repairs by released prerequisite owners can also be retried after the daemon verifies their managed adoption lineage and outcome; ownership or source changes before dispatch still stop the retry.
   - **Boss:** retrying a paused dependency chain after released prerequisite repairs no longer rejects repairs the Boss admitted under a rotated chat generation or a planning session — the recovery check compares the supervising principal, not the stranded session id, and now names which ownership fact blocked the retry.
@@ -103,6 +190,105 @@ Changes specific to the mobile app are in
 - **Rush this:** Turn on “Rush this” from a sidebar task’s right-click menu or choose “Rush current task” in the command palette to enable fast service where available, briefly interrupting and resuming active work. Rushed tasks appear in a dedicated sidebar group above Pinned. Input requests and finished tasks open the task’s usual conversation and controls in a modal when another task is selected. Queued prompts and active goals continue without opening the modal. Click outside or press Escape to dismiss without responding. The modal keeps its width when the right panel is open behind it.
 
 ### Fixed
+
+- **Sessions**
+  - Opening the task catalog cleans up expired archives faster when they share a repository.
+  - Archive tasks even when their worktree directory has already been deleted manually.
+  - Opening a Codex chat now gives slow sessions more time to load and retries a temporary startup failure once.
+  - Goddard bounds the request backlog for stalled tasks and keeps room for Stop and Close.
+  - The task catalog stays responsive while hosted evaluations wait for their provider.
+  - Status markers and suggested actions now wait until the selected task is idle and its follow-up queue is empty.
+  - The task list can load while the daemon cleans up leftover task scratch files.
+  - Codex keeps optional MCP startup failures quiet until you mention the server. Expand the activity for details or retry the connection.
+  - Git status stays responsive while opening tasks that need to refresh their Codex history.
+- **Sidebar**
+  - Keep the desktop responsive during task updates by writing routine window and sidebar state in the background.
+  - Sidebar branch labels refresh faster in repositories with many local branches.
+  - Running tasks stay in Today in the sidebar’s Date grouping, even across the day boundary, and accepted replies refresh their activity date.
+  - When archiving or moving a task to Dormant opens the next task, the sidebar keeps your scroll position if you scrolled it in the last eight seconds.
+  - A stalled GitHub lookup in the sidebar no longer holds up Git status or other workspace commands.
+  - Toggling the right panel with the keyboard shortcut no longer hides the sidebar while you’re peeking at it.
+  - Sidebar task actions appear when you hover over the row edges and when another task moves under the pointer after archiving.
+- **Composer**
+  - Desktop steering prompts appear in the transcript immediately, even while the provider connects, and reach the agent at the first available opportunity.
+  - Desktop follow-ups appear in the queue immediately and stay queued when you reopen a long task or its agent runtime changes.
+  - Git status stays responsive while the file finder and composer index project files. Large Git listings stop once enough results are available.
+  - Drag files from Finder into a right-panel side chat to attach them to that chat.
+  - The composer can suggest Land again when a task’s worktree has new commits to land.
+  - The Land suggestion above the composer disappears as soon as landing is requested.
+  - Reduced the dotted underline beneath the project picker in the new task composer to 1 px.
+  - The New Task workspace selector now restores the selected project’s last-used workspace when you switch projects.
+  - Stopping a turn keeps follow-up prompts queued. Press Enter in the empty desktop composer to resume, or use Steer to send a queued prompt.
+  - Git status stays responsive while the composer discovers provider slash commands.
+- **Providers**
+  - Fixed Codex model discovery getting stuck when a Windows launcher leaves the App Server running.
+  - A stalled provider model listing uses the last available catalog while version checks continue.
+  - Git workspace actions stay responsive during provider discovery, and an unresponsive version check stops after ten seconds.
+- **Git**
+  - Git status stays responsive while Goddard snapshots worktrees for archiving.
+  - The sidebar does less Git work when checking worktrees with unpushed commits. A tag with the same name as the worktree branch no longer hides unpushed commits.
+  - Git status and rewind stay responsive while Goddard checks dormant worktrees for archiving.
+  - `/land` now retries when another Git process briefly holds the index lock.
+  - Switching tasks stays responsive while a worktree lands, even when the landing task has a long transcript or several landings are being monitored.
+  - Keep checkout status and new prompts responsive while archive previews inspect large worktrees.
+  - Git status stays responsive while automatic upstream fetches wait for a remote.
+  - Git status stays responsive while Goddard removes archived worktrees.
+- **Transcript**
+  - Removed the **Unverified** turn badge. **Not tested** appears when the assistant can offer a specific check to run, and **Errors remain** also covers unresolved checks that need your help.
+  - Long transcripts show recent messages while the turn navigation rail loads.
+  - Long tasks open at the latest messages when their saved scroll position predates paged history.
+  - Wide Mermaid diagrams in desktop chat now fit the conversation pane instead of falling back to source code.
+  - Resume a task without typing a prompt and see the model change notice on the resumed turn.
+  - Sending a follow-up from a long task can reuse the loaded transcript page.
+  - Fixed Start at top losing the space beneath a sent prompt when the transcript refreshes.
+  - Scrolling through a transcript recovers the reading position if history changes while a page is loading.
+- **Panels**
+  - Fixed blank HTML wireframe previews and browser pages on macOS.
+  - Browsing an HTML wireframe keeps your keyboard in Goddard. While writing a wireframe comment, press Esc to go back or use Focus Composer to return to chat. Your unsent comment stays available.
+- **Terminals**
+  - Pressing Cmd+W in a split floating terminal closes the focused pane and keeps the other panes open.
+  - Pressing Cmd+W in a focused right-panel terminal closes that terminal pane first. Running commands still prompt for confirmation.
+  - Command-J reopens the right-panel terminal after its workspace becomes available again.
+  - Sidebar terminal actions appear immediately when closing a terminal moves another row under the pointer.
+  - Clicking a task’s terminal in the sidebar opens its task and puts keyboard focus in that terminal in the right panel.
+- **Keyboard**
+  - When the current view has no workspace, Cmd+P lets you pick a project and open a file beside that view without creating a draft.
+  - Key Bindings keeps your place in the list when you change or reset a shortcut.
+  - ⌘N cycles projects by when you last used them. Search can still find projects you haven’t used yet.
+- **Navigation**
+  - Goddard opens the next task while preparing to archive a worktree task. Canceling the archive confirmation returns you to the task you were archiving.
+  - Opening tasks and files stays responsive when another connection to the same daemon stops reading replies.
+  - Open the new-task directory picker faster in folders with many files.
+  - Cmd+K selects the first result when you edit the query and keeps the selected result when delayed matches reorder the list.
+  - Inbox, Automations, Projects, and Brain now show their own top bars instead of the last selected task’s details, with navigation available when the sidebar is collapsed.
+  - Cmd+K places transcript search matches immediately below your selected result, so Down Arrow moves to the highest-ranked match below it.
+- Loading spinners keep animating while the mouse is still and the rest of the window is idle.
+- Keep checkout status responsive when a prompt-start checkpoint is capturing a worktree under background load.
+- Keep end-of-turn checkpoints moving in other worktrees when several captures wait on the same worktree.
+- Keep checkout status and prompt preparation responsive when several tasks wait for a checkpoint in the same worktree.
+- Codex commentary keeps its opening words when the completed message arrives, even if streaming started mid-sentence.
+- Fixed a macOS issue where starting another Goddard build could prevent an existing task from using Computer Use after a kernel reset or before its first action.
+- Select and copy error messages and their details directly from desktop notifications.
+- Git status badges refresh with less delay when several tasks are visible.
+- Workload cancellation and lease checks can proceed while a device acquisition refreshes inventory.
+- Deliver quick daemon health and navigation replies sooner on otherwise idle connections.
+- Keep checkout status and prompt preparation responsive while archive, inbox, and usage work fills the daemon’s subprocess capacity.
+- Brief daemon disconnects no longer flash a banner or shift the workspace. If retries keep failing, a floating notice offers Reconnect.
+- Messages waiting for a task to reconnect can now send automatically after a brief daemon disconnect.
+- Workload supervision can check reservations while a device inventory refresh is running.
+- Supervised workloads can check their reservations without waiting for a simulator inventory refresh.
+- Keep checkout status and new prompts responsive while the Usage page loads pricing and scans local history.
+- Workspace actions stay responsive while account usage refreshes wait on providers.
+- Daemon settings stay responsive while Whistle checks its dictation model.
+- Preserve the order of deferred daemon requests when pending admission replies fill the response buffer.
+- Return the saved turn checkpoint on the first capture after restarting the daemon.
+- Long Codex tasks can reopen after an interrupted turn without downloading the entire transcript.
+- Resolve in Chat now finishes landing through Goddard and marks the task as Landed once the changes reach the base branch.
+- Keep prompt preparation and checkout status responsive during slow GitHub inbox polls, and time out stalled credential checks so polling can resume.
+- Long commands in Run project script… now truncate to keep script names visible.
+- Reduced desktop slowdowns and connection drops caused by repeating archived worktree cleanup.
+- Keep new prompts and checkout status responsive while completed turns save checkpoints.
+- When workspace setup prevents a message from sending, Goddard shows the cause and confirms that it kept your message.
 
 - **Sessions**
   - Rewinding a task cancels older background change checks and prevents their late results from attaching to replacement turns.

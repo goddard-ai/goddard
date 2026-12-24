@@ -132,6 +132,11 @@ command_palette.resume_provider_placeholder: 选择服务商…
 command_palette.best_match: 最佳匹配
 command_palette.suggested: 建议
 command_palette.tasks: 任务
+command_palette.search_history: 搜索全部历史记录
+command_palette.history: 对话历史记录
+command_palette.history_fallback: 没有匹配的任务。正在显示对话历史记录。
+command_palette.searching_history: 正在搜索对话历史记录…
+command_palette.no_history: 没有匹配的消息
 command_palette.sessions: 终端会话
 command_palette.providers: 服务商
 command_palette.commands: 命令
@@ -219,6 +224,8 @@ command_palette.go_to_next_unread_completion: 前往下一个未读完成的任�
 command_palette.mark_all_tasks_read: 将所有任务标记为已读
 command_palette.undo_archive: 撤销上次归档
 command_palette.undo_archive_count: "%{count} 个任务"
+command_palette.enable_automatic_voice_briefings: 启用自动语音简报
+command_palette.disable_automatic_voice_briefings: 禁用自动语音简报
 command_palette.generate_voice_briefing: 为上一轮生成语音简报
 command_palette.cancel_voice_briefing: 取消语音简报生成
 command_palette.show_sidebar: 显示侧边栏
@@ -722,6 +729,8 @@ sidebar.ordering: 排序
 sidebar.ordering_last_updated: 最近更新
 sidebar.ordering_last_created: 最近创建
 sidebar.show_more: 显示更多
+sidebar.show_one_older_task: 显示 1 个较早的任务
+sidebar.show_older_tasks: "显示 %{count} 个较早的任务"
 sidebar.show_dormant: 显示休眠任务
 sidebar.pinned: 已置顶
 sidebar.rushed: 加急
@@ -1333,7 +1342,7 @@ jev.auto_routing_picker: 在模型选择器中显示
 jev.auto_routing_default: 强制设为默认模型
 jev.auto_routing_disabled: 已禁用
 jev.status_markers_title: 轮次状态标记
-jev.status_markers_description: 当助手轮次结束时，评估模型会按固定标记集为其打分 — 已完成、等待输入、未验证、部分完成、受阻、失败、已偏离 — 达到阈值的标记会以标签形式显示在回复下方。
+jev.status_markers_description: 助手结束一轮后，Jev 会评估结果。回复下方的状态标签可显示工作是否完成、是否需要你的帮助或是否有未解决的错误。
 jev.suggested_actions_title: 建议操作
 jev.suggested_actions_description: 助手轮次结束后，评估模型会预测你的下一步（后续提示词、Git 操作、会话管理）并以标签形式给出建议。自动执行仍需逐项开启。
 jev.group_prompts: 提示词
@@ -1356,8 +1365,11 @@ suggestions.add_details: 补充信息
 suggestions.choose_manually: 输入选择
 suggestions.keep_going: 继续
 suggestions.done: 已完成 — 请继续。
+suggestions.run_named_check: "运行 %{check}"
+suggestions.named_check_to_run: "请执行此项检查：`%{check}`"
 suggestions.run_tests: 运行测试
 suggestions.fix_errors: 修复剩余错误
+suggestions.fix_bug: 修复此缺陷
 suggestions.commit_changes: 提交这些更改
 suggestions.add_tests: 为此添加测试
 suggestions.review_changes: 审查这些更改的问题
@@ -1416,6 +1428,7 @@ session.agent_ran_out_of_context: 智能体在本轮任务中耗尽了上下文�
 session.agent_declined_turn: 智能体拒绝执行本轮任务
 session.agent_stopped_reason: "智能体已停止：%{reason}"
 session.daemon_restarted_resuming: Goddard 守护进程已重启 — 正在恢复中断的回合
+session.refreshing_codex_history: "正在刷新 Codex 历史记录…"
 errors.open_session: "无法打开该任务：%{error}"
 errors.create_projectless_task: "无法在 ~/.goddard/projects 下创建任务：%{error}"
 errors.save_projectless_migration: "无法保存无项目任务的迁移结果：%{error}"
@@ -1983,6 +1996,17 @@ git_panel.staged: 已暂存
 git_panel.stage: 暂存
 git_panel.unstage: 取消暂存
 git_panel.commits: 提交记录
+git_panel.clean: "工作区干净"
+git_panel.resize_history: "双击或按 Enter 键最大化或恢复历史记录"
+git_panel.file_history: "显示文件历史记录"
+git_panel.search_commits: 搜索提交
+git_panel.clear_search: 清除提交搜索
+git_panel.search_default_base: 默认基准分支
+git_panel.search_all_refs: 所有分支和标签
+git_panel.searching_commits: 正在搜索提交…
+git_panel.search_failed: 提交搜索失败
+git_panel.no_matching_commits: 没有匹配的提交
+git_panel.search_more: 加载更多匹配项
 git_panel.no_commits: 暂无提交
 git_panel.unpushed: 尚未推送到上游
 git_panel.no_commit_body: 无提交描述
@@ -2016,8 +2040,8 @@ git_panel.land_local_checkout: 此任务直接在项目检出目录中工作，�
 git_panel.already_landed: "%{base} 已包含此处的所有提交"
 git_panel.already_landed_commit_prompt: 如果尚未提交更改，请提交
 git_panel.land_conflict_description: 合入 %{base} 中途停止——冲突仍留在工作区中。
-git_panel.resolve_land_rebase_prompt: "此工作区变基到 `%{base}` 时因冲突而停止。请解决工作区中的冲突并运行 `git rebase --continue` 直至变基完成，然后将 `%{base}` 快进到当前 HEAD 以完成合入：用 `git worktree list` 找到 `%{base}` 被签出的位置，在该处运行 `git -C <path> merge --ff-only HEAD`；若它未被任何工作区签出，则运行 `git branch -f %{base} HEAD`。不要在另一个检出中切换分支。"
-git_panel.resolve_land_merge_prompt: "`%{base}` 合并到此工作区时因冲突而停止。请解决工作区中的冲突并完成合并，然后将 `%{base}` 快进到当前 HEAD 以完成合入：用 `git worktree list` 找到 `%{base}` 被签出的位置，在该处运行 `git -C <path> merge --ff-only HEAD`；若它未被任何工作区签出，则运行 `git branch -f %{base} HEAD`。不要在另一个检出中切换分支。"
+git_panel.resolve_land_rebase_prompt: "此工作区变基到 `%{base}` 时因冲突而停止。请解决工作区中的冲突并运行 `git rebase --continue` 直至变基完成。然后运行 `goddard-agent land` 完成合入 `%{base}`。如果本次合入再次因冲突停止，请在此工作区解决冲突后重试该命令。如果无法使用该命令，请让用户重试 /land。此指令仅适用于本次合入。今后只有在用户明确要求时，才自动合入冲突解决结果或提交。"
+git_panel.resolve_land_merge_prompt: "`%{base}` 合并到此工作区时因冲突而停止。请解决工作区中的冲突并完成合并。然后运行 `goddard-agent land --merge` 完成合入 `%{base}`。如果本次合入再次因冲突停止，请在此工作区解决冲突后重试该命令。如果无法使用该命令，请让用户重试 /land。此指令仅适用于本次合入。今后只有在用户明确要求时，才自动合入冲突解决结果或提交。"
 git_panel.auto_resolving_in_chat: "合入 %{base} 因冲突而停止——正在该任务的聊天中解决"
 a11y.composer: 输入框
 a11y.address_bar: 地址栏
@@ -2041,7 +2065,6 @@ keybind.reason.text_entry: 核心文本输入 — 此版本不可重映射
 keybind.reason.modal_nav: 内置列表导航 — 此版本不可重映射
 keybind.reason.hand_rolled: 由终端直接处理 — 不可重映射
 shortcuts.projects_page: 项目
-a11y.draft_edit: 草稿文本
 a11y.sync_branch: 同步分支
 automations.advanced: 高级
 automations.cancel: 取消
@@ -2181,6 +2204,7 @@ command_palette.resume_not_installed_hint: 在这台机器上安装 %{provider} 
 command_palette.resume_unsupported: 此服务商无法列出会话
 command_palette.resume_unsupported_hint: "%{provider} 未开放其终端会话以供恢复。"
 command_palette.sync_branch: 同步分支…
+command_palette.hidden_drafts: 查看隐藏草稿
 command_palette.view_drafts: 查看草稿
 common.save: 保存
 composer.pasted_block: 粘贴的文本
@@ -2222,33 +2246,14 @@ daemon.remote_unreachable: 该主机未连接
 daemon.ssh_password_label: 密码或密钥口令
 daemon.ssh_password_submit: 连接
 daemon.ssh_password_title: SSH 认证
-drafts.attachments: "%{count} 个附件"
-drafts.edit_cancel: 取消
-drafts.edit_placeholder: 编辑草稿
-drafts.edit_save: 保存
-drafts.empty_hidden: 没有隐藏的草稿
-drafts.empty_hidden_hint: 隐藏的草稿会保留在这里，直到你取消隐藏或删除它们
-drafts.empty_hint: 使用“创建草稿”把输入框的内容暂存在这里
-drafts.empty_title: 没有草稿
-drafts.menu.delete: 删除
-drafts.menu.edit: 编辑
-drafts.menu.hide: 隐藏
-drafts.menu.unhide: 取消隐藏
 drafts.menu.use: 使用
-drafts.missing_project: 已删除的项目
-drafts.missing_target: 撰写此草稿时所在的任务已不存在
-drafts.missing_task: 已删除的任务
-drafts.new_task_in: 在 %{project} 中新建任务
+drafts.delete_selected: 删除选中的草稿
+drafts.undo_deletion: 撤销删除草稿
 drafts.no_composer: 没有可从中保存草稿的输入框
-drafts.no_match: 没有匹配的草稿
-drafts.no_match_hint: 试试其他搜索
 drafts.nothing_to_save: 输入框为空 — 没有可保存的内容
 drafts.save_action: 保存草稿
 drafts.saved_toast: 已保存到草稿
-drafts.search: 搜索草稿
 drafts.title: 草稿
-drafts.view_drafts: 草稿
-drafts.view_hidden: 已隐藏
 drafts.view_tooltip: 查看草稿
 errors.provider_terminal_sessions_local_only: "%{provider} 会话需要本地守护进程 — 此工作区位于远程主机"
 errors.remote_connect: "无法连接到 %{name}：%{error}"
@@ -2648,7 +2653,7 @@ routing.feature_route_effort_description: 在路由接管会话期间为每个�
 routing.feature_route_phase: 阶段判定
 routing.feature_route_phase_description: 判断分阶段会话是仍在规划还是已停滞
 routing.feature_turn_status: 回合状态标记
-routing.feature_turn_status_description: 判定每个已结束轮次的收尾状态，并标记未验证或偏离等问题
+routing.feature_turn_status_description: 评估每轮的结束状态，并标记未解决的错误或偏离任务等问题
 routing.checkpoint: 正在保存检查点…
 routing.in_progress: 正在路由任务…
 routing.workspace: 正在准备工作区…
@@ -2909,17 +2914,18 @@ status_markers.aligned: 已对齐
 status_markers.blocked: 受阻
 status_markers.complete: 已完成
 status_markers.answered: 已回答
+status_markers.proposed: 已提出方案
 status_markers.nothing_to_do: 无需处理
 status_markers.pushed_back: 提出异议
 status_markers.drifted: 已偏离
 status_markers.failed: 失败
 status_markers.errors_remain: 仍有错误
+status_markers.bug_identified: 已确认缺陷
 status_markers.not_tested: 未测试
 status_markers.needs_review: 待复核
 status_markers.partial: 部分完成
 status_markers.needs_continuation: 需要继续
 status_markers.thrash: 反复试错
-status_markers.unverified: 未验证
 phase.planning: 规划中
 sync_branch.busy: 另一个 Git 操作仍在运行
 sync_branch.current: 当前分支
@@ -3063,13 +3069,14 @@ boss.new_face: 新面孔
 
 command_palette.no_sync_projects_hint: 打开一个项目以同步分支
 command_palette.sync_branch_project_placeholder: 选择要同步分支的项目…
+file_finder.project_placeholder: 选择要搜索的项目…
+file_finder.project_unavailable: 无法唯一确定此项目文件夹所属的主机。
+file_finder.no_projects: 添加项目后即可搜索其中的文件
 project_switcher.terminal_placeholder: 搜索要在其中打开终端的项目…
 experiments.boss_title: 老板与员工
 experiments.boss_description: 启用老板助手、员工任务、角色设定和计划。
-experiments.voice_briefing_piper_voice: Piper 声音
-experiments.voice_briefing_piper_speaker: 说话人
-experiments.voice_briefing_piper_speaker_number: "说话人 {number}"
-experiments.voice_briefing_piper_caption: Piper 离线运行——语音模型仅在首次使用时下载一次，老板语音无需任何凭证。
+experiments.voice_briefing_phonon_voice: Phonon 声音
+experiments.voice_briefing_phonon_caption: Phonon 会在首次使用时下载英语模型和所选语音。下载后即可离线朗读，老板朗读无需推理服务凭证。
 experiments.voice_briefing_volume: 音量
 experiments.voice_briefing_dnd: 免打扰
 experiments.voice_briefing_sleep_window: 睡眠时段
@@ -3077,11 +3084,14 @@ experiments.voice_briefing_sleep_range: "开始 {start} · 结束 {end}"
 experiments.voice_briefing_dnd_caption: 本地时间，以 15 分钟为步长。自动简报会等待时段结束；手动播放不受影响。起止时间相同则停用该时段。
 experiments.voice_scratchpad_title: VoicePad
 experiments.voice_scratchpad_description: 发送按钮旁的 VP 按钮会打开听写草稿板，把麦克风内容转写成消息——回车发送，Esc 丢弃。使用“推理服务”下的 Vercel AI Gateway 凭证。
+experiments.stable_runtime_title: 在守护进程重启期间保持 Codex 运行
+experiments.stable_runtime_description: 在独立进程中启动新的本地 Codex 任务。使用 Computer Use、MCP、虚拟机或不受支持设置的任务仍按原方式运行。关闭此选项不会中断现有任务。
 experiments.wireframes_title: 线框图
 experiments.wireframes_description: 在右侧面板中，将任务代理和规划会话生成的低保真界面线框图预览为带主题的 UI。关闭后会隐藏预览，但不会删除文件。
 daemon.restart: 重启守护进程
 daemon.restart_pending: 正在重启…
-daemon.degraded_banner: 守护进程仍在运行但没有响应——Goddard 会继续尝试连接，运行中的任务不受影响。
+daemon.unreachable_notice: 无法连接到守护进程。正在重试…
+daemon.degraded_notice: 守护进程未响应。正在重试…
 daemon.restart_confirm_title: 重启守护进程？
 daemon.restart_confirm_body: 重启会停止这台机器上所有正在运行的任务和终端。可恢复的回合会在守护进程恢复后继续。
 daemon.restart_confirm_action: 重启守护进程
@@ -3196,6 +3206,8 @@ boss.command_placeholder_deliverable: 通过老板编辑此交付物…
 boss.command_placeholder_memory: 请老板纠正这条记忆…
 boss.command_hint: "消息将发送给 %{name}"
 boss.history_loading: 正在加载更早的对话…
+boss.answer_in_reply_to: 回复
+boss.answer_original_prompt: 查看原问题
 boss.history_load: 加载更早的对话
 boss.history_retry: 重试加载更早的对话
 boss.planning_label: 规划中
@@ -3577,6 +3589,7 @@ sidebar.collapsed_group_members: "另有 %{count} 个"
 project.new_chat: "新建聊天"
 project.temporary_chat: "临时聊天"
 commands.clear_description: "开始新的 Boss 聊天并移除已退役的会话"
+commands.clear_counsel_description: "开始新的 Counsel 聊天并移除之前的对话"
 terminal.expand: "展开为全屏"
 terminal.minimize: "最小化为浮动终端"
 boss.pinned_instructions: "置顶指令"
@@ -3699,13 +3712,16 @@ settings.sidebar_day_start: "一天开始于"
 settings.sidebar_day_start_description: "侧边栏中“今天”和“昨天”切换的本地时间。设置较晚的时间可将深夜的工作归到同一天。"
 settings.sidebar_day_start_midnight: "午夜"
 settings.sidebar_day_start_am: "上午 %{hour} 点"
+settings.sidebar_group_related_tasks: "将相关任务分组"
+settings.sidebar_group_related_tasks_description: "当智能体创建另一个任务时，在侧边栏中将相关任务显示在一起。"
 suggestions.actions_description: "选择在输入框上方显示哪些后续操作。Jev 根据轮次结果和最近的操作给出建议；“拉取更改”则依据 Git 状态。除非在“自动化”中启用，否则建议会等待你点击后再执行。这些开关也控制基于状态的提示词。"
 suggestions.actions_enabled_count: "已启用 %{enabled} 项操作，共 %{total} 项"
 suggestions.action_on: "开启"
 suggestions.action_off: "关闭"
 suggestions.action_disabled: "已关闭 — 不会建议。启用后：%{description}"
-suggestions.action_run_tests: "文件更改后，Jev 会判断是否建议运行测试。当状态标记表明缺少测试时也会提供此建议。"
-suggestions.action_fix_errors: "命令或工具失败后，Jev 会判断是否建议修复。当状态标记表明仍有未解决的错误时也会提供此建议。"
+suggestions.action_run_tests: "文件更改后，Jev 会判断是否建议运行测试。当本轮明确指出助手可以运行的相关检查时，也会提供此建议。"
+suggestions.action_fix_errors: "命令或工具失败后，Jev 会判断是否建议修复。当助手可以处理未解决的错误时，也会提供此建议。"
+suggestions.action_fix_bug: "启用回合状态标记后，如果发现尚未修复的缺陷，可以让助手修复它。"
 suggestions.action_commit_changes: "文件更改后，Jev 会判断是否请代理提交工作。"
 suggestions.action_add_tests: "文件更改后，Jev 会判断下一步是否应请代理添加测试。"
 suggestions.action_review_changes: "文件更改后，Jev 会判断是否请代理审查工作。"
@@ -3725,6 +3741,8 @@ git_panel.pulling: "正在拉取更改…"
 git_panel.pulled: "已拉取更改"
 settings.boss: "Boss"
 settings.boss_keywords: "Boss 员工 角色 规划会话 头像样式 侧边栏 分组 成果 杂务 等待 搜索 历史"
+boss.employee_chats_in_panel: "在右侧面板中打开员工聊天"
+boss.employee_chats_in_panel_description: "在 Boss 聊天旁显示员工聊天。关闭后，每个聊天将单独打开并添加到导航历史。"
 boss.employee_groups: "在侧边栏中对员工分组"
 boss.employee_groups_description: "按用途和队列状态对员工分组。关闭后将显示为没有分组标题的单一列表，规划会话排在最前。"
 boss.employee_search_description: "“搜索员工聊天”回溯的时间范围，包括已归档的聊天。关闭后隐藏该命令。"
@@ -3765,6 +3783,10 @@ archive.clean_warning: "清理工作树并归档会丢弃未提交的更改。�
 background.exited_processes: "已退出的进程"
 boss.message_current_employee: "给当前员工发消息"
 command_palette.archived_task: "已归档"
+command_palette.search_commits: "Git：搜索提交…"
+command_palette.copy_branch_name: "Git：复制分支名称"
+command_palette.copy_commit_link: "Git：复制提交链接"
+command_palette.file_history: "Git：显示文件历史记录"
 command_palette.git_commit: "Git：提交…"
 command_palette.git_pull: "Git：拉取"
 command_palette.git_pull_rebase: "Git：拉取并变基"
@@ -3791,28 +3813,37 @@ command_palette.unarchive_placeholder: "搜索要恢复的已归档聊天…"
 command_palette.worktree_change_project: "更换项目…"
 command_palette.worktree_task_count: "%{count} 个任务"
 command_palette.worktree_task_placeholder: "选择任务…"
-counsel.approve: "批准"
-counsel.approved: "已批准 · Counsel 正在发送"
+counsel.approval_saved: "对此消息的批准已保存。"
+counsel.approve: "批准并交给 Boss"
+counsel.approved: "已批准 · 等待发送"
+counsel.awaiting_delivery: "Counsel 会将已批准的消息发送给 Boss。"
+counsel.collapse: "收起"
 counsel.command_description: "打开 Counsel，讨论下一步该做什么"
-counsel.completed: "已完成 · 已报告佐证"
+counsel.completed: "已完成"
 counsel.delivery_failed: "发送失败"
 counsel.delivery_pending: "正在发送给 Boss"
 counsel.dismiss: "忽略"
 counsel.dismissed: "已忽略"
-counsel.later: "稍后"
+counsel.later: "保存以便稍后查看"
 counsel.message_to_boss: "给 Boss 的消息"
+counsel.more: "更多"
 counsel.open_boss: "打开 Boss"
-counsel.recommendation: "建议的下一步"
-counsel.revise: "修改"
+counsel.recommendation: "建议"
+counsel.retry: "请 Counsel 重试"
+counsel.retry_prompt: "请使用 `goddard-agent boss counsel send %{id} --revision %{revision}` 重新向 Boss 发送已批准的建议。请使用为这条原始指令保存的批准。"
+counsel.review: "查看"
+counsel.revise: "请求修改"
 counsel.revise_prompt: "请修改建议“%{title}”（ID：%{id}）。提交修订建议时，请将原建议的 ID 填入 replaces。我的修改："
 counsel.saved_later: "已保存，稍后处理"
-counsel.sent: "已发送给 Boss · 排队中或处理中"
+counsel.sent: "已发送给 Boss"
+counsel.show_details: "查看详情"
 counsel.source: "来源会话"
+counsel.sources: "来源"
 counsel.subtitle: "Counsel"
 counsel.title: "Counsel"
 deliverable.archived: "已归档交付物。"
 deliverable.archived_many: "已归档 %{count} 个交付物。"
-errors.send_workspace_preparation: "无法准备工作区，消息未发送。请重试。"
+errors.send_workspace_preparation: "消息未发送，已保留。工作区准备失败，原因是%{error}。"
 experiments.counsel_description: "一个持续可用的顾问聊天，可回顾你最近的工作、提出由你批准或拒绝的建议，并将已批准的指令转达给 Boss。需要启用 Boss 实验功能。"
 experiments.counsel_title: "Counsel"
 find.searching: "正在搜索…"
@@ -3884,6 +3915,7 @@ transcript.future_loading: "正在加载较新的消息…"
 transcript.history_loading: "正在加载较早的消息…"
 transcript.history_retry: "重新加载较早的消息"
 transcript.navigation_load_failed: "无法加载该回合。再次选择它即可重试。"
+transcript.jump_to_end_failed: "无法加载最新消息。点击跳转到底部的按钮重试。"
 transcript.possible_compaction: "等待中 · 提供商可能正在压缩上下文"
 transcript.sending_prompt: "正在发送提示…"
 usage.likely_compaction: "等待时间异常长，随后上下文用量大幅下降，可能已压缩。"

@@ -61,6 +61,7 @@ impl Waku {
 
     pub(super) fn render_full_access_dialog(
         &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let dialog = self.full_access_dialog.as_ref()?;
@@ -75,7 +76,14 @@ impl Waku {
             weak.clone(),
             &theme,
             |waku, window, cx| waku.confirm_full_access_dialog(window, cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &ConfirmFullAccessDialog,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
         let cancel_row = render_full_access_action_row(
             "full-access-dialog-cancel",
             &dialog.cancel_focus,
@@ -84,7 +92,14 @@ impl Waku {
             weak,
             &theme,
             |waku, window, cx| waku.close_full_access_dialog(window, cx),
-        );
+        )
+        .children(super::modal_shortcut::hint(
+            &DismissFullAccessDialog,
+            DIALOG_CONTEXT,
+            &theme,
+            window,
+            cx,
+        ));
 
         let card = div()
             .id("full-access-dialog-card")

@@ -7,37 +7,7 @@ enum BranchOperation {
     Reset(String),
 }
 
-/// `https://github.com/<owner>/<repo>` for a GitHub remote URL, `None` for any
-/// other host or a value that does not parse. Handles the `scheme://` forms
-/// (https, ssh, git) and the scp-style `git@github.com:owner/repo` shorthand.
-pub(super) fn github_remote_base(remote_url: &str) -> Option<String> {
-    let remote_url = remote_url.trim();
-    let (host, path) = if let Some((_, rest)) = remote_url.split_once("://") {
-        let (authority, path) = rest.split_once('/')?;
-        let host = authority
-            .rsplit('@')
-            .next()
-            .unwrap_or(authority)
-            .split(':')
-            .next()
-            .unwrap_or_default();
-        (host, path)
-    } else {
-        let (authority, path) = remote_url.split_once(':')?;
-        (authority.rsplit('@').next().unwrap_or(authority), path)
-    };
-    if !host.eq_ignore_ascii_case("github.com") {
-        return None;
-    }
-    let mut segments = path.split('/').filter(|segment| !segment.is_empty());
-    let owner = segments.next()?;
-    let repo = segments.next()?;
-    let repo = repo.strip_suffix(".git").unwrap_or(repo);
-    if owner.is_empty() || repo.is_empty() {
-        return None;
-    }
-    Some(format!("https://github.com/{owner}/{repo}"))
-}
+pub(super) use waku_protocol::git::github_remote_base;
 
 /// Escapes the characters that would change a GitHub URL's meaning. Git
 /// refnames already forbid space, `?`, `*`, `:` and friends; file paths keep
@@ -257,6 +227,7 @@ impl Waku {
         self.branch_snapshots.invalidate(&path.to_path_buf());
         self.invalidate_workspace_remote_files(path);
         self.invalidate_base_push_state(path);
+        self.refresh_turn_land_suggestion(cx);
         cx.notify();
     }
 
@@ -265,6 +236,8 @@ impl Waku {
     pub(super) fn invalidate_workspace_remote_files(&mut self, path: &std::path::Path) {
         self.remote_files
             .invalidate_where(|(workspace, _)| workspace == path);
+        self.turn_land_suggestions
+            .invalidate_where(|query| query.cwd == path);
     }
 
     /// Read whether a workspace file is reachable on the `origin` remote,
@@ -348,15 +321,6 @@ impl Waku {
             let Some(session_id) = self.ensure_workspace_subject_session(cx) else {
                 return false;
             };
-            let Some(project_id) = self
-                .state
-                .sessions
-                .iter()
-                .find(|session| session.id == session_id)
-                .map(|session| session.project_id)
-            else {
-                return false;
-            };
             let changed = self.state.session_mut(session_id).is_some_and(|session| {
                 let SessionWorkspace::NewWorktree { base_branch } = &mut session.workspace else {
                     return false;
@@ -368,12 +332,6 @@ impl Waku {
                 true
             });
             if changed {
-                self.state.remember_workspace(
-                    project_id,
-                    &SessionWorkspace::NewWorktree {
-                        base_branch: Some(branch),
-                    },
-                );
                 self.save();
                 if self.state.selected_session == Some(session_id) {
                     self.sync_git_panel_workspace(cx);
@@ -659,7 +617,6 @@ impl Waku {
                         // branch the worktree had been switched onto.
                         if let Some(base) = reset_base {
                             let mut base_changed = false;
-                            let mut project_id = None;
                             for session_id in [waku.state.selected_session, subject_session_id]
                                 .into_iter()
                                 .flatten()
@@ -673,21 +630,12 @@ impl Waku {
                                     } = &mut session.workspace
                                     && worktree_path == &path
                                 {
-                                    project_id = Some(session.project_id);
                                     *branch = None;
                                     *base_branch = Some(base.clone());
                                     base_changed = true;
                                 }
                             }
                             if base_changed {
-                                if let Some(project_id) = project_id {
-                                    waku.state.remember_workspace(
-                                        project_id,
-                                        &SessionWorkspace::NewWorktree {
-                                            base_branch: Some(base),
-                                        },
-                                    );
-                                }
                                 waku.save();
                             }
                         }

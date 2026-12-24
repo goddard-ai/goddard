@@ -1,15 +1,17 @@
 //! Normalized transcript index: flattened entries, lazy payloads, turn rows,
 //! and a per-session head — the storage half of bounded transcript views.
 //!
-//! `session_details.data` stays the authoritative record; these tables are a
-//! derived, index-addressable projection written inside the same save
-//! transaction, so the index can never disagree with the detail it flattens.
+//! Entries, turns, and heads are derived from session details and messages.
+//! Large tool text can live solely in payload rows. The detail document,
+//! payloads, and index change in the same transaction.
 //! A missing `transcript_heads` row means "not converted yet" — readers fall
 //! back to a one-time legacy parse through [`StateStore::convert_transcript`],
 //! which leaves the same tables it would have maintained.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io;
+use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
@@ -22,7 +24,8 @@ use waku_protocol::transcript::{
 };
 
 use crate::persistence::{
-    MessageColumns, fingerprint, message_fingerprint, message_from_row, to_io_error,
+    MessageColumns, fingerprint, fingerprint_bytes, message_fingerprint, message_from_row,
+    to_io_error,
 };
 
 const ENTRY_KIND_MESSAGE: &str = "message";
@@ -107,15 +110,16 @@ impl EntryKind {
     }
 }
 
-struct FlatPayload {
+struct FlatPayload<'a> {
     field: TranscriptPayloadField,
     fingerprint: u64,
+    matched_cached_bytes: bool,
     bytes: u64,
     truncated: bool,
-    content: Vec<u8>,
+    content: Cow<'a, [u8]>,
 }
 
-struct FlatEntry {
+pub(crate) struct FlatEntry<'a> {
     entry_id: Uuid,
     kind: EntryKind,
     turn_id: Option<Uuid>,
@@ -126,7 +130,53 @@ struct FlatEntry {
     /// Stripped `ActivityItem` JSON for activities; `None` for messages —
     /// their columns carry everything.
     compact: Option<String>,
-    payloads: Vec<FlatPayload>,
+    payloads: Vec<FlatPayload<'a>>,
+}
+
+/// Reuses the persisted fingerprint only after an exact comparison. Retain
+/// bounded tool text and leave small or exceptionally large fields uncached.
+#[derive(Default)]
+pub(crate) struct ActivityFingerprints {
+    values: HashMap<(Uuid, TranscriptPayloadField), (Arc<[u8]>, u64)>,
+    bytes: usize,
+}
+
+pub(crate) const ACTIVITY_FINGERPRINT_CACHE_BYTES: usize = 32 * 1024 * 1024;
+
+impl ActivityFingerprints {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    pub(crate) fn cached_bytes(&self) -> usize {
+        self.bytes
+    }
+
+    fn fingerprint(
+        &mut self,
+        previous: Option<&Self>,
+        id: Uuid,
+        field: TranscriptPayloadField,
+        content: &[u8],
+    ) -> (u64, bool) {
+        if content.len() < 256
+            || content.len() > 1024 * 1024
+            || self.bytes + content.len() > ACTIVITY_FINGERPRINT_CACHE_BYTES
+        {
+            return (fingerprint_bytes(content), false);
+        }
+        let key = (id, field);
+        let matched = previous
+            .and_then(|previous| previous.values.get(&key))
+            .filter(|(bytes, _)| bytes.as_ref() == content);
+        let value = matched
+            .cloned()
+            .unwrap_or_else(|| (Arc::from(content), fingerprint_bytes(content)));
+        self.bytes += content.len();
+        let fingerprint = value.1;
+        self.values.insert(key, value);
+        (fingerprint, matched.is_some())
+    }
 }
 
 /// The JSON encoding one activity payload field gets in `transcript_payloads`.
@@ -135,33 +185,35 @@ struct FlatEntry {
 fn activity_payload(
     activity: &ActivityItem,
     field: TranscriptPayloadField,
-) -> Option<(Vec<u8>, bool)> {
+) -> Option<(Cow<'_, [u8]>, bool)> {
     match field {
         TranscriptPayloadField::Output => activity
             .output
-            .as_ref()
-            .map(|output| (output.clone().into_bytes(), activity.output_truncated)),
-        TranscriptPayloadField::Arguments => activity
-            .arguments
-            .as_ref()
-            .map(|arguments| (arguments.clone().into_bytes(), activity.output_truncated)),
+            .as_deref()
+            .map(|output| (Cow::Borrowed(output.as_bytes()), activity.output_truncated)),
+        TranscriptPayloadField::Arguments => activity.arguments.as_deref().map(|arguments| {
+            (
+                Cow::Borrowed(arguments.as_bytes()),
+                activity.output_truncated,
+            )
+        }),
         TranscriptPayloadField::Detail => activity
             .detail
-            .as_ref()
-            .map(|detail| (detail.clone().into_bytes(), activity.output_truncated)),
+            .as_deref()
+            .map(|detail| (Cow::Borrowed(detail.as_bytes()), activity.output_truncated)),
         TranscriptPayloadField::Reasoning => activity
             .reasoning
             .as_ref()
             .and_then(|reasoning| serde_json::to_vec(reasoning).ok())
-            .map(|json| (json, false)),
+            .map(|json| (Cow::Owned(json), false)),
         TranscriptPayloadField::FileChanges => (!activity.file_changes.is_empty())
             .then(|| serde_json::to_vec(&activity.file_changes).ok())
             .flatten()
-            .map(|json| (json, false)),
+            .map(|json| (Cow::Owned(json), false)),
         TranscriptPayloadField::ImageUrls => (!activity.image_urls.is_empty())
             .then(|| serde_json::to_vec(&activity.image_urls).ok())
             .flatten()
-            .map(|json| (json, false)),
+            .map(|json| (Cow::Owned(json), false)),
         _ => None,
     }
 }
@@ -170,86 +222,114 @@ fn activity_payload(
 /// bulk field stripped, every display field kept, so the row alone renders
 /// the activity line.
 fn compact_activity(activity: &ActivityItem) -> ActivityItem {
-    let mut compact = activity.clone();
-    compact.detail = None;
-    compact.arguments = None;
-    compact.output = None;
-    compact.output_truncated = false;
     // Generated images are conversation results. Keep their small, daemon-owned
     // references in the window so they can appear without opening an activity;
     // keep only small inline images in the compact row.
-    if activity.tool_name.as_deref() == Some("image_gen") {
-        compact.image_urls.retain(|url| {
-            waku_protocol::blob::is_reference(url)
-                || (url.starts_with("data:image/") && url.len() <= 16 * 1024)
-        });
+    let image_urls = if activity.tool_name.as_deref() == Some("image_gen") {
+        activity
+            .image_urls
+            .iter()
+            .filter(|url| {
+                waku_protocol::blob::is_reference(url)
+                    || (url.starts_with("data:image/") && url.len() <= 16 * 1024)
+            })
+            .cloned()
+            .collect()
     } else {
-        compact.image_urls.clear();
+        Vec::new()
+    };
+    ActivityItem {
+        id: activity.id,
+        source_id: activity.source_id.clone(),
+        kind: activity.kind,
+        title: activity.title.clone(),
+        title_i18n: activity.title_i18n.clone(),
+        tool_name: activity.tool_name.clone(),
+        mcp_server: activity.mcp_server.clone(),
+        detail: None,
+        arguments: None,
+        output: None,
+        output_truncated: false,
+        image_urls,
+        failed: activity.failed,
+        complete: activity.complete,
+        file_changes: Vec::new(),
+        display_target: activity.display_target.clone(),
+        display_description: activity.display_description.clone(),
+        reasoning: None,
     }
-    compact.file_changes.clear();
-    compact.reasoning = None;
-    compact
 }
 
 /// Ordering helper: flatten `session` into reading-order entries. Blocks
 /// render after `after_message` persisted messages, so the interleave is
 /// "activities anchored at K, then message K" — one `seq` per row, shared by
 /// the writer and nothing else (reads page by `seq` directly).
-fn flatten_transcript(session: &AgentSession, message_fingerprints: &[u64]) -> Vec<FlatEntry> {
-    let mut blocks_at: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (index, block) in session.transcript_blocks.iter().enumerate() {
-        blocks_at
-            .entry(block.after_message)
-            .or_default()
-            .push(index);
+pub(crate) fn flatten_transcript<'a>(
+    session: &'a AgentSession,
+    message_fingerprints: &[u64],
+    previous: Option<&ActivityFingerprints>,
+    mut activity_fingerprints: Option<&mut ActivityFingerprints>,
+) -> Vec<FlatEntry<'a>> {
+    let mut blocks: Vec<_> = session.transcript_blocks.iter().enumerate().collect();
+    if !blocks.is_sorted_by_key(|(_, block)| block.after_message) {
+        // Older snapshots can contain out-of-order blocks. Preserve the
+        // original order among activities with the same anchor.
+        blocks.sort_unstable_by_key(|(index, block)| (block.after_message, *index));
     }
+    let mut blocks = blocks.into_iter().peekable();
     let message_count = session.messages.len();
     let mut entries = Vec::with_capacity(message_count + session.transcript_blocks.len());
     for anchor in 0..=message_count {
-        if let Some(indices) = blocks_at.get(&anchor) {
-            for &block_index in indices {
-                let block = &session.transcript_blocks[block_index];
-                for (activity_index, activity) in block.activities.iter().enumerate() {
-                    let compact = compact_activity(activity);
-                    let compact_json =
-                        serde_json::to_string(&compact).unwrap_or_else(|_| "{}".into());
-                    let payloads: Vec<FlatPayload> = ACTIVITY_PAYLOAD_FIELDS
-                        .iter()
-                        .filter_map(|field| {
-                            activity_payload(activity, *field).map(|(content, truncated)| {
-                                FlatPayload {
-                                    field: *field,
-                                    fingerprint: fingerprint(&String::from_utf8_lossy(&content)),
-                                    bytes: content.len() as u64,
-                                    truncated,
-                                    content,
-                                }
-                            })
+        while let Some((block_index, block)) =
+            blocks.next_if(|(_, block)| block.after_message == anchor)
+        {
+            for (activity_index, activity) in block.activities.iter().enumerate() {
+                let compact = compact_activity(activity);
+                let compact_json = serde_json::to_string(&compact).unwrap_or_else(|_| "{}".into());
+                let payloads: Vec<FlatPayload<'_>> = ACTIVITY_PAYLOAD_FIELDS
+                    .iter()
+                    .filter_map(|field| {
+                        activity_payload(activity, *field).map(|(content, truncated)| {
+                            let (fingerprint, matched_cached_bytes) =
+                                match activity_fingerprints.as_deref_mut() {
+                                    Some(current) => {
+                                        current.fingerprint(previous, activity.id, *field, &content)
+                                    }
+                                    None => (fingerprint_bytes(&content), false),
+                                };
+                            FlatPayload {
+                                field: *field,
+                                fingerprint,
+                                matched_cached_bytes,
+                                bytes: content.len() as u64,
+                                truncated,
+                                content,
+                            }
                         })
-                        .collect();
-                    let mut fold = Fold::new();
-                    fold.value(2);
-                    fold.opt_uuid(activity.id.into());
-                    fold.opt_uuid(block.turn_id);
-                    fold.value(anchor as u64);
-                    fold.value(block_index as u64);
-                    fold.value(activity_index as u64);
-                    fold.text(&compact_json);
-                    for payload in &payloads {
-                        fold.value(payload.fingerprint);
-                    }
-                    entries.push(FlatEntry {
-                        entry_id: activity.id,
-                        kind: EntryKind::Activity,
-                        turn_id: block.turn_id,
-                        after_message: anchor as u32,
-                        block_index: Some(block_index as u32),
-                        activity_index: Some(activity_index as u32),
-                        fingerprint: fold.finish(),
-                        compact: Some(compact_json),
-                        payloads,
-                    });
+                    })
+                    .collect();
+                let mut fold = Fold::new();
+                fold.value(2);
+                fold.opt_uuid(activity.id.into());
+                fold.opt_uuid(block.turn_id);
+                fold.value(anchor as u64);
+                fold.value(block_index as u64);
+                fold.value(activity_index as u64);
+                fold.text(&compact_json);
+                for payload in &payloads {
+                    fold.value(payload.fingerprint);
                 }
+                entries.push(FlatEntry {
+                    entry_id: activity.id,
+                    kind: EntryKind::Activity,
+                    turn_id: block.turn_id,
+                    after_message: anchor as u32,
+                    block_index: Some(block_index as u32),
+                    activity_index: Some(activity_index as u32),
+                    fingerprint: fold.finish(),
+                    compact: Some(compact_json),
+                    payloads,
+                });
             }
         }
         if let Some(message) = session.messages.get(anchor) {
@@ -284,6 +364,7 @@ struct TranscriptHead {
     entry_count: i64,
     message_count: u32,
     queued_messages: String,
+    session_header: Option<String>,
     details_pruned: bool,
 }
 
@@ -302,42 +383,56 @@ pub(crate) fn has_head(connection: &Connection, session_id: &str) -> io::Result<
 
 fn read_head(connection: &Connection, session_id: &str) -> io::Result<Option<TranscriptHead>> {
     connection
-        .query_row(
-            "SELECT revision, entry_count, message_count, queued_messages, details_pruned
+        .prepare_cached(
+            "SELECT revision, entry_count, message_count, queued_messages, details_pruned, session_header
              FROM transcript_heads WHERE session_id = ?1",
-            params![session_id],
-            |row| {
-                Ok(TranscriptHead {
-                    revision: row.get::<_, i64>(0)? as u64,
-                    entry_count: row.get(1)?,
-                    message_count: row.get::<_, i64>(2)? as u32,
-                    queued_messages: row.get(3)?,
-                    details_pruned: row.get::<_, i64>(4)? != 0,
-                })
-            },
         )
+        .map_err(to_io_error)?
+        .query_row(params![session_id], |row| {
+            Ok(TranscriptHead {
+                revision: row.get::<_, i64>(0)? as u64,
+                entry_count: row.get(1)?,
+                message_count: row.get::<_, i64>(2)? as u32,
+                queued_messages: row.get(3)?,
+                session_header: row.get(5)?,
+                details_pruned: row.get::<_, i64>(4)? != 0,
+            })
+        })
         .optional()
         .map_err(to_io_error)
 }
 
-/// Rebuild `session`'s normalized index inside `transaction`. Returns the
-/// head revision the index now sits at — unchanged saves keep the old one.
-///
-/// The diff keeps appends cheap: a row whose `(entry_id, fingerprint)` still
-/// matches its `seq` is not rewritten, and payload rows likewise. Rewinds and
-/// splices land as deletes/upserts at their shifted positions, which is what
-/// makes `(seq, entry_id)` cursors self-invalidating.
-pub(crate) fn write_transcript_index(
-    transaction: &Connection,
-    session: &AgentSession,
-    message_fingerprints: &[u64],
-) -> io::Result<u64> {
-    let session_id = session.id.to_string();
-    let flat = flatten_transcript(session, message_fingerprints);
+pub(crate) struct StoredTranscriptIndex {
+    entries: Vec<(Uuid, u64)>,
+    payloads: HashMap<(Uuid, String), (u64, bool)>,
+    turns: HashMap<Uuid, (i64, String)>,
+}
 
-    let mut stored_entries: Vec<(Uuid, u64)> = {
-        let mut statement = transaction
-            .prepare(
+pub(crate) enum ToolTextComparison {
+    Fingerprint,
+    Bytes { cached_bytes_are_current: bool },
+}
+
+impl StoredTranscriptIndex {
+    pub(crate) fn cache_size(&self) -> usize {
+        self.entries.capacity() * size_of::<(Uuid, u64)>()
+            + self.payloads.capacity() * (size_of::<(Uuid, String, u64, bool)>() + 16)
+            + self.turns.capacity() * size_of::<(Uuid, i64, String)>()
+            + self
+                .turns
+                .values()
+                .map(|(_, data)| data.capacity())
+                .sum::<usize>()
+    }
+}
+
+fn stored_transcript_index(
+    connection: &Connection,
+    session_id: &str,
+) -> io::Result<StoredTranscriptIndex> {
+    let stored_entries: Vec<(Uuid, u64)> = {
+        let mut statement = connection
+            .prepare_cached(
                 "SELECT entry_id, fingerprint FROM transcript_entries
                  WHERE session_id = ?1 ORDER BY seq",
             )
@@ -353,10 +448,10 @@ pub(crate) fn write_transcript_index(
             .collect::<Result<Vec<_>, _>>()
             .map_err(to_io_error)?
     };
-    let mut stored_payloads: HashMap<(Uuid, String), u64> = {
-        let mut statement = transaction
-            .prepare(
-                "SELECT entry_id, field, fingerprint FROM transcript_payloads
+    let stored_payloads: HashMap<(Uuid, String), (u64, bool)> = {
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT entry_id, field, fingerprint, truncated FROM transcript_payloads
                  WHERE session_id = ?1",
             )
             .map_err(to_io_error)?;
@@ -367,27 +462,68 @@ pub(crate) fn write_transcript_index(
                         Uuid::parse_str(&row.get::<_, String>(0)?).unwrap_or_default(),
                         row.get::<_, String>(1)?,
                     ),
-                    row.get::<_, i64>(2)? as u64,
+                    (row.get::<_, i64>(2)? as u64, row.get::<_, bool>(3)?),
                 ))
             })
             .map_err(to_io_error)?
             .collect::<Result<HashMap<_, _>, _>>()
             .map_err(to_io_error)?
     };
-    let stored_turns: HashMap<Uuid, String> = {
-        let mut statement = transaction
-            .prepare("SELECT turn_id, data FROM transcript_turns WHERE session_id = ?1")
+    let stored_turns: HashMap<Uuid, (i64, String)> = {
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT turn_id, position, data FROM transcript_turns WHERE session_id = ?1",
+            )
             .map_err(to_io_error)?;
         statement
             .query_map(params![session_id], |row| {
                 Ok((
                     Uuid::parse_str(&row.get::<_, String>(0)?).unwrap_or_default(),
-                    row.get::<_, String>(1)?,
+                    (row.get::<_, i64>(1)?, row.get::<_, String>(2)?),
                 ))
             })
             .map_err(to_io_error)?
             .collect::<Result<HashMap<_, _>, _>>()
             .map_err(to_io_error)?
+    };
+
+    Ok(StoredTranscriptIndex {
+        entries: stored_entries,
+        payloads: stored_payloads,
+        turns: stored_turns,
+    })
+}
+
+/// Rebuild `session`'s normalized index inside `transaction`. Returns the
+/// row identities and fingerprints for reuse after commit.
+///
+/// The diff keeps appends cheap: a row whose `(entry_id, fingerprint)` still
+/// matches its `seq` is not rewritten, and payload rows likewise. Rewinds and
+/// splices land as deletes/upserts at their shifted positions, which is what
+/// makes `(seq, entry_id)` cursors self-invalidating.
+pub(crate) fn write_transcript_index(
+    transaction: &Connection,
+    session: &AgentSession,
+    flat: &[FlatEntry<'_>],
+    cached: Option<&StoredTranscriptIndex>,
+    tool_text_comparison: ToolTextComparison,
+) -> io::Result<StoredTranscriptIndex> {
+    let session_id = session.id.to_string();
+    let head = read_head(transaction, &session_id)?;
+    let next_revision = head.as_ref().map_or(1, |head| head.revision + 1);
+
+    let loaded;
+    let stored = match cached {
+        Some(cached) => cached,
+        None => {
+            loaded = stored_transcript_index(transaction, &session_id)?;
+            &loaded
+        }
+    };
+    let mut current = StoredTranscriptIndex {
+        entries: Vec::with_capacity(flat.len()),
+        payloads: HashMap::with_capacity(stored.payloads.len()),
+        turns: HashMap::with_capacity(session.turns.len()),
     };
 
     let mut changed = false;
@@ -395,10 +531,9 @@ pub(crate) fn write_transcript_index(
     // Entries: upsert rows whose identity or content moved, then drop the
     // tail beyond the new length — rewinds truncate there.
     for (seq, entry) in flat.iter().enumerate() {
-        let unchanged = stored_entries
-            .get(seq)
-            .is_some_and(|stored| *stored == (entry.entry_id, entry.fingerprint));
-        if unchanged {
+        let fingerprint = (entry.entry_id, entry.fingerprint);
+        current.entries.push(fingerprint);
+        if stored.entries.get(seq) == Some(&fingerprint) {
             continue;
         }
         changed = true;
@@ -428,9 +563,7 @@ pub(crate) fn write_transcript_index(
                     entry.after_message as i64,
                     entry.block_index.map(|index| index as i64),
                     entry.activity_index.map(|index| index as i64),
-                    // Filled in below after the new revision is known — the
-                    // placeholder keeps the row shape consistent meanwhile.
-                    0_i64,
+                    next_revision as i64,
                     entry.fingerprint as i64,
                     entry.compact,
                     entry.compact.as_ref().map_or(0, |compact| compact.len()) as i64,
@@ -438,7 +571,7 @@ pub(crate) fn write_transcript_index(
             )
             .map_err(to_io_error)?;
     }
-    if stored_entries.len() > flat.len() {
+    if stored.entries.len() > flat.len() {
         changed = true;
         transaction
             .execute(
@@ -448,65 +581,72 @@ pub(crate) fn write_transcript_index(
             )
             .map_err(to_io_error)?;
     }
-    stored_entries.truncate(flat.len());
-    for (seq, entry) in flat.iter().enumerate() {
-        if seq < stored_entries.len() {
-            stored_entries[seq] = (entry.entry_id, entry.fingerprint);
-        }
-    }
 
-    // Payloads: live entry ids bound which stored rows may survive; within a
-    // live entry, fields not in `entry.payloads` are deletions.
-    let live_entries: HashSet<Uuid> = flat.iter().map(|entry| entry.entry_id).collect();
-    let mut live_payloads: HashSet<(Uuid, String)> = HashSet::new();
-    for entry in &flat {
+    // A stored field absent from the current projection must be removed.
+    for entry in flat {
         if entry.payloads.is_empty() {
             continue;
         }
         for payload in &entry.payloads {
             let field = payload_field_name(payload.field).to_owned();
-            live_payloads.insert((entry.entry_id, field.clone()));
-            match stored_payloads.get(&(entry.entry_id, field.clone())) {
-                Some(stored) if *stored == payload.fingerprint => continue,
-                _ => {
-                    changed = true;
-                    transaction
-                        .execute(
-                            "INSERT INTO transcript_payloads
-                               (session_id, entry_id, field, revision, fingerprint, bytes, truncated, content)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                             ON CONFLICT(session_id, entry_id, field) DO UPDATE SET
-                               revision = excluded.revision,
-                               fingerprint = excluded.fingerprint,
-                               bytes = excluded.bytes,
-                               truncated = excluded.truncated,
-                               content = excluded.content",
-                            params![
-                                session_id,
-                                entry.entry_id.to_string(),
-                                field,
-                                0_i64,
-                                payload.fingerprint as i64,
-                                payload.bytes as i64,
-                                i64::from(payload.truncated),
-                                payload.content,
-                            ],
-                        )
-                        .map_err(to_io_error)?;
-                }
+            let key = (entry.entry_id, field);
+            let identity = (payload.fingerprint, payload.truncated);
+            let same_fingerprint = stored.payloads.get(&key) == Some(&identity);
+            current.payloads.insert(key, identity);
+            // Tool text detached from the detail document is authoritative.
+            // A matching hash is useful for the projection, but only a
+            // byte comparison may suppress this canonical write.
+            let needs_byte_comparison = if let ToolTextComparison::Bytes {
+                cached_bytes_are_current,
+            } = tool_text_comparison
+            {
+                matches!(
+                    payload.field,
+                    TranscriptPayloadField::Detail
+                        | TranscriptPayloadField::Arguments
+                        | TranscriptPayloadField::Output
+                ) && !(cached_bytes_are_current && payload.matched_cached_bytes)
+            } else {
+                false
+            };
+            if same_fingerprint && !needs_byte_comparison {
+                continue;
             }
+            let updated = transaction
+                .prepare_cached(
+                    "INSERT INTO transcript_payloads
+                       (session_id, entry_id, field, revision, fingerprint, bytes, truncated, content)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT(session_id, entry_id, field) DO UPDATE SET
+                       revision = excluded.revision,
+                       fingerprint = excluded.fingerprint,
+                       bytes = excluded.bytes,
+                       truncated = excluded.truncated,
+                       content = excluded.content
+                     WHERE transcript_payloads.fingerprint <> excluded.fingerprint
+                        OR transcript_payloads.truncated <> excluded.truncated
+                        OR transcript_payloads.content IS NOT excluded.content",
+                )
+                .map_err(to_io_error)?
+                .execute(params![
+                    session_id,
+                    entry.entry_id.to_string(),
+                    payload_field_name(payload.field),
+                    next_revision as i64,
+                    payload.fingerprint as i64,
+                    payload.bytes as i64,
+                    payload.truncated,
+                    payload.content.as_ref(),
+                ])
+                .map_err(to_io_error)?;
+            changed |= updated > 0;
         }
     }
-    let obsolete: Vec<(Uuid, String)> = stored_payloads
-        .keys()
-        .filter(|(entry_id, field)| {
-            !live_entries.contains(entry_id) || !live_payloads.contains(&(*entry_id, field.clone()))
-        })
-        .cloned()
-        .collect();
-    for (entry_id, field) in obsolete {
+    for key @ (entry_id, field) in stored.payloads.keys() {
+        if current.payloads.contains_key(key) {
+            continue;
+        }
         changed = true;
-        stored_payloads.remove(&(entry_id, field.clone()));
         transaction
             .execute(
                 "DELETE FROM transcript_payloads
@@ -517,37 +657,35 @@ pub(crate) fn write_transcript_index(
     }
 
     // Turns: one row per AgentTurn, keyed by id.
-    let mut live_turns: HashSet<Uuid> = HashSet::with_capacity(session.turns.len());
     for (position, turn) in session.turns.iter().enumerate() {
-        live_turns.insert(turn.id);
+        let position = position as i64;
         let data = serde_json::to_string(turn).map_err(to_io_error)?;
-        match stored_turns.get(&turn.id) {
-            Some(stored) if *stored == data => continue,
-            _ => {
-                changed = true;
-                transaction
-                    .execute(
-                        "INSERT INTO transcript_turns
+        let turn_row = (position, data);
+        if stored.turns.get(&turn.id) != Some(&turn_row) {
+            changed = true;
+            transaction
+                .execute(
+                    "INSERT INTO transcript_turns
                            (session_id, turn_id, turn_count, position, data)
                          VALUES (?1, ?2, ?3, ?4, ?5)
                          ON CONFLICT(session_id, turn_id) DO UPDATE SET
                            turn_count = excluded.turn_count,
                            position = excluded.position,
                            data = excluded.data",
-                        params![
-                            session_id,
-                            turn.id.to_string(),
-                            turn.turn_count as i64,
-                            position as i64,
-                            data
-                        ],
-                    )
-                    .map_err(to_io_error)?;
-            }
+                    params![
+                        session_id,
+                        turn.id.to_string(),
+                        turn.turn_count as i64,
+                        position,
+                        turn_row.1
+                    ],
+                )
+                .map_err(to_io_error)?;
         }
+        current.turns.insert(turn.id, turn_row);
     }
-    for turn_id in stored_turns.keys().copied().collect::<Vec<_>>() {
-        if live_turns.contains(&turn_id) {
+    for turn_id in stored.turns.keys() {
+        if current.turns.contains_key(turn_id) {
             continue;
         }
         changed = true;
@@ -559,56 +697,43 @@ pub(crate) fn write_transcript_index(
             .map_err(to_io_error)?;
     }
 
-    let head = read_head(transaction, &session_id)?;
-    let revision = match (&head, changed) {
-        (Some(head), false) => head.revision,
-        (Some(head), true) => head.revision + 1,
-        (None, _) => 1,
-    };
-    // A head row missing while rows exist can only mean a crashed conversion;
-    // write it either way — upsert is idempotent.
-    if changed || head.is_none() {
-        let queued_messages =
-            serde_json::to_string(&session.queued_messages).map_err(to_io_error)?;
-        transaction
-            .execute(
-                "INSERT INTO transcript_heads
-                   (session_id, revision, entry_count, message_count, queued_messages, details_pruned)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+    let queued_messages = serde_json::to_string(&session.queued_messages).map_err(to_io_error)?;
+    let session_header = crate::persistence::transcript_session_header(session)?;
+    if !changed
+        && let Some(head) = head
+        && head.entry_count == flat.len() as i64
+        && head.message_count as usize == session.messages.len()
+        && head.queued_messages == queued_messages
+        && head.session_header.as_deref() == Some(&session_header)
+        && head.details_pruned == session.details_pruned
+    {
+        return Ok(current);
+    }
+    transaction
+        .execute(
+            "INSERT INTO transcript_heads
+                   (session_id, revision, entry_count, message_count, queued_messages, details_pruned,
+                    session_header)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(session_id) DO UPDATE SET
                    revision = excluded.revision,
                    entry_count = excluded.entry_count,
                    message_count = excluded.message_count,
                    queued_messages = excluded.queued_messages,
-                   details_pruned = excluded.details_pruned",
-                params![
-                    session_id,
-                    revision as i64,
-                    flat.len() as i64,
-                    session.messages.len() as i64,
-                    queued_messages,
-                    i64::from(session.details_pruned),
-                ],
-            )
-            .map_err(to_io_error)?;
-        // Backfill the row revisions the placeholder wrote — entry and
-        // payload rows changed in this save carry the new head revision.
-        transaction
-            .execute(
-                "UPDATE transcript_entries SET revision = ?2
-                 WHERE session_id = ?1 AND revision = 0",
-                params![session_id, revision as i64],
-            )
-            .map_err(to_io_error)?;
-        transaction
-            .execute(
-                "UPDATE transcript_payloads SET revision = ?2
-                 WHERE session_id = ?1 AND revision = 0",
-                params![session_id, revision as i64],
-            )
-            .map_err(to_io_error)?;
-    }
-    Ok(revision)
+                   details_pruned = excluded.details_pruned,
+                   session_header = excluded.session_header",
+            params![
+                session_id,
+                next_revision as i64,
+                flat.len() as i64,
+                session.messages.len() as i64,
+                queued_messages,
+                i64::from(session.details_pruned),
+                session_header,
+            ],
+        )
+        .map_err(to_io_error)?;
+    Ok(current)
 }
 
 /// Drop every normalized row for a removed session — shares the delete path
@@ -678,7 +803,7 @@ fn read_entry_range(
     seq_hi: i64,
 ) -> io::Result<Vec<EntryRow>> {
     let mut statement = connection
-        .prepare(
+        .prepare_cached(
             "SELECT seq, entry_id, kind, turn_id, after_message, block_index,
                     activity_index, revision, compact
              FROM transcript_entries
@@ -761,7 +886,7 @@ fn read_window_messages(
                 CAST(substr(CAST(COALESCE(display_content, '') AS BLOB), 1, {inline_cap}) AS BLOB),
                 CASE WHEN display_content IS NULL THEN NULL ELSE octet_length(display_content) END,
                 attachments, atoms, created_at, streaming, sent_by_task, hidden,
-                notice, context_mark, report_trigger, reference_context
+                notice, context_mark, report_trigger, reference_context, provider_item_id
          FROM messages
          WHERE session_id = ?1 AND position IN ({placeholders})"
     );
@@ -804,6 +929,7 @@ fn read_window_messages(
                 row.get(15)?,
                 row.get(16)?,
                 row.get(17)?,
+                row.get(18)?,
             );
             Ok((position, columns, content_bytes, display_bytes))
         })
@@ -935,6 +1061,28 @@ fn entry_wire_bytes(entry: &TranscriptEntry) -> usize {
     base + 96
 }
 
+fn read_window_session_header(
+    connection: &Connection,
+    session_id: &str,
+    head: &TranscriptHead,
+) -> io::Result<Option<Box<AgentSession>>> {
+    let Some(data) = &head.session_header else {
+        return Ok(None);
+    };
+    let Some(mut session) = crate::persistence::read_session_skeleton(connection, session_id)?
+    else {
+        return Ok(None);
+    };
+    let mut stored: AgentSession = serde_json::from_str(data).map_err(to_io_error)?;
+    if stored.history_generation != session.history_generation {
+        return Ok(None);
+    }
+    stored.migrate_legacy_state();
+    stored.details_pruned = head.details_pruned;
+    crate::persistence::apply_session_detail(&mut session, stored);
+    Ok(Some(Box::new(session)))
+}
+
 /// One bounded read of the flattened index. `None` means the session has no
 /// head row — the caller converts it (one-time legacy parse) and retries.
 pub(crate) fn read_transcript_window(
@@ -944,13 +1092,40 @@ pub(crate) fn read_transcript_window(
     max_entries: u32,
     max_bytes: u32,
     known_revision: Option<u64>,
+    defer_navigation: bool,
 ) -> io::Result<Option<TranscriptWindow>> {
     let sid = session_id.to_string();
     let Some(head) = read_head(connection, &sid)? else {
         return Ok(None);
     };
-    let queued_messages: Vec<waku_protocol::model::QueuedMessage> =
+    let mut queued_messages: Vec<waku_protocol::model::QueuedMessage> =
         serde_json::from_str(&head.queued_messages).unwrap_or_default();
+    if !queued_messages.is_empty() {
+        let mut delivered = connection
+            .prepare_cached("SELECT 1 FROM messages WHERE id = ?1 AND session_id = ?2")
+            .map_err(to_io_error)?;
+        let mut pending = Vec::with_capacity(queued_messages.len());
+        for queued in queued_messages {
+            if !delivered
+                .exists(params![queued.id.to_string(), sid])
+                .map_err(to_io_error)?
+            {
+                pending.push(queued);
+            }
+        }
+        queued_messages = pending;
+    }
+    let session_header = if matches!(
+        target,
+        TranscriptWindowTarget::Latest | TranscriptWindowTarget::Around { .. }
+    ) {
+        read_window_session_header(connection, &sid, &head)?
+    } else {
+        None
+    };
+    let event_cursor = session_header
+        .as_ref()
+        .and_then(|header| header.runtime_event_cursor);
     let mut window = TranscriptWindow {
         session_id,
         revision: head.revision,
@@ -969,34 +1144,40 @@ pub(crate) fn read_transcript_window(
         turns: Vec::new(),
         navigation: None,
         queued_messages,
-        event_cursor: None,
+        session_header,
+        event_cursor,
     };
     if known_revision == Some(head.revision) {
         window.unchanged = true;
         return Ok(Some(window));
     }
 
+    if matches!(target, TranscriptWindowTarget::Navigation) {
+        window.navigation = Some(read_transcript_navigation(connection, &sid)?);
+        return Ok(Some(window));
+    }
+
     let limit = max_entries.max(1).min(2000) as i64;
     let (mut seq_lo, mut seq_hi, invalid): (i64, i64, bool) = match target {
+        TranscriptWindowTarget::Navigation => unreachable!("navigation returned above"),
         TranscriptWindowTarget::Latest => {
             // The latest user turn anchors the window's top; a turn bigger
             // than the budget yields its tail rather than its head — the
             // last entries are the live/most recent content.
             let start: Option<i64> = connection
-                .query_row(
-                    "SELECT min(e.seq) FROM transcript_entries e
-                     INNER JOIN (
-                       SELECT turn_id FROM transcript_turns
-                       WHERE session_id = ?1
-                       ORDER BY position DESC LIMIT 1
-                     ) latest ON latest.turn_id = e.turn_id
-                     WHERE e.session_id = ?1",
-                    params![sid],
-                    |row| row.get(0),
+                .prepare_cached(
+                    "SELECT seq FROM transcript_entries
+                     WHERE session_id = ?1
+                       AND turn_id = (
+                         SELECT turn_id FROM transcript_turns
+                         WHERE session_id = ?1 ORDER BY position DESC LIMIT 1
+                       )
+                     ORDER BY seq LIMIT 1",
                 )
-                .optional()
                 .map_err(to_io_error)?
-                .flatten();
+                .query_row(params![sid], |row| row.get(0))
+                .optional()
+                .map_err(to_io_error)?;
             let lo = start.unwrap_or(0).max(head.entry_count - limit);
             (lo, head.entry_count, false)
         }
@@ -1209,42 +1390,49 @@ pub(crate) fn read_transcript_window(
             .filter_map(|data| serde_json::from_str::<AgentTurn>(&data).ok())
             .collect();
     }
-    if matches!(
-        target,
-        TranscriptWindowTarget::Latest | TranscriptWindowTarget::Around { .. }
-    ) {
-        // Read only a compact prompt index, never historical message bodies or
-        // tool payloads. Ordinary history pages reuse this snapshot client-side.
-        let mut statement = connection
-            .prepare(
-                "SELECT id, position, substr(COALESCE(display_content, content), 1, 400)
-             FROM messages WHERE session_id = ?1 AND role = 'user' AND hidden = 0
-             ORDER BY position",
-            )
-            .map_err(to_io_error)?;
-        let rows = statement
-            .query_map(params![sid], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, u32>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(to_io_error)?;
-        let mut navigation = Vec::new();
-        for row in rows {
-            let (id, message_index, prompt) = row.map_err(to_io_error)?;
-            let message_id = Uuid::parse_str(&id)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-            navigation.push(waku_protocol::transcript::TranscriptNavigationEntry {
-                message_id,
-                message_index,
-                prompt,
-            });
-        }
-        window.navigation = Some(navigation);
+    if !defer_navigation
+        && matches!(
+            target,
+            TranscriptWindowTarget::Latest | TranscriptWindowTarget::Around { .. }
+        )
+    {
+        window.navigation = Some(read_transcript_navigation(connection, &sid)?);
     }
     Ok(Some(window))
+}
+
+fn read_transcript_navigation(
+    connection: &Connection,
+    session_id: &str,
+) -> io::Result<Vec<waku_protocol::transcript::TranscriptNavigationEntry>> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT id, position, substr(COALESCE(display_content, content), 1, 400)
+         FROM messages WHERE session_id = ?1 AND role = 'user' AND hidden = 0
+         ORDER BY position",
+        )
+        .map_err(to_io_error)?;
+    let rows = statement
+        .query_map(params![session_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, u32>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(to_io_error)?;
+    let mut navigation = Vec::new();
+    for row in rows {
+        let (id, message_index, prompt) = row.map_err(to_io_error)?;
+        let message_id = Uuid::parse_str(&id)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        navigation.push(waku_protocol::transcript::TranscriptNavigationEntry {
+            message_id,
+            message_index,
+            prompt,
+        });
+    }
+    Ok(navigation)
 }
 
 /// Hydrate `rows` into wire entries: message rows join `messages` (bodies
@@ -1563,16 +1751,13 @@ pub(crate) fn find_transcript(
     let mut page_lo = resume.map(|cursor| cursor.seq).unwrap_or(0).max(0);
     const FIND_PAGE: i64 = 512;
     'scan: loop {
-        let rows = read_entry_range(
-            connection,
-            &sid,
-            page_lo,
-            (page_lo + FIND_PAGE).min(head.entry_count),
-        )?;
+        let page_hi = page_lo.saturating_add(FIND_PAGE).min(head.entry_count);
+        let rows = read_entry_range(connection, &sid, page_lo, page_hi)?;
         let Some(last_seq) = rows.last().map(|last| last.seq) else {
             complete = true;
             break;
         };
+        let hits = find_field_hits(connection, &sid, page_lo, page_hi, &needle, &scopes)?;
         for row in rows {
             // Within one entry the in-scope fields scan in a fixed order so
             // a mid-entry cursor resumes deterministically.
@@ -1607,9 +1792,7 @@ pub(crate) fn find_transcript(
                 {
                     continue;
                 }
-                // Cheap existence check — never transfers a non-matching field.
-                let hit = field_contains(connection, &sid, &row, field, &needle)?;
-                if !hit {
+                if !hits.contains(&(row.seq, field)) {
                     continue;
                 }
                 let mut field_offset =
@@ -1686,44 +1869,67 @@ pub(crate) fn find_transcript(
     })
 }
 
-/// `instr` existence check over the stored field — folded ASCII like the
-/// existing message search, so punctuation and multiline needles behave the
-/// same way on both surfaces.
-fn field_contains(
+/// Find matches for a whole page without copying non-matching text out of
+/// SQLite. The literal predicates retain the original ASCII folding.
+fn find_field_hits(
     connection: &Connection,
     session_id: &str,
-    row: &EntryRow,
-    field: TranscriptPayloadField,
+    lo: i64,
+    hi: i64,
     needle: &str,
-) -> io::Result<bool> {
-    if row.kind == EntryKind::Message {
-        connection
-            .query_row(
-                "SELECT instr(lower(content), lower(?3)) > 0
-                 FROM messages WHERE session_id = ?1 AND id = ?2",
-                params![session_id, row.entry_id.to_string(), needle],
-                |row| row.get::<_, i64>(0),
-            )
-            .map(|hit| hit != 0)
-            .map_err(to_io_error)
-    } else {
-        connection
-            .query_row(
-                "SELECT instr(lower(CAST(content AS TEXT)), lower(?3)) > 0
-                 FROM transcript_payloads
-                 WHERE session_id = ?1 AND entry_id = ?2 AND field = ?4",
-                params![
-                    session_id,
-                    row.entry_id.to_string(),
-                    needle,
-                    payload_field_name(field)
-                ],
-                |row| row.get::<_, i64>(0),
-            )
-            .optional()
-            .map(|row| row.map_or(false, |hit: i64| hit != 0))
-            .map_err(to_io_error)
+    scopes: &HashSet<TranscriptFindScope>,
+) -> io::Result<HashSet<(i64, TranscriptPayloadField)>> {
+    let activity_field = |scope, field| scopes.contains(&scope).then(|| payload_field_name(field));
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT e.seq, 'content'
+               FROM transcript_entries e
+               JOIN messages m ON m.id = e.entry_id AND m.session_id = e.session_id
+              WHERE ?5 AND e.session_id = ?1 AND e.seq >= ?2 AND e.seq < ?3
+                AND e.kind = 'message' AND instr(lower(m.content), ?4) > 0
+              UNION ALL
+             SELECT e.seq, p.field
+               FROM transcript_entries e
+               JOIN transcript_payloads p
+                 ON p.session_id = e.session_id AND p.entry_id = e.entry_id
+              WHERE e.session_id = ?1 AND e.seq >= ?2 AND e.seq < ?3
+                AND e.kind = 'activity' AND p.field IN (?6, ?7, ?8, ?9)
+                AND instr(lower(CAST(p.content AS TEXT)), ?4) > 0",
+        )
+        .map_err(to_io_error)?;
+    let rows = statement
+        .query_map(
+            params![
+                session_id,
+                lo,
+                hi,
+                needle,
+                scopes.contains(&TranscriptFindScope::Conversation),
+                activity_field(TranscriptFindScope::Outputs, TranscriptPayloadField::Output),
+                activity_field(
+                    TranscriptFindScope::Arguments,
+                    TranscriptPayloadField::Arguments
+                ),
+                activity_field(
+                    TranscriptFindScope::Reasoning,
+                    TranscriptPayloadField::Reasoning
+                ),
+                activity_field(TranscriptFindScope::Details, TranscriptPayloadField::Detail),
+            ],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )
+        .map_err(to_io_error)?;
+    let mut hits = HashSet::new();
+    for row in rows {
+        let (seq, field) = row.map_err(to_io_error)?;
+        if let Some(field) = std::iter::once(TranscriptPayloadField::Content)
+            .chain(ACTIVITY_PAYLOAD_FIELDS)
+            .find(|candidate| payload_field_name(*candidate) == field)
+        {
+            hits.insert((seq, field));
+        }
     }
+    Ok(hits)
 }
 
 /// Fetch `[offset, offset+len)` of one searchable field — message columns or
@@ -1816,6 +2022,130 @@ mod tests {
         StateStore::daemon(directory.join("app.db"))
     }
 
+    #[test]
+    fn transcript_read_flush_updates_only_the_requested_task() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::empty();
+        let first = session_with_transcript();
+        let second = session_with_transcript();
+        let (first_id, second_id) = (first.id, second.id);
+        state.push_session(first);
+        state.push_session(second);
+        store.save(&mut state).unwrap();
+        let old_revision = store.transcript_revision(first_id).unwrap().unwrap();
+
+        state
+            .session_mut(first_id)
+            .unwrap()
+            .queued_messages
+            .push(waku_protocol::model::QueuedMessage::new("queued for first"));
+        state
+            .session_mut(second_id)
+            .unwrap()
+            .push_message(MessageRole::Assistant, "second task still dirty");
+        let batch = store.transcript_read_batch(&mut state, first_id).unwrap();
+        assert_eq!(batch.dirty_ids, HashSet::from([first_id]));
+        state.unmark_sessions_dirty(&batch.dirty_ids);
+        store.write_batch(&batch).unwrap();
+
+        let window = store
+            .read_transcript_window(
+                first_id,
+                &TranscriptWindowTarget::Latest,
+                4,
+                u32::MAX,
+                Some(old_revision),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(window.revision > old_revision);
+        assert_eq!(window.queued_messages[0].content, "queued for first");
+        assert!(state.is_session_dirty(second_id));
+        let second = store.load_session_detail(second_id).unwrap().unwrap();
+        assert_eq!(second.messages.last().unwrap().content, "answer 2");
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn a_save_repairs_index_rows_removed_by_another_connection() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::empty();
+        let session = session_with_transcript();
+        let id = session.id;
+        let activity_id = session.transcript_blocks[0].activities[0].id;
+        state.push_session(session);
+        store.save(&mut state).unwrap();
+
+        let other = Connection::open(store.path()).unwrap();
+        other
+            .execute(
+                "DELETE FROM transcript_payloads WHERE session_id = ?1 AND entry_id = ?2",
+                params![id.to_string(), activity_id.to_string()],
+            )
+            .unwrap();
+        state.mark_session_dirty(id);
+        store.save(&mut state).unwrap();
+        let payload = store
+            .read_transcript_payload(
+                id,
+                activity_id,
+                TranscriptPayloadField::Output,
+                None,
+                0,
+                128,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(payload.content, "output text number 0 with needle 0");
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn a_same_length_tool_output_edit_replaces_cached_payload_bytes() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::empty();
+        let mut session = session_with_transcript();
+        let id = session.id;
+        let activity = &mut session.transcript_blocks[0].activities[0];
+        let activity_id = activity.id;
+        activity.output = Some("old ".repeat(128));
+        state.push_session(session);
+        store.save(&mut state).unwrap();
+        let before = store
+            .read_transcript_payload(
+                id,
+                activity_id,
+                TranscriptPayloadField::Output,
+                None,
+                0,
+                512,
+            )
+            .unwrap()
+            .unwrap();
+
+        let replacement = "new ".repeat(128);
+        state.session_mut(id).unwrap().transcript_blocks[0].activities[0].output =
+            Some(replacement.clone());
+        store.save(&mut state).unwrap();
+        let after = store
+            .read_transcript_payload(
+                id,
+                activity_id,
+                TranscriptPayloadField::Output,
+                None,
+                0,
+                512,
+            )
+            .unwrap()
+            .unwrap();
+        assert!(after.revision > before.revision);
+        assert_eq!(after.content, replacement);
+        std::fs::remove_dir_all(directory).ok();
+    }
+
     fn activity(kind: ActivityKind, title: &str, output: Option<&str>) -> ActivityItem {
         let mut item = ActivityItem::new(
             Some(format!("tool-{title}")),
@@ -1851,6 +2181,93 @@ mod tests {
             session.finish_active_turn(TurnStatus::Completed);
         }
         session
+    }
+
+    #[test]
+    fn transcript_entries_keep_activity_order_at_shared_anchors() {
+        let mut session = session_with_transcript();
+        let mut extra = session.transcript_blocks[0].clone();
+        extra.activities[0].id = Uuid::new_v4();
+        let mut expected: Vec<_> = session
+            .transcript_blocks
+            .iter()
+            .map(|block| block.activities[0].id)
+            .collect();
+        expected.insert(1, extra.activities[0].id);
+        session.transcript_blocks.reverse();
+        session.transcript_blocks.push(extra);
+
+        let activities: Vec<_> = flatten_transcript(&session, &[], None, None)
+            .iter()
+            .filter(|entry| entry.kind == EntryKind::Activity)
+            .map(|entry| entry.entry_id)
+            .collect();
+        assert_eq!(activities, expected);
+    }
+
+    #[test]
+    fn latest_page_reads_saved_settings_after_a_catalog_only_edit() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::empty();
+        let mut session = session_with_transcript();
+        session.runtime_mode = waku_protocol::model::RuntimeMode::FullAccess;
+        session.model = Some("saved-model".into());
+        let session_id = session.id;
+        state.push_session(session);
+        store.save(&mut state).unwrap();
+
+        let latest = |revision| {
+            store
+                .read_transcript_window(
+                    session_id,
+                    &TranscriptWindowTarget::Latest,
+                    2,
+                    64 * 1024,
+                    revision,
+                )
+                .unwrap()
+                .unwrap()
+        };
+        let first = latest(None);
+        assert_eq!(first.entries.len(), 2);
+        assert!(first.has_more_before);
+        let header = first.session_header.unwrap();
+        assert_eq!(
+            header.runtime_mode,
+            waku_protocol::model::RuntimeMode::FullAccess
+        );
+        assert_eq!(header.model.as_deref(), Some("saved-model"));
+        assert!(header.messages.is_empty());
+        assert!(header.transcript_blocks.is_empty());
+        assert!(header.turns.is_empty());
+
+        let session = state.session_mut(session_id).unwrap();
+        session.release_transcript();
+        session.runtime_mode = waku_protocol::model::RuntimeMode::AutoAcceptEdits;
+        session.model = Some("new-model".into());
+        state.mark_session_dirty(session_id);
+        store.save(&mut state).unwrap();
+
+        let next = latest(Some(first.revision));
+        assert!(next.unchanged);
+        assert!(next.entries.is_empty());
+        let header = next.session_header.unwrap();
+        assert_eq!(
+            header.runtime_mode,
+            waku_protocol::model::RuntimeMode::AutoAcceptEdits
+        );
+        assert_eq!(header.model.as_deref(), Some("new-model"));
+        assert_eq!(
+            store
+                .load_session_detail(session_id)
+                .unwrap()
+                .unwrap()
+                .messages
+                .len(),
+            6
+        );
+        std::fs::remove_dir_all(directory).ok();
     }
 
     #[test]
@@ -2072,7 +2489,24 @@ mod tests {
             .read_transcript_window(id, &TranscriptWindowTarget::Latest, 1, 4096, None)
             .unwrap()
             .unwrap();
-        let navigation = latest.navigation.as_ref().unwrap();
+        let content = store
+            .read_transcript_window_with_options(
+                id,
+                &TranscriptWindowTarget::Latest,
+                1,
+                4096,
+                None,
+                true,
+            )
+            .unwrap()
+            .unwrap();
+        assert!(content.navigation.is_none());
+        let index = store
+            .read_transcript_window(id, &TranscriptWindowTarget::Navigation, 1, 4096, None)
+            .unwrap()
+            .unwrap();
+        assert!(index.entries.is_empty());
+        let navigation = index.navigation.as_ref().unwrap();
         assert_eq!(
             navigation
                 .iter()

@@ -1859,6 +1859,7 @@ mod tests {
                 provider: ProviderKind::Codex,
                 model: "gpt-6.1-sol".into(),
                 reasoning_effort: None,
+                service_tier: None,
                 permissions: PersonaPermissions::default(),
                 resources: Default::default(),
                 workspace: AgentWorkspace::Local,

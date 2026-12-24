@@ -223,8 +223,9 @@ pub const ENDING_COMPLETE: &str = "The prompt asked for a change or action, the 
 pub const ENDING_ANSWERED: &str = "The prompt asked for information — a question, an explanation, \
     or an investigation — and the response delivers that answer, findings, \
     or analysis without making changes. If the prompt also requested work \
-    that was carried out, choose `complete` instead; if the response mainly \
-    restates the request and waits for confirmation to do the work, choose \
+    that was carried out, choose `complete` instead. If the response mainly \
+    endorses a concrete proposal from the user for the assistant to carry out, \
+    or restates the request and waits for confirmation to do the work, choose \
     `aligned`.";
 pub const ENDING_NOTHING_TO_DO: &str = "The prompt asked for work, but the assistant investigated and \
     reported that none was needed — the request was already satisfied, the \
@@ -236,15 +237,19 @@ pub const ENDING_PUSHED_BACK: &str = "The assistant declined the request as aske
 pub const ENDING_AWAITING_INPUT: &str = "The requested work remains unfinished because the assistant \
     asks the user for a go-ahead, a decision, missing details, or an action \
     only the user can take before continuing. A rhetorical question after \
-    completed work does not count. A reply whose substance is replaying \
-    the request to confirm shared understanding is `aligned` instead.";
-pub const ENDING_ALIGNED: &str = "The assistant's reply restates the user's request — it played \
-    back its understanding or recapped what it intends to do — and stops \
-    there, waiting for a green light to carry out the work; the only pending \
-    input is confirmation. A question needing more than a yes — a decision, \
-    missing details, or approval of a specific proposed action — is \
-    `awaiting-input`; a reply that delivers the requested information is \
-    `answered`.";
+    completed work does not count. Choose `aligned` when the assistant mainly \
+    confirms its understanding of the request or endorses a concrete proposal \
+    from the user, with only a green light needed to start.";
+pub const ENDING_ALIGNED: &str = "The assistant confirms its understanding of the user's request \
+    or clearly endorses a concrete proposal from the user. The assistant can \
+    carry out the agreed work with only a green light, and implementation has \
+    not started. An explicit request for confirmation is optional. For example, \
+    the user asks 'What if we move Archive into the overflow menu?' and the \
+    assistant replies 'I agree. Archive belongs in the overflow menu.' Use \
+    `awaiting-input` if the assistant still needs a decision, missing details, \
+    or separate approval for a specific action. Use `answered` when the reply \
+    primarily delivers requested information. Polite agreement alone does not \
+    establish an actionable proposal.";
 pub const ENDING_PARTIAL: &str = "The turn stopped before the work was finished — cut off by a \
     context or step limit (`contextUsage` near its `window` is direct \
     evidence), truncated output, or an explicit promise to continue later.";
@@ -268,8 +273,8 @@ pub fn turn_ending_question() -> EvalQuestion {
             `response` against the `prompt` and any `priorPrompts` still in play; \
             `toolSequence`, `toolErrors`, and `filesChanged` carry what the turn \
             actually did. `answered` is only for asks satisfied entirely by \
-            information — a prompt that requested work ends `complete` or \
-            `partial` even when the response also explains."
+            information. When the assistant carried out the requested work, judge \
+            whether it was `complete` or `partial` even if the response also explains."
             .to_owned(),
         criteria: TURN_ENDING_OPTIONS
             .iter()

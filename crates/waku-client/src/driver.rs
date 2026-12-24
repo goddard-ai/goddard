@@ -76,6 +76,11 @@ impl DriverHandle {
         self.inner.daemon_runtime_id()
     }
 
+    /// The driver may still be reattaching after the supervisor has recovered.
+    pub fn daemon_disconnected(&self) -> bool {
+        self.inner.daemon_disconnected()
+    }
+
     pub fn same_control(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
@@ -146,6 +151,10 @@ impl DriverHandle {
 
     pub fn cancel_computer_use(&self) {
         self.inner.cancel_computer_use();
+    }
+
+    pub fn reload_mcp_servers(&self) {
+        self.inner.reload_mcp_servers();
     }
 
     pub fn refresh_background_work(&self) {
@@ -222,6 +231,10 @@ impl DriverHandle {
 }
 
 pub trait DriverControl: Send + Sync {
+    fn daemon_disconnected(&self) -> bool {
+        false
+    }
+
     fn daemon_runtime_id(&self) -> Option<Uuid> {
         None
     }
@@ -256,6 +269,8 @@ pub trait DriverControl: Send + Sync {
     }
     fn cancel(&self);
     fn cancel_computer_use(&self) {}
+    fn reload_mcp_servers(&self) {}
+
     fn refresh_background_work(&self) {}
     fn stop_background_work(&self, _key: BackgroundWorkKey, _control_id: String) {}
     fn respond(&self, request_id: String, option_id: String);
