@@ -697,7 +697,8 @@ impl Waku {
                                 },
                                 workspace => workspace.clone(),
                             };
-                            first_workspace_use = Some((session.project_id, workspace));
+                            first_workspace_use =
+                                Some((session.project_id, workspace, session.runtime_mode));
                         }
                         // Covers submissions and the optimistic pursuit turn
                         // a `/goal` began: the provider's start confirms it.
@@ -727,8 +728,10 @@ impl Waku {
                         self.state.mark_session_dirty(session_id);
                     }
                 }
-                if let Some((project_id, workspace)) = first_workspace_use {
+                if let Some((project_id, workspace, runtime_mode)) = first_workspace_use {
                     self.state.remember_workspace(project_id, &workspace);
+                    self.state
+                        .remember_project_runtime_mode(project_id, runtime_mode);
                 }
             }
             DriverEvent::TurnCancelled => {

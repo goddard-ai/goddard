@@ -328,17 +328,6 @@ mod startup_hydration_tests {
 /// prompt must not hold the queue forever.
 pub(crate) const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
 
-fn new_task_runtime_mode(
-    current: Option<&AgentSession>,
-    project_id: Uuid,
-    remembered: RuntimeMode,
-) -> RuntimeMode {
-    current
-        .filter(|session| session.project_id == project_id && session.detail_loaded)
-        .map(|session| session.runtime_mode)
-        .unwrap_or(remembered)
-}
-
 fn new_task_environment(
     current: Option<&AgentSession>,
     remembered: SessionEnvironment,
@@ -1617,7 +1606,6 @@ impl Waku {
             project_id,
             provider,
             auto_route,
-            runtime_mode,
             environment,
             model,
             reasoning_effort,
@@ -1634,7 +1622,6 @@ impl Waku {
                     // flag when the decision lands; its route record still
                     // counts as the last-used Auto pick.
                     session.auto_route || session.route_decision.is_some(),
-                    session.runtime_mode,
                     session.environment(),
                     session.model.clone(),
                     session.reasoning_effort.clone(),
@@ -1646,9 +1633,6 @@ impl Waku {
             self.state.selected_project = Some(project_id);
             self.state.last_provider = provider;
             self.state.last_auto_route = auto_route;
-            self.state.last_runtime_mode = runtime_mode;
-            self.state
-                .remember_project_runtime_mode(project_id, runtime_mode);
             self.state.last_environment = environment;
             self.state.last_model = model;
             self.state.last_reasoning_effort = reasoning_effort;
@@ -2597,14 +2581,6 @@ impl Waku {
             self.select_session(draft_id, cx);
             return draft_id;
         }
-        // A task opened from another task in this project carries its working
-        // mode; otherwise the project's saved choice or the global fallback
-        // seeds it.
-        let runtime_mode = new_task_runtime_mode(
-            self.selected_session(),
-            project_id,
-            self.state.runtime_mode_for_project(project_id),
-        );
         let environment = new_task_environment(
             self.selected_session(),
             self.state.last_environment(),
@@ -2613,7 +2589,6 @@ impl Waku {
             provider,
         );
         let mut session = self.state.new_session(project_id, provider);
-        session.runtime_mode = runtime_mode;
         session.environment = if local {
             SessionEnvironment::Local
         } else {
@@ -2647,11 +2622,6 @@ impl Waku {
         {
             self.use_remote_host(host, cx);
         }
-        let runtime_mode = new_task_runtime_mode(
-            self.selected_session(),
-            project_id,
-            self.state.runtime_mode_for_project(project_id),
-        );
         let environment = new_task_environment(
             self.selected_session(),
             self.state.last_environment(),
@@ -2661,7 +2631,6 @@ impl Waku {
         );
         let mut session = self.state.new_session(project_id, provider);
         session.incognito = true;
-        session.runtime_mode = runtime_mode;
         session.environment = environment;
         session.workspace = SessionWorkspace::Local;
         let id = session.id;
@@ -2826,13 +2795,7 @@ impl Waku {
         {
             self.use_remote_host(host, cx);
         }
-        let runtime_mode = new_task_runtime_mode(
-            self.selected_session(),
-            project_id,
-            self.state.runtime_mode_for_project(project_id),
-        );
         let mut session = self.state.new_session(project_id, self.state.last_provider);
-        session.runtime_mode = runtime_mode;
         if self.project_workspace_confirmed_non_git(project_id) {
             session.workspace = SessionWorkspace::Local;
         }
@@ -7587,20 +7550,19 @@ impl Waku {
         // A mode change restarts the driver — providers refuse to retune a
         // running session's permission posture — so while a turn is live the
         // pick waits for it to settle rather than cancelling it.
-        let Some((session_id, project_id, session_changed)) = self
+        let Some((session_id, session_changed)) = self
             .composer_session()
             .filter(|session| !session.is_busy())
-            .map(|session| (session.id, session.project_id, session.runtime_mode != mode))
+            .map(|session| (session.id, session.runtime_mode != mode))
         else {
             return;
         };
-        let remembered_changed = self.state.last_runtime_mode != mode;
         // The first Full access pick goes through the one-time confirmation;
         // its confirm calls back into this method once acknowledged.
         if full_access_pick_needs_confirmation(
             mode,
             self.state.full_access_acknowledged,
-            session_changed || remembered_changed,
+            session_changed,
         ) {
             let focus = self.open_full_access_dialog(cx);
             window.on_next_frame(move |window, _| {
@@ -7619,10 +7581,6 @@ impl Waku {
             // or let it run with the previous permission mode. The next send
             // starts a fresh runtime with this selection.
             self.reset_session_runtime(session_id);
-        }
-        let project_mode_changed = self.state.remember_project_runtime_mode(project_id, mode);
-        if session_changed || remembered_changed || project_mode_changed {
-            self.state.last_runtime_mode = mode;
             self.save();
             cx.notify();
         }
@@ -8818,21 +8776,6 @@ mod tests {
             &[draft.clone(), elsewhere],
             &draft
         ));
-    }
-
-    #[test]
-    fn new_task_carries_the_current_tasks_access_mode() {
-        let mut current = AgentSession::new(Uuid::new_v4(), ProviderKind::OpenCode);
-        current.runtime_mode = RuntimeMode::Ask;
-
-        assert_eq!(
-            new_task_runtime_mode(Some(&current), current.project_id, RuntimeMode::FullAccess),
-            RuntimeMode::Ask
-        );
-        assert_eq!(
-            new_task_runtime_mode(None, Uuid::new_v4(), RuntimeMode::AutoAcceptEdits),
-            RuntimeMode::AutoAcceptEdits
-        );
     }
 
     #[test]

@@ -9767,7 +9767,8 @@ mod live_employee_approvals {
         let (_env, dir) = isolated_env();
         let local = Project::from_path(dir.join("local"));
         let isolated = Project::from_path(dir.join("isolated"));
-        let draft = AgentSession::new(local.id, ProviderKind::Codex);
+        let mut draft = AgentSession::new(local.id, ProviderKind::Codex);
+        draft.runtime_mode = RuntimeMode::Auto;
         let daemon = FakeDaemon::start(
             dir,
             local.clone(),
@@ -9788,23 +9789,43 @@ mod live_employee_approvals {
             waku.state
                 .remember_workspace(local.id, &SessionWorkspace::Local);
             waku.state.remember_workspace(isolated.id, &worktree);
+            waku.state
+                .remember_project_runtime_mode(local.id, RuntimeMode::Ask);
+            waku.state
+                .remember_project_runtime_mode(isolated.id, RuntimeMode::AutoAcceptEdits);
 
             waku.select_project_from_composer(isolated.id, window, cx);
-            assert_eq!(waku.workspace_subject(), (Some(draft.id), Some(isolated.id)));
+            assert_eq!(
+                waku.workspace_subject(),
+                (Some(draft.id), Some(isolated.id))
+            );
             assert_eq!(waku.workspace_subject_workspace(), Some(worktree.clone()));
+            assert_eq!(
+                waku.composer_session().unwrap().runtime_mode,
+                RuntimeMode::AutoAcceptEdits
+            );
             waku.select_project_from_composer(local.id, window, cx);
             assert_eq!(
                 waku.workspace_subject_workspace(),
                 Some(SessionWorkspace::Local)
+            );
+            assert_eq!(
+                waku.composer_session().unwrap().runtime_mode,
+                RuntimeMode::Ask
             );
             waku.select_project_from_composer(isolated.id, window, cx);
 
             // Exploring a different option without starting the task leaves
             // the project's last-used workspace intact.
             waku.select_workspace_for(draft.id, SessionWorkspace::Local, cx);
+            waku.composer_session_mut().unwrap().runtime_mode = RuntimeMode::Auto;
             waku.select_project_from_composer(local.id, window, cx);
             waku.select_project_from_composer(isolated.id, window, cx);
             assert_eq!(waku.workspace_subject_workspace(), Some(worktree));
+            assert_eq!(
+                waku.composer_session().unwrap().runtime_mode,
+                RuntimeMode::AutoAcceptEdits
+            );
         });
     }
 

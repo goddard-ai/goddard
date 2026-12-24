@@ -442,6 +442,12 @@ impl Waku {
         }
         if project_changed && let Some(destination_id) = self.retargetable_draft() {
             let workspace = self.workspace_for_project_draft(project_id);
+            let runtime_mode = self.state.runtime_mode_for_project(project_id);
+            if let Some(session) = self.state.session_mut(destination_id)
+                && session.project_id == project_id
+            {
+                session.runtime_mode = runtime_mode;
+            }
             if self.state.sessions.iter().any(|session| {
                 session.id == destination_id
                     && session.project_id == project_id

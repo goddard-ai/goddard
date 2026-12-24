@@ -1,0 +1,1 @@
+- New tasks restore the selected project’s last-used access mode alongside its remembered worktree base.
