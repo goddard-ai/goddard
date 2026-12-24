@@ -1337,6 +1337,7 @@ fn voice_pad_appends_composer_annotations_atoms_and_attachments() {
         std::slice::from_ref(&atom),
     );
     let composer = ComposerSubmission {
+        boss_reply: None,
         configuration: None,
         prompt: format!(
             "Annotation 1:\n> quoted passage\n\nComment: annotation note\n\nWhen responding, refer to the annotations above by their label (e.g. \"Annotation 1\") when appropriate.\n\ntyped draft {} @src/main.rs",

@@ -229,6 +229,7 @@ pub(super) fn render_message_footer(
     assistant_message_action: Option<AssistantMessageAction>,
     user_message_action: Option<UserMessageAction>,
     voice_briefing: Option<VoiceBriefingFooter>,
+    reply_button: Option<AnyElement>,
     waku: gpui::WeakEntity<Waku>,
 ) -> AnyElement {
     let theme = *theme;
@@ -286,6 +287,7 @@ pub(super) fn render_message_footer(
                 this.show_message_copied(message_id, cx);
             });
         });
+    let force_visible = force_visible || reply_button.is_some();
     let mut strip = div()
         .h(px(27.0))
         .min_w_0()
@@ -336,9 +338,9 @@ pub(super) fn render_message_footer(
     }
 
     if align_right {
-        strip = strip.child(timestamp).child(copy_button);
+        strip = strip.child(timestamp).children(reply_button).child(copy_button);
     } else {
-        strip = strip.child(copy_button);
+        strip = strip.children(reply_button).child(copy_button);
         if let Some(VoiceBriefingFooter::Generate | VoiceBriefingFooter::Generated) = voice_briefing
         {
             let brief_waku = waku.clone();
@@ -476,6 +478,7 @@ pub(super) struct MessageRender<'a> {
     /// The footer's briefing affordance for this reply — `None` outside the
     /// main transcript and on user messages.
     pub(super) voice_briefing: Option<VoiceBriefingFooter>,
+    pub(super) reply_button: Option<AnyElement>,
     pub(super) user_message_viewport: Option<&'a UserMessageScrollViewport>,
     /// Whether the prompt's height cap is lifted, and the focus handle its
     /// "Show more" button tracks. Only meaningful for user messages.
@@ -1271,6 +1274,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
         assistant_message_action,
         user_message_action,
         voice_briefing,
+        reply_button,
         user_message_viewport,
         user_message_expanded,
         user_message_expand_focus,
@@ -1704,6 +1708,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                     None,
                     user_message_action,
                     None,
+                    reply_button,
                     waku.clone(),
                 ));
             }
@@ -1757,6 +1762,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                         assistant_message_action,
                         None,
                         voice_briefing,
+                        reply_button,
                         waku.clone(),
                     ));
                 }

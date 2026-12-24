@@ -547,6 +547,7 @@ pub(super) fn undelivered_turn_resend(
         turn.id,
         message.id,
         ComposerSubmission {
+            boss_reply: None,
             configuration: None,
             prompt: message.content.clone(),
             display_content: message.display_content.clone(),
@@ -4379,11 +4380,16 @@ impl Waku {
         if let Some(draft) = history_draft {
             self.record_recent_prompt(draft);
         }
+        let boss_reply = self.composer_session()
+            .and_then(|session| self.boss_chat_key_for(session))
+            .and_then(|key| self.boss_ui.reply_drafts.remove(&key))
+            .map(|(target, _)| target);
         self.discard_current_composer_draft(cx);
         // The session column's field becomes the composer later typing and
         // outside-Enter aim at — the last place a message actually went out.
         self.last_sent_composer = None;
         Some(ComposerSubmission {
+            boss_reply,
             configuration: None,
             prompt: submission,
             display_content,
@@ -4801,6 +4807,7 @@ impl Waku {
         // at — the last place a message actually went out.
         self.last_sent_composer = Some(session_id);
         Some(ComposerSubmission {
+            boss_reply: None,
             configuration: None,
             prompt: submission,
             display_content,
@@ -5269,6 +5276,30 @@ impl Waku {
         {
             self.restore_side_chat_submission(session_id, submission, cx);
             return;
+        }
+        if let Some(target) = submission.boss_reply
+            && let Some(key) = self.state.sessions.iter().find(|session| session.id == session_id)
+                .and_then(|session| self.boss_chat_key_for(session))
+            && !self.boss_ui.reply_drafts.contains_key(&key)
+            && let Some(state) = self.boss_ui.states.get(&key)
+        {
+            use waku_protocol::boss_chat::EventContent;
+            let text = state.chat_prompts.iter()
+                .find(|prompt| prompt.id == target.event_id).map(|prompt| prompt.text.as_str())
+                .or_else(|| {
+                    let event = state.chat_events.iter().find(|event| event.id == target.event_id)?;
+                    match &event.content {
+                        EventContent::Answer { text }
+                        | EventContent::Blocker { text, .. }
+                        | EventContent::Outcome { text } => Some(text.as_str()),
+                        EventContent::Deliverable { deliverable_id } => state.deliverables.iter()
+                            .find(|item| item.id == *deliverable_id).map(|item| item.name.as_str()),
+                    }
+                });
+            if let Some(text) = text {
+                let excerpt = crate::model::truncate_chars(text.lines().next().unwrap_or_default(), 140);
+                self.boss_ui.reply_drafts.insert(key, (target, excerpt));
+            }
         }
         self.composer_attachments = submission
             .attachments
@@ -6906,6 +6937,42 @@ impl Waku {
     /// `surface` decides which session the card reports and where its
     /// submit goes: a side chat's copy leaves out the affordances that
     /// belong to the main draft and gives each side chat its own attachments.
+    #[track_caller]
+    fn render_boss_reply_preview(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let key = self.composer_session().and_then(|session| self.boss_chat_key_for(session))?;
+        let (_, excerpt) = self.boss_ui.reply_drafts.get(&key)?;
+        let theme = Theme::current(cx);
+        let focus = self.transcript_control_focus("dismiss-boss-reply", cx);
+        Some(div()
+            .mx(px(12.0))
+            .px(px(8.0))
+            .rounded(px(6.0))
+            .bg(theme.overlay)
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .text_size(sp(12.0))
+            .text_color(theme.text_secondary)
+            .child(icon("icons/undo.svg", 14.0, theme.text_secondary).flex_none())
+            .child(div().flex_1().min_w_0().truncate().child(excerpt.clone()))
+            .child(div()
+                .id("dismiss-boss-reply")
+                .track_focus(&focus)
+                .tab_index(0)
+                .p(px(5.0))
+                .rounded(px(5.0))
+                .focus_visible(|style| style.bg(theme.focus_highlight()))
+                .hover(|style| style.bg(theme.overlay_strong))
+                .tooltip(Tooltip::text(tr!("boss.dismiss_reply")))
+                .on_activation(cx, move |this, window, cx| {
+                    this.boss_ui.reply_drafts.remove(&key);
+                    window.focus(&this.composer.read(cx).focus(), cx);
+                    cx.notify();
+                })
+                .child(icon("icons/x.svg", 14.0, theme.text_secondary)))
+            .into_any_element())
+    }
+
     pub(super) fn render_composer_card(
         &self,
         surface: &ComposerCard,
@@ -7155,6 +7222,9 @@ impl Waku {
                 card.child(self.render_composer_attachments(surface, attachments, &controls, cx))
             })
             .children(self.render_annotation_chip_for(surface, cx))
+            .when(matches!(surface, ComposerCard::Main), |card| {
+                card.children(self.render_boss_reply_preview(cx))
+            })
             // The `Voicepad · N lines` pill — and the clear's explicit
             // recovery — sits above the field, placed like the
             // annotation chip.

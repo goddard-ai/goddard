@@ -6340,6 +6340,7 @@ impl Waku {
         self.start_message_rewind(
             edit.clone(),
             ComposerSubmission {
+                boss_reply: None,
                 configuration: None,
                 prompt: provider_prompt,
                 display_content,
@@ -7763,6 +7764,10 @@ impl Waku {
         cx: &mut Context<Self>,
     ) {
         let session_id = self.resolve_boss_chat_session(session_id);
+        if submission.boss_reply.is_some() {
+            self.enqueue_follow_up_submission(session_id, submission, cx);
+            return;
+        }
         let Some(session) = self
             .state
             .sessions
@@ -10319,8 +10324,10 @@ impl Waku {
                     && (driver_prompt != submission.prompt
                         || submission.display_content.is_some()
                         || !submission.message_atoms.is_empty()
+                        || submission.boss_reply.is_some()
                         || submission.from_durable_queue))
                     .then(|| waku_client::PromptPresentation {
+                        boss_reply: submission.boss_reply,
                         content: (driver_prompt != submission.prompt)
                             .then(|| submission.prompt.clone()),
                         display_content: submission.display_content.clone(),

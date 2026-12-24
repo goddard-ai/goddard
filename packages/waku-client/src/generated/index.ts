@@ -49,6 +49,7 @@ export type { BossChatAppearance } from "./BossChatAppearance";
 export type { BossChatEvent } from "./BossChatEvent";
 export type { BossChatEventContent } from "./BossChatEventContent";
 export type { BossChatPrompt } from "./BossChatPrompt";
+export type { BossChatReplyTarget } from "./BossChatReplyTarget";
 export type { BossChatRequest } from "./BossChatRequest";
 export type { BossChatRequestStatus } from "./BossChatRequestStatus";
 export type { BossChatRouting } from "./BossChatRouting";

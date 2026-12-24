@@ -3620,6 +3620,7 @@ impl Backend for WakuBackend {
                         return Ok(ResponsePayload::Ack);
                     }
                 }
+                let mut boss_reply_context = None;
                 if let Command::Prompt {
                     prompt,
                     turn_id,
@@ -3655,6 +3656,14 @@ impl Backend for WakuBackend {
                             "the queued follow-up stayed parked after Stop",
                         )
                         .into());
+                    }
+                    let reply = prompt_presentation.as_ref().and_then(|item| item.boss_reply);
+                    if let Some(target) = reply {
+                        anyhow::ensure!(
+                            agent.is_none() && !*hidden && self.boss.is_boss(session_id),
+                            "Boss Chat replies require a visible human Boss prompt"
+                        );
+                        boss_reply_context = Some(self.boss.chat_reply_context(target)?);
                     }
                     let transcript_prompt = prompt_presentation
                         .as_ref()
@@ -3696,8 +3705,8 @@ impl Backend for WakuBackend {
                             submitted_at: waku_protocol::model::unix_time_millis(),
                             project_id: self
                                 .boss_chat_prompt_project(prompt_presentation.as_ref()),
-                            reply_to: None,
-                            reply_appearance: None,
+                            reply_to: reply.map(|target| target.event_id),
+                            reply_appearance: reply.map(|target| target.appearance_id),
                             routing: waku_protocol::boss_chat::Routing::Pending,
                         };
                         if self.boss.record_live_chat_prompt(record, session_id).is_err() {
@@ -3745,6 +3754,10 @@ impl Backend for WakuBackend {
                 }
                 let mut command = command;
                 if let Command::Prompt { prompt, .. } = &mut command {
+                    if let Some(context) = boss_reply_context {
+                        let quoted = serde_json::to_string(&context)?;
+                        *prompt = format!("I am replying to this Boss Chat event: {quoted}\n\n{prompt}");
+                    }
                     let state = self.task_state.lock();
                     if let Some(session) =
                         state.sessions.iter().find(|entry| entry.id == session_id)

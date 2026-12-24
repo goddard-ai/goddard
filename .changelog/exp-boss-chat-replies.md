@@ -1,0 +1,1 @@
+- Reply to a Boss Chat event from its message actions. The composer shows the reply target until you send or dismiss it.

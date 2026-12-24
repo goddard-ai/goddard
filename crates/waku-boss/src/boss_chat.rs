@@ -60,27 +60,58 @@ impl BossService {
                 _ => anyhow::bail!("reply requires both event and appearance"),
             };
             state.chat_appearances.insert(position, row);
+            let mut existing_request = None;
             if let Some(session) = session {
                 ensure!(
                     state.session_id == Some(session),
                     "Boss Chat session changed"
                 );
+                if let Some(parent) = prompt.reply_to {
+                    let request_id = state
+                        .chat_events
+                        .iter()
+                        .find(|row| row.id == parent)
+                        .map(|event| event.request_id)
+                        .or_else(|| {
+                            state.chat_prompts.iter().find_map(|row| match row.routing {
+                                Routing::Routed { request_id } if row.id == parent => {
+                                    Some(request_id)
+                                }
+                                _ => None,
+                            })
+                        });
+                    existing_request = request_id.and_then(|id| {
+                        state
+                            .chat_requests
+                            .iter_mut()
+                            .find(|request| request.id == id)
+                    });
+                }
+                if let Some(request) = existing_request.as_mut()
+                    && !request.boss_sessions.contains(&session)
+                {
+                    request.boss_sessions.push(session);
+                }
                 prompt.routing = Routing::Routed {
-                    request_id: prompt.id,
+                    request_id: existing_request
+                        .as_ref()
+                        .map_or(prompt.id, |request| request.id),
                 };
             }
-            state.chat_requests.push(Request {
-                id: prompt.id,
-                project_id: prompt.project_id,
-                version: 0,
-                status: if session.is_some() {
-                    RequestStatus::Active
-                } else {
-                    RequestStatus::Received
-                },
-                boss_sessions: session.into_iter().collect(),
-                employees: Vec::new(),
-            });
+            if existing_request.is_none() {
+                state.chat_requests.push(Request {
+                    id: prompt.id,
+                    project_id: prompt.project_id,
+                    version: 0,
+                    status: if session.is_some() {
+                        RequestStatus::Active
+                    } else {
+                        RequestStatus::Received
+                    },
+                    boss_sessions: session.into_iter().collect(),
+                    employees: Vec::new(),
+                });
+            }
             state.chat_prompts.push(prompt);
             Ok(())
         })
@@ -494,7 +525,29 @@ mod tests {
 
         let service = BossService::open_database(root.clone(), database).unwrap();
         record(&service);
+        let reply = Uuid::new_v4();
+        let target = waku_protocol::boss_chat::ReplyTarget {
+            event_id: report,
+            appearance_id: report,
+        };
+        assert_eq!(service.chat_reply_context(target).unwrap(), "In RELEASE.md");
+        service
+            .record_live_chat_prompt(
+                Prompt {
+                    id: reply,
+                    text: "Which section?".into(),
+                    submitted_at: 3_000,
+                    project_id: Some(project),
+                    reply_to: Some(target.event_id),
+                    reply_appearance: Some(target.appearance_id),
+                    routing: Routing::Pending,
+                },
+                session,
+            )
+            .unwrap();
         let state = service.document();
+        assert_eq!(state.chat_requests.len(), 1);
+        assert_eq!(state.chat_appearances[2].event_id, reply);
         assert_eq!(state.chat_requests[0].employees, [employee]);
         assert_eq!(state.chat_events.len(), 1);
         let answer = &state.chat_events[0];

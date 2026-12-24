@@ -1432,6 +1432,9 @@ pub struct OutcomeReminderTask {
 /// turn once the current turn settles successfully.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 pub struct QueuedMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub boss_reply: Option<crate::boss_chat::ReplyTarget>,
     pub id: Uuid,
     pub content: String,
     /// Settings selected when this user prompt was admitted. Legacy entries
@@ -1484,6 +1487,7 @@ impl QueuedMessage {
             id: Uuid::new_v4(),
             content: content.into(),
             configuration: None,
+            boss_reply: None,
             display_content: None,
             attachments: Vec::new(),
             atoms: Vec::new(),
