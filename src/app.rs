@@ -4812,12 +4812,13 @@ pub use big_picture::{
 };
 pub use close_dialog::{ConfirmAppClose, DismissAppClose};
 pub use command_palette::{
-    Confirm, ConfirmKeepOpen, Dismiss, SelectFirst, SelectLast, SelectNext, SelectPageDown,
-    SelectPageUp, SelectPrevious,
+    Confirm, ConfirmKeepOpen, Dismiss, SearchHistory, SelectFirst, SelectLast, SelectNext,
+    SelectPageDown, SelectPageUp, SelectPrevious,
 };
 pub use commit_dialog::{ConfirmCommitDialog, DismissCommitDialog, GenerateCommitDialog};
 pub use git_panel::{
-    ConfirmGitPanelModal, DismissGitPanelModal, FocusCommitSearch, GitPanelPrimaryAction,
+    ClearCommitSearch, ConfirmCommitSearch, ConfirmGitPanelModal, DismissGitPanelModal,
+    FocusCommitSearch, GitPanelPrimaryAction, NextCommitSearchResult, PreviousCommitSearchResult,
 };
 pub use goal_dialog::{ConfirmGoalDialog, DismissGoalDialog};
 pub use image_preview::DismissImagePreview;
