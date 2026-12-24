@@ -2516,6 +2516,10 @@ impl Waku {
             TranscriptRowKind::Message(index) => self.boss_chat_routing_notice(index, &theme, cx),
             _ => None,
         };
+        let active_boss_outcomes = match kind {
+            TranscriptRowKind::Message(index) => self.boss_chat_active_outcome_titles(index),
+            _ => Vec::new(),
+        };
         let repeated_deliverable = match kind {
             TranscriptRowKind::BossChatContext(id) => {
                 self.boss_chat_repeated_deliverable(id).map(|index| (id, index))
@@ -3098,6 +3102,14 @@ impl Waku {
                         )
                     })
                     .child(inner)
+                    .children(active_boss_outcomes.into_iter().map(|title| {
+                        let status = tr!("boss.actor_in_progress");
+                        div()
+                            .pt(px(4.0))
+                            .text_size(sp(12.0))
+                            .text_color(theme.text_secondary)
+                            .child(format!("{status} · {title}"))
+                    }))
                     .children(boss_routing_notice)
                     .when_some(match_flash_overlay, |column, overlay| {
                         column.relative().child(overlay)
@@ -5870,6 +5882,25 @@ impl Waku {
                 .child(tr!("common.retry")));
         }
         Some(notice.into_any_element())
+    }
+
+    fn boss_chat_active_outcome_titles(&self, index: usize) -> Vec<String> {
+        let Some((state, message)) = self
+            .transcript_boss_chat_key()
+            .and_then(|key| self.boss_ui.states.get(&key))
+            .zip(self.transcript_display_session().and_then(|session| session.messages.get(index)))
+        else {
+            return Vec::new();
+        };
+        self.boss_ui
+            .chat_reading
+            .active_outcomes
+            .get(&message.id)
+            .into_iter()
+            .flatten()
+            .filter_map(|&index| state.outcomes.get(index))
+            .map(|outcome| outcome.outcome.clone())
+            .collect()
     }
 
     fn boss_chat_row_context(&self, kind: TranscriptRowKind) -> Option<String> {

@@ -15033,6 +15033,74 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_chat_groups_running_outcomes_under_the_originating_request(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use waku_client::boss::{Assignment, EmployeeLifecycle, OutcomeState};
+        use waku_protocol::boss_chat::{Request, RequestStatus};
+
+        let (_env, _daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        update_app(vcx, &view, |waku, _, _| {
+            waku.state.boss_experiment_enabled = true;
+            let state = waku
+                .boss_ui
+                .states
+                .values_mut()
+                .find(|state| state.session_id == Some(ids.boss))
+                .unwrap();
+            let request = Uuid::new_v4();
+            let outcome = Uuid::new_v4();
+            state.outcomes.push(serde_json::from_value(serde_json::json!({
+                "id": outcome,
+                "outcome": "Reduce setup to three steps",
+                "createdAt": 0,
+                "lastActivityAt": 0
+            })).unwrap());
+            for employee in &mut state.employees {
+                employee.set_lifecycle(EmployeeLifecycle::Queued, 0);
+                employee.assignment = Some(Assignment {
+                    outcome_id: outcome,
+                    after_success: String::new(),
+                    finishes_outcome: false,
+                    prerequisites: Vec::new(),
+                });
+            }
+            state.chat_requests.push(Request {
+                id: request,
+                project_id: Some(ids.project.id),
+                version: 1,
+                status: RequestStatus::Active,
+                boss_sessions: Vec::new(),
+                coordinator_session: None,
+                coordinator_turns: Default::default(),
+                delegated_prompts: Default::default(),
+                unconfirmed_turns: Default::default(),
+                current_employees_from: 0,
+                employees: vec![ids.first, ids.second],
+            });
+            state.revision += 1;
+            waku.index_boss_chat_rows();
+            assert!(waku.boss_ui.chat_reading.active_outcomes.is_empty());
+
+            let key = waku.boss_chat_key().unwrap();
+            let state = waku.boss_ui.states.get_mut(&key).unwrap();
+            for employee in &mut state.employees {
+                employee.set_lifecycle(EmployeeLifecycle::Working, 0);
+            }
+            state.revision += 1;
+            waku.index_boss_chat_rows();
+            assert_eq!(waku.boss_ui.chat_reading.active_outcomes.len(), 1);
+            assert_eq!(waku.boss_ui.chat_reading.active_outcomes[&request], [0]);
+
+            let state = waku.boss_ui.states.get_mut(&key).unwrap();
+            state.outcomes[0].state = OutcomeState::Completed;
+            state.revision += 1;
+            waku.index_boss_chat_rows();
+            assert!(waku.boss_ui.chat_reading.active_outcomes.is_empty());
+        });
+    }
+
+    #[gpui::test]
     fn boss_chat_surfaces_coordinator_and_employee_approvals(cx: &mut gpui::TestAppContext) {
         use waku_protocol::boss_chat::{Request, RequestStatus};
         let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);

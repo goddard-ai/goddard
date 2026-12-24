@@ -86,6 +86,48 @@ pub(super) fn working_indicator_label(
     )
 }
 
+fn active_boss_chat_outcomes(
+    state: &waku_protocol::boss::BossState,
+) -> HashMap<Uuid, Vec<usize>> {
+    use waku_protocol::{boss::EmployeeLifecycle, boss_chat::RequestStatus};
+
+    let open_outcomes: HashMap<_, _> = state
+        .outcomes
+        .iter()
+        .enumerate()
+        .filter(|(_, outcome)| !outcome.terminal() && !outcome.outcome.trim().is_empty())
+        .map(|(index, outcome)| (outcome.id, index))
+        .collect();
+    let working_outcomes: HashMap<_, _> = state
+        .employees
+        .iter()
+        .filter(|employee| {
+            !employee.cancelled
+                && employee.lifecycle() == EmployeeLifecycle::Working
+                && employee.blocker.is_none()
+        })
+        .filter_map(|employee| {
+            let outcome = employee.assignment.as_ref()?.outcome_id;
+            Some((employee.session_id, *open_outcomes.get(&outcome)?))
+        })
+        .collect();
+    state
+        .chat_requests
+        .iter()
+        .filter(|request| matches!(request.status, RequestStatus::Active | RequestStatus::Blocked))
+        .filter_map(|request| {
+            let employees = request.employees.get(request.current_employees_from..)?;
+            let mut seen = HashSet::new();
+            let outcomes: Vec<_> = employees
+                .iter()
+                .filter_map(|employee| working_outcomes.get(employee).copied())
+                .filter(|index| seen.insert(*index))
+                .collect();
+            (!outcomes.is_empty()).then_some((request.id, outcomes))
+        })
+        .collect()
+}
+
 impl Waku {
     /// The modal can host a task without changing workspace selection.
     pub(super) fn transcript_session_id(&self) -> Option<Uuid> {
@@ -529,6 +571,7 @@ impl Waku {
         }).collect();
         reader.prompts = state.chat_prompts
             .iter().enumerate().map(|(index, prompt)| (prompt.id, index)).collect();
+        reader.active_outcomes = active_boss_chat_outcomes(state);
     }
 
     fn boss_incoming_events(state: &waku_protocol::boss::BossState) -> HashSet<Uuid> {

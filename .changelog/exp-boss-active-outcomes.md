@@ -1,0 +1,1 @@
+- Boss Chat shows outcomes in progress beneath the request that started them.

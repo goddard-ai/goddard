@@ -703,6 +703,7 @@ pub(super) struct BossChatReading {
     pub deliverable_completions: HashSet<Uuid>,
     pub events: HashMap<Uuid, usize>,
     pub prompts: HashMap<Uuid, usize>,
+    pub active_outcomes: HashMap<Uuid, Vec<usize>>,
 }
 
 pub(super) struct BossUi {
