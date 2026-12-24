@@ -5711,6 +5711,7 @@ impl Waku {
                 seed_remote_catalog(&mut state, &daemons, host, catalog);
             }
         }
+        #[cfg_attr(test, allow(unused_variables))]
         let (event_wake_tx, event_wake_events) = smol::channel::bounded(1);
         let sidebar_intents = sidebar_intents::SidebarIntents::open(
             store
@@ -7429,6 +7430,9 @@ impl Waku {
             // worker, provider threads push an edge into this bounded wake
             // channel. The UI does no standing scan: the short follow-up tick
             // exists only to remeasure Markdown after a changed text frame.
+            // Tests drain explicitly; retaining a waiting receiver would let
+            // the last worker dropping its sender wake GPUI from that thread.
+            #[cfg(not(test))]
             cx.spawn(async move |this, cx| {
                 while event_wake_events.recv().await.is_ok() {
                     loop {
