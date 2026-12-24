@@ -903,11 +903,11 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // creating or revisiting a draft navigates there from any
         // other surface.
         KeyBinding::new("secondary-n", SwitchProjectForward, None),
-        // ⌘⇧N mirrors the forward chord at the root, but only ever cycles
-        // an already-open overlay in reverse — it never opens one itself.
+        // ⌘⇧N cycles an open overlay in reverse or opens a projectless
+        // chat from Boss chat and, when enabled, from a New Task draft.
         // The overlay's focus lands on a two-frame defer, so only a root
         // binding keeps a fast ⌘N-then-⌘⇧N from slipping to "New task
-        // in…", which claims the keystroke whenever no switcher is up.
+        // in…" while the overlay is opening.
         KeyBinding::new("secondary-shift-n", SwitchProjectBackward, None),
         KeyBinding::new("secondary-escape", CancelProjectSwitch, Some("Workspace")),
         KeyBinding::new(

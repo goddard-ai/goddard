@@ -1,0 +1,1 @@
+- Press Command-Shift-N in Boss chat to open a new chat without a project.

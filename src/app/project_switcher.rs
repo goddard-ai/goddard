@@ -450,13 +450,18 @@ impl Waku {
             return;
         }
         if reverse {
-            if self.state.shortcut_selects_no_project
-                && self.settings_page.is_none()
-                && !self.big_picture.is_open()
-                && !self.command_palette.is_open()
-                && self.main_screen(self.live_deliverable_page().is_some())
-                    == render::MainScreen::Session
-                && self.boss_chat_key().is_none()
+            if self.settings_page.is_some()
+                || self.big_picture.is_open()
+                || self.command_palette.is_open()
+                || self.main_screen(self.live_deliverable_page().is_some())
+                    != render::MainScreen::Session
+            {
+                cx.propagate();
+                return;
+            }
+            if self.boss_chat_key().is_some() {
+                self.create_projectless_task(false, window, cx);
+            } else if self.state.shortcut_selects_no_project
                 && self.selected_session().is_some_and(|session| {
                     !session.has_started()
                         && !session.is_busy()
