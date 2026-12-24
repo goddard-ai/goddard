@@ -11,6 +11,19 @@ use crate::BossService;
 impl BossService {
     /// Record the prompt and reserve a request identity before evaluating it.
     pub fn register_chat_prompt(&self, prompt: Prompt) -> anyhow::Result<()> {
+        self.register_chat_prompt_with_session(prompt, None)
+    }
+
+    /// Record an accepted prompt handled by the existing single Boss session.
+    pub fn record_live_chat_prompt(&self, prompt: Prompt, session: Uuid) -> anyhow::Result<()> {
+        self.register_chat_prompt_with_session(prompt, Some(session))
+    }
+
+    fn register_chat_prompt_with_session(
+        &self,
+        mut prompt: Prompt,
+        session: Option<Uuid>,
+    ) -> anyhow::Result<()> {
         self.update(|state| {
             if let Some(existing) = state.chat_prompts.iter().find(|row| row.id == prompt.id) {
                 ensure!(
@@ -46,12 +59,25 @@ impl BossService {
                 _ => anyhow::bail!("reply requires both event and appearance"),
             };
             state.chat_appearances.insert(position, row);
+            if let Some(session) = session {
+                ensure!(
+                    state.session_id == Some(session),
+                    "Boss Chat session changed"
+                );
+                prompt.routing = Routing::Routed {
+                    request_id: prompt.id,
+                };
+            }
             state.chat_requests.push(Request {
                 id: prompt.id,
                 project_id: prompt.project_id,
                 version: 0,
-                status: RequestStatus::Received,
-                boss_sessions: Vec::new(),
+                status: if session.is_some() {
+                    RequestStatus::Active
+                } else {
+                    RequestStatus::Received
+                },
+                boss_sessions: session.into_iter().collect(),
                 employees: Vec::new(),
             });
             state.chat_prompts.push(prompt);
@@ -266,6 +292,40 @@ fn place_event(
 mod tests {
     use super::*;
     use waku_protocol::boss_chat::EventContent;
+
+    #[test]
+    fn boss_chat_live_prompt_stays_bound_across_rotation_and_replay() {
+        let id = Uuid::new_v4();
+        let root = std::env::temp_dir().join(format!("boss-chat-live-{id}"));
+        let service = BossService::open_database(root.clone(), root.join("boss.sqlite")).unwrap();
+        let old = Uuid::new_v4();
+        let new = Uuid::new_v4();
+        service.set_session_id(old).unwrap();
+        let prompt = Prompt {
+            id,
+            text: "Review the result".into(),
+            submitted_at: 42,
+            project_id: Some(Uuid::new_v4()),
+            reply_to: None,
+            reply_appearance: None,
+            routing: Routing::Pending,
+        };
+        service
+            .record_live_chat_prompt(prompt.clone(), old)
+            .unwrap();
+        service.replace_session_id(old, new).unwrap();
+        service.record_live_chat_prompt(prompt, new).unwrap();
+        let state = service.document();
+        assert_eq!(state.chat_prompts.len(), 1);
+        assert_eq!(
+            state.chat_prompts[0].routing,
+            Routing::Routed { request_id: id }
+        );
+        assert_eq!(state.chat_requests[0].boss_sessions, [old]);
+        assert_eq!(state.chat_appearances.len(), 1);
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn boss_chat_retry_and_cancel_survive_reopen() {
