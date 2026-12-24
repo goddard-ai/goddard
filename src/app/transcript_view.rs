@@ -5928,7 +5928,7 @@ impl Waku {
                 | EventContent::Blocker { text, .. } => text,
                 EventContent::Deliverable { .. } => return None,
             };
-            (MessageRole::Assistant, text.as_str(), event.created_at)
+            (MessageRole::Assistant, text.as_str(), event.created_at / 1000)
         };
         let mut message = Message::new(role, text);
         message.id = id;
