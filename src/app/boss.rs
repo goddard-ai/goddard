@@ -1961,6 +1961,13 @@ impl Waku {
                     self.boss_ui.pin_scope_labels.insert((key, pin.id), label);
                 }
             }
+            if self.boss_ui.reply_drafts.get(&key).is_some_and(|(target, _)| {
+                !state.chat_appearances.iter().any(|row| {
+                    row.id == target.appearance_id && row.event_id == target.event_id
+                })
+            }) {
+                self.boss_ui.reply_drafts.remove(&key);
+            }
             self.sidebar_intents.observe_boss(key, &mut state);
             self.boss_ui.states.insert(key, state);
             if let Some((from, to)) = rotated_session {
@@ -3032,6 +3039,19 @@ impl Waku {
                                 };
                                 let id = session.id;
                                 if let Some(from) = rotated_from {
+                                    if reply == BossReply::Clear {
+                                        // The reply can reach the client before the
+                                        // updated Boss document. Drop the old timeline
+                                        // before activating the fresh transcript.
+                                        if let Some(state) = this.boss_ui.states.get_mut(&key) {
+                                            state.chat_appearances.clear();
+                                            state.chat_read_position = None;
+                                        }
+                                        this.boss_ui.reply_drafts.remove(&key);
+                                        if this.boss_ui.chat_reading.session == Some(from) {
+                                            this.boss_ui.chat_reading = Default::default();
+                                        }
+                                    }
                                     // An Open answer can beat the pushed
                                     // state to the swap — carry the pad and
                                     // the draft over here too so no ordering
@@ -3172,6 +3192,7 @@ impl Waku {
                             this.show_toast(tr!("boss.base_choice_saved"));
                         }
                         if matches!(reply, BossReply::Clear) {
+                            this.boss_ui.chat_retry.remove(&key);
                             this.show_success_toast(tr!("boss.cleared"));
                             // The Session arm above already landed the swap;
                             // this pull keeps the roster and pointers honest

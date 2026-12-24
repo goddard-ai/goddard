@@ -676,6 +676,12 @@ impl BossService {
         Ok(waku_protocol::model::truncate_chars(text, 4_000))
     }
 
+    pub fn chat_event_has_no_appearance(&self, id: Uuid) -> bool {
+        let state = self.state.lock();
+        state.chat_events.iter().any(|event| event.id == id)
+            && !state.chat_appearances.iter().any(|row| row.event_id == id)
+    }
+
     pub fn document(&self) -> BossState {
         let mut state = self.state.lock().clone();
         state.refresh_employee_prompt_controls();
@@ -822,6 +828,24 @@ impl BossService {
             state.session_id = Some(next);
             Ok(())
         })
+    }
+
+    pub fn clear_chat_session(&self, expected: Option<Uuid>, next: Uuid) -> anyhow::Result<()> {
+        let mut viewport = self.chat_viewport.lock();
+        self.update(|state| {
+            anyhow::ensure!(
+                state.session_id == expected,
+                "Boss session changed during clear"
+            );
+            state.session_id = Some(next);
+            // Keep the requests and event IDs for in-flight work and replay
+            // deduplication. Only appearances belong to the cleared timeline.
+            state.chat_appearances.clear();
+            state.chat_read_position = None;
+            Ok(())
+        })?;
+        *viewport = None;
+        Ok(())
     }
 
     pub fn add_employee(&self, employee: BossEmployee) -> anyhow::Result<()> {
@@ -4818,14 +4842,28 @@ impl BossService {
             return Ok(BossResult::Saved);
         }
         if let Some(viewport) = viewport {
-            if let Some(position) = viewport.read_position {
-                let changed = self.state.lock().chat_read_position != Some(position);
-                if changed {
-                    self.update(|state| {
-                        state.chat_read_position = Some(position);
-                        Ok(())
-                    })?;
-                }
+            let state = self.state.lock();
+            let rows = &state.chat_appearances;
+            // A viewport sent before Clear can arrive after the session swap.
+            if ![viewport.first, viewport.last]
+                .iter()
+                .all(|id| rows.iter().any(|row| row.id == *id))
+            {
+                return Ok(BossResult::Saved);
+            }
+            let position = viewport.read_position.filter(|position| {
+                state.chat_read_position != Some(*position)
+                    && position.first_unread.is_none_or(|id| {
+                        rows.iter()
+                            .any(|row| !row.repeated_context && row.event_id == id)
+                    })
+            });
+            drop(state);
+            if let Some(position) = position {
+                self.update(|state| {
+                    state.chat_read_position = Some(position);
+                    Ok(())
+                })?;
             }
             *live = Some(LiveChatViewport { viewport, subscription });
         } else if subscription.as_ref().is_none_or(|source| {

@@ -253,6 +253,11 @@ impl WakuBackend {
         message_id: Uuid,
     ) -> anyhow::Result<bool> {
         if self.boss.is_boss(session_id) {
+            // Clear can remove an event's appearance before its transcript
+            // copy is written. Keep the event record as the delivery receipt.
+            if self.boss.chat_event_has_no_appearance(message_id) {
+                return Ok(true);
+            }
             let ledger = ContinuityLedger::load(&self.boss_continuity_path())?;
             if ledger.cleared_notification_ids.contains(&message_id) {
                 return Ok(true);
@@ -1387,10 +1392,7 @@ impl WakuBackend {
         // Repoint before staging: a pointer divergence fails the compare-
         // and-swap while nothing has changed, and a later failure leaves a
         // missing session `Open` repairs rather than a stray live chat.
-        match active {
-            Some(active) => self.boss.replace_session_id(active, new_id)?,
-            None => self.boss.set_session_id(new_id)?,
-        }
+        self.boss.clear_chat_session(active, new_id)?;
         let next = {
             let mut state = self.task_state.lock();
             if let Some(existing) = state
