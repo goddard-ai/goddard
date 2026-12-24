@@ -171,37 +171,89 @@ impl BossService {
         event: Event,
         viewport: Option<ChatViewport>,
     ) -> anyhow::Result<()> {
+        self.update(|state| insert_event(state, event, viewport))
+    }
+
+    /// Save the answer from the completion outbox under its existing report ID.
+    /// Historical prompts without a conversation record still use the task transcript.
+    pub fn record_chat_answer(
+        &self,
+        report_id: Uuid,
+        prompt_id: Uuid,
+        employee_id: Uuid,
+        finished_at: Option<u64>,
+        text: String,
+    ) -> anyhow::Result<()> {
         self.update(|state| {
-            if let Some(existing) = state.chat_events.iter().find(|row| row.id == event.id) {
-                ensure!(existing == &event, "Boss Chat event ID already used");
+            let Some(prompt) = state
+                .chat_prompts
+                .iter()
+                .find(|prompt| prompt.id == prompt_id)
+            else {
                 return Ok(());
+            };
+            let Routing::Routed { request_id } = prompt.routing else {
+                return Ok(());
+            };
+            let event = Event {
+                id: report_id,
+                created_at: finished_at
+                    .map(|seconds| seconds.saturating_mul(1000))
+                    .unwrap_or(prompt.submitted_at),
+                request_id,
+                parent_id: Some(prompt_id),
+                project_id: prompt.project_id,
+                task_id: Some(employee_id),
+                outcome_id: None,
+                content: EventContent::Answer { text },
+            };
+            insert_event(state, event, None)?;
+            let request = state
+                .chat_requests
+                .iter_mut()
+                .find(|request| request.id == request_id)
+                .context("unknown answer request")?;
+            if !request.employees.contains(&employee_id) {
+                request.employees.push(employee_id);
             }
-            ensure!(
-                state
-                    .chat_requests
-                    .iter()
-                    .any(|row| row.id == event.request_id),
-                "unknown event request"
-            );
-            if let Some(parent_id) = event.parent_id {
-                ensure!(
-                    state.chat_events.iter().any(|row| row.id == parent_id)
-                        || state.chat_prompts.iter().any(|row| row.id == parent_id),
-                    "unknown parent event"
-                );
-            }
-            ensure!(
-                !state
-                    .chat_prompts
-                    .iter()
-                    .any(|prompt| prompt.id == event.id),
-                "Boss Chat event ID already used"
-            );
-            place_event(state, &event, viewport);
-            state.chat_events.push(event);
             Ok(())
         })
     }
+}
+
+fn insert_event(
+    state: &mut waku_protocol::boss::BossState,
+    event: Event,
+    viewport: Option<ChatViewport>,
+) -> anyhow::Result<()> {
+    if let Some(existing) = state.chat_events.iter().find(|row| row.id == event.id) {
+        ensure!(existing == &event, "Boss Chat event ID already used");
+        return Ok(());
+    }
+    ensure!(
+        state
+            .chat_requests
+            .iter()
+            .any(|row| row.id == event.request_id),
+        "unknown event request"
+    );
+    if let Some(parent_id) = event.parent_id {
+        ensure!(
+            state.chat_events.iter().any(|row| row.id == parent_id)
+                || state.chat_prompts.iter().any(|row| row.id == parent_id),
+            "unknown parent event"
+        );
+    }
+    ensure!(
+        !state
+            .chat_prompts
+            .iter()
+            .any(|prompt| prompt.id == event.id),
+        "Boss Chat event ID already used"
+    );
+    place_event(state, &event, viewport);
+    state.chat_events.push(event);
+    Ok(())
 }
 
 /// IDs of the first and last rows at least partially visible to the reader.
@@ -323,6 +375,54 @@ mod tests {
         );
         assert_eq!(state.chat_requests[0].boss_sessions, [old]);
         assert_eq!(state.chat_appearances.len(), 1);
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn boss_chat_records_one_answer_when_completion_is_replayed() {
+        let prompt_id = Uuid::new_v4();
+        let root = std::env::temp_dir().join(format!("boss-chat-answer-{prompt_id}"));
+        let database = root.join("boss.sqlite");
+        let service = BossService::open_database(root.clone(), database.clone()).unwrap();
+        let session = Uuid::new_v4();
+        let project = Uuid::new_v4();
+        let employee = Uuid::new_v4();
+        let report = Uuid::new_v4();
+        service.set_session_id(session).unwrap();
+        service
+            .record_live_chat_prompt(
+                Prompt {
+                    id: prompt_id,
+                    text: "Where is the release checklist?".into(),
+                    submitted_at: 42,
+                    project_id: Some(project),
+                    reply_to: None,
+                    reply_appearance: None,
+                    routing: Routing::Pending,
+                },
+                session,
+            )
+            .unwrap();
+        let record = |service: &BossService| {
+            service
+                .record_chat_answer(report, prompt_id, employee, Some(2), "In RELEASE.md".into())
+                .unwrap();
+        };
+        record(&service);
+        drop(service);
+
+        let service = BossService::open_database(root.clone(), database).unwrap();
+        record(&service);
+        let state = service.document();
+        assert_eq!(state.chat_requests[0].employees, [employee]);
+        assert_eq!(state.chat_events.len(), 1);
+        let answer = &state.chat_events[0];
+        assert_eq!(answer.id, report);
+        assert_eq!(answer.parent_id, Some(prompt_id));
+        assert_eq!(answer.project_id, Some(project));
+        assert_eq!(answer.task_id, Some(employee));
+        assert_eq!(state.chat_appearances[1].event_id, report);
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -2358,6 +2358,13 @@ impl WakuBackend {
                     }
                     excerpt
                 };
+                self.boss.record_chat_answer(
+                    id,
+                    prompt,
+                    session_id,
+                    employee.expired_at,
+                    final_message.clone(),
+                )?;
                 self.post_boss_transcript_message(
                     employee.supervisor_id,
                     id,
