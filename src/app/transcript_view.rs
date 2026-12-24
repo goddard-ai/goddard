@@ -4798,7 +4798,9 @@ impl Waku {
                 .get(&session_id)
                 .and_then(|view| choice(&view.expanded_activity_blocks))
         };
-        let single_settled = !live_group && activities.len() == 1;
+        // Keep the existing disclosure and its focus when an explicitly
+        // opened or closed live group settles with one visible activity.
+        let single_settled = !live_group && activities.len() == 1 && override_open.is_none();
         let expanded = single_settled
             || override_open.unwrap_or_else(|| {
                 !live_group

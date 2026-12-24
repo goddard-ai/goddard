@@ -2565,6 +2565,19 @@ fn zen_answer_messages(session: &AgentSession, rows: &[TranscriptRowKind]) -> Ha
     };
 
     for &row in rows {
+        let message = if let TranscriptRowKind::Message(index) = row {
+            let message = &session.messages[index];
+            if message.hidden
+                || queued.contains(&message.id)
+                || (message.role != MessageRole::User
+                    && (message.role != MessageRole::Assistant || message.notice.is_some()))
+            {
+                continue;
+            }
+            Some(message)
+        } else {
+            None
+        };
         let turn = row_turn_id(session, row);
         if current_turn != turn {
             if current_turn.is_some() && current_turn == active {
@@ -2574,18 +2587,9 @@ fn zen_answer_messages(session: &AgentSession, rows: &[TranscriptRowKind]) -> Ha
             }
             current_turn = turn;
         }
-        if let TranscriptRowKind::Message(index) = row {
-            let message = &session.messages[index];
-            if message.hidden || queued.contains(&message.id) {
-                continue;
-            }
-            if message.role == MessageRole::User {
-                flush(&mut segment);
-                continue;
-            }
-            if message.role != MessageRole::Assistant || message.notice.is_some() {
-                continue;
-            }
+        if message.is_some_and(|message| message.role == MessageRole::User) {
+            flush(&mut segment);
+            continue;
         }
         segment.push(row);
     }
