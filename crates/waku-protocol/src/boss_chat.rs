@@ -69,6 +69,9 @@ pub struct Request {
     /// An admitted coordinator turn remains pending until the runtime settles it.
     #[serde(default)]
     pub coordinator_turns: std::collections::BTreeMap<Uuid, Option<bool>>,
+    /// Prompts for which the coordinator admitted work to report directly.
+    #[serde(default)]
+    pub delegated_prompts: std::collections::BTreeSet<Uuid>,
     /// Input was durably submitted, but no reliable settlement survived shutdown.
     #[serde(default)]
     pub unconfirmed_turns: std::collections::BTreeSet<Uuid>,

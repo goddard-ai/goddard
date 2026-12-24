@@ -14412,6 +14412,7 @@ mod live_employee_approvals {
                 boss_sessions: vec![ids.first],
                 coordinator_session: Some(ids.first),
                 coordinator_turns: Default::default(),
+                delegated_prompts: Default::default(),
                 unconfirmed_turns: Default::default(),
                 current_employees_from: 0,
                 employees: vec![ids.second],
