@@ -705,6 +705,7 @@ pub(super) struct BossUi {
     pub(super) chat_reading: BossChatReading,
     pub(super) chat_viewport_sent: Option<(DaemonKey, waku_protocol::boss_chat::ChatViewport)>,
     pub(super) chat_viewport_in_flight: bool,
+    pub(super) chat_retries_in_flight: HashSet<Uuid>,
     pub(super) chat_retry: HashMap<DaemonKey, (Uuid, String, Option<waku_protocol::boss_chat::ReplyTarget>)>,
     pub(super) reply_drafts: HashMap<DaemonKey, (waku_protocol::boss_chat::ReplyTarget, String)>,
     /// Recommendation ids whose "Message to Boss" disclosure is expanded —
@@ -957,6 +958,7 @@ impl Default for BossUi {
             chat_viewport_sent: None,
             chat_viewport_in_flight: false,
             reply_drafts: HashMap::new(),
+            chat_retries_in_flight: HashSet::new(),
             chat_retry: HashMap::new(),
             counsel_review_expanded: HashMap::new(),
             pin_rows: HashMap::new(),
@@ -4084,6 +4086,49 @@ impl Waku {
                 cx.notify();
             });
         }).detach();
+    }
+
+    pub(super) fn retry_boss_chat_prompt(
+        &mut self,
+        key: DaemonKey,
+        mut prompt: waku_protocol::boss_chat::Prompt,
+        message: Message,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.daemons.supervisor(key).map(|daemon| daemon.client()) else {
+            self.show_toast(tr!("boss.unreachable"));
+            return;
+        };
+        let id = prompt.id;
+        if !self.boss_ui.chat_retries_in_flight.insert(id) {
+            return;
+        }
+        prompt.routing = waku_protocol::boss_chat::Routing::Pending;
+        let operation = BossOperation::SubmitChatPrompt {
+            prompt,
+            presentation: Some(waku_protocol::PromptPresentation {
+                boss_reply: None,
+                content: None,
+                display_content: message.display_content,
+                atoms: message.atoms,
+                from_durable_queue: false,
+            }),
+            attachments: message.attachments,
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move {
+                client.request(Uuid::nil(), Uuid::nil(), waku_client::Command::Boss { operation })
+            }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.boss_ui.chat_retries_in_flight.remove(&id);
+                if let Err(error) = result {
+                    this.show_toast(error.to_string());
+                }
+                this.refresh_boss_states(cx);
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
     }
 
     pub(super) fn submit_boss_composer_command(
