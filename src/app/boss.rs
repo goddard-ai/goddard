@@ -701,6 +701,7 @@ pub(super) struct BossUi {
     pub(super) chat_reading: BossChatReading,
     pub(super) chat_viewport_sent: Option<(DaemonKey, waku_protocol::boss_chat::ChatViewport)>,
     pub(super) chat_viewport_in_flight: bool,
+    pub(super) chat_retry: HashMap<DaemonKey, (Uuid, String, Option<waku_protocol::boss_chat::ReplyTarget>)>,
     pub(super) reply_drafts: HashMap<DaemonKey, (waku_protocol::boss_chat::ReplyTarget, String)>,
     /// Recommendation ids whose "Message to Boss" disclosure is expanded —
     /// view state only, the cards live inline in transcript rows.
@@ -952,6 +953,7 @@ impl Default for BossUi {
             chat_viewport_sent: None,
             chat_viewport_in_flight: false,
             reply_drafts: HashMap::new(),
+            chat_retry: HashMap::new(),
             counsel_review_expanded: HashMap::new(),
             pin_rows: HashMap::new(),
             pin_scope_labels: HashMap::new(),
@@ -1679,6 +1681,7 @@ fn is_boss_chat_surface(
     project_identity: Option<Uuid>,
 ) -> bool {
     state.counsel.session_id != Some(session_id)
+        && !state.chat_requests.iter().any(|request| request.coordinator_session == Some(session_id))
         && (state.session_id == Some(session_id) || project_identity == Some(state.identity.id))
 }
 
@@ -4012,6 +4015,73 @@ impl Waku {
 
     /// Resolve an armed send on its owning daemon before any runtime-scoped
     /// send or queue decision. Neither Boss nor catalog pushes need to arrive.
+    pub(super) fn submit_routed_boss_chat(
+        &mut self,
+        key: DaemonKey,
+        session: Uuid,
+        submission: ComposerSubmission,
+        cx: &mut Context<Self>,
+    ) {
+        use waku_protocol::boss_chat::{Prompt, Routing};
+        let Some(client) = self.daemons.supervisor(key).map(|daemon| daemon.client()) else {
+            self.restore_composer_submission(session, submission, cx);
+            self.show_toast(tr!("boss.unreachable"));
+            return;
+        };
+        let id = submission.queued_id.or_else(|| {
+            let (id, text, target) = self.boss_ui.chat_retry.get(&key)?;
+            (text == &submission.prompt && *target == submission.boss_reply).then_some(*id)
+        }).unwrap_or_else(Uuid::new_v4);
+        self.boss_ui.chat_retry.remove(&key);
+        let prompt = Prompt {
+            id,
+            text: submission.prompt.clone(),
+            submitted_at: 0,
+            project_id: None,
+            reply_to: submission.boss_reply.map(|target| target.event_id),
+            reply_appearance: submission.boss_reply.map(|target| target.appearance_id),
+            routing: Routing::Pending,
+        };
+        let operation = BossOperation::SubmitChatPrompt {
+            prompt,
+            presentation: Some(waku_protocol::PromptPresentation {
+                boss_reply: submission.boss_reply,
+                content: None,
+                display_content: submission.display_content.clone(),
+                atoms: submission.message_atoms.clone(),
+                from_durable_queue: false,
+            }),
+            attachments: submission.attachments.clone(),
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move {
+                client.request(Uuid::nil(), Uuid::nil(), waku_client::Command::Boss { operation })
+            }).await;
+            let _ = this.update(cx, |this, cx| {
+                let failure = match result {
+                    Ok(waku_client::ResponsePayload::Boss { result: BossResult::ChatRouting { routing } }) => match routing {
+                        Routing::Retry { message } => Some((message, true)),
+                        Routing::Clarify { message } => Some((message, false)),
+                        _ => None,
+                    },
+                    Ok(_) => Some((tr!("boss.unreachable").to_string(), true)),
+                    Err(error) => Some((error.to_string(), true)),
+                };
+                if let Some((message, retry)) = failure {
+                    if retry {
+                        this.boss_ui.chat_retry.insert(key, (id, submission.prompt.clone(), submission.boss_reply));
+                        if this.state.selected_session == Some(session) && this.composer.read(cx).content(cx).trim().is_empty() {
+                            this.restore_composer_submission(session, submission, cx);
+                        }
+                    }
+                    this.show_toast(message);
+                }
+                this.refresh_boss_states(cx);
+                cx.notify();
+            });
+        }).detach();
+    }
+
     pub(super) fn submit_boss_composer_command(
         &mut self,
         command: BossCommand,

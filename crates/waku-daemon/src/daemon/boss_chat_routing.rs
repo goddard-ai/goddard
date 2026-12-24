@@ -17,6 +17,218 @@ const MIN_PROBABILITY: f64 = 0.7;
 const MIN_MARGIN: f64 = 0.15;
 
 impl WakuBackend {
+    pub(super) fn submit_chat_prompt(
+        &self,
+        mut prompt: Prompt,
+        presentation: Option<waku_protocol::PromptPresentation>,
+        attachments: Vec<crate::model::MessageAttachment>,
+        events: &super::EventSink,
+    ) -> anyhow::Result<Routing> {
+        use crate::model::{Message, MessageRole, QueuedMessage};
+        let source = self
+            .boss
+            .identity_and_session()
+            .1
+            .context("Boss Chat is unavailable")?;
+        if prompt.project_id.is_none() {
+            prompt.project_id = self.boss_chat_prompt_project(presentation.as_ref());
+        }
+        let routing = self.classify_chat_prompt(prompt.clone())?;
+        let display = presentation
+            .as_ref()
+            .and_then(|item| item.display_content.clone());
+        let atoms = presentation.map_or_else(Vec::new, |item| item.atoms);
+        let mut message = Message::new(MessageRole::User, prompt.text.clone()).with_presentation(
+            display,
+            attachments,
+            atoms,
+        );
+        message.id = prompt.id;
+        self.publish_boss_chat_message(source, message)?;
+        let Routing::Classified { request_id, intent } = routing else {
+            return Ok(routing);
+        };
+        if matches!(intent, Intent::Status | Intent::Cancel) {
+            let (result, request) = {
+                let _guard = self.boss.chat_delivery_guard();
+                let result = self
+                    .boss
+                    .record_chat_control(prompt.id, request_id, intent)?;
+                let request = self
+                    .boss
+                    .document()
+                    .chat_requests
+                    .into_iter()
+                    .find(|request| request.id == request_id)
+                    .context("unknown Boss Chat request")?;
+                (result, request)
+            };
+            if intent == Intent::Cancel && request.status == RequestStatus::Cancelled {
+                if let Some(id) = request.coordinator_session {
+                    let driver = self
+                        .sessions
+                        .lock()
+                        .get(&id)
+                        .map(|runtime| runtime.driver.clone());
+                    if let Some(driver) = driver {
+                        driver.cancel();
+                    }
+                }
+                let running = request
+                    .employees
+                    .into_iter()
+                    .filter(|id| {
+                        self.boss
+                            .employee(*id)
+                            .is_some_and(|employee| !employee.expired())
+                    })
+                    .collect();
+                self.stop_outcome_assignments(running, "Boss Chat request cancelled")?;
+            }
+            if let EventContent::Outcome { text } = result.content {
+                self.post_boss_chat_message(source, result.id, MessageRole::Assistant, text, None)?;
+            }
+            return Ok(routing);
+        }
+        let direct_employee = if matches!(intent, Intent::FollowUp | Intent::Decision) {
+            prompt.reply_to.and_then(|parent| {
+                let state = self.boss.document();
+                let event = state
+                    .chat_events
+                    .iter()
+                    .find(|event| event.id == parent && event.request_id == request_id)?;
+                let employee = event.task_id?;
+                state
+                    .employees
+                    .iter()
+                    .any(|entry| entry.session_id == employee && !entry.expired())
+                    .then_some(employee)
+            })
+        } else {
+            None
+        };
+        let target = match direct_employee {
+            Some(employee) => employee,
+            None => self.chat_request_coordinator(request_id, source)?,
+        };
+        let reply = match (prompt.reply_to, prompt.reply_appearance) {
+            (Some(event_id), Some(appearance_id)) => {
+                let context =
+                    self.boss
+                        .chat_reply_context(waku_protocol::boss_chat::ReplyTarget {
+                            event_id,
+                            appearance_id,
+                        })?;
+                format!(
+                    "I am replying to this Boss Chat event: {}\n\n",
+                    serde_json::to_string(&context)?
+                )
+            }
+            _ => String::new(),
+        };
+        let briefing = if direct_employee.is_none() {
+            let state = self.boss.document();
+            let mut recent: Vec<_> = state
+                .chat_prompts
+                .iter()
+                .rev()
+                .filter(|other| other.id != prompt.id)
+                .take(6)
+                .map(|other| truncate_chars(&other.text, 480))
+                .collect();
+            recent.reverse();
+            let results: Vec<_> = state
+                .chat_events
+                .iter()
+                .rev()
+                .take(6)
+                .rev()
+                .map(|event| {
+                    let text = match &event.content {
+                        EventContent::Answer { text }
+                        | EventContent::Blocker { text, .. }
+                        | EventContent::Outcome { text } => truncate_chars(text, 480),
+                        EventContent::Deliverable { deliverable_id } => {
+                            format!("Deliverable {deliverable_id}")
+                        }
+                    };
+                    json!({ "requestId": event.request_id, "result": text })
+                })
+                .collect();
+            format!(
+                "Boss Chat context (previous prompts and results): {}\n\n",
+                json!({
+                    "requestId": request_id, "previousPrompts": recent, "recentResults": results,
+                })
+            )
+        } else {
+            String::new()
+        };
+        let mut queued = QueuedMessage::agent(format!("{briefing}{reply}{}", prompt.text), None);
+        queued.id = prompt.id;
+        self.queue_agent_message(target, queued, events)?;
+        Ok(routing)
+    }
+
+    fn chat_request_coordinator(&self, request_id: Uuid, source: Uuid) -> anyhow::Result<Uuid> {
+        use crate::model::AgentSession;
+        let _guard = self.boss.operation_guard();
+        let request = self
+            .boss
+            .document()
+            .chat_requests
+            .into_iter()
+            .find(|request| request.id == request_id)
+            .context("unknown Boss Chat request")?;
+        ensure!(
+            matches!(
+                request.status,
+                RequestStatus::Received | RequestStatus::Active | RequestStatus::Blocked
+            ),
+            "Boss Chat request has already ended"
+        );
+        if let Some(session) = request.coordinator_session {
+            return Ok(session);
+        }
+        let mut state = self.task_state.lock();
+        let template = state
+            .sessions
+            .iter()
+            .find(|session| session.id == source)
+            .context("Boss Chat session is unavailable")?;
+        let mut session = AgentSession::new(template.project_id, template.provider);
+        session.title = "Boss request".into();
+        session.boss_managed = true;
+        session.agent_rename_allowed = false;
+        session.runtime_mode = template.runtime_mode;
+        session.model = template.model.clone();
+        session.reasoning_effort = template.reasoning_effort.clone();
+        session.service_tier = template.service_tier.clone();
+        session.context_window = template.context_window.clone();
+        let id = session.id;
+        state.push_session(session);
+        if self.boss.uses_database() {
+            let batch = self.task_store.save_batch(&mut state);
+            let mut host = self.task_store.session_commit(&batch);
+            if let Err(error) = self
+                .boss
+                .bind_chat_coordinator(request_id, id, Some(&mut host))
+            {
+                state.sessions.retain(|session| session.id != id);
+                state.unmark_sessions_dirty(&std::collections::HashSet::from([id]));
+                return Err(error);
+            }
+            state.unmark_sessions_dirty(&batch.dirty_ids);
+            drop(state);
+            self.boss.notify_session_commit();
+        } else {
+            self.task_store.save(&mut state)?;
+            drop(state);
+            self.boss.bind_chat_coordinator(request_id, id, None)?;
+        }
+        Ok(id)
+    }
+
     pub(super) fn classify_chat_prompt(&self, mut prompt: Prompt) -> anyhow::Result<Routing> {
         ensure!(
             prompt.routing == Routing::Pending,
@@ -327,6 +539,99 @@ mod tests {
             state.chat_prompts[0].routing,
             Routing::Retry { .. }
         ));
+        drop(backend);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn boss_chat_dispatches_independent_requests_without_waiting_and_reuses_receipts() {
+        use super::super::{
+            DaemonSettingsStore, EventSink,
+            tests::{CaptureDriver, runtime_generation_entry, surface_test_backend},
+        };
+        use std::sync::Arc;
+
+        let root = std::env::temp_dir().join(format!("boss-chat-dispatch-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = DaemonSettingsStore::open(root.join("settings.json")).unwrap();
+        let mut settings = store.get();
+        settings.boss_experiment_enabled = true;
+        store.replace(settings).unwrap();
+        let (backend, source) = surface_test_backend(&root);
+        backend.boss.set_session_id(source).unwrap();
+        let prepare = |text: &str, intent| {
+            let id = Uuid::new_v4();
+            let prompt = Prompt {
+                id,
+                text: text.into(),
+                submitted_at: 1,
+                project_id: None,
+                reply_to: None,
+                reply_appearance: None,
+                routing: Routing::Pending,
+            };
+            backend.boss.register_chat_prompt(prompt.clone()).unwrap();
+            backend
+                .boss
+                .route_chat_prompt(
+                    id,
+                    Routing::Classified {
+                        request_id: id,
+                        intent,
+                    },
+                )
+                .unwrap();
+            let coordinator = backend.chat_request_coordinator(id, source).unwrap();
+            let capture = Arc::new(CaptureDriver::default());
+            backend.sessions.lock().insert(
+                coordinator,
+                runtime_generation_entry(Uuid::new_v4(), capture.clone(), &root),
+            );
+            (prompt, coordinator, capture)
+        };
+        let (first, first_id, first_driver) = prepare("Review the tests", Intent::Question);
+        let (second, second_id, second_driver) = prepare("Update the guide", Intent::Request);
+        assert_ne!(first_id, second_id);
+        let send = |prompt| {
+            backend
+                .submit_chat_prompt(prompt, None, Vec::new(), &EventSink::detached())
+                .unwrap()
+        };
+        send(first.clone());
+        // The first fake driver has not settled its turn.
+        send(second);
+        send(first.clone());
+        assert_eq!(first_driver.prompts.lock().len(), 1);
+        assert_eq!(second_driver.prompts.lock().len(), 1);
+        assert!(first_driver.prompts.lock()[0].contains(&first.text));
+
+        let cancel = Prompt {
+            id: Uuid::new_v4(),
+            text: "Stop the test review".into(),
+            ..first.clone()
+        };
+        backend.boss.register_chat_prompt(cancel.clone()).unwrap();
+        backend
+            .boss
+            .route_chat_prompt(
+                cancel.id,
+                Routing::Classified {
+                    request_id: first.id,
+                    intent: Intent::Cancel,
+                },
+            )
+            .unwrap();
+        send(cancel);
+        assert_eq!(
+            backend.boss.chat_coordinator_status(first_id),
+            Some(RequestStatus::Cancelled)
+        );
+        assert_eq!(
+            backend.boss.chat_coordinator_status(second_id),
+            Some(RequestStatus::Active)
+        );
+        assert_eq!(first_driver.prompts.lock().len(), 1);
+        assert_eq!(backend.boss.document().chat_events.len(), 1);
         drop(backend);
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -7535,6 +7535,12 @@ impl Waku {
         if self.response_fork_preparations.contains_key(&session.id) {
             return;
         }
+        if !submission.hidden && let Some(key) = self.boss_chat_key_for(session) {
+            let session_id = session.id;
+            self.retire_press_to_talk_bubble(session_id, cx);
+            self.submit_routed_boss_chat(key, session_id, submission, cx);
+            return;
+        }
         let session_id = self.resolve_boss_chat_session(session.id);
         let (is_background, is_busy) = self
             .state
@@ -7680,6 +7686,10 @@ impl Waku {
                     }),
                 },
             );
+        }
+        if !submission.hidden && let Some(key) = self.boss_chat_key_for(&session) {
+            self.submit_routed_boss_chat(key, session.id, submission, cx);
+            return;
         }
         if session.status == SessionStatus::Background && !queue_background {
             self.steer_session_submission(session.id, submission, cx);

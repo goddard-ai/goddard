@@ -370,6 +370,12 @@ impl WakuBackend {
         }
         match operation {
             operation @ BossOperation::ChatViewport { .. } => self.boss.handle(caller, operation),
+            BossOperation::SubmitChatPrompt { prompt, presentation, attachments } => {
+                anyhow::ensure!(caller.is_none(), "only a human client can submit Boss Chat prompts");
+                Ok(BossResult::ChatRouting {
+                    routing: self.submit_chat_prompt(prompt, presentation, attachments, events)?,
+                })
+            }
             BossOperation::RouteChatPrompt { prompt } => {
                 anyhow::ensure!(caller.is_none(), "only a human client can route Boss Chat prompts");
                 Ok(BossResult::ChatRouting { routing: self.classify_chat_prompt(prompt)? })
@@ -2241,7 +2247,7 @@ impl WakuBackend {
         self.post_boss_chat_message(target, id, role, content, Some(notice))
     }
 
-    fn post_boss_chat_message(
+    pub(super) fn post_boss_chat_message(
         &self,
         target: Uuid,
         id: Uuid,
@@ -2249,13 +2255,22 @@ impl WakuBackend {
         content: String,
         notice: Option<crate::model::TranscriptNotice>,
     ) -> anyhow::Result<()> {
-        let target = self.boss_active_alias(target);
-        if self.try_boss_lineage_message_landed(target, id)? {
-            return Ok(());
-        }
         let mut message = crate::model::Message::new(role, content);
         message.id = id;
         message.notice = notice;
+        self.publish_boss_chat_message(target, message)
+    }
+
+    pub(super) fn publish_boss_chat_message(
+        &self,
+        target: Uuid,
+        mut message: crate::model::Message,
+    ) -> anyhow::Result<()> {
+        let target = self.boss_active_alias(target);
+        let id = message.id;
+        if self.try_boss_lineage_message_landed(target, id)? {
+            return Ok(());
+        }
         {
             let mut state = self.task_state.lock();
             let session = state
@@ -2400,7 +2415,11 @@ impl WakuBackend {
                     final_message.clone(),
                 )?;
                 self.post_boss_transcript_message(
-                    employee.supervisor_id,
+                    if self.boss.chat_coordinator_status(employee.supervisor_id).is_some() {
+                        actor_events_target
+                    } else {
+                        employee.supervisor_id
+                    },
                     id,
                     MessageRole::Assistant,
                     final_message,

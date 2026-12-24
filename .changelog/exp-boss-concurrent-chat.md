@@ -1,0 +1,1 @@
+- Send independent Boss Chat requests while earlier work is still running. Each request gets its own coordinator.

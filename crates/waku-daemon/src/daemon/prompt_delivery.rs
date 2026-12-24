@@ -226,6 +226,19 @@ pub(super) fn deliver_agent_prompt(
         send_agent_queue_changed(task_state, sink, session_id);
         return Ok(());
     }
+    let chat_status = || {
+        entry.queued_id.and_then(|id| boss.chat_prompt_status(id))
+            .or_else(|| boss.chat_coordinator_status(session_id))
+    };
+    let _chat_dispatch = chat_status().map(|_| boss.chat_delivery_guard());
+    if let Some(status) = chat_status()
+        && !matches!(status, waku_protocol::boss_chat::RequestStatus::Active | waku_protocol::boss_chat::RequestStatus::Blocked)
+    {
+        if let Some(id) = entry.queued_id {
+            unmirror_agent_queued_prompt(task_state, task_store, session_id, id)?;
+        }
+        return Ok(());
+    }
     boss.require_active(session_id)?;
     // An incident-fenced Boss chat holds its queued work: delivering now
     // would record a turn the fence-denied provider can never confirm.
@@ -318,7 +331,7 @@ pub(super) fn deliver_agent_prompt(
         entry.report_trigger.clone(),
         reference_context.clone(),
         boss.is_boss(session_id),
-        automation_prompt || automatic_counsel,
+        automation_prompt || automatic_counsel || _chat_dispatch.is_some(),
         lineage,
     )? {
         PromptPersistence::Submitted => {}
@@ -333,9 +346,9 @@ pub(super) fn deliver_agent_prompt(
     }
     automations.note_prompt_delivered(session_id, message_id, turn_id)?;
     driver.trace_submission(turn_id, message_id);
-    if automation_prompt {
-        // Reserve the turn before the provider emits TurnStarted, so a queue
-        // drain cannot deliver a second automation into the same runtime.
+    if automation_prompt || _chat_dispatch.is_some() {
+        // Reserve the turn before the provider emits TurnStarted so another
+        // queued delivery cannot start work in the same runtime.
         agent.note_driver_event(session_id, &DriverEvent::TurnStarted);
     }
     sink.send(event_to_wire(DriverEvent::PromptSubmitted {
@@ -481,7 +494,7 @@ pub(super) fn wrap_boss_outbound_prompt(
             waku_boss::counsel::recent_context(&state.projects, &state.sessions, session_id);
         return format!("{context}\n\n{prompt}");
     }
-    if !boss.is_boss(session_id) {
+    if !boss.is_boss(session_id) && !boss.is_chat_coordinator(session_id) {
         return prompt;
     }
     let pins = boss.instruction_pin_context(&task_state.lock().projects);

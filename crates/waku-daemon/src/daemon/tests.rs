@@ -1756,8 +1756,8 @@ fn project_map_paths_must_stay_inside_the_workspace() {
 /// Records the commands a session's driver receives — the steer path's
 /// only observable effect before the provider echoes.
 #[derive(Default)]
-struct CaptureDriver {
-    prompts: Mutex<Vec<String>>,
+pub(super) struct CaptureDriver {
+    pub(super) prompts: Mutex<Vec<String>>,
     steers: Mutex<Vec<String>>,
     shutdowns: Mutex<u32>,
     cancels: Mutex<u32>,
@@ -4128,7 +4128,7 @@ fn runtime_generation_prompt(prompt: &str) -> crate::agent::AgentPrompt {
     }
 }
 
-fn runtime_generation_entry(
+pub(super) fn runtime_generation_entry(
     runtime_id: Uuid,
     capture: Arc<CaptureDriver>,
     cwd: &Path,

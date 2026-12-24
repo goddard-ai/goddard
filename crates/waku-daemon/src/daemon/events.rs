@@ -1265,6 +1265,36 @@ pub(super) fn forward_driver_events(
                     break;
                 }
             } else if !stale {
+                if let DriverEvent::TurnFinished { success, .. } = &event
+                    && !interrupted
+                    && boss.is_chat_coordinator(session_id)
+                {
+                    let reply = {
+                        let state = task_state.lock();
+                        state.sessions.iter().find(|session| session.id == session_id)
+                            .and_then(|session| {
+                                let turn = session.turns.last()?;
+                                let prompt = session.messages.iter().find(|message| {
+                                    message.turn_id == Some(turn.id) && message.role == crate::model::MessageRole::User
+                                })?;
+                                let text = if *success {
+                                    session.messages.iter().rev().find(|message| {
+                                        message.turn_id == Some(turn.id)
+                                            && message.role == crate::model::MessageRole::Assistant
+                                            && !message.hidden && !message.content.trim().is_empty()
+                                    })?.visible_content().to_owned()
+                                } else {
+                                    "The Boss coordinator could not finish this turn.".to_owned()
+                                };
+                                Some((turn.id, prompt.id, turn.completed_at.unwrap_or(turn.started_at), text))
+                            })
+                    };
+                    if let Some((turn, prompt, at, text)) = reply
+                        && boss.record_chat_coordinator_answer(session_id, turn, prompt, at, text).is_err()
+                    {
+                        eprintln!("could not record Boss Chat coordinator result {turn}");
+                    }
+                }
                 if stable.is_none() && stream_projection_event(&event) {
                     let mut last = lifecycles.stream_checkpoint.lock();
                     if last.is_none_or(|last| last.elapsed() >= std::time::Duration::from_secs(1)) {

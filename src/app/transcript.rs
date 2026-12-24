@@ -650,6 +650,18 @@ impl Waku {
         let mut positions: HashMap<_, _> = rows.iter().copied().enumerate()
             .filter_map(|(index, row)| Some((row_id(row)?, index)))
             .collect();
+        let coordinators: HashSet<_> = state.chat_requests.iter().filter_map(|request| request.coordinator_session).collect();
+        let coordinator_results: HashSet<_> = state.chat_events.iter()
+            .filter(|event| event.task_id.is_some_and(|task| coordinators.contains(&task)))
+            .map(|event| event.id).collect();
+        for appearance in &state.chat_appearances {
+            if !appearance.repeated_context && coordinator_results.contains(&appearance.event_id)
+                && !positions.contains_key(&appearance.id)
+            {
+                positions.insert(appearance.id, rows.len());
+                rows.push(TranscriptRowKind::BossChatContext(appearance.id));
+            }
+        }
         for appearance in &state.chat_appearances {
             if appearance.repeated_context
                 && positions.contains_key(&appearance.group_id)
