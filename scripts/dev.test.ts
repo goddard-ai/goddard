@@ -72,8 +72,6 @@ function scrubbedEnv(extra: Record<string, string>): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value === undefined) continue;
-    // A stray GODDARD_DAEMON_ADDRESS/TOKEN pair from an outer session would
-    // make the child adopt a daemon it does not own.
     if (key.startsWith("GODDARD_") || key === "CARGO_TARGET_DIR") continue;
     env[key] = value;
   }
@@ -96,7 +94,9 @@ async function makeWorkspace(prefix: string): Promise<{
   const env = scrubbedEnv({
     PATH: `${bin}:${process.env.PATH}`,
     TEST_ROOT: root,
-    GODDARD_DATA_DIR: dataDir,
+    GODDARD_DATA_DIR: join(root, "inherited-data"),
+    GODDARD_DAEMON_ADDRESS: "127.0.0.1:1",
+    GODDARD_DAEMON_TOKEN: "inherited-test-token",
     GODDARD_CACHE_DIR: join(root, "cache"),
     CARGO_TARGET_DIR: join(root, "target"),
     GODDARD_BUNDLE_SCRIPT: join(bin, "bundle-stub"),
@@ -151,7 +151,7 @@ while (!existsSync(join(process.env.TEST_ROOT, "release-build"))) await Bun.slee
         output += decoder.decode(bytes, { stream: true });
       },
     });
-    const child = Bun.spawn([process.execPath, devScript, "--wait"], { env, terminal });
+    const child = Bun.spawn([process.execPath, devScript, "--data-dir", dataDir, "--wait"], { env, terminal });
     try {
       await waitFor(() => existsSync(join(root, "building")), 10_000, "initial build");
       // No completed replacement is ready during this blocked build.
@@ -222,7 +222,7 @@ test("dev --serve stays alive after a failed initial build and recovers on the n
   const servePort = serveProbe.port;
   serveProbe.stop(true);
   await writeFile(join(root, "fail"), "");
-  const child = Bun.spawn([process.execPath, devScript, "--serve"], {
+  const child = Bun.spawn([process.execPath, devScript, "--data-dir", dataDir, "--serve"], {
     env: { ...env, GODDARD_DEV_SERVE_PORT: String(servePort) },
     stdout: "pipe",
     stderr: "pipe",
@@ -286,10 +286,10 @@ test("dev --serve stays alive after a failed initial build and recovers on the n
 }, 60_000);
 
 test("dev --serve exits when the update feed cannot start", async () => {
-  const { root, env } = await makeWorkspace("goddard-dev-test-");
+  const { root, dataDir, env } = await makeWorkspace("goddard-dev-test-");
   const blocker = Bun.serve({ port: 0, fetch: () => new Response() });
   try {
-    const child = Bun.spawn([process.execPath, devScript, "--serve"], {
+    const child = Bun.spawn([process.execPath, devScript, "--data-dir", dataDir, "--serve"], {
       env: { ...env, GODDARD_DEV_SERVE_PORT: String(blocker.port) },
       stdout: "pipe",
       stderr: "pipe",
@@ -308,9 +308,9 @@ test("dev --serve exits when the update feed cannot start", async () => {
 });
 
 test("dev --no-build exits when no completed build exists", async () => {
-  const { root, env } = await makeWorkspace("goddard-dev-nobuild-test-");
+  const { root, dataDir, env } = await makeWorkspace("goddard-dev-nobuild-test-");
   try {
-    const child = Bun.spawn([process.execPath, devScript, "--no-build"], {
+    const child = Bun.spawn([process.execPath, devScript, "--data-dir", dataDir, "--no-build"], {
       env,
       stdout: "pipe",
       stderr: "pipe",
@@ -350,7 +350,7 @@ writeFileSync(join(process.env.TEST_ROOT, "building"), "");
       output += decoder.decode(bytes, { stream: true });
     },
   });
-  const child = Bun.spawn([process.execPath, devScript, "--no-build"], { env, terminal });
+  const child = Bun.spawn([process.execPath, devScript, "--data-dir", dataDir, "--no-build"], { env, terminal });
   try {
     await waitFor(
       () => output.includes("Daemon listening"),
@@ -382,10 +382,10 @@ writeFileSync(join(process.env.TEST_ROOT, "building"), "");
 }, 30_000);
 
 test("dev exits when the initial build fails outside serve mode", async () => {
-  const { root, env } = await makeWorkspace("goddard-dev-test-");
+  const { root, dataDir, env } = await makeWorkspace("goddard-dev-test-");
   try {
     await writeFile(join(root, "fail"), "");
-    const child = Bun.spawn([process.execPath, devScript], {
+    const child = Bun.spawn([process.execPath, devScript, "--data-dir", dataDir], {
       env,
       stdout: "pipe",
       stderr: "pipe",
@@ -403,7 +403,7 @@ test("dev exits when the initial build fails outside serve mode", async () => {
 });
 
 test("narrow interactive builds coordinate tunnel logs, Cargo progress and live diagnostics", async () => {
-  const { root, bin, env } = await makeWorkspace("goddard-dev-progress-test-");
+  const { root, bin, dataDir, env } = await makeWorkspace("goddard-dev-progress-test-");
   await writeFile(join(bin, "mbx"), `#!${process.execPath}
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -445,7 +445,7 @@ if (process.argv.includes("list")) {
       output += decoder.decode(bytes, { stream: true });
     },
   });
-  const child = Bun.spawn([process.execPath, devScript, "--wait", "--serve"], {
+  const child = Bun.spawn([process.execPath, devScript, "--data-dir", dataDir, "--wait", "--serve"], {
     env: { ...env, GODDARD_DEV_SERVE_PORT: String(servePort), GODDARD_DEV_TUNNEL: "goddard-dev" },
     terminal,
   });

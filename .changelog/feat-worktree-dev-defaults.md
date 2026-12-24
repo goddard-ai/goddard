@@ -1,0 +1,1 @@
+- The dev watcher uses the current checkout’s data and starts its own daemon by default. Use `--data-dir` to select a different data directory or `--daemon-address` with `GODDARD_DAEMON_TOKEN` to connect to an existing daemon.

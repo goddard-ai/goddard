@@ -3,7 +3,7 @@
 import { $ } from "bun";
 import { requestIdleShutdown } from "./dev-idle-shutdown";
 import { checkDaemonPort } from "./dev-daemon-port";
-import { stripVTControlCharacters } from "node:util";
+import { parseArgs, stripVTControlCharacters } from "node:util";
 import { parseCargoProgress, readBuildLines } from "./dev-build-output";
 import { HotReload } from "./dev-hot-reload";
 import { DevTerminal } from "./dev-terminal";
@@ -46,16 +46,37 @@ process.stdout.on("resize", () => terminal.draw());
 
 const root = resolve(import.meta.dir, "..");
 const isMacOS = process.platform === "darwin";
-const devArgs = Bun.argv.slice(2);
+const { values: devOptions } = parseArgs({
+  args: Bun.argv.slice(2),
+  options: {
+    serve: { type: "boolean" },
+    wait: { type: "boolean" },
+    "hot-reload": { type: "boolean" },
+    "no-build": { type: "boolean" },
+    "data-dir": { type: "string" },
+    "daemon-address": { type: "string" },
+  },
+});
+const externalDaemonAddress = devOptions["daemon-address"];
+const externalDaemonToken =
+  externalDaemonAddress === undefined ? undefined : process.env.GODDARD_DAEMON_TOKEN;
+if (devOptions["data-dir"] === "" || externalDaemonAddress === "") {
+  console.error("[goddard-dev] --data-dir and --daemon-address require nonempty values.");
+  process.exit(2);
+}
+if (externalDaemonAddress !== undefined && !externalDaemonToken?.trim()) {
+  console.error("[goddard-dev] --daemon-address requires GODDARD_DAEMON_TOKEN.");
+  process.exit(2);
+}
 // --serve: build a signed release-compatible bundle with the faster nightly
 // profile and publish the Nightly appcast (see dev-serve.ts).
-const serveMode = devArgs.includes("--serve");
+const serveMode = devOptions["serve"] === true;
 // --wait restores the old block-on-build startup: the app only opens once the
 // initial build finishes. --no-build launches the last completed build and
 // never compiles — it exits when no completed build exists.
-const hotMode = devArgs.includes("--hot-reload");
-const waitForBuild = hotMode || devArgs.includes("--wait");
-const noBuild = devArgs.includes("--no-build");
+const hotMode = devOptions["hot-reload"] === true;
+const waitForBuild = hotMode || devOptions["wait"] === true;
+const noBuild = devOptions["no-build"] === true;
 if (hotMode && (!isMacOS || process.arch !== "arm64" || serveMode || noBuild)) {
   console.error(
     "[goddard-dev] --hot-reload requires an Apple Silicon debug build and cannot be combined with --serve or --no-build.",
@@ -69,7 +90,7 @@ if (serveMode && !isMacOS) {
 const profile = serveMode ? "nightly" : "debug";
 const appName = serveMode ? "Goddard" : "Goddard Debug";
 const targetDir = resolve(root, process.env.CARGO_TARGET_DIR || "target");
-const developmentDataDir = process.env.GODDARD_DATA_DIR || join(root, "temp");
+const developmentDataDir = resolve(devOptions["data-dir"] ?? join(root, "temp"));
 // Lane copies, the stable app link, and watcher state live here
 // instead of target/: mbx owns target as a symlink into its shared cache, so
 // `mbx clean`/`gc` would delete the last completed build and lock the app out
@@ -114,27 +135,11 @@ const laneDaemonPath = (lane: Lane) =>
 // offers it when the watcher hands it this path.
 const devStatePath = join(stableDir, "goddard-dev.json");
 // The daemon token is stable across watcher restarts so mobile and external
-// clients keep working: GODDARD_DAEMON_TOKEN wins, then a persisted token
-// file, then a fresh random one.
+// clients keep working: reuse the persisted token or generate one on first run.
 const daemonTokenPath = join(stableDir, "goddard-daemon-token");
 // Written next to the token so scripts (and humans) can read the current
 // daemon address + token after the watcher log has scrolled away.
 const daemonInfoPath = join(stableDir, "goddard-daemon.json");
-// Adopting an external daemon needs its GODDARD_DAEMON_TOKEN as well — a
-// lone address (usually a stray inherited variable) leaves every client
-// rejected, so the pair counts as unset and the watcher spawns locally.
-const externalDaemonAddress =
-  process.env.GODDARD_DAEMON_TOKEN !== undefined
-    ? process.env.GODDARD_DAEMON_ADDRESS
-    : undefined;
-if (
-  process.env.GODDARD_DAEMON_ADDRESS !== undefined &&
-  externalDaemonAddress === undefined
-) {
-  console.warn(
-    "[goddard-dev] GODDARD_DAEMON_ADDRESS is set but GODDARD_DAEMON_TOKEN is unset; starting a local daemon instead.",
-  );
-}
 // The packaging step. Substitute a script that fabricates GODDARD_BUNDLE_DIR
 // (or clones GODDARD_BUNDLE_SOURCE) to exercise the watcher without a signed
 // toolchain, the Cua SDK, or Sparkle.
@@ -197,8 +202,6 @@ mkdirSync(stableDir, { recursive: true });
 migrateLegacyTargetState();
 
 function resolveDaemonToken(): string {
-  if (process.env.GODDARD_DAEMON_TOKEN)
-    return process.env.GODDARD_DAEMON_TOKEN;
   try {
     const existing = readFileSync(daemonTokenPath, "utf8").trim();
     if (existing) return existing;
@@ -215,7 +218,7 @@ function resolveDaemonToken(): string {
   return generated;
 }
 
-const daemonToken = resolveDaemonToken();
+const daemonToken = externalDaemonToken ?? resolveDaemonToken();
 const stdoutIsTTY = process.stdout.isTTY === true;
 
 // Bun's `$` pipes child stdio even when it echoes to a TTY parent, so cargo's
@@ -1177,8 +1180,7 @@ function readDaemonReady(
   });
 }
 
-// A pre-set GODDARD_DAEMON_ADDRESS keeps working: the watcher adopts that daemon
-// instead of spawning its own, and never restarts it.
+// An explicit --daemon-address opts into a daemon owned by another process.
 async function ensureDaemon(preserveProtocolDirty = false): Promise<void> {
   if (externalDaemonAddress) {
     daemonAddress = externalDaemonAddress;
