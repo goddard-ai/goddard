@@ -857,6 +857,27 @@ fn group_end(rows: &[Appearance], index: usize) -> usize {
         .map_or(index + 1, |last| last + 1)
 }
 
+fn priority_group_end(rows: &[Appearance], prompts: &[Prompt], index: usize) -> usize {
+    let mut context = index;
+    // A reply has its own group, but priority arrivals must still follow the
+    // repeated exchange if that reply is the last row visible on screen.
+    while let Some(parent) = prompts.iter()
+        .find(|prompt| prompt.id == rows[context].id)
+        .and_then(|prompt| prompt.reply_appearance)
+        .and_then(|appearance| rows[..context].iter().rposition(|row| row.id == appearance))
+    {
+        context = parent;
+        if rows[context].repeated_context {
+            break;
+        }
+    }
+    if rows[context].repeated_context {
+        group_end(rows, context).max(index + 1)
+    } else {
+        group_end(rows, index)
+    }
+}
+
 fn place_event(
     state: &mut waku_protocol::boss::BossState,
     event: &Event,
@@ -889,8 +910,9 @@ fn place_event(
 
     let priority = if late || urgent {
         if let Some((_, last)) = visible {
-            let boundary = group_end(rows, last);
-            let anchor = rows[boundary - 1].id;
+            let boundary = priority_group_end(rows, &state.chat_prompts, last);
+            let tail = &rows[boundary - 1];
+            let anchor = tail.priority_after.unwrap_or(tail.id);
             appearance.priority_after = Some(anchor);
             Some(boundary + rows[boundary..].iter()
                 .take_while(|row| row.priority_after == Some(anchor)).count())
@@ -1412,6 +1434,12 @@ mod tests {
             outcome_id: None,
             content,
         };
+        let early_question = submit(Some((first, first)));
+        let early_answer = event(Some(early_question), EventContent::Answer {
+            text: "Still in view".into(),
+        });
+        service.record_chat_event_at(early_answer.clone(), viewport).unwrap();
+
         let answer = event(
             Some(question),
             EventContent::Answer {
@@ -1436,10 +1464,26 @@ mod tests {
             .unwrap();
 
         let state = service.document();
-        let repeated_parent = state.chat_appearances[4].id;
-        assert!(state.chat_appearances[4].repeated_context);
+        let repeated_parent = state.chat_appearances.iter()
+            .find(|row| row.event_id == parent && row.repeated_context)
+            .unwrap().id;
         assert_ne!(repeated_parent, parent);
         let reply = submit(Some((parent, repeated_parent)));
+        let overlapping_view = Some(ChatViewport {
+            first,
+            last: reply,
+            read_position: None,
+        });
+        let later_blocker = event(None, EventContent::Blocker {
+            text: "Choose a reviewer".into(),
+            urgent: true,
+        });
+        service.record_chat_event_at(later_blocker.clone(), overlapping_view).unwrap();
+        let newest_blocker = event(None, EventContent::Blocker {
+            text: "Approve release notes".into(),
+            urgent: true,
+        });
+        service.record_chat_event_at(newest_blocker.clone(), overlapping_view).unwrap();
         drop(service);
         let reopened = BossService::open_database(root.clone(), root.join("boss.sqlite")).unwrap();
         let state = reopened.document();
@@ -1451,10 +1495,11 @@ mod tests {
         assert_eq!(
             order,
             [
-                parent, question, first, last, parent, reply, question, answer.id, blocker.id, next
+                parent, question, first, early_question, early_answer.id, last, parent,
+                reply, question, answer.id, blocker.id, later_blocker.id, newest_blocker.id, next
             ]
         );
-        assert_eq!(state.chat_events, [answer, blocker]);
+        assert_eq!(state.chat_events, [early_answer, answer, blocker, later_blocker, newest_blocker]);
         drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
     }
