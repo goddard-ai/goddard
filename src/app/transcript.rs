@@ -154,6 +154,10 @@ impl Waku {
             .transcript_boss_chat_key()
             .and_then(|key| self.boss_ui.chat_history.get(&key))
             .map_or(0, |history| history.revision);
+        let boss_revision = self.transcript_boss_chat_key()
+            .and_then(|key| self.boss_ui.states.get(&key))
+            .map_or(0, |state| state.revision);
+        let revision = mix(revision, boss_revision);
         // The queued card's presence lives in `boss_ui`, not the session —
         // a ticket entering or leaving `Queued` must move the fingerprint
         // or the tail row would appear and drop without a refold.
@@ -327,6 +331,11 @@ impl Waku {
             {
                 rows.retain(|row| *row != TranscriptRowKind::TurnBlock(index));
             }
+            if !view.is_some_and(|view| view.has_more_after)
+                && let Some(state) = self.boss_ui.states.get(&key)
+            {
+                self.splice_boss_chat_deliverables(&mut rows, session, state);
+            }
             return rows;
         }
         let mut rows = folded_transcript_rows_with_visibility(
@@ -363,6 +372,63 @@ impl Waku {
             rows.push(TranscriptRowKind::QueuedEmployee);
         }
         rows
+    }
+
+    fn splice_boss_chat_deliverables(
+        &self,
+        rows: &mut Vec<TranscriptRowKind>,
+        session: &AgentSession,
+        state: &waku_protocol::boss::BossState,
+    ) {
+        use waku_protocol::boss_chat::EventContent;
+        let available: HashSet<_> = state.deliverables.iter().map(|item| item.id).collect();
+        let deliverables: HashMap<_, _> = state.chat_events.iter().enumerate().filter_map(|(index, event)| {
+            match event.content {
+                EventContent::Deliverable { deliverable_id } if available.contains(&deliverable_id) => {
+                    Some((event.id, TranscriptRowKind::BossChatDeliverable(index)))
+                }
+                _ => None,
+            }
+        }).collect();
+        if deliverables.is_empty() {
+            return;
+        }
+        let mut prompts = HashMap::new();
+        for (position, row) in rows.iter().enumerate() {
+            let message = match *row {
+                TranscriptRowKind::Message(index) => session.messages.get(index),
+                TranscriptRowKind::BossHistory(id, BossHistoryRow::Message(index)) => {
+                    self.boss_history_session(id).and_then(|history| history.session.messages.get(index))
+                }
+                _ => None,
+            };
+            if let Some(message) = message.filter(|message| message.role == MessageRole::User) {
+                prompts.insert(message.id, position);
+            }
+        }
+        let mut positions = Vec::new();
+        let mut boundary = rows.len();
+        for appearance in state.chat_appearances.iter().rev().filter(|row| !row.repeated_context) {
+            if let Some(position) = prompts.get(&appearance.event_id) {
+                boundary = *position;
+            } else if let Some(row) = deliverables.get(&appearance.event_id) {
+                positions.push((boundary, *row));
+            }
+        }
+        positions.reverse();
+        positions.sort_by_key(|(index, _)| *index);
+        let mut additions = positions.into_iter().peekable();
+        let original = std::mem::take(rows);
+        rows.reserve(original.len() + additions.len());
+        for (index, row) in original.into_iter().enumerate() {
+            while additions.peek().is_some_and(|(position, _)| *position == index) {
+                if let Some((_, row)) = additions.next() {
+                    rows.push(row);
+                }
+            }
+            rows.push(row);
+        }
+        rows.extend(additions.map(|(_, row)| row));
     }
 
     pub(super) fn append_pending_prompt_rows(
@@ -1183,6 +1249,7 @@ pub(super) fn single_project_prompt_context(
 pub(super) enum TranscriptRowKind {
     BossHistory(Uuid, BossHistoryRow),
     BossHistoryBoundary(Uuid),
+    BossChatDeliverable(usize),
     /// The top edge of a bounded transcript window: older entries exist on
     /// the daemon but have not been paged in. Renders as a quiet load row;
     /// scrolling to it fetches the previous window.
@@ -1345,6 +1412,7 @@ impl BossHistoryRow {
             TranscriptRowKind::BossTrigger(a) => Self::BossTrigger(a),
             TranscriptRowKind::BossHistory(..)
             | TranscriptRowKind::BossHistoryBoundary(_)
+            | TranscriptRowKind::BossChatDeliverable(_)
             | TranscriptRowKind::HistoryBoundary
             | TranscriptRowKind::FutureBoundary
             | TranscriptRowKind::PendingPrompt(_)
@@ -2662,6 +2730,7 @@ fn response_footer_message_index_from_rows(
         | TranscriptRowKind::BossTrigger(_)
         | TranscriptRowKind::BossHistory(..)
         | TranscriptRowKind::BossHistoryBoundary(_)
+        | TranscriptRowKind::BossChatDeliverable(_)
         | TranscriptRowKind::HistoryBoundary
         | TranscriptRowKind::FutureBoundary
         | TranscriptRowKind::PendingPrompt(_)
@@ -2684,6 +2753,7 @@ fn response_footer_message_index_from_rows(
             | TranscriptRowKind::BossTrigger(_)
             | TranscriptRowKind::BossHistory(..)
             | TranscriptRowKind::BossHistoryBoundary(_)
+            | TranscriptRowKind::BossChatDeliverable(_)
             | TranscriptRowKind::HistoryBoundary
             | TranscriptRowKind::FutureBoundary
             | TranscriptRowKind::PendingPrompt(_)
@@ -2715,6 +2785,7 @@ fn turn_answer_start(session: &AgentSession, turn_rows: &[TranscriptRowKind]) ->
         | TranscriptRowKind::BossTrigger(_)
         | TranscriptRowKind::BossHistory(..)
         | TranscriptRowKind::BossHistoryBoundary(_)
+        | TranscriptRowKind::BossChatDeliverable(_)
         | TranscriptRowKind::HistoryBoundary
         | TranscriptRowKind::FutureBoundary
         | TranscriptRowKind::PendingPrompt(_)
@@ -2789,6 +2860,7 @@ pub(super) fn row_turn_id(session: &AgentSession, row: TranscriptRowKind) -> Opt
         TranscriptRowKind::WorkingIndicator
         | TranscriptRowKind::BossHistory(..)
         | TranscriptRowKind::BossHistoryBoundary(_)
+        | TranscriptRowKind::BossChatDeliverable(_)
         | TranscriptRowKind::HistoryBoundary
         | TranscriptRowKind::FutureBoundary
         | TranscriptRowKind::PendingPrompt(_)
@@ -2812,6 +2884,7 @@ pub(super) fn response_row_turn_id(session: &AgentSession, row: TranscriptRowKin
         TranscriptRowKind::WorkingIndicator
         | TranscriptRowKind::BossHistory(..)
         | TranscriptRowKind::BossHistoryBoundary(_)
+        | TranscriptRowKind::BossChatDeliverable(_)
         | TranscriptRowKind::HistoryBoundary
         | TranscriptRowKind::FutureBoundary
         | TranscriptRowKind::PendingPrompt(_)
