@@ -801,10 +801,7 @@ impl Waku {
             .flex()
             .items_center()
             .gap(px(12.))
-            .when(selected, |row| {
-                row.bg(theme.focus_highlight())
-                    .font_weight(FontWeight::SEMIBOLD)
-            })
+            .when(selected, |row| row.bg(theme.focus_highlight()))
             .when(!selected, |row| row.hover(|s| s.bg(theme.overlay)))
             .child(
                 div()
