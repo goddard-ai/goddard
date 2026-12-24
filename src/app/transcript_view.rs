@@ -305,6 +305,7 @@ impl Waku {
         self.begin_transcript_frame();
         self.prefetch_checkpoint_refs(cx);
         self.resolve_transcript_commit_refs(cx);
+        self.index_boss_chat_rows();
         self.sync_transcript_rows();
         self.load_boss_history_at_top(cx);
         // Use this frame's completed layout, including the first open and
@@ -2469,6 +2470,12 @@ impl Waku {
         let response_turn_id = self
             .transcript_display_session()
             .and_then(|session| response_row_turn_id(session, kind));
+        let boss_context = match kind {
+            TranscriptRowKind::Message(_) | TranscriptRowKind::BossChatContext(_) => {
+                self.boss_chat_row_context(kind)
+            }
+            _ => None,
+        };
         let inner = match kind {
             TranscriptRowKind::BossChatContext(index) => {
                 self.render_boss_chat_context(index, &theme, cx)
@@ -3020,6 +3027,12 @@ impl Waku {
                     .max_w(px(CONTENT_MAX_WIDTH))
                     .min_w_0()
                     .when_some(new_content_dot, |column, dot| column.relative().child(dot))
+                    .when_some(boss_context, |column, context| {
+                        column.child(
+                            div().pb(px(4.0)).text_size(sp(12.0))
+                                .text_color(theme.text_secondary).child(context),
+                        )
+                    })
                     .child(inner)
                     .when_some(match_flash_overlay, |column, overlay| {
                         column.relative().child(overlay)
@@ -5750,6 +5763,58 @@ impl Waku {
             .into_any_element())
     }
 
+    fn boss_chat_row_context(&self, kind: TranscriptRowKind) -> Option<String> {
+        let key = self.transcript_boss_chat_key()?;
+        let state = self.boss_ui.states.get(&key)?;
+        let reader = &self.boss_ui.chat_reading;
+        let id = match kind {
+            TranscriptRowKind::Message(index) => {
+                self.transcript_display_session()?.messages.get(index)?.id
+            }
+            TranscriptRowKind::BossChatContext(id) => {
+                let row = state.chat_appearances.get(*reader.appearances.get(&id)?)?;
+                (row.id == id).then_some(row.event_id)?
+            }
+            _ => return None,
+        };
+        if let Some(event) = reader.events.get(&id)
+            .and_then(|&index| state.chat_events.get(index))
+            .filter(|event| event.id == id)
+        {
+            return self.boss_chat_context_label(state, event.project_id, event.outcome_id, event.task_id);
+        }
+        let prompt = state.chat_prompts.get(*reader.prompts.get(&id)?)?;
+        if prompt.id != id {
+            return None;
+        }
+        self.boss_chat_context_label(state, prompt.project_id, None, None)
+    }
+
+    fn boss_chat_context_label(
+        &self,
+        state: &waku_protocol::boss::BossState,
+        project_id: Option<Uuid>,
+        outcome_id: Option<Uuid>,
+        task_id: Option<Uuid>,
+    ) -> Option<String> {
+        let project = project_id.and_then(|id| {
+            self.state.projects.iter().find(|project| project.id == id)
+        }).map(Project::display_name);
+        let task = outcome_id.and_then(|id| {
+            state.outcomes.iter().find(|outcome| outcome.id == id).map(|outcome| &outcome.outcome)
+        }).or_else(|| {
+            let id = task_id?;
+            state.employees.iter().chain(state.retired_employees.iter())
+                .find(|employee| employee.session_id == id).map(|employee| &employee.job_title)
+        });
+        match (project, task.filter(|task| !task.trim().is_empty())) {
+            (Some(project), Some(task)) => Some(format!("{project} · {task}")),
+            (Some(project), None) => Some(project),
+            (None, Some(task)) => Some(task.clone()),
+            (None, None) => None,
+        }
+    }
+
     #[track_caller]
     fn render_boss_chat_context(
         &self,
@@ -5816,22 +5881,7 @@ impl Waku {
         } else {
             right_panel::file_icon_for_path(&deliverable.path)
         };
-        let project = event.project_id.and_then(|id| {
-            self.state.projects.iter().find(|project| project.id == id)
-        }).map(Project::display_name);
-        let task = event.outcome_id.and_then(|id| {
-            state.outcomes.iter().find(|outcome| outcome.id == id).map(|outcome| &outcome.outcome)
-        }).or_else(|| {
-            let id = event.task_id?;
-            state.employees.iter().chain(state.retired_employees.iter())
-                .find(|employee| employee.session_id == id).map(|employee| &employee.job_title)
-        });
-        let context = match (project, task.filter(|task| !task.trim().is_empty())) {
-            (Some(project), Some(task)) => Some(format!("{project} · {task}")),
-            (Some(project), None) => Some(project),
-            (None, Some(task)) => Some(task.clone()),
-            (None, None) => None,
-        };
+        let context = self.boss_chat_context_label(state, event.project_id, event.outcome_id, event.task_id);
         let id = format!("boss-chat-deliverable-{}", event.id);
         let focus = self.transcript_control_focus(id.clone(), cx);
         let card = div()

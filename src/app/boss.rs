@@ -694,7 +694,10 @@ pub(super) struct BossChatReading {
     pub opening_landing: Option<Uuid>,
     pub top: usize,
     pub wheel: Option<Instant>,
+    pub indexed_state: Option<(DaemonKey, u64)>,
     pub appearances: HashMap<Uuid, usize>,
+    pub events: HashMap<Uuid, usize>,
+    pub prompts: HashMap<Uuid, usize>,
 }
 
 pub(super) struct BossUi {

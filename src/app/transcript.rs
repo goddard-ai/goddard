@@ -481,19 +481,33 @@ impl Waku {
         }
     }
 
+    pub(super) fn index_boss_chat_rows(&mut self) {
+        let Some(key) = self.transcript_boss_chat_key() else {
+            return;
+        };
+        let Some(state) = self.boss_ui.states.get(&key) else {
+            return;
+        };
+        let reader = &mut self.boss_ui.chat_reading;
+        let indexed_state = Some((key, state.revision));
+        if reader.indexed_state == indexed_state {
+            return;
+        }
+        reader.indexed_state = indexed_state;
+        reader.appearances = state.chat_appearances
+            .iter().enumerate().map(|(index, row)| (row.id, index)).collect();
+        reader.events = state.chat_events
+            .iter().enumerate().map(|(index, event)| (event.id, index)).collect();
+        reader.prompts = state.chat_prompts
+            .iter().enumerate().map(|(index, prompt)| (prompt.id, index)).collect();
+    }
+
     pub(super) fn update_boss_chat_reading(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.transcript_boss_chat_key() else {
             self.boss_ui.chat_reading = Default::default();
             self.send_boss_chat_viewport(None, cx);
             return;
         };
-        if let Some(state) = self.boss_ui.states.get(&key)
-            && (self.boss_ui.chat_reading.revision != Some(state.revision)
-                || self.boss_ui.chat_reading.session != self.transcript_session_id())
-        {
-            self.boss_ui.chat_reading.appearances = state.chat_appearances
-                .iter().enumerate().map(|(index, row)| (row.id, index)).collect();
-        }
         let Some(session) = self.transcript_session() else { return; };
         let Some(state) = self.boss_ui.states.get(&key) else { return; };
         let session_id = session.id;
