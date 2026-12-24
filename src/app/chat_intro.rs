@@ -90,7 +90,9 @@ impl Waku {
         let avatar = identity
             .map(|identity| self.boss_avatar(identity, 28.0, cx))
             .unwrap_or_else(|| {
-                icon("icons/compass.svg", 28.0, theme.text_secondary).into_any_element()
+                let mut identity = state.identity.clone();
+                identity.avatar_seed = format!("counsel-{}", identity.avatar_seed);
+                self.boss_avatar(&identity, 28.0, cx)
             });
         let start = tr!("boss.intro_start");
         let button = div()

@@ -1,0 +1,1 @@
+- Counsel now has a distinct avatar and separate default names from Boss and employees.

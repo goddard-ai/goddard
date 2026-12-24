@@ -1,7 +1,7 @@
 //! Counsel has read access to work and proposes instructions; the daemon
 //! keeps human approval and delivery separate from model output.
 
-use crate::boss::{LEADERSHIP_NAMES, employee_names, same_identity_name};
+use crate::boss::{COUNSEL_NAMES, employee_names, same_identity_name};
 use crate::{BossService, SessionCommit};
 use uuid::Uuid;
 use waku_protocol::boss::{BossIdentity, BossState};
@@ -48,7 +48,7 @@ pub fn recent_context(
 }
 
 pub(crate) fn available_counsel_name(state: &BossState, id: Uuid) -> String {
-    let names = LEADERSHIP_NAMES;
+    let names = COUNSEL_NAMES;
     let start = id.as_bytes()[0] as usize % names.len();
     let available = |candidate: &str| {
         !same_identity_name(&state.identity.name, candidate)
