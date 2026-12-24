@@ -5527,7 +5527,7 @@ fn zen_keeps_replies_completed_before_a_steer_and_the_final_answer() {
         true,
     );
     session.push_message(MessageRole::Assistant, "First part done");
-    session.push_user_message_with_presentation("Also do this", None, Vec::new(), Vec::new());
+    session.push_user_message_with_presentation("Also do this", None, Vec::new(), Vec::new(), None);
     session.push_message(MessageRole::Assistant, "Final answer");
 
     let expanded = HashSet::from([turn]);
