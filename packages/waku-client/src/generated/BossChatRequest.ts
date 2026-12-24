@@ -7,6 +7,10 @@ export type BossChatRequest = { id: string, projectId: string | null, version: n
  */
 coordinatorTurns: { [key in string]: boolean | null },
 /**
+ * Input was durably submitted, but no reliable settlement survived shutdown.
+ */
+unconfirmedTurns: Array<string>,
+/**
  * Older employee attempts remain linked for history after a request reopens.
  */
 currentEmployeesFrom: number, employees: Array<string>, };

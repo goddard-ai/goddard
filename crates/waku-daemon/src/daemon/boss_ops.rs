@@ -363,6 +363,9 @@ impl WakuBackend {
             );
         }
         if !was_active {
+            if let Err(error) = self.recover_chat_coordinators() {
+                eprintln!("Boss Chat activation reconciliation did not finish: {error:#}");
+            }
             self.wake_summon_queue();
             // Chains waiting on admission or a deferred seal resume on the
             // first activation — reconcile already paused uncertain binds.

@@ -306,6 +306,11 @@ impl Backend for WakuBackend {
         {
             return;
         }
+        // The queue worker runs after the hub is installed. First restore
+        // known parked requests and fence any ambiguous provider delivery.
+        if let Err(error) = self.recover_chat_coordinators() {
+            eprintln!("Boss Chat restart reconciliation did not finish: {error:#}");
+        }
         // The stats sampler shares the guard: it owns a file and a thread,
         // so a second event-source install must not duplicate it either.
         // The probe locks each map in turn rather than nesting — per-minute

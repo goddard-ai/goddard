@@ -2261,6 +2261,14 @@ impl BossService {
     }
 
     pub fn require_active(&self, session: Uuid) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.state.lock().chat_requests.iter().any(|request| {
+                request.status == waku_protocol::boss_chat::RequestStatus::Cancelled
+                    && (request.coordinator_session == Some(session)
+                        || request.employees.contains(&session))
+            }),
+            "Boss Chat request was cancelled"
+        );
         if self
             .employee(session)
             .is_some_and(|entry| entry.workspace_transition)
@@ -4085,7 +4093,7 @@ impl BossService {
             else {
                 return Ok(());
             };
-            let stale = entry.lifecycle() != EmployeeLifecycle::Queued
+            let stale = entry.cancelled || entry.lifecycle() != EmployeeLifecycle::Queued
                 || entry
                     .ticket
                     .as_ref()

@@ -1,0 +1,1 @@
+- Boss Chat recovers queued requests after a daemon restart and flags turns whose delivery could not be confirmed.
