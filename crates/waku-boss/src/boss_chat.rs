@@ -2,6 +2,7 @@
 
 use anyhow::{Context, ensure};
 use uuid::Uuid;
+use waku_protocol::boss::{BossEmployee, BossState};
 use waku_protocol::boss_chat::{
     Appearance, Event, EventContent, Prompt, Request, RequestStatus, Routing,
 };
@@ -162,6 +163,24 @@ impl BossService {
         })
     }
 
+    pub fn record_chat_outcome(
+        &self,
+        employee_id: Uuid,
+        report_id: Uuid,
+        finished_at: Option<u64>,
+        text: String,
+    ) -> anyhow::Result<()> {
+        self.update(|state| {
+            record_employee_event(
+                state,
+                employee_id,
+                report_id,
+                finished_at.unwrap_or_default().saturating_mul(1000),
+                EventContent::Outcome { text },
+            )
+        })
+    }
+
     pub fn record_chat_event(&self, event: Event) -> anyhow::Result<()> {
         self.record_chat_event_at(event, None)
     }
@@ -219,6 +238,65 @@ impl BossService {
             Ok(())
         })
     }
+}
+
+pub(crate) fn attach_employee(
+    state: &mut BossState,
+    prompt_id: Option<Uuid>,
+    employee: &BossEmployee,
+) {
+    let from_prompt = prompt_id.and_then(|id| {
+        state
+            .chat_prompts
+            .iter()
+            .find_map(|prompt| match prompt.routing {
+                Routing::Routed { request_id } if prompt.id == id => Some(request_id),
+                _ => None,
+            })
+    });
+    let request = state.chat_requests.iter_mut().find(|request| {
+        from_prompt == Some(request.id)
+            || (from_prompt.is_none() && request.employees.contains(&employee.supervisor_id))
+    });
+    if let Some(request) =
+        request.filter(|request| !request.employees.contains(&employee.session_id))
+    {
+        request.employees.push(employee.session_id);
+    }
+}
+
+pub(crate) fn record_employee_event(
+    state: &mut BossState,
+    employee_id: Uuid,
+    event_id: Uuid,
+    created_at: u64,
+    content: EventContent,
+) -> anyhow::Result<()> {
+    let Some(request) = state
+        .chat_requests
+        .iter()
+        .find(|request| request.employees.contains(&employee_id))
+    else {
+        return Ok(());
+    };
+    let outcome_id = state
+        .employees
+        .iter()
+        .chain(state.retired_employees.iter())
+        .find(|employee| employee.session_id == employee_id)
+        .and_then(|employee| employee.assignment.as_ref())
+        .map(|assignment| assignment.outcome_id);
+    let event = Event {
+        id: event_id,
+        created_at,
+        request_id: request.id,
+        parent_id: Some(request.id),
+        project_id: request.project_id,
+        task_id: Some(employee_id),
+        outcome_id,
+        content,
+    };
+    insert_event(state, event, None)
 }
 
 fn insert_event(
