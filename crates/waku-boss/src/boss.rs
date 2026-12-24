@@ -859,7 +859,17 @@ impl BossService {
     }
 
     pub fn add_plan(&self, plan: BossPlan) -> anyhow::Result<()> {
+        self.add_plan_from(plan, None)
+    }
+
+    pub fn add_plan_from(&self, plan: BossPlan, sender: Option<Uuid>) -> anyhow::Result<()> {
         self.update(|state| {
+            if let Some(sender) = sender
+                && let Some(request) = state.chat_requests.iter_mut()
+                    .find(|request| request.coordinator_session == Some(sender))
+            {
+                request.planning_sessions.push(plan.session_id);
+            }
             state.planning.push(plan);
             Ok(())
         })
@@ -13412,6 +13422,50 @@ mod memory_op_tests {
             fs::write(file, "# Reviewed fixture\n").unwrap();
         }
         service.preview_plan(reference).unwrap().0
+    }
+
+    #[test]
+    fn boss_chat_plan_publication_tracks_revisions_without_an_approval_event() {
+        use waku_protocol::boss_chat::{EventContent, Prompt, Routing};
+
+        let request = Uuid::new_v4();
+        let root = std::env::temp_dir().join(format!("boss-plan-chat-{request}"));
+        let service = BossService::open(root.clone()).unwrap();
+        service.register_chat_prompt(Prompt {
+            id: request,
+            text: "Plan offline drafts".into(),
+            submitted_at: 1,
+            project_id: None,
+            reply_to: None,
+            reply_appearance: None,
+            routing: Routing::Pending,
+        }).unwrap();
+        let coordinator = Uuid::new_v4();
+        service.route_chat_prompt(request, Routing::Routed { request_id: request }).unwrap();
+        service.bind_chat_coordinator(request, coordinator, None).unwrap();
+        let plan = test_plan("plans/drafts.md");
+        let session = plan.session_id;
+        let path = service.plan_document_path(&plan.plan_file).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        service.add_plan_from(plan, Some(coordinator)).unwrap();
+        for text in ["First draft", "Revised draft"] {
+            fs::write(&path, text).unwrap();
+            service.handle(Some(session), BossOperation::PublishDeliverable {
+                path: path.to_string_lossy().into_owned(),
+                name: None,
+                reference: false,
+            }).unwrap();
+        }
+        service.set_plan_finalized_at(session, 10).unwrap();
+        let state = service.document();
+        assert_eq!(state.chat_events.len(), 2);
+        for event in &state.chat_events {
+            assert_eq!(event.request_id, request);
+            assert!(matches!(event.content, EventContent::Deliverable { deliverable_id }
+                if state.deliverables.iter().any(|file| file.id == deliverable_id
+                    && file.plan_id == Some(state.planning[0].id))));
+        }
+        let _ = fs::remove_dir_all(root);
     }
 
     fn test_plan(plan_file: &str) -> BossPlan {

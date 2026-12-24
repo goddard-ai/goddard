@@ -1,0 +1,1 @@
+- Scan answers, decisions, and results in Boss Chat, expand quoted questions inline, and open published plans in their planning sessions.

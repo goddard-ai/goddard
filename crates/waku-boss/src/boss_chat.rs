@@ -111,6 +111,7 @@ impl BossService {
                     coordinator_session: None,
                     coordinator_turns: Default::default(),
                     delegated_prompts: Default::default(),
+                    planning_sessions: Vec::new(),
                     unconfirmed_turns: Default::default(),
                     current_employees_from: 0,
                     employees: Vec::new(),
@@ -835,7 +836,11 @@ pub(crate) fn record_employee_event(
     let Some(request) = state
         .chat_requests
         .iter()
-        .find(|request| request.employees.contains(&employee_id))
+        .find(|request| {
+            request.employees.contains(&employee_id)
+                || (matches!(content, EventContent::Deliverable { .. })
+                    && request.planning_sessions.contains(&employee_id))
+        })
     else {
         return Ok(false);
     };

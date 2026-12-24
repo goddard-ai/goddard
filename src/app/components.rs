@@ -287,7 +287,7 @@ pub(super) fn render_message_footer(
                 this.show_message_copied(message_id, cx);
             });
         });
-    let force_visible = force_visible || reply_button.is_some();
+    let (persistent_reply, reply_button) = if align_right { (None, reply_button) } else { (reply_button, None) };
     let mut strip = div()
         .h(px(27.0))
         .min_w_0()
@@ -459,7 +459,7 @@ pub(super) fn render_message_footer(
         .gap(px(1.0))
         .when(!align_right, |element| element.ml(-px(7.0)))
         .when(align_right, |element| element.justify_end());
-    footer.child(strip).into_any_element()
+    footer.children(persistent_reply).child(strip).into_any_element()
 }
 
 /// Everything one transcript message row needs to render itself. Bundled
