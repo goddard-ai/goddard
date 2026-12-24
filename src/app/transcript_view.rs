@@ -2469,6 +2469,9 @@ impl Waku {
             .transcript_display_session()
             .and_then(|session| response_row_turn_id(session, kind));
         let inner = match kind {
+            TranscriptRowKind::BossChatContext(index) => {
+                self.render_boss_chat_context(index, &theme, cx)
+            }
             TranscriptRowKind::BossUnreadDivider(_) => div()
                 .h(px(super::transcript::BOSS_DIVIDER_HEIGHT))
                 .flex()
@@ -5705,13 +5708,25 @@ impl Waku {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        self.boss_reply_button_for(event_id, event_id, content, theme, cx)
+    }
+
+    #[track_caller]
+    fn boss_reply_button_for(
+        &self,
+        event_id: Uuid,
+        appearance_id: Uuid,
+        content: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let key = self.transcript_boss_chat_key()?;
         let appearance = self.boss_ui.states.get(&key)?.chat_appearances
-            .iter().find(|row| row.id == event_id && row.event_id == event_id)?;
+            .iter().find(|row| row.id == appearance_id && row.event_id == event_id)?;
         let target = waku_protocol::boss_chat::ReplyTarget { event_id, appearance_id: appearance.id };
         let excerpt = content.split_whitespace().collect::<Vec<_>>().join(" ");
         let excerpt = crate::model::truncate_chars(&excerpt, 140);
-        let id = format!("boss-reply-{event_id}");
+        let id = format!("boss-reply-{appearance_id}");
         let focus = self.transcript_control_focus(id.clone(), cx);
         Some(div()
             .id(SharedString::from(id))
@@ -5732,6 +5747,44 @@ impl Waku {
             })
             .child(icon("icons/undo.svg", 14.0, theme.text_ghost))
             .into_any_element())
+    }
+
+    #[track_caller]
+    fn render_boss_chat_context(
+        &self,
+        id: Uuid,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use waku_protocol::boss_chat::EventContent;
+        let Some(state) = self.transcript_boss_chat_key().and_then(|key| self.boss_ui.states.get(&key)) else {
+            return div().into_any_element();
+        };
+        let Some(row) = self.boss_ui.chat_reading.appearances.get(&id)
+            .and_then(|&index| state.chat_appearances.get(index))
+            .filter(|row| row.id == id)
+            .or_else(|| state.chat_appearances.iter().find(|row| row.id == id))
+        else {
+            return div().into_any_element();
+        };
+        let text = state.chat_prompts.iter().find(|prompt| prompt.id == row.event_id)
+            .map(|prompt| prompt.text.as_str())
+            .or_else(|| {
+                let event = state.chat_events.iter().find(|event| event.id == row.event_id)?;
+                match &event.content {
+                    EventContent::Answer { text } | EventContent::Outcome { text }
+                    | EventContent::Blocker { text, .. } => Some(text.as_str()),
+                    EventContent::Deliverable { deliverable_id } => state.deliverables.iter()
+                        .find(|item| item.id == *deliverable_id).map(|item| item.name.as_str()),
+                }
+            });
+        let Some(text) = text else { return div().into_any_element(); };
+        let reply = self.boss_reply_button_for(row.event_id, row.id, text, theme, cx);
+        div()
+            .w_full().min_w_0().py(px(4.0)).flex().flex_col()
+            .child(div().text_color(theme.text_secondary).whitespace_normal().child(text.to_owned()))
+            .children(reply)
+            .into_any_element()
     }
 
     #[track_caller]

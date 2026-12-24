@@ -103,3 +103,12 @@ pub struct ReplyTarget {
     pub event_id: Uuid,
     pub appearance_id: Uuid,
 }
+
+/// The first and last conversation appearances at least partly in view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "BossChatViewport")]
+pub struct ChatViewport {
+    pub first: Uuid,
+    pub last: Uuid,
+}

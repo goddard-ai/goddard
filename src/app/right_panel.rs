@@ -8554,6 +8554,7 @@ impl Waku {
             TranscriptRowKind::BossHistory(..)
             | TranscriptRowKind::BossHistoryBoundary(_)
             | TranscriptRowKind::BossChatDeliverable(_)
+            | TranscriptRowKind::BossChatContext(_)
             | TranscriptRowKind::BossUnreadDivider(_)
             | TranscriptRowKind::HistoryBoundary
             | TranscriptRowKind::FutureBoundary

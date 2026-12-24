@@ -3461,6 +3461,9 @@ pub struct BossFile {
     deny_unknown_fields
 )]
 pub enum BossOperation {
+    ChatViewport {
+        viewport: Option<crate::boss_chat::ChatViewport>,
+    },
     /// Duo has its own global conversation; delegation still belongs to Boss.
     Duo {
         action: crate::duo::DuoOperation,

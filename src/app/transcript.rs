@@ -476,6 +476,7 @@ impl Waku {
                 .and_then(|history| history.session.messages.get(index))
                 .map(|message| message.id),
             TranscriptRowKind::BossChatDeliverable(index) => state.chat_events.get(index).map(|event| event.id),
+            TranscriptRowKind::BossChatContext(id) => Some(id),
             _ => None,
         }
     }
@@ -483,8 +484,16 @@ impl Waku {
     pub(super) fn update_boss_chat_reading(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.transcript_boss_chat_key() else {
             self.boss_ui.chat_reading = Default::default();
+            self.send_boss_chat_viewport(None, cx);
             return;
         };
+        if let Some(state) = self.boss_ui.states.get(&key)
+            && (self.boss_ui.chat_reading.revision != Some(state.revision)
+                || self.boss_ui.chat_reading.session != self.transcript_session_id())
+        {
+            self.boss_ui.chat_reading.appearances = state.chat_appearances
+                .iter().enumerate().map(|(index, row)| (row.id, index)).collect();
+        }
         let Some(session) = self.transcript_session() else { return; };
         let Some(state) = self.boss_ui.states.get(&key) else { return; };
         let session_id = session.id;
@@ -498,19 +507,39 @@ impl Waku {
         let wheel = self.transcript_last_wheel_scroll.get();
         let reader = &self.boss_ui.chat_reading;
         let opening = reader.session != Some(session_id);
-        let wheel_top = self.transcript_wheel_top.get()
-            .filter(|(stamp, _)| Some(*stamp) == wheel)
-            .map(|(_, top)| top);
-        let moved = !opening && wheel != reader.wheel && wheel_top.is_some();
+        let wheel_range = self.transcript_wheel_top.get()
+            .filter(|(stamp, _, _)| Some(*stamp) == wheel)
+            .map(|(_, first, last)| first..last);
+        let moved = !opening && wheel != reader.wheel && wheel_range.is_some();
         let top = if logical.item_ix >= list.item_count() {
-            wheel_top.unwrap_or(logical.item_ix)
+            wheel_range.as_ref().map_or(logical.item_ix, |range| range.start)
         } else {
             logical.item_ix
+        };
+        let visible = {
+            let rows = self.transcript_row_kinds.borrow();
+            let range = if logical.item_ix >= list.item_count() {
+                wheel_range.clone().unwrap_or(0..0)
+            } else {
+                let end = (top..list.item_count()).take_while(|&index| {
+                    list.bounds_for_item(index).is_some_and(|bounds| bounds.top() < viewport.bottom())
+                }).last().map_or(top, |index| index + 1);
+                top..end
+            };
+            let mut appearances = range.filter_map(|index| {
+                let id = self.boss_transcript_event_id(session, *rows.get(index)?, state)?;
+                reader.appearances.contains_key(&id).then_some(id)
+            });
+            appearances.next().map(|first| {
+                let last = appearances.next_back().unwrap_or(first);
+                waku_protocol::boss_chat::ChatViewport { first, last }
+            })
         };
         let reading_changed = opening || moved || reader.revision != Some(revision);
         let old_marker = reader.marker;
         if !reading_changed && reader.desired == old_marker {
             self.boss_ui.chat_reading.top = top;
+            self.send_boss_chat_viewport(visible.map(|viewport| (key, viewport)), cx);
             return;
         }
         let rows = self.transcript_row_kinds.borrow();
@@ -571,6 +600,7 @@ impl Waku {
         let previous_rows = (update_marker && old_marker != desired).then(|| rows.clone());
         let anchor = rows.get(logical.item_ix).copied();
         drop(rows);
+        self.send_boss_chat_viewport(visible.map(|viewport| (key, viewport)), cx);
         self.boss_ui.chat_reading.session = Some(session_id);
         self.boss_ui.chat_reading.revision = Some(revision);
         self.boss_ui.chat_reading.top = top;
@@ -615,24 +645,41 @@ impl Waku {
         session: &AgentSession,
         state: &waku_protocol::boss::BossState,
     ) {
-        if !state.chat_prompts.iter().any(|prompt| prompt.reply_appearance.is_some()) {
-            return;
-        }
-        let row_id = |row: TranscriptRowKind| match row {
-            TranscriptRowKind::Message(index) => session.messages.get(index).map(|message| message.id),
-            TranscriptRowKind::BossHistory(id, BossHistoryRow::Message(index)) => self
-                .boss_history_session(id)
-                .and_then(|history| history.session.messages.get(index))
-                .map(|message| message.id),
-            TranscriptRowKind::BossChatDeliverable(index) => state.chat_events.get(index).map(|event| event.id),
-            _ => None,
-        };
-        let positions: HashMap<_, _> = rows.iter().copied().enumerate()
+        use waku_protocol::boss_chat::EventContent;
+        let row_id = |row| self.boss_transcript_event_id(session, row, state);
+        let mut positions: HashMap<_, _> = rows.iter().copied().enumerate()
             .filter_map(|(index, row)| Some((row_id(row)?, index)))
             .collect();
-        let parents: HashMap<_, _> = state.chat_prompts.iter().filter_map(|prompt| {
+        for appearance in &state.chat_appearances {
+            if appearance.repeated_context
+                && positions.contains_key(&appearance.group_id)
+                && appearance.priority_after.is_some_and(|anchor| positions.contains_key(&anchor))
+            {
+                positions.insert(appearance.id, rows.len());
+                rows.push(TranscriptRowKind::BossChatContext(appearance.id));
+            }
+        }
+        let mut parents: HashMap<_, _> = state.chat_prompts.iter().filter_map(|prompt| {
             Some((prompt.id, prompt.reply_appearance?))
         }).collect();
+        let replies: HashSet<_> = parents.keys().copied().collect();
+        let mut answers = HashSet::new();
+        for event in &state.chat_events {
+            if matches!(event.content, EventContent::Answer { .. })
+                && let Some(parent) = event.parent_id
+            {
+                parents.insert(event.id, parent);
+                answers.insert(event.id);
+            }
+        }
+        for row in &state.chat_appearances {
+            if let Some(anchor) = row.priority_after
+                && !replies.contains(&row.id)
+                && (!answers.contains(&row.id) || row.group_id == row.id)
+            {
+                parents.insert(row.id, anchor);
+            }
+        }
         let mut children = HashMap::<Uuid, Vec<TranscriptRowKind>>::new();
         let mut moved = HashSet::new();
         for appearance in &state.chat_appearances {
@@ -1368,6 +1415,34 @@ impl Waku {
         // The fold is cached; the list-state reconciliation below is not. It
         // has to run every time because `active_transcript_rows` can switch
         // lists under an unchanged transcript.
+        if self.transcript_boss_chat_key().is_some() {
+            let fingerprint = self.scan_transcript_rows_fingerprint();
+            if self.transcript_row_kinds_fingerprint.get() != Some(fingerprint) {
+                let previous = self.transcript_row_kinds.borrow().clone();
+                let list = self.active_transcript_rows();
+                let old = list.logical_scroll_top();
+                let anchor = previous.get(old.item_ix).copied();
+                let count = self.refresh_transcript_row_kinds();
+                if list.item_count() == previous.len() {
+                    let next = self.transcript_row_kinds.borrow();
+                    if let Some((range, inserted)) = transcript_row_splice(&previous, &next) {
+                        self.splice_transcript_rows(Some((range, inserted)));
+                        if self.transcript_is_scrolled.get()
+                            && let Some(anchor) = anchor
+                            && let Some(index) = next.iter().position(|row| *row == anchor)
+                        {
+                            self.active_transcript_rows().scroll_to(ListOffset {
+                                item_ix: index,
+                                offset_in_item: old.offset_in_item,
+                            });
+                        }
+                    }
+                } else if list.item_count() != count {
+                    self.reset_transcript_rows(count);
+                }
+                return;
+            }
+        }
         let count = self.refresh_transcript_row_kinds();
 
         let transcript_rows = self.active_transcript_rows();
@@ -1484,6 +1559,7 @@ pub(super) enum TranscriptRowKind {
     BossHistory(Uuid, BossHistoryRow),
     BossHistoryBoundary(Uuid),
     BossChatDeliverable(usize),
+    BossChatContext(Uuid),
     BossUnreadDivider(Uuid),
     /// The top edge of a bounded transcript window: older entries exist on
     /// the daemon but have not been paged in. Renders as a quiet load row;
@@ -1648,6 +1724,7 @@ impl BossHistoryRow {
             TranscriptRowKind::BossHistory(..)
             | TranscriptRowKind::BossHistoryBoundary(_)
             | TranscriptRowKind::BossChatDeliverable(_)
+            | TranscriptRowKind::BossChatContext(_)
             | TranscriptRowKind::BossUnreadDivider(_)
             | TranscriptRowKind::HistoryBoundary
             | TranscriptRowKind::FutureBoundary
@@ -2967,6 +3044,7 @@ fn response_footer_message_index_from_rows(
         | TranscriptRowKind::BossHistory(..)
         | TranscriptRowKind::BossHistoryBoundary(_)
         | TranscriptRowKind::BossChatDeliverable(_)
+        | TranscriptRowKind::BossChatContext(_)
         | TranscriptRowKind::BossUnreadDivider(_)
         | TranscriptRowKind::HistoryBoundary
         | TranscriptRowKind::FutureBoundary
@@ -2991,6 +3069,7 @@ fn response_footer_message_index_from_rows(
             | TranscriptRowKind::BossHistory(..)
             | TranscriptRowKind::BossHistoryBoundary(_)
             | TranscriptRowKind::BossChatDeliverable(_)
+            | TranscriptRowKind::BossChatContext(_)
             | TranscriptRowKind::BossUnreadDivider(_)
             | TranscriptRowKind::HistoryBoundary
             | TranscriptRowKind::FutureBoundary
@@ -3024,6 +3103,7 @@ fn turn_answer_start(session: &AgentSession, turn_rows: &[TranscriptRowKind]) ->
         | TranscriptRowKind::BossHistory(..)
         | TranscriptRowKind::BossHistoryBoundary(_)
         | TranscriptRowKind::BossChatDeliverable(_)
+        | TranscriptRowKind::BossChatContext(_)
         | TranscriptRowKind::BossUnreadDivider(_)
         | TranscriptRowKind::HistoryBoundary
         | TranscriptRowKind::FutureBoundary
@@ -3100,6 +3180,7 @@ pub(super) fn row_turn_id(session: &AgentSession, row: TranscriptRowKind) -> Opt
         | TranscriptRowKind::BossHistory(..)
         | TranscriptRowKind::BossHistoryBoundary(_)
         | TranscriptRowKind::BossChatDeliverable(_)
+        | TranscriptRowKind::BossChatContext(_)
         | TranscriptRowKind::BossUnreadDivider(_)
         | TranscriptRowKind::HistoryBoundary
         | TranscriptRowKind::FutureBoundary
@@ -3125,6 +3206,7 @@ pub(super) fn response_row_turn_id(session: &AgentSession, row: TranscriptRowKin
         | TranscriptRowKind::BossHistory(..)
         | TranscriptRowKind::BossHistoryBoundary(_)
         | TranscriptRowKind::BossChatDeliverable(_)
+        | TranscriptRowKind::BossChatContext(_)
         | TranscriptRowKind::BossUnreadDivider(_)
         | TranscriptRowKind::HistoryBoundary
         | TranscriptRowKind::FutureBoundary

@@ -369,6 +369,7 @@ impl WakuBackend {
             self.drive_chains();
         }
         match operation {
+            operation @ BossOperation::ChatViewport { .. } => self.boss.handle(caller, operation),
             BossOperation::Duo { action } => self.handle_duo_operation(caller, action, events),
             BossOperation::ResourceStatus | BossOperation::ClearResourceLock { .. } => {
                 use waku_protocol::resources::ResourceOperation;

@@ -441,6 +441,7 @@ pub struct BossService {
     root: PathBuf,
     active: std::sync::atomic::AtomicBool,
     state: Mutex<BossState>,
+    pub(crate) chat_viewport: Mutex<Option<waku_protocol::boss_chat::ChatViewport>>,
     storage: state_storage::StateStorage,
     notifier: Mutex<Option<crate::TaskNotifier>>,
     operation_lock: Mutex<()>,
@@ -480,6 +481,7 @@ impl BossService {
             active: std::sync::atomic::AtomicBool::new(false),
             state: Mutex::new(disabled_state()),
             storage,
+            chat_viewport: Mutex::new(None),
             notifier: Mutex::new(None),
             operation_lock: Mutex::new(()),
             finish_employee: Mutex::new(None),
@@ -610,6 +612,7 @@ impl BossService {
             ),
             state: Mutex::new(state),
             storage,
+            chat_viewport: Mutex::new(None),
             notifier: Mutex::new(None),
             operation_lock: Mutex::new(()),
             finish_employee: Mutex::new(None),
@@ -3161,6 +3164,7 @@ impl BossService {
         if message.chars().count() > MAX_BLOCKER_CHARS {
             bail!("a blocker report exceeds {MAX_BLOCKER_CHARS} characters");
         }
+        let viewport = *self.chat_viewport.lock();
         let mut flagged = None;
         let mut chat_event = None;
         self.update(|state| {
@@ -3190,6 +3194,7 @@ impl BossService {
                         id,
                         waku_protocol::model::unix_time_millis(),
                         content,
+                        viewport,
                     )? {
                         chat_event = Some(id);
                     }
@@ -4724,6 +4729,11 @@ impl BossService {
         operation: BossOperation,
     ) -> anyhow::Result<BossResult> {
         match operation {
+            BossOperation::ChatViewport { viewport } => {
+                anyhow::ensure!(caller.is_none(), "only a human client can set the Boss Chat viewport");
+                *self.chat_viewport.lock() = viewport;
+                Ok(BossResult::Saved)
+            }
             BossOperation::Duo { .. }
             | BossOperation::ResourceStatus
             | BossOperation::ClearResourceLock { .. }
@@ -5303,6 +5313,7 @@ impl BossService {
                             Uuid::now_v7(),
                             now.saturating_mul(1000),
                             waku_protocol::boss_chat::EventContent::Deliverable { deliverable_id: id },
+                            None,
                         )?;
                     }
                     Ok(())
