@@ -1,0 +1,1 @@
+- Boss Chat can respond to your request when Jev is unavailable or returns an unusable routing decision.

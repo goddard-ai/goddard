@@ -190,7 +190,7 @@ impl WakuBackend {
             let state = self.boss.document();
             let candidates = routing_candidates(&state, prompt, &self.routing_project_names());
             briefing.push_str(&format!(
-                "Boss Chat related work (possible references only): {candidates}\n\nAnswer directly if possible. If the target matters and is unclear, ask a specific question in chat. Do not cancel, change, or send instructions to existing work based on an inferred target.\n\n",
+                "Routing may be uncertain. Boss Chat related work (possible references only): {candidates}\n\nAnswer directly or investigate when possible. If the target matters and is unclear, ask a specific question in chat. Do not cancel, change, or send instructions to existing work based on an inferred target.\n\n",
                 candidates = json!(candidates),
             ));
         }
@@ -592,7 +592,7 @@ impl WakuBackend {
         // an action to an existing request. Persist it through the usual receipt.
         let decision = if deliver
             && prompt.reply_to.is_none()
-            && matches!(decision, Routing::Clarify { .. })
+            && matches!(decision, Routing::Clarify { .. } | Routing::Retry { .. })
         {
             Routing::Classified {
                 request_id: prompt.id,
@@ -993,21 +993,20 @@ fn read_route(evaluation: &Evaluation, routes: &BTreeMap<String, (Uuid, Intent)>
     else {
         return retry();
     };
-    if choice == "clarify" {
-        return clarify();
-    }
-    let Some((&(request_id, intent), &winner)) = routes.get(choice).zip(probabilities.get(choice))
-    else {
-        return retry();
-    };
-    if !winner.is_finite()
-        || !(0.0..=1.0).contains(&winner)
-        || probabilities
-            .values()
-            .any(|probability| !(0.0..=1.0).contains(probability))
+    if !probabilities.contains_key(choice)
+        || probabilities.iter().any(|(label, probability)| {
+            (label != "clarify" && !routes.contains_key(label))
+                || !(0.0..=1.0).contains(probability)
+        })
     {
         return retry();
     }
+    if choice == "clarify" {
+        return clarify();
+    }
+    let Some(&(request_id, intent)) = routes.get(choice) else {
+        return retry();
+    };
     // Both standalone intents admit the same independent coordinator.
     // Judge independence using their combined evidence, then retain Jev's
     // chosen intent. Related actions such as cancelling and checking status
@@ -1055,8 +1054,12 @@ mod tests {
     }
 
     #[test]
-    fn boss_chat_jev_keeps_unavailable_prompt_and_routes_explicit_reply() {
-        use super::super::{DaemonSettingsStore, EventSink, tests::surface_test_backend};
+    fn boss_chat_jev_outage_delivers_once_and_routes_explicit_replies() {
+        use super::super::{
+            DaemonSettingsStore, EventSink,
+            tests::{CaptureDriver, runtime_generation_entry, surface_test_backend},
+        };
+        use std::sync::Arc;
         use waku_protocol::boss::{BossOperation, BossResult};
 
         let root = std::env::temp_dir().join(format!("boss-chat-jev-{}", Uuid::new_v4()));
@@ -1087,11 +1090,49 @@ mod tests {
             reply_appearance: None,
             routing: Routing::Pending,
         };
+        let earlier = Prompt {
+            id: Uuid::new_v4(),
+            text: "Update the release guide".into(),
+            ..prompt.clone()
+        };
+        backend.boss.register_chat_prompt(earlier.clone()).unwrap();
+        backend.boss.record_chat_event(waku_protocol::boss_chat::Event {
+            id: Uuid::new_v4(),
+            request_id: earlier.id,
+            parent_id: Some(earlier.id),
+            created_at: 1,
+            project_id: None,
+            task_id: None,
+            outcome_id: None,
+            content: EventContent::Answer { text: "Draft ready for review".into() },
+        }).unwrap();
+        let coordinator = {
+            backend.boss.register_chat_prompt(prompt.clone()).unwrap();
+            backend.chat_request_coordinator(id, source).unwrap()
+        };
+        let capture = Arc::new(CaptureDriver::default());
+        let runtime_id = Uuid::new_v4();
+        let mut runtime = runtime_generation_entry(runtime_id, capture.clone(), &root);
+        runtime.driver = backend.boss_driver_boundary(coordinator, runtime_id, runtime.driver);
+        backend.sessions.lock().insert(coordinator, runtime);
+        let attachment = prompt_attachment(&root);
         for _ in 0..2 {
-            assert!(matches!(
-                backend.submit_chat_prompt(prompt.clone(), None, Vec::new(), &EventSink::detached()).unwrap(),
-                Routing::Retry { .. }
-            ));
+            assert_eq!(
+                backend.submit_chat_prompt(
+                    prompt.clone(), None, vec![attachment.clone()], &EventSink::detached(),
+                ).unwrap(),
+                Routing::Classified { request_id: id, intent: Intent::Question },
+            );
+        }
+        assert_eq!(capture.prompt_attachments.lock().as_slice(), &[attachment]);
+        {
+            let delivered = capture.prompts.lock();
+            assert_eq!(delivered.len(), 1);
+            assert!(delivered[0].contains("ask a specific question in chat"));
+            assert!(delivered[0].contains("Do not cancel"));
+            assert!(delivered[0].contains("Update the release guide"));
+            assert!(delivered[0].contains("Draft ready for review"));
+            assert!(delivered[0].ends_with(&prompt.text));
         }
         assert!(matches!(
             send(Prompt {
@@ -1120,11 +1161,11 @@ mod tests {
             } if request_id == id
         ));
         let state = backend.boss.document();
-        assert_eq!(state.chat_requests.len(), 1);
-        assert_eq!(state.chat_prompts.len(), 3);
+        assert_eq!(state.chat_requests.len(), 2);
+        assert_eq!(state.chat_prompts.len(), 4);
         assert!(matches!(
-            state.chat_prompts[0].routing,
-            Routing::Retry { .. }
+            state.chat_prompts.iter().find(|saved| saved.id == id).unwrap().routing,
+            Routing::Classified { intent: Intent::Question, .. }
         ));
         {
             let mut tasks = backend.task_state.lock();
@@ -1775,6 +1816,15 @@ mod tests {
         ));
         assert!(matches!(
             read_route(&evaluate("r9_cancel", 0.98, 0.02), &routes),
+            Routing::Retry { .. }
+        ));
+        let mut malformed = evaluate("r0_cancel", 0.98, 0.02);
+        if let Some(EvalAnswer::Choice { probabilities, .. }) = malformed.answers.get_mut("route") {
+            probabilities.insert("unoffered_target".into(), 0.01);
+        }
+        assert!(matches!(read_route(&malformed, &routes), Routing::Retry { .. }));
+        assert!(matches!(
+            read_route(&evaluate("clarify", 0.02, f64::NAN), &routes),
             Routing::Retry { .. }
         ));
         assert!(matches!(
