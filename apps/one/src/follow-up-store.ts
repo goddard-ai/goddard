@@ -799,8 +799,18 @@ export function createFollowUpStore(
           !sessionAcceptsImmediateSteer(latest.session)
         ) throw new Error('The original turn changed. The follow-up remains queued.')
         const unsubscribe = current.subscribe(taskId, attached.runtimeId, ({ event }) => {
+          if (request !== generation || !temporarySteers.has(id)) return
+          if (event.kind === 'processExited') {
+            temporarySteers.get(id)?.()
+            temporarySteers.delete(id)
+            temporaryUncertain.add(id)
+            delete state$.steering[id]
+            steeringTasks.delete(id)
+            state$.errors[taskId] = uncertainMessage
+            void refresh(taskId)
+            return
+          }
           if (
-            request !== generation || !temporarySteers.has(id) ||
             (event.kind !== 'steerAccepted' && event.kind !== 'steerRejected') ||
             (event.payload as { submissionId?: string } | null)?.submissionId !== id
           ) return

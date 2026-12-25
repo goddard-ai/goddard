@@ -176,7 +176,7 @@ test('reconnecting during a temporary delivery does not send it a second time', 
   store.setClient(null)
 })
 
-test.each(['steerAccepted', 'steerRejected'] as const)(
+test.each(['steerAccepted', 'steerRejected', 'processExited'] as const)(
   'a temporary steer waits for %s before releasing the queued message',
   async (kind) => {
     let task = {
@@ -220,6 +220,12 @@ test.each(['steerAccepted', 'steerRejected'] as const)(
     expect(commands.filter((item) => item.type === 'promptWithConfiguration')).toHaveLength(
       kind === 'steerRejected' ? 1 : 0,
     )
+    if (kind === 'processExited') {
+      expect(store.errors[task.id]).toContain('may have been sent')
+      expect(store.steering[id]).toBeUndefined()
+      expect(store.queues[task.id]?.map((item) => item.id)).toEqual([id])
+      await store.remove(task.id, id)
+    }
     expect(store.queues[task.id]).toEqual([])
     store.setClient(null)
   },
