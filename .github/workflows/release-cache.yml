@@ -36,6 +36,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     env:
+      RUST_TOOLCHAIN: ${{ matrix.runner == 'macos-latest' && '1.98.1' || '1.96.0' }}
       CARGO_TERM_COLOR: always
       CL: ${{ startsWith(matrix.runner, 'windows-') && format('/FI"{0}/scripts/msvc-espeak-compat.h"', github.workspace) || '' }}
       RUSTC_WRAPPER: sccache
@@ -54,8 +55,8 @@ jobs:
 
       - name: Install Rust
         run: |
-          rustup toolchain install 1.96.0 --profile minimal
-          rustup default 1.96.0
+          rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal
+          rustup default ${{ env.RUST_TOOLCHAIN }}
 
       - name: Add Windows target
         if: runner.os == 'Windows'
@@ -88,9 +89,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ matrix.runner }}-rust-1.96.0-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ matrix.runner }}-rust-${{ env.RUST_TOOLCHAIN }}-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ matrix.runner }}-rust-1.96.0-cargo-
+            ${{ matrix.runner }}-rust-${{ env.RUST_TOOLCHAIN }}-cargo-
 
       - name: Build Linux release binaries
         if: runner.os == 'Linux'

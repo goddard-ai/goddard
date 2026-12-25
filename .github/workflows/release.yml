@@ -363,6 +363,9 @@ jobs:
     if: inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'macos'
     runs-on: macos-latest
     timeout-minutes: 90
+    env:
+      # GPUI's macOS backend uses Option::map_or_default (stable since Rust 1.98).
+      RUST_TOOLCHAIN: "1.98.1"
     steps:
       - uses: actions/checkout@v6
         with:
@@ -370,8 +373,8 @@ jobs:
 
       - name: Install Rust
         run: |
-          rustup toolchain install 1.96.0 --profile minimal
-          rustup default 1.96.0
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
 
       - uses: oven-sh/setup-bun@v2
 
@@ -387,9 +390,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: macos-latest-rust-1.96.0-cargo-${{ hashFiles('Cargo.lock') }}
+          key: macos-latest-rust-${{ env.RUST_TOOLCHAIN }}-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            macos-latest-rust-1.96.0-cargo-
+            macos-latest-rust-${{ env.RUST_TOOLCHAIN }}-cargo-
 
       - name: Import Apple Developer Certificate
         env:
