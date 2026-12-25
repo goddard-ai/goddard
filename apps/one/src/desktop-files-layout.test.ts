@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { filesWidthLimit, readDesktopPanelWidth, writeDesktopPanelWidth } from './desktop-files-layout'
+import { filesWidthLimit, readDesktopPanelWidth, reviewPanelWidth, writeDesktopPanelWidth } from './desktop-files-layout'
 
 test('the Files panel migrates the right-panel width independently per preview scope', () => {
   const values = new Map<string, string>()
@@ -36,4 +36,12 @@ test('Git imports its own legacy width or the shared width from pre-split state'
   writeDesktopPanelWidth(storage, 'scope', 'git', 420)
   expect(readDesktopPanelWidth(storage, 'scope', 'git', legacy)).toBe(420)
   expect(readDesktopPanelWidth(storage, 'scope', 'files', legacy)).toBe(612)
+})
+
+test('review starts wide and honors a narrower user resize within the available space', () => {
+  expect(reviewPanelWidth(null, false, 1000)).toBe(820)
+  expect(reviewPanelWidth(900, false, 1000)).toBe(900)
+  expect(reviewPanelWidth(400, false, 600)).toBe(600)
+  expect(reviewPanelWidth(440, true, 600)).toBe(440)
+  expect(reviewPanelWidth(700, true, 500)).toBe(500)
 })

@@ -706,7 +706,7 @@ function ReadyGitPanel({
 
   if (reviewOpen)
     return (
-      <aside aria-label="Git" className={styles.reviewPanel}>
+      <DesktopSidePanel surface="review" aria-label="Git" className={styles.reviewPanel}>
         <WorkspaceReview
           key={JSON.stringify([treeOwner, task.id, cwd, !!task.incognito])}
           tree={workspaceTreeState(treeOwner, task.id, cwd)}
@@ -722,7 +722,7 @@ function ReadyGitPanel({
           revision={revision}
           onClose={() => setReviewOpen(null)}
         />
-      </aside>
+      </DesktopSidePanel>
     )
 
   if (fileTarget)

@@ -11,6 +11,12 @@ export function filesWidthLimit(viewport: number, sidebarWidth: number) {
     : FILES_MAX_WIDTH
 }
 
+/** The desktop opens a fresh review wide enough for its tree and diff. */
+export function reviewPanelWidth(width: number | null, resized: boolean, maximum: number) {
+  const requested = resized && width !== null ? width : Math.max(820, width ?? 0)
+  return Math.min(maximum, requested)
+}
+
 export function readDesktopPanelWidth(storage: StorageAccess, scope: string, panel: 'files' | 'git', legacy?: () => unknown) {
   try {
     const saved = storage.getItem(key(scope, panel))

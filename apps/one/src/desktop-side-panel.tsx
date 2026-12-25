@@ -1,6 +1,6 @@
-import { createContext, useContext } from 'react'
+import { createContext, useContext, useState } from 'react'
 import type { JSX } from 'one/jsx-runtime'
-import { FILES_MIN_WIDTH } from './desktop-files-layout'
+import { FILES_MIN_WIDTH, reviewPanelWidth } from './desktop-files-layout'
 import { TreeResize } from './tree-resize'
 import styles from './desktop-side-panel.style'
 
@@ -14,21 +14,32 @@ export const DesktopSidePanelLayout = createContext<{
 
 export function DesktopSidePanel({
   children, className, style, surface = 'files', ...props
-}: JSX.IntrinsicElements['aside'] & { surface?: 'files' | 'git' }) {
+}: JSX.IntrinsicElements['aside'] & { surface?: 'files' | 'git' | 'review' }) {
   const layout = useContext(DesktopSidePanelLayout)
+  const [resizedReview, setResizedReview] = useState(false)
   if (!layout) return <aside className={className} style={style} {...props}>{children}</aside>
-  const width = Math.min(layout.maximum, (surface === 'git' ? layout.gitWidth : layout.width) ?? 320)
+  const width = surface === 'review'
+    ? reviewPanelWidth(layout.width, resizedReview, layout.maximum)
+    : Math.min(layout.maximum, (surface === 'git' ? layout.gitWidth : layout.width) ?? 320)
+  const label = surface === 'review' ? 'Resize review panel'
+    : surface === 'git' ? 'Resize Git panel' : 'Resize Files panel'
   return (
     <div className={styles.frame} style={{ width }}>
-      <aside className={`${className ?? ''} ${styles.content}`} style={{ ...style, width: '100%' }} {...props}>
+      <aside className={`${className ?? ''} ${styles.content}`} style={{ ...style, width: '100%', maxWidth: 'none' }} {...props}>
         {children}
       </aside>
       <TreeResize
-        label={surface === 'git' ? 'Resize Git panel' : 'Resize Files panel'}
+        label={label}
         minimum={FILES_MIN_WIDTH}
         maximum={layout.maximum}
         displayedWidth={width}
-        setWidth={surface === 'git' ? layout.setGitWidth : layout.setWidth}
+        setWidth={(width) => {
+          if (surface === 'git') layout.setGitWidth(width)
+          else {
+            if (surface === 'review') setResizedReview(true)
+            layout.setWidth(width)
+          }
+        }}
       />
     </div>
   )
