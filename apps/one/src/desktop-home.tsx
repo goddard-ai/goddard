@@ -3049,18 +3049,19 @@ function DesktopWorkspace() {
     }
   }
 
-  function createTerminal(cwd: string, owner?: string, dock = false) {
+  function createTerminal(cwd: string, owner?: string, dock = false, launchDirectory = cwd) {
     setStandaloneDock(null)
     terminalHomeGeneration.current++
     const terminal = {
       id: crypto.randomUUID(),
       cwd,
+      launchDirectory,
       owner,
       title: 'Terminal',
       openedAt: Date.now(),
       error: null,
       exited: false,
-      shell: { workingDirectory: cwd, running: false, lastExit: null },
+      shell: { workingDirectory: launchDirectory, running: false, lastExit: null },
     }
     setTerminals((current) => [...current, terminal])
     setTerminalsExpanded(true)
@@ -3073,6 +3074,13 @@ function DesktopWorkspace() {
       setSelectedTerminalId(null)
       setStandaloneDock(terminal.id)
     } else setSelectedTerminalId(terminal.id)
+  }
+
+  function createTaskTerminalTab(terminal: (typeof terminals)[number]) {
+    if (!terminal.owner || terminal.detached || !terminalIsVisible(terminal) || terminalToClose ||
+      !connectedClient?.connected) return
+    createTerminal(terminal.cwd, terminal.owner, false, terminal.shell.workingDirectory || terminal.cwd)
+    setTerminalFocusRequest((current) => current + 1)
   }
 
   function selectTerminal(terminal: (typeof terminals)[number]) {
@@ -4229,7 +4237,7 @@ function DesktopWorkspace() {
                     <button
                       type="button"
                       aria-label="New task terminal"
-                      onClick={() => createTerminal(terminal.cwd, terminal.owner)}
+                      onClick={() => createTaskTerminalTab(terminal)}
                     >
                       <svg
                         width="14"
@@ -4390,6 +4398,8 @@ function DesktopWorkspace() {
                     if (shortcut === 'close') requestCloseTerminal(terminal.id)
                     else if (shortcut === 'new' && selectedTerminalId && !zoomed)
                       createTerminal(terminal.shell.workingDirectory || terminal.cwd, undefined, true)
+                    else if (shortcut === 'new' && !selectedTerminalId && !standaloneDock && terminal.owner)
+                      createTaskTerminalTab(terminal)
                     else if (shortcut === 'split' || shortcut === 'new') splitTerminal(terminal, false)
                     else if (shortcut === 'maximize') toggleTerminalMaximize(terminal)
                     else if (shortcut === 'palette') {
