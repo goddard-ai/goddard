@@ -4927,9 +4927,7 @@ impl Waku {
             && self
                 .transcript_display_session()
                 .is_some_and(|session| session.id == session_id);
-        let allowed = |activity: &ActivityItem| {
-            !boss_chat || !super::boss_history::boss_chat_hides_activity(activity)
-        };
+        let allowed = |activity: &ActivityItem| transcript_activity_allowed(activity, boss_chat);
         let standalone = activities
             .iter()
             .filter(|activity| allowed(activity))

@@ -1,1 +1,1 @@
-- Boss Chat now keeps employee cards, handoff notices, and employee status announcements out of the conversation. Find pending handoffs in work details.
+- Boss Chat hides employee cards, handoff notices, and employee status announcements. Find pending handoffs in work details. Tools grouped with hidden notices still follow your visibility settings and fold into the work summary in current and archived conversations.

@@ -1,16 +1,9 @@
 //! Read-only, demand-loaded predecessors of the live Boss chat.
-use super::transcript::{
-    activity_visible, archived_response_footers, folded_transcript_rows_with_visibility,
-};
+use super::transcript::{archived_response_footers, fold_transcript_rows};
 use super::*;
 use crate::ui::ActivationExt;
 use waku_client::DaemonKey;
 use waku_client::persistence::ToolCallVisibility;
-
-pub(super) fn boss_chat_hides_activity(activity: &ActivityItem) -> bool {
-    crate::model::is_context_compaction(activity)
-        || activity.tool_name.as_deref() == Some(crate::model::BOSS_SUMMON_TOOL_NAME)
-}
 
 // Apply the same visibility rules before indexing live and archived conversations.
 // Employee reports still drive coordination and remain in the session.
@@ -20,22 +13,13 @@ fn boss_chat_rows(
     pending: Option<Uuid>,
     visibility: ToolCallVisibility,
 ) -> Vec<TranscriptRowKind> {
-    let mut rows = folded_transcript_rows_with_visibility(session, expanded, pending, visibility);
-    let active = session.active_turn_id();
+    let mut rows = fold_transcript_rows(session, expanded, pending, visibility, true);
     rows.retain(|row| match *row {
         TranscriptRowKind::BossTrigger(_) => false,
         TranscriptRowKind::Message(index) => !matches!(
             session.messages[index].notice,
             Some(crate::model::TranscriptNotice::BossNeedsHandoff { .. })
         ),
-        TranscriptRowKind::TurnBlock(index) => {
-            let block = &session.transcript_blocks[index];
-            let running = active.is_some() && active == block.turn_id;
-            block.activities.iter().any(|activity| {
-                !boss_chat_hides_activity(activity)
-                    && activity_visible(activity, visibility, running)
-            })
-        }
         _ => true,
     });
     rows
@@ -707,7 +691,7 @@ mod tests {
     #[test]
     fn boss_chat_keeps_decisions_and_tools_without_employee_notices() {
         use crate::model::{ReportTriggerBoundary, ReportTriggerKind, TranscriptNotice};
-        use TranscriptRowKind::{Message, TurnBlock};
+        use TranscriptRowKind::{Message, TurnBlock, TurnFold};
         let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
         session.boss_managed = true;
         session.status = SessionStatus::Idle;
@@ -729,6 +713,7 @@ mod tests {
             true,
             Some(trigger),
         ));
+        let turn_id = session.active_turn_id().unwrap();
         let summon = ActivityItem::new(None, ActivityKind::Tool, "Summoned", None, true)
             .with_tool_name(Some(crate::model::BOSS_SUMMON_TOOL_NAME));
         push_transcript_activity(&mut session, summon, false);
@@ -762,28 +747,63 @@ mod tests {
             *BossHistorySession::new(session.clone()).rows(&expanded, ToolCallVisibility::ShowAll),
             vec![Message(2), Message(3)]
         );
-        session.transcript_blocks[0]
-            .activities
-            .push(ActivityItem::new(
-                None,
-                ActivityKind::Tool,
-                "Check preview",
-                None,
-                true,
-            ));
-        assert_eq!(
-            history.transcript_rows(&session, &expanded, None, false),
-            vec![TurnBlock(0), Message(2), Message(3)]
-        );
-        let archived = BossHistorySession::new(session);
-        assert_eq!(
-            *archived.rows(&expanded, ToolCallVisibility::ShowAll),
-            vec![TurnBlock(0), Message(2), Message(3)]
-        );
-        assert_eq!(
-            *archived.rows(&expanded, ToolCallVisibility::HideSuccessful),
-            vec![Message(2), Message(3)]
-        );
+        let mut tools_only = session.clone();
+        tools_only.transcript_blocks[0].activities = vec![ActivityItem::new(
+            None,
+            ActivityKind::Tool,
+            "Check preview",
+            None,
+            true,
+        )];
+        let mut compaction =
+            ActivityItem::new(None, ActivityKind::Tool, "Compaction failed", None, true);
+        compaction.title_i18n = Some(waku_client::WireTranslation::new(
+            "activity.compaction_failed",
+            [],
+        ));
+        compaction.failed = true;
+
+        for notice in [
+            session.transcript_blocks[0].activities[0].clone(),
+            compaction,
+        ] {
+            let mut mixed = tools_only.clone();
+            mixed.transcript_blocks[0].activities.insert(0, notice);
+            let archived = BossHistorySession::new(mixed.clone());
+            let expanded = HashSet::from([turn_id]);
+            for (expanded, visibility, expected) in [
+                (
+                    &HashSet::new(),
+                    ToolCallVisibility::ShowAll,
+                    vec![TurnFold(turn_id, 0), Message(2), Message(3)],
+                ),
+                (
+                    &expanded,
+                    ToolCallVisibility::ShowAll,
+                    vec![TurnFold(turn_id, 0), TurnBlock(0), Message(2), Message(3)],
+                ),
+                (
+                    &expanded,
+                    ToolCallVisibility::HideSuccessful,
+                    vec![Message(2), Message(3)],
+                ),
+            ] {
+                let tools_only_rows = history.transcript_rows_with_visibility(
+                    &tools_only,
+                    expanded,
+                    None,
+                    false,
+                    visibility,
+                );
+                assert_eq!(tools_only_rows, expected);
+                assert_eq!(
+                    history
+                        .transcript_rows_with_visibility(&mixed, expanded, None, false, visibility),
+                    tools_only_rows,
+                );
+                assert_eq!(*archived.rows(expanded, visibility), tools_only_rows);
+            }
+        }
     }
 
     #[test]

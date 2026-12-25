@@ -384,9 +384,10 @@ impl Waku {
                                     session,
                                     &self.expanded_turns,
                                     self.blocked_checkpoint_turn(session.id),
-                                ) ^ transcript_activity_visibility_fingerprint(
+                                ) ^ transcript_activity_fingerprint(
                                     session,
                                     self.transcript_tool_call_visibility(),
+                                    self.boss_chat_key_for(session).is_some(),
                                 )
                             }),
                         revision,
@@ -2914,6 +2915,14 @@ pub(super) fn transcript_activity_visibility_fingerprint(
     session: &AgentSession,
     visibility: ToolCallVisibility,
 ) -> u64 {
+    transcript_activity_fingerprint(session, visibility, false)
+}
+
+fn transcript_activity_fingerprint(
+    session: &AgentSession,
+    visibility: ToolCallVisibility,
+    boss_chat: bool,
+) -> u64 {
     let active = session.active_turn_id();
     session
         .transcript_blocks
@@ -2923,14 +2932,23 @@ pub(super) fn transcript_activity_visibility_fingerprint(
             let mut visible = false;
             let mut standalone = false;
             let mut failures = 0;
+            let mut live_standalone = false;
             for item in &block.activities {
+                if !transcript_activity_allowed(item, boss_chat) {
+                    // The live lane still uses the unfiltered block to anchor its row.
+                    live_standalone |= running;
+                    continue;
+                }
                 visible |= !visible && activity_visible(item, visibility, running);
                 standalone |= !standalone && is_standalone_transcript_activity(item);
                 failures += u64::from(item.failed);
             }
             mix(
                 hash,
-                (failures << 2) | (u64::from(standalone) << 1) | u64::from(visible),
+                (failures << 3)
+                    | (u64::from(live_standalone) << 2)
+                    | (u64::from(standalone) << 1)
+                    | u64::from(visible),
             )
         })
 }
@@ -2949,6 +2967,15 @@ pub(super) fn folded_transcript_row_kinds(
     )
 }
 
+pub(super) fn folded_transcript_rows_with_visibility(
+    session: &AgentSession,
+    expanded_turns: &HashSet<Uuid>,
+    pending_turn: Option<Uuid>,
+    visibility: ToolCallVisibility,
+) -> Vec<TranscriptRowKind> {
+    fold_transcript_rows(session, expanded_turns, pending_turn, visibility, false)
+}
+
 /// A settled turn presents its answer — the trailing run of assistant text —
 /// under a single work summary row standing in for everything that came
 /// before it: reasoning, tool activity and interim commentary alike.
@@ -2959,14 +2986,16 @@ pub(super) fn folded_transcript_row_kinds(
 /// 19 seconds" with more work listed below it, as if the response had been cut
 /// in half. Expanding it restores the turn's full order in place.
 ///
-/// Every field this reads is fingerprinted by [`transcript_rows_fingerprint`] and [`transcript_activity_visibility_fingerprint`]
+/// Every field this reads is fingerprinted by [`transcript_rows_fingerprint`] and [`transcript_activity_fingerprint`]
 /// so frames can skip the fold; consult a new one and that must learn it too.
-pub(super) fn folded_transcript_rows_with_visibility(
+pub(super) fn fold_transcript_rows(
     session: &AgentSession,
     expanded_turns: &HashSet<Uuid>,
     pending_turn: Option<Uuid>,
     visibility: ToolCallVisibility,
+    boss_chat: bool,
 ) -> Vec<TranscriptRowKind> {
+    let allowed = |item: &&ActivityItem| transcript_activity_allowed(item, boss_chat);
     let raw_rows = raw_transcript_row_kinds(session);
     let active = session.active_turn_id();
     let zen_messages =
@@ -3003,10 +3032,12 @@ pub(super) fn folded_transcript_rows_with_visibility(
                 block
                     .activities
                     .iter()
+                    .filter(allowed)
                     .any(|item| activity_visible(item, visibility, false))
                     && !block
                         .activities
                         .iter()
+                        .filter(allowed)
                         .any(is_standalone_transcript_activity)
             })
             .collect();
@@ -3020,6 +3051,7 @@ pub(super) fn folded_transcript_rows_with_visibility(
                 _ => None,
             })
             .flat_map(|block| &block.activities)
+            .filter(allowed)
             .filter(|item| item.failed)
             .count();
         fold_anchors.insert(anchor, (turn.id, failures));
@@ -3109,7 +3141,7 @@ pub(super) fn folded_transcript_rows_with_visibility(
             let visible = match row {
                 TranscriptRowKind::TurnBlock(index) => {
                     let block = &session.transcript_blocks[index];
-                    block.activities.iter().any(|item| {
+                    block.activities.iter().filter(allowed).any(|item| {
                         activity_visible(
                             item,
                             visibility,
@@ -3276,6 +3308,12 @@ fn zen_answer_messages(session: &AgentSession, rows: &[TranscriptRowKind]) -> Ha
         flush(&mut segment);
     }
     answers
+}
+
+pub(super) fn transcript_activity_allowed(activity: &ActivityItem, boss_chat: bool) -> bool {
+    !boss_chat
+        || !(crate::model::is_context_compaction(activity)
+            || activity.tool_name.as_deref() == Some(crate::model::BOSS_SUMMON_TOOL_NAME))
 }
 
 fn is_standalone_transcript_activity(activity: &ActivityItem) -> bool {
