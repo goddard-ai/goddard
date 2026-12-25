@@ -16,6 +16,7 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
 	"github.com/goddard-ai/goddard/daemon-go/internal/resourcebroker"
+	"github.com/goddard-ai/goddard/daemon-go/internal/startup"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 )
 
@@ -76,7 +77,7 @@ func fixtureBossSummon(db *sql.DB, root string, runtime *backend.StableRuntimeBa
 					if !backend.MatchBossSummonFingerprint(old.RequestFingerprint, fingerprint, legacyFingerprint, string(previousGo)) {
 						return result, errors.New("requestId was already used for a different summon")
 					}
-					return fixtureSummonResult(raw, old.SessionID)
+					return startup.BossSummonView(raw, old.SessionID)
 				}
 			}
 		}
@@ -248,32 +249,10 @@ func fixtureBossSummon(db *sql.DB, root string, runtime *backend.StableRuntimeBa
 		if err != nil {
 			return result, err
 		}
-		return fixtureSummonResult(observed, id)
+		return startup.BossSummonView(observed, id)
 	}}
 }
 
 func fixtureSummonNull(raw json.RawMessage) bool {
 	return len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
-}
-
-func fixtureSummonResult(raw json.RawMessage, id string) (backend.BossSummonResult, error) {
-	view, err := boss.ReadSummonAdmission(raw, id)
-	if err != nil {
-		return backend.BossSummonResult{}, err
-	}
-	var employee struct {
-		State   string
-		Expired bool
-		Ticket  *backend.BossSummonAdmission
-	}
-	if err = json.Unmarshal(view.Employee, &employee); err != nil {
-		return backend.BossSummonResult{}, err
-	}
-	if employee.Expired {
-		employee.State = "expired"
-	}
-	if employee.Ticket != nil {
-		employee.Ticket.QueuePosition = view.QueuePosition
-	}
-	return backend.BossSummonResult{SessionID: id, State: employee.State, Admission: employee.Ticket}, nil
 }

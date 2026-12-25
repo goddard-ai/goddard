@@ -14,6 +14,7 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
 	"github.com/goddard-ai/goddard/daemon-go/internal/resourcebroker"
+	"github.com/goddard-ai/goddard/daemon-go/internal/startup"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
@@ -95,7 +96,7 @@ func TestFixtureBossSummonEnqueuesAndDeduplicatesActor(t *testing.T) {
 	}
 	control := backend.BossControlBackend{Enabled: func(context.Context) bool { return true },
 		StartNow: func(ctx context.Context, caller, task string) (backend.BossSummonResult, error) {
-			return fixtureBossStartNow(ctx, db, runtime, gate, wake, caller, task)
+			return startup.BossStartNow(ctx, db, runtime, gate, wake, caller, task)
 		},
 	}
 	press := transport.Request{Command: json.RawMessage(`{"type":"boss","operation":{"type":"control","sessionId":"` + response.Payload.Result.SessionID + `","action":{"type":"startNow"}}}`)}
