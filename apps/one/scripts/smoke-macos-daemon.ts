@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadComposerDrafts, WakuClient, type AgentSession, type Project } from '@waku/client'
 import { importPastedText, readPastedText } from '../src/attachments'
+import { codeBlockCommand } from '../src/code-block-command'
 import { classifyComposerPaste } from '../src/composer-paste'
 import { saveTaskDraft } from '../src/composer-drafts'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
@@ -737,6 +738,43 @@ async function checkTerminal(client: WakuClient) {
   )
 }
 
+async function checkCommandTerminal(client: WakuClient, owner: string) {
+  const id = crypto.randomUUID()
+  const cwd = join(data, 'runnable-code')
+  await mkdir(cwd)
+  const proof = join(cwd, 'command-log')
+  const command = codeBlockCommand('bash', '[[ -n "$BASH_VERSION" ]] && printf "ran\\n" >> command-log')
+  if (!command) throw new Error('Could not prepare the Bash code block fixture.')
+  let error: string | undefined
+  const events = {
+    output() {},
+    exit() { error = 'The command terminal exited early.' },
+    error(message: string) { error = message },
+  }
+  const terminal = new TerminalSession(client, id, owner, cwd, events, false, command)
+  try {
+    await terminal.open(80, 24)
+    const deadline = Date.now() + 5000
+    while (!error && !existsSync(proof) && Date.now() < deadline) await Bun.sleep(25)
+    if (error || await readFile(proof, 'utf8') !== 'ran\n')
+      throw new Error(error ?? 'The code block did not run in Bash at the expected directory.')
+    terminal.detach()
+    const resumed = new TerminalSession(client, id, owner, cwd, events, true, command)
+    try {
+      await resumed.open(80, 24)
+      await resumed.write(new TextEncoder().encode('touch resumed\n'))
+      const deadline = Date.now() + 5000
+      while (!error && !existsSync(join(cwd, 'resumed')) && Date.now() < deadline) await Bun.sleep(25)
+      if (error || !existsSync(join(cwd, 'resumed')) || await readFile(proof, 'utf8') !== 'ran\n')
+        throw new Error(error ?? 'Reattaching did not preserve the shell without replaying the script.')
+    } finally {
+      await resumed.close()
+    }
+  } finally {
+    await terminal.close()
+  }
+}
+
 try {
   const daemon = makeDaemon()
   const first = await connect(daemon)
@@ -842,6 +880,7 @@ try {
   await checkBaseChange(second, repository, project, task)
   await checkRewind(second, task, repository)
   await checkTerminal(second)
+  await checkCommandTerminal(second, task.id)
   second.disconnect()
   await restarted.stop()
   const afterRewind = makeDaemon()

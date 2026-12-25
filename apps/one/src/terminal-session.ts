@@ -1,5 +1,5 @@
 import { TerminalReplay } from './terminal-replay'
-import { WakuRpcError, type WakuClient } from '@waku/client'
+import { WakuRpcError, type CustomCommand, type WakuClient } from '@waku/client'
 
 function terminalSize(value: number): number {
   if (!Number.isFinite(value)) throw new Error('Terminal dimensions must be finite.')
@@ -34,6 +34,7 @@ export class TerminalSession {
       reset?: () => Promise<void>
     },
     private readonly resume = false,
+    private readonly command?: CustomCommand,
   ) {}
 
   open(cols: number, rows: number): Promise<void> {
@@ -109,7 +110,9 @@ export class TerminalSession {
       .request(
         this.resume
           ? { type: 'resizeTerminal', cols, rows }
-          : { type: 'openTerminal', cwd: this.cwd, cols, rows, owner: this.owner },
+          : this.command
+            ? { type: 'openCommandTerminal', cwd: this.cwd, cols, rows, owner: this.owner, command: this.command }
+            : { type: 'openTerminal', cwd: this.cwd, cols, rows, owner: this.owner },
         this.id,
         this.id,
       )
