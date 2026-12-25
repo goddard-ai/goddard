@@ -125,9 +125,25 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Snapshot: source.Snapshot, Fallback: metadata,
 	}
 	assets := backend.TaskAssets(state.DB, root, scratch, metadata.Blobs, catalog)
-	settings := &backend.SettingsReadBackend{
-		Read:     func() ([]byte, error) { return readDaemonSettings(home, root) },
-		Fallback: assets,
+	readSettings := func() ([]byte, error) { return readDaemonSettings(home, root) }
+	drafts := &backend.ComposerDraftBackend{
+		Store: storage.NewComposerDraftStore(root), Fallback: assets,
+		Enabled: func(context.Context) bool {
+			raw, err := readSettings()
+			if err != nil {
+				return false
+			}
+			var doc struct {
+				Enabled bool `json:"composer_drafts_experiment_enabled"`
+			}
+			return json.Unmarshal(raw, &doc) == nil && doc.Enabled
+		},
+	}
+	settings := &backend.CandidateSettingsBackend{
+		Read: readSettings, Hub: hub, Fallback: drafts,
+		Write: func(current, proposed []byte) (json.RawMessage, error) {
+			return storage.SaveCandidateSettings(filepath.Join(home, ".goddard", "settings.json"), current, proposed)
+		},
 	}
 	runtimeCtx, stopRuntime := context.WithCancel(ctx)
 	defer stopRuntime()

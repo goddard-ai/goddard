@@ -22,7 +22,7 @@ fn main() -> anyhow::Result<()> {
     if mode.as_deref() == Some("candidate") {
         let task = Uuid::parse_str(&args.next().ok_or_else(|| anyhow::anyhow!("missing task"))?)?;
         let client = DaemonClient::connect_with_resume(&address, "isolated-test".into(), vec![])?;
-        let ResponsePayload::Settings { settings } =
+        let ResponsePayload::Settings { mut settings } =
             client.request(Uuid::nil(), Uuid::nil(), Command::GetSettings)?
         else {
             anyhow::bail!("expected daemon settings");
@@ -34,6 +34,22 @@ fn main() -> anyhow::Result<()> {
         anyhow::ensure!(
             settings.integrations_proxy_token.is_empty(),
             "proxy token was exposed"
+        );
+        settings.composer_drafts_experiment_enabled = !settings.composer_drafts_experiment_enabled;
+        let expected = settings.composer_drafts_experiment_enabled;
+        client.request(
+            Uuid::nil(),
+            Uuid::nil(),
+            Command::UpdateSettings { settings },
+        )?;
+        let ResponsePayload::Settings { settings } =
+            client.request(Uuid::nil(), Uuid::nil(), Command::GetSettings)?
+        else {
+            anyhow::bail!("expected updated daemon settings");
+        };
+        anyhow::ensure!(
+            settings.composer_drafts_experiment_enabled == expected,
+            "settings write did not persist"
         );
         let ResponsePayload::TaskState { sessions, .. } =
             client.request(Uuid::nil(), Uuid::nil(), Command::LoadTaskState)?
