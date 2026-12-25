@@ -226,7 +226,7 @@ function DesktopWorkspace() {
   const [remoteFinderOpen, setRemoteFinderOpen] = useState(false)
   const [remoteFileRequest, setRemoteFileRequest] = useState<RemoteFileRequest | null>(null)
   const [remoteDraftFinder, setRemoteDraftFinder] = useState<RemoteDraftFinder | null>(null)
-  const [finderProjectPickerOpen, setFinderProjectPickerOpen] = useState(false)
+  const [finderProjectPickerOpen, setFinderProjectPickerOpen] = useState<false | 'files' | 'terminal'>(false)
   const [finderProjectError, setFinderProjectError] = useState<string | null>(null)
   const [finderProjectConnecting, setFinderProjectConnecting] = useState(false)
   const finderProjectRequest = useRef(0)
@@ -2339,14 +2339,14 @@ function DesktopWorkspace() {
       if (finderProject && !finderProjectConnected()) {
         finderProjectRequest.current++
         setFinderProjectError(null)
-        setFinderProjectPickerOpen(true)
+        setFinderProjectPickerOpen('files')
         return
       }
       if (!finderCwd) {
         if (finderProjects.length) {
           finderProjectRequest.current++
           setFinderProjectError(null)
-          setFinderProjectPickerOpen(true)
+          setFinderProjectPickerOpen('files')
         }
         else setWorkspaceError('Add a project to search its files.')
         return
@@ -3142,6 +3142,22 @@ function DesktopWorkspace() {
     } else createTerminal(gitCwd, selectedTask.id)
   }
 
+  function openTerminalProjectPicker() {
+    if (!connectedClient?.connected) return
+    if (!finderProjects.some((project) => project.owner.kind === 'local')) {
+      createAnotherTerminal(true)
+      return
+    }
+    finderProjectRequest.current++
+    setFinderProjectConnecting(false)
+    setFinderProjectError(null)
+    const activeElement = document.activeElement as HTMLElement | null
+    fileFinderPreviousFocus.current = activeElement?.closest('[role="dialog"]')
+      ? null
+      : activeElement
+    setFinderProjectPickerOpen('terminal')
+  }
+
   function createAnotherTerminal(dock = false) {
     const selected = terminals.find((terminal) => terminal.id === selectedTerminalId)
     const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
@@ -3517,6 +3533,7 @@ function DesktopWorkspace() {
         event.isComposing ||
         commandPaletteOpen ||
         projectPickerOpen ||
+        finderProjectPickerOpen ||
         imageViewerOpen ||
         terminalToClose
       )
@@ -5197,19 +5214,34 @@ function DesktopWorkspace() {
         )}
       {finderProjectPickerOpen && connectedClient && (
         <FinderProjectSwitcher
-          projects={finderProjects}
+          key={finderProjectPickerOpen}
+          purpose={finderProjectPickerOpen}
+          projects={finderProjectPickerOpen === 'terminal'
+            ? finderProjects.filter((project) => project.owner.kind === 'local')
+            : finderProjects}
           error={finderProjectError}
           connecting={finderProjectConnecting}
           onClose={() => {
             finderProjectRequest.current++
             setFinderProjectConnecting(false)
             setFinderProjectPickerOpen(false)
-            fileFinderPreviousFocus.current?.focus()
+            const previous = fileFinderPreviousFocus.current
+            if (previous) previous.focus()
+            else if (finderProjectPickerOpen === 'terminal' && selectedTaskId)
+              setComposerFocus((current) => ({
+                taskId: selectedTaskId, sequence: (current?.sequence ?? 0) + 1,
+              }))
           }}
           onSelect={async (project) => {
             if (connectedClientRef.current !== connectedClient ||
               !finderProjects.some((item) => item.id === project.id && item.path === project.path &&
                 JSON.stringify(item.owner) === JSON.stringify(project.owner))) return
+            if (finderProjectPickerOpen === 'terminal') {
+              if (project.owner.kind !== 'local' || !connectedClient.connected) return
+              setFinderProjectPickerOpen(false)
+              createTerminal(project.path, undefined, true)
+              return
+            }
             const request = ++finderProjectRequest.current
             setFinderProjectConnecting(true)
             setFinderProjectError(null)
@@ -5455,6 +5487,7 @@ function DesktopWorkspace() {
               : undefined
           }
           onNewTask={newTaskFromSelection}
+          onNewTerminalIn={connectedClient?.connected ? openTerminalProjectPicker : undefined}
         />
       )}
       {projectPickerOpen && connectedClient && (

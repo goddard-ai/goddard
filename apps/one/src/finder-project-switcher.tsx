@@ -13,17 +13,20 @@ export type FinderProject = Pick<Project, 'id' | 'name' | 'path'> & {
 
 export function FinderProjectSwitcher({
   projects,
+  purpose = 'files',
   error,
   connecting,
   onClose,
   onSelect,
 }: {
   projects: readonly FinderProject[]
+  purpose?: 'files' | 'terminal'
   error?: string | null
   connecting: boolean
   onClose(): void
   onSelect(project: FinderProject): void
 }) {
+  const label = purpose === 'terminal' ? 'Search projects to open a terminal in' : 'Choose a project to search'
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState(0)
   const rows = useRef<Array<HTMLButtonElement | null>>([])
@@ -37,7 +40,7 @@ export function FinderProjectSwitcher({
       <section
         role="dialog"
         aria-modal="true"
-        aria-label="Choose a project to search"
+        aria-label={label}
         className={styles.card}
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
@@ -77,8 +80,8 @@ export function FinderProjectSwitcher({
         <Input
           autoFocus
           className={styles.input}
-          aria-label="Choose a project to search"
-          placeholder="Choose a project to search…"
+          aria-label={label}
+          placeholder={label + '…'}
           value={query}
           onValueChange={(value) => {
             setQuery(value)

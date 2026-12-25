@@ -54,6 +54,7 @@ export function CommandPalette({
   onNextUnread,
   onMarkAllRead,
   onNewTask,
+  onNewTerminalIn,
   onAddRemoteHost,
   onDaemonSettings,
   onGoToInbox,
@@ -78,6 +79,7 @@ export function CommandPalette({
   onNextUnread?: () => void
   onMarkAllRead?: () => void
   onNewTask: () => void
+  onNewTerminalIn?: () => void
   onAddRemoteHost?: () => void
   onDaemonSettings?: () => void
   onGoToInbox?: () => void
@@ -399,6 +401,18 @@ export function CommandPalette({
         onClose()
         onNewTask()
       })
+      if (onNewTerminalIn)
+        add(
+          'new-terminal-in',
+          'New terminal in…',
+          undefined,
+          0,
+          () => {
+            onClose()
+            onNewTerminalIn()
+          },
+          'new terminal in project directory shell console floating',
+        )
       if (onGoToInbox)
         add(
           'go-to-inbox',
@@ -636,6 +650,7 @@ export function CommandPalette({
     onNextUnread,
     onMarkAllRead,
     onNewTask,
+    onNewTerminalIn,
     onAddRemoteHost,
     onDaemonSettings,
     onGoToInbox,
