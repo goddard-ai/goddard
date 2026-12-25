@@ -39,8 +39,10 @@ jobs:
           echo "ONE_CLI_PREFIX=$ONE_CLI_PREFIX" >> "$GITHUB_ENV"
           echo "$ONE_CLI_PREFIX/bin" >> "$GITHUB_PATH"
       - name: Test One client
-        run: bun test apps/one/src
+        run: bun test apps/one/src apps/one/scripts
       - name: Check One client
         run: bun run --filter @waku/one check
       - name: Build One macOS app
         run: bun run --filter @waku/one build
+      - name: Smoke test bundled daemon
+        run: bun apps/one/scripts/smoke-macos-daemon.ts
