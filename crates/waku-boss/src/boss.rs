@@ -667,6 +667,7 @@ impl BossService {
             match &event.content {
                 EventContent::Answer { text }
                 | EventContent::Blocker { text, .. }
+                | EventContent::Decision { text }
                 | EventContent::Outcome { text } => text,
                 EventContent::Deliverable { deliverable_id } => &state.deliverables.iter()
                     .find(|item| item.id == *deliverable_id)

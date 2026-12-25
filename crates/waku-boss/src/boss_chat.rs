@@ -441,6 +441,38 @@ impl BossService {
         Ok(post_message)
     }
 
+    /// A retried report keeps its original decision and appearance, even if the
+    /// retry arrives later or the employee has since moved on.
+    pub fn record_chat_decision(
+        &self,
+        employee: Uuid,
+        id: Uuid,
+        text: &str,
+    ) -> anyhow::Result<bool> {
+        let viewport = self.live_chat_viewport();
+        let mut recorded = false;
+        self.update(|state| {
+            if let Some(event) = state.chat_events.iter().find(|event| event.id == id) {
+                ensure!(
+                    event.task_id == Some(employee) && matches!(event.content, EventContent::Decision { .. }),
+                    "Boss Chat event ID already used"
+                );
+                recorded = true;
+                return Ok(());
+            }
+            recorded = record_employee_event(
+                state,
+                employee,
+                id,
+                waku_protocol::model::unix_time_millis(),
+                EventContent::Decision { text: text.to_owned() },
+                viewport,
+            )?;
+            Ok(())
+        })?;
+        Ok(recorded)
+    }
+
     pub fn record_chat_event(&self, event: Event) -> anyhow::Result<()> {
         self.record_chat_event_at(event, None)
     }
@@ -1234,6 +1266,48 @@ mod tests {
                 && matches!(&event.content, EventContent::Outcome { text } if text == "Could not finish")
         }));
         drop(reopened);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn boss_chat_decision_replay_preserves_the_reply_target() {
+        use waku_protocol::boss_chat::ReplyTarget;
+
+        let request = Uuid::new_v4();
+        let root = std::env::temp_dir().join(format!("boss-chat-decision-{request}"));
+        let database = root.join("boss.sqlite");
+        let service = BossService::open_database(root.clone(), database.clone()).unwrap();
+        let boss = Uuid::new_v4();
+        service.set_session_id(boss).unwrap();
+        service.record_live_chat_prompt(Prompt {
+            id: request,
+            text: "Fix the export".into(),
+            submitted_at: 42,
+            project_id: None,
+            reply_to: None,
+            reply_appearance: None,
+            routing: Routing::Pending,
+        }, boss).unwrap();
+        let actor = Uuid::new_v4();
+        service.update(|state| {
+            state.chat_requests[0].employees.push(actor);
+            Ok(())
+        }).unwrap();
+        let id = Uuid::new_v4();
+        let instruction = "Keep the original column order.";
+        assert!(service.record_chat_decision(actor, id, instruction).unwrap());
+        drop(service);
+
+        let service = BossService::open_database(root.clone(), database).unwrap();
+        assert!(service.record_chat_decision(actor, id, instruction).unwrap());
+        let state = service.document();
+        assert_eq!(state.chat_events.len(), 1);
+        assert_eq!(state.chat_events[0].request_id, request);
+        assert_eq!(state.chat_events[0].task_id, Some(actor));
+        assert_eq!(state.chat_appearances.len(), 2);
+        let target = ReplyTarget { event_id: id, appearance_id: id };
+        assert_eq!(service.chat_reply_context(target).unwrap(), instruction);
+        drop(service);
         std::fs::remove_dir_all(root).unwrap();
     }
 

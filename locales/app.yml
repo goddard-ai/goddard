@@ -8184,10 +8184,6 @@ boss.outcome_completed_card:
   en: Outcome completed
 boss.decision_card:
   en: Boss decision
-boss.decision_blocker:
-  en: "Blocker · %{blocker}"
-boss.decision_instruction:
-  en: "Instruction sent · %{instruction}"
 transcript.mcp_unavailable:
   en: "%{name} is unavailable"
 transcript.mcp_details:

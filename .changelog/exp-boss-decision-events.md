@@ -1,0 +1,1 @@
+- Reply directly to a Boss decision in Boss Chat to redirect the work. Each decision shows the instruction without repeating the blocker.

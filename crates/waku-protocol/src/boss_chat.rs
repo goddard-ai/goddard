@@ -120,6 +120,7 @@ pub struct Event {
 pub enum EventContent {
     Answer { text: String },
     Blocker { text: String, urgent: bool },
+    Decision { text: String },
     Outcome { text: String },
     Deliverable { deliverable_id: Uuid },
 }

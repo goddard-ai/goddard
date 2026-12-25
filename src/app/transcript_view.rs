@@ -2617,6 +2617,7 @@ impl Waku {
                         let event = self.boss_context_event(id)?;
                         let text = match &event.content {
                             waku_protocol::boss_chat::EventContent::Answer { text }
+                            | waku_protocol::boss_chat::EventContent::Decision { text }
                             | waku_protocol::boss_chat::EventContent::Outcome { text }
                             | waku_protocol::boss_chat::EventContent::Blocker { text, .. } => text,
                             _ => return None,
@@ -6047,6 +6048,11 @@ impl Waku {
                 tr!("boss.chat_answer"),
                 theme.text,
             ),
+            EventContent::Decision { .. } => (
+                "icons/corner-down-right.svg",
+                tr!("boss.decision_card"),
+                theme.text,
+            ),
             EventContent::Blocker { urgent, text } => {
                 let employee = state
                     .employees
@@ -6182,6 +6188,7 @@ impl Waku {
                     Some(self.boss_deliverable(key, *deliverable_id)?.name.clone())
                 }
                 EventContent::Answer { text }
+                | EventContent::Decision { text }
                 | EventContent::Outcome { text }
                 | EventContent::Blocker { text, .. } => Some(text.clone()),
             }
@@ -6384,13 +6391,27 @@ impl Waku {
                 outcome.clone().filter(|title| title != &message.content),
                 Some(project.clone()),
             ),
-            TranscriptNotice::BossDecision { blocker, .. } => (
-                "icons/corner-down-right.svg",
-                tr!("boss.decision_card"),
-                tr!("boss.decision_instruction", instruction = &message.content),
-                Some(tr!("boss.decision_blocker", blocker = blocker)),
-                None,
-            ),
+            TranscriptNotice::BossDecision { employee, .. } => {
+                let employee = *employee;
+                let id = format!("boss-event-{}", message.id);
+                let focus = self.transcript_control_focus(id.clone(), cx);
+                return Some(
+                    div()
+                        .id(SharedString::from(id))
+                        .track_focus(&focus)
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .rounded(px(6.0))
+                        .focus_visible(|style| style.bg(theme.focus_highlight()))
+                        .hover(|style| style.bg(theme.surface.blend(theme.overlay)))
+                        .on_activation(cx, move |this, _, cx| this.open_sent_by_task(employee, cx))
+                        .when(self.boss_context_event(message.id).is_none(), |row| {
+                            row.child(div().text_size(sp(13.0)).pb(px(5.0)).child(tr!("boss.decision_card")))
+                        })
+                        .child(message.content.clone())
+                        .into_any_element(),
+                );
+            }
             _ => return None,
         };
         let project_icon = if self.boss_chat_key().is_some_and(|key| key.is_remote()) {
@@ -6420,9 +6441,6 @@ impl Waku {
                 .focus_visible(|style| style.bg(theme.focus_highlight()))
                 .hover(|style| style.bg(theme.surface.blend(theme.overlay)))
                 .on_activation(cx, move |this, _, cx| match &notice {
-                    TranscriptNotice::BossDecision { employee, .. } => {
-                        this.open_sent_by_task(*employee, cx)
-                    }
                     TranscriptNotice::BossOutcomeCompleted { outcome } => {
                         if let Some(key) = this.boss_chat_key() {
                             this.clear_boss_event_task_filters(key, cx);

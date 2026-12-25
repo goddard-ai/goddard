@@ -14564,6 +14564,53 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_chat_decision_reply_quotes_only_the_instruction(cx: &mut gpui::TestAppContext) {
+        use waku_client::DaemonKey;
+        use waku_protocol::boss_chat::{Event, EventContent};
+
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let mut chat = AgentSession::new(ids.project.id, ProviderKind::Codex);
+        chat.id = ids.boss;
+        chat.boss_managed = true;
+        chat.detail_loaded = true;
+        let request_id = chat.push_message(MessageRole::User, "Review the build.");
+        let instruction = "Use the existing target.";
+        let id = chat.push_message(MessageRole::System, instruction);
+        chat.messages.last_mut().unwrap().notice = Some(crate::model::TranscriptNotice::BossDecision {
+            employee: ids.second,
+            blocker: "Which target?".into(),
+        });
+        *daemon.sessions.lock().iter_mut().find(|s| s.id == ids.boss).unwrap() = chat.clone();
+        update_app(vcx, &view, |waku, _, cx| {
+            *waku.state.session_mut(ids.boss).unwrap() = chat;
+            crate::input::init(cx);
+            cx.notify();
+        });
+        let decision = Event {
+            id,
+            request_id,
+            created_at: 1,
+            project_id: Some(ids.project.id),
+            task_id: Some(ids.second),
+            outcome_id: None,
+            parent_id: Some(request_id),
+            content: EventContent::Decision { text: instruction.into() },
+        };
+        install_boss_chat_backlog(&daemon, &view, vcx, ids.first, vec![decision]);
+        vcx.run_until_parked();
+        update_app(vcx, &view, |waku, window, cx| {
+            let focus = waku.transcript_control_focus(format!("boss-reply-{id}"), cx);
+            window.focus(&focus, cx);
+        });
+        vcx.simulate_keystrokes("enter");
+        wait_for(vcx, &view, |waku| {
+            waku.boss_ui.reply_drafts.get(&DaemonKey::Local).is_some_and(|(target, excerpt)| {
+                target.event_id == id && target.appearance_id == id && excerpt == instruction
+            })
+        });
+    }
+
+    #[gpui::test]
     fn boss_chat_keyboard_reply_and_deliverable_navigation(cx: &mut gpui::TestAppContext) {
         use waku_client::DaemonKey;
         use waku_protocol::boss_chat::{Appearance, Event, EventContent};
