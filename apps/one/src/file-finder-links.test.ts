@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession } from '@waku/client'
-import { transcriptFilePath, transcriptFinderLinks, transcriptWorkspaceFile } from './file-finder-links'
+import { transcriptFilePath, transcriptFinderLinks, transcriptLocalMarkdownFile, transcriptWorkspaceFile } from './file-finder-links'
 
 test('collects only visible in-workspace transcript links and file activities', async () => {
   const task = {
@@ -88,4 +88,19 @@ test('decodes paths for file-manager reveal without passing caret suffixes or in
   expect(transcriptFilePath('file:///tmp/a%00b.txt')).toBeNull()
   expect(transcriptFilePath('/tmp/a%00b.txt')).toBeNull()
   expect(transcriptFilePath('file://other-host/tmp/a.txt')).toBeNull()
+})
+
+test('opens standalone Markdown with its containing directory as the root', () => {
+  expect(transcriptLocalMarkdownFile('file:///docs/Read%20me.md#Install')).toEqual({
+    root: '/docs',
+    path: 'Read me.md',
+    position: { heading: 'Install' },
+  })
+  expect(transcriptLocalMarkdownFile('/README.md#L8')).toEqual({
+    root: '/',
+    path: 'README.md',
+    position: { line: 8, column: 1 },
+  })
+  expect(transcriptLocalMarkdownFile('file://server/docs/guide.md')).toBeNull()
+  expect(transcriptLocalMarkdownFile('/docs/image.png')).toBeNull()
 })

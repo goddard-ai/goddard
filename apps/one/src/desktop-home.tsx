@@ -1,4 +1,4 @@
-import { transcriptFilePath, transcriptWorkspaceFile } from './file-finder-links'
+import { transcriptFilePath, transcriptLocalMarkdownFile, transcriptWorkspaceFile } from './file-finder-links'
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
 import { composerDraftTarget } from './composer-drafts'
 import { useAppEvent } from 'one/desktop'
@@ -264,6 +264,7 @@ function DesktopWorkspace() {
     daemon: string
     target: GitFileTarget
     plannedBase?: string | null
+    standalone?: boolean
   } | null>(null)
   const [desktopPreferences, setDesktopPreferences] = useState({
     syncWithMerge: false,
@@ -483,6 +484,7 @@ function DesktopWorkspace() {
     setFinderProjectConnecting(false)
     setFinderProject(null)
     setProjectFile(null)
+    setFileToOpen((file) => file?.standalone && file.taskId !== id ? null : file)
     setFinderProjectPickerOpen(false)
     setSelectedTerminalId(null)
     setSelectedTask(id)
@@ -1979,6 +1981,13 @@ function DesktopWorkspace() {
     (finderBase !== undefined
       ? (projects.find((project) => project.id === selectedTask?.project_id)?.path ?? null)
       : null)
+  const standaloneFileCwd = fileToOpen?.taskId === selectedTask?.id &&
+    fileToOpen?.daemon === daemonIdentity
+    ? fileToOpen.standalone
+      ? fileToOpen.cwd
+      : finderBase !== undefined && fileToOpen.plannedBase === finderBase &&
+          fileToOpen.cwd === finderCwd ? finderCwd : null
+    : null
   const finderScope = JSON.stringify([
     finderCwd,
     finderBase === undefined ? ['working'] : ['base', finderBase],
@@ -4771,6 +4780,24 @@ function DesktopWorkspace() {
                 setGitPanelOpen(true)
                 return
               }
+              const document = daemonConfig.kind === 'unconfigured' && transcriptLocalMarkdownFile(target)
+              if (document) {
+                setFileToOpen({
+                  id: crypto.randomUUID(),
+                  taskId: selectedTask.id,
+                  cwd: document.root,
+                  daemon: daemonIdentity,
+                  standalone: true,
+                  target: {
+                    path: document.path,
+                    root: document.root,
+                    source: 'worktree',
+                    position: document.position && { ...document.position, id: crypto.randomUUID() },
+                  },
+                })
+                setGitPanelOpen(true)
+                return
+              }
               const path = transcriptFilePath(target)
               if (path) {
                 if (daemonConfig.kind === 'unconfigured' && path.startsWith('/')) {
@@ -5453,7 +5480,7 @@ function DesktopWorkspace() {
           </AlertDialog.Popup>
         </AlertDialog.Viewport>
       </AlertDialog.Root>
-      {!inboxOpen && !projectFile && !selectedTerminalId && gitPanelOpen && gitCwd && connectedClient && selectedTask && (
+      {!inboxOpen && !projectFile && !standaloneFileCwd && !selectedTerminalId && gitPanelOpen && gitCwd && connectedClient && selectedTask && (
         <GitPanel
           key={JSON.stringify([daemonIdentity, selectedTask.id, gitCwd])}
           client={connectedClient}
@@ -5496,22 +5523,17 @@ function DesktopWorkspace() {
       )}
       {!inboxOpen && !projectFile && !selectedTerminalId &&
         gitPanelOpen &&
-        finderBase !== undefined &&
-        finderCwd &&
+        standaloneFileCwd &&
         connectedClient &&
         selectedTask &&
-        fileToOpen &&
-        fileToOpen.taskId === selectedTask.id &&
-        fileToOpen.cwd === finderCwd &&
-        fileToOpen.daemon === daemonIdentity &&
-        fileToOpen.plannedBase === finderBase && (
+        fileToOpen && (
           <aside aria-label="Git" className={gitPanelStyles.panel}>
             <GitFilePreview
               client={connectedClient}
-              cwd={finderCwd}
+              cwd={standaloneFileCwd}
               daemon={daemonIdentity}
               taskId={selectedTask.id}
-              treeScope={primaryTreeScope}
+              treeScope={fileToOpen.standalone ? null : primaryTreeScope}
               treeOwner={daemonIdentity}
               privateTask={!!selectedTask.incognito}
               workspaceRevision={0}

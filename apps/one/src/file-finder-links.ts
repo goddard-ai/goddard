@@ -96,6 +96,16 @@ export function transcriptWorkspaceFile(root: string, target: string) {
   }
 }
 
+/** Standalone Markdown documents use the containing directory as their file root. */
+export function transcriptLocalMarkdownFile(target: string) {
+  const path = transcriptFilePath(target)
+  if (!path?.startsWith('/') || path.startsWith('//') ||
+      !/\.(?:md|markdown|mdx|mdown)$/i.test(path)) return null
+  const root = path.slice(0, path.lastIndexOf('/')) || '/'
+  const file = transcriptWorkspaceFile(root, target)
+  return file && { ...file, root }
+}
+
 function collectMarkdown(source: string, root: string, paths: Set<string>): void {
   const tree = fromMarkdown(source, {
     extensions: [gfm()],
