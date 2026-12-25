@@ -14,7 +14,7 @@ import { classifyComposerPaste } from '../src/composer-paste'
 import { saveTaskDraft } from '../src/composer-drafts'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
 import { createFollowUpStore } from '../src/follow-up-store'
-import { loadCommitReview, runCommitAction } from '../src/git-dialog-actions'
+import { loadCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
 import { pushReviewedBranch } from '../src/git-push'
 import { runGitSync, syncDetails } from '../src/git-sync'
@@ -22,6 +22,7 @@ import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
 import { newTask, prepareNewTask } from '../src/new-task'
 import { createRemoteDaemons } from '../src/remote-daemons'
+import { remoteCheckoutCurrent, remoteGitTarget } from '../src/remote-git'
 import { inspectMessageRewind } from '../src/rewind-preflight'
 import { checkSshRemote } from './smoke-macos-ssh'
 import { TerminalSession } from '../src/terminal-session'
@@ -112,10 +113,10 @@ async function createRepository(repository: string) {
   git(repository, 'commit', '-m', 'Initial fixture')
 }
 
-async function checkWorktreeCommit(client: WakuClient, repository: string) {
-  const worktree = join(data, 'worktree')
+async function checkWorktreeCommit(client: WakuClient, repository: string, remote?: CommitContext) {
+  const worktree = remote?.cwd ?? join(data, 'worktree')
   const base = git(repository, 'rev-parse', 'HEAD')
-  git(repository, 'worktree', 'add', '-b', 'smoke-worktree', worktree)
+  if (!remote) git(repository, 'worktree', 'add', '-b', 'smoke-worktree', worktree)
   async function mutateFile(type: 'stageFile' | 'unstageFile' | 'ignoreFile', path: string) {
     const response = await client.request({
       type: 'workspace',
@@ -124,7 +125,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string) {
     if (response.type !== 'workspace' || response.result.type !== 'ack')
       throw new Error(`The daemon did not confirm ${type}.`)
   }
-  const context = {
+  const context = remote ?? {
     client, cwd: worktree, base: 'main', task: null, checkout: worktree,
     current: () => client.connected,
   }
@@ -227,7 +228,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string) {
     await readFile(file, 'utf8') !== 'reviewed change\n' ||
     await readFile(join(worktree, 'unstaged.txt'), 'utf8') !== 'unreviewed change\n'
   ) throw new Error('Discard did not restore only the reviewed file.')
-  const upstream = join(data, 'upstream.git')
+  const upstream = join(dirname(worktree), 'upstream.git')
   git(repository, 'init', '--bare', upstream)
   git(worktree, 'remote', 'add', 'origin', upstream)
   git(worktree, 'push', 'origin', `${base.trim()}:refs/heads/smoke-worktree`)
@@ -241,7 +242,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string) {
     await readFile(join(worktree, 'unstaged.txt'), 'utf8') !== 'unreviewed change\n'
   ) throw new Error('Pushing did not preserve the worktree and index while publishing HEAD.')
 
-  const peer = join(data, 'upstream-writer')
+  const peer = join(dirname(worktree), 'upstream-writer')
   git(repository, 'clone', '--branch', 'smoke-worktree', upstream, peer)
   git(peer, 'config', 'user.name', 'Goddard Smoke Test')
   git(peer, 'config', 'user.email', 'smoke@example.invalid')
@@ -666,9 +667,20 @@ async function checkDirectRemote(address: string, task: AgentSession, project: P
   await mkdir(peerData)
   const peerDaemon = makeDaemon(peerData)
   const peer = await connect(peerDaemon)
-  const peerProject = { ...project, name: 'Separate remote project', path: peerData }
+  const peerRepository = join(peerData, 'repository')
+  const peerWorktree = join(peerData, 'worktree')
+  await createRepository(peerRepository)
+  git(peerRepository, 'worktree', 'add', '-b', 'smoke-worktree', peerWorktree)
+  const peerProject = { ...project, name: 'Separate remote project', path: peerRepository }
   const peerTask = {
     ...task,
+    workspace: {
+      kind: 'worktree' as const,
+      path: peerWorktree,
+      name: 'smoke-worktree',
+      branch: 'smoke-worktree',
+      baseBranch: 'main',
+    },
     title: 'Separate remote task',
     messages: task.messages.map((message) => ({ ...message, content: 'Separate remote transcript' })),
   }
@@ -723,11 +735,33 @@ async function checkDirectRemote(address: string, task: AgentSession, project: P
     ) throw new Error('The remote rename did not stay on the selected daemon.')
     const left = await catalogs.connectRemoteTask(primary)
     const right = await catalogs.connectRemoteTask(secondary)
+    const target = remoteGitTarget(peerHost.id, right.task, [peerProject])
+    if (!target || target.cwd !== peerWorktree) throw new Error('Remote Git resolved the wrong checkout.')
+    const visit = catalogs.selection.captureVisit(peerHost.id, right.task.id, right.client)
+    const primaryHead = git(project.path, 'rev-parse', 'HEAD')
+    const primaryStatus = git(project.path, 'status', '--porcelain')
+    await checkWorktreeCommit(right.client, peerRepository, {
+      client: right.client,
+      cwd: target.cwd,
+      base: target.base,
+      task: right.task,
+      checkout: JSON.stringify([target.daemon, target.cwd]),
+      current: () => {
+        const catalog = remotes.state.hosts[peerHost.id]?.catalog
+        if (!catalog || !('type' in catalog)) return false
+        const live = catalog.sessions.find((row) => row.id === right.task.id)
+        return !!live && !!visit() && remotes.identityFor(peerHost.id) === secondary.identity &&
+          remoteCheckoutCurrent(target, remoteGitTarget(peerHost.id, live, catalog.projects))
+      },
+    })
+    if (git(project.path, 'rev-parse', 'HEAD') !== primaryHead ||
+        git(project.path, 'status', '--porcelain') !== primaryStatus)
+      throw new Error('Remote Git review changed the other daemon checkout.')
     await checkRemoteTerminals(
       { client: left.client, cwd: project.path, owner: left.task.id },
-      { client: right.client, cwd: peerData, owner: right.task.id },
+      { client: right.client, cwd: peerWorktree, owner: right.task.id },
     )
-    await checkRemoteCodeBlock(right.client, secondary.identity, right.task.id, peerData, async () => {
+    await checkRemoteCodeBlock(right.client, secondary.identity, right.task.id, peerWorktree, async () => {
       right.client.disconnect()
       await catalogs.reconnectHost(peerHost.id)
       return (await catalogs.connectRemoteTask(secondary)).client
@@ -977,7 +1011,7 @@ try {
   ) throw new Error('The rewind did not survive daemon restart.')
   third.disconnect()
   await afterRewind.stop()
-  console.log('Bundled daemon passed restart, follow-up queue, direct remote, remote code-block reattachment, worktree Git, rewind, and terminal checks.')
+  console.log('Bundled daemon passed restart, follow-up queue, direct remote, remote code-block reattachment, local and remote worktree Git, rewind, and terminal checks.')
 } finally {
   for (const client of clients) client.disconnect()
   await Promise.all([...children].map(async (child) => {
