@@ -122,6 +122,7 @@ export function createFollowUpStore(
   const temporaryQueues = new Map<string, QueuedMessage[]>()
   const temporaryUncertain = new Set<string>()
   const temporaryInFlight = new Set<string>()
+  const temporarySteers = new Map<string, () => void>()
   const state$ = proxy<State>({
     goals: {},
     observeGoal,
@@ -187,6 +188,11 @@ export function createFollowUpStore(
   function setClient(next: WakuClient | null) {
     if (client === next) return
     client = next
+    for (const [id, unsubscribe] of temporarySteers) {
+      unsubscribe()
+      temporaryUncertain.add(id)
+    }
+    temporarySteers.clear()
     if (next && next !== annotationOwner) {
       // Temporary queues themselves survive a reconnect in this daemon's
       // service. Keep only their matching drafts; durable queue drafts stay
@@ -282,7 +288,7 @@ export function createFollowUpStore(
       if (task.id !== taskId) throw new Error('Could not confirm the queued task.')
       observeGoal(task)
       reconcilePreviews(task)
-      const daemonQueue = (task.queued_messages ?? []).filter(
+      const daemonQueue = (task.incognito ? [] : task.queued_messages ?? []).filter(
         (entry) =>
           (entry.source === undefined || entry.source === 'user') && !queuedMessageIsManagedGoal(entry),
       )
@@ -293,7 +299,12 @@ export function createFollowUpStore(
       const accepted = new Set(task.messages.map((message) => message.id))
       const remaining = temporary?.filter((message) => !accepted.has(message.id)) ?? []
       for (const message of temporary ?? []) {
-        if (accepted.has(message.id)) temporaryUncertain.delete(message.id)
+        if (accepted.has(message.id)) {
+          temporaryUncertain.delete(message.id)
+          temporarySteers.get(message.id)?.()
+          temporarySteers.delete(message.id)
+          delete state$.steering[message.id]
+        }
       }
       if (temporary) {
         if (remaining.length) temporaryQueues.set(taskId, remaining)
@@ -392,6 +403,7 @@ export function createFollowUpStore(
         paused.has(next.id) ||
         task.archived_at ||
         temporaryUncertain.has(next.id) ||
+        temporarySteers.has(next.id) ||
         temporaryInFlight.has(next.id) ||
         task.boss_managed ||
         task.status !== 'idle' ||
@@ -519,7 +531,7 @@ export function createFollowUpStore(
     const current = client
     if (!current) throw new Error('The daemon is disconnected.')
     const requestGeneration = generation
-    if ((task.incognito && asSteer) || task.boss_managed)
+    if (task.boss_managed)
       throw new Error('Follow-ups for this task are not available yet.')
     const message: QueuedMessage = {
       id: crypto.randomUUID(),
@@ -640,6 +652,10 @@ export function createFollowUpStore(
         void refresh(taskId)
         return
       }
+      if (client === current && temporaryQueues.get(taskId)?.some((message) => message.id === id)) {
+        state$.errors[taskId] = cause instanceof Error ? cause.message : 'Could not steer.'
+        return
+      }
       try {
         const latest = await current.request({ type: 'hydrateSession', sessionId: taskId })
         if (client !== current) return
@@ -692,7 +708,7 @@ export function createFollowUpStore(
     if (!current) throw new Error('The daemon is disconnected.')
     const temporary = temporaryQueues.get(taskId)
     if (temporary?.some((message) => message.id === id)) {
-      if (temporaryInFlight.has(id))
+      if (temporaryInFlight.has(id) || temporarySteers.has(id))
         throw new Error('Wait for the follow-up to finish sending before removing it.')
       const remaining = temporary.filter((message) => message.id !== id)
       if (remaining.length) temporaryQueues.set(taskId, remaining)
@@ -726,6 +742,7 @@ export function createFollowUpStore(
     const current = client
     if (!current) throw new Error('The daemon is disconnected.')
     if (deliveryLedger.has(taskId, id)) throw new SteerDeliveryUncertainError(uncertainMessage)
+    if (temporaryUncertain.has(id)) throw new SteerDeliveryUncertainError(uncertainMessage)
     if (state$.steering[id]) return
     const request = generation
     state$.steering[id] = true
@@ -743,7 +760,9 @@ export function createFollowUpStore(
         throw new Error('The worktree belongs to another task. The follow-up remains queued.')
       if (expectedTurnId && task.turns.at(-1)?.id !== expectedTurnId)
         throw new Error('The original turn ended; the follow-up remains queued.')
-      const message = task.queued_messages?.find(
+      const temporary = temporaryQueues.get(taskId)?.find((item) => item.id === id)
+      if (temporary && !task.incognito) throw new Error('The task is no longer temporary.')
+      const message = temporary ?? task.queued_messages?.find(
         (item) =>
           item.id === id && item.durable && (item.source === undefined || item.source === 'user'),
       )
@@ -767,7 +786,43 @@ export function createFollowUpStore(
         throw new SteerNotReadyError(
           'The task cannot accept a steer yet; the follow-up remains queued.',
         )
-      if (!deliveryLedger.add(taskId, id))
+      checkMutation(taskId)
+      if (temporary) {
+        const latest = await current.request({ type: 'hydrateSession', sessionId: taskId })
+        if (request !== generation || !current.connected) throw new Error('The daemon connection changed.')
+        checkMutation(taskId)
+        if (
+          latest.type !== 'session' || latest.session?.id !== taskId || !latest.session.incognito ||
+          latest.session.archived_at != null || latest.session.boss_managed ||
+          (latest.session.workspace?.kind === 'worktree' && latest.session.workspace.adoptedBy) ||
+          latest.session.turns.at(-1)?.id !== task.turns.at(-1)?.id ||
+          !sessionAcceptsImmediateSteer(latest.session)
+        ) throw new Error('The original turn changed. The follow-up remains queued.')
+        const unsubscribe = current.subscribe(taskId, attached.runtimeId, ({ event }) => {
+          if (
+            request !== generation || !temporarySteers.has(id) ||
+            (event.kind !== 'steerAccepted' && event.kind !== 'steerRejected') ||
+            (event.payload as { submissionId?: string } | null)?.submissionId !== id
+          ) return
+          temporarySteers.get(id)?.()
+          temporarySteers.delete(id)
+          temporaryUncertain.delete(id)
+          paused.delete(id)
+          delete state$.steering[id]
+          steeringTasks.delete(id)
+          if (event.kind === 'steerAccepted') {
+            const rest = (temporaryQueues.get(taskId) ?? []).filter((item) => item.id !== id)
+            if (rest.length) temporaryQueues.set(taskId, rest)
+            else temporaryQueues.delete(taskId)
+            state$.queues[taskId] = (state$.queues[taskId] ?? []).filter((item) => item.id !== id)
+            annotationDrafts.delete(id)
+          }
+          state$.errors[taskId] = undefined
+          void refresh(taskId)
+          onChange()
+        })
+        temporarySteers.set(id, unsubscribe)
+      } else if (!deliveryLedger.add(taskId, id))
         throw new Error('Could not save steer delivery state. The follow-up remains queued.')
       let result
       try {
@@ -787,9 +842,15 @@ export function createFollowUpStore(
           attached.runtimeId,
         )
       } catch {
+        if (temporary && request === generation && !temporarySteers.has(id)) return
+        if (temporary && temporarySteers.has(id)) temporaryUncertain.add(id)
         throw new SteerDeliveryUncertainError(uncertainMessage)
       }
-      if (result.type !== 'ack') throw new SteerDeliveryUncertainError(uncertainMessage)
+      if (result.type !== 'ack') {
+        if (temporary && request === generation && !temporarySteers.has(id)) return
+        if (temporary && temporarySteers.has(id)) temporaryUncertain.add(id)
+        throw new SteerDeliveryUncertainError(uncertainMessage)
+      }
       if (client === current) {
         void refresh(taskId)
         onChange()

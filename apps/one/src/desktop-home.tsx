@@ -4701,7 +4701,7 @@ function DesktopWorkspace() {
             }}
             steer={(id) => followUps$.steer(selectedTask.id, id)}
             steering={followUps.steering}
-            canSteer={!selectedTask.incognito && live.taskId === selectedTask.id && live.supportsSteer}
+            canSteer={live.taskId === selectedTask.id && live.supportsSteer}
             retry={() => followUps$.retry(selectedTask.id)}
           />
         )}
@@ -4912,9 +4912,9 @@ function DesktopWorkspace() {
               if (
                 ['connecting', 'working', 'waiting', 'background'].includes(current.session.status)
               ) {
-                if (steer)
-                  return await followUps$.enqueueSteer(current.session, text, attachments, annotations)
-                const id = await followUps$.enqueue(current.session, text, attachments, annotations)
+                const id = steer
+                  ? await followUps$.enqueueSteer(current.session, text, attachments, annotations)
+                  : await followUps$.enqueue(current.session, text, attachments, annotations)
                 return current.session.incognito ? undefined : id
               }
               await sendPrompt(

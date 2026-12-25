@@ -528,7 +528,7 @@ export function RemoteTranscript({
             }}
             steer={(id) => queue.steer(sessionId, id)}
             steering={queue.steering}
-            canSteer={!task.incognito && runtime.taskId === sessionId && runtime.supportsSteer}
+            canSteer={runtime.taskId === sessionId && runtime.supportsSteer}
             retry={() => queue.retry(sessionId)}
           />
         )}

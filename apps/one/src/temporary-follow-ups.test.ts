@@ -175,3 +175,52 @@ test('reconnecting during a temporary delivery does not send it a second time', 
   expect(store.errors[task.id]).toContain('may have been sent')
   store.setClient(null)
 })
+
+test.each(['steerAccepted', 'steerRejected'] as const)(
+  'a temporary steer waits for %s before releasing the queued message',
+  async (kind) => {
+    let task = {
+      ...newTask('project'),
+      incognito: true,
+      status: 'working',
+      turns: [{ id: 'turn', status: 'running', provider_turn_started: true }],
+    } as AgentSession
+    const commands: any[] = []
+    let emit: ((event: { event: { kind: string; payload: unknown } }) => void) | undefined
+    const client = {
+      connected: true,
+      subscribe(_task: string, _runtime: string, listener: typeof emit) {
+        emit = listener
+        return () => { emit = undefined }
+      },
+      async request(command: any) {
+        commands.push(command)
+        if (command.type === 'hydrateSession') return { type: 'session', session: task }
+        if (command.type === 'attachSession')
+          return { type: 'sessionRuntime', runtimeId: 'runtime', supportsSteer: true }
+        if (command.type === 'loadTaskState')
+          return { type: 'taskState', projects: [{ id: 'project', path: '/repo' }] }
+        return { type: 'ack' }
+      },
+    } as unknown as WakuClient
+    const store = createFollowUpStore(() => {}, async () => {}, async () => {})
+    store.setClient(client)
+    const id = await store.enqueueSteer(task, 'private steer')
+    expect(commands.find((item) => item.type === 'steer')?.queuedMessage).toMatchObject({
+      id, durable: false,
+    })
+    expect(commands.some((item) => item.type === 'setDesktopQueuedPrompt')).toBe(false)
+    task = { ...task, status: 'idle', turns: [{ id: 'turn', status: 'completed' }] } as AgentSession
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await store.refresh(task.id)
+    expect(store.queues[task.id]?.map((item) => item.id)).toEqual([id])
+    expect(commands.filter((item) => item.type === 'promptWithConfiguration')).toHaveLength(0)
+    emit?.({ event: { kind, payload: { submissionId: id } } })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(commands.filter((item) => item.type === 'promptWithConfiguration')).toHaveLength(
+      kind === 'steerRejected' ? 1 : 0,
+    )
+    expect(store.queues[task.id]).toEqual([])
+    store.setClient(null)
+  },
+)
