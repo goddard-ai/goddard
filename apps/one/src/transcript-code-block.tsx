@@ -14,7 +14,7 @@ export function TranscriptMarkdown({ source, run }: {
   const parts = useMemo(() => transcriptCodeBlocks(source), [source])
   return parts.map((part) => part.code
     ? <CodeBlock key={part.offset} source={part.source} {...part.code} run={run} />
-    : part.source.trim() && <Markdown key={part.offset} source={part.source} />)
+    : part.source.trim() && <Markdown key={part.offset} source={(part.referencePrefix ?? '') + part.source} />)
 }
 
 function CodeBlock({ source, language, text, run }: {
