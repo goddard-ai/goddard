@@ -243,3 +243,20 @@ func TestMigrationsPreserveExistingProject(t *testing.T) {
 		t.Fatalf("project changed: %s %s %d %v", name, path, created, err)
 	}
 }
+
+func TestMigrationsRejectUnknownHistoryBeforeApplyingSQL(t *testing.T) {
+	_, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+	ctx := context.Background()
+	if _, err := conn.ExecContext(ctx, `CREATE TABLE migrations (tag TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);
+		INSERT INTO migrations VALUES ('9999_future', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	count, err := ApplyMigrations(ctx, conn, repositoryMigrations(t))
+	if count != 0 || err == nil || !strings.Contains(err.Error(), "9999_future") {
+		t.Fatalf("applied=%d, error=%v", count, err)
+	}
+	var tables int
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name!='migrations'`).Scan(&tables); err != nil || tables != 0 {
+		t.Fatalf("unexpected schema changes: tables=%d, error=%v", tables, err)
+	}
+}

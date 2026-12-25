@@ -88,6 +88,15 @@ func ApplyMigrations(ctx context.Context, conn *sql.Conn, migrations []Migration
 	if err := rows.Close(); err != nil {
 		return 0, err
 	}
+	supported := make(map[string]struct{}, len(migrations))
+	for _, migration := range migrations {
+		supported[migration.Tag] = struct{}{}
+	}
+	for tag := range known {
+		if _, ok := supported[tag]; !ok {
+			return 0, fmt.Errorf("database contains unsupported migration %q", tag)
+		}
+	}
 	applied := 0
 	for _, migration := range migrations {
 		if known[migration.Tag] {
