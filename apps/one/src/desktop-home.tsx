@@ -1742,14 +1742,20 @@ function DesktopWorkspace() {
     remoteHistory.identity === historyIdentity && remoteHistory.client === historyClient
     ? remoteHistory : null
   function recordRemotePrompt(draft: ComposerDraft) {
-    if (!currentRemoteHistory) return
-    try {
-      const rows = recordRecentPrompt(localStorage, currentRemoteHistory.scope, draft)
-      setRemoteHistory((current) => current?.scope === currentRemoteHistory.scope
-        ? { ...current, rows } : current)
-    } catch {
-      setWorkspaceError('The prompt was sent. Could not save it in recent prompts.')
-    }
+    if (!remoteWorkspace || !historyHost || !historyIdentity || !historyClient) return
+    const scope = currentRemoteHistory
+      ? Promise.resolve(currentRemoteHistory.scope)
+      : remoteWorkspace.remotes.terminalScopeFor(historyHost, historyIdentity).then((transport) =>
+          transport ? JSON.stringify(['remote', transport]) : null,
+        )
+    void scope.then((key) => {
+      if (!key) return
+      const rows = recordRecentPrompt(localStorage, key, draft)
+      setRemoteHistory((current) => current?.scope === key ? { ...current, rows } : current)
+    }).catch(() => {
+      if (remoteWorkspace.catalogs.clientFor(historyHost) === historyClient)
+        setWorkspaceError('The prompt was sent. Could not save it in recent prompts.')
+    })
   }
   function restoreRemotePrompt(draft: ComposerDraft) {
     const target = remoteHistoryTarget
