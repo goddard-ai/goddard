@@ -1,6 +1,6 @@
 import { rejects } from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
@@ -31,11 +31,20 @@ export async function checkSshRemote(
 ) {
   // Use a short path for OpenSSH control sockets.
   const directory = await mkdtemp('/tmp/goddard-one-ssh-')
-  const controller = AbortSignal.timeout(20_000)
+  const controller = AbortSignal.timeout(45_000)
   const env = { PATH: '/usr/bin:/bin', HOME: directory }
   let server: ReturnType<typeof Bun.spawn> | undefined
   const remote = join(directory, '.goddard')
   const pidFile = join(remote, 'daemon.pid')
+  const requestedArtifacts: string[] = []
+  const releases = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(request) {
+      requestedArtifacts.push(new URL(request.url).pathname)
+      return new Response('Fixture artifact unavailable', { status: 404 })
+    },
+  })
   try {
     const resource: unknown = JSON.parse(await readFile(
       join(bundle, 'Contents/Resources/ssh/bootstrap.json'), 'utf8',
@@ -44,16 +53,12 @@ export async function checkSshRemote(
     if (typeof version !== 'string' || !/^[0-9A-Za-z.+-]+$/.test(version))
       throw new Error('The bundle does not have a valid SSH bootstrap version.')
     const bin = join(remote, 'bin')
-    await mkdir(bin, { recursive: true })
-    await symlink(join(bundle, 'Contents/MacOS/goddard-daemon'), join(bin, 'bundled-daemon'))
-    await writeFile(join(bin, '.version'), version)
-    await writeFile(
-      join(bin, 'goddard-daemon'),
-      `#!/bin/sh
-exec "$HOME/.goddard/bin/bundled-daemon" --parent-pid ${process.pid} "$@"
-`,
-      { mode: 0o700 },
-    )
+    const daemon = join(bundle, 'Contents/MacOS/goddard-daemon')
+    const runner = join(directory, 'remote-command')
+    // Only the disposable fixture key can access this command runner.
+    await writeFile(runner, `#!/bin/sh
+exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${remote} GODDARD_DEV_DATA_DIR=${remote} GODDARD_RELEASES_URL=http://127.0.0.1:${releases.port} /bin/sh -c "$SSH_ORIGINAL_COMMAND"
+`, { mode: 0o700 })
     const port = await allocatePort(controller)
     const hostKey = join(directory, 'host')
     const clientKey = join(directory, 'client')
@@ -88,7 +93,7 @@ exec "$HOME/.goddard/bin/bundled-daemon" --parent-pid ${process.pid} "$@"
       'StrictModes no',
       'AllowTcpForwarding local',
       // Isolate paths even when sshd sets HOME to the login user's home.
-      `ForceCommand /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${remote} GODDARD_DEV_DATA_DIR=${remote} GODDARD_RELEASES_URL=http://127.0.0.1:0 /bin/sh -s`,
+      `ForceCommand ${runner}`,
     ].join('\n') + '\n')
     server = Bun.spawn(['/usr/sbin/sshd', '-D', '-e', '-f', config], {
       env, signal: controller, stdout: 'ignore', stderr: 'pipe',
@@ -124,15 +129,13 @@ exec "$HOME/.goddard/bin/bundled-daemon" --parent-pid ${process.pid} "$@"
         forwardPort = await allocatePort(signal)
         return forwardPort
       },
-      daemonPath() {
-        throw new Error('The SSH forwarding fixture does not install the daemon.')
-      },
+      daemonPath: () => daemon,
       async run(executable, args, input, signal) {
         const argv = executable === '/usr/bin/ssh' ? [...fixtureOptions, ...args] : args
         const stdin = input ? ('text' in input ? new Blob([input.text]) : Bun.file(input.file)) : 'ignore'
         const child = Bun.spawn([executable, ...argv], {
           env,
-          signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
           stdin,
           stdout: 'pipe',
           stderr: 'ignore',
@@ -150,6 +153,14 @@ exec "$HOME/.goddard/bin/bundled-daemon" --parent-pid ${process.pid} "$@"
     const link = await open(host, false, controller)
     let pid: string
     try {
+      const target = process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin'
+      const artifact = `/goddard-daemon-${version}-${target}.tar.gz`
+      if (requestedArtifacts.length !== 1 || requestedArtifacts[0] !== artifact)
+        throw new Error('Bootstrap did not try the expected release artifact before uploading.')
+      if (
+        await readFile(join(bin, '.version'), 'utf8') !== version ||
+        !(await readFile(join(bin, 'goddard-daemon'))).equals(await readFile(daemon))
+      ) throw new Error('The upload did not install the exact bundled daemon and version.')
       const catalog = await link.load()
       if (catalog.projects.length || catalog.sessions.length)
         throw new Error('The SSH fixture daemon did not start with an empty catalog.')
@@ -177,6 +188,8 @@ exec "$HOME/.goddard/bin/bundled-daemon" --parent-pid ${process.pid} "$@"
     } finally {
       await reconnected.close()
     }
+    if (requestedArtifacts.length !== 1)
+      throw new Error('Reconnecting unexpectedly requested the release artifact again.')
     if (existsSync(control)) throw new Error('One left behind the SSH control directory.')
     await rejects(() => Bun.connect({
       hostname: '127.0.0.1',
@@ -184,6 +197,7 @@ exec "$HOME/.goddard/bin/bundled-daemon" --parent-pid ${process.pid} "$@"
       socket: { open(socket) { socket.end() }, data() {} },
     }), { code: 'ECONNREFUSED' })
   } finally {
+    await releases.stop(true)
     if (server) {
       server.kill()
       await server.exited

@@ -487,7 +487,7 @@ try {
   await checkDirectRemote(address, task, project)
   if (process.env.GODDARD_ONE_SMOKE_SSH === '1') {
     await checkSshRemote(resolve(bundle), task, project)
-    console.log('Bundled daemon passed packaged SSH bootstrap, reconnect, and cleanup checks.')
+    console.log('Bundled daemon passed packaged SSH bootstrap, upload fallback, reconnect, and cleanup checks.')
   }
   await checkWorktreeCommit(second, repository)
   await checkRewind(second, task, repository)
