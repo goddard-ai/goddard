@@ -24,6 +24,7 @@ import {
 } from './message-copy'
 import { createButton } from 'onyxia/pandacss'
 import { capturePosition, positionIndex, type TranscriptPosition } from './transcript-position'
+import { AttachmentContextMenu } from './attachment-context-menu.macos'
 import { AttachmentPreview } from './attachment-preview'
 import { PastedTextAttachment } from './pasted-text-attachment'
 import { ActivityDiff } from './activity-diff'
@@ -678,13 +679,18 @@ export function TranscriptView({
                     attachment={attachment}
                     canReveal={revealLocalAttachments}
                   />
-                ) : <span
-                  className={`${styles.attachment} ${attachment.is_image ? styles.imageAttachment : ''}`}
-                  key={`${attachment.path}-${index}`}
-                >
-                  <AttachmentPreview client={client} attachment={attachment} transcript />
-                  {!attachment.is_image && attachment.name}
-                </span>
+                ) : (
+                  <AttachmentContextMenu
+                    key={`${attachment.path}-${index}`}
+                    path={attachment.path}
+                    canReveal={revealLocalAttachments && !!client?.connected}
+                  >
+                    <span className={`${styles.attachment} ${attachment.is_image ? styles.imageAttachment : ''}`}>
+                      <AttachmentPreview client={client} attachment={attachment} transcript />
+                      {!attachment.is_image && attachment.name}
+                    </span>
+                  </AttachmentContextMenu>
+                )
               ))}
             </div>
           )}

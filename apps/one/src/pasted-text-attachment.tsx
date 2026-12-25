@@ -5,7 +5,7 @@ import { AttachmentPreview } from './attachment-preview'
 import { readPastedText } from './attachments'
 import styles from './pasted-text-attachment.style'
 import panelStyles from './git-panel.style'
-import { PastedTextContextMenu } from './pasted-text-context-menu.macos'
+import { AttachmentContextMenu } from './attachment-context-menu.macos'
 
 export type OpenPastedTextPanel = (
   client: WakuClient, attachment: MessageAttachment, current: () => boolean, restoreFocus: () => void,
@@ -110,7 +110,7 @@ export function PastedTextAttachment({
     ? result : null
   return (
     <div className={styles.root}>
-      <PastedTextContextMenu path={path} canReveal={canReveal && !!client?.connected}>
+      <AttachmentContextMenu path={path} canReveal={canReveal && !!client?.connected}>
         <Tooltip.Root disabled={!attachment.pasted_text_preview}>
           <Tooltip.Trigger
             className={styles.chip}
@@ -127,7 +127,7 @@ export function PastedTextAttachment({
             {attachment.pasted_text_preview}
           </Tooltip.Popup>
         </Tooltip.Root>
-      </PastedTextContextMenu>
+      </AttachmentContextMenu>
       {open && (
         loaded?.text != null
           ? <pre className={styles.body} tabIndex={0} aria-label="Pasted text">{loaded.text}</pre>

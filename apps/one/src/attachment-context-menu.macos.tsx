@@ -3,13 +3,13 @@ import { useState, type ReactNode } from 'react'
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
 import styles from './workspace-menu.style'
 
-export function PastedTextContextMenu({ path, canReveal, children }: {
+export function AttachmentContextMenu({ path, canReveal, children }: {
   path: string
   canReveal: boolean
   children: ReactNode
 }) {
   const [failed, setFailed] = useState(false)
-  const revealable = canReveal && path.startsWith('/')
+  const revealable = canReveal && path.startsWith('/') && !path.includes('\0')
   return (
     <ContextMenu.Root>
       <ContextMenu.Trigger>{children}</ContextMenu.Trigger>
@@ -30,7 +30,7 @@ export function PastedTextContextMenu({ path, canReveal, children }: {
           Reveal in Finder
         </ContextMenu.Item>
       </ContextMenu.Popup>
-      {failed && <span role="status">Could not reveal pasted text.</span>}
+      {failed && <span role="status">Could not reveal attachment.</span>}
     </ContextMenu.Root>
   )
 }

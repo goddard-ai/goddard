@@ -24,7 +24,7 @@ import { importPastedFiles, importPastedText } from './attachments'
 import { createAttachmentVisit, importComposerAttachments } from './composer-attachment-import'
 import { classifyComposerPaste } from './composer-paste'
 import { markedPaste } from './composer-paste-submit'
-import { PastedTextContextMenu } from './pasted-text-context-menu.macos'
+import { AttachmentContextMenu } from './attachment-context-menu.macos'
 import { clipboardFilePaths, importClipboardFiles } from './clipboard.macos'
 import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
 import { composerDraftTarget } from './composer-drafts'
@@ -667,17 +667,15 @@ export function Composer({
         {!!slot?.draft.attachments?.length && (
           <div className={styles.attachments}>
             {slot.draft.attachments.map((attachment, index) => (
-              <div
-                className={`${styles.attachment} ${attachment.is_image ? styles.imageAttachment : ''}`}
+              <AttachmentContextMenu
                 key={`${attachment.path}-${index}`}
+                path={attachment.path}
+                canReveal={revealLocalAttachments && !!client?.connected}
               >
-                <AttachmentPreview client={client} attachment={attachment} />
-                {!attachment.is_image && (
-                  attachment.pasted_text_preview != null ? (
-                    <PastedTextContextMenu
-                      path={attachment.path}
-                      canReveal={revealLocalAttachments && !!client?.connected}
-                    >
+                <div className={`${styles.attachment} ${attachment.is_image ? styles.imageAttachment : ''}`}>
+                  <AttachmentPreview client={client} attachment={attachment} />
+                  {!attachment.is_image && (
+                    attachment.pasted_text_preview != null ? (
                       <Tooltip.Root>
                         <Tooltip.Trigger
                           render={openPastedText && attachment.blob_reference ? undefined : <span tabIndex={0} />}
@@ -703,30 +701,30 @@ export function Composer({
                           {attachment.pasted_text_preview}
                         </Tooltip.Popup>
                       </Tooltip.Root>
-                    </PastedTextContextMenu>
-                  ) : <span>{attachment.name}</span>
-                )}
-                <button
-                  className={`retry-button ${attachment.is_image ? styles.removeImage : ''}`}
-                  type="button"
-                  aria-label={`Remove ${attachment.name}`}
-                  disabled={!editable}
-                  onClick={() => removeAttachment(index, attachment as MessageAttachment)}
-                >
-                  <svg
-                    width="12"
-                    height="12"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    aria-hidden="true"
+                    ) : <span>{attachment.name}</span>
+                  )}
+                  <button
+                    className={`retry-button ${attachment.is_image ? styles.removeImage : ''}`}
+                    type="button"
+                    aria-label={`Remove ${attachment.name}`}
+                    disabled={!editable}
+                    onClick={() => removeAttachment(index, attachment as MessageAttachment)}
                   >
-                    <path d="m6 6 12 12M18 6 6 18" />
-                  </svg>
-                </button>
-              </div>
+                    <svg
+                      width="12"
+                      height="12"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      aria-hidden="true"
+                    >
+                      <path d="m6 6 12 12M18 6 6 18" />
+                    </svg>
+                  </button>
+                </div>
+              </AttachmentContextMenu>
             ))}
           </div>
         )}
