@@ -4986,17 +4986,24 @@ for line in sys.stdin:
         let agent_dir = temp_root("agent");
         let mut opts = options();
         opts.agent = Some(agent_env(rig.session_id, &agent_dir, None));
-        let (_h1, link1, _rx1) = link_for(&rig, ProviderKind::Codex, Uuid::new_v4(), None, opts);
+        let (handle1, link1, _rx1) =
+            link_for(&rig, ProviderKind::Codex, Uuid::new_v4(), None, opts);
         let descriptor_path = agent_dir.join(DESCRIPTOR_NAME);
         let first: IngressDescriptor =
             serde_json::from_slice(&std::fs::read(&descriptor_path).unwrap()).unwrap();
+        // Both handles own the link lifetime. Let the old workers release
+        // their host connections before simulating a replacement daemon.
+        let first_controller = Arc::downgrade(&link1.shared.controller);
+        drop(handle1);
         drop(link1);
         rig.backend.stable_controllers.lock().unwrap().clear();
+        wait_until(|| first_controller.upgrade().is_none());
         clock.advance(60_000);
 
         let mut opts = options();
         opts.agent = Some(agent_env(rig.session_id, &agent_dir, None));
-        let (_h2, link2, _rx2) = link_for(&rig, ProviderKind::Codex, Uuid::new_v4(), None, opts);
+        let (handle2, link2, _rx2) =
+            link_for(&rig, ProviderKind::Codex, Uuid::new_v4(), None, opts);
         let second: IngressDescriptor =
             serde_json::from_slice(&std::fs::read(&descriptor_path).unwrap()).unwrap();
         // Reattachment must not create a later authorization window.
@@ -5054,8 +5061,12 @@ for line in sys.stdin:
         write_descriptor(&descriptor_path, &second).unwrap();
         drop(daemon);
         // Controller transfer cannot revive the expired original authority.
+        let second_controller = Arc::downgrade(&link2.shared.controller);
+        drop(handle2);
+        drop(link2);
         clock.advance(GRANT_TTL_MS);
         rig.backend.stable_controllers.lock().unwrap().clear();
+        wait_until(|| second_controller.upgrade().is_none());
         let mut opts = options();
         opts.agent = Some(agent_env(rig.session_id, &agent_dir, None));
         let (sender, _) = link_test_event_channel();
@@ -5070,7 +5081,13 @@ for line in sys.stdin:
             &rig.runtime_root,
             None,
         );
-        assert!(format!("{:#}", result.err().unwrap()).contains("authority expired"));
+        let error = result
+            .err()
+            .expect("expired ingress authority must block attachment");
+        assert!(
+            format!("{error:#}").contains("authority expired"),
+            "unexpected attachment error: {error:#}"
+        );
         assert!(RuntimeClient::agent(&rig.runtime_root, &second.grant).is_err());
         // Lost recovery evidence also fails closed, even if a daemon is live.
         std::fs::remove_file(&descriptor_path).unwrap();
