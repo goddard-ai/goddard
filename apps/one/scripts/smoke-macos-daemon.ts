@@ -544,6 +544,67 @@ async function checkRewind(client: WakuClient, task: AgentSession, cwd: string) 
   ) throw new Error('The rewind did not restore both the workspace and conversation.')
 }
 
+async function checkRemoteTerminals(
+  primary: { client: WakuClient; cwd: string; owner: string },
+  peer: { client: WakuClient; cwd: string; owner: string },
+) {
+  const id = crypto.randomUUID()
+  const encoder = new TextEncoder()
+  const shells = [primary, peer].map(({ client, cwd, owner }) => {
+    const decoder = new TextDecoder()
+    let output = ''
+    let failure: string | undefined
+    const session = new TerminalSession(client, id, owner, cwd, {
+      output(bytes) { output += decoder.decode(bytes, { stream: true }) },
+      exit() { failure = 'The remote terminal exited early.' },
+      error(message) { failure = message },
+    })
+    return {
+      session,
+      output: () => output,
+      failure: () => failure,
+      send: (command: string) => session.write(encoder.encode(command + '\n')),
+    }
+  })
+  const [left, right] = shells
+  if (!left || !right) throw new Error('Could not configure both remote shells.')
+  async function waitForOutput(shell: typeof left, expected: string) {
+    const deadline = Date.now() + 5000
+    while (!shell.failure() && !shell.output().includes(expected) && Date.now() < deadline)
+      await Bun.sleep(25)
+    if (shell.failure() || !shell.output().includes(expected))
+      throw new Error(shell.failure() ?? 'The remote shell did not return its expected output.')
+  }
+  try {
+    await Promise.all(shells.map(({ session }) => session.open(80, 24)))
+    await Promise.all([
+      left.send("printf primary > terminal-owner && printf '\\n%s%s\\n' 'primary-' 'shell'"),
+      right.send("printf peer > terminal-owner && printf '\\n%s%s\\n' 'peer-' 'shell'"),
+    ])
+    await Promise.all([
+      waitForOutput(left, '\nprimary-shell\r\n'),
+      waitForOutput(right, '\npeer-shell\r\n'),
+    ])
+    if (
+      left.output().includes('\npeer-shell\r\n') ||
+      right.output().includes('\nprimary-shell\r\n') ||
+      await readFile(join(primary.cwd, 'terminal-owner'), 'utf8') !== 'primary' ||
+      await readFile(join(peer.cwd, 'terminal-owner'), 'utf8') !== 'peer'
+    ) throw new Error('Matching remote terminal IDs crossed host or directory boundaries.')
+
+    await left.session.close()
+    await rejects(
+      primary.client.request({ type: 'resizeTerminal', cols: 90, rows: 30 }, id, id),
+      /is not running/,
+    )
+    await right.session.resize(90, 30)
+    await right.send("printf '\\n%s%s\\n' 'peer-' 'still-running'; stty size")
+    await waitForOutput(right, '\npeer-still-running\r\n30 90\r\n')
+  } finally {
+    await Promise.allSettled(shells.map(({ session }) => session.close()))
+  }
+}
+
 async function checkDirectRemote(address: string, task: AgentSession, project: Project) {
   const peerData = join(data, 'peer')
   await mkdir(peerData)
@@ -604,6 +665,12 @@ async function checkDirectRemote(address: string, task: AgentSession, project: P
       observed.type !== 'session' || observed.session?.title !== 'Renamed on the separate remote' ||
       unchanged?.type !== 'session' || unchanged.session?.title !== task.title
     ) throw new Error('The remote rename did not stay on the selected daemon.')
+    const left = await catalogs.connectRemoteTask(primary)
+    const right = await catalogs.connectRemoteTask(secondary)
+    await checkRemoteTerminals(
+      { client: left.client, cwd: project.path, owner: left.task.id },
+      { client: right.client, cwd: peerData, owner: right.task.id },
+    )
     remotes.setHosts([primaryHost])
     if (catalogs.selection.state.sessionId !== null)
       throw new Error('One kept a task selected after removing its remote host.')
