@@ -2216,7 +2216,7 @@ impl WakuBackend {
                     )
             });
         Ok(trigger.map(|trigger| {
-            let mut message = Message::new(MessageRole::System, instruction);
+            let mut message = Message::new_for_turn(MessageRole::System, instruction, turn);
             message.id = Uuid::from_u128(trigger.event_id.as_u128() ^ 2);
             message.notice = Some(TranscriptNotice::BossDecision { employee, blocker });
             (boss, message)
@@ -2227,18 +2227,21 @@ impl WakuBackend {
         &self,
         decision: Option<(Uuid, crate::model::Message)>,
     ) -> anyhow::Result<()> {
-        if let Some((boss, message)) = decision
-            && let Some(notice) = message.notice
+        let Some((boss, message)) = decision else {
+            return Ok(());
+        };
+        if let Some(crate::model::TranscriptNotice::BossDecision { employee, .. }) = &message.notice
+            && self.boss.record_chat_decision(*employee, message.id, &message.content)?
+            && let Some(chat) = self.boss.identity_and_session().1
+            && chat != self.boss_active_alias(boss)
         {
-            self.post_boss_transcript_message(
-                boss,
-                message.id,
-                message.role,
-                message.content,
-                notice,
-            )?;
+            // A coordinator's decision belongs in the visible chat, but must
+            // never count as an action by an unrelated turn running there.
+            let mut visible = message.clone();
+            visible.turn_id = None;
+            self.publish_boss_chat_message(chat, visible)?;
         }
-        Ok(())
+        self.publish_boss_chat_message(boss, message)
     }
 
     pub(super) fn post_boss_transcript_message(
@@ -2269,7 +2272,7 @@ impl WakuBackend {
     pub(super) fn publish_boss_chat_message(
         &self,
         target: Uuid,
-        mut message: crate::model::Message,
+        message: crate::model::Message,
     ) -> anyhow::Result<()> {
         let target = self.boss_active_alias(target);
         let id = message.id;
@@ -2284,12 +2287,6 @@ impl WakuBackend {
             self.task_store.hydrate(session)?;
             if session.messages.iter().any(|known| known.id == id) {
                 return Ok(());
-            }
-            if matches!(
-                message.notice,
-                Some(crate::model::TranscriptNotice::BossDecision { .. })
-            ) {
-                message.turn_id = session.active_turn_id();
             }
             session.messages.push(message.clone());
             state.mark_session_dirty(target);
