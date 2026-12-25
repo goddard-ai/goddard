@@ -223,6 +223,10 @@ impl Waku {
             .and_then(|key| self.boss_ui.states.get(&key))
             .map_or(0, |state| state.revision);
         let revision = mix_turn_id(mix(revision, boss_revision), self.boss_ui.chat_reading.marker);
+        // Employee sessions can start or stop without a Boss roster revision.
+        let tasks = self.boss_chat_task_count();
+        self.boss_ui.transcript_task_count.set(tasks);
+        let revision = mix(revision, tasks as u64);
         // The queued card's presence lives in `boss_ui`, not the session —
         // a ticket entering or leaving `Queued` must move the fingerprint
         // or the tail row would appear and drop without a refold.
@@ -410,7 +414,7 @@ impl Waku {
             }
             self.append_pending_prompt_rows(session.id, &mut rows);
             if !view.is_some_and(|view| view.has_more_after)
-                && self.boss_chat_working_since().is_some()
+                && (self.boss_chat_working_since().is_some() || self.boss_chat_task_count() > 0)
                 && !rows.contains(&TranscriptRowKind::WorkingIndicator)
             {
                 rows.push(TranscriptRowKind::WorkingIndicator);
@@ -948,6 +952,21 @@ impl Waku {
                 }
             }
         }
+    }
+
+    pub(super) fn boss_chat_task_count(&self) -> usize {
+        let Some(workers) = self.transcript_boss_chat_key()
+            .and_then(|key| self.boss_ui.chat_workers.get(&key))
+            .filter(|workers| !workers.is_empty())
+        else {
+            return 0;
+        };
+        self.state.sessions.iter()
+            .filter(|session| {
+                matches!(session.status, SessionStatus::Working | SessionStatus::Connecting)
+                    && workers.contains(&session.id)
+            })
+            .count()
     }
 
     pub(super) fn boss_chat_working_since(&self) -> Option<u64> {

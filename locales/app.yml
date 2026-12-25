@@ -5206,6 +5206,10 @@ transcript.sending_prompt:
   en: Sending prompt…
 transcript.employee_prompt_unconfirmed:
   en: Delivery could not be confirmed. Check the transcript before sending again.
+transcript.task_in_progress:
+  en: 1 task in progress...
+transcript.tasks_in_progress:
+  en: "%{count} tasks in progress..."
 transcript.working_for:
   en: Working for %{duration}
 transcript.checking_changes:
