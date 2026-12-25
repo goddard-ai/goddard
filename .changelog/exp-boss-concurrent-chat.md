@@ -1,1 +1,1 @@
-- Send independent Boss Chat requests while earlier work is still running. Each request gets its own coordinator.
+- Send independent Boss Chat requests while earlier work is still running. Each request gets its own coordinator. After a daemon restart, Boss Chat keeps staged employee replies queued and restores saved Status and Cancel confirmations to the visible conversation.

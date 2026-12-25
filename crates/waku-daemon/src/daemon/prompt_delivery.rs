@@ -337,6 +337,7 @@ pub(super) fn deliver_agent_prompt(
         reference_context.clone(),
         boss.is_boss(session_id),
         automation_prompt || automatic_counsel || _chat_dispatch.is_some(),
+        _chat_dispatch.is_some() && entry.queued_id.is_some(),
         lineage,
     )? {
         PromptPersistence::Submitted { attachments } => attachments,
@@ -568,6 +569,7 @@ pub(super) fn persist_agent_prompt(
     reference_context: Option<crate::model::ReferenceContext>,
     boss_notification: bool,
     exclusive_turn: bool,
+    requires_queue_claim: bool,
     lineage: &[Uuid],
 ) -> anyhow::Result<PromptPersistence> {
     let mut state = task_state.lock();
@@ -606,6 +608,9 @@ pub(super) fn persist_agent_prompt(
         Some(queue.remove(position))
     });
     let dequeued = queued.is_some();
+    if requires_queue_claim && !dequeued {
+        return Ok(PromptPersistence::Duplicate);
+    }
     let attachments = queued.map_or_else(Vec::new, |queued| queued.attachments);
     // A redriven delivery folds onto the copy that already landed — the
     // trigger's event id is the dedupe identity whether the first delivery
@@ -748,6 +753,19 @@ pub(super) fn mirror_agent_queued_message(
     session_id: Uuid,
     entry: crate::model::QueuedMessage,
 ) -> anyhow::Result<()> {
+    mirror_agent_queue_with(task_state, task_store, session_id, entry, |state| {
+        task_store.save(state)?;
+        Ok(())
+    })
+}
+
+pub(super) fn mirror_agent_queue_with(
+    task_state: &Mutex<PersistedState>,
+    task_store: &StateStore,
+    session_id: Uuid,
+    entry: crate::model::QueuedMessage,
+    commit: impl FnOnce(&mut PersistedState) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let mut state = task_state.lock();
     let Some(session) = state.session_mut(session_id) else {
         bail!("task {session_id} is unknown to the daemon");
@@ -765,12 +783,12 @@ pub(super) fn mirror_agent_queued_message(
     session.queued_messages.push(entry);
     session.updated_at = crate::model::unix_time();
     state.mark_session_dirty(session_id);
-    if let Err(error) = task_store.save(&mut state) {
+    if let Err(error) = commit(&mut state) {
         if let Some(session) = state.session_mut(session_id) {
             session.queued_messages.pop();
             session.updated_at = previous_update;
         }
-        return Err(error.into());
+        return Err(error);
     }
     Ok(())
 }

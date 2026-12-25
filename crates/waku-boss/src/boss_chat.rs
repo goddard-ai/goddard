@@ -370,11 +370,11 @@ impl BossService {
     pub fn finish_chat_direct_intake(
         &self,
         prompt_id: Uuid,
-        employee: Uuid,
         interrupted: bool,
+        host: Option<&mut dyn crate::SessionCommit>,
     ) -> anyhow::Result<Routing> {
         let mut routing = Routing::Pending;
-        self.update(|state| {
+        let change = |state: &mut BossState| {
             let prompt = state.chat_prompts.iter_mut().find(|prompt| prompt.id == prompt_id)
                 .context("unknown Boss Chat prompt")?;
             let Routing::Classified { request_id, intent: Intent::FollowUp | Intent::Decision } = prompt.routing else {
@@ -390,7 +390,7 @@ impl BossService {
                 id: Uuid::new_v4(),
                 request_id,
                 parent_id: Some(prompt_id),
-                task_id: Some(employee),
+                task_id: None,
                 project_id: prompt.project_id,
                 outcome_id: None,
                 created_at: waku_protocol::model::unix_time_millis(),
@@ -398,8 +398,12 @@ impl BossService {
                     text: "The daemon restarted before this Boss Chat reply confirmed delivery. Check the employee’s work before sending it again.".into(),
                 },
             };
-            insert_event(state, event, None)
-        })?;
+            insert_intake_outcome(state, event, prompt_id)
+        };
+        match host {
+            Some(host) => self.update_with_session(change, host)?,
+            None => self.update(change)?,
+        }
         Ok(routing)
     }
 
@@ -483,7 +487,7 @@ impl BossService {
                     }
                 }
             }
-            insert_event(state, event.clone(), None)?;
+            insert_intake_outcome(state, event.clone(), prompt_id)?;
             result = Some(event);
             Ok(())
         })?;
@@ -1089,6 +1093,17 @@ fn unread_outcome_deliverable<'a>(
                 && matches!(event.content, EventContent::Deliverable { deliverable_id }
                     if state.deliverables.iter().any(|artifact| artifact.id == deliverable_id))
         })
+}
+
+// The control or recovery receipt survives Clear, but its parent and the
+// resulting row belong to the generation in which the prompt was visible.
+fn insert_intake_outcome(state: &mut BossState, event: Event, prompt_id: Uuid) -> anyhow::Result<()> {
+    if state.chat_appearances.iter().any(|row| row.event_id == prompt_id) {
+        insert_event(state, event, None)
+    } else {
+        state.chat_events.push(event);
+        Ok(())
+    }
 }
 
 fn insert_event(
