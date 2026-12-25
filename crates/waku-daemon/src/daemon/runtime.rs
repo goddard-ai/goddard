@@ -164,8 +164,8 @@ impl WakuBackend {
         if self.boss.is_boss_principal(session_id) {
             self.ensure_coordinator_available(session_id)?;
         }
+        self.require_chat_investigation_provider(session_id, provider)?;
         if self.boss.is_chat_investigator(session_id) {
-            // Do not inherit an auto-approval mode from the main Boss chat.
             options.mode = crate::model::RuntimeMode::Ask;
         }
         let managed = self.boss.is_managed(session_id);
@@ -578,6 +578,16 @@ impl WakuBackend {
         cloud: bool,
         employee: Option<&waku_protocol::boss::BossEmployee>,
     ) -> anyhow::Result<(DriverHandle, Option<crate::stable_runtime::StableLink>)> {
+        if self.boss.is_chat_investigator(session_id) {
+            self.require_chat_investigation_provider(session_id, provider)?;
+            anyhow::ensure!(
+                !cloud
+                    && options.sandbox.is_none()
+                    && self.task_store.stable_link(session_id)?.is_none(),
+                "Boss Chat investigations require local Codex with verified read-only access. Your prompt is saved."
+            );
+            return driver::start_chat_investigation(options, sender).map(|handle| (handle, None));
+        }
         #[cfg(test)]
         if let Some(start) = &self.runtime_test_start {
             return start(provider, options, sender).map(|handle| (handle, None));
@@ -825,6 +835,19 @@ impl WakuBackend {
         })
     }
 
+    fn require_chat_investigation_provider(
+        &self,
+        session_id: Uuid,
+        provider: ProviderKind,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.boss.is_chat_investigator(session_id) || provider == ProviderKind::Codex,
+            "{} cannot enforce read-only access for Boss Chat investigations. Your prompt is saved. Use local Codex for a new investigation.",
+            provider.display_name()
+        );
+        Ok(())
+    }
+
     /// Return the live driver for `session_id`, cold-starting it from the
     /// stored task's provider cursor and saved options when no runtime is
     /// running.
@@ -875,6 +898,7 @@ impl WakuBackend {
                 })
                 .ok_or_else(|| anyhow!("task {session_id} has no project to run in"))?;
             let provider = session.provider;
+            self.require_chat_investigation_provider(session_id, provider)?;
             let options = DriverStartOptions {
                 binary: self.provider_binary(provider)?,
                 cwd,
@@ -916,3 +940,7 @@ impl WakuBackend {
         Ok((runtime_id, handle))
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "tests/chat_investigation.rs"]
+mod chat_investigation_tests;
