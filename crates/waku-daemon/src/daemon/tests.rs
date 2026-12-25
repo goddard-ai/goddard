@@ -19155,7 +19155,7 @@ fn clear_replaces_the_boss_chat_and_removes_retired_generations() {
     use waku_boss::boss_rotation::RotationCause;
     use waku_protocol::boss::{BossOperation, BossResult};
     use waku_protocol::boss_chat::{
-        ChatReadPosition, ChatViewport, Event, EventContent, Prompt, Routing,
+        ChatReadPosition, ChatViewport, Event, EventContent, Intent, Prompt, RequestStatus, Routing,
     };
     let root = std::env::temp_dir().join(format!("boss-clear-{}", Uuid::new_v4()));
     let (backend, _) = surface_test_backend(&root);
@@ -19214,6 +19214,77 @@ fn clear_replaces_the_boss_chat_and_removes_retired_generations() {
         backend.boss.document().chat_read_position,
         old_viewport.read_position
     );
+    let mut coordinator = AgentSession::new(identity, ProviderKind::Codex);
+    coordinator.boss_managed = true;
+    backend
+        .boss
+        .bind_chat_coordinator(request_id, coordinator.id, None)
+        .unwrap();
+    assert!(
+        backend
+            .boss
+            .prepare_chat_coordinator_turn(request_id, coordinator.id, request_id, Intent::Request,)
+            .unwrap()
+    );
+    let mut work = crate::model::QueuedMessage::agent("Queued request", None);
+    work.id = request_id;
+    work.attachments.push(crate::model::MessageAttachment {
+        path: root.join("input.txt"),
+        mention: "input.txt".into(),
+        name: "input.txt".into(),
+        is_dir: false,
+        is_image: false,
+        blob_reference: None,
+        pasted_text_preview: None,
+        session_id: None,
+    });
+    coordinator.queued_messages.push(work.clone());
+    let mut completed = AgentSession::new(identity, ProviderKind::Codex);
+    completed.boss_managed = true;
+    let completed_request = Uuid::new_v4();
+    backend
+        .boss
+        .record_live_chat_prompt(
+            Prompt {
+                id: completed_request,
+                text: "A completed request".into(),
+                submitted_at: 2,
+                project_id: None,
+                reply_to: None,
+                reply_appearance: None,
+                routing: Routing::Pending,
+            },
+            active,
+        )
+        .unwrap();
+    backend
+        .boss
+        .bind_chat_coordinator(completed_request, completed.id, None)
+        .unwrap();
+    backend
+        .boss
+        .prepare_chat_coordinator_turn(
+            completed_request,
+            completed.id,
+            completed_request,
+            Intent::Request,
+        )
+        .unwrap();
+    backend
+        .boss
+        .settle_chat_coordinator_turn(
+            completed.id,
+            Uuid::new_v4(),
+            completed_request,
+            2,
+            true,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        backend.boss.chat_coordinator_status(completed.id),
+        Some(RequestStatus::Completed)
+    );
     // Earlier generations and boss surfaces: a retired chat, a planning
     // session in the same workspace, and an employee task in a user project.
     let mut retired = AgentSession::new(identity, ProviderKind::Codex);
@@ -19240,10 +19311,17 @@ fn clear_replaces_the_boss_chat_and_removes_retired_generations() {
     {
         let mut state = backend.task_state.lock();
         state.push_session(retired.clone());
+        state.push_session(coordinator.clone());
+        state.push_session(completed.clone());
         state.push_session(planning.clone());
         state.push_session(employee.clone());
         backend.task_store.save(&mut state).unwrap();
     }
+    let mut journal = RotationJournal::load(&backend.boss_journal_path()).unwrap();
+    journal.active_session_id = Some(retired.id);
+    journal.begin(identity, retired.id, active, 1).unwrap();
+    journal.commit(2).unwrap();
+    journal.persist(&backend.boss_journal_path()).unwrap();
     // Scoped callers may not clear — the chat is the human's surface.
     assert!(
         backend
@@ -19281,19 +19359,27 @@ fn clear_replaces_the_boss_chat_and_removes_retired_generations() {
         )
         .unwrap();
     assert!(!backend.boss_lineage_message_landed(cleared.id, answer.id));
-    let later = Event {
-        id: Uuid::new_v4(),
-        created_at: 3,
-        content: EventContent::Answer {
-            text: "Later result".into(),
-        },
-        ..answer
-    };
-    backend.boss.record_chat_event(later.clone()).unwrap();
-    backend.boss.record_chat_event(later.clone()).unwrap();
+    assert_eq!(
+        backend.boss.chat_coordinator_status(coordinator.id),
+        Some(RequestStatus::Active)
+    );
+    let later = Uuid::new_v4();
+    for _ in 0..2 {
+        backend
+            .boss
+            .settle_chat_coordinator_turn(
+                coordinator.id,
+                later,
+                request_id,
+                3,
+                true,
+                Some("Later result".into()),
+            )
+            .unwrap();
+    }
     let document = backend.boss.document();
     assert_eq!(document.chat_appearances.len(), 1);
-    assert_eq!(document.chat_appearances[0].event_id, later.id);
+    assert_eq!(document.chat_appearances[0].event_id, later);
     {
         let state = backend.task_state.lock();
         assert!(
@@ -19334,7 +19420,25 @@ fn clear_replaces_the_boss_chat_and_removes_retired_generations() {
     assert!(backend.boss.is_boss(cleared.id));
     assert!(backend.boss_lineage_message_landed(cleared.id, report_id));
     assert!(backend.boss_lineage_message_landed(cleared.id, queued_id));
-    assert!(!backend.boss_lineage_message_landed(cleared.id, Uuid::new_v4()));
+    assert!(!backend.boss_lineage_message_landed(cleared.id, work.id));
+    let stored = backend
+        .task_store
+        .load_session_detail(coordinator.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.queued_messages[0].id, work.id);
+    assert_eq!(stored.queued_messages[0].attachments, work.attachments);
+    assert!(
+        backend
+            .task_store
+            .load_session_detail(completed.id)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        backend.boss.chat_coordinator_status(completed.id),
+        Some(RequestStatus::Completed)
+    );
     // The chain survives bookkeeping: a second clear swaps again.
     let BossResult::Session {
         session: cleared_next,
@@ -19350,13 +19454,18 @@ fn clear_replaces_the_boss_chat_and_removes_retired_generations() {
     assert_eq!(persisted.session_id, Some(cleared_next.id));
     assert!(persisted.chat_appearances.is_empty());
     assert_eq!(persisted.chat_read_position, None);
-    assert!(persisted.chat_requests.iter().any(|request| request.id == request_id));
+    assert!(
+        persisted
+            .chat_requests
+            .iter()
+            .any(|request| request.id == request_id)
+    );
     assert_eq!(
         RotationJournal::load(&backend.boss_journal_path())
             .unwrap()
             .rotations
             .len(),
-        2
+        3
     );
     {
         let state = backend.task_state.lock();
@@ -19373,6 +19482,78 @@ fn clear_replaces_the_boss_chat_and_removes_retired_generations() {
                 .any(|session| session.id == cleared.id)
         );
     }
+    drop(backend);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn missing_boss_chat_coordinator_preserves_uncertain_delivery() {
+    use waku_protocol::boss_chat::{EventContent, Intent, Prompt, RequestStatus, Routing};
+
+    let root = std::env::temp_dir().join(format!("boss-missing-coordinator-{}", Uuid::new_v4()));
+    let (backend, _) = surface_test_backend(&root);
+    let active = rotation_boss(&backend);
+    let request_id = Uuid::new_v4();
+    let missing = Uuid::new_v4();
+    backend
+        .boss
+        .record_live_chat_prompt(
+            Prompt {
+                id: request_id,
+                text: "Review these changes".into(),
+                submitted_at: 1,
+                project_id: None,
+                reply_to: None,
+                reply_appearance: None,
+                routing: Routing::Pending,
+            },
+            active,
+        )
+        .unwrap();
+    backend
+        .boss
+        .bind_chat_coordinator(request_id, missing, None)
+        .unwrap();
+    assert!(
+        backend
+            .boss
+            .prepare_chat_coordinator_turn(request_id, missing, request_id, Intent::Request,)
+            .unwrap()
+    );
+
+    backend.recover_chat_coordinators().unwrap();
+    backend.recover_chat_coordinators().unwrap();
+    let document = reopen_boss_database(&backend).document();
+    let request = document
+        .chat_requests
+        .iter()
+        .find(|row| row.id == request_id)
+        .unwrap();
+    assert_eq!(request.coordinator_session, Some(missing));
+    assert_eq!(request.status, RequestStatus::Failed);
+    assert!(request.unconfirmed_turns.contains(&request_id));
+    let results: Vec<_> = document
+        .chat_events
+        .iter()
+        .filter(|row| row.request_id == request_id)
+        .collect();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].parent_id, Some(request_id));
+    assert!(matches!(&results[0].content, EventContent::Outcome { text }
+        if text.contains("Check any work it started")));
+    assert!(
+        !backend
+            .boss
+            .prepare_chat_coordinator_turn(request_id, missing, request_id, Intent::Request,)
+            .unwrap()
+    );
+    assert!(
+        backend
+            .task_store
+            .load_session_detail(missing)
+            .unwrap()
+            .is_none()
+    );
     drop(backend);
     let _ = std::fs::remove_dir_all(root);
 }

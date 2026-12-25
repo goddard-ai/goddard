@@ -535,8 +535,8 @@ impl BossService {
         Ok(dispatch)
     }
 
-    /// The transcript accepted the input before shutdown. Its provider effect
-    /// is uncertain, so preserve the receipt and never send it again.
+    /// The transcript cannot establish the result of a prepared turn.
+    /// Preserve its receipt so recovery cannot replay uncertain effects.
     pub fn record_unconfirmed_chat_turn(
         &self,
         coordinator: Uuid,
@@ -563,7 +563,7 @@ impl BossService {
                 outcome_id: None,
                 created_at: at.saturating_mul(1000),
                 content: EventContent::Outcome {
-                    text: "The daemon restarted before this Boss turn confirmed a result. Check any work it started before retrying.".into(),
+                    text: "Boss Chat could not confirm a result for this turn. Check any work it started before submitting a new request.".into(),
                 },
             };
             insert_event(state, event, None)?;

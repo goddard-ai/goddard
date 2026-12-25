@@ -1329,33 +1329,44 @@ impl WakuBackend {
         let journal_path = self.boss_journal_path();
         let continuity_path = self.boss_continuity_path();
         let mut journal = RotationJournal::load(&journal_path)?;
-        // A rotation staged but uncommitted dies with the clear — its
-        // successor was never published, so it joins the retired rows.
+        let document = self.boss.document();
+        let coordinators: std::collections::HashSet<_> = document
+            .chat_requests
+            .iter()
+            .filter_map(|request| request.coordinator_session)
+            .collect();
+        // The journal names chat generations, including an unpublished
+        // successor. Workspace membership alone does not identify a chat.
+        let chat_generations: std::collections::HashSet<_> = active
+            .into_iter()
+            .chain(journal.active_session_id)
+            .chain(
+                journal
+                    .intent
+                    .iter()
+                    .chain(&journal.rotations)
+                    .filter(|intent| intent.boss_id == identity.id)
+                    .flat_map(|intent| [intent.old_session_id, intent.new_session_id]),
+            )
+            .filter(|id| !coordinators.contains(id))
+            .collect();
         journal.abort();
         let ledger = ContinuityLedger::load(&continuity_path)?;
-        // Clearing consumes both delivered reports and parked notifications.
-        // Preserve their identities before deleting the only transcript copy,
-        // including reports from versions that did not attach trigger metadata.
-        let pending_completion_ids = self
-            .boss
-            .pending_completion_reports()
-            .into_iter()
-            .filter(|report| {
-                self.boss
-                    .report_target(&report.employee)
-                    .is_some_and(|target| self.boss.is_boss(target))
-            })
-            .flat_map(|report| [report.id, Uuid::from_u128(report.id.as_u128() ^ 1)])
-            .collect::<Vec<_>>();
-        let notification_ids: std::collections::BTreeSet<_> = {
+        // Capture notification receipts from the generations being removed.
+        // A completion that has yet to reach chat can still arrive later.
+        let (notification_ids, retired) = {
             let mut state = self.task_state.lock();
-            let mut ids = std::collections::BTreeSet::from_iter(pending_completion_ids);
+            let mut ids = std::collections::BTreeSet::new();
+            let mut retired = Vec::new();
             for session in state.sessions.iter_mut().filter(|session| {
-                session.boss_managed
+                chat_generations.contains(&session.id)
+                    && session.boss_managed
                     && session.project_id == identity.id
                     && session.planning.is_none()
                     && !self.boss.is_counsel(session.id)
+                    && self.boss.employee_including_retired(session.id).is_none()
             }) {
+                retired.push(session.id);
                 self.task_store.hydrate(session)?;
                 ids.extend(session.messages.iter().filter_map(|message| {
                     let report = message.role == MessageRole::User
@@ -1381,7 +1392,7 @@ impl WakuBackend {
                     .then_some(message.id)
                 }));
             }
-            ids
+            (ids, retired)
         };
         ContinuityLedger::update(&continuity_path, |latest| {
             latest.cleared_notification_ids.extend(notification_ids);
@@ -1453,26 +1464,6 @@ impl WakuBackend {
             journal.active_session_id = Some(new_id);
         }
         journal.persist(&journal_path)?;
-        // Every earlier chat generation leaves the store — the retired
-        // chats, an aborted stage's successor, and the session the clear
-        // just replaced. Ledger deliveries bound for a removed session go
-        // with it; a still-pointed delivery belongs to the fresh chat.
-        let retired: Vec<Uuid> = {
-            let state = self.task_state.lock();
-            state
-                .sessions
-                .iter()
-                .filter(|session| {
-                    session.boss_managed
-                        && session.project_id == identity.id
-                        && session.id != new_id
-                        && !self.boss.is_counsel(session.id)
-                        && session.planning.is_none()
-                        && self.boss.employee_including_retired(session.id).is_none()
-                })
-                .map(|session| session.id)
-                .collect()
-        };
         if let Err(error) = ContinuityLedger::update(&continuity_path, |latest| {
             // Persist the release only after the clear commits. Recovery uses
             // that same commit if this write fails or the process stops here.

@@ -1,1 +1,1 @@
-- Boss Chat recovers queued requests after a daemon restart and flags turns whose delivery could not be confirmed.
+- Boss Chat keeps requests and queued attachments when you clear the conversation, so results can still arrive. After a daemon restart, it recovers queued requests and flags turns whose delivery could not be confirmed.
