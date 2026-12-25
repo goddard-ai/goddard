@@ -1,3 +1,4 @@
+import type { CustomCommand } from '@waku/client'
 import { paneLimit, type PaneTree } from './terminal-panes'
 import type { DetachedTerminalReason } from './terminal-ownership'
 import type { TerminalShellState } from './terminal-shell-state'
@@ -18,6 +19,7 @@ export type DesktopTerminal = {
   pinned?: boolean
   customTitle?: string
   launchDirectory?: string
+  command?: CustomCommand
   detached?: DetachedTerminalReason
   resume?: boolean
   deferred?: boolean

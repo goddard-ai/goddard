@@ -15,6 +15,11 @@ const interpreters = new Map([
   ['php', 'php'], ['lua', 'lua -'], ['r', 'Rscript -'],
 ])
 
+export function isRunnableCodeLanguage(language: string): boolean {
+  const tag = language.trim().toLowerCase()
+  return shells.has(tag) || interpreters.has(tag)
+}
+
 /** Keep fenced source literal when the selected language uses an interpreter. */
 export function codeBlockCommand(language: string, code: string): CustomCommand | null {
   const tag = language.trim().toLowerCase()

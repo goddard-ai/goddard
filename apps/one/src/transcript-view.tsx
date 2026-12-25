@@ -6,13 +6,13 @@ import {
   atomVisibleText,
 } from '@waku/client'
 import { One, type VirtualListHandle } from 'one'
-import { Markdown } from 'one/markdown'
+import { TranscriptMarkdown } from './transcript-code-block'
 import { VirtualList } from 'one/ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SavedTranscript } from './transcript-data'
 import { liveTranscriptRows, transcriptRows, type TranscriptRow } from './transcript-rows'
 import type { LiveTranscript } from './live-transcript'
-import type { QueuedMessage } from '@waku/client'
+import type { CustomCommand, QueuedMessage } from '@waku/client'
 import { utf8Length } from './utf8'
 import {
   assistantCopies,
@@ -92,6 +92,7 @@ function CopyMessage({ content }: { content: string }) {
 export function TranscriptView({
   client,
   revealLocalAttachments = false,
+  onRunCodeBlock,
   data,
   live,
   disablePaging,
@@ -138,6 +139,7 @@ export function TranscriptView({
 }: {
   client: WakuClient | null
   revealLocalAttachments?: boolean
+  onRunCodeBlock?: (command: CustomCommand) => void
   data: SavedTranscript
   live?: LiveTranscript
   disablePaging?: boolean
@@ -608,7 +610,7 @@ export function TranscriptView({
             />
           ) : (
             <div className="transcript-message">
-              <Markdown source={content} />
+              <TranscriptMarkdown source={content} run={onRunCodeBlock} />
             </div>
           )}
           {!!row.message.attachments?.length && (

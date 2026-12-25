@@ -1,3 +1,4 @@
+import type { CustomCommand } from '@waku/client'
 import { routeSaveShortcut } from './palette-save'
 import { syncProjects } from './palette-sync'
 import { desktopFonts, installFontShortcuts } from './desktop-font-store'
@@ -3049,7 +3050,7 @@ function DesktopWorkspace() {
     }
   }
 
-  function createTerminal(cwd: string, owner?: string, dock = false, launchDirectory = cwd) {
+  function createTerminal(cwd: string, owner?: string, dock = false, launchDirectory = cwd, command?: CustomCommand) {
     setStandaloneDock(null)
     terminalHomeGeneration.current++
     const terminal = {
@@ -3057,7 +3058,8 @@ function DesktopWorkspace() {
       cwd,
       launchDirectory,
       owner,
-      title: 'Terminal',
+      title: command?.name?.trim() || 'Terminal',
+      command,
       openedAt: Date.now(),
       error: null,
       exited: false,
@@ -3200,7 +3202,7 @@ function DesktopWorkspace() {
     const oldId = terminal.id
     if (terminalCloseIntents.current.has(oldId)) return
     const replacement =
-      connectedClient?.connected && taskState && !terminalToClose?.includes(oldId)
+      connectedClient?.connected && taskState && !terminal.command && !terminalToClose?.includes(oldId)
         ? relaunchTerminal(terminal, taskState.sessions, taskState.projects)
         : null
     if (!replacement) {
@@ -4333,6 +4335,7 @@ function DesktopWorkspace() {
                   client={terminalClient.current!}
                   id={terminal.id}
                   owner={terminal.owner}
+                  command={terminal.command}
                   cwd={terminal.launchDirectory ?? terminal.cwd}
                   historyScope={terminalCloseScope}
                   historyId={terminal.scrollbackId ?? terminal.id}
@@ -4483,6 +4486,14 @@ function DesktopWorkspace() {
           <TranscriptView
             client={connectedClient}
             revealLocalAttachments={daemonConfig.kind === 'unconfigured'}
+            onRunCodeBlock={daemonConfig.kind === 'unconfigured' && gitCwd && !selectedTask.boss_managed
+              ? (command) => {
+                  if (connectedClientRef.current !== connectedClient ||
+                      selectedTaskRef.current !== selectedTask || !connectedClient.connected) return
+                  createTerminal(gitCwd, selectedTask.id, false, gitCwd, command)
+                  setTerminalFocusRequest((current) => current + 1)
+                }
+              : undefined}
             task={selectedTask}
             forking={forkingTaskIds.has(selectedTask.id) || !forkRecovery.ready || !!forkRecovery.pending}
             forkNotice={forkNotices[selectedTask.id]}

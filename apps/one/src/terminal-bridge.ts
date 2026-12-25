@@ -1,4 +1,4 @@
-import type { WakuClient } from '@waku/client'
+import type { CustomCommand, WakuClient } from '@waku/client'
 import { TerminalCheckout, type CheckoutTarget } from './terminal-checkout'
 import { TerminalSession } from './terminal-session'
 import { TerminalTitleParser, type TerminalTitleEvent } from './terminal-title'
@@ -53,9 +53,11 @@ export class TerminalBridge {
       escape?: (action: 'arm' | 'clear' | 'hide', deadline?: number) => void
       reset?: () => Promise<void>
       missingOnRestore?: () => void
+      starting?: () => void
       started?: () => void
     },
     resume = false,
+    command?: CustomCommand,
   ) {
     this.checkout = new TerminalCheckout(client, cwd)
     const titles = new TerminalTitleParser((event) => {
@@ -108,6 +110,7 @@ export class TerminalBridge {
         },
       },
       resume,
+      command,
     )
   }
 
@@ -186,7 +189,10 @@ export class TerminalBridge {
     if (message.type === 'ready' && !this.ready && this.validSize(message)) {
       this.ready = true
       this.events.started?.()
-      this.enqueue(() => this.session.open(message.cols as number, message.rows as number))
+      this.enqueue(() => {
+        this.events.starting?.()
+        return this.session.open(message.cols as number, message.rows as number)
+      })
     } else if (this.ready && message.type === 'input' && typeof message.data === 'string') {
       this.inputRevision++
       const data = encodeUtf8(message.data)

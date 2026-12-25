@@ -1,7 +1,7 @@
 import { useSnapshot } from 'onyxia/valtio'
 import { applyFontAction, desktopFonts } from './desktop-font-store'
 import { One } from 'one'
-import type { WakuClient } from '@waku/client'
+import type { CustomCommand, WakuClient } from '@waku/client'
 import { macOS } from 'one/macos'
 import { Bundle, FileManager, ProcessInfo } from 'one/macos/Foundation'
 import { NSApplication, type NSResponder } from 'one/macos/AppKit'
@@ -23,6 +23,7 @@ export function TerminalView({
   client,
   id,
   owner,
+  command,
   cwd,
   active,
   focusPane,
@@ -53,6 +54,7 @@ export function TerminalView({
   client: WakuClient
   id: string
   owner?: string
+  command?: CustomCommand
   cwd: string
   active: boolean
   focusPane: boolean
@@ -102,6 +104,7 @@ export function TerminalView({
   }
   const currentBridge = useRef<TerminalBridge | null>(null)
   const started = useRef(resume)
+  const attemptedCommand = useRef(false)
   const firstRestore = useRef(resume)
   const originalDirectory = useRef(savedDirectory)
   const latestClient = useRef(client)
@@ -262,6 +265,9 @@ export function TerminalView({
           reset: async () => {
             await webview.evaluateJavaScript('window.terminalReset?.()')
           },
+          starting: () => {
+            if (command) attemptedCommand.current = true
+          },
           started: () => {
             callbacks.current.onStarted?.()
             firstRestore.current = false
@@ -270,7 +276,8 @@ export function TerminalView({
             setRendererReady(true)
           },
         },
-        started.current,
+        started.current || attemptedCommand.current,
+        command,
       )
       currentBridge.current = bridge
       const preferences = readMacDesktopPreferences()
@@ -406,7 +413,7 @@ export function TerminalView({
         )
       else callbacks.current.onDisposed(!started.current)
     }
-  }, [client, id, owner, cwd])
+  }, [client, id, owner, cwd, command])
 
   return view ? (
     <>
