@@ -1,0 +1,1 @@
+- Boss request chat links have more vertical padding and a small gap before Reply and Stop.
