@@ -103,12 +103,24 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	source := &backend.LiveCatalogSource{Sessions: state.Live, DefaultCWD: cwd, Boss: bossCatalog}
 	reads, windows := backend.SessionReads(state.DB, state.Live, bossCatalog)
-	catalog := &backend.CatalogBackend{Snapshot: source.Snapshot, Fallback: reads}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	projectless := storage.NewProjectlessStore(filepath.Join(home, ".goddard", "projects"))
+	metadata := &backend.FixtureMetadataBackend{
+		Sessions: state.Live, Fallback: reads, Hub: hub, Projectless: projectless,
+		Blobs: storage.NewBlobStore(state.Owner.Root()),
+	}
+	catalog := &backend.CatalogBackend{Snapshot: source.Snapshot, Fallback: metadata}
 	runtimeCtx, stopRuntime := context.WithCancel(ctx)
 	defer stopRuntime()
 	runtime := &backend.StableRuntimeBackend{
-		Hub: hub, Sessions: state.Live, RecoveryWindow: windows.ReadWindow, Fallback: catalog,
+		Hub: hub, Sessions: state.Live, Projectless: projectless, RecoveryWindow: windows.ReadWindow, Fallback: catalog,
 	}
+	metadata.Retire = runtime.RetireRuntimeSet
+	metadata.SaveGate = runtime.WithTaskStateSave
+	metadata.SwitchGate = runtime.WithProviderSwitch
 	if root, binary := os.Getenv("WAKU_STABLE_RUNTIME_ROOT"), os.Getenv("WAKU_RUNTIME_HOST_BIN"); root != "" || binary != "" {
 		if root == "" {
 			root = filepath.Join(state.Owner.Root(), "runtime", "goddard")
@@ -132,6 +144,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		runtime.Start = &backend.StableStartConfig{
 			Manager: manager, Root: host.Root, Credential: host.Controller, Hello: hello,
 			Context: runtimeCtx, IngressBackend: runtime,
+			OnIngressExit: func(_, _ string, err error) {
+				if err != nil && runtimeCtx.Err() == nil {
+					fmt.Fprintf(stderr, "runtime ingress service: %v\n", err)
+				}
+			},
 			OnExit: func(_, _ string, exit backend.RuntimePumpExit) {
 				if exit.Err != nil && runtimeCtx.Err() == nil {
 					fmt.Fprintf(stderr, "runtime event pump: %v\n", exit.Err)
