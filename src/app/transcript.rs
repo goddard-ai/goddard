@@ -124,28 +124,7 @@ fn boss_chat_projection_keeps_partial_pages_and_repeated_context_in_stored_order
     );
 }
 
-const BOSS_DIVIDER_BUFFER: f32 = 24.0;
 pub(super) const BOSS_DIVIDER_HEIGHT: f32 = 24.0;
-
-fn boss_divider_offscreen(
-    (top, bottom): (Pixels, Pixels),
-    viewport_top: Pixels,
-    viewport_bottom: Pixels,
-) -> bool {
-    let buffer = px(BOSS_DIVIDER_BUFFER);
-    bottom <= viewport_top - buffer || top >= viewport_bottom + buffer
-}
-
-#[cfg(test)]
-#[test]
-fn boss_divider_stays_put_near_either_viewport_edge() {
-    let offscreen = |top, bottom| boss_divider_offscreen((px(top), px(bottom)), px(100.0), px(500.0));
-    assert!(!offscreen(53.0, 77.0));
-    assert!(offscreen(52.0, 76.0));
-    assert!(!offscreen(523.0, 547.0));
-    assert!(offscreen(524.0, 548.0));
-    assert!(!offscreen(110.0, 134.0));
-}
 
 pub(super) fn display_message_content(message: &Message) -> String {
     const OPEN: &str = "<boss-session-rotation>";
@@ -824,14 +803,19 @@ impl Waku {
         };
         let reading_changed = opening || moved || reader.revision != Some(revision);
         let old_marker = reader.marker;
-        if !reading_changed && reader.desired == old_marker && reader.opening_landing.is_none() {
+        let at_tail = !self.transcript_is_scrolled.get()
+            && !self.transcript_views.get(&session_id).is_some_and(|view| view.has_more_after)
+            && reader.opening_landing.is_none();
+        if !reading_changed && !(at_tail && (old_marker.is_some() || !reader.unread.is_empty())) {
             self.boss_ui.chat_reading.top = top;
             self.boss_ui.chat_reading.scrollbar_input_revision = scrollbar_input_revision;
             self.send_boss_chat_viewport(visible.map(|viewport| (key, viewport)), cx);
             return;
         }
         let rows = self.transcript_row_kinds.borrow();
-        let crossed: HashSet<_> = if moved && top > reader.top {
+        let crossed: HashSet<_> = if at_tail {
+            reader.unread.iter().map(|&(_, id)| id).collect()
+        } else if moved && top > reader.top {
             (reader.top.min(rows.len())..top.min(rows.len()))
                 .filter_map(|index| self.boss_transcript_event_id(session, rows[index], state))
                 .filter(|id| reader.incoming.contains(id))
@@ -839,34 +823,15 @@ impl Waku {
         } else {
             HashSet::new()
         };
-        let desired = if reading_changed {
-            reader.unread.iter().find(|(_, id)| !crossed.contains(id)).map(|&(_, id)| id)
+        let desired = reader.unread.iter().find(|(_, id)| !crossed.contains(id)).map(|&(_, id)| id);
+        // The saved read position advances as we scroll. Keep the divider at
+        // the original break until we catch up or reopen the conversation.
+        let marker = if at_tail {
+            None
         } else {
-            reader.desired
+            old_marker.filter(|id| reader.appearances.contains_key(id)).or(desired)
         };
-        let offscreen = |index: Option<usize>, proposed: bool| {
-            let Some(index) = index else { return true; };
-            if let Some(bounds) = list.bounds_for_item(index) {
-                let range = if proposed {
-                    (bounds.top() - px(BOSS_DIVIDER_HEIGHT), bounds.top())
-                } else {
-                    (bounds.top(), bounds.bottom())
-                };
-                return boss_divider_offscreen(range, viewport.top(), viewport.bottom());
-            }
-            // A virtual row beyond the measured range could still enter the
-            // viewport during this layout. Above the first visible row, its
-            // lower edge is bounded by the visible row's scrolled-off part.
-            index < logical.item_ix
-                && logical.item_ix < list.item_count()
-                && logical.offset_in_item >= px(BOSS_DIVIDER_BUFFER)
-        };
-        let update_marker = opening || (desired != old_marker && {
-            let positions = self.boss_chat_row_positions.borrow();
-            offscreen(positions.divider, false)
-                && offscreen(desired.and_then(|id| self.boss_unread_group_start(&positions, state, id)), true)
-        });
-        let previous_rows = (update_marker && old_marker != desired).then(|| rows.clone());
+        let previous_rows = (old_marker != marker).then(|| rows.clone());
         let anchor = rows.get(logical.item_ix).copied();
         drop(rows);
         let visible = visible.map(|mut viewport| {
@@ -894,9 +859,11 @@ impl Waku {
             let _ = self.store.defer_app_state(&self.state);
         }
         if let Some(previous_rows) = previous_rows {
-            self.boss_ui.chat_reading.marker = desired;
+            self.boss_ui.chat_reading.marker = marker;
             self.splice_transcript_rows_after_visibility_change(&previous_rows);
-            if let Some(anchor) = anchor
+            if at_tail {
+                self.pin_transcript_to_tail();
+            } else if let Some(anchor) = anchor
                 && let Some(index) = self.transcript_row_kinds.borrow().iter().position(|row| *row == anchor)
             {
                 self.active_transcript_rows().scroll_to(ListOffset {

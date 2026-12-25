@@ -1,1 +1,1 @@
-- Boss Chat shows a New divider before the first unread event as you catch up.
+- Boss Chat keeps the New divider where missed events began and clears it when you catch up. It stays hidden while you follow live updates.
