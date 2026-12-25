@@ -550,7 +550,7 @@ impl SshTransport {
         Ok((token, port))
     }
 
-    /// Push the app's bundled daemon binary to `~/.goddard/bin`. Only viable
+    /// Push the app's daemon and optional runtime host to `~/.goddard/bin`. Only viable
     /// when the remote shares this machine's OS and architecture.
     fn upload_daemon(&self, auth: SshAuth) -> anyhow::Result<()> {
         self.ensure_master(auth)?;
@@ -562,27 +562,52 @@ impl SshTransport {
         }
         let binary = crate::daemon::daemon_executable_path()
             .context("could not locate the bundled goddard-daemon to upload")?;
-        let bytes = std::fs::read(&binary)
-            .with_context(|| format!("could not read {}", binary.display()))?;
+        let mut daemon = std::fs::File::open(&binary)
+            .with_context(|| format!("could not open {}", binary.display()))?;
+        let runtime_path = binary.with_file_name("waku-runtime-host");
+        let mut runtime = match std::fs::File::open(&runtime_path) {
+            Ok(file) => Some(file),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("could not open {}", runtime_path.display()));
+            }
+        };
+        let script = format!(
+            r#"set -eu
+bin_dir="$HOME/.goddard/bin"
+mkdir -p "$bin_dir"
+staging=$(mktemp -d "$bin_dir/.upload.XXXXXX")
+trap 'rm -rf "$staging"' EXIT
+tar -xf - -C "$staging"
+chmod 755 "$staging/goddard-daemon"
+if [ -f "$staging/waku-runtime-host" ]; then
+  chmod 755 "$staging/waku-runtime-host"
+  mv -f "$staging/waku-runtime-host" "$bin_dir/waku-runtime-host"
+fi
+mv -f "$staging/goddard-daemon" "$bin_dir/goddard-daemon"
+printf '%s' '{}' >"$bin_dir/.version"
+"#,
+            env!("CARGO_PKG_VERSION"),
+        );
         let mut child = self
             .command(auth)
             .arg(&self.destination)
-            .arg(format!(
-                "mkdir -p \"$HOME/.goddard/bin\" \
-                 && cat >\"$HOME/.goddard/bin/goddard-daemon.new\" \
-                 && chmod 755 \"$HOME/.goddard/bin/goddard-daemon.new\" \
-                 && mv \"$HOME/.goddard/bin/goddard-daemon.new\" \"$HOME/.goddard/bin/goddard-daemon\" \
-                 && printf '%s' '{}' >\"$HOME/.goddard/bin/.version\"",
-                env!("CARGO_PKG_VERSION")
-            ))
+            .arg(script)
             .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .context("could not upload goddard-daemon over ssh")?;
-        child
-            .stdin
-            .take()
-            .context("ssh stdin was not piped")?
-            .write_all(&bytes)?;
+        let upload = (|| -> anyhow::Result<()> {
+            let stdin = child.stdin.take().context("ssh stdin was not piped")?;
+            let mut archive = tar::Builder::new(stdin);
+            if let Some(runtime) = &mut runtime {
+                archive.append_file("waku-runtime-host", runtime)?;
+            }
+            archive.append_file("goddard-daemon", &mut daemon)?;
+            archive.finish()?;
+            Ok(())
+        })();
         let output = child.wait_with_output()?;
         if !output.status.success() {
             bail!(
@@ -591,7 +616,7 @@ impl SshTransport {
                 String::from_utf8_lossy(&output.stderr).trim()
             );
         }
-        Ok(())
+        upload.context("could not send the daemon bundle")
     }
 
     /// `uname -s`/`uname -m` on the remote, for the upload platform check.

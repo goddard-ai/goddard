@@ -107,6 +107,7 @@ gpui = { git = "https://github.com/goddard-ai/zed", branch = "main", features = 
 ] }
 
 [target.'cfg(unix)'.dependencies]
+tar = "0.4"
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -236,7 +237,6 @@ ed25519-dalek = "2"
 flate2 = "1"
 # Matches the version GPUI exposes through `WindowOptions::icon`.
 image = { version = "0.25", default-features = false, features = ["png"] }
-tar = "0.4"
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 embed-resource = "3.0"
