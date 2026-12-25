@@ -111,15 +111,39 @@ async function checkWorktreeCommit(client: WakuClient, repository: string) {
   const worktree = join(data, 'worktree')
   const base = git(repository, 'rev-parse', 'HEAD')
   git(repository, 'worktree', 'add', '-b', 'smoke-worktree', worktree)
-  await writeFile(join(worktree, 'staged.txt'), 'reviewed change\n')
-  await writeFile(join(worktree, 'unstaged.txt'), 'unreviewed change\n')
-  git(worktree, 'add', '--', 'staged.txt')
-  await writeFile(join(worktree, 'staged.txt'), 'working copy change\n')
-
+  async function mutateFile(type: 'stageFile' | 'unstageFile' | 'ignoreFile', path: string) {
+    const response = await client.request({
+      type: 'workspace',
+      operation: { type, cwd: worktree, path },
+    })
+    if (response.type !== 'workspace' || response.result.type !== 'ack')
+      throw new Error(`The daemon did not confirm ${type}.`)
+  }
   const context = {
     client, cwd: worktree, base: 'main', task: null, checkout: worktree,
     current: () => client.connected,
   }
+  const stagedPath = join(worktree, 'staged.txt')
+  await writeFile(stagedPath, 'reviewed change\n')
+  await writeFile(join(worktree, 'unstaged.txt'), 'unreviewed change\n')
+  await mutateFile('stageFile', 'staged.txt')
+  const stagedState = await loadCommitReview(context)
+  if (
+    stagedState.reviewed.staged.map((file) => file.path).join() !== 'staged.txt' ||
+    git(worktree, 'show', ':staged.txt') !== 'reviewed change\n' ||
+    git(repository, 'diff', '--cached', '--name-only')
+  ) throw new Error('Staging did not update only the selected worktree and file.')
+  await mutateFile('unstageFile', 'staged.txt')
+  const unstagedState = await loadCommitReview(context)
+  if (
+    unstagedState.reviewed.staged.length ||
+    !unstagedState.reviewed.unstaged.some((file) => file.path === 'staged.txt') ||
+    git(worktree, 'show', ':staged.txt') !== 'original\n' ||
+    await readFile(stagedPath, 'utf8') !== 'reviewed change\n'
+  ) throw new Error('Unstaging did not restore the index while preserving the working copy.')
+  await mutateFile('stageFile', 'staged.txt')
+  await writeFile(stagedPath, 'working copy change\n')
+
   const { reviewed, counts } = await loadCommitReview(context)
   if (!counts.has_staged || !counts.has_unstaged || reviewed.branch !== 'smoke-worktree')
     throw new Error('One did not identify the intended worktree and commit scope.')
@@ -141,10 +165,9 @@ async function checkWorktreeCommit(client: WakuClient, repository: string) {
     key: (index: number) => [...entries.keys()][index] ?? null,
     get length() { return entries.size },
   }
-  const stagedFile = join(worktree, 'staged.txt')
-  await writeFile(stagedFile, 'different staged bytes\n')
+  await writeFile(stagedPath, 'different staged bytes\n')
   git(worktree, 'add', '--', 'staged.txt')
-  await writeFile(stagedFile, 'working copy change\n')
+  await writeFile(stagedPath, 'working copy change\n')
   const changedIndex = await loadCommitReview(context)
   if (!reviewed.staged_revision || !changedIndex.reviewed.staged_revision ||
     reviewed.staged_revision === changedIndex.reviewed.staged_revision ||
@@ -154,9 +177,9 @@ async function checkWorktreeCommit(client: WakuClient, repository: string) {
     runCommitAction(context, reviewed, 'commit', 'Stale staged bytes', false, storage),
     /The checkout changed after review/,
   )
-  await writeFile(stagedFile, 'reviewed change\n')
+  await writeFile(stagedPath, 'reviewed change\n')
   git(worktree, 'add', '--', 'staged.txt')
-  await writeFile(stagedFile, 'working copy change\n')
+  await writeFile(stagedPath, 'working copy change\n')
   // Move HEAD without changing the staged and unstaged file lists.
   git(worktree, 'commit', '--allow-empty', '--only', '-m', 'Concurrent empty commit')
   const movedHead = git(worktree, 'rev-parse', 'HEAD')
@@ -231,6 +254,20 @@ async function checkWorktreeCommit(client: WakuClient, repository: string) {
     git(worktree, 'rev-parse', 'HEAD') !== expectedHead ||
     await readFile(join(worktree, 'unstaged.txt'), 'utf8') !== 'unreviewed change\n'
   ) throw new Error('Fetching did not refresh upstream status while preserving the checkout.')
+
+  const ignoredPath = 'local output.log'
+  await writeFile(join(worktree, ignoredPath), 'generated fixture output\n')
+  const beforeIgnore = await loadCommitReview(context)
+  if (!beforeIgnore.reviewed.unstaged.some((file) => file.path === ignoredPath && file.untracked))
+    throw new Error('The untracked file did not appear before ignoring it.')
+  await mutateFile('ignoreFile', ignoredPath)
+  const ignored = await loadCommitReview(context)
+  if (
+    ignored.reviewed.unstaged.some((file) => file.path === ignoredPath) ||
+    git(worktree, 'check-ignore', '--', ignoredPath).trim() !== ignoredPath ||
+    await readFile(join(worktree, ignoredPath), 'utf8') !== 'generated fixture output\n' ||
+    existsSync(join(repository, '.gitignore'))
+  ) throw new Error('Ignoring the file did not preserve it or isolate the rule to the worktree.')
 }
 
 async function checkRewind(client: WakuClient, task: AgentSession, cwd: string) {
@@ -539,7 +576,7 @@ try {
   ) throw new Error('The rewind did not survive daemon restart.')
   third.disconnect()
   await afterRewind.stop()
-  console.log('Bundled daemon passed restart, follow-up queue, direct remote, commit, push, fetch, rewind, and terminal checks.')
+  console.log('Bundled daemon passed restart, follow-up queue, direct remote, worktree Git, rewind, and terminal checks.')
 } finally {
   for (const client of clients) client.disconnect()
   await Promise.all([...children].map(async (child) => {
