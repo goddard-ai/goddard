@@ -33,9 +33,9 @@ export function createTaskNotificationObserver(
   let currentProjects: readonly ProjectSummary[] = []
   let selected: string | null = null
   let focusedProject: string | null = null
-  const seenRequests = new Set<string>()
+  const seenRequests = new Map<string, string>()
   const pendingRequests = new Set<string>()
-  const latestRequest = new Map<string, string>()
+  const latestRequest = new Map<string, { key: string; permission: boolean; delivered: boolean }>()
   let permissionRequest: Promise<boolean> | undefined
   function ensurePermission(): Promise<boolean> {
     if (permissionRequest) return permissionRequest
@@ -77,11 +77,16 @@ export function createTaskNotificationObserver(
     const before = previous
     currentTasks = new Map(tasks.map((task) => [task.id, task]))
     for (const id of transitions.keys()) if (!currentTasks.has(id)) transitions.delete(id)
-    for (const id of latestRequest.keys()) if (!currentTasks.has(id)) latestRequest.delete(id)
+    for (const [id, entry] of latestRequest) {
+      if (!pendingRequests.has(entry.key) || (entry.delivered && !currentTasks.has(id))) {
+        latestRequest.delete(id)
+      }
+    }
     currentProjects = projects
     selected = selectedTaskId
     focusedProject = focusedProjectId
     previous = new Map(tasks.map((task) => [task.id, task.status]))
+    for (const task of tasks) deliverRequest(task, client)
     if (!before) return
     for (const task of tasks) {
       const old = before.get(task.id)
@@ -184,21 +189,29 @@ export function createTaskNotificationObserver(
     const question = event.event.kind === 'userInputRequested' &&
       Array.isArray(payload.questions) && payload.questions.length > 0
     if ((!permission && !question) || seenRequests.has(key)) return
-    seenRequests.add(key)
+    seenRequests.set(key, event.sessionId)
     pendingRequests.add(key)
     if (seenRequests.size > 1000) {
-      const oldest = seenRequests.values().next().value!
+      const [oldest, owner] = seenRequests.entries().next().value!
       seenRequests.delete(oldest)
       pendingRequests.delete(oldest)
+      if (latestRequest.get(owner)?.key === oldest) latestRequest.delete(owner)
     }
+    latestRequest.set(event.sessionId, { key, permission, delivered: false })
     const task = currentTasks.get(event.sessionId)
-    if (!task) return
-    latestRequest.set(task.id, key)
+    if (task) deliverRequest(task, client)
+  }
+
+  function deliverRequest(task: TaskSummary, client: WakuClient) {
+    const entry = latestRequest.get(task.id)
+    if (!entry || entry.delivered || !pendingRequests.has(entry.key)) return
+    entry.delivered = true
+    const { key, permission } = entry
     const request = generation
     if (client.taskViewsAvailable) postBanner(
       task, permission ? 'Waiting for approval' : 'Waiting for an answer', true,
       () => request === generation && client.connected &&
-        latestRequest.get(task.id) === key && pendingRequests.has(key),
+        latestRequest.get(task.id) === entry && pendingRequests.has(key),
     )
     if (!permission || task.id === selected || task.boss_managed) return
     void (async () => {
@@ -208,7 +221,7 @@ export function createTaskNotificationObserver(
       if (
         request !== generation ||
         !pendingRequests.has(key) ||
-        latestRequest.get(task.id) !== key ||
+        latestRequest.get(task.id) !== entry ||
         response.type !== 'session' ||
         !response.session
       )

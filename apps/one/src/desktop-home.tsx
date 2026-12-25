@@ -862,9 +862,13 @@ function DesktopWorkspace() {
 
   useEffect(() => {
     if (!connectedClient) return
-    return connectedClient.subscribeRuntimeControls((event) =>
+    const unsubscribe = connectedClient.subscribeRuntimeControls((event) =>
       taskNotifications.observeControl(event, connectedClient),
     )
+    return () => {
+      unsubscribe()
+      taskNotifications.reset()
+    }
   }, [connectedClient, taskNotifications])
 
   useEffect(() => {
@@ -876,7 +880,6 @@ function DesktopWorkspace() {
         connectedClient,
         focusedProject?.id ?? null,
       )
-    else taskNotifications.reset()
   }, [
     connectedClient,
     taskState,
