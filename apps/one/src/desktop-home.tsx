@@ -1,3 +1,5 @@
+import { DesktopFilesLayout, DesktopFilesPanel } from './desktop-files-panel'
+import { filesWidthLimit, readDesktopFilesWidth, writeDesktopFilesWidth } from './desktop-files-layout'
 import { TreeResize } from './tree-resize'
 import {
   readDesktopSidebarLayout, writeDesktopSidebarLayout, sidebarWidthLimit,
@@ -1246,6 +1248,7 @@ function DesktopWorkspace() {
   const selectionScope = daemonConfig.kind === 'unconfigured' ? desktopPreferencesOwner : primaryTreeScope
   const workspaceElement = useRef<HTMLElement | null>(null)
   const [workspaceWidth, setWorkspaceWidth] = useState(0)
+  const [desktopFilesWidth, setDesktopFilesWidth] = useState<number | null>(null)
   const [sidebarLayout, setSidebarLayout] = useState<DesktopSidebarLayout | null>(null)
   const sidebarVisible = sidebarLayout?.visible ?? true
   const sidebarMaximum = sidebarWidthLimit(workspaceWidth)
@@ -1261,10 +1264,15 @@ function DesktopWorkspace() {
   }, [])
   useEffect(() => {
     if (!selectionScope) return
-    setSidebarLayout(readDesktopSidebarLayout(
-      localStorage, selectionScope,
-      daemonConfig.kind === 'unconfigured' ? readMacDesktopState : undefined,
-    ))
+    let legacyState: unknown
+    if (daemonConfig.kind === 'unconfigured') {
+      try {
+        legacyState = readMacDesktopState()
+      } catch {}
+    }
+    const legacy = () => legacyState
+    setSidebarLayout(readDesktopSidebarLayout(localStorage, selectionScope, legacy))
+    setDesktopFilesWidth(readDesktopFilesWidth(localStorage, selectionScope, legacy))
   }, [selectionScope])
   useEffect(() => {
     if (!selectionScope || !sidebarLayout) return
@@ -1274,6 +1282,14 @@ function DesktopWorkspace() {
       setWorkspaceError('Could not save the sidebar layout.')
     }
   }, [selectionScope, sidebarLayout])
+  useEffect(() => {
+    if (!selectionScope || desktopFilesWidth === null) return
+    try {
+      writeDesktopFilesWidth(localStorage, selectionScope, desktopFilesWidth)
+    } catch {
+      setWorkspaceError('Could not save the Files panel width.')
+    }
+  }, [selectionScope, desktopFilesWidth])
   function toggleSidebar() {
     setSidebarLayout((layout) => ({
       visible: !(layout?.visible ?? true),
@@ -4155,6 +4171,11 @@ function DesktopWorkspace() {
       deliverAlert={githubInboxDelivery}
     >
     <main className="workspace" ref={workspaceElement}>
+      <DesktopFilesLayout.Provider value={{
+        width: desktopFilesWidth,
+        maximum: filesWidthLimit(workspaceWidth, sidebarVisible ? sidebarWidth : 0),
+        setWidth: setDesktopFilesWidth,
+      }}>
       {sidebarVisible && <SidebarOptionProvider>
         <aside className="sidebar" aria-label="Workspace" style={{ flexBasis: sidebarWidth }}>
         <TreeResize
@@ -5708,7 +5729,7 @@ function DesktopWorkspace() {
       )}
       {!inboxOpen && remoteSelected && !selectedTerminalId && gitPanelOpen &&
         remoteFileRequest?.standalone && remoteFileRequest.current() && (
-        <aside aria-label="Files" className={gitPanelStyles.panel}>
+        <DesktopFilesPanel aria-label="Files" className={gitPanelStyles.panel}>
           <GitFilePreview
             key={JSON.stringify([
               remoteFinderEditorOwner(remoteFileRequest.identity),
@@ -5741,7 +5762,7 @@ function DesktopWorkspace() {
               setGitPanelOpen(false)
             }}
           />
-        </aside>
+        </DesktopFilesPanel>
       )}
       <AlertDialog.Root
         open={terminalToClose !== null}
@@ -5821,7 +5842,7 @@ function DesktopWorkspace() {
         connectedClient &&
         selectedTask &&
         fileToOpen && (
-          <aside aria-label="Git" className={gitPanelStyles.panel}>
+          <DesktopFilesPanel aria-label="Git" className={gitPanelStyles.panel}>
             <GitFilePreview
               client={connectedClient}
               cwd={standaloneFileCwd}
@@ -5844,7 +5865,7 @@ function DesktopWorkspace() {
                 setGitPanelOpen(false)
               }}
             />
-          </aside>
+          </DesktopFilesPanel>
         )}
       {finderProjectPickerOpen && connectedClient && (
         <FinderProjectSwitcher
@@ -5916,7 +5937,7 @@ function DesktopWorkspace() {
       )}
       {!inboxOpen && projectFile && finderProject && projectFile.projectId === finderProject.id &&
         projectFile.cwd === finderProject.path && (
-          <aside aria-label="Files" className={gitPanelStyles.panel}>
+          <DesktopFilesPanel aria-label="Files" className={gitPanelStyles.panel}>
             <GitFilePreview
               key={JSON.stringify([finderProject.scope, projectFile.projectId, projectFile.cwd])}
               client={finderProject.client}
@@ -5933,7 +5954,7 @@ function DesktopWorkspace() {
               )}
               onClose={() => setProjectFile(null)}
             />
-          </aside>
+          </DesktopFilesPanel>
         )}
       {fileFinderOpen && (selectedTask || finderProject) && finderCwd && finderClient &&
         (finderProject ? finderProjectConnected() : phase === 'connected') && (
@@ -6167,6 +6188,7 @@ function DesktopWorkspace() {
           }}
         />
       )}
+      </DesktopFilesLayout.Provider>
     </main>
     </GithubInboxProvider>
   )

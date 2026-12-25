@@ -1,3 +1,4 @@
+import { DesktopFilesPanel } from './desktop-files-panel'
 import { reviewNavigation } from './review-navigation'
 import { useCommitOverview } from './git-commit-overview'
 import { ReviewFiles } from './review-files'
@@ -726,7 +727,7 @@ function ReadyGitPanel({
 
   if (fileTarget)
     return (
-      <aside aria-label="Git" className={styles.panel}>
+      <DesktopFilesPanel aria-label="Git" className={styles.panel}>
         <GitFilePreview
           client={client}
           cwd={cwd}
@@ -749,12 +750,12 @@ function ReadyGitPanel({
             setRevision((value) => value + 1)
           }}
         />
-      </aside>
+      </DesktopFilesPanel>
     )
 
   if (files)
     return (
-      <aside aria-label="Files" className={styles.filesPanel}>
+      <DesktopFilesPanel aria-label="Files" className={styles.filesPanel}>
         <header className={styles.header}>
           <strong>Files</strong>
           <button type="button" onClick={() => setFiles(null)}>
@@ -778,7 +779,7 @@ function ReadyGitPanel({
             setFileTarget(target)
           }}
         />
-      </aside>
+      </DesktopFilesPanel>
     )
 
   return (
