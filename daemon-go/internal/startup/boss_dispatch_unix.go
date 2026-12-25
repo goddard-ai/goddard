@@ -102,7 +102,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			release()
 			return "", nil, nil, err
 		}
-		projects, _ := runtime.Sessions.CatalogSnapshot()
+		projects, sessions := runtime.Sessions.CatalogSnapshot()
 		names := make(map[string]string, len(projects))
 		for _, project := range projects {
 			names[project.ID] = project.Name
@@ -112,7 +112,12 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			release()
 			return "", nil, nil, err
 		}
-		return pins + prefix, func(ctx context.Context, conn *sql.Conn) error {
+		overview, err := boss.WorkOverview(raw, projects, sessions)
+		if err != nil {
+			release()
+			return "", nil, nil, err
+		}
+		return overview + pins + prefix, func(ctx context.Context, conn *sql.Conn) error {
 			if err := validate(ctx, conn); err != nil {
 				return err
 			}
