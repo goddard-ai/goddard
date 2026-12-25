@@ -2,7 +2,7 @@ import { reviewNavigation } from './review-navigation'
 import { useCommitOverview } from './git-commit-overview'
 import { ReviewFiles } from './review-files'
 import { generateSubject } from './git-dialog-actions'
-import { replaceSyncRecord, runGitSync, syncDetails } from './git-sync'
+import { replaceSyncRecord, runGitSync, syncDetails, syncResolutionPrompt } from './git-sync'
 import { verifyReviewedPatch, type ReviewedPatch } from './git-reviewed-patch'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { AlertDialog, ContextMenu, TextArea } from 'one/ui'
@@ -170,6 +170,7 @@ function ReadyGitPanel({
   }
   const [syncState, setSyncState] = useState(readSyncState)
   const conflict = useMemo(() => syncDetails(syncState), [syncState])
+  const resolutionPrompt = syncResolutionPrompt(syncState)
   function readPendingCommit() {
     try {
       return localStorage.getItem(commitKey)
@@ -319,6 +320,29 @@ function ReadyGitPanel({
       busy.current = false
       setPending(false)
       setRevision((value) => value + 1)
+    }
+  }
+
+  async function resolveInChat() {
+    if (!resolutionPrompt || !activeCheckout() || busy.current || landingBusy) return
+    const finish = beginGitOperation(checkout)
+    if (!finish) return
+    busy.current = true
+    setPending(true)
+    setActionError(null)
+    try {
+      if (localStorage.getItem(syncKey) !== syncState)
+        throw new Error('The pending sync changed. Check the checkout.')
+      await onResolveConflict(resolutionPrompt)
+    } catch (cause) {
+      if (activeCheckout()) {
+        setSyncState(readSyncState())
+        setActionError(cause instanceof Error ? cause.message : 'Could not prepare the resolution prompt.')
+      }
+    } finally {
+      finish()
+      busy.current = false
+      setPending(false)
     }
   }
 
@@ -843,39 +867,8 @@ function ReadyGitPanel({
                 : (conflict?.detail ??
                   'Sync may be incomplete. Check the checkout before continuing.')}
             </p>
-            {conflict?.detail && (
-              <button
-                type="button"
-                disabled={pending}
-                onClick={() => {
-                  if (busy.current) return
-                  busy.current = true
-                  setPending(true)
-                  const prompt = conflict.destination
-                    ? 'Resolve the conflicts in the working tree and ' +
-                      (conflict.detail?.startsWith('Conflict during merge')
-                        ? 'complete the merge'
-                        : 'continue the rebase') +
-                      ' onto ' +
-                      conflict.destination +
-                      '.'
-                    : conflict.detail?.startsWith('Conflict during merge')
-                      ? 'The `git pull` merge in this repository stopped on conflicts. Resolve the conflicts in the working tree and complete the merge.'
-                      : 'The `git pull --rebase` in this repository stopped on conflicts. Resolve the conflicts in the working tree and continue the rebase.'
-                  void onResolveConflict(prompt)
-                    .catch((cause) =>
-                      setActionError(
-                        cause instanceof Error
-                          ? cause.message
-                          : 'Could not prepare the resolution prompt.',
-                      ),
-                    )
-                    .finally(() => {
-                      busy.current = false
-                      setPending(false)
-                    })
-                }}
-              >
+            {resolutionPrompt && (
+              <button type="button" disabled={pending} onClick={() => void resolveInChat()}>
                 Resolve in chat
               </button>
             )}

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { GitPanelSnapshot, WakuClient } from '@waku/client'
-import { runGitSync, syncDetails, replaceSyncRecord } from './git-sync'
+import { runGitSync, syncDetails, replaceSyncRecord, syncResolutionPrompt } from './git-sync'
 
 function fixture() {
   const reviewed = {
@@ -139,4 +139,28 @@ test('a different detached HEAD never receives the previous rebase abort', async
   await expect(run('merge')).rejects.toThrow('no longer matches')
   await expect(run('abort')).rejects.toThrow('no longer matches')
   expect(calls).not.toContain('abortSync')
+})
+
+test('resolution prompts distinguish the recorded merge or rebase and its target', async () => {
+  const { state, run } = fixture()
+  await run('sync')
+  expect(syncResolutionPrompt(state.raw)).toContain('`git pull --rebase`')
+  state.conflict = 'merge'
+  await run('merge')
+  expect(syncResolutionPrompt(state.raw)).toContain('`git pull` merge')
+  const change = {
+    attempt: 'a',
+    target: { branch: 'topic', taskId: 'task', original: 'main', destination: 'release' },
+  }
+  expect(syncResolutionPrompt(JSON.stringify({
+    ...change, conflict: { in_progress: 'rebase', files: ['a.ts'] },
+  }))).toContain('onto `release` stopped on conflicts')
+  expect(syncResolutionPrompt(JSON.stringify({
+    ...change, conflict: { in_progress: 'rebase', files: ['a.ts'] },
+  }))).toContain('`git rebase --continue`')
+  expect(syncResolutionPrompt(JSON.stringify({
+    ...change, conflict: { in_progress: 'merge', files: ['a.ts'] },
+  }))).toContain('merge of `release`')
+  expect(syncResolutionPrompt(JSON.stringify(change))).toBeNull()
+  expect(syncResolutionPrompt('Conflict during merge: legacy.ts')).toContain('`git pull` merge')
 })

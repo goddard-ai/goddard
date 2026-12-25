@@ -67,6 +67,26 @@ export function syncDetails(raw: string | null) {
   }
 }
 
+export function syncResolutionPrompt(raw: string | null): string | null {
+  if (!raw) return null
+  const record = decode(raw)
+  const kind = record?.conflict?.in_progress ??
+    (raw.startsWith('Conflict during merge')
+      ? 'merge'
+      : raw.startsWith('Conflict during rebase') ? 'rebase' : null)
+  if (!kind) return null
+  const target = record?.target
+  if (target && 'destination' in target) {
+    const base = target.destination
+    return kind === 'merge'
+      ? `The merge of \`${base}\` into this worktree stopped on conflicts. Resolve the conflicts in the working tree and complete the merge.`
+      : `The rebase of this worktree onto \`${base}\` stopped on conflicts. Resolve the conflicts in the working tree and run \`git rebase --continue\` until the rebase completes.`
+  }
+  return kind === 'merge'
+    ? 'The `git pull` merge in this repository stopped on conflicts. Resolve the conflicts in the working tree and complete the merge.'
+    : 'The `git pull --rebase` in this repository stopped on conflicts. Resolve the conflicts in the working tree and continue the rebase.'
+}
+
 export function replaceSyncRecord(
   storage: Storage,
   key: string,
