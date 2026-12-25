@@ -8260,6 +8260,18 @@ boss.chat_answer_review:
   en: Review
 boss.chat_summary:
   en: Summary
+boss.request_started:
+  en: Boss request started
+boss.request_updated:
+  en: Boss request updated
+boss.request_resumed:
+  en: Boss request resumed
+boss.outcome_started:
+  en: Outcome started
+boss.open_request:
+  en: Open request in side chat
+boss.stop_request:
+  en: Stop this request and its assigned work
 boss.chat_answer:
   en: Answer
 boss.chat_blocker:

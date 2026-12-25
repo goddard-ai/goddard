@@ -3477,6 +3477,10 @@ pub enum BossOperation {
         presentation: Option<crate::protocol::PromptPresentation>,
         attachments: Vec<crate::model::MessageAttachment>,
     },
+    StopChatRequest {
+        request_id: Uuid,
+        expected_version: u64,
+    },
     RouteChatPrompt {
         prompt: crate::boss_chat::Prompt,
     },

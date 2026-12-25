@@ -7,6 +7,10 @@ export type BossChatRequest = { id: string, projectId: string | null, version: n
  */
 coordinatorTurns: { [key in string]: boolean | null },
 /**
+ * Follow-ups admitted after the request had completed or failed.
+ */
+resumedPrompts: Array<string>,
+/**
  * Prompts for which the coordinator admitted work to report directly.
  */
 delegatedPrompts: Array<string>, planningSessions: Array<string>,

@@ -2583,8 +2583,8 @@ impl Waku {
             TranscriptRowKind::Message(index) => self.boss_chat_routing_notice(index, &theme, cx),
             _ => None,
         };
-        let active_boss_outcomes = match kind {
-            TranscriptRowKind::Message(index) => self.boss_chat_active_outcome_titles(index),
+        let started_boss_outcomes = match kind {
+            TranscriptRowKind::Message(index) => self.boss_chat_started_outcome_titles(index),
             _ => Vec::new(),
         };
         let inner = match kind {
@@ -3168,15 +3168,13 @@ impl Waku {
                         .border_color(theme.warning).pl(px(10.0)))
                     .children(boss_header)
                     .child(inner)
-                    .children(active_boss_outcomes.into_iter().map(|title| {
-                        let status = tr!("boss.actor_in_progress");
-                        div()
-                            .pt(px(4.0))
-                            .text_size(sp(12.0))
-                            .text_color(theme.text_secondary)
-                            .child(format!("{status} · {title}"))
-                    }))
                     .children(boss_routing_notice)
+                    .children(started_boss_outcomes.into_iter().map(|title| {
+                        div().pt(px(4.0)).child(Self::boss_event_header(
+                            "icons/target.svg", tr!("boss.outcome_started"), Some(title),
+                            theme.text_secondary, &theme,
+                        ))
+                    }))
                     .when_some(match_flash_overlay, |column, overlay| {
                         column.relative().child(overlay)
                     }),
@@ -5956,6 +5954,101 @@ impl Waku {
             .into_any_element()
     }
 
+    #[track_caller]
+    fn boss_request_notice(
+        &self,
+        key: waku_client::DaemonKey,
+        prompt: &waku_protocol::boss_chat::Prompt,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        use waku_protocol::boss_chat::{ReplyTarget, RequestStatus};
+        let state = self.boss_ui.states.get(&key)?;
+        let reader = &self.boss_ui.chat_reading;
+        let request = state.chat_requests.get(*reader.request_turns.get(&prompt.id)?)?;
+        let session = request.coordinator_session?;
+        let origin = state.chat_prompts.get(*reader.prompts.get(&request.id)?)?;
+        let label = if prompt.id == request.id {
+            tr!("boss.request_started")
+        } else if request.resumed_prompts.contains(&prompt.id) {
+            tr!("boss.request_resumed")
+        } else {
+            tr!("boss.request_updated")
+        };
+        let project = self.boss_chat_context_label(state, request.project_id.or(prompt.project_id), None, None);
+        let header = Self::boss_event_header("icons/message-square.svg", label, project, theme.text, theme);
+        let title = crate::model::truncate_chars(origin.text.trim(), 100).replace(['\r', '\n'], " ");
+        let status = match request.status {
+            RequestStatus::Received => tr!("sidebar.status_waiting"),
+            RequestStatus::Active => tr!("background.status.running"),
+            RequestStatus::Blocked => tr!("boss.chat_blocker"),
+            RequestStatus::Completed => tr!("background.status.completed"),
+            RequestStatus::Failed => tr!("sidebar.status_failed"),
+            RequestStatus::Cancelled => tr!("session.stopped"),
+        };
+        let id = format!("boss-request-{}", prompt.id);
+        let focus = self.transcript_control_focus(id.clone(), cx);
+        let link = div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id.clone())
+            .track_focus(&focus)
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .w_full()
+            .min_w_0()
+            .h(px(boss::BOSS_EMPLOYEE_ROW_HEIGHT + 2.0))
+            .gap(px(8.0))
+            .px(px(9.0))
+            .rounded(px(9.0))
+            .border_1()
+            .border_color(theme.border_subtle)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.overlay_strong))
+            .focus_visible(|style| style.bg(theme.focus_highlight()).border_color(theme.text_secondary))
+            .aria_label(format!("{} · {title} · {status}", tr!("boss.open_request")))
+            .tooltip(Tooltip::text(tr!("boss.open_request")))
+            .on_activation(cx, move |this, _, cx| {
+                this.open_right_panel_surface(RightPanelSurface::SideChat(session), cx);
+                cx.notify();
+            })
+            .child(self.boss_avatar_animated(&state.identity, boss::BOSS_EMPLOYEE_AVATAR, cx))
+            .child(div().flex_1().min_w_0().text_size(sp(13.5)).line_height(sp(18.0))
+                .child(div().flex().items_center().gap(px(6.0))
+                    .child(div().flex_1().min_w_0().truncate().child(state.identity.name.clone()))
+                    .when(request.status == RequestStatus::Active, |row| {
+                        row.child(motion::spin_slow(icon("icons/loader-circle.svg", 12.0, theme.text_secondary)))
+                    })
+                    .child(div().text_size(sp(12.0)).text_color(theme.text_secondary).child(status)))
+                .child(div().truncate().text_size(sp(12.5)).text_color(theme.text_secondary).child(title)));
+        let target = ReplyTarget { event_id: prompt.id, appearance_id: prompt.id };
+        let mut actions = div().flex().items_center().gap(px(4.0)).child(self.chat_reply_control(
+            key, target, format!("boss-request-reply-{}", prompt.id), &prompt.text, theme, cx,
+        ));
+        if matches!(request.status, RequestStatus::Active | RequestStatus::Blocked) {
+            let request_id = request.id;
+            let expected_version = request.version;
+            let id = format!("boss-request-stop-{}", prompt.id);
+            let focus = self.transcript_control_focus(id.clone(), cx);
+            actions = actions.child(div()
+                .id(SharedString::from(id))
+                .track_focus(&focus)
+                .tab_index(0)
+                .flex().items_center().gap(px(5.0)).h(px(27.0)).px(px(7.0))
+                .rounded(px(8.0)).text_size(sp(12.0)).text_color(theme.text_secondary)
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.overlay_strong))
+                .focus_visible(|style| style.bg(theme.focus_highlight()))
+                .tooltip(Tooltip::text(tr!("boss.stop_request")))
+                .on_activation(cx, move |this, _, cx| {
+                    this.stop_boss_request(key, request_id, expected_version, cx);
+                })
+                .child(icon("icons/stop.svg", 14.0, theme.text_secondary))
+                .child(tr!("composer.stop")));
+        }
+        Some(div().pt(px(8.0)).child(header).child(link).child(actions).into_any_element())
+    }
+
     fn boss_chat_routing_notice(
         &self,
         index: usize,
@@ -5973,6 +6066,9 @@ impl Waku {
         let (explanation, retry) = match &prompt.routing {
             Routing::Retry { message } => (message, true),
             Routing::Clarify { message } => (message, false),
+            Routing::Classified { .. } | Routing::Routed { .. } => {
+                return self.boss_request_notice(key, prompt, theme, cx);
+            }
             _ => return None,
         };
         let mut notice = div().flex().flex_wrap().items_center().gap(px(8.0)).pt(px(4.0))
@@ -6000,7 +6096,7 @@ impl Waku {
         Some(notice.into_any_element())
     }
 
-    fn boss_chat_active_outcome_titles(&self, index: usize) -> Vec<String> {
+    fn boss_chat_started_outcome_titles(&self, index: usize) -> Vec<String> {
         let Some((state, message)) = self
             .transcript_boss_chat_key()
             .and_then(|key| self.boss_ui.states.get(&key))
@@ -6008,14 +6104,19 @@ impl Waku {
         else {
             return Vec::new();
         };
-        self.boss_ui
-            .chat_reading
-            .active_outcomes
-            .get(&message.id)
-            .into_iter()
-            .flatten()
+        let reader = &self.boss_ui.chat_reading;
+        let Some(outcomes) = reader.started_outcomes.get(&message.id) else {
+            return Vec::new();
+        };
+        let project = reader.prompts.get(&message.id)
+            .and_then(|&i| state.chat_prompts.get(i))
+            .and_then(|prompt| self.boss_chat_context_label(state, prompt.project_id, None, None));
+        outcomes.iter()
             .filter_map(|&index| state.outcomes.get(index))
-            .map(|outcome| outcome.outcome.clone())
+            .map(|outcome| match &project {
+                Some(project) => format!("{project} · {}", outcome.outcome),
+                None => outcome.outcome.clone(),
+            })
             .collect()
     }
 
@@ -6143,7 +6244,18 @@ impl Waku {
         };
         let context =
             self.boss_chat_context_label(state, event.project_id, event.outcome_id, event.task_id);
-        let header = div()
+        Some((Self::boss_event_header(symbol, label, context, color, theme), needs_decision))
+    }
+
+    #[track_caller]
+    fn boss_event_header(
+        symbol: &'static str,
+        label: impl IntoElement,
+        context: Option<String>,
+        color: Hsla,
+        theme: &Theme,
+    ) -> AnyElement {
+        div()
             .flex()
             .items_center()
             .gap(px(6.0))
@@ -6162,8 +6274,7 @@ impl Waku {
                         .child(context),
                 )
             })
-            .into_any_element();
-        Some((header, needs_decision))
+            .into_any_element()
     }
 
     fn boss_chat_context_label(

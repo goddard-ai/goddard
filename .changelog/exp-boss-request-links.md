@@ -1,0 +1,1 @@
+- Open, reply to, or stop a Boss request from Boss Chat and see when a follow-up updates or resumes it.

@@ -391,7 +391,8 @@ pub(super) struct BossChatReading {
     pub deliverable_completions: HashSet<Uuid>,
     pub events: HashMap<Uuid, usize>,
     pub prompts: HashMap<Uuid, usize>,
-    pub active_outcomes: HashMap<Uuid, Vec<usize>>,
+    pub request_turns: HashMap<Uuid, usize>,
+    pub started_outcomes: HashMap<Uuid, Vec<usize>>,
 }
 
 #[derive(Default)]
@@ -461,6 +462,7 @@ pub(super) struct BossUi {
     pub projects: HashMap<Uuid, Project>,
     pub hosts: Vec<DaemonKey>,
     pub managed: HashSet<Uuid>,
+    pub request_sessions: HashSet<Uuid>,
     /// Rotated Boss chats: retired session id → replacement session id.
     /// Composer draft keys resolve through this so a swap mid-draft re-keys
     /// the slot instead of stranding the text on the archived row, and
@@ -696,6 +698,7 @@ impl Default for BossUi {
             projects: HashMap::new(),
             hosts: Vec::new(),
             managed: HashSet::new(),
+            request_sessions: HashSet::new(),
             rotated_chat_drafts: HashMap::new(),
             identities: HashMap::new(),
             buckets: HashMap::new(),
@@ -1514,7 +1517,10 @@ impl Waku {
                 DaemonKey::Local => String::new(),
                 DaemonKey::Remote(id) => id.to_string(),
             });
-            self.boss_ui.managed.clear();
+            self.boss_ui.request_sessions = self.boss_ui.states.values()
+                .flat_map(|state| state.chat_requests.iter().filter_map(|request| request.coordinator_session))
+                .collect();
+            self.boss_ui.managed.clone_from(&self.boss_ui.request_sessions);
             self.boss_ui.identities.clear();
             self.boss_ui.employee_checks.clear();
             self.boss_ui.job_titles.clear();
@@ -2287,6 +2293,21 @@ impl Waku {
             });
         })
         .detach();
+    }
+
+    pub(super) fn stop_boss_request(
+        &mut self,
+        key: DaemonKey,
+        request_id: Uuid,
+        expected_version: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.boss_request(
+            key,
+            BossOperation::StopChatRequest { request_id, expected_version },
+            BossReply::List,
+            cx,
+        );
     }
 
     pub(super) fn boss_request(
@@ -3286,9 +3307,11 @@ impl Waku {
         if !self.state.boss_experiment_enabled {
             return false;
         }
-        self.boss_ui.states.values().any(|state| {
-            state.session_id == Some(session.id) || state.counsel.session_id == Some(session.id)
-        }) || Self::session_kind_is_boss_owned(session)
+        self.boss_ui.request_sessions.contains(&session.id)
+            || self.boss_ui.states.values().any(|state| {
+                state.session_id == Some(session.id) || state.counsel.session_id == Some(session.id)
+            })
+            || Self::session_kind_is_boss_owned(session)
     }
 
     /// Managed-session kinds that are boss surfaces rather than employee
@@ -3307,10 +3330,8 @@ impl Waku {
         employee_session(
             session,
             &self.boss_ui.managed,
-            self.boss_ui
-                .states
-                .values()
-                .any(|state| state.session_id == Some(session.id)),
+            self.boss_ui.request_sessions.contains(&session.id)
+                || self.boss_ui.states.values().any(|state| state.session_id == Some(session.id)),
             self.state.boss_experiment_enabled,
         )
     }
@@ -3363,10 +3384,8 @@ impl Waku {
         archived_employee_session(
             session,
             &self.boss_ui.managed,
-            self.boss_ui
-                .states
-                .values()
-                .any(|state| state.session_id == Some(session.id)),
+            self.boss_ui.request_sessions.contains(&session.id)
+                || self.boss_ui.states.values().any(|state| state.session_id == Some(session.id)),
             self.state.boss_experiment_enabled,
         )
     }

@@ -322,7 +322,11 @@ impl BossService {
                 ),
                 "invalid Boss Chat request transition"
             );
-            set_request_status(request, status)
+            set_request_status(request, status)?;
+            if status == Cancelled {
+                mark_chat_employees_cancelled(request, &mut state.employees);
+            }
+            Ok(())
         })
     }
 
@@ -481,11 +485,7 @@ impl BossService {
                     // evaluation can assign this prompt to other work.
                     origin.routing = Routing::Routed { request_id };
                 }
-                for employee in &mut state.employees {
-                    if request.employees.contains(&employee.session_id) && !employee.expired() {
-                        employee.cancelled = true;
-                    }
-                }
+                mark_chat_employees_cancelled(request, &mut state.employees);
             }
             insert_intake_outcome(state, event.clone(), prompt_id)?;
             result = Some(event);
@@ -662,6 +662,7 @@ impl BossService {
                     "Boss Chat request has already ended"
                 );
                 request.current_employees_from = request.employees.len();
+                request.resumed_prompts.insert(prompt_id);
                 set_request_status(request, RequestStatus::Active)?;
             }
             request.set_coordinator_turn(prompt_id, CoordinatorTurn::Pending);
@@ -878,11 +879,20 @@ fn new_chat_request(id: Uuid, project_id: Option<Uuid>, session: Option<Uuid>) -
         boss_sessions: session.into_iter().collect(),
         coordinator_session: None,
         coordinator_turns: Default::default(),
+        resumed_prompts: Default::default(),
         delegated_prompts: Default::default(),
         planning_sessions: Vec::new(),
         unconfirmed_turns: Default::default(),
         current_employees_from: 0,
         employees: Vec::new(),
+    }
+}
+
+fn mark_chat_employees_cancelled(request: &Request, employees: &mut [BossEmployee]) {
+    for employee in employees {
+        if request.employees.contains(&employee.session_id) && !employee.expired() {
+            employee.cancelled = true;
+        }
     }
 }
 
@@ -1512,6 +1522,7 @@ mod tests {
             Some(RequestStatus::Failed)
         );
         let saved = reopened.document();
+        assert_eq!(saved.chat_requests[0].resumed_prompts, [follow_up].into());
         assert!(saved.chat_requests[0].delegated_prompts.contains(&request));
         assert!(saved.chat_events.iter().any(|event| {
             event.parent_id == Some(follow_up)
