@@ -17,6 +17,15 @@ pub struct Prompt {
     pub routing: Routing,
 }
 
+/// Daemon-owned input committed with prompt acceptance.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcceptedSubmission {
+    pub id: Uuid,
+    pub message: crate::model::Message,
+    pub quote: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(
     tag = "state",

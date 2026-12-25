@@ -2616,6 +2616,7 @@ fn boss_state(
 ) -> waku_client::boss::BossState {
     waku_client::boss::BossState {
         chat_prompts: Vec::new(),
+        chat_submissions: Vec::new(),
         chat_requests: Vec::new(),
         chat_events: Vec::new(),
         chat_appearances: Vec::new(),

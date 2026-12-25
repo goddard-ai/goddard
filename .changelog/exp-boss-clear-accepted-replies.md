@@ -1,0 +1,1 @@
+- Boss Chat preserves replies and their attachments when you clear the conversation while they are being routed.

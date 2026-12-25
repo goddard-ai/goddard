@@ -25,61 +25,8 @@ impl WakuBackend {
         attachments: Vec<crate::model::MessageAttachment>,
         events: &super::EventSink,
     ) -> anyhow::Result<Routing> {
-        use crate::model::{Message, MessageRole};
-        let source = self
-            .boss
-            .identity_and_session()
-            .1
-            .context("Boss Chat is unavailable")?;
-        let message = {
-            let _guard = self.boss.chat_delivery_guard();
-            let saved = self.saved_chat_submission(source, prompt.id)?;
-            let state = self.boss.document();
-            let registered = state.chat_prompts.iter().find(|row| row.id == prompt.id);
-            if let Some(registered) = registered.filter(|_| saved.is_none()) {
-                ensure!(
-                    (!matches!(registered.routing, Routing::Routed { .. })
-                        || self.boss.chat_prompt_status(prompt.id) == Some(RequestStatus::Cancelled))
-                        && !state.chat_requests.iter().any(|request| {
-                            request.coordinator_turns.contains_key(&prompt.id)
-                        })
-                        && state.chat_appearances.iter().any(|row| row.event_id == prompt.id),
-                    "Boss Chat submission payload is unavailable"
-                );
-            }
-            if prompt.project_id.is_none() {
-                prompt.project_id = if let Some(registered) = registered {
-                    registered.project_id
-                } else {
-                    self.boss_chat_prompt_project(presentation.as_ref())
-                };
-            }
-            let display = presentation
-                .as_ref()
-                .and_then(|item| item.display_content.clone());
-            let atoms = presentation.map_or_else(Vec::new, |item| item.atoms);
-            let mut message = Message::new(MessageRole::User, prompt.text.clone())
-                .with_presentation(display, attachments, atoms);
-            message.id = prompt.id;
-
-            if let Some(saved) = &saved {
-                ensure!(
-                    saved.content == message.content
-                        && saved.display_content == message.display_content
-                        && saved.attachments == message.attachments
-                        && saved.atoms == message.atoms,
-                    "Boss Chat submission ID already belongs to a different payload"
-                );
-            }
-            self.register_pending_chat_prompt(&mut prompt)?;
-            if let Some(saved) = saved {
-                saved
-            } else {
-                self.publish_boss_chat_message(source, message)?;
-                self.saved_chat_submission(source, prompt.id)?
-                    .context("Boss Chat submission payload is unavailable")?
-            }
-        };
+        use crate::model::MessageRole;
+        let (source, message) = self.accept_chat_input(&mut prompt, presentation, attachments)?;
         let routing = self.classify_registered_chat_prompt(&prompt, true)?;
         let Routing::Classified { request_id, intent } = routing else {
             return Ok(routing);
@@ -218,6 +165,84 @@ impl WakuBackend {
         Ok(delivered_routing)
     }
 
+    fn accept_chat_input(
+        &self,
+        prompt: &mut Prompt,
+        presentation: Option<waku_protocol::PromptPresentation>,
+        attachments: Vec<crate::model::MessageAttachment>,
+    ) -> anyhow::Result<(Uuid, crate::model::Message)> {
+        use crate::model::{Message, MessageRole};
+        let _delivery = self.boss.chat_delivery_guard();
+        // Keep first publication on the same side of Clear as acceptance.
+        let _operation = self.boss.operation_guard();
+        let source = self
+            .boss
+            .identity_and_session()
+            .1
+            .context("Boss Chat is unavailable")?;
+        let saved = self.saved_chat_submission(source, prompt.id)?;
+        let state = self.boss.document();
+        let registered = state.chat_prompts.iter().find(|row| row.id == prompt.id);
+        if let Some(registered) = registered.filter(|_| saved.is_none()) {
+            ensure!(
+                (!matches!(registered.routing, Routing::Routed { .. })
+                    || self.boss.chat_prompt_status(prompt.id) == Some(RequestStatus::Cancelled))
+                    && !state
+                        .chat_requests
+                        .iter()
+                        .any(|request| { request.coordinator_turns.contains_key(&prompt.id) })
+                    && state
+                        .chat_appearances
+                        .iter()
+                        .any(|row| row.event_id == prompt.id),
+                "Boss Chat submission payload is unavailable"
+            );
+        }
+        if prompt.project_id.is_none() {
+            prompt.project_id = if let Some(registered) = registered {
+                registered.project_id
+            } else {
+                self.boss_chat_prompt_project(presentation.as_ref())
+            };
+        }
+        let display = presentation
+            .as_ref()
+            .and_then(|item| item.display_content.clone());
+        let atoms = presentation.map_or_else(Vec::new, |item| item.atoms);
+        let mut message = Message::new(MessageRole::User, prompt.text.clone()).with_presentation(
+            display,
+            attachments,
+            atoms,
+        );
+        message.id = prompt.id;
+        if let Some(saved) = &saved {
+            ensure!(
+                saved.content == message.content
+                    && saved.display_content == message.display_content
+                    && saved.attachments == message.attachments
+                    && saved.atoms == message.atoms,
+                "Boss Chat submission ID already belongs to a different payload"
+            );
+        }
+        ensure!(
+            prompt.routing == Routing::Pending,
+            "new prompt must be pending"
+        );
+        prompt.submitted_at = unix_time_millis();
+        let message = saved.unwrap_or(message);
+        self.boss
+            .accept_chat_submission(prompt.clone(), source, message.clone())?;
+        if registered.is_none()
+            || state
+                .chat_appearances
+                .iter()
+                .any(|row| row.event_id == prompt.id)
+        {
+            self.publish_boss_chat_message(source, message.clone())?;
+        }
+        Ok((source, message))
+    }
+
     /// Preserve the same mirrored input across queue retries, including the
     /// briefing captured for the original attempt.
     fn stage_chat_delivery(
@@ -269,12 +294,17 @@ impl WakuBackend {
         use crate::model::QueuedMessage;
         let reply = match (prompt.reply_to, prompt.reply_appearance) {
             (Some(event_id), Some(appearance_id)) => {
-                let context =
+                let context = if let Some(saved) = self.boss.accepted_chat_submission(prompt.id) {
+                    saved
+                        .quote
+                        .context("accepted Boss Chat reply has no quote")?
+                } else {
                     self.boss
                         .chat_reply_context(waku_protocol::boss_chat::ReplyTarget {
                             event_id,
                             appearance_id,
-                        })?;
+                        })?
+                };
                 format!(
                     "I am replying to this Boss Chat event: {}\n\n",
                     serde_json::to_string(&context)?
@@ -744,6 +774,10 @@ impl WakuBackend {
         source: Uuid,
         prompt_id: Uuid,
     ) -> anyhow::Result<Option<crate::model::Message>> {
+        if let Some(saved) = self.boss.accepted_chat_submission(prompt_id) {
+            return Ok(Some(saved.message));
+        }
+        // Older submissions kept their only payload in the chat transcript.
         let lineage = self.boss_lineage_sessions(source);
         let mut state = self.task_state.lock();
         for session_id in lineage {
@@ -769,11 +803,11 @@ impl WakuBackend {
     ) -> anyhow::Result<Uuid> {
         use crate::model::AgentSession;
         let _guard = self.boss.operation_guard();
-        let request = self
-            .boss
-            .document()
+        let document = self.boss.document();
+        let source = document.session_id.unwrap_or(source);
+        let request = document
             .chat_requests
-            .into_iter()
+            .iter()
             .find(|request| request.id == request_id)
             .context("unknown Boss Chat request")?;
         if let Some(session) = request.coordinator_session {
@@ -2132,6 +2166,200 @@ mod tests {
         assert!(delivered[0].ends_with(&reply.text));
         drop(delivered);
         drop(backend);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn boss_chat_clear_preserves_accepted_replies_through_staging_and_restart() {
+        use super::super::{
+            DaemonSettingsStore, EventSink, StateStore, tests::surface_test_backend,
+        };
+        use waku_protocol::boss::{BossOperation, BossResult};
+
+        let root = std::env::temp_dir().join(format!("boss-chat-clear-intake-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let settings_path = root.join("settings.json");
+        let store = DaemonSettingsStore::open(settings_path.clone()).unwrap();
+        let mut settings = store.get();
+        settings.boss_experiment_enabled = true;
+        store.replace(settings).unwrap();
+        let (backend, _) = surface_test_backend(&root);
+        let events = EventSink::detached();
+        let BossResult::Session { session, .. } = backend
+            .handle_boss_operation(
+                None,
+                BossOperation::Open {
+                    provider: crate::model::ProviderKind::Codex,
+                    model: None,
+                    mode: Default::default(),
+                },
+                &events,
+            )
+            .unwrap()
+        else {
+            panic!("expected Boss Chat session");
+        };
+        let source = session.id;
+        let origin = Prompt {
+            id: Uuid::new_v4(),
+            text: "The original wording".into(),
+            submitted_at: 1,
+            project_id: None,
+            reply_to: None,
+            reply_appearance: None,
+            routing: Routing::Pending,
+        };
+        backend.boss.register_chat_prompt(origin.clone()).unwrap();
+        let attachment = prompt_attachment(&root);
+        let presentation = waku_protocol::PromptPresentation {
+            boss_reply: None,
+            content: None,
+            display_content: Some("Please check this".into()),
+            atoms: Vec::new(),
+            from_durable_queue: false,
+        };
+        let mut replies = ["Continue the review", "Check the next file"].map(|text| Prompt {
+            id: Uuid::new_v4(),
+            text: text.into(),
+            reply_to: Some(origin.id),
+            reply_appearance: Some(origin.id),
+            ..origin.clone()
+        });
+        for reply in &mut replies {
+            backend
+                .accept_chat_input(reply, Some(presentation.clone()), vec![attachment.clone()])
+                .unwrap();
+        }
+        let source_detail = backend
+            .task_store
+            .load_session_detail(source)
+            .unwrap()
+            .unwrap();
+        assert!(
+            replies
+                .iter()
+                .all(|reply| source_detail.messages.iter().any(|row| row.id == reply.id))
+        );
+
+        backend
+            .handle_boss_operation(None, BossOperation::Clear, &events)
+            .unwrap();
+        assert!(
+            backend
+                .task_store
+                .load_session_detail(source)
+                .unwrap()
+                .is_none()
+        );
+        assert!(backend.boss.document().chat_appearances.is_empty());
+        let mut stale_reply = Prompt {
+            id: Uuid::new_v4(),
+            ..replies[0].clone()
+        };
+        assert!(
+            backend
+                .accept_chat_input(&mut stale_reply, None, Vec::new())
+                .is_err()
+        );
+        let mut changed = replies[0].clone();
+        assert!(
+            backend
+                .accept_chat_input(&mut changed, Some(presentation.clone()), Vec::new())
+                .unwrap_err()
+                .to_string()
+                .contains("different payload")
+        );
+        for reply in &mut replies {
+            reply.routing = backend
+                .classify_registered_chat_prompt(reply, true)
+                .unwrap();
+            assert_eq!(
+                reply.routing,
+                Routing::Classified {
+                    request_id: origin.id,
+                    intent: Intent::FollowUp,
+                }
+            );
+        }
+        // The original intake still holds the now-deleted source ID.
+        let coordinator = backend
+            .chat_request_coordinator(origin.id, source, Some(replies[0].id))
+            .unwrap();
+        let staged = backend
+            .stage_chat_delivery(
+                coordinator,
+                &replies[0],
+                origin.id,
+                true,
+                vec![attachment.clone()],
+            )
+            .unwrap()
+            .unwrap();
+        assert!(
+            staged
+                .content
+                .contains(r#"I am replying to this Boss Chat event: "The original wording""#)
+        );
+        assert!(
+            backend
+                .boss
+                .prepare_chat_coordinator_turn(
+                    origin.id,
+                    coordinator,
+                    replies[1].id,
+                    Intent::FollowUp,
+                )
+                .unwrap()
+        );
+        // Crash after preparation and before the second queue write.
+        drop(backend);
+
+        let reopened = WakuBackend::new(
+            DaemonSettingsStore::open(settings_path).unwrap(),
+            StateStore::daemon(root.join("app.db")),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            reopened.recover_chat_coordinators().unwrap();
+        }
+        let detail = reopened
+            .task_store
+            .load_session_detail(coordinator)
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail.queued_messages.len(), 2);
+        assert_eq!(detail.queued_messages[0], staged);
+        let recovered = &detail.queued_messages[1];
+        assert_eq!(recovered.id, replies[1].id);
+        assert_eq!(recovered.attachments, [attachment.clone()]);
+        assert!(
+            recovered
+                .content
+                .contains(r#"I am replying to this Boss Chat event: "The original wording""#)
+        );
+        assert!(recovered.content.ends_with(&replies[1].text));
+
+        let mut retry = Prompt {
+            routing: Routing::Pending,
+            ..replies[1].clone()
+        };
+        let (new_source, saved) = reopened
+            .accept_chat_input(&mut retry, Some(presentation), vec![attachment])
+            .unwrap();
+        assert_eq!(saved.display_content.as_deref(), Some("Please check this"));
+        assert!(reopened.boss.document().chat_appearances.is_empty());
+        let fresh = reopened
+            .task_store
+            .load_session_detail(new_source)
+            .unwrap()
+            .unwrap();
+        assert!(
+            fresh
+                .messages
+                .iter()
+                .all(|row| replies.iter().all(|reply| row.id != reply.id))
+        );
+        drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
     }
 
