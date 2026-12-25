@@ -1,5 +1,6 @@
 import {
   readDesktopTaskSelection, restorableDesktopTask, writeDesktopTaskSelection,
+  readDesktopTaskProject, writeDesktopTaskProject,
   readRemoteDesktopSelection, writeRemoteDesktopSelection, type RemoteDesktopSelection,
 } from './desktop-task-selection'
 import { taskNotificationTarget } from './task-notification-target'
@@ -1238,13 +1239,24 @@ function DesktopWorkspace() {
   }, [terminalStorage, taskState, connectedClient, terminals, paneGroups, selectedTerminalId, terminalsExpanded, terminalDragRevision])
 
   const selectionScope = daemonConfig.kind === 'unconfigured' ? desktopPreferencesOwner : primaryTreeScope
+  const [lastDesktopProjectId, setLastDesktopProjectId] = useState<string | null>(null)
   const [desktopSelectionReady, setDesktopSelectionReady] = useState(false)
   const [remoteSelectionToRestore, setRemoteSelectionToRestore] = useState<RemoteDesktopSelection | null>(null)
   useEffect(() => {
     if (desktopSelectionReady || !selectionScope || !connectedClient || !taskState) return
     setDesktopSelectionReady(true)
-    if (navigationVersion.current || selectedTaskId || remoteSelected) return
     try {
+      let importedState: unknown
+      let loadedLegacy = false
+      const legacy = daemonConfig.kind === 'unconfigured' ? () => {
+        if (!loadedLegacy) {
+          importedState = readMacDesktopState()
+          loadedLegacy = true
+        }
+        return importedState
+      } : undefined
+      setLastDesktopProjectId(readDesktopTaskProject(localStorage, selectionScope, taskState.projects, legacy))
+      if (navigationVersion.current || selectedTaskId || remoteSelected) return
       const remote = readRemoteDesktopSelection(localStorage, selectionScope)
       if (remote) {
         setRemoteSelectionToRestore(remote)
@@ -1252,7 +1264,7 @@ function DesktopWorkspace() {
       }
       const task = readDesktopTaskSelection(
         localStorage, selectionScope, taskState.sessions,
-        daemonConfig.kind === 'unconfigured' ? readMacDesktopState : undefined,
+        legacy,
       )
       if (task) setSelectedTask(task)
     } catch {
@@ -1335,6 +1347,19 @@ function DesktopWorkspace() {
       setWorkspaceError('Could not save the selected task.')
     }
   }, [desktopSelectionReady, selectionScope, connectedClient, taskState, selectedTaskId, remoteSelected, remoteSelectionToRestore])
+
+  useEffect(() => {
+    if (!desktopSelectionReady || !selectionScope || !connectedClient || !taskState || remoteSelected) return
+    const projectId = draftTask?.project_id ??
+      taskState.sessions.find((task) => task.id === selectedTaskId)?.project_id
+    if (!projectId || !taskState.projects.some((project) => project.id === projectId)) return
+    setLastDesktopProjectId(projectId)
+    try {
+      writeDesktopTaskProject(localStorage, selectionScope, projectId)
+    } catch {
+      setWorkspaceError('Could not save the selected project.')
+    }
+  }, [desktopSelectionReady, selectionScope, connectedClient, taskState, draftTask?.project_id, selectedTaskId, remoteSelected])
 
   const projects = taskState?.projects ?? []
   const projectsRef = useRef(projects)
@@ -2730,7 +2755,8 @@ function DesktopWorkspace() {
 
   function newTaskFromSelection(linkedPrompt?: string) {
     const project =
-      focusedProject ?? projects.find((item) => item.id === selectedTask?.project_id)
+      focusedProject ?? projects.find((item) => item.id ===
+        (selectedTask?.project_id ?? (remoteSelected ? null : lastDesktopProjectId)))
     if (project && !isProjectlessPath(project.path, taskState?.projectlessRoot))
       startDraft(project.id, true, undefined, undefined, linkedPrompt)
     else void startProjectless(true, linkedPrompt)

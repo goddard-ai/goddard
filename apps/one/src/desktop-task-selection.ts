@@ -56,3 +56,24 @@ export function writeRemoteDesktopSelection(
   const value = JSON.stringify(selection)
   if (storage.getItem(key(scope)) !== value) storage.setItem(key(scope), value)
 }
+
+const projectKey = (scope: string) => 'goddard.one.selected-project.v1:' + encodeURIComponent(scope)
+
+export function readDesktopTaskProject(
+  storage: StorageAccess,
+  scope: string,
+  projects: readonly { id: string }[],
+  legacy?: () => unknown,
+) {
+  let id: unknown = storage.getItem(projectKey(scope))
+  if (id === null) {
+    const state = legacy?.()
+    if (state && typeof state === 'object' && 'app_state_version' in state &&
+        state.app_state_version === 1 && 'selected_project' in state) id = state.selected_project
+  }
+  return typeof id === 'string' && projects.some((project) => project.id === id) ? id : null
+}
+
+export function writeDesktopTaskProject(storage: StorageAccess, scope: string, projectId: string) {
+  if (storage.getItem(projectKey(scope)) !== projectId) storage.setItem(projectKey(scope), projectId)
+}

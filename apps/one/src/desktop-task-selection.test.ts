@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test'
 import {
   readDesktopTaskSelection,
+  readDesktopTaskProject,
+  writeDesktopTaskProject,
   readRemoteDesktopSelection,
   writeRemoteDesktopSelection,
   restorableDesktopTask,
@@ -49,4 +51,16 @@ test('remote task selections persist only in their desktop scope and cannot beco
   writeDesktopTaskSelection(storage, 'preview-a', task.id)
   expect(readRemoteDesktopSelection(storage, 'preview-a')).toBeNull()
   expect(readDesktopTaskSelection(storage, 'preview-a', [task])).toBe(task.id)
+})
+
+test('the last task project is scoped and validated independently of the selected task', () => {
+  const storage = storageFixture()
+  const projects = [{ id: 'legacy-project' }, { id: 'new-project' }]
+  const legacy = () => ({ app_state_version: 1, selected_project: 'legacy-project' })
+  expect(readDesktopTaskProject(storage, 'preview-a', projects, legacy)).toBe('legacy-project')
+  writeDesktopTaskProject(storage, 'preview-a', 'new-project')
+  writeDesktopTaskSelection(storage, 'preview-a', null)
+  expect(readDesktopTaskProject(storage, 'preview-a', projects, legacy)).toBe('new-project')
+  expect(readDesktopTaskProject(storage, 'preview-b', projects, legacy)).toBe('legacy-project')
+  expect(readDesktopTaskProject(storage, 'preview-a', [projects[0]!], legacy)).toBeNull()
 })
