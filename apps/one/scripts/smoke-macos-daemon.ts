@@ -1,15 +1,16 @@
 import { rejects } from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { loadComposerDrafts, WakuClient, type Project } from '@waku/client'
+import { loadComposerDrafts, WakuClient, type AgentSession, type Project } from '@waku/client'
 import { saveTaskDraft } from '../src/composer-drafts'
 import { loadCommitReview, runCommitAction } from '../src/git-dialog-actions'
 import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
 import { newTask, prepareNewTask } from '../src/new-task'
+import { inspectMessageRewind } from '../src/rewind-preflight'
 import { TerminalSession } from '../src/terminal-session'
 
 if (process.platform !== 'darwin') throw new Error('The bundle smoke test requires macOS.')
@@ -74,15 +75,14 @@ async function connect(daemon: ReturnType<typeof makeDaemon>) {
   return client
 }
 
-async function checkWorktreeCommit(client: WakuClient) {
-  const repository = join(data, 'repository')
-  const worktree = join(data, 'worktree')
+function git(cwd: string, ...args: string[]) {
+  const result = Bun.spawnSync(['git', ...args], { cwd, env: fixtureEnvironment })
+  if (result.exitCode !== 0) throw new Error(`Git fixture failed: ${args[0]}`)
+  return result.stdout.toString()
+}
+
+async function createRepository(repository: string) {
   await mkdir(repository)
-  function git(cwd: string, ...args: string[]) {
-    const result = Bun.spawnSync(['git', ...args], { cwd, env: fixtureEnvironment })
-    if (result.exitCode !== 0) throw new Error(`Git fixture failed: ${args[0]}`)
-    return result.stdout.toString()
-  }
   git(repository, 'init', '-b', 'main')
   git(repository, 'config', 'user.name', 'Goddard Smoke Test')
   git(repository, 'config', 'user.email', 'smoke@example.invalid')
@@ -90,6 +90,10 @@ async function checkWorktreeCommit(client: WakuClient) {
   await writeFile(join(repository, 'unstaged.txt'), 'original\n')
   git(repository, 'add', '--', 'staged.txt', 'unstaged.txt')
   git(repository, 'commit', '-m', 'Initial fixture')
+}
+
+async function checkWorktreeCommit(client: WakuClient, repository: string) {
+  const worktree = join(data, 'worktree')
   const base = git(repository, 'rev-parse', 'HEAD')
   git(repository, 'worktree', 'add', '-b', 'smoke-worktree', worktree)
   await writeFile(join(worktree, 'staged.txt'), 'reviewed change\n')
@@ -133,6 +137,61 @@ async function checkWorktreeCommit(client: WakuClient) {
     !git(worktree, 'diff', '--name-only').includes('unstaged.txt') ||
     git(repository, 'rev-parse', 'HEAD') !== base
   ) throw new Error('One did not commit only the reviewed staged change on the intended worktree.')
+}
+
+async function checkRewind(client: WakuClient, task: AgentSession, cwd: string) {
+  // The rewind preflight resolves a provider binary. This fixture has no
+  // provider turns, so any attempt to invoke it must fail rather than run Codex.
+  const current = await client.request({ type: 'getSettings' })
+  if (current.type !== 'settings') throw new Error('Could not load the fixture settings.')
+  const configured = await client.request({
+    type: 'updateSettings',
+    settings: {
+      ...current.settings,
+      provider_binary_overrides: { ...current.settings.provider_binary_overrides, codex: '/usr/bin/false' },
+    },
+  })
+  if (configured.type !== 'ack') throw new Error('Could not configure the fixture provider.')
+  const turn = task.turns[0]!
+  const target = {
+    taskId: task.id,
+    messageId: task.messages[0]!.id,
+    turnId: turn.id,
+    turnCount: turn.turn_count,
+    historyGeneration: task.history_generation ?? 0,
+    cwd,
+  }
+  const captured = await client.request({
+    type: 'workspace',
+    operation: {
+      type: 'captureTurnStart', cwd, session_id: task.id,
+      turn_count: target.turnCount, history_generation: target.historyGeneration,
+    },
+  })
+  if (captured.type !== 'workspace' || captured.result.type !== 'ack')
+    throw new Error('The daemon did not capture the rewind checkpoint.')
+  const file = join(cwd, 'unstaged.txt')
+  await writeFile(file, 'unwanted edit\n')
+  const reviewed = await inspectMessageRewind(client, target)
+  if (await readFile(file, 'utf8') !== 'unwanted edit\n')
+    throw new Error('Rewind inspection changed the workspace.')
+  const result = await client.request({
+    type: 'rewindSessionToMessageChecked',
+    turnCount: target.turnCount,
+    turnId: target.turnId,
+    tipTurnId: turn.id,
+    historyGeneration: target.historyGeneration,
+    metadataRevision: reviewed.task.metadata_revision ?? 0,
+    provider: reviewed.task.provider,
+    cwd: reviewed.cwd,
+    message: reviewed.message,
+  }, task.id)
+  if (
+    result.type !== 'sessionRewound' || result.session?.id !== task.id ||
+    result.session.history_generation !== target.historyGeneration + 1 ||
+    result.session.messages.some((message) => message.id === target.messageId) ||
+    await readFile(file, 'utf8') !== 'original\n'
+  ) throw new Error('The rewind did not restore both the workspace and conversation.')
 }
 
 async function checkTerminal(client: WakuClient) {
@@ -194,10 +253,12 @@ try {
   const catalog = await first.request({ type: 'loadTaskState' }, undefined, undefined, { timeoutMs: 5000 })
   if (catalog.type !== 'taskState' || catalog.sessions.length)
     throw new Error('The bundled daemon did not return a fresh workspace.')
+  const repository = join(data, 'repository')
+  await createRepository(repository)
   const project: Project = {
     id: crypto.randomUUID(),
     name: 'Smoke workspace',
-    path: data,
+    path: repository,
     created_at: Math.floor(Date.now() / 1000),
     temporary: false,
     starred: false,
@@ -235,11 +296,12 @@ try {
     ) ||
     drafts.sessions?.[task.id]?.text !== 'Smoke test draft'
   ) throw new Error('The bundled daemon did not restore the project, task, transcript, and draft.')
-  await checkWorktreeCommit(second)
+  await checkWorktreeCommit(second, repository)
+  await checkRewind(second, task, repository)
   await checkTerminal(second)
   second.disconnect()
   await restarted.stop()
-  console.log('Bundled daemon passed restart, reviewed worktree commit, and terminal checks.')
+  console.log('Bundled daemon passed restart, worktree commit, rewind, and terminal checks.')
 } finally {
   client?.disconnect()
   if (child && child.exitCode === null && child.signalCode === null) {
