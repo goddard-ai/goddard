@@ -182,7 +182,7 @@ test('reconnecting during a temporary delivery does not send it a second time', 
   store.setClient(null)
 })
 
-test.each(['steerAccepted', 'steerRejected', 'processExited'] as const)(
+test.each(['steerAccepted', 'steerRejected', 'processExited', 'lostAcknowledgement'] as const)(
   'a temporary steer waits for %s before releasing the queued message',
   async (kind) => {
     let task = {
@@ -201,6 +201,8 @@ test.each(['steerAccepted', 'steerRejected', 'processExited'] as const)(
       },
       async request(command: any) {
         commands.push(command)
+        if (kind === 'lostAcknowledgement' && command.type === 'steer')
+          throw new Error('Request timed out')
         if (command.type === 'hydrateSession') return { type: 'session', session: task }
         if (command.type === 'attachSession')
           return { type: 'sessionRuntime', runtimeId: 'runtime', supportsSteer: true }
@@ -221,16 +223,18 @@ test.each(['steerAccepted', 'steerRejected', 'processExited'] as const)(
     await store.refresh(task.id)
     expect(store.queues[task.id]?.map((item) => item.id)).toEqual([id])
     expect(commands.filter((item) => item.type === 'promptWithConfiguration')).toHaveLength(0)
-    emit?.({ event: { kind, payload: { submissionId: id } } })
+    if (kind !== 'lostAcknowledgement') emit?.({ event: { kind, payload: { submissionId: id } } })
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(commands.filter((item) => item.type === 'promptWithConfiguration')).toHaveLength(
       kind === 'steerRejected' ? 1 : 0,
     )
-    if (kind === 'processExited') {
+    if (kind === 'processExited' || kind === 'lostAcknowledgement') {
       expect(store.errors[task.id]).toContain('may have been sent')
       expect(store.steering[id]).toBeUndefined()
       expect(store.queues[task.id]?.map((item) => item.id)).toEqual([id])
+      await expect(store.edit(task.id, id, (remove) => remove())).rejects.toThrow('Check the transcript')
       await store.remove(task.id, id)
+      expect(emit).toBeUndefined()
     }
     expect(store.queues[task.id]).toEqual([])
     store.setClient(null)

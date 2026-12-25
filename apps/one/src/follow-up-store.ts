@@ -151,6 +151,8 @@ export function createFollowUpStore(
       mutate(taskId, () => retryUncertainSave(taskId, message, steerTurnId)),
     remove: (taskId, id) => mutate(taskId, () => remove(taskId, id)),
     edit: async (taskId, id, restore) => {
+      if (temporaryUncertain.has(id))
+        throw new Error('Check the transcript before removing this unconfirmed follow-up.')
       if (
         editing.has(taskId) ||
         running.has(taskId) ||
@@ -711,8 +713,10 @@ export function createFollowUpStore(
     if (!current) throw new Error('The daemon is disconnected.')
     const temporary = temporaryQueues.get(taskId)
     if (temporary?.some((message) => message.id === id)) {
-      if (temporaryInFlight.has(id) || temporarySteers.has(id))
+      if (temporaryInFlight.has(id) || (temporarySteers.has(id) && !temporaryUncertain.has(id)))
         throw new Error('Wait for the follow-up to finish sending before removing it.')
+      temporarySteers.get(id)?.()
+      temporarySteers.delete(id)
       const remaining = temporary.filter((message) => message.id !== id)
       if (remaining.length) temporaryQueues.set(taskId, remaining)
       else temporaryQueues.delete(taskId)
