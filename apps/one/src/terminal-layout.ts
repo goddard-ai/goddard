@@ -20,6 +20,7 @@ export type DesktopTerminal = {
   customTitle?: string
   launchDirectory?: string
   command?: CustomCommand
+  backgroundCommand?: boolean
   detached?: DetachedTerminalReason
   resume?: boolean
   deferred?: boolean

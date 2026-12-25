@@ -12,7 +12,7 @@ import type { PaletteGit } from './palette-git'
 import { unarchiveResults } from './palette-unarchive'
 import { paletteSearchJobs, searchPaletteMessages } from './palette-message-search'
 import type { RemotePaletteTask } from './remote-palette'
-import type { AgentSession, Project, SessionMessageMatch, WakuClient } from '@waku/client'
+import type { AgentSession, CustomCommand, Project, SessionMessageMatch, WakuClient } from '@waku/client'
 import { fuzzyScore } from '@waku/client/fuzzy-search'
 import { parseSessionMessageSearch, resolveNamedSearchProject } from '@waku/client/session-search'
 import { Input } from 'one/ui'
@@ -55,6 +55,7 @@ export function CommandPalette({
   onMarkAllRead,
   onNewTask,
   onNewTerminalIn,
+  onRunCustomCommand,
   onAddRemoteHost,
   onDaemonSettings,
   onGoToInbox,
@@ -80,6 +81,7 @@ export function CommandPalette({
   onMarkAllRead?: () => void
   onNewTask: () => void
   onNewTerminalIn?: () => void
+  onRunCustomCommand?: (command: CustomCommand) => void
   onAddRemoteHost?: () => void
   onDaemonSettings?: () => void
   onGoToInbox?: () => void
@@ -238,6 +240,17 @@ export function CommandPalette({
       clearTimeout(timer)
     }
   }, [searchKey])
+  const enableCustomCommands = Boolean(client?.connected && onRunCustomCommand)
+  const [commands, setCommands] = useState<{ client: WakuClient; items: CustomCommand[] }>()
+  useEffect(() => {
+    if (!client || !enableCustomCommands) return
+    let active = true
+    void client.request({ type: 'getSettings' }).then((reply) => {
+      if (active && reply.type === 'settings')
+        setCommands({ client, items: reply.settings.custom_commands ?? [] })
+    }).catch(() => {})
+    return () => { active = false }
+  }, [client, enableCustomCommands])
   const results = useMemo(() => {
     const entries: Entry[] = []
     const add = (
@@ -413,6 +426,21 @@ export function CommandPalette({
           },
           'new terminal in project directory shell console floating',
         )
+      if (commands && commands.client === client && onRunCustomCommand)
+        for (const command of commands.items) {
+          const [first, ...rest] = command.script.split('\n')
+          add(
+            'custom-command-' + command.id,
+            command.name?.trim() || command.script,
+            first?.trim() + (rest.length ? '…' : ''),
+            0,
+            () => {
+              onClose()
+              onRunCustomCommand(command)
+            },
+            command.script + ' ' + (command.shell ?? '') + ' custom command terminal shell run script',
+          )
+        }
       if (onGoToInbox)
         add(
           'go-to-inbox',
@@ -651,6 +679,8 @@ export function CommandPalette({
     onMarkAllRead,
     onNewTask,
     onNewTerminalIn,
+    onRunCustomCommand,
+    commands,
     onAddRemoteHost,
     onDaemonSettings,
     onGoToInbox,

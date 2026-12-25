@@ -745,13 +745,23 @@ async function checkCommandTerminal(client: WakuClient, owner: string) {
   const proof = join(cwd, 'command-log')
   const command = codeBlockCommand('bash', '[[ -n "$BASH_VERSION" ]] && printf "ran\\n" >> command-log')
   if (!command) throw new Error('Could not prepare the Bash code block fixture.')
+  const settings = await client.request({ type: 'getSettings' })
+  if (settings.type !== 'settings') throw new Error('Could not load command fixture settings.')
+  const updated = await client.request({
+    type: 'updateSettings',
+    settings: { ...settings.settings, custom_commands: [command] },
+  })
+  const loaded = await client.request({ type: 'getSettings' })
+  const savedCommand = loaded.type === 'settings' && loaded.settings.custom_commands?.find((item) => item.id === command.id)
+  if (updated.type !== 'ack' || !savedCommand || savedCommand.script !== command.script)
+    throw new Error('Could not load the saved command through daemon settings.')
   let error: string | undefined
   const events = {
     output() {},
     exit() { error = 'The command terminal exited early.' },
     error(message: string) { error = message },
   }
-  const terminal = new TerminalSession(client, id, owner, cwd, events, false, command)
+  const terminal = new TerminalSession(client, id, owner, cwd, events, false, savedCommand)
   try {
     await terminal.open(80, 24)
     const deadline = Date.now() + 5000
@@ -759,7 +769,7 @@ async function checkCommandTerminal(client: WakuClient, owner: string) {
     if (error || await readFile(proof, 'utf8') !== 'ran\n')
       throw new Error(error ?? 'The code block did not run in Bash at the expected directory.')
     terminal.detach()
-    const resumed = new TerminalSession(client, id, owner, cwd, events, true, command)
+    const resumed = new TerminalSession(client, id, owner, cwd, events, true, savedCommand)
     try {
       await resumed.open(80, 24)
       await resumed.write(new TextEncoder().encode('touch resumed\n'))

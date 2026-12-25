@@ -1125,6 +1125,8 @@ function DesktopWorkspace() {
   }, [terminalStorage, taskState, connectedClient, terminals, paneGroups, selectedTerminalId, terminalsExpanded, terminalDragRevision])
 
   const projects = taskState?.projects ?? []
+  const projectsRef = useRef(projects)
+  projectsRef.current = projects
   useEffect(() => {
     if (!taskState) return
     const projectPaths = new Map(taskState.projects.map((project) => [project.id, project.path]))
@@ -3050,8 +3052,13 @@ function DesktopWorkspace() {
     }
   }
 
-  function createTerminal(cwd: string, owner?: string, dock = false, launchDirectory = cwd, command?: CustomCommand) {
-    setStandaloneDock(null)
+  function createTerminal(cwd: string, owner?: string, dock = false, options?: {
+    launchDirectory?: string
+    command?: CustomCommand
+    background?: boolean
+  }) {
+    const { launchDirectory = cwd, command, background = false } = options ?? {}
+    if (!background) setStandaloneDock(null)
     terminalHomeGeneration.current++
     const terminal = {
       id: crypto.randomUUID(),
@@ -3059,13 +3066,16 @@ function DesktopWorkspace() {
       launchDirectory,
       owner,
       title: command?.name?.trim() || 'Terminal',
+      customTitle: command?.name?.trim() || undefined,
       command,
+      backgroundCommand: background,
       openedAt: Date.now(),
       error: null,
       exited: false,
       shell: { workingDirectory: launchDirectory, running: false, lastExit: null },
     }
     setTerminals((current) => [...current, terminal])
+    if (background) return
     setTerminalsExpanded(true)
     if (owner) {
       setTerminalByTask((current) => ({ ...current, [owner]: terminal.id }))
@@ -3078,10 +3088,46 @@ function DesktopWorkspace() {
     } else setSelectedTerminalId(terminal.id)
   }
 
+  async function runSavedTerminalCommand(expected: CustomCommand) {
+    const task = selectedTask
+    const client = connectedClient
+    const cwd = gitCwd
+    if (!client?.connected || !task || !cwd) return
+    const navigation = navigationVersion.current
+    const checkout = paletteTaskCheckout(task, projectsById.get(task.project_id)?.path ?? null)
+    if (!checkout) return
+    const current = () => {
+      const selected = selectedTaskRef.current
+      return navigationVersion.current === navigation && connectedClientRef.current === client &&
+        client.connected && checkout === paletteTaskCheckout(
+          selected, projectsRef.current.find((project) => project.id === selected?.project_id)?.path ?? null,
+        )
+    }
+    try {
+      const reply = await client.request({ type: 'getSettings' })
+      if (!current()) return
+      const command = reply.type === 'settings'
+        ? reply.settings.custom_commands?.find((item) => item.id === expected.id)
+        : undefined
+      if (!command || command.script !== expected.script || command.shell !== expected.shell ||
+          command.close_on_success !== expected.close_on_success)
+        throw new Error('The command changed. Reopen the command palette.')
+      createTerminal(cwd, task.id, false, { command, background: true })
+      setTaskToast(({ version }) => ({
+        version: version + 1, message: `Running ${command.name?.trim() || 'command'}…`, archive: false,
+      }))
+    } catch (cause) {
+      if (current())
+        setWorkspaceError(cause instanceof Error ? cause.message : 'Could not run the saved command.')
+    }
+  }
+
   function createTaskTerminalTab(terminal: (typeof terminals)[number]) {
     if (!terminal.owner || terminal.detached || !terminalIsVisible(terminal) || terminalToClose ||
       !connectedClient?.connected) return
-    createTerminal(terminal.cwd, terminal.owner, false, terminal.shell.workingDirectory || terminal.cwd)
+    createTerminal(terminal.cwd, terminal.owner, false, {
+      launchDirectory: terminal.shell.workingDirectory || terminal.cwd,
+    })
     setTerminalFocusRequest((current) => current + 1)
   }
 
@@ -4390,6 +4436,21 @@ function DesktopWorkspace() {
                     )
                   }
                   onShellEvent={(event) => {
+                    if (event.type === 'command-exit' && terminal.backgroundCommand) {
+                      const name = terminal.command?.name?.trim() || 'Command'
+                      if (!remoteSelected && selectedTaskRef.current?.id === terminal.owner) {
+                        setTaskToast(({ version }) => ({
+                          version: version + 1,
+                          message: event.code === 0 ? `${name} succeeded.` : `${name} failed (exit ${event.code}).`,
+                          archive: false,
+                        }))
+                        if (event.code !== 0) selectTerminal(terminal)
+                      }
+                      if (event.code === 0 && terminal.command?.close_on_success) {
+                        closeTerminal([terminal.id])
+                        return
+                      }
+                    }
                     const startedAt = event.type === 'begin' ? Date.now() : undefined
                     setTerminals((current) => {
                       const source = current.find((item) => item.id === terminal.id)
@@ -4408,7 +4469,12 @@ function DesktopWorkspace() {
                         const commandStartedAt = item.id === terminal.id && startedAt !== undefined
                           ? startedAt : item.commandStartedAt
                         return shell !== item.shell || unreadCompletion !== item.unreadCompletion || commandStartedAt !== item.commandStartedAt
-                          ? { ...item, shell, unreadCompletion, commandStartedAt } : item
+                          ? {
+                              ...item, shell, unreadCompletion, commandStartedAt,
+                              backgroundCommand: item.id === terminal.id && event.type === 'command-exit'
+                                ? false : item.backgroundCommand,
+                            }
+                          : item
                       })
                     })
                   }}
@@ -4490,7 +4556,7 @@ function DesktopWorkspace() {
               ? (command) => {
                   if (connectedClientRef.current !== connectedClient ||
                       selectedTaskRef.current !== selectedTask || !connectedClient.connected) return
-                  createTerminal(gitCwd, selectedTask.id, false, gitCwd, command)
+                  createTerminal(gitCwd, selectedTask.id, false, { command })
                   setTerminalFocusRequest((current) => current + 1)
                 }
               : undefined}
@@ -5499,6 +5565,9 @@ function DesktopWorkspace() {
           }
           onNewTask={newTaskFromSelection}
           onNewTerminalIn={connectedClient?.connected ? openTerminalProjectPicker : undefined}
+          onRunCustomCommand={selectedTask && gitCwd && !remoteSelected
+            ? (command) => void runSavedTerminalCommand(command)
+            : undefined}
         />
       )}
       {projectPickerOpen && connectedClient && (
