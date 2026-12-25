@@ -1,3 +1,4 @@
+import { taskNotificationTarget } from './task-notification-target'
 import { transcriptFilePath, transcriptStandaloneFile, transcriptWorkspaceFile } from './file-finder-links'
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
 import { composerDraftTarget } from './composer-drafts'
@@ -503,6 +504,7 @@ function DesktopWorkspace() {
     taskId: string
     identifier: string
     navigationVersion: number
+    remote?: { hostId: string; scope: string }
   } | null>(null)
   const [draftTasks, setDraftTasks] = useState<Record<string, AgentSession>>({})
   const terminalHistoryOwners = useRef({ taskState, draftTasks })
@@ -614,20 +616,8 @@ function DesktopWorkspace() {
         One.Notifications.acknowledgeResponse(request.identifier)
         return
       }
-      const taskId = request.content.data.taskId
-      const identity = request.content.data.daemonIdentity
-      if (
-        typeof taskId !== 'string' ||
-        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(taskId) ||
-        request.identifier !== `task-${taskId}` ||
-        identity !== daemonIdentity
-      )
-        return
-      setNotificationTarget({
-        taskId,
-        identifier: request.identifier,
-        navigationVersion: navigationVersion.current,
-      })
+      const target = taskNotificationTarget(request.identifier, request.content.data, daemonIdentity)
+      if (target) setNotificationTarget({ ...target, navigationVersion: navigationVersion.current })
     }
     const subscription = One.Notifications.addResponseReceivedListener(handle)
     for (const response of One.Notifications.getPendingResponses()) handle(response)
@@ -635,7 +625,7 @@ function DesktopWorkspace() {
   }, [])
 
   useEffect(() => {
-    if (!notificationTarget || !connectedClient || !taskState) return
+    if (!notificationTarget || notificationTarget.remote || !connectedClient || !taskState) return
     if (notificationTarget.navigationVersion !== navigationVersion.current) {
       One.Notifications.acknowledgeResponse(notificationTarget.identifier)
       setNotificationTarget(null)
@@ -647,6 +637,51 @@ function DesktopWorkspace() {
     One.Notifications.acknowledgeResponse(notificationTarget.identifier)
     setNotificationTarget(null)
   }, [notificationTarget, connectedClient, taskState])
+  useEffect(() => {
+    const remote = notificationTarget?.remote
+    if (!remote || !remoteWorkspace) return
+    const { remotes, catalogs } = remoteWorkspace
+    let active = true
+    const current = () => active && notificationTarget.navigationVersion === navigationVersion.current
+    const acknowledge = () => {
+      One.Notifications.acknowledgeResponse(notificationTarget.identifier)
+      setNotificationTarget((target) => target === notificationTarget ? null : target)
+    }
+    void (async () => {
+      const identity = remotes.identityFor(remote.hostId)
+      if (!identity || await remotes.terminalScopeFor(remote.hostId, identity) !== remote.scope) {
+        if (active) acknowledge()
+        return
+      }
+      if (!current()) {
+        if (active) acknowledge()
+        return
+      }
+      await catalogs.reconnectHost(remote.hostId)
+      if (!current()) {
+        if (active) acknowledge()
+        return
+      }
+      if (remotes.identityFor(remote.hostId) !== identity) {
+        acknowledge()
+        return
+      }
+      const catalog = catalogs.hosts[remote.hostId]?.catalog
+      const task = catalog && 'type' in catalog && catalog.sessions.find(
+        (row) => row.id === notificationTarget.taskId && row.archived_at == null,
+      )
+      if (task) {
+        setFocusedProjectId(null)
+        selectRemoteTask({ hostId: remote.hostId, identity, projectId: task.project_id, sessionId: task.id })
+      } else setWorkspaceError('The notified remote task is unavailable.')
+      acknowledge()
+    })().catch(() => {
+      if (current()) setWorkspaceError('Could not open the notified remote task.')
+      if (active) acknowledge()
+    })
+    return () => { active = false }
+  }, [notificationTarget, remoteWorkspace])
+
   const inputDrafts = useRef(new Map<string, InputDraft>())
   const preparedDrafts = useRef(
     new Map<string, ReturnType<typeof prepareNewTask> & { saved: boolean; uncertain: boolean }>(),
@@ -877,7 +912,12 @@ function DesktopWorkspace() {
         if (!client || host.phase !== 'connected' || !host.catalog || !('type' in host.catalog)) continue
         let entry = observers.get(hostId)
         if (!entry) {
-          const observer = createTaskNotifications(() => notificationPreferences.current)
+          const identity = remotes.identityFor(hostId)
+          if (!identity) continue
+          const observer = createTaskNotifications(() => notificationPreferences.current, undefined, {
+            hostId,
+            scope: () => remotes.terminalScopeFor(hostId, identity),
+          })
           const unsubscribe = client.subscribeRuntimeControls((event) => observer.observeControl(event, client))
           entry = { client, observer, unsubscribe }
           observers.set(hostId, entry)

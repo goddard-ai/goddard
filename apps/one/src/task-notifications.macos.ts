@@ -1,3 +1,4 @@
+import { remoteTaskNotificationId } from './task-notification-target'
 import { One } from 'one'
 import { NSApplication } from 'one/macos/AppKit'
 import type { AgentSession, Project, SequencedEvent, WakuClient } from '@waku/client'
@@ -16,7 +17,11 @@ type TaskSummary = Pick<AgentSession, 'id' | 'project_id' | 'status' | 'title' |
 type ProjectSummary = Pick<Project, 'id' | 'starred'>
 
 /** Notify on observed task transitions, not on the initial workspace snapshot. */
-export function createTaskNotifications(preferences: () => Preferences, daemonIdentity?: string) {
+export function createTaskNotifications(
+  preferences: () => Preferences,
+  daemonIdentity?: string,
+  remote?: { hostId: string; scope: () => Promise<string | null> },
+) {
   let previous: Map<string, AgentSession['status']> | undefined
   let generation = 0
   let currentTasks = new Map<string, TaskSummary>()
@@ -118,7 +123,7 @@ export function createTaskNotifications(preferences: () => Preferences, daemonId
           await playCompletionSound(sound, prefs.completionSoundVolume)
         })().catch(() => {})
       }
-      if (!daemonIdentity || (!waiting && !finished)) continue
+      if ((!daemonIdentity && !remote) || (!waiting && !finished)) continue
       const request = generation
       void (async () => {
         const app = await NSApplication.shared
@@ -128,18 +133,20 @@ export function createTaskNotifications(preferences: () => Preferences, daemonId
           transitions.get(task.id) !== version
         )
           return
+        const remoteScope = await remote?.scope()
+        if ((remote && !remoteScope) || request !== generation || transitions.get(task.id) !== version) return
         const granted = await ensurePermission()
         if (
           !granted ||
+          (await app.isActive) ||
           request !== generation ||
           transitions.get(task.id) !== version ||
           (waiting && focusedProject !== null && task.project_id !== focusedProject) ||
-          (waiting ? !preferences().notifyWaitingInput : !preferences().notifyTurnFinished) ||
-          (await app.isActive)
+          (waiting ? !preferences().notifyWaitingInput : !preferences().notifyTurnFinished)
         )
           return
         await One.Notifications.schedule({
-          identifier: `task-${task.id}`,
+          identifier: remoteScope ? remoteTaskNotificationId(remoteScope, task.id) : `task-${task.id}`,
           content: {
             title: task.title.trim() || task.auto_title?.trim() || 'New task',
             body: waiting
@@ -147,7 +154,9 @@ export function createTaskNotifications(preferences: () => Preferences, daemonId
               : task.status === 'idle'
                 ? 'Turn completed'
                 : 'Stopped',
-            data: { taskId: task.id, daemonIdentity },
+            data: remote && remoteScope
+              ? { taskId: task.id, remoteHostId: remote.hostId, remoteScope }
+              : { taskId: task.id, daemonIdentity },
             sound: true,
           },
           trigger: null,
