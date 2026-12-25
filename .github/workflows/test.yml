@@ -41,7 +41,7 @@ jobs:
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 150 || 90 }}
     env:
       RUSTC_WRAPPER: sccache
-      _CL_: ${{ matrix.os == 'windows-latest' && format('/FI"{0}/scripts/msvc-espeak-compat.h"', github.workspace) || '' }}
+      CL: ${{ matrix.os == 'windows-latest' && format('/FI"{0}/scripts/msvc-espeak-compat.h"', github.workspace) || '' }}
       RUSTFLAGS: ${{ matrix.rustflags }}
       # CI runners have no incremental state to reuse. Disabling incremental
       # compilation lets sccache cache workspace libraries as well as dependencies.
