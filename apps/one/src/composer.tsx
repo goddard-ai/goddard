@@ -13,7 +13,7 @@ import { useWorkItemMentionPicker } from './composer-work-item-picker'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { compactContext, consumeCompact, hasCompactPath, type CompactTarget } from './compact-context'
 import { consumeLandSubmission } from './landing-submission'
-import { TextArea } from 'one/ui'
+import { TextArea, Tooltip } from 'one/ui'
 import { useSnapshot } from 'onyxia/valtio'
 import { useEffect, useRef, useState } from 'react'
 import { createButton } from 'onyxia/pandacss'
@@ -584,10 +584,16 @@ export function Composer({
               >
                 <AttachmentPreview client={client} attachment={attachment} />
                 {!attachment.is_image && (
-                  <span>
-                    {attachment.pasted_text_preview != null && attachment.name === 'paste.txt'
-                      ? 'Pasted text' : attachment.name}
-                  </span>
+                  attachment.pasted_text_preview != null ? (
+                    <Tooltip.Root>
+                      <Tooltip.Trigger render={<span tabIndex={0} />} className={styles.pastedTextLabel}>
+                        {attachment.name === 'paste.txt' ? 'Pasted text' : attachment.name}
+                      </Tooltip.Trigger>
+                      <Tooltip.Popup side="top" sideOffset={4} className={styles.pastedTextPreview}>
+                        {attachment.pasted_text_preview}
+                      </Tooltip.Popup>
+                    </Tooltip.Root>
+                  ) : <span>{attachment.name}</span>
                 )}
                 <button
                   className={`retry-button ${attachment.is_image ? styles.removeImage : ''}`}

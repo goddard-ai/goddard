@@ -27,6 +27,23 @@ export default {
     _focusVisible: { outline: '2px solid var(--accent)' },
   }),
   attachments: css({ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '8px' }),
+  pastedTextLabel: css({
+    borderRadius: '3px',
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
+  pastedTextPreview: css({
+    maxWidth: 'min(340px, calc(100vw - 16px))',
+    padding: '5px 7px',
+    border: '1px solid var(--hairline)',
+    borderRadius: '8px',
+    background: 'var(--raised)',
+    color: 'var(--text-secondary)',
+    fontSize: '12px',
+    lineHeight: '16px',
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+    boxShadow: 'md',
+  }),
   attachment: css({
     display: 'flex',
     alignItems: 'center',
