@@ -1,6 +1,6 @@
 //go:build unix
 
-package main
+package startup
 
 import (
 	"context"
@@ -9,10 +9,10 @@ import (
 	"time"
 )
 
-func fixtureParentSupported() bool { return true }
+func ParentMonitoringSupported() bool { return true }
 
-// watchFixtureParent mirrors the Rust daemon's 500 ms parent watchdog.
-func watchFixtureParent(ctx context.Context, pid uint32, cancel context.CancelFunc) {
+// WatchParent mirrors the Rust daemon's 500 ms parent watchdog.
+func WatchParent(ctx context.Context, pid uint32, cancel context.CancelFunc) {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	for {

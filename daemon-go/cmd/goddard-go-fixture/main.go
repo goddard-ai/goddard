@@ -103,7 +103,7 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 			hasParent = true
 		}
 	})
-	if hasParent && !fixtureParentSupported() {
+	if hasParent && !startup.ParentMonitoringSupported() {
 		return errors.New("fixture parent monitoring is unavailable on this platform")
 	}
 	if *integrationOAuth && !*providerFiles {
@@ -297,7 +297,7 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 	runtimeCtx, cancelRuntime := context.WithCancel(ctx)
 	defer cancelRuntime()
 	if hasParent {
-		go watchFixtureParent(runtimeCtx, uint32(*parentPID), cancelRuntime)
+		go startup.WatchParent(runtimeCtx, uint32(*parentPID), cancelRuntime)
 	}
 	runtimeErrors := make(chan error, 1)
 	var proxyAddress, providerHome string
