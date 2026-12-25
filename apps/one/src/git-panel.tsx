@@ -569,6 +569,8 @@ function ReadyGitPanel({
     if (busy.current || landingBusy || loading || uncertain || syncState || !snapshot) return
     const files = staged ? snapshot.staged : snapshot.unstaged
     if (!files.some((file) => file.path === path)) return
+    const finish = beginGitOperation(checkout)
+    if (!finish) return
     busy.current = true
     setPending(true)
     setActionError(null)
@@ -582,6 +584,7 @@ function ReadyGitPanel({
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : 'Could not update staging.')
     } finally {
+      finish()
       busy.current = false
       setPending(false)
       setRevision((value) => value + 1)
@@ -640,6 +643,8 @@ function ReadyGitPanel({
     if (!activeCheckout()) return
     if (busy.current || landingBusy || loading || uncertain || syncState || !snapshot) return
     if (![...snapshot.staged, ...snapshot.unstaged].some((file) => file.path === path)) return
+    const finish = beginGitOperation(checkout)
+    if (!finish) return
     busy.current = true
     setPending(true)
     setActionError(null)
@@ -656,6 +661,7 @@ function ReadyGitPanel({
         `${cause instanceof Error ? cause.message : 'Could not update .gitignore.'} Check .gitignore before trying again.`,
       )
     } finally {
+      finish()
       busy.current = false
       setPending(false)
       setRevision((value) => value + 1)
