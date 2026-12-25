@@ -20,6 +20,7 @@ type Pane = {
   cwd: string
   scrollbackId?: string
   command?: CustomCommand
+  commandTerminal?: boolean
   title: string
   closing: boolean
   started: boolean
@@ -53,6 +54,7 @@ function createDock(owner: string, cwd: string) {
         id: item.id,
         cwd: item.shell.workingDirectory,
         scrollbackId: item.scrollbackId,
+        commandTerminal: item.commandTerminal,
         title: 'Terminal',
         closing: false,
         started: true,
@@ -151,7 +153,7 @@ function createDock(owner: string, cwd: string) {
   ) {
     const index = state.panes.findIndex((item) => item.id === id)
     const pane = state.panes[index]
-    if (!pane || pane.command || pane.closing || task.id !== owner || task.boss_managed) return false
+    if (!pane || pane.closing || task.id !== owner || task.boss_managed) return false
     const replacement = relaunchTerminal(
       {
         ...pane,

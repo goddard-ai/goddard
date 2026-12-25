@@ -3430,7 +3430,7 @@ function DesktopWorkspace() {
     const oldId = terminal.id
     if (terminalCloseIntents.current.has(oldId)) return
     const replacement =
-      connectedClient?.connected && taskState && !terminal.command && !terminalToClose?.includes(oldId)
+      connectedClient?.connected && taskState && !terminalToClose?.includes(oldId)
         ? relaunchTerminal(terminal, taskState.sessions, taskState.projects)
         : null
     if (!replacement) {

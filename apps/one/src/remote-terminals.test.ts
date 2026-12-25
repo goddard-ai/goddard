@@ -269,6 +269,7 @@ test('a remote code block runs in a new task-root pane and its script is never p
   expect(saved).not.toContain(command.script)
   const restored = remoteDock({}, 'task', '/repo')
   restored.restoreLayout(storage, 'scope')
-  expect(restored.state.panes[0]).toMatchObject({ id: pane.id, started: true })
+  expect(restored.state.panes[0]).toMatchObject({ id: pane.id, started: true, commandTerminal: true })
   expect(restored.state.panes[0]?.command).toBeUndefined()
+  expect(restored.restore(pane.id, '/repo', owner, [])).toBe(false)
 })

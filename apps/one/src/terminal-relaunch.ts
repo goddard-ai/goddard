@@ -10,7 +10,7 @@ export function relaunchTerminal(
   sessions: readonly AgentSession[],
   projects: readonly Pick<Project, 'id' | 'path'>[],
 ): DesktopTerminal | null {
-  if (!item.resume || item.exited || item.detached) return null
+  if (!item.resume || item.exited || item.detached || item.command || item.commandTerminal) return null
   if (item.owner) {
     const owner = sessions.find((task) => task.id === item.owner)
     if (!owner || owner.archived_at != null || owner.incognito || owner.friend_peer_id) return null

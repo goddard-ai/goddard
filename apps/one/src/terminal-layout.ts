@@ -20,6 +20,7 @@ export type DesktopTerminal = {
   customTitle?: string
   launchDirectory?: string
   command?: CustomCommand
+  commandTerminal?: boolean
   backgroundCommand?: boolean
   detached?: DetachedTerminalReason
   resume?: boolean
@@ -136,6 +137,8 @@ export function encodeTerminalLayout(layout: Layout, sessions: readonly Owner[])
       legacyScrollbackId,
       scrollbackId,
       resume,
+      command,
+      commandTerminal,
     }) => ({
       id,
       cwd,
@@ -144,6 +147,7 @@ export function encodeTerminalLayout(layout: Layout, sessions: readonly Owner[])
       customTitle,
       openedAt,
       directory: shell.workingDirectory,
+      commandTerminal: command || commandTerminal ? true : undefined,
       scrollbackId: scrollbackId ?? id,
       legacyScrollbackId: resume ? legacyScrollbackId : undefined,
       deferred,
@@ -202,6 +206,7 @@ export function readTerminalLayout(
       error: null,
       exited: false,
       resume: true,
+      commandTerminal: item.commandTerminal === true ? true : undefined,
       scrollbackId: validId(item.scrollbackId) ? item.scrollbackId : item.id,
       deferred: item.deferred === true,
       legacyScrollbackId:
