@@ -161,6 +161,7 @@ impl Waku {
             .child(super::boss::boss_sidebar_label(
                 name, subtitle, None, None, false, &theme, None, None, None,
             ))
+            .children(self.remote_host_settings_button(key, "counsel", &theme, cx))
             .when_some(indicator, |row, indicator| {
                 row.child(Waku::sidebar_status_slot(indicator))
             })

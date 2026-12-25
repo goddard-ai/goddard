@@ -3557,6 +3557,48 @@ impl Waku {
         cx.notify();
     }
 
+    #[track_caller]
+    pub(super) fn remote_host_settings_button(
+        &self,
+        key: waku_client::DaemonKey,
+        role: &'static str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let waku_client::DaemonKey::Remote(host) = key else {
+            return None;
+        };
+        let label = tr!("daemon.remote_host_edit");
+        let id = format!("{role}-edit-remote-host-{host}");
+        Some(
+            div()
+                .id(id.clone())
+                .debug_selector(move || id)
+                .tab_index(0)
+                .size(px(24.0))
+                .flex_shrink_0()
+                .rounded(px(7.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|element| element.bg(theme.overlay))
+                .focus_visible(|element| element.bg(theme.focus_highlight()))
+                .aria_label(label.clone())
+                .tooltip(Tooltip::text(label))
+                .on_activation(cx, move |this, window, cx| {
+                    if !this.state.remote_hosts.iter().any(|record| record.id == host) {
+                        return;
+                    }
+                    this.visit_setting(SettingsPage::Daemon, None, window, cx);
+                    this.open_remote_host_editor(Some(host), window, cx);
+                    this.remote_hosts_anchor.scroll_to(window, cx);
+                })
+                .child(icon("icons/settings.svg", 14.0, theme.text_secondary))
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn open_remote_host_editor(
         &mut self,
         host: Option<Uuid>,
@@ -5454,7 +5496,11 @@ impl Waku {
                     .child(nearby_rows),
             );
         }
-        Some(card.into_any_element())
+        Some(
+            card.id("settings-remote-hosts")
+                .anchor_scroll(Some(self.remote_hosts_anchor.clone()))
+                .into_any_element(),
+        )
     }
 
     fn render_remote_host_editor(

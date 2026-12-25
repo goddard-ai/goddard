@@ -447,6 +447,18 @@ fn open_waku_fixture(cx: &mut gpui::TestAppContext) -> (WakuFixture, &mut gpui::
     // sidebar groups from. Two bosses → two occurrences of each employee
     // section header.
     view.update(cx, |this, cx| {
+        let DaemonKey::Remote(host) = remote_key else {
+            unreachable!();
+        };
+        this.state
+            .remote_hosts
+            .push(waku_client::persistence::RemoteHost {
+                id: host,
+                name: "Fixture SSH host".into(),
+                address: String::new(),
+                token: String::new(),
+                ssh_destination: Some("fixture-ssh".into()),
+            });
         this.boss_tx
             .send((
                 DaemonKey::Local,
@@ -514,6 +526,57 @@ fn view_read<'a>(app: &'a App, view: &'a Entity<Waku>) -> &'a Waku {
 
 fn painted_rows(view: &Entity<Waku>, cx: &mut gpui::VisualTestContext) -> Vec<SidebarRow> {
     cx.read(|app| view.read(app).sidebar_rows_snapshot.borrow().clone().to_vec())
+}
+
+#[gpui::test]
+fn removing_remote_host_clears_boss_and_counsel_rows(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let key = fixture.sessions.remote_key;
+    let DaemonKey::Remote(host) = key else {
+        unreachable!();
+    };
+    fixture.view.update(cx, |this, cx| {
+        this.remote_daemon_settings.insert(
+            host,
+            waku_client::DaemonSettings {
+                boss_experiment_enabled: true,
+                counsel_experiment_enabled: true,
+                ..Default::default()
+            },
+        );
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let rows = painted_rows(&fixture.view, cx);
+    assert!(rows.contains(&SidebarRow::Boss(key)));
+    assert!(rows.contains(&SidebarRow::Counsel(key)));
+
+    let edit = bounds_of(cx, format!("boss-edit-remote-host-{host}"));
+    cx.simulate_click(edit.center(), Modifiers::none());
+    cx.run_until_parked();
+    cx.read(|app| {
+        let this = fixture.view.read(app);
+        assert_eq!(this.settings_page, Some(SettingsPage::Daemon));
+        assert!(this.remote_host_editor.is_some());
+    });
+
+    fixture.view.update(cx, |this, cx| {
+        this.remove_remote_host(host, cx);
+        let rows = this.sidebar_rows_cached();
+        assert!(rows.contains(&SidebarRow::Boss(DaemonKey::Local)));
+        assert!(!rows.contains(&SidebarRow::Boss(key)));
+        assert!(!rows.contains(&SidebarRow::Counsel(key)));
+
+        // A snapshot requested before removal can reach the UI afterward.
+        this.boss_tx
+            .send((key, boss_state_fixture(3, Vec::new())))
+            .unwrap();
+        this.drain_boss_events(cx);
+        let rows = this.sidebar_rows_cached();
+        assert!(!rows.contains(&SidebarRow::Boss(key)));
+        assert!(!rows.contains(&SidebarRow::Counsel(key)));
+    });
 }
 
 #[gpui::test]

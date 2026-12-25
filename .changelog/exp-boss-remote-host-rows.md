@@ -1,0 +1,1 @@
+- Removing a remote host clears its Boss and Counsel rows immediately. Open the host editor from either row using its settings button.

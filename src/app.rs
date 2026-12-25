@@ -4134,6 +4134,7 @@ pub struct Waku {
     /// can draw a scrollbar and mark the titlebar boundary once content
     /// slides under it.
     settings_scroll: ScrollHandle,
+    remote_hosts_anchor: ScrollAnchor,
     settings_scrollbar: Rc<ScrollbarState>,
     /// Sections the settings search rendered, in scroll order — each is a
     /// direct child of the content scroll element, so its index here is the
@@ -6597,6 +6598,8 @@ impl Waku {
             .unwrap_or_default();
         let entity = cx.new(|cx| {
             let settings_focus = cx.focus_handle();
+            let settings_scroll = ScrollHandle::new();
+            let remote_hosts_anchor = ScrollAnchor::for_handle(settings_scroll.clone());
             let onboarding_add_project_focus = cx.focus_handle();
             let onboarding_projectless_focus = cx.focus_handle();
             let updater_button_focus = cx.focus_handle();
@@ -8278,7 +8281,8 @@ impl Waku {
                 skills_source_filter: None,
                 skills_delete_arming: None,
                 settings_navigation: SettingsNavigation::default(),
-                settings_scroll: ScrollHandle::new(),
+                settings_scroll,
+                remote_hosts_anchor,
                 settings_scrollbar: ScrollbarState::new(),
                 settings_search_sections: Vec::new(),
                 settings_search_target: None,

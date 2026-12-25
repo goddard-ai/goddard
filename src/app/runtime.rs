@@ -4112,6 +4112,12 @@ impl Waku {
             .projects
             .retain(|project| self.daemons.project_owner(project.id) != remote);
         self.daemons.remove_remote(host);
+        #[cfg(unix)]
+        if let Some(link) = self.ssh_transports.remove(&host) {
+            cx.background_executor()
+                .spawn(async move { link.transport.shutdown() })
+                .detach();
+        }
         self.remote_daemon_settings.remove(&host);
         // Every probe answer the host left behind goes with it — the next
         // connect re-detects from scratch rather than trusting a stale
@@ -4175,6 +4181,7 @@ impl Waku {
         }) {
             self.state.selected_project = self.state.projects.first().map(|project| project.id);
         }
+        self.remove_remote_boss(host, cx);
         cx.notify();
     }
 
