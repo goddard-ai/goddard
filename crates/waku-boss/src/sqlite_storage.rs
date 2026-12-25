@@ -164,7 +164,7 @@ const COLLECTIONS: &[Collection] = &[
 
 #[derive(Default, PartialEq)]
 struct Snapshot {
-    coordinator: String,
+    coordinator: Value,
     // (collection, parent, identity) -> (position, lifecycle, bounded JSON)
     rows: BTreeMap<(String, String, String), (i64, Option<String>, String)>,
     payloads: BTreeMap<String, String>,
@@ -241,7 +241,7 @@ fn encode(state: &BossState) -> anyhow::Result<Snapshot> {
     if let Some(counsel) = value.get_mut("counsel") {
         extract(counsel, "", "counsel.", COUNSEL_COLLECTIONS, &mut snapshot)?;
     }
-    snapshot.coordinator = serde_json::to_string(&value)?;
+    snapshot.coordinator = value;
     Ok(snapshot)
 }
 
@@ -381,7 +381,7 @@ impl SqliteStorage {
             "unsupported Boss database schema {version}"
         );
         let mut snapshot = Snapshot {
-            coordinator,
+            coordinator: serde_json::from_str(&coordinator)?,
             ..Default::default()
         };
         {
@@ -404,11 +404,18 @@ impl SqliteStorage {
             }
         }
         transaction.commit()?;
-        let mut value: Value = serde_json::from_str(&snapshot.coordinator)?;
+        let mut value = snapshot.coordinator.clone();
         let mut visited = BTreeSet::new();
         restore(&mut value, "", "", COLLECTIONS, &snapshot, &mut visited)?;
         if let Some(counsel) = value.get_mut("counsel") {
-            restore(counsel, "", "counsel.", COUNSEL_COLLECTIONS, &snapshot, &mut visited)?;
+            restore(
+                counsel,
+                "",
+                "counsel.",
+                COUNSEL_COLLECTIONS,
+                &snapshot,
+                &mut visited,
+            )?;
         }
         ensure!(
             visited.len() == snapshot.rows.len(),
@@ -423,30 +430,37 @@ impl SqliteStorage {
         Ok(Some(state))
     }
 
-    pub fn unchanged(&self, state: &BossState) -> anyhow::Result<bool> {
-        let snapshot = encode(state)?;
-        Ok(self
-            .saved
-            .lock()
-            .as_ref()
-            .is_some_and(|saved| saved.revision.is_some() && saved.snapshot == snapshot))
-    }
-
     pub fn save(&self, state: &BossState) -> anyhow::Result<()> {
-        self.save_with(state, None)
+        self.save_snapshot(state, None, None, || Ok(())).map(|_| ())
     }
 
-    pub fn save_with(
+    pub fn save_update(
+        &self,
+        state: &mut BossState,
+        host: Option<&mut dyn crate::SessionCommit>,
+        before_write: impl FnOnce(&BossState) -> anyhow::Result<()>,
+    ) -> anyhow::Result<bool> {
+        let revision = state.revision.saturating_add(1);
+        let changed = self.save_snapshot(state, Some(revision), host, || before_write(state))?;
+        if changed {
+            state.revision = revision;
+        }
+        Ok(changed)
+    }
+
+    fn save_snapshot(
         &self,
         state: &BossState,
+        revision_on_change: Option<u64>,
         host: Option<&mut dyn crate::SessionCommit>,
-    ) -> anyhow::Result<()> {
+        before_write: impl FnOnce() -> anyhow::Result<()>,
+    ) -> anyhow::Result<bool> {
         let mut measurement = WriteMeasurement::new(if host.is_some() {
             "boss_shared_prepare"
         } else {
             "boss"
         });
-        let snapshot = encode(state)?;
+        let mut snapshot = encode(state)?;
         let started = Instant::now();
         let mut saved = self.saved.lock();
         measurement.storage_waited(started.elapsed());
@@ -466,8 +480,15 @@ impl SqliteStorage {
                 host.commit(&mut |_: &rusqlite::Transaction<'_>| Ok(()))?;
             }
             measurement.sample.success = true;
-            return Ok(());
+            return Ok(false);
         }
+        if let Some(revision) = revision_on_change {
+            // The comparison used the current document revision. Only the
+            // coordinator needs the new revision, so keep the encoded rows.
+            snapshot.coordinator["revision"] = revision.into();
+        }
+        let coordinator = serde_json::to_string(&snapshot.coordinator)?;
+        before_write()?;
         // Compute the entire diff before acquiring SQLite's single writer lock.
         let payloads = snapshot
             .payloads
@@ -532,7 +553,7 @@ impl SqliteStorage {
             for digest in &removed_payloads {
                 transaction.execute("DELETE FROM boss_payloads WHERE digest=?1", [digest])?;
             }
-            transaction.execute("INSERT INTO boss_coordinator(id,schema_version,revision,data) VALUES(1,?1,?2,?3) ON CONFLICT(id) DO UPDATE SET schema_version=excluded.schema_version,revision=excluded.revision,data=excluded.data",params![VERSION,next_revision,snapshot.coordinator])?;
+            transaction.execute("INSERT INTO boss_coordinator(id,schema_version,revision,data) VALUES(1,?1,?2,?3) ON CONFLICT(id) DO UPDATE SET schema_version=excluded.schema_version,revision=excluded.revision,data=excluded.data",params![VERSION,next_revision,coordinator])?;
             Ok(())
         };
         measurement.sample.rows_changed =
@@ -566,7 +587,7 @@ impl SqliteStorage {
             snapshot,
         });
         measurement.sample.success = true;
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -687,6 +708,80 @@ mod tests {
         let reopened = BossService::open_database(boss_root.clone(), database.clone()).unwrap();
         assert_eq!(reopened.document().next_sequence, 45);
         assert!(!reopened.document().personas.is_empty());
+        drop(connection);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shared_update_publishes_revision_only_after_host_commit() {
+        struct Host {
+            database: PathBuf,
+            reject: bool,
+        }
+
+        impl crate::SessionCommit for Host {
+            fn database_path(&self) -> &std::path::Path {
+                &self.database
+            }
+
+            fn commit(
+                &mut self,
+                write: &mut dyn FnMut(&rusqlite::Transaction<'_>) -> anyhow::Result<()>,
+            ) -> anyhow::Result<()> {
+                let mut connection = Connection::open(&self.database)?;
+                let transaction =
+                    connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                transaction.execute("INSERT INTO host_sessions DEFAULT VALUES", [])?;
+                write(&transaction)?;
+                ensure!(!self.reject, "host failed after writing Boss records");
+                transaction.commit()?;
+                Ok(())
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!("boss-shared-{}", Uuid::new_v4()));
+        let database = root.join("app.db");
+        let service = BossService::open_database(root.clone(), database.clone()).unwrap();
+        let revision = service.document().revision;
+        let connection = Connection::open(&database).unwrap();
+        connection
+            .execute_batch("CREATE TABLE host_sessions (id INTEGER PRIMARY KEY)")
+            .unwrap();
+        let session_count = || {
+            connection
+                .query_row("SELECT count(*) FROM host_sessions", [], |row| {
+                    row.get::<_, u64>(0)
+                })
+                .unwrap()
+        };
+        let mut host = Host {
+            database: database.clone(),
+            reject: false,
+        };
+
+        service.update(|_| Ok(())).unwrap();
+        service.update_with_session(|_| Ok(()), &mut host).unwrap();
+        assert_eq!(session_count(), 1);
+        assert_eq!(service.document().revision, revision);
+
+        let id = Uuid::new_v4();
+        host.reject = true;
+        assert!(service.set_session_id_with(id, &mut host).is_err());
+        assert_eq!(session_count(), 1);
+        assert_eq!(service.document().revision, revision);
+        let reopened = BossService::open_database(root.clone(), database.clone()).unwrap();
+        assert_eq!(reopened.document().revision, revision);
+        assert_ne!(reopened.document().session_id, Some(id));
+        drop(reopened);
+
+        host.reject = false;
+        service.set_session_id_with(id, &mut host).unwrap();
+        assert_eq!(session_count(), 2);
+        assert_eq!(service.document().revision, revision + 1);
+        let reopened = BossService::open_database(root.clone(), database).unwrap();
+        assert_eq!(reopened.document().session_id, Some(id));
+        assert_eq!(reopened.document().revision, revision + 1);
+
         drop(connection);
         fs::remove_dir_all(root).unwrap();
     }

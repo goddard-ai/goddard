@@ -441,12 +441,7 @@ impl BossService {
         let mut next = state.clone();
         change(&mut next)?;
         crate::instruction_pins::reconcile(&mut next, waku_protocol::model::unix_time());
-        // The revision advances only when the Boss half changed; the shared
-        // commit still owns the session rows either way.
-        if !self.storage.unchanged(&next)? {
-            next.revision = next.revision.saturating_add(1);
-        }
-        if let Err(error) = self.storage.save_with(&next, host) {
+        if let Err(error) = self.storage.save_with(&mut next, host) {
             if let Some(conflict) = sqlite_storage::revision_conflict(&error) {
                 eprintln!(
                     "Boss database changed under this host (expected revision {:?}, observed {:?}); reloading committed state",
@@ -3162,13 +3157,7 @@ impl BossService {
         let mut next = state.clone();
         change(&mut next)?;
         crate::instruction_pins::reconcile(&mut next, waku_protocol::model::unix_time());
-        // A change that lands nothing — e.g. a scheduler pass over an
-        // already-settled ticket — pays no revision bump and none of the
-        // write set `save` performs under this lock.
-        if self.storage.unchanged(&next)? {
-            return Ok(());
-        }
-        self.commit(state, next)
+        self.commit(state, next, false)
     }
 
     /// A write whose effect lives outside `BossState` — a Boss file or
@@ -3177,28 +3166,39 @@ impl BossService {
     fn touch(&self) -> anyhow::Result<()> {
         let state = self.state.lock();
         let next = state.clone();
-        self.commit(state, next)
+        self.commit(state, next, true)
     }
 
     fn commit(
         &self,
         mut state: parking_lot::MutexGuard<'_, BossState>,
         mut next: BossState,
+        force_revision: bool,
     ) -> anyhow::Result<()> {
-        next.revision = next.revision.saturating_add(1);
-        if let Err(error) = self.save(&next) {
-            if let Some(conflict) = sqlite_storage::revision_conflict(&error) {
-                eprintln!(
-                    "Boss database changed under this host (expected revision {:?}, observed {:?}); reloading committed state",
-                    conflict.expected, conflict.observed
-                );
-                self.reload_state(&mut state)?;
-                drop(state);
-                if let Some(notifier) = self.notifier.lock().clone() {
-                    notifier();
+        let saved = if force_revision {
+            next.revision = next.revision.saturating_add(1);
+            self.save(&next).map(|()| true)
+        } else {
+            self.storage
+                .save_update(&self.root, &mut next, |next| self.save_personas(next))
+        };
+        match saved {
+            Ok(false) => return Ok(()),
+            Ok(true) => {}
+            Err(error) => {
+                if let Some(conflict) = sqlite_storage::revision_conflict(&error) {
+                    eprintln!(
+                        "Boss database changed under this host (expected revision {:?}, observed {:?}); reloading committed state",
+                        conflict.expected, conflict.observed
+                    );
+                    self.reload_state(&mut state)?;
+                    drop(state);
+                    if let Some(notifier) = self.notifier.lock().clone() {
+                        notifier();
+                    }
                 }
+                return Err(error);
             }
-            return Err(error);
         }
         *state = next;
         drop(state);
@@ -3238,6 +3238,11 @@ impl BossService {
     }
 
     fn save(&self, state: &BossState) -> anyhow::Result<()> {
+        self.save_personas(state)?;
+        self.storage.save(&self.root, state)
+    }
+
+    fn save_personas(&self, state: &BossState) -> anyhow::Result<()> {
         let mut writes = self.persona_writes.lock();
         writes.retain(|id, _| state.personas.iter().any(|persona| persona.id == *id));
         for persona in &state.personas {
@@ -3250,8 +3255,7 @@ impl BossService {
             atomic_write(&file, persona.markdown.as_bytes())?;
             writes.insert(persona.id, persona.markdown.clone());
         }
-        drop(writes);
-        self.storage.save(&self.root, state)
+        Ok(())
     }
 
     fn authorize_file(
