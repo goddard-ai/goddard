@@ -12,6 +12,7 @@ import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalog
 import { createFollowUpStore } from '../src/follow-up-store'
 import { loadCommitReview, runCommitAction } from '../src/git-dialog-actions'
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
+import { pushReviewedBranch } from '../src/git-push'
 import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
 import { newTask, prepareNewTask } from '../src/new-task'
@@ -198,6 +199,38 @@ async function checkWorktreeCommit(client: WakuClient, repository: string) {
     await readFile(file, 'utf8') !== 'reviewed change\n' ||
     await readFile(join(worktree, 'unstaged.txt'), 'utf8') !== 'unreviewed change\n'
   ) throw new Error('Discard did not restore only the reviewed file.')
+  const upstream = join(data, 'upstream.git')
+  git(repository, 'init', '--bare', upstream)
+  git(worktree, 'remote', 'add', 'origin', upstream)
+  git(worktree, 'push', 'origin', `${base.trim()}:refs/heads/smoke-worktree`)
+  git(worktree, 'branch', '--set-upstream-to=origin/smoke-worktree')
+  const pushReview = await loadCommitReview(context)
+  const expectedHead = git(worktree, 'rev-parse', 'HEAD')
+  await pushReviewedBranch(client, worktree, 'main', pushReview.reviewed, context.current)
+  if (
+    git(upstream, 'rev-parse', 'refs/heads/smoke-worktree') !== expectedHead ||
+    git(worktree, 'diff', '--cached', '--name-only') ||
+    await readFile(join(worktree, 'unstaged.txt'), 'utf8') !== 'unreviewed change\n'
+  ) throw new Error('Pushing did not preserve the worktree and index while publishing HEAD.')
+
+  const peer = join(data, 'upstream-writer')
+  git(repository, 'clone', '--branch', 'smoke-worktree', upstream, peer)
+  git(peer, 'config', 'user.name', 'Goddard Smoke Test')
+  git(peer, 'config', 'user.email', 'smoke@example.invalid')
+  git(peer, 'commit', '--allow-empty', '-m', 'Upstream fixture change')
+  git(peer, 'push', 'origin', 'smoke-worktree')
+  const fetch = await client.request({
+    type: 'workspace',
+    operation: { type: 'fetchUpstream', cwd: worktree, base: 'smoke-worktree' },
+  })
+  const fetched = await loadCommitReview(context)
+  if (
+    fetch.type !== 'workspace' || fetch.result.type !== 'bool' || !fetch.result.value ||
+    fetched.reviewed.upstream?.behind !== 1 ||
+    git(worktree, 'rev-parse', 'origin/smoke-worktree') !== git(peer, 'rev-parse', 'HEAD') ||
+    git(worktree, 'rev-parse', 'HEAD') !== expectedHead ||
+    await readFile(join(worktree, 'unstaged.txt'), 'utf8') !== 'unreviewed change\n'
+  ) throw new Error('Fetching did not refresh upstream status while preserving the checkout.')
 }
 
 async function checkRewind(client: WakuClient, task: AgentSession, cwd: string) {
@@ -506,7 +539,7 @@ try {
   ) throw new Error('The rewind did not survive daemon restart.')
   third.disconnect()
   await afterRewind.stop()
-  console.log('Bundled daemon passed restart, follow-up queue, direct remote, commit, rewind, and terminal checks.')
+  console.log('Bundled daemon passed restart, follow-up queue, direct remote, commit, push, fetch, rewind, and terminal checks.')
 } finally {
   for (const client of clients) client.disconnect()
   await Promise.all([...children].map(async (child) => {
