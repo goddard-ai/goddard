@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,7 +23,7 @@ func TestCandidatePublishesReadinessAndAcceptsHello(t *testing.T) {
 	testCandidate(t, "")
 }
 
-func TestCandidateRunsProviderTurn(t *testing.T) {
+func TestCandidateReattachesProviderAfterRestart(t *testing.T) {
 	host := os.Getenv("GODDARD_RUNTIME_HOST_BINARY")
 	if host == "" {
 		t.Skip("set GODDARD_RUNTIME_HOST_BINARY to the Rust runtime host")
@@ -57,32 +59,50 @@ func testCandidate(t *testing.T, host string) {
 	t.Setenv("GODDARD_DAEMON_TOKEN", "isolated-test")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	reader, writer := io.Pipe()
-	defer reader.Close()
-	done := make(chan error, 1)
-	go func() {
-		err := run(ctx, nil, writer, io.Discard)
-		_ = writer.CloseWithError(err)
-		done <- err
-	}()
-	var ready transport.DaemonReady
-	if err := json.NewDecoder(reader).Decode(&ready); err != nil {
-		t.Fatal(err)
+	connect := func() (*websocket.Conn, func()) {
+		t.Helper()
+		t.Setenv("GODDARD_DAEMON_TOKEN", "isolated-test")
+		daemonCtx, stopDaemon := context.WithCancel(ctx)
+		t.Cleanup(stopDaemon)
+		reader, writer := io.Pipe()
+		defer reader.Close()
+		done := make(chan error, 1)
+		go func() {
+			err := run(daemonCtx, nil, writer, io.Discard)
+			_ = writer.CloseWithError(err)
+			done <- err
+		}()
+		var ready transport.DaemonReady
+		if err := json.NewDecoder(reader).Decode(&ready); err != nil {
+			t.Fatal(err)
+		}
+		ws, _, err := websocket.DefaultDialer.DialContext(ctx, "ws://"+ready.Address+"/v1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadline, _ := ctx.Deadline()
+		_ = ws.SetReadDeadline(deadline)
+		if err := ws.WriteJSON(map[string]any{"type": "hello", "token": "isolated-test", "clientId": "20000000-0000-4000-8000-000000000012", "protocolVersion": ready.ProtocolVersion}); err != nil {
+			t.Fatal(err)
+		}
+		var hello struct{ Type string }
+		if err := ws.ReadJSON(&hello); err != nil || hello.Type != "hello" {
+			t.Fatalf("hello = %q, err = %v", hello.Type, err)
+		}
+		var once sync.Once
+		shutdown := func() {
+			once.Do(func() {
+				_ = ws.Close()
+				stopDaemon()
+				if err := <-done; err != nil {
+					t.Errorf("stop daemon: %v", err)
+				}
+			})
+		}
+		t.Cleanup(shutdown)
+		return ws, shutdown
 	}
-	ws, _, err := websocket.DefaultDialer.DialContext(ctx, "ws://"+ready.Address+"/v1", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ws.Close()
-	deadline, _ := ctx.Deadline()
-	_ = ws.SetReadDeadline(deadline)
-	if err := ws.WriteJSON(map[string]any{"type": "hello", "token": "isolated-test", "clientId": "20000000-0000-4000-8000-000000000012", "protocolVersion": ready.ProtocolVersion}); err != nil {
-		t.Fatal(err)
-	}
-	var hello struct{ Type string }
-	if err := ws.ReadJSON(&hello); err != nil || hello.Type != "hello" {
-		t.Fatalf("hello = %q, err = %v", hello.Type, err)
-	}
+	ws, shutdown := connect()
 	const project = "20000000-0000-4000-8000-000000000013"
 	const task = "20000000-0000-4000-8000-000000000014"
 	const request = "20000000-0000-4000-8000-000000000015"
@@ -128,7 +148,7 @@ func testCandidate(t *testing.T, host string) {
 		break
 	}
 	if host != "" {
-		const runtime = "20000000-0000-4000-8000-000000000017"
+		runtime := "20000000-0000-4000-8000-000000000017"
 		send := func(id string, command map[string]any) {
 			t.Helper()
 			if err := ws.WriteJSON(map[string]any{
@@ -155,11 +175,12 @@ func testCandidate(t *testing.T, host string) {
 				}
 			}
 		}
-		send("20000000-0000-4000-8000-000000000018", map[string]any{
+		startCommand := map[string]any{
 			"type": "start", "options": map[string]any{
 				"provider": "codex", "binary": provider, "cwd": projectDir, "mode": "ask", "computerUseEnabled": false, "model": "fixture",
 			},
-		})
+		}
+		send("20000000-0000-4000-8000-000000000018", startCommand)
 		send("20000000-0000-4000-8000-000000000019", map[string]any{
 			"type": "prompt", "prompt": "abandon", "runtimeMode": "ask",
 			"turnId": "20000000-0000-4000-8000-000000000020", "messageId": "20000000-0000-4000-8000-000000000021",
@@ -169,26 +190,39 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatal(err)
 		}
 		defer db.Close()
-		ticker := time.NewTicker(20 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			var found bool
-			err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE session_id=? AND role='assistant' AND content='abandoned')`, task).Scan(&found)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if found {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				t.Fatal("provider output was not persisted")
-			case <-ticker.C:
+		waitOutput := func(want int) {
+			ticker := time.NewTicker(20 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				var count int
+				err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE session_id=? AND role='assistant' AND content='abandoned'`, task).Scan(&count)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if count >= want {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					t.Fatal("provider output was not persisted")
+				case <-ticker.C:
+				}
 			}
 		}
+		waitOutput(1)
+		shutdown()
+		ws, shutdown = connect()
+		runtime = "20000000-0000-4000-8000-000000000022"
+		send("20000000-0000-4000-8000-000000000023", startCommand)
+		send("20000000-0000-4000-8000-000000000024", map[string]any{
+			"type": "prompt", "prompt": "abandon", "runtimeMode": "ask",
+			"turnId": "20000000-0000-4000-8000-000000000025", "messageId": "20000000-0000-4000-8000-000000000026",
+		})
+		waitOutput(2)
+		starts, err := os.ReadFile(filepath.Join(projectDir, "provider-starts.txt"))
+		if err != nil || len(strings.Fields(string(starts))) != 1 {
+			t.Fatalf("provider relaunched across restart: starts=%q, err=%v", starts, err)
+		}
 	}
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	shutdown()
 }
