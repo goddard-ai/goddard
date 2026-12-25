@@ -188,7 +188,13 @@ export function createFollowUpStore(
     if (client === next) return
     client = next
     if (next && next !== annotationOwner) {
-      annotationDrafts.clear()
+      // Temporary queues themselves survive a reconnect in this daemon's
+      // service. Keep only their matching drafts; durable queue drafts stay
+      // bound to the connection that originally loaded them.
+      for (const [id, saved] of annotationDrafts) {
+        const message = temporaryQueues.get(saved.taskId)?.find((item) => item.id === id)
+        if (!message || saved.fingerprint !== fingerprint(message)) annotationDrafts.delete(id)
+      }
       annotationOwner = next
     }
     generation++

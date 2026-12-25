@@ -2,6 +2,34 @@ import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { createFollowUpStore } from './follow-up-store'
 import { newTask } from './new-task'
+import type { AnnotationSubmission } from './annotation-submission'
+
+test('temporary annotated follow-ups keep their editable draft across a client reconnect', async () => {
+  const task = { ...newTask('project'), incognito: true, status: 'working' } as AgentSession
+  const makeClient = () => ({
+    connected: true,
+    request: async () => ({ type: 'session', session: task }),
+  }) as unknown as WakuClient
+  const annotations = {
+    providerPrefix: 'Annotation 1:\n',
+    bubble: 'please fix',
+    human: 'please fix',
+    draft: { text: 'please fix', annotations: [{ id: 1, message_id: 'message', spans: [] }] },
+  } as AnnotationSubmission
+  const store = createFollowUpStore(() => {}, async () => {}, async () => {})
+  store.setClient(makeClient())
+  const id = await store.enqueue(task, 'please fix', [], annotations)
+  const message = store.queues[task.id]!.find((item) => item.id === id)!
+  store.setClient(null)
+  expect(store.annotationDraft(task.id, message)).toBeNull()
+  store.setClient(makeClient())
+  await store.refresh(task.id)
+  expect(store.annotationDraft(task.id, message)).toEqual(annotations.draft)
+  expect(store.annotationDraft(task.id, { ...message, content: 'changed' })).toBeNull()
+  await store.remove(task.id, id)
+  expect(store.annotationDraft(task.id, message)).toBeNull()
+  store.setClient(null)
+})
 
 test('temporary follow-ups stay in memory and send after the running turn completes', async () => {
   let task = {
