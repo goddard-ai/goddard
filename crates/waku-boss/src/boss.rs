@@ -696,21 +696,6 @@ impl BossService {
             .map(|request| request.status)
     }
 
-    /// Question coordinators keep investigation authority for their entire
-    /// lifetime, including while idle or after a daemon restart.
-    pub fn is_chat_investigator(&self, session: Uuid) -> bool {
-        use waku_protocol::boss_chat::{Intent, Routing};
-
-        let state = self.state.lock();
-        state.chat_requests.iter().any(|request| {
-            request.coordinator_session == Some(session)
-                && state.chat_prompts.iter().any(|origin| {
-                    origin.id == request.id
-                        && matches!(origin.routing, Routing::Classified { intent: Intent::Question, .. })
-                })
-        })
-    }
-
     pub fn is_chat_coordinator(&self, session: Uuid) -> bool {
         matches!(
             self.chat_coordinator_status(session),

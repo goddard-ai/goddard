@@ -1,0 +1,1 @@
+- Boss Chat can now remember preferences and delegate project work even when it treats your message as a question or cannot determine which request it concerns.

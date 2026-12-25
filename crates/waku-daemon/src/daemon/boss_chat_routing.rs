@@ -495,7 +495,7 @@ impl WakuBackend {
             }
             let candidates = routing_candidates(&state, prompt, &self.routing_project_names());
             briefing.push_str(&format!(
-                "Routing may be uncertain. Boss Chat related work (possible references only): {candidates}\n\nThis coordinator has investigation-only access. Answer directly or investigate using read-only tools. If the target matters and is unclear, ask a specific question in chat. Do not cancel, change, or send instructions to existing work. The human can clarify in a new Boss Chat reply.\n\n",
+                "Routing may be uncertain. Boss Chat related work (possible references only): {candidates}\n\nIf the target matters and is unclear, ask a specific question in chat before changing, cancelling, or directing existing work.\n\n",
                 candidates = json!(candidates),
             ));
         }
@@ -1176,8 +1176,8 @@ impl WakuBackend {
                 },
             }
         };
-        // An unresolved reference gets its own Boss turn so it cannot apply
-        // an action to an existing request. Persist it through the usual receipt.
+        // Give unresolved references their own Boss turn with candidate context.
+        // The coordinator can clarify the target before acting. Persist it through the usual receipt.
         let decision = if deliver
             && (prompt.reply_to.is_none() || clarifying_investigation)
             && matches!(decision, Routing::Clarify { .. } | Routing::Retry { .. })
@@ -1796,42 +1796,35 @@ mod tests {
                 Routing::Classified { request_id: id, intent: Intent::Question },
             );
         }
-        for command in [
-            crate::Command::Boss { operation: BossOperation::WriteFile {
-                path: "memory/work/unauthorized.md".into(),
-                content: "unauthorized".into(),
-            }},
-            crate::Command::AgentPrompt {
-                task_id: Some(source),
-                thread_id: None,
-                provider: None,
-                prompt: "Change the release plan".into(),
-                delivery: Default::default(),
-            },
-        ] {
-            let error = crate::Backend::handle(
-                &backend,
-                crate::Request {
-                    request_id: Uuid::new_v4(),
-                    session_id: coordinator,
-                    runtime_id,
-                    command,
-                },
-                EventSink::detached(),
-                Some(coordinator),
-            ).unwrap_err();
-            assert!(error.to_string().contains("investigation-only"));
-        }
+        use waku_protocol::boss::{MemoryNoteKind, MemoryOperation};
+        let memory = |operation| {
+            backend.handle_boss_operation(
+                Some(coordinator), BossOperation::Memory { operation }, &EventSink::detached(),
+            ).unwrap()
+        };
+        let BossResult::Memory { buckets, .. } = memory(MemoryOperation::CreateBucket {
+            name: "preferences".into(),
+            purpose: "Remember delegation preferences".into(),
+        }) else {
+            panic!("expected a Boss memory bucket");
+        };
+        let proposed = memory(MemoryOperation::Record {
+            bucket: Some(buckets[0]["id"].as_str().unwrap().to_owned()),
+            project: None,
+            kind: MemoryNoteKind::Fact,
+            text: "Use medium reasoning for proposals".into(),
+            retry_key: id.to_string(),
+        });
         assert!(matches!(
-            backend.handle_boss_operation(Some(coordinator), BossOperation::Context, &EventSink::detached()),
-            Ok(BossResult::Context { .. }),
+            super::super::tests::confirm_memory_proposal(&backend, coordinator, proposed),
+            BossResult::Memory { recorded: Some(_), .. },
         ));
         assert_eq!(capture.prompt_attachments.lock().as_slice(), &[attachment]);
         {
             let delivered = capture.prompts.lock();
             assert_eq!(delivered.len(), 1);
             assert!(delivered[0].contains("ask a specific question in chat"));
-            assert!(delivered[0].contains("Do not cancel"));
+            assert!(delivered[0].contains("boss assist"));
             assert!(delivered[0].contains("Update the release guide"));
             assert!(delivered[0].contains("Draft ready for review"));
             assert!(delivered[0].ends_with(&prompt.text));

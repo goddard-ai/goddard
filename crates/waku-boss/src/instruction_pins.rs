@@ -162,7 +162,7 @@ pub fn candidate_hint(prompt: &str) -> bool {
 impl BossService {
     pub fn can_manage_instruction_pins(&self, session: Uuid) -> bool {
         self.is_boss(session)
-            || (self.is_chat_coordinator(session) && !self.is_chat_investigator(session))
+            || self.is_chat_coordinator(session)
     }
 
     pub fn instruction_pin_operation(
