@@ -308,6 +308,7 @@ fn boss_employee_fixture(
         needs_attention: false,
         attention_viewed_at: None,
         blocker: None,
+        blocker_event_id: None,
         cancelled: false,
         expiry: None,
         state: EmployeeLifecycle::Working.into(),

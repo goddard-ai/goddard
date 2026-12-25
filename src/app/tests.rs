@@ -12178,6 +12178,7 @@ mod live_employee_approvals {
             needs_attention: false,
             attention_viewed_at: None,
             blocker: None,
+            blocker_event_id: None,
             cancelled: false,
             expiry: None,
             state: waku_client::boss::EmployeeLifecycle::Working.into(),

@@ -798,6 +798,7 @@ mod tests {
             needs_attention: false,
             attention_viewed_at: None,
             blocker: None,
+            blocker_event_id: None,
             cancelled: false,
             expiry: None,
             state: if expired {

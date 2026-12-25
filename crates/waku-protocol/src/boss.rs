@@ -1589,6 +1589,10 @@ pub struct BossEmployee {
     /// resurrection clears it with the job that raised it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocker: Option<String>,
+    /// Boss Chat event for the current blocker, if it was published there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub blocker_event_id: Option<Uuid>,
     /// A supervisor stop marked the record before it expired — wave
     /// tallies count the member as cancelled rather than finished.
     /// Re-admission clears it like `blocker`.
