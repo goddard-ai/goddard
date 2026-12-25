@@ -46,7 +46,7 @@ import { stopTaskRecovery } from './recovery-stop'
 import { createLostRuntimeRecovery } from './lost-runtime-recovery'
 import { createRecoveryDispatchJournal } from './recovery-dispatch-journal'
 import { stopRecoveringTask } from './stop-recovering-task'
-import { daemonTreeScope, externalDaemonConfig } from './daemon-config'
+import { daemonTreeScope, desktopPreferencesIdentity, externalDaemonConfig } from './daemon-config'
 import { useRemoteTreeScope } from './workspace-tree-persistence'
 import { useForkRecovery } from './use-fork-recovery'
 import { restoreDormantWorkspace } from './restore-dormant-workspace'
@@ -173,6 +173,10 @@ type ConnectionPhase = 'unconfigured' | 'connecting' | 'connected' | 'disconnect
 
 const daemonConfig = externalDaemonConfig(ProcessInfo.processInfo.environment)
 const daemonIdentity = daemonConfig.kind === 'external' ? daemonConfig.address : 'local'
+const desktopPreferencesOwner = desktopPreferencesIdentity(
+  daemonConfig,
+  ProcessInfo.processInfo.environment.GODDARD_DEV_DATA_DIR,
+)
 const remoteFinderScopes = new WeakMap<object, string>()
 function remoteFinderScope(identity: object, hostId: string): string {
   let scope = remoteFinderScopes.get(identity)
@@ -691,7 +695,7 @@ function DesktopWorkspace() {
     const sidebar = readMacSidebarPreferences()
     setSidebarOrdering(sidebar.ordering)
     setSidebarGrouping(sidebar.grouping)
-    setCollapsedGroups(new Set(readSidebarFolds(daemonIdentity, sidebar.collapsedGroups)))
+    setCollapsedGroups(new Set(readSidebarFolds(desktopPreferencesOwner, sidebar.collapsedGroups)))
     return disposeFonts
   }, [])
 
@@ -1351,7 +1355,7 @@ function DesktopWorkspace() {
       const next = new Set(current)
       if (collapsed) next.add(group)
       else next.delete(group)
-      writeSidebarFolds(daemonIdentity, [...next])
+      writeSidebarFolds(desktopPreferencesOwner, [...next])
       return next
     })
     if (collapsed) {
@@ -1667,8 +1671,8 @@ function DesktopWorkspace() {
     const storage = browserComposerPreferenceStorage()
     writeComposerPreferences(
       storage,
-      daemonIdentity,
-      rememberComposerSession(readComposerPreferences(storage, daemonIdentity), next),
+      desktopPreferencesOwner,
+      rememberComposerSession(readComposerPreferences(storage, desktopPreferencesOwner), next),
     )
   }
   function compactTarget(): CompactTarget | null {
@@ -2016,7 +2020,7 @@ function DesktopWorkspace() {
       throw new Error('The project draft has already started.')
     const preferences = existing
       ? null
-      : readComposerPreferences(browserComposerPreferenceStorage(), daemonIdentity)
+      : readComposerPreferences(browserComposerPreferenceStorage(), desktopPreferencesOwner)
     const draftBase = existing ?? {
       ...newTask(projectId, preferences!.lastProvider),
       model: preferences!.lastModel,

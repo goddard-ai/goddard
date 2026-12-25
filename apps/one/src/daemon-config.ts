@@ -25,6 +25,13 @@ export function externalDaemonConfig(
   return { kind: 'unconfigured' }
 }
 
+/** Keep daemon-specific desktop state separate for explicit preview directories. */
+export function desktopPreferencesIdentity(config: DaemonConfig, developmentDirectory?: string): string {
+  if (config.kind === 'external') return config.address
+  const directory = developmentDirectory?.trim()
+  return directory ? JSON.stringify(['local', directory]) : 'local'
+}
+
 /** Scope browser-only UI state without exposing an external daemon credential. */
 export async function daemonTreeScope(config: DaemonConfig): Promise<string | null> {
   if (config.kind === 'invalid') return null

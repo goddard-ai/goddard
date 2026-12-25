@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { daemonTreeScope, externalDaemonConfig } from './daemon-config'
+import { daemonTreeScope, desktopPreferencesIdentity, externalDaemonConfig } from './daemon-config'
 
 test('requires a complete external daemon configuration without revealing its token', () => {
   expect(externalDaemonConfig({})).toEqual({ kind: 'unconfigured' })
@@ -27,4 +27,15 @@ test('file tree storage scopes external daemons without storing their credential
   expect(scope).not.toBe(await daemonTreeScope({ ...first, address: 'server:456' }))
   expect(await daemonTreeScope({ kind: 'unconfigured' })).toBe('local')
   expect(await daemonTreeScope({ kind: 'invalid', message: 'error' })).toBeNull()
+})
+
+test('explicit preview directories have distinct desktop state identities', () => {
+  const managed = externalDaemonConfig({})
+  const first = desktopPreferencesIdentity(managed, '/first')
+  expect(desktopPreferencesIdentity(managed, ' /first ')).toBe(first)
+  expect(desktopPreferencesIdentity(managed, '/second')).not.toBe(first)
+  expect(desktopPreferencesIdentity(managed)).toBe('local')
+  expect(first).not.toBe('local')
+  expect(desktopPreferencesIdentity({ kind: 'external', address: 'host:123', token: 'secret' }, '/first'))
+    .toBe('host:123')
 })
