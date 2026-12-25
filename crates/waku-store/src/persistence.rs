@@ -1251,7 +1251,7 @@ fn search_session_messages(
                   LIMIT ?2
              )
              SELECT w.session_id, w.id, w.role, m.content, w.relevance, w.session_updated_at
-               FROM winners w INNER JOIN messages m ON m.id = w.id
+               FROM winners w INNER JOIN messages m ON m.session_id = w.session_id AND m.id = w.id
               ORDER BY w.relevance DESC, w.source_rank, w.session_updated_at DESC, w.session_id",
         ))
         .map_err(to_io_error)?;
@@ -1451,7 +1451,7 @@ fn search_history_messages(
              SELECT w.session_id, w.message_id, w.role, m.content, w.created_at, w.sent_by_task, \
                     w.title, w.auto_title, w.content_score, w.title_score, w.matched_messages, \
                     w.total_sources \
-               FROM winners w INNER JOIN messages m ON m.id = w.message_id \
+               FROM winners w INNER JOIN messages m ON m.session_id = w.session_id AND m.id = w.message_id \
               ORDER BY (w.content_score + w.title_score) DESC, w.content_score DESC, \
                        w.session_updated_at DESC, w.session_id",
         ))
@@ -3184,15 +3184,6 @@ impl StateStore {
                 cached_index,
                 tool_text_comparison,
             )?;
-            // Message IDs are global. Importing a row can change its owner
-            // even on this connection, where data_version stays unchanged.
-            if !messages.displaced_tasks.is_empty() {
-                storage
-                    .transcript_indexes
-                    .recent
-                    .retain(|(id, _)| !messages.displaced_tasks.contains(id));
-                written_indexes.retain(|(id, _, _)| !messages.displaced_tasks.contains(id));
-            }
             written_messages.push((session.id, messages.fingerprints));
             if messages.unique_ids {
                 written_indexes.push((session.id, index, prepared.activity_fingerprints));
@@ -4221,8 +4212,7 @@ const UPSERT_MESSAGE: &str = "INSERT INTO messages(
          attachments, atoms, created_at, streaming, sent_by_task, hidden, notice,
          report_trigger, reference_context, provider_item_id
      ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
-     ON CONFLICT(id) DO UPDATE SET
-         session_id = excluded.session_id,
+     ON CONFLICT(session_id, id) DO UPDATE SET
          turn_id    = excluded.turn_id,
          position   = excluded.position,
          role       = excluded.role,
@@ -4325,7 +4315,6 @@ fn external_tool_text_field_count(session: &AgentSession) -> usize {
 
 struct WrittenMessages {
     fingerprints: Vec<(Uuid, u64)>,
-    displaced_tasks: HashSet<Uuid>,
     unique_ids: bool,
 }
 
@@ -4377,7 +4366,6 @@ fn write_messages(
         .prepare_cached(UPSERT_MESSAGE)
         .map_err(to_io_error)?;
     let mut current = Vec::with_capacity(session.messages.len());
-    let mut displaced_tasks = HashSet::new();
     let mut unique_ids = true;
     for (position, message) in session.messages.iter().enumerate() {
         let (stored, previous) = if aligned {
@@ -4392,20 +4380,12 @@ fn write_messages(
         if stored && previous == Some(fingerprint) {
             continue;
         }
-        if !stored {
-            let owner: Option<String> = transaction
-                .prepare_cached("SELECT session_id FROM messages WHERE id = ?1")
+        if !stored && unique_ids {
+            unique_ids = !transaction
+                .prepare_cached("SELECT 1 FROM messages WHERE session_id = ?1 AND id = ?2")
                 .map_err(to_io_error)?
-                .query_row([message.id.to_string()], |row| row.get(0))
-                .optional()
+                .exists(params![session_id, message.id.to_string()])
                 .map_err(to_io_error)?;
-            if let Some(owner) = owner.and_then(|owner| Uuid::parse_str(&owner).ok()) {
-                if owner == session.id {
-                    unique_ids = false;
-                } else {
-                    displaced_tasks.insert(owner);
-                }
-            }
         }
         let attachments = if message.attachments.is_empty() {
             "[]".to_owned()
@@ -4477,7 +4457,6 @@ fn write_messages(
     }
     Ok(WrittenMessages {
         fingerprints: current,
-        displaced_tasks,
         unique_ids,
     })
 }
@@ -6853,7 +6832,7 @@ mod tests {
     }
 
     #[test]
-    fn a_save_recovers_a_cached_message_claimed_by_another_task() {
+    fn forwarded_messages_keep_independent_transcripts_and_search_results() {
         let directory = temporary_directory();
         let store = store_in(&directory);
         let mut state = PersistedState::fresh(PathBuf::from("/tmp/project"));
@@ -6863,23 +6842,28 @@ mod tests {
         let message = state.sessions[0].messages[0].clone();
         let mut other = AgentSession::new(state.projects[0].id, ProviderKind::Codex);
         other.begin_turn("another task");
-        other.messages.push(message.clone());
+        let second = other.id;
+        other.messages[0].id = message.id;
         state.push_session(other);
         store.save(&mut state).unwrap();
-        assert!(
-            store
-                .load_session_detail(first)
-                .unwrap()
-                .unwrap()
-                .messages
-                .is_empty()
-        );
 
-        state.mark_session_dirty(first);
-        store.save(&mut state).unwrap();
-        let restored = store.load_session_detail(first).unwrap().unwrap();
-        assert_eq!(restored.messages[0].id, message.id);
-        assert_eq!(restored.messages[0].content, "keep this");
+        let reopened = store_in(&directory);
+        for (session, text) in [(first, "keep this"), (second, "another task")] {
+            let detail = reopened.load_session_detail(session).unwrap().unwrap();
+            assert_eq!(detail.messages.len(), 1);
+            assert_eq!(detail.messages[0].id, message.id);
+            assert_eq!(detail.messages[0].content, text);
+            let hits = reopened.session_message_search(
+                text.into(),
+                10,
+                SessionMessageSearchScope::Active,
+                None,
+                None,
+            )()
+            .unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].session_id, session);
+        }
         fs::remove_dir_all(directory).ok();
     }
 

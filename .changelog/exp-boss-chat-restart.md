@@ -1,0 +1,1 @@
+- Boss Chat keeps your prompts and their request notices visible after a restart.

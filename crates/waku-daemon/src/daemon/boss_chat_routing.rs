@@ -608,6 +608,44 @@ impl WakuBackend {
         )
     }
 
+    // Older stores keyed messages globally. Forwarding a prompt could move
+    // its transcript row to the coordinator. Restore only accepted payloads
+    // still on this timeline, without dispatching another provider turn.
+    fn restore_chat_transcript(&self, source: Uuid, document: &BossState) -> anyhow::Result<()> {
+        let _operation = self.boss.operation_guard();
+        if self.boss.identity_and_session().1 != Some(source) {
+            return Ok(());
+        }
+        let visible: HashSet<_> = document.chat_appearances.iter()
+            .filter(|row| !row.repeated_context)
+            .map(|row| row.event_id)
+            .collect();
+        let mut missing: HashSet<_> = document.chat_prompts.iter()
+            .map(|prompt| prompt.id)
+            .filter(|id| visible.contains(id))
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        {
+            let mut tasks = self.task_state.lock();
+            let session = tasks.session_mut(source).context("Boss transcript is unavailable")?;
+            self.task_store.hydrate(session)?;
+            for message in &session.messages {
+                missing.remove(&message.id);
+            }
+        }
+        for prompt in &document.chat_prompts {
+            if missing.contains(&prompt.id)
+                && let Some(saved) = self.boss.accepted_chat_submission(prompt.id)
+            {
+                // Publication also checks retired generations for an existing copy.
+                self.publish_boss_chat_message(source, saved.message)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Reconcile the dispatch receipt with the coordinator's durable queue and
     /// transcript before the scheduler can deliver parked work.
     pub(super) fn recover_chat_coordinators(&self) -> anyhow::Result<()> {
@@ -619,6 +657,9 @@ impl WakuBackend {
             let _guard = self.boss.chat_delivery_guard();
             if let Some(source) = self.boss.identity_and_session().1 {
                 let document = self.boss.document();
+                if let Err(error) = self.restore_chat_transcript(source, &document) {
+                    failure.get_or_insert(error);
+                }
                 for prompt in &document.chat_prompts {
                     if let Err(error) = self.recover_chat_intake(source, &document, prompt) {
                         eprintln!(
@@ -2819,6 +2860,13 @@ mod tests {
             .unwrap();
         let unbound = classify("Published before binding");
         let (sent, sent_coordinator) = prepare("Already submitted");
+        // Simulate an old database where only the coordinator's copy survived.
+        let mut original = Message::new(MessageRole::User, "Already submitted");
+        original.id = sent;
+        original.display_content = Some("Original display".into());
+        let prompt = backend.boss.document().chat_prompts.into_iter()
+            .find(|prompt| prompt.id == sent).unwrap();
+        backend.boss.accept_chat_submission(prompt, source, original).unwrap();
         // Older unconfirmed notices derived their event ID from this prompt ID.
         let pending = Uuid::from_u128(sent.as_u128() ^ 2);
         backend
@@ -2964,6 +3012,11 @@ mod tests {
         ).unwrap();
         reopened.recover_chat_coordinators().unwrap();
         let chat = reopened.task_store.load_session_detail(source).unwrap().unwrap();
+        let restored = chat.messages.iter().filter(|row| row.id == sent).collect::<Vec<_>>();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].display_content.as_deref(), Some("Original display"));
+        let coordinator = reopened.task_store.load_session_detail(sent_coordinator).unwrap().unwrap();
+        assert!(coordinator.messages.iter().any(|row| row.id == sent && row.content == "Submitted"));
         for (receipt, expected) in [
             (&cancellation, "Cancelled this request."),
             (&status_receipt, "This request is in progress."),
@@ -3125,7 +3178,7 @@ mod tests {
         ).unwrap();
         reopened.recover_chat_coordinators().unwrap();
         let chat = reopened.task_store.load_session_detail(new_chat).unwrap().unwrap();
-        assert!(chat.messages.iter().all(|row| ![cancellation.id, status_receipt.id, hidden_receipt.id].contains(&row.id)));
+        assert!(chat.messages.iter().all(|row| ![sent, cancellation.id, status_receipt.id, hidden_receipt.id].contains(&row.id)));
         assert!(reopened.boss.document().chat_appearances.is_empty());
         drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
