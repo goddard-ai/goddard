@@ -5289,7 +5289,7 @@ impl Waku {
                 .or_else(|| {
                     let event = state.chat_events.iter().find(|event| event.id == target.event_id)?;
                     match &event.content {
-                        EventContent::Answer { text }
+                        EventContent::Answer { text, .. }
                         | EventContent::Blocker { text, .. }
                         | EventContent::Decision { text }
                         | EventContent::Outcome { text } => Some(text.as_str()),

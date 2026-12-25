@@ -1,0 +1,1 @@
+- Spot plans, proposals, findings, reviews, and summaries in Boss Chat by their labels and icons.

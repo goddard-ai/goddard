@@ -14956,7 +14956,7 @@ mod live_employee_approvals {
             outcome_id: None,
             content,
         };
-        let answer = event(EventContent::Answer { text: "First unread".into() }, Some(question));
+        let answer = event(EventContent::Answer { intent: None, text: "First unread".into() }, Some(question));
         let backlog = event(EventContent::Outcome { text: "Later result".into() }, None);
         let blocker = event(EventContent::Blocker { text: "Choose a branch".into(), urgent: true }, None);
         let (answer_id, backlog_id, blocker_id) = (answer.id, backlog.id, blocker.id);
@@ -15033,7 +15033,7 @@ mod live_employee_approvals {
                 parent_id: None,
                 content: match index % 3 {
                     0 => EventContent::Outcome { text: format!("Outcome {index}") },
-                    1 => EventContent::Answer { text: format!("Answer {index}") },
+                    1 => EventContent::Answer { intent: None, text: format!("Answer {index}") },
                     _ => EventContent::Blocker { text: format!("Decision {index}"), urgent: true },
                 },
             })

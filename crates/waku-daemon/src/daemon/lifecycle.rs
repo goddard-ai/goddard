@@ -666,6 +666,7 @@ impl WakuBackend {
     /// left open, then tick. Called once by the daemon executable before it
     /// starts serving — the service needs the backend's `Arc` for dispatch.
     pub fn start_automations(self: &Arc<Self>) {
+        self.start_chat_answer_labels();
         self.bind_boss_finish_callback();
         self.start_summon_scheduler();
         self.automations.start(self);

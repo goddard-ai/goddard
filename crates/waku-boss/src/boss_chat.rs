@@ -4,7 +4,7 @@ use anyhow::{Context, ensure};
 use uuid::Uuid;
 use waku_protocol::boss::{BossEmployee, BossState};
 use waku_protocol::boss_chat::{
-    AcceptedSubmission, Appearance, ChatViewport, CoordinatorTurn, Event, EventContent, Intent,
+    AcceptedSubmission, AnswerIntent, Appearance, ChatViewport, CoordinatorTurn, Event, EventContent, Intent,
     Prompt, Request, RequestStatus, Routing,
 };
 
@@ -708,6 +708,42 @@ impl BossService {
         })
     }
 
+    pub fn set_answer_queue(&self, queue: std::sync::mpsc::SyncSender<Uuid>) {
+        *self.answer_queue.lock() = Some(queue);
+    }
+
+    pub fn label_chat_answer(&self, id: Uuid, label: AnswerIntent) -> anyhow::Result<()> {
+        self.update(|state| {
+            if let Some(event) = state.chat_events.iter_mut().find(|event| event.id == id)
+                && let EventContent::Answer { intent, .. } = &mut event.content
+            {
+                intent.get_or_insert(label);
+            }
+            Ok(())
+        })
+    }
+
+    fn update_with_answer(
+        &self,
+        id: Uuid,
+        change: impl FnOnce(&mut BossState) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let mut added = false;
+        self.update(|state| {
+            let start = state.chat_events.len();
+            change(state)?;
+            added = state.chat_events.iter().skip(start).any(|event| {
+                event.id == id && matches!(event.content, EventContent::Answer { .. })
+            });
+            Ok(())
+        })?;
+        // Labels are optional. Never delay delivery when the evaluator is busy.
+        if added && let Some(queue) = self.answer_queue.lock().as_ref() {
+            let _ = queue.try_send(id);
+        }
+        Ok(())
+    }
+
     pub fn settle_chat_coordinator_turn(
         &self,
         coordinator: Uuid,
@@ -718,7 +754,7 @@ impl BossService {
         text: Option<String>,
     ) -> anyhow::Result<()> {
         let viewport = self.live_chat_viewport();
-        self.update(|state| {
+        self.update_with_answer(turn_id, |state| {
             let Some(prompt) = state.chat_prompts.iter().find(|row| row.id == prompt_id) else {
                 return Ok(());
             };
@@ -772,7 +808,7 @@ impl BossService {
                     outcome_id: None,
                     created_at: completed_at.saturating_mul(1000),
                     content: if success {
-                        EventContent::Answer { text }
+                        EventContent::Answer { text, intent: None }
                     } else {
                         EventContent::Outcome { text }
                     },
@@ -792,7 +828,7 @@ impl BossService {
         text: String,
     ) -> anyhow::Result<()> {
         let viewport = self.live_chat_viewport();
-        self.update(|state| {
+        self.update_with_answer(report_id, |state| {
             let Some(prompt) = state
                 .chat_prompts
                 .iter()
@@ -813,7 +849,7 @@ impl BossService {
                 project_id: prompt.project_id,
                 task_id: Some(employee_id),
                 outcome_id: None,
-                content: EventContent::Answer { text },
+                content: EventContent::Answer { text, intent: None },
             };
             insert_event(state, event, viewport)?;
             let request = state
@@ -1108,10 +1144,16 @@ fn insert_intake_outcome(state: &mut BossState, event: Event, prompt_id: Uuid) -
 
 fn insert_event(
     state: &mut waku_protocol::boss::BossState,
-    event: Event,
+    mut event: Event,
     viewport: Option<ChatViewport>,
 ) -> anyhow::Result<()> {
     if let Some(existing) = state.chat_events.iter().find(|row| row.id == event.id) {
+        // Replayed completions predate the asynchronous label.
+        if let (EventContent::Answer { intent, .. }, EventContent::Answer { intent: saved, .. }) =
+            (&mut event.content, &existing.content)
+        {
+            *intent = *saved;
+        }
         ensure!(existing == &event, "Boss Chat event ID already used");
         return Ok(());
     }
@@ -1612,11 +1654,19 @@ mod tests {
                 .record_chat_answer(report, prompt_id, employee, Some(2), "In RELEASE.md".into())
                 .unwrap();
         };
+        let (tx, rx) = std::sync::mpsc::sync_channel(2);
+        service.set_answer_queue(tx.clone());
         record(&service);
+        assert_eq!(rx.try_recv().unwrap(), report);
+        service.label_chat_answer(report, AnswerIntent::Findings).unwrap();
         drop(service);
 
         let service = BossService::open_database(root.clone(), database).unwrap();
+        service.set_answer_queue(tx);
         record(&service);
+        assert!(rx.try_recv().is_err());
+        assert!(service.document().chat_events.iter().any(|event| event.id == report
+            && matches!(event.content, EventContent::Answer { intent: Some(AnswerIntent::Findings), .. })));
         let reply = Uuid::new_v4();
         let target = waku_protocol::boss_chat::ReplyTarget {
             event_id: report,
@@ -1847,7 +1897,7 @@ mod tests {
         drop(service);
 
         let service = BossService::open_database(root.clone(), database).unwrap();
-        let answer = event(Some(request_id), EventContent::Answer { text: "Done".into() });
+        let answer = event(Some(request_id), EventContent::Answer { intent: None, text: "Done".into() });
         let blocker = event(None, EventContent::Blocker {
             text: "Choose a branch".into(), urgent: true,
         });
@@ -1954,6 +2004,7 @@ mod tests {
         };
         let early_question = submit(Some((first, first)));
         let early_answer = event(Some(early_question), EventContent::Answer {
+            intent: None,
             text: "Still in view".into(),
         });
         service.record_chat_event_at(early_answer.clone(), viewport).unwrap();
@@ -1961,6 +2012,7 @@ mod tests {
         let answer = event(
             Some(question),
             EventContent::Answer {
+                intent: None,
                 text: "Done".into(),
             },
         );
