@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -27,6 +28,7 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+	"github.com/goddard-ai/goddard/db/migrations"
 )
 
 const fixtureMarker = ".goddard-go-fixture"
@@ -68,7 +70,7 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 	var origins fixtureOrigins
 	flags.Var(&origins, "allow-origin", "allow an exact browser origin")
 	fixtureDir := flags.String("fixture-dir", "", "marked fixture data directory")
-	migrationDir := flags.String("migration-dir", "", "repository SQL migrations directory")
+	migrationDir := flags.String("migration-dir", "", "override the embedded SQL migrations with a fixture directory")
 	defaultCWD := flags.String("default-cwd", "", "fixture default working directory")
 	projectlessRoot := flags.String("projectless-root", "", "fixture projectless workspace root")
 	runtimeRoot := flags.String("runtime-root", "", "optional isolated fixture runtime host root")
@@ -88,8 +90,8 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 || *fixtureDir == "" || *migrationDir == "" {
-		return errors.New("fixture-dir and migration-dir are required")
+	if flags.NArg() != 0 || *fixtureDir == "" {
+		return errors.New("fixture-dir is required")
 	}
 	if uint64(*parentPID) > uint64(^uint32(0)) {
 		return errors.New("--parent-pid is not a valid process id")
@@ -163,7 +165,10 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 			exclusiveLock = true
 		}
 	}
-	migrationSource := os.DirFS(*migrationDir)
+	var migrationSource fs.FS = migrations.Files
+	if *migrationDir != "" {
+		migrationSource = os.DirFS(*migrationDir)
+	}
 	var db *sql.DB
 	if bossOwner != nil {
 		db, err = bossOwner.OpenApplicationDatabase(ctx, migrationSource)

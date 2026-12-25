@@ -32,7 +32,7 @@ func TestFixtureBossDispatchSurvivesProcessRestart(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	root, migrations := prepareFixture(t)
+	root, _ := prepareFixture(t)
 	project := filepath.Join(root, "project")
 	if err := os.Mkdir(project, 0700); err != nil {
 		t.Fatal(err)
@@ -106,7 +106,7 @@ func TestFixtureBossDispatchSurvivesProcessRestart(t *testing.T) {
 	}
 	start := func() (*exec.Cmd, *bytes.Buffer, string) {
 		t.Helper()
-		args := []string{"--fixture-dir", root, "--migration-dir", migrations, "--runtime-root", hostRoot, "--fixture-boss-provider-bin", provider}
+		args := []string{"--fixture-dir", root, "--runtime-root", hostRoot, "--fixture-boss-provider-bin", provider}
 		cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestFixtureHelperProcess$", "--"}, args...)...)
 		cmd.Env = append(os.Environ(), "GODDARD_FIXTURE_TEST_CHILD=1", "GODDARD_DAEMON_TOKEN=fixture-secret", "GODDARD_FIXTURE_RUNTIME_CONTROLLER="+identity.Controller)
 		stderr := &bytes.Buffer{}
