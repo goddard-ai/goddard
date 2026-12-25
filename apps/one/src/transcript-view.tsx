@@ -1,3 +1,5 @@
+import { resolveTranscriptReference, transcriptReferencePath } from './file-finder-links'
+import type { ReferenceContext } from '@waku/client'
 import styles from './transcript-view.style'
 import {
   activityDisclosureSections,
@@ -140,7 +142,7 @@ export function TranscriptView({
 }: {
   client: WakuClient | null
   revealLocalAttachments?: boolean
-  onLinkPress?: (target: string) => void
+  onLinkPress?: (target: string, resolvedReference?: boolean) => void
   onRunCodeBlock?: (command: CustomCommand) => void
   data: SavedTranscript
   live?: LiveTranscript
@@ -359,6 +361,38 @@ export function TranscriptView({
         first.set(row.message.turn_id, row.message.id)
     return first
   }, [rows])
+  const turnReferences = useMemo(() => {
+    const messages = live?.session.messages ?? (data.kind === 'legacy'
+      ? data.session.messages
+      : data.window.entries.flatMap((entry) => entry.data.kind === 'message' ? [entry.data.message] : []))
+    const firstPrompt = new Set<string>()
+    const references = new Map<string, ReferenceContext>()
+    for (const message of messages) {
+      if (message.role !== 'user' || !message.turn_id || firstPrompt.has(message.turn_id)) continue
+      firstPrompt.add(message.turn_id)
+      const context = message.reference_context ?? message.report_trigger?.referenceContext
+      if (context) references.set(message.turn_id, context)
+    }
+    return references
+  }, [data, live])
+  const linkRequest = useRef(0)
+  const [linkError, setLinkError] = useState<string | null>(null)
+  useEffect(() => () => { linkRequest.current++ }, [client, task.id])
+  const openLink = useCallback((target: string, context?: ReferenceContext | null) => {
+    const request = ++linkRequest.current
+    setLinkError(null)
+    const path = context && transcriptReferencePath(target)
+    if (!context || !path) {
+      onLinkPress?.(target)
+      return
+    }
+    if (!client?.connected) return
+    void resolveTranscriptReference(client, context, target, path).then((resolved) => {
+      if (linkRequest.current === request && client.connected) onLinkPress?.(resolved, true)
+    }).catch(() => {
+      if (linkRequest.current === request) setLinkError('Could not resolve the linked file.')
+    })
+  }, [client, onLinkPress])
   const [expanded, setExpanded] = useState<Set<string>>(
     () =>
       new Set(
@@ -612,7 +646,16 @@ export function TranscriptView({
             />
           ) : (
             <div className="transcript-message">
-              <TranscriptMarkdown source={content} run={onRunCodeBlock} onLinkPress={onLinkPress} />
+              <TranscriptMarkdown
+                source={content}
+                run={onRunCodeBlock}
+                onLinkPress={onLinkPress && ((target) => {
+                  const context = row.message.role === 'assistant' && row.message.turn_id
+                    ? turnReferences.get(row.message.turn_id)
+                    : undefined
+                  openLink(target, context)
+                })}
+              />
             </div>
           )}
           {!!row.message.attachments?.length && (
@@ -793,12 +836,17 @@ export function TranscriptView({
       disablePaging,
       removablePreviews,
       onRemovePreview,
+      onLinkPress,
+      onRunCodeBlock,
+      openLink,
+      turnReferences,
       previewError,
     ],
   )
   const hasEarlier = data.kind === 'window' && data.window.hasMoreBefore
   return (
     <div className="transcript-surface">
+      {linkError && <div role="alert">{linkError}</div>}
       {rewindPending && (
         <div className="transcript-status" role="alert">
           The rewind or replacement message may have completed. Check the task and workspace before

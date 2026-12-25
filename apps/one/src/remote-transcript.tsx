@@ -93,7 +93,7 @@ export function RemoteTranscript({
   onSubmittedPrompt?: React.ComponentProps<typeof Composer>['onSubmittedPrompt']
   findOpen: boolean
   closeFind: () => void
-  onWorkspaceFileLink: (target: string) => boolean
+  onWorkspaceFileLink: (target: string, resolvedReference?: boolean) => boolean
   onFinderDraft: (draft: RemoteDraftFinder | null) => void
   capturePasteAdvance?: () => () => void
   openPastedTextPanel?: OpenPastedTextPanel
@@ -434,11 +434,11 @@ export function RemoteTranscript({
             }}
             client={client}
             task={task as AgentSession}
-            onLinkPress={(target) => {
+            onLinkPress={(target, resolvedReference) => {
               if (!current()) return
               const link = transcriptTaskLink(target)
               if (!link) {
-                if (onWorkspaceFileLink(target)) {
+                if (onWorkspaceFileLink(target, resolvedReference)) {
                   setTaskLinkError(null)
                 } else if (transcriptFilePath(target) || /^file:/i.test(target.trim())) {
                   setTaskLinkError('This file is on the remote host outside the task workspace.')

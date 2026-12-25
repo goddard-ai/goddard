@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
-import type { AgentSession } from '@waku/client'
-import { transcriptFilePath, transcriptFinderLinks, transcriptLocalMarkdownFile, transcriptWorkspaceFile } from './file-finder-links'
+import type { AgentSession, WakuClient } from '@waku/client'
+import { resolveTranscriptReference, transcriptReferencePath, transcriptFilePath, transcriptFinderLinks, transcriptStandaloneFile, transcriptWorkspaceFile } from './file-finder-links'
 
 test('collects only visible in-workspace transcript links and file activities', async () => {
   const task = {
@@ -91,16 +91,42 @@ test('decodes paths for file-manager reveal without passing caret suffixes or in
 })
 
 test('opens standalone Markdown with its containing directory as the root', () => {
-  expect(transcriptLocalMarkdownFile('file:///docs/Read%20me.md#Install')).toEqual({
+  expect(transcriptStandaloneFile('file:///docs/Read%20me.md#Install')).toEqual({
     root: '/docs',
     path: 'Read me.md',
     position: { heading: 'Install' },
   })
-  expect(transcriptLocalMarkdownFile('/README.md#L8')).toEqual({
+  expect(transcriptStandaloneFile('/README.md#L8')).toEqual({
     root: '/',
     path: 'README.md',
     position: { line: 8, column: 1 },
   })
-  expect(transcriptLocalMarkdownFile('file://server/docs/guide.md')).toBeNull()
-  expect(transcriptLocalMarkdownFile('/docs/image.png')).toBeNull()
+  expect(transcriptStandaloneFile('file://server/docs/guide.md')).toBeNull()
+  expect(transcriptStandaloneFile('/docs/image.png')).toBeNull()
+})
+
+test('resolves a turn-relative reference on the daemon and preserves its heading', async () => {
+  const requests: unknown[] = []
+  const client = {
+    request: async (request: unknown) => {
+      requests.push(request)
+      return { type: 'workspace', result: { type: 'referenceWorkspace', path: '/earlier/notes #2.md' } }
+    },
+  } as unknown as WakuClient
+  const target = 'notes%20%232.md#setup'
+  const context = { projectRoot: '/project', worktree: '/earlier' }
+  const path = transcriptReferencePath(target)!
+  expect(path).toBe('notes #2.md')
+  const resolved = await resolveTranscriptReference(client, context, target, path)
+  expect(requests).toEqual([{
+    type: 'workspace',
+    operation: { type: 'resolveReferenceFile', context, path },
+  }])
+  expect(transcriptStandaloneFile(resolved, false)).toEqual({
+    root: '/earlier',
+    path: 'notes #2.md',
+    position: { heading: 'setup' },
+  })
+  expect(transcriptReferencePath('goddard://task/id')).toBeNull()
+  expect(transcriptReferencePath('https://example.com/file')).toBeNull()
 })

@@ -1,4 +1,4 @@
-import { transcriptFilePath, transcriptLocalMarkdownFile, transcriptWorkspaceFile } from './file-finder-links'
+import { transcriptFilePath, transcriptStandaloneFile, transcriptWorkspaceFile } from './file-finder-links'
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
 import { composerDraftTarget } from './composer-drafts'
 import { useAppEvent } from 'one/desktop'
@@ -1651,7 +1651,7 @@ function DesktopWorkspace() {
     remoteFinderClient && remoteFinderVisit && remoteFinderCurrent(remoteWorkspace,
       remoteRow.target.hostId, remoteRow.target.sessionId, remoteRow.target.identity,
       remoteFinderClient, remoteTaskFileScope.key, remoteFinderVisit))
-  function openRemoteWorkspaceFile(target: GitFileTarget) {
+  function openRemoteWorkspaceFile(target: GitFileTarget, standaloneRoot?: string) {
     if (!remoteFinderClient || !remoteTaskFileScope || !remoteFinderCurrentVisit()) return
     const owner = remoteRow?.target ?? (activeRemoteDraft && {
       hostId: activeRemoteDraft.hostId,
@@ -1665,10 +1665,10 @@ function DesktopWorkspace() {
       sessionId: owner.sessionId,
       identity: owner.identity,
       client: remoteFinderClient,
-      cwd: remoteTaskFileScope.cwd,
+      cwd: standaloneRoot ?? remoteTaskFileScope.cwd,
       scope: remoteTaskFileScope.key,
       planned: remoteTaskFileScope.baseRef !== undefined,
-      standalone: !!activeRemoteDraft || remoteTaskFileScope.baseRef !== undefined,
+      standalone: !!standaloneRoot || !!activeRemoteDraft || remoteTaskFileScope.baseRef !== undefined,
       draftProjectId: activeRemoteDraft?.projectId,
       privateTask: !!(remoteRow?.task ?? activeRemoteDraft?.task)?.incognito,
       target,
@@ -4381,17 +4381,19 @@ function DesktopWorkspace() {
             onSubmittedPrompt={recordRemotePrompt}
             openPastedTextPanel={openPastedTextPanel}
             capturePasteAdvance={capturePasteAdvance}
-            onWorkspaceFileLink={(url) => {
+            onWorkspaceFileLink={(url, resolvedReference) => {
               const scope = remoteTaskFileScope
               if (!scope || scope.baseRef !== undefined) return false
-              const file = transcriptWorkspaceFile(scope.cwd, url)
+              const workspaceFile = transcriptWorkspaceFile(scope.cwd, url)
+              const standalone = !workspaceFile && resolvedReference && transcriptStandaloneFile(url, false)
+              const file = workspaceFile || standalone
               if (!file) return false
               openRemoteWorkspaceFile({
                 path: file.path,
-                root: scope.cwd,
+                root: standalone ? standalone.root : scope.cwd,
                 source: 'worktree',
                 position: file.position && { ...file.position, id: crypto.randomUUID() },
-              })
+              }, standalone ? standalone.root : undefined)
               return true
             }}
             onFinderDraft={setRemoteDraftFinder}
@@ -4757,7 +4759,9 @@ function DesktopWorkspace() {
           <TranscriptView
             client={connectedClient}
             revealLocalAttachments={daemonConfig.kind === 'unconfigured'}
-            onLinkPress={(target) => {
+            onLinkPress={(target, resolvedReference) => {
+              if (connectedClientRef.current !== connectedClient ||
+                  selectedTaskRef.current?.id !== selectedTask.id) return
               const link = transcriptTaskLink(target)
               if (link) {
                 openLocalTranscriptTaskLink(link)
@@ -4780,7 +4784,8 @@ function DesktopWorkspace() {
                 setGitPanelOpen(true)
                 return
               }
-              const document = daemonConfig.kind === 'unconfigured' && transcriptLocalMarkdownFile(target)
+              const document = (resolvedReference || daemonConfig.kind === 'unconfigured') &&
+                transcriptStandaloneFile(target, !resolvedReference)
               if (document) {
                 setFileToOpen({
                   id: crypto.randomUUID(),
@@ -5694,7 +5699,7 @@ function DesktopWorkspace() {
           previousFocus={fileFinderPreviousFocus.current}
           canRestoreFocus={remoteFinderCurrentVisit}
           onClose={() => setRemoteFinderOpen(false)}
-          onSelect={openRemoteWorkspaceFile}
+          onSelect={(target) => openRemoteWorkspaceFile(target)}
         />
       )}
       {daemonSettings && workspaceCatalogs.current && (

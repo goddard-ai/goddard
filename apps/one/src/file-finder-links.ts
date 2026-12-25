@@ -1,4 +1,4 @@
-import { atomVisibleText, type AgentSession } from '@waku/client'
+import { atomVisibleText, type AgentSession, type ReferenceContext, type WakuClient } from '@waku/client'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { gfm } from 'micromark-extension-gfm'
@@ -97,13 +97,42 @@ export function transcriptWorkspaceFile(root: string, target: string) {
 }
 
 /** Standalone Markdown documents use the containing directory as their file root. */
-export function transcriptLocalMarkdownFile(target: string) {
+export function transcriptStandaloneFile(target: string, markdownOnly = true) {
   const path = transcriptFilePath(target)
   if (!path?.startsWith('/') || path.startsWith('//') ||
-      !/\.(?:md|markdown|mdx|mdown)$/i.test(path)) return null
+      (markdownOnly && !/\.(?:md|markdown|mdx|mdown)$/i.test(path))) return null
   const root = path.slice(0, path.lastIndexOf('/')) || '/'
   const file = transcriptWorkspaceFile(root, target)
   return file && { ...file, root }
+}
+
+export function transcriptReferencePath(target: string) {
+  const absolute = transcriptFilePath(target)
+  if (absolute) return absolute
+  const path = stripLocation(target.trim()).split('#')[0]
+  if (!path || path.includes('?') || /^[a-z][a-z\d+.-]*:/i.test(path)) return null
+  try {
+    const decoded = decodeURIComponent(path)
+    return decoded.includes('\0') ? null : decoded
+  } catch {
+    return null
+  }
+}
+
+export async function resolveTranscriptReference(
+  client: WakuClient,
+  context: ReferenceContext,
+  target: string,
+  path: string,
+) {
+  const result = await client.request({
+    type: 'workspace',
+    operation: { type: 'resolveReferenceFile', context, path },
+  })
+  if (result.type !== 'workspace' || result.result.type !== 'referenceWorkspace')
+    throw new Error('Could not resolve the linked file.')
+  const suffix = /#[^#]+$|(?::[1-9]\d*){1,2}$/.exec(target.trim())?.[0] ?? ''
+  return encodeURIComponent(result.result.path).replaceAll('%2F', '/') + suffix
 }
 
 function collectMarkdown(source: string, root: string, paths: Set<string>): void {
