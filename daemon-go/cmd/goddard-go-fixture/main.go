@@ -12,7 +12,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -28,7 +27,6 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
-	_ "github.com/mattn/go-sqlite3"
 )
 
 const fixtureMarker = ".goddard-go-fixture"
@@ -165,40 +163,15 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 			exclusiveLock = true
 		}
 	}
-	migrations, err := storage.LoadMigrations(os.DirFS(*migrationDir), ".")
-	if err != nil {
-		return err
-	}
-	uri := url.URL{Scheme: "file", Path: filepath.Join(root, "app.db")}
-	query := uri.Query()
-	query.Set("_journal_mode", "WAL")
-	query.Set("_busy_timeout", "5000")
+	preflight := ensureFixtureNoBoss
 	if bossOwner != nil {
-		query.Set("_synchronous", "FULL")
+		preflight = nil
 	}
-	uri.RawQuery = query.Encode()
-	db, err := sql.Open("sqlite3", uri.String())
+	db, err := storage.OpenApplicationDatabase(ctx, root, os.DirFS(*migrationDir), bossOwner != nil, preflight)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	if bossOwner == nil {
-		if err := ensureFixtureNoBoss(ctx, db); err != nil {
-			return err
-		}
-	}
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		return err
-	}
-	_, migrationErr := storage.ApplyMigrations(ctx, conn, migrations)
-	closeErr := conn.Close()
-	if migrationErr != nil {
-		return migrationErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
 	live, err := storage.LoadLiveSessions(ctx, db)
 	if err != nil {
 		return err
