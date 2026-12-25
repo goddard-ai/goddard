@@ -116,6 +116,7 @@ pre {
 }
 
 .sidebar {
+  position: relative;
   display: flex;
   flex: 0 0 252px;
   flex-direction: column;

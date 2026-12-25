@@ -13,6 +13,7 @@ export default {
     '&:hover > div, &:active > div': { background: 'var(--accent)' },
     _focusVisible: { outline: '2px solid var(--accent)' },
   }),
+  rightEdge: css({ left: 'auto', right: '-5px' }),
   bar: css({
     position: 'absolute',
     top: 0,

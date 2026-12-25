@@ -1,3 +1,8 @@
+import { TreeResize } from './tree-resize'
+import {
+  readDesktopSidebarLayout, writeDesktopSidebarLayout, sidebarWidthLimit,
+  SIDEBAR_MIN_WIDTH, SIDEBAR_DEFAULT_WIDTH, type DesktopSidebarLayout,
+} from './desktop-sidebar-layout'
 import {
   readDesktopTaskSelection, restorableDesktopTask, writeDesktopTaskSelection,
   readDesktopTaskProject, writeDesktopTaskProject,
@@ -1239,6 +1244,55 @@ function DesktopWorkspace() {
   }, [terminalStorage, taskState, connectedClient, terminals, paneGroups, selectedTerminalId, terminalsExpanded, terminalDragRevision])
 
   const selectionScope = daemonConfig.kind === 'unconfigured' ? desktopPreferencesOwner : primaryTreeScope
+  const workspaceElement = useRef<HTMLElement | null>(null)
+  const [workspaceWidth, setWorkspaceWidth] = useState(0)
+  const [sidebarLayout, setSidebarLayout] = useState<DesktopSidebarLayout | null>(null)
+  const sidebarVisible = sidebarLayout?.visible ?? true
+  const sidebarMaximum = sidebarWidthLimit(workspaceWidth)
+  const sidebarWidth = Math.min(sidebarMaximum, sidebarLayout?.width ?? SIDEBAR_DEFAULT_WIDTH)
+  useEffect(() => {
+    const element = workspaceElement.current
+    if (!element) return
+    const measure = () => setWorkspaceWidth(element.clientWidth)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+  useEffect(() => {
+    if (!selectionScope) return
+    setSidebarLayout(readDesktopSidebarLayout(
+      localStorage, selectionScope,
+      daemonConfig.kind === 'unconfigured' ? readMacDesktopState : undefined,
+    ))
+  }, [selectionScope])
+  useEffect(() => {
+    if (!selectionScope || !sidebarLayout) return
+    try {
+      writeDesktopSidebarLayout(localStorage, selectionScope, sidebarLayout)
+    } catch {
+      setWorkspaceError('Could not save the sidebar layout.')
+    }
+  }, [selectionScope, sidebarLayout])
+  function toggleSidebar() {
+    setSidebarLayout((layout) => ({
+      visible: !(layout?.visible ?? true),
+      width: layout?.width ?? SIDEBAR_DEFAULT_WIDTH,
+    }))
+  }
+  useEffect(() => {
+    const toggle = (raw: Event) => {
+      const event = raw as unknown as KeyboardEvent
+      if (event.defaultPrevented || event.isComposing || event.repeat ||
+          !event.metaKey || event.altKey || event.ctrlKey || event.shiftKey ||
+          event.key.toLowerCase() !== 'b') return
+      event.preventDefault()
+      toggleSidebar()
+    }
+    document.addEventListener('keydown', toggle)
+    return () => document.removeEventListener('keydown', toggle)
+  }, [])
+
   const [lastDesktopProjectId, setLastDesktopProjectId] = useState<string | null>(null)
   const [desktopSelectionReady, setDesktopSelectionReady] = useState(false)
   const [remoteSelectionToRestore, setRemoteSelectionToRestore] = useState<RemoteDesktopSelection | null>(null)
@@ -4100,8 +4154,17 @@ function DesktopWorkspace() {
       enabled={desktopPreferences.githubInbox}
       deliverAlert={githubInboxDelivery}
     >
-    <main className="workspace">
-      <SidebarOptionProvider><aside className="sidebar" aria-label="Workspace">
+    <main className="workspace" ref={workspaceElement}>
+      {sidebarVisible && <SidebarOptionProvider>
+        <aside className="sidebar" aria-label="Workspace" style={{ flexBasis: sidebarWidth }}>
+        <TreeResize
+          label="Resize sidebar"
+          edge="right"
+          minimum={SIDEBAR_MIN_WIDTH}
+          maximum={sidebarMaximum}
+          displayedWidth={sidebarWidth}
+          setWidth={(width) => setSidebarLayout({ visible: true, width })}
+        />
         <header className="sidebar-heading">
           <span>Goddard</span>
           <span className="connection-state">{connectionLabel}</span>
@@ -4530,7 +4593,8 @@ function DesktopWorkspace() {
             <div className="error-message">No projects are available in this daemon.</div>
           )}
         </div>
-      </aside></SidebarOptionProvider>
+        </aside>
+      </SidebarOptionProvider>}
 
       {inboxOpen && desktopPreferences.githubInbox && (
         <GithubInboxPage
@@ -6056,6 +6120,7 @@ function DesktopWorkspace() {
               : undefined
           }
           onNewTask={newTaskFromSelection}
+          onToggleSidebar={toggleSidebar}
           onNewTerminalIn={connectedClient?.connected ? openTerminalProjectPicker : undefined}
           onInsertPrompt={insertPalettePrompt}
           recentPrompts={remoteSelected

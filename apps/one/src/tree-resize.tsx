@@ -8,17 +8,19 @@ export function TreeResize({
   maximum,
   displayedWidth,
   setWidth,
+  edge = 'left',
 }: {
   label: string
   minimum: number
   maximum: number
   displayedWidth: number
   setWidth: (width: number) => void
+  edge?: 'left' | 'right'
 }) {
   const drag = useRef<{ pointerId: number; x: number; width: number } | null>(null)
   return (
     <div
-      className={styles.resize}
+      className={edge === 'right' ? `${styles.resize} ${styles.rightEdge}` : styles.resize}
       role="separator"
       tabIndex={0}
       aria-label={label}
@@ -40,7 +42,7 @@ export function TreeResize({
         const current = drag.current
         if (current?.pointerId === event.pointerId)
           setWidth(
-            Math.max(minimum, Math.min(maximum, current.width - (event.clientX - current.x))),
+            Math.max(minimum, Math.min(maximum, current.width + (edge === 'right' ? 1 : -1) * (event.clientX - current.x))),
           )
       }}
       onPointerUp={(event) => {
@@ -53,7 +55,10 @@ export function TreeResize({
         drag.current = null
       }}
       onKeyDown={(event) => {
-        const next = treeResizeKey(event.key, displayedWidth, minimum, maximum)
+        const key = edge === 'right'
+          ? ({ ArrowLeft: 'ArrowRight', ArrowRight: 'ArrowLeft' }[event.key] ?? event.key)
+          : event.key
+        const next = treeResizeKey(key, displayedWidth, minimum, maximum)
         if (next === null) return
         event.preventDefault()
         event.stopPropagation()

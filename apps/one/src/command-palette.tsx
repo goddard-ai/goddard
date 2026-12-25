@@ -57,6 +57,7 @@ export function CommandPalette({
   onNextUnread,
   onMarkAllRead,
   onNewTask,
+  onToggleSidebar,
   onNewTerminalIn,
   onRunCustomCommand,
   onNewCustomCommand,
@@ -89,6 +90,7 @@ export function CommandPalette({
   onNextUnread?: () => void
   onMarkAllRead?: () => void
   onNewTask: () => void
+  onToggleSidebar: () => void
   onNewTerminalIn?: () => void
   onRunCustomCommand?: (command: CustomCommand) => void
   onNewCustomCommand?: () => void
@@ -448,6 +450,10 @@ export function CommandPalette({
         onClose()
         onNewTask()
       })
+      add('toggle-sidebar', 'Toggle sidebar', '⌘B', 0, () => {
+        onClose()
+        onToggleSidebar()
+      }, 'show hide workspace navigation sidebar')
       if (onNewTerminalIn)
         add(
           'new-terminal-in',
@@ -760,6 +766,7 @@ export function CommandPalette({
     onNextUnread,
     onMarkAllRead,
     onNewTask,
+    onToggleSidebar,
     onNewTerminalIn,
     onRunCustomCommand,
     onNewCustomCommand,
