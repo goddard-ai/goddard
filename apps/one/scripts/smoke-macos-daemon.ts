@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { loadComposerDrafts, WakuClient, type AgentSession, type Project } from '@waku/client'
 import { importPastedText, readPastedText } from '../src/attachments'
 import { codeBlockCommand } from '../src/code-block-command'
+import { remoteDock } from '../src/remote-terminals'
 import { changeCustomCommand, loadCustomCommands } from '../src/custom-commands'
 import { classifyComposerPaste } from '../src/composer-paste'
 import { saveTaskDraft } from '../src/composer-drafts'
@@ -608,6 +609,58 @@ async function checkRemoteTerminals(
   }
 }
 
+async function checkRemoteCodeBlock(
+  client: WakuClient,
+  identity: object,
+  owner: string,
+  cwd: string,
+  reconnect: () => Promise<WakuClient>,
+) {
+  const command = codeBlockCommand('bash', '[[ -n "$BASH_VERSION" ]] && printf "ran\\n" >> remote-code-block')
+  if (!command) throw new Error('Could not prepare the remote code block.')
+  const dock = remoteDock(identity, owner, cwd)
+  dock.open()
+  dock.state.panes[0]!.shell.workingDirectory = join(cwd, 'wrong-working-directory')
+  dock.runCommand(command)
+  const pane = dock.state.panes.find((item) => item.id === dock.state.selected)
+  if (!pane || pane.cwd !== cwd || !pane.command)
+    throw new Error('The remote dock did not create a command pane at the task root.')
+  let failure: string | undefined
+  const events = {
+    output() {},
+    exit() { failure = 'The remote command terminal exited early.' },
+    error(message: string) { failure = message },
+  }
+  async function waitForFile(path: string) {
+    const deadline = Date.now() + 5000
+    while (!failure && !existsSync(path) && Date.now() < deadline) await Bun.sleep(25)
+    if (failure || !existsSync(path)) throw new Error(failure ?? 'The remote terminal did not write its fixture.')
+  }
+  const terminal = new TerminalSession(client, pane.id, owner, pane.cwd, events, pane.started, pane.command)
+  let resumed: TerminalSession | undefined
+  try {
+    pane.started = true
+    await terminal.open(80, 24)
+    const marker = join(cwd, 'remote-code-block')
+    await waitForFile(marker)
+    terminal.detach()
+    const replacement = await reconnect()
+    if (replacement === client) throw new Error('The remote connection was not replaced.')
+    const retained = remoteDock(identity, owner, cwd).state.panes.find((item) => item.id === pane.id)
+    if (!retained?.started) throw new Error('The command pane lost its reattachment state.')
+    resumed = new TerminalSession(
+      replacement, retained.id, owner, retained.cwd, events, retained.started, retained.command,
+    )
+    await resumed.open(80, 24)
+    await resumed.write(new TextEncoder().encode('touch remote-code-block-resumed\n'))
+    await waitForFile(join(cwd, 'remote-code-block-resumed'))
+    if (await readFile(marker, 'utf8') !== 'ran\n')
+      throw new Error('Reattachment replayed the remote code block.')
+  } finally {
+    await (resumed ?? terminal).close()
+  }
+}
+
 async function checkDirectRemote(address: string, task: AgentSession, project: Project) {
   const peerData = join(data, 'peer')
   await mkdir(peerData)
@@ -674,6 +727,13 @@ async function checkDirectRemote(address: string, task: AgentSession, project: P
       { client: left.client, cwd: project.path, owner: left.task.id },
       { client: right.client, cwd: peerData, owner: right.task.id },
     )
+    await checkRemoteCodeBlock(right.client, secondary.identity, right.task.id, peerData, async () => {
+      right.client.disconnect()
+      await catalogs.reconnectHost(peerHost.id)
+      return (await catalogs.connectRemoteTask(secondary)).client
+    })
+    if (existsSync(join(project.path, 'remote-code-block')))
+      throw new Error('The remote code block wrote to the other daemon workspace.')
     remotes.setHosts([primaryHost])
     if (catalogs.selection.state.sessionId !== null)
       throw new Error('One kept a task selected after removing its remote host.')
@@ -917,7 +977,7 @@ try {
   ) throw new Error('The rewind did not survive daemon restart.')
   third.disconnect()
   await afterRewind.stop()
-  console.log('Bundled daemon passed restart, follow-up queue, direct remote, worktree Git, rewind, and terminal checks.')
+  console.log('Bundled daemon passed restart, follow-up queue, direct remote, remote code-block reattachment, worktree Git, rewind, and terminal checks.')
 } finally {
   for (const client of clients) client.disconnect()
   await Promise.all([...children].map(async (child) => {
