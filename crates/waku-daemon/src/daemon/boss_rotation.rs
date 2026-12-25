@@ -894,7 +894,7 @@ impl WakuBackend {
             // Ordinary rotation waits for a safe boundary before recording an
             // ownership transaction. Usage is a heuristic, not a guarantee
             // that the provider cannot compact inside its own turn.
-            if !boss_chat_settled(old, &self.agent, true) {
+            if !boss_chat_settled(old, &self.agent) {
                 return Ok(());
             }
             if old.messages.is_empty() {
@@ -1011,7 +1011,7 @@ impl WakuBackend {
             self.task_store.hydrate(old)?;
             // Hold the task lease through publication: prompt recording
             // cannot open a turn between this check and the archive flag.
-            if !boss_chat_settled(old, &self.agent, true) {
+            if !boss_chat_settled(old, &self.agent) {
                 return Ok(());
             }
             if !state
@@ -2203,22 +2203,13 @@ impl crate::driver::DriverControl for BossOwnershipDriver {
     }
 }
 
-/// Whether the Boss chat may hand coordination to a successor right now.
-/// `queued_work_carried` is `true` when a compaction incident fences the
-/// session: the fence itself holds the parked queue, so it can never
-/// drain — the committed swap re-homes it onto the successor instead of
-/// waiting for it to empty.
-fn boss_chat_settled(
-    session: &AgentSession,
-    agent: &crate::agent::AgentState,
-    queued_work_carried: bool,
-) -> bool {
+/// A compaction fence holds the parked queue until the swap moves it to the
+/// successor, so only in-flight work needs to settle before rotation.
+fn boss_chat_settled(session: &AgentSession, agent: &crate::agent::AgentState) -> bool {
     session.archived_at.is_none()
         && !session.status.is_busy()
         && session.active_turn_id().is_none()
-        && (queued_work_carried || session.queued_messages.is_empty())
         && !agent.has_open_turn(session.id)
-        && (queued_work_carried || !agent.has_queued(session.id))
 }
 
 /// Bound the fresh context independently of the old transcript's size. The
