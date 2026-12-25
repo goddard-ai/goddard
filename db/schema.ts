@@ -148,7 +148,7 @@ export const sessions = sqliteTable(
 export const messages = sqliteTable(
   "messages",
   {
-    id: text("id").primaryKey(),
+    id: text("id").notNull(),
     sessionId: text("session_id").notNull(),
     turnId: text("turn_id"),
     /** Ordinal within the session; conversation order, not wall-clock. */
@@ -179,6 +179,8 @@ export const messages = sqliteTable(
     hidden: integer("hidden", { mode: "boolean" }).notNull().default(false),
   },
   (table) => [
+    // A Boss prompt and its forwarded copy share an ID across sessions.
+    primaryKey({ columns: [table.sessionId, table.id] }),
     index("messages_by_session").on(table.sessionId, table.position),
     index("messages_by_visible_prompt")
       .on(table.sessionId, table.position)
