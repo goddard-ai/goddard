@@ -129,7 +129,7 @@ impl WakuBackend {
         let (target, queued, delivered_routing) = {
             let _guard = self.boss.chat_delivery_guard();
             let routing = if self.boss.chat_prompt_status(prompt.id) == Some(RequestStatus::Cancelled) {
-                self.boss.route_chat_prompt(prompt.id, routing)?
+                self.reconcile_cancelled_chat_follow_up(&prompt, routing, request_id, intent)?
             } else {
                 routing
             };
@@ -531,8 +531,13 @@ impl WakuBackend {
                     return Ok(());
                 };
                 if self.boss.chat_prompt_status(prompt.id) == Some(RequestStatus::Cancelled) {
-                    let routing = self.boss.route_chat_prompt(prompt.id, prompt.routing.clone())?;
-                    if routing != prompt.routing {
+                    let routing = self.reconcile_cancelled_chat_follow_up(
+                        prompt, prompt.routing.clone(), request_id, intent,
+                    )?;
+                    if matches!(routing, Routing::Classified {
+                        request_id,
+                        intent: Intent::Question,
+                    } if request_id == prompt.id) {
                         let mut independent = prompt.clone();
                         independent.routing = routing;
                         return self.recover_chat_intake(source, &self.boss.document(), &independent);
@@ -567,6 +572,25 @@ impl WakuBackend {
             _ => {}
         }
         Ok(())
+    }
+
+    fn reconcile_cancelled_chat_follow_up(
+        &self,
+        prompt: &Prompt,
+        routing: Routing,
+        request_id: Uuid,
+        intent: Intent,
+    ) -> anyhow::Result<Routing> {
+        let state = self.boss.document();
+        if let Some(employee) = chat_reply_employee(&state, prompt, request_id, intent)
+            && self.chat_direct_reply_recorded(employee, prompt.id, true)?
+        {
+            // A direct reply can be mirrored before its routing receipt is
+            // saved. Keep that copy associated with the cancelled request so
+            // delivery stays fenced, even if the employee is resumed later.
+            return self.boss.finish_chat_direct_intake(prompt.id, employee, false);
+        }
+        self.boss.route_chat_prompt(prompt.id, routing)
     }
 
     fn chat_direct_reply_recorded(
@@ -2007,6 +2031,58 @@ mod tests {
         };
         backend.boss.register_chat_prompt(original.clone()).unwrap();
         let old_coordinator = backend.chat_request_coordinator(original.id, source, None).unwrap();
+        let employee = backend.boss.prepare_employee(
+            source,
+            Some(backend.boss.document().personas[0].id),
+            "Release reviewer".into(),
+            None,
+            false,
+            waku_protocol::boss::EmployeeGoal::Errand,
+            None,
+        ).unwrap();
+        let employee_id = employee.session_id;
+        backend.boss.add_employee(employee).unwrap();
+        {
+            let mut state = backend.task_state.lock();
+            let mut session = crate::model::AgentSession::new(
+                state.sessions[0].project_id,
+                crate::model::ProviderKind::Codex,
+            );
+            session.id = employee_id;
+            state.push_session(session);
+            backend.task_store.save(&mut state).unwrap();
+        }
+        let report = Uuid::new_v4();
+        backend.boss.record_chat_event(Event {
+            id: report,
+            request_id: original.id,
+            parent_id: Some(original.id),
+            created_at: 1,
+            project_id: None,
+            task_id: Some(employee_id),
+            outcome_id: None,
+            content: EventContent::Answer { text: "The checks started.".into() },
+        }).unwrap();
+        let admitted = Prompt {
+            id: Uuid::new_v4(),
+            text: "Check the logs".into(),
+            reply_to: Some(report),
+            reply_appearance: Some(report),
+            ..original.clone()
+        };
+        assert_eq!(
+            backend.classify_chat_prompt(admitted.clone()).unwrap(),
+            Routing::Classified { request_id: original.id, intent: Intent::FollowUp },
+        );
+        let mut message = crate::model::Message::new(crate::model::MessageRole::User, admitted.text.clone());
+        message.id = admitted.id;
+        backend.publish_boss_chat_message(source, message).unwrap();
+        // Simulate an interruption after mirroring but before marking the
+        // direct reply as routed.
+        assert!(backend.stage_chat_delivery(
+            employee_id, &admitted, original.id, false, Vec::new(),
+        ).unwrap().is_some());
+
         let cancel = Prompt {
             id: Uuid::new_v4(),
             text: "cancel this request".into(),
@@ -2015,6 +2091,11 @@ mod tests {
             ..original.clone()
         };
         backend.submit_chat_prompt(cancel.clone(), None, Vec::new(), &EventSink::detached()).unwrap();
+        assert_eq!(
+            backend.submit_chat_prompt(admitted.clone(), None, Vec::new(), &EventSink::detached()).unwrap(),
+            Routing::Routed { request_id: original.id },
+        );
+        assert_eq!(backend.boss.chat_prompt_status(admitted.id), Some(RequestStatus::Cancelled));
         let state = backend.boss.document();
         let cancellation = state.chat_events.iter().find(|event| event.parent_id == Some(cancel.id)).unwrap();
         let reply = Prompt {
