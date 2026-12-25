@@ -35,6 +35,7 @@ func testCandidate(t *testing.T, host string) {
 	t.Helper()
 	root, projectDir := t.TempDir(), t.TempDir()
 	t.Setenv("GODDARD_DEV_DATA_DIR", root)
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("WAKU_RUNTIME_HOST_BIN", host)
 	t.Setenv("WAKU_STABLE_RUNTIME_ROOT", "")
 	var provider string
@@ -261,6 +262,30 @@ func TestCandidateChild(t *testing.T) {
 		return
 	}
 	if err := run(context.Background(), nil, os.Stdout, os.Stderr); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCandidateHonorsProviderIntegrationSettings(t *testing.T) {
+	home, data := t.TempDir(), t.TempDir()
+	settings := filepath.Join(home, ".goddard")
+	if err := os.Mkdir(settings, 0700); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(data, "settings.json")
+	if err := os.WriteFile(legacy, []byte(`{"integrations_enabled":true,"mcp_servers":[{"providers":["codex"]}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateProviderSettings(home, data, "codex"); err == nil {
+		t.Fatal("launch ignored integrations in the legacy settings")
+	}
+	if err := validateProviderSettings(home, data, "devin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(settings, "settings.json"), []byte(`{"integrations_enabled":false}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateProviderSettings(home, data, "codex"); err != nil {
 		t.Fatal(err)
 	}
 }

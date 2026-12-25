@@ -18,6 +18,7 @@ import (
 	"syscall"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
+	"github.com/goddard-ai/goddard/daemon-go/internal/integrations"
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/startup"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
@@ -156,6 +157,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		runtime.Start = &backend.StableStartConfig{
 			Manager: manager, Root: host.Root, Credential: host.Controller, Hello: hello,
 			Context: runtimeCtx, IngressBackend: runtime,
+			ValidateLaunch: func(provider string) error {
+				return validateProviderSettings(home, state.Owner.Root(), provider)
+			},
 			OnIngressExit: func(_, _ string, err error) {
 				if err != nil && runtimeCtx.Err() == nil {
 					fmt.Fprintf(stderr, "runtime ingress service: %v\n", err)
@@ -188,6 +192,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	defer stop()
 	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		return err
+	}
+	return nil
+}
+
+// Read the release settings first, following the Rust daemon's legacy
+// fallback. The candidate does not migrate settings or their credentials.
+func validateProviderSettings(home, dataDir, provider string) error {
+	for _, path := range []string{filepath.Join(home, ".goddard", "settings.json"), filepath.Join(dataDir, "settings.json")} {
+		raw, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read daemon settings: %w", err)
+		}
+		return integrations.ValidateStableRuntimeLaunch(raw, provider)
 	}
 	return nil
 }
