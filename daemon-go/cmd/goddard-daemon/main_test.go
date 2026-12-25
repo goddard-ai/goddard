@@ -329,10 +329,31 @@ func testCandidate(t *testing.T, host string) {
 		}
 
 		send("20000000-0000-4000-8000-000000000041", map[string]any{
-			"type": "prompt", "prompt": "abandon", "runtimeMode": "ask",
-			"turnId": "20000000-0000-4000-8000-000000000042", "messageId": "20000000-0000-4000-8000-000000000043",
+			"type": "promptWithConfiguration", "prompt": "abandon",
+			"configuration": map[string]any{"provider": "codex", "options": map[string]any{"mode": "ask", "model": "fixture-updated"}},
+			"turnId":        "20000000-0000-4000-8000-000000000042", "messageId": "20000000-0000-4000-8000-000000000043",
 		}, firstChat)
 		waitOutput(firstChat, "abandoned")
+		bossReceived, err := os.ReadFile(filepath.Join(bossWorkspace, "received.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var configuredTurns int
+		for _, line := range strings.Split(strings.TrimSpace(string(bossReceived)), "\n") {
+			var call struct {
+				Method string
+				Params struct{ Model string }
+			}
+			if err := json.Unmarshal([]byte(line), &call); err != nil {
+				t.Fatal(err)
+			}
+			if call.Method == "turn/start" && call.Params.Model == "fixture-updated" {
+				configuredTurns++
+			}
+		}
+		if configuredTurns != 1 {
+			t.Fatalf("provider received %d turns with the updated Boss chat model, want 1", configuredTurns)
+		}
 
 		summoned := send("20000000-0000-4000-8000-000000000032", map[string]any{
 			"type": "boss", "operation": map[string]any{
