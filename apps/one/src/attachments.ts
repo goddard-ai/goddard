@@ -15,10 +15,11 @@ function encodeBytes(bytes: Uint8Array): string {
   return btoa(binary)
 }
 
-export function largePastedText(text: string): Uint8Array | null {
+export function largePastedText(raw: string): { text: string; bytes: Uint8Array } | null {
+  const text = raw.replace(/\r\n?/g, '\n')
   if (text.length <= Math.floor(pastedTextFileBytes / 3)) return null
   const bytes = new TextEncoder().encode(text)
-  return bytes.length > pastedTextFileBytes ? bytes : null
+  return bytes.length > pastedTextFileBytes ? { text, bytes } : null
 }
 
 export async function readPastedText(client: WakuClient, attachment: MessageAttachment) {

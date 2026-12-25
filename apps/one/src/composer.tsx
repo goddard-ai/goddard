@@ -644,16 +644,18 @@ export function Composer({
             }
             const files = Array.from(event.clipboardData.files)
             const text = event.clipboardData.getData('text/plain')
-            if (files.length) {
-              if (!text) event.preventDefault()
+            if (files.length && (!text || event.clipboardData.types[0] === 'Files')) {
+              event.preventDefault()
               attachPasted((client, current) => importPastedFiles(client, files, current))
               return
             }
             if (!editable || !client?.connected || picking) return
-            const bytes = largePastedText(text)
-            if (bytes) {
+            const large = largePastedText(text)
+            if (large) {
               event.preventDefault()
-              attachPasted(async (client, current) => [await importPastedText(client, text, bytes, current)])
+              attachPasted(async (client, current) => [
+                await importPastedText(client, large.text, large.bytes, current),
+              ])
             }
           }}
           onKeyDown={(event) => {

@@ -335,10 +335,10 @@ try {
   if (saved.type !== 'taskStateSaved' || !saved.sessions.some((entry) => entry.id === task.id))
     throw new Error('The bundled daemon did not save the test task.')
   const pasted = '🧪'.repeat(16_385) + '\n'
-  const bytes = largePastedText(pasted)
-  if (!bytes || largePastedText('a'.repeat(65_536)))
+  const large = largePastedText('🧪'.repeat(16_385) + '\r\n')
+  if (!large || largePastedText('a'.repeat(65_535) + '\r\n'))
     throw new Error('Pasted text did not use the expected UTF-8 size boundary.')
-  const attachment = await importPastedText(first, pasted, bytes, () => first.connected)
+  const attachment = await importPastedText(first, large.text, large.bytes, () => first.connected)
   await saveTaskDraft(first, task, { text: 'Smoke test draft', attachments: [attachment] })
   const queue = createFollowUpStore(() => {}, async () => {}, async () => {})
   queue.setClient(first)
