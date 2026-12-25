@@ -163,11 +163,13 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 			exclusiveLock = true
 		}
 	}
-	preflight := ensureFixtureNoBoss
+	migrationSource := os.DirFS(*migrationDir)
+	var db *sql.DB
 	if bossOwner != nil {
-		preflight = nil
+		db, err = bossOwner.OpenApplicationDatabase(ctx, migrationSource)
+	} else {
+		db, err = storage.OpenApplicationDatabase(ctx, root, migrationSource, ensureFixtureNoBoss)
 	}
-	db, err := storage.OpenApplicationDatabase(ctx, root, os.DirFS(*migrationDir), bossOwner != nil, preflight)
 	if err != nil {
 		return err
 	}
