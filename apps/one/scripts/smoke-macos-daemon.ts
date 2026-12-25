@@ -19,9 +19,10 @@ import { TerminalSession } from '../src/terminal-session'
 
 if (process.platform !== 'darwin') throw new Error('The bundle smoke test requires macOS.')
 const data = await mkdtemp(join(tmpdir(), 'goddard-one-smoke-'))
-const executable = fileURLToPath(
-  new URL('../.one/native/macos/Goddard.app/Contents/MacOS/One', import.meta.url),
+const bundle = process.argv[2] ?? fileURLToPath(
+  new URL('../.one/native/macos/Goddard.app', import.meta.url),
 )
+const executable = join(bundle, 'Contents/MacOS/One')
 const token = crypto.randomUUID()
 const fixtureEnvironment = {
   PATH: '/usr/bin:/bin', HOME: data, SHELL: '/bin/sh', GIT_CONFIG_NOSYSTEM: '1',

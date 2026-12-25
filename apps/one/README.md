@@ -47,6 +47,12 @@ a daemon restart. It also checks staged-only commits in a disposable
 worktree, checkpoint rewind of a fixture turn, and terminal reconnect.
 The check runs without opening the app or starting a provider session.
 
+To obtain a CI preview, run the **One desktop** workflow manually and
+download its macOS artifact. The workflow verifies and smoke tests the app
+after unpacking the zip. The preview is ad hoc signed. When starting it for
+manual testing, set `GODDARD_DEV_DATA_DIR` to an isolated directory and
+clear inherited external-daemon settings.
+
 To build the bundle with a release-profile daemon, run:
 
 ```sh
