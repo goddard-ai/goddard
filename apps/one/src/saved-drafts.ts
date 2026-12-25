@@ -288,7 +288,14 @@ export function undoSavedDraft(
 ) {
   const stack = histories.get(store)
   if (!stack) return
-  const index = stack.findLastIndex((item) => item.key === key)
+  const slot = store.drafts[target.id]
+  let index = stack.findLastIndex((item) => item.key === key)
+  // Typing owns in-field undo. Outside the field, an edited recall no longer
+  // owns the slot and must not hide older parked-draft recovery.
+  while (!inField && stack[index]?.kind === 'prompt' && stack[index]?.version !== slot?.version) {
+    stack.splice(index, 1)
+    index = stack.findLastIndex((item) => item.key === key)
+  }
   const entry = stack[index]
   if (!entry) return
   // Replacing a slot increments its version even when returning to the exact
@@ -298,7 +305,6 @@ export function undoSavedDraft(
     if (prior && prior.version === entry.previousVersion)
       prior.version = store.drafts[target.id]!.version
   }
-  const slot = store.drafts[target.id]
   if (inField && slot?.version !== entry.version) return
   check(store, target)
   if (entry.kind === 'prompt') {

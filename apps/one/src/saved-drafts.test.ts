@@ -325,3 +325,16 @@ test('restoring a recent prompt keeps its files and can undo to the previous dra
   expect(undoSavedDraft(storage, key, store, target, false)).toBeUndefined()
   expect(store.drafts.task!.draft.text).toBe('edited afterward')
 })
+
+test('an edited recall does not block workspace undo of an older parked draft', async () => {
+  const { storage, store } = await fixture()
+  await parkDraft(storage, key, store, target)
+  const parked = readSaved(storage, key)[0]!
+  await useDraft(storage, key, store, target, parked.id)
+  await restoreRecentPrompt(store, key, target, { text: 'recent' })
+  store.edit(target, 'new typing')
+  expect(undoSavedDraft(storage, key, store, target, true)).toBeUndefined()
+  expect(await undoSavedDraft(storage, key, store, target, false)?.done).toBe(true)
+  expect(readSaved(storage, key)).toEqual([parked])
+  expect(store.drafts.task!.draft.text).toBe('new typing')
+})
