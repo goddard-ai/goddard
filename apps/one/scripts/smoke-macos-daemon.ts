@@ -6,10 +6,12 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadComposerDrafts, WakuClient, type AgentSession, type Project } from '@waku/client'
 import { saveTaskDraft } from '../src/composer-drafts'
+import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
 import { loadCommitReview, runCommitAction } from '../src/git-dialog-actions'
 import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
 import { newTask, prepareNewTask } from '../src/new-task'
+import { createRemoteDaemons } from '../src/remote-daemons'
 import { inspectMessageRewind } from '../src/rewind-preflight'
 import { TerminalSession } from '../src/terminal-session'
 
@@ -203,6 +205,40 @@ async function checkRewind(client: WakuClient, task: AgentSession, cwd: string) 
   ) throw new Error('The rewind did not restore both the workspace and conversation.')
 }
 
+async function checkDirectRemote(address: string, task: AgentSession) {
+  const remotes = createRemoteDaemons()
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  const hostId = crypto.randomUUID()
+  try {
+    remotes.setHosts([{ id: hostId, name: 'Smoke remote', transport: { kind: 'direct', address, token } }])
+    await remotes.connect(hostId)
+    const identity = remotes.identityFor(hostId)
+    const remote = remotes.clientFor(hostId)
+    if (!identity || !remote?.taskViewsAvailable || !remote.transcriptWindowsAvailable)
+      throw new Error('The direct remote daemon did not negotiate the expected desktop capabilities.')
+    const target = { hostId, identity, projectId: task.project_id, sessionId: task.id }
+    if (!await catalogs.selection.select(target))
+      throw new Error('One could not select the fixture through its remote catalog.')
+    const transcript = catalogs.selection.transcript
+    const deadline = Date.now() + 5000
+    while (transcript.loading && Date.now() < deadline) await Bun.sleep(25)
+    const saved = transcript.data
+    if (
+      saved?.kind !== 'window' || saved.window.sessionId !== task.id ||
+      !saved.window.entries.some((entry) =>
+        entry.data.kind === 'message' && entry.data.message.id === task.messages[0]?.id,
+      )
+    ) throw new Error('One did not load the fixture transcript through its remote connection.')
+    remotes.setHosts([])
+    if (catalogs.selection.state.sessionId !== null)
+      throw new Error('One kept a task selected after removing its remote host.')
+    await rejects(catalogs.connectRemoteTask(target), /remote host has changed/)
+  } finally {
+    catalogs.dispose()
+    await remotes.stop()
+  }
+}
+
 async function checkTerminal(client: WakuClient) {
   const id = crypto.randomUUID()
   const decoder = new TextDecoder()
@@ -305,6 +341,7 @@ try {
     ) ||
     drafts.sessions?.[task.id]?.text !== 'Smoke test draft'
   ) throw new Error('The bundled daemon did not restore the project, task, transcript, and draft.')
+  await checkDirectRemote((await restarted.start()).address, task)
   await checkWorktreeCommit(second, repository)
   await checkRewind(second, task, repository)
   await checkTerminal(second)
@@ -320,7 +357,7 @@ try {
   ) throw new Error('The rewind did not survive daemon restart.')
   third.disconnect()
   await afterRewind.stop()
-  console.log('Bundled daemon passed restart, worktree commit, rewind, and terminal checks.')
+  console.log('Bundled daemon passed restart, direct remote, worktree commit, rewind, and terminal checks.')
 } finally {
   client?.disconnect()
   if (child && child.exitCode === null && child.signalCode === null) {
