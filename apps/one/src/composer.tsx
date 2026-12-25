@@ -524,6 +524,15 @@ export function Composer({
       })
       .finally(() => { if (mounted.current) setPicking(false) })
   }
+  function removeAttachment(index: number, attachment: MessageAttachment) {
+    const current = store.drafts[draftTarget.id]?.draft.attachments ?? []
+    const target = current[index]
+    if (!editable || target?.path !== attachment.path || target.blob_reference !== attachment.blob_reference)
+      return
+    store.setAttachments(draftTarget, current.filter((_, i) => i !== index))
+    void store.save(draftTarget).catch(() => {})
+    input.current?.focus()
+  }
   return (
     <div className={styles.root}>
       {disclosure && (
@@ -611,6 +620,13 @@ export function Composer({
                       <Tooltip.Trigger
                         render={openPastedText && attachment.blob_reference ? undefined : <span tabIndex={0} />}
                         className={styles.pastedTextLabel}
+                        onKeyDown={(event) => {
+                          if (event.nativeEvent.isComposing || !editable ||
+                            (event.key !== 'Backspace' && event.key !== 'Delete')) return
+                          event.preventDefault()
+                          event.stopPropagation()
+                          removeAttachment(index, attachment as MessageAttachment)
+                        }}
                         onClick={(event) => {
                           if (!openPastedText || !attachment.blob_reference) return
                           const button = event.currentTarget
@@ -632,14 +648,7 @@ export function Composer({
                   type="button"
                   aria-label={`Remove ${attachment.name}`}
                   disabled={!editable}
-                  onClick={() => {
-                    const current = store.drafts[draftTarget.id]?.draft.attachments ?? []
-                    store.setAttachments(
-                      draftTarget,
-                      current.filter((_, i) => i !== index),
-                    )
-                    void store.save(draftTarget).catch(() => {})
-                  }}
+                  onClick={() => removeAttachment(index, attachment as MessageAttachment)}
                 >
                   <svg
                     width="12"
