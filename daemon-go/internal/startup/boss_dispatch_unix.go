@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
@@ -33,6 +34,21 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	gate, err := boss.NewPromptAuthorityGate(owner)
 	if err != nil {
 		return nil, err
+	}
+	lease, err := gate.TryObserve()
+	if err != nil {
+		return nil, err
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		lease.Close()
+		return nil, err
+	}
+	err = lease.ImportLegacyRoster(ctx, conn, filepath.Join(owner.Root(), "boss"))
+	err = errors.Join(err, conn.Close())
+	lease.Close()
+	if err != nil {
+		return nil, fmt.Errorf("import Boss roster: %w", err)
 	}
 	broker := cfg.Broker
 	type ticketOptions struct {
