@@ -218,14 +218,14 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 					return nil, nil, errors.New("archived Boss chat requires reconciliation")
 				}
 				if projectID != roster.Identity.ID || (workspace.Kind != "" && workspace.Kind != "local") {
-					return repairBossChat(ctx, owner, runtime, gate, id, roster.Identity.ID)
+					return repairBossChat(ctx, db, owner, runtime, gate, id, roster.Identity.ID)
 				}
 				for _, project := range projects {
 					if project.ID == projectID {
 						return entry.Projection, project, nil
 					}
 				}
-				return nil, nil, errors.New("Boss chat project is unavailable")
+				return repairBossChat(ctx, db, owner, runtime, gate, id, roster.Identity.ID)
 			}
 			return createBossChat(ctx, db, owner, runtime, gate, provider, model, mode, roster.SessionID)
 		},

@@ -99,17 +99,8 @@ func createBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirector
 			}
 			defer conn.Close()
 			err = lease.CreateChat(ctx, conn, projectID, task, missingChat, initial, func(ctx context.Context, conn *sql.Conn) error {
-				_, err := conn.ExecContext(ctx, `INSERT OR IGNORE INTO projects(id,name,path,position,created_at)
-					SELECT ?,?,?,COALESCE(MAX(position)+1,0),? FROM projects`, project.ID, project.Name, project.Path, project.CreatedAt)
-				if err != nil {
+				if err := ensureBossProject(ctx, conn, project); err != nil {
 					return err
-				}
-				var existingPath string
-				if err := conn.QueryRowContext(ctx, `SELECT path FROM projects WHERE id=? AND friend_peer_id IS NULL`, projectID).Scan(&existingPath); err != nil {
-					return err
-				}
-				if existingPath != path {
-					return errors.New("Boss project workspace requires reconciliation")
 				}
 				return shell.Write(ctx, conn)
 			})
@@ -131,7 +122,7 @@ func createBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirector
 	return session, project, nil
 }
 
-func repairBossChat(ctx context.Context, owner *storage.DataDirectoryOwner, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, task, projectID string) (any, any, error) {
+func repairBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirectoryOwner, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, task, projectID string) (any, any, error) {
 	var project storage.Project
 	err := runtime.WithTaskStateSave(func(active map[string]string, commit func([]string, func() error) error) error {
 		if _, exists := active[task]; exists {
@@ -149,14 +140,18 @@ func repairBossChat(ctx context.Context, owner *storage.DataDirectoryOwner, runt
 				break
 			}
 		}
-		if project.ID == "" || project.Path != filepath.Join(owner.Root(), "boss", "workspace") || project.FriendPeerID != nil {
+		workspace := filepath.Join(owner.Root(), "boss", "workspace")
+		if project.ID == "" {
+			project = storage.Project{ID: projectID, Name: "Boss", Path: workspace, CreatedAt: uint64(time.Now().Unix())}
+		}
+		if project.Path != workspace || project.FriendPeerID != nil {
 			return errors.New("Boss project workspace requires reconciliation")
 		}
 		if err := os.MkdirAll(project.Path, 0700); err != nil {
 			return err
 		}
 		return commit(nil, func() error {
-			return runtime.Sessions.RepairBossChatWorkspace(ctx, task, projectID, func(ctx context.Context, conn *sql.Conn) error {
+			err := runtime.Sessions.RepairBossChatWorkspace(ctx, task, projectID, func(ctx context.Context, conn *sql.Conn) error {
 				if err := owner.ValidateBossConnection(ctx, conn); err != nil {
 					return err
 				}
@@ -178,8 +173,22 @@ func repairBossChat(ctx context.Context, owner *storage.DataDirectoryOwner, runt
 				if link != nil {
 					return errors.New("Boss chat still owns a runtime")
 				}
-				return nil
+				return ensureBossProject(ctx, conn, project)
 			})
+			if err != nil {
+				return err
+			}
+			conn, err := db.Conn(ctx)
+			if err != nil {
+				return err
+			}
+			defer conn.Close()
+			projects, err := storage.LoadProjects(ctx, conn)
+			if err != nil {
+				return err
+			}
+			runtime.Sessions.ReplaceProjects(projects)
+			return nil
 		})
 	})
 	if err != nil {
@@ -191,4 +200,20 @@ func repairBossChat(ctx context.Context, owner *storage.DataDirectoryOwner, runt
 	}
 	runtime.Hub.BroadcastTaskStateChanged(nil)
 	return storage.ProjectLiveSession(session).Projection, project, nil
+}
+
+func ensureBossProject(ctx context.Context, conn *sql.Conn, project storage.Project) error {
+	_, err := conn.ExecContext(ctx, `INSERT OR IGNORE INTO projects(id,name,path,position,created_at)
+		SELECT ?,?,?,COALESCE(MAX(position)+1,0),? FROM projects`, project.ID, project.Name, project.Path, project.CreatedAt)
+	if err != nil {
+		return err
+	}
+	var existingPath string
+	if err := conn.QueryRowContext(ctx, `SELECT path FROM projects WHERE id=? AND friend_peer_id IS NULL`, project.ID).Scan(&existingPath); err != nil {
+		return err
+	}
+	if existingPath != project.Path {
+		return errors.New("Boss project workspace requires reconciliation")
+	}
+	return nil
 }

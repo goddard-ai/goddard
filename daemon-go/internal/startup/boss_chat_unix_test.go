@@ -91,12 +91,24 @@ func TestCreateBossChatReplacesMissingTask(t *testing.T) {
 	if err := state.Live.ApplySessionUpdates(ctx, []storage.LiveSessionChange{{Expected: current, Candidate: candidate, Columns: columns}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := repairBossChat(ctx, state.Owner, runtime, gate, saved.SessionID, saved.Identity.ID); err != nil {
+	if _, err := state.DB.ExecContext(ctx, `DELETE FROM projects WHERE id=?`, saved.Identity.ID); err != nil {
+		t.Fatal(err)
+	}
+	state.Live.ReplaceProjects([]storage.Project{{ID: drift}})
+	if _, _, err := repairBossChat(ctx, state.DB, state.Owner, runtime, gate, saved.SessionID, saved.Identity.ID); err != nil {
 		t.Fatal(err)
 	}
 	reloaded, err := storage.LoadLiveSessions(ctx, state.DB)
 	if err != nil {
 		t.Fatal(err)
+	}
+	projects, _ := reloaded.CatalogSnapshot()
+	foundProject := false
+	for _, project := range projects {
+		foundProject = foundProject || (project.ID == saved.Identity.ID && project.Name == "Boss")
+	}
+	if !foundProject {
+		t.Fatal("Boss project was not recreated")
 	}
 	repaired, err := reloaded.Hydrate(ctx, saved.SessionID)
 	if err != nil || string(repaired["project_id"]) != `"`+saved.Identity.ID+`"` || string(repaired["workspace"]) == workspace {
