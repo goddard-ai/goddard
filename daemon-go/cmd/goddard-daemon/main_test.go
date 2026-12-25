@@ -278,6 +278,13 @@ func testCandidate(t *testing.T, host string) {
 		}
 		waitOutput(task, "waiting")
 		shutdown()
+		const supervisor = "20000000-0000-4000-8000-000000000030"
+		if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,name,path,position,created_at) VALUES(?,?,?,?,?)`, supervisor, "Boss", root, 0, 1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at,boss_managed) VALUES(?,?,?,?,?,?,?,1)`, supervisor, supervisor, "Boss", "codex", "idle", 1, 1); err != nil {
+			t.Fatal(err)
+		}
 		ws, shutdown = connect()
 		runtime = "20000000-0000-4000-8000-000000000022"
 		send("20000000-0000-4000-8000-000000000023", startCommand)
@@ -294,6 +301,22 @@ func testCandidate(t *testing.T, host string) {
 		starts, err := os.ReadFile(filepath.Join(projectDir, "provider-starts.txt"))
 		if err != nil || len(strings.Fields(string(starts))) != 1 {
 			t.Fatalf("provider relaunched across restart: starts=%q, err=%v", starts, err)
+		}
+		opened := send("20000000-0000-4000-8000-000000000034", map[string]any{
+			"type": "boss", "operation": map[string]any{
+				"type": "open", "provider": "codex", "model": "fixture", "mode": "ask",
+			},
+		})
+		var openedReply struct {
+			Result struct {
+				Type    string
+				Session struct{ ID string }
+				Project struct{ ID string }
+			}
+		}
+		if err := json.Unmarshal(opened, &openedReply); err != nil || openedReply.Result.Type != "session" ||
+			openedReply.Result.Session.ID != supervisor || openedReply.Result.Project.ID != supervisor {
+			t.Fatalf("Boss open did not return the existing chat: %s, %v", opened, err)
 		}
 		summoned := send("20000000-0000-4000-8000-000000000032", map[string]any{
 			"type": "boss", "operation": map[string]any{

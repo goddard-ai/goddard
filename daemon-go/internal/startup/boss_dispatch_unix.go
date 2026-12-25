@@ -161,6 +161,50 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	runtime.Fallback = &backend.BossViewBackend{
 		Enabled:  func(context.Context) bool { return true },
 		Activate: func(context.Context) error { wake(); return nil },
+		Open: func(ctx context.Context) (any, any, error) {
+			raw, err := readState(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			var roster struct {
+				SessionID string
+				Identity  struct{ ID string }
+			}
+			if len(raw) == 0 || json.Unmarshal(raw, &roster) != nil || roster.SessionID == "" {
+				return nil, nil, errors.New("Boss chat has not been initialized")
+			}
+			projects, sessions := runtime.Sessions.CatalogSnapshot()
+			for _, entry := range sessions {
+				var id, projectID string
+				if err := json.Unmarshal(entry.Projection["id"], &id); err != nil {
+					return nil, nil, err
+				}
+				if id != roster.SessionID {
+					continue
+				}
+				var workspace struct{ Kind string }
+				if raw := entry.Projection["workspace"]; len(raw) != 0 {
+					if err := json.Unmarshal(raw, &workspace); err != nil {
+						return nil, nil, err
+					}
+				}
+				if err := json.Unmarshal(entry.Projection["project_id"], &projectID); err != nil {
+					return nil, nil, err
+				}
+				archived := entry.Projection["archived_at"]
+				if projectID != roster.Identity.ID || (len(archived) != 0 && string(archived) != "null") ||
+					(workspace.Kind != "" && workspace.Kind != "local") {
+					return nil, nil, errors.New("Boss chat requires workspace reconciliation")
+				}
+				for _, project := range projects {
+					if project.ID == projectID {
+						return entry.Projection, project, nil
+					}
+				}
+				break
+			}
+			return nil, nil, errors.New("Boss chat is unavailable")
+		},
 		Snapshot: readState,
 		Fallback: control,
 	}

@@ -16,6 +16,7 @@ type BossViewBackend struct {
 	Enabled  func(context.Context) bool
 	Activate func(context.Context) error
 	Snapshot func(context.Context) (json.RawMessage, error)
+	Open     func(context.Context) (any, any, error)
 	// FenceCaller checks the scoped runtime against retired Boss generations.
 	FenceCaller func(context.Context, string) error
 	Fallback    transport.RequestBackend
@@ -43,6 +44,38 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 	}
 	if err = json.Unmarshal(operation["type"], &kind); err != nil {
 		return nil, err
+	}
+	if kind == "open" && b.Open != nil {
+		if agent != "" {
+			return nil, errors.New("only the human can open the boss")
+		}
+		if b.Enabled == nil || !b.Enabled(ctx) {
+			return nil, errors.New("Boss is disabled by the experiment setting")
+		}
+		fields, err := bossOperationFields(fields["operation"], "type", "provider", "model", "mode")
+		if err != nil {
+			return nil, err
+		}
+		var provider, mode string
+		var model *string
+		if json.Unmarshal(fields["provider"], &provider) != nil || provider == "" ||
+			json.Unmarshal(fields["mode"], &mode) != nil || mode == "" ||
+			(fields["model"] != nil && json.Unmarshal(fields["model"], &model) != nil) {
+			return nil, errors.New("invalid Boss open options")
+		}
+		if b.Activate == nil {
+			return nil, errors.New("Boss service is unavailable")
+		}
+		if err := b.Activate(ctx); err != nil {
+			return nil, err
+		}
+		session, project, err := b.Open(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{
+			"type": "boss", "result": map[string]any{"type": "session", "session": session, "project": project},
+		}})
 	}
 	if kind != "view" || (agent != "" && b.FenceCaller == nil) {
 		return b.forward(ctx, request, agent)
