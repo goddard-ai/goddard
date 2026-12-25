@@ -263,8 +263,11 @@ pub(super) fn deliver_agent_prompt(
     if !refresh_outcome_reminder(session_id, &mut entry, sink, task_state, task_store, boss)? {
         return Ok(true);
     }
+    // Boss Chat records its input before the provider call. Steer echoes
+    // arrive after the call and cannot serve as that durable receipt.
     if !automation_prompt
         && !automatic_counsel
+        && _chat_dispatch.is_none()
         && driver.supports_steer()
         && (agent.has_parked_turn(session_id)
             || (employee_report_interrupts(&entry) && agent.has_open_turn(session_id)))
@@ -758,10 +761,17 @@ pub(super) fn mirror_agent_queued_message(
     {
         return Ok(());
     }
+    let previous_update = session.updated_at;
     session.queued_messages.push(entry);
     session.updated_at = crate::model::unix_time();
     state.mark_session_dirty(session_id);
-    task_store.save(&mut state)?;
+    if let Err(error) = task_store.save(&mut state) {
+        if let Some(session) = state.session_mut(session_id) {
+            session.queued_messages.pop();
+            session.updated_at = previous_update;
+        }
+        return Err(error.into());
+    }
     Ok(())
 }
 

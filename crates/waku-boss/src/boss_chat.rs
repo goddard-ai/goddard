@@ -180,7 +180,29 @@ impl BossService {
         session: Uuid,
         host: Option<&mut dyn crate::SessionCommit>,
     ) -> anyhow::Result<()> {
+        self.bind_chat_coordinator_with_turn(request_id, session, None, host)
+    }
+
+    /// Commit the first dispatch intent with the coordinator's task shell.
+    pub fn bind_chat_coordinator_with_turn(
+        &self,
+        request_id: Uuid,
+        session: Uuid,
+        prompt_id: Option<Uuid>,
+        host: Option<&mut dyn crate::SessionCommit>,
+    ) -> anyhow::Result<()> {
         let change = |state: &mut BossState| {
+            if let Some(id) = prompt_id {
+                ensure!(
+                    state.chat_prompts.iter().any(|prompt| {
+                        prompt.id == id
+                            && matches!(prompt.routing,
+                                Routing::Classified { request_id: target, intent }
+                                if target == request_id && !matches!(intent, Intent::Status | Intent::Cancel))
+                    }),
+                    "Boss Chat dispatch has no matching classified prompt"
+                );
+            }
             let request = state
                 .chat_requests
                 .iter_mut()
@@ -204,6 +226,9 @@ impl BossService {
             request.status = RequestStatus::Active;
             request.coordinator_session = Some(session);
             request.boss_sessions.push(session);
+            if let Some(id) = prompt_id {
+                request.coordinator_turns.insert(id, None);
+            }
             Ok(())
         };
         if let Some(host) = host {
@@ -282,6 +307,44 @@ impl BossService {
             Ok(())
         })?;
         Ok(accepted)
+    }
+
+    /// A direct reply has a durable transport receipt, or an interruption
+    /// outcome that requires the human to check before sending again.
+    pub fn finish_chat_direct_intake(
+        &self,
+        prompt_id: Uuid,
+        employee: Uuid,
+        interrupted: bool,
+    ) -> anyhow::Result<Routing> {
+        let mut routing = Routing::Pending;
+        self.update(|state| {
+            let prompt = state.chat_prompts.iter_mut().find(|prompt| prompt.id == prompt_id)
+                .context("unknown Boss Chat prompt")?;
+            let Routing::Classified { request_id, intent: Intent::FollowUp | Intent::Decision } = prompt.routing else {
+                routing = prompt.routing.clone();
+                return Ok(());
+            };
+            routing = Routing::Routed { request_id };
+            prompt.routing = routing.clone();
+            if !interrupted {
+                return Ok(());
+            }
+            let event = Event {
+                id: Uuid::new_v4(),
+                request_id,
+                parent_id: Some(prompt_id),
+                task_id: Some(employee),
+                project_id: prompt.project_id,
+                outcome_id: None,
+                created_at: waku_protocol::model::unix_time_millis(),
+                content: EventContent::Outcome {
+                    text: "The daemon restarted before this Boss Chat reply confirmed delivery. Check the employee’s work before sending it again.".into(),
+                },
+            };
+            insert_event(state, event, None)
+        })?;
+        Ok(routing)
     }
 
     pub fn record_chat_control(
@@ -620,7 +683,16 @@ impl BossService {
                             ticket.assistant_prompt == Some(prompt_id)
                         })
                 });
-            if let Some(text) = text.filter(|_| !success || !delegated) {
+            let text = if success {
+                text.filter(|_| !delegated)
+            } else {
+                let failure = "The Boss coordinator could not finish this turn.";
+                Some(match text.filter(|text| !text.trim().is_empty()) {
+                    Some(partial) => format!("{failure}\n\nPartial response:\n{partial}"),
+                    None => failure.into(),
+                })
+            };
+            if let Some(text) = text {
                 let event = Event {
                     id: turn_id,
                     request_id,
@@ -1297,7 +1369,7 @@ mod tests {
         assert!(saved.chat_requests[0].delegated_prompts.contains(&request));
         assert!(saved.chat_events.iter().any(|event| {
             event.parent_id == Some(follow_up)
-                && matches!(&event.content, EventContent::Outcome { text } if text == "Could not finish")
+                && matches!(&event.content, EventContent::Outcome { text } if text == "The Boss coordinator could not finish this turn.\n\nPartial response:\nCould not finish")
         }));
         drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
