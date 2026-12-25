@@ -3,6 +3,7 @@ import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
+import { previewLinkScheme } from '../src/desktop-deep-link'
 import { daemonBuildProfile } from './daemon-build-profile'
 import { writeSshResource } from './ssh-resource'
 import { bundleExecutables, bundleSandboxRunner } from './bundle-executables'
@@ -55,6 +56,12 @@ run(
   appDirectory,
 )
 const bundle = join(appDirectory, '.one/native/macos/Goddard.app')
+// Desktop links are commands for the workspace, so keep them out of One's route table.
+run('/usr/bin/plutil', [
+  '-insert', 'CFBundleURLTypes', '-json',
+  JSON.stringify([{ CFBundleURLName: 'Goddard Preview', CFBundleURLSchemes: [previewLinkScheme] }]),
+  join(bundle, 'Contents/Info.plist'),
+])
 // A relocated debug daemon would otherwise default to the checkout path
 // embedded at compile time. Give the app the profile before signing.
 writeFileSync(join(bundle, 'Contents/Resources/goddard-daemon-profile'), profile.directory)

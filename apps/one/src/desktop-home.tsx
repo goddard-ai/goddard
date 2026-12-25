@@ -1,3 +1,6 @@
+import { composerDraftTarget } from './composer-drafts'
+import { useAppEvent } from 'one/desktop'
+import { appendDeepLinkPrompt, desktopDeepLink } from './desktop-deep-link'
 import type { ComposerDraft, CustomCommand } from '@waku/client'
 import { routeSaveShortcut } from './palette-save'
 import { syncProjects } from './palette-sync'
@@ -2120,7 +2123,7 @@ function DesktopWorkspace() {
     error: 'Connection failed',
   }[phase]
 
-  function startDraft(projectId: string, focus = false, prompt?: string, fixBranch?: string | null) {
+  function startDraft(projectId: string, focus = false, prompt?: string, fixBranch?: string | null, linkedPrompt?: string) {
     const existing = Object.values(localCatalog.current.draftTasks).find(
       (draft) => draft.project_id === projectId,
     )
@@ -2142,6 +2145,12 @@ function DesktopWorkspace() {
     if (prompt) {
       if (fixBranch !== undefined) seedGithubFixDraft(drafts$, draft, prompt)
       else seedGithubTaskDraft(drafts$, draft, prompt)
+    }
+    if (linkedPrompt) {
+      const target = composerDraftTarget(draft, projectId)
+      const existing = drafts$.drafts[target.id]?.draft.text ?? ''
+      drafts$.edit(target, appendDeepLinkPrompt(existing, linkedPrompt))
+      void drafts$.save(target).catch(() => {})
     }
     if (sidebarGrouping === 'project')
       setGroupCollapsed(
@@ -2179,7 +2188,7 @@ function DesktopWorkspace() {
       setComposerFocus((current) => ({ taskId: draft.id, sequence: (current?.sequence ?? 0) + 1 }))
   }
 
-  async function startProjectless(focus = false) {
+  async function startProjectless(focus = false, linkedPrompt?: string) {
     if (!connectedClient || projectlessPending) return
     const version = ++navigationVersion.current
     setProjectlessPending(true)
@@ -2191,7 +2200,7 @@ function DesktopWorkspace() {
           ? { ...current, projects: [...current.projects, project] }
           : current,
       )
-      if (navigationVersion.current === version) startDraft(project.id, focus)
+      if (navigationVersion.current === version) startDraft(project.id, focus, undefined, undefined, linkedPrompt)
       refreshWorkspace.current?.()
     } catch (cause) {
       setWorkspaceError(cause instanceof Error ? cause.message : 'Could not create a workspace.')
@@ -2483,12 +2492,44 @@ function DesktopWorkspace() {
     remoteFinderClient,
   ])
 
-  function newTaskFromSelection() {
+  function newTaskFromSelection(linkedPrompt?: string) {
     const project =
       focusedProject ?? projects.find((item) => item.id === selectedTask?.project_id)
     if (project && !isProjectlessPath(project.path, taskState?.projectlessRoot))
-      startDraft(project.id, true)
-    else void startProjectless(true)
+      startDraft(project.id, true, undefined, undefined, linkedPrompt)
+    else void startProjectless(true, linkedPrompt)
+  }
+
+  const [pendingDesktopLink, setPendingDesktopLink] = useState<ReturnType<typeof desktopDeepLink>>(null)
+  const draftLoadStatus = useSnapshot(drafts$).status
+  useAppEvent('openURL', (target) => {
+    const link = target && desktopDeepLink(target)
+    if (link) setPendingDesktopLink(link)
+  })
+  useEffect(() => {
+    if (!pendingDesktopLink || !taskState || !connectedClient) return
+    if (pendingDesktopLink.kind === 'new-task') {
+      if (projectlessPending || (pendingDesktopLink.prompt &&
+          draftLoadStatus !== 'ready' && draftLoadStatus !== 'disabled')) return
+      setPendingDesktopLink(null)
+      newTaskFromSelection(pendingDesktopLink.prompt)
+      return
+    }
+    setPendingDesktopLink(null)
+    openLocalTranscriptTaskLink(pendingDesktopLink)
+  }, [pendingDesktopLink, taskState, connectedClient, draftLoadStatus, projectlessPending])
+
+  function openLocalTranscriptTaskLink({ taskId, messageId }: {
+    taskId?: string
+    messageId?: string
+  }) {
+    if (!taskId || !taskState?.sessions.some((task) => task.id === taskId)) {
+      setWorkspaceError('This task link points to an unknown task.')
+      return
+    }
+    navigationVersion.current++
+    setSearchLanding(messageId ? { taskId, messageId, key: crypto.randomUUID() } : null)
+    setSelectedTaskId(taskId)
   }
 
   const paletteAttention = commandPaletteOpen
@@ -4670,14 +4711,7 @@ function DesktopWorkspace() {
                 void One.Linking.open(target).catch(console.error)
                 return
               }
-              const { taskId, messageId } = link
-              if (!taskId || !taskState?.sessions.some((task) => task.id === taskId)) {
-                setWorkspaceError('This task link points to an unknown task.')
-                return
-              }
-              navigationVersion.current++
-              setSearchLanding(messageId ? { taskId, messageId, key: crypto.randomUUID() } : null)
-              setSelectedTaskId(taskId)
+              openLocalTranscriptTaskLink(link)
             }}
             onRunCodeBlock={daemonConfig.kind === 'unconfigured' && gitCwd && !selectedTask.boss_managed
               ? (command) => {

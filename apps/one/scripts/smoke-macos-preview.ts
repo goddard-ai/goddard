@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { previewLinkScheme } from '../src/desktop-deep-link'
 
 const output = process.argv[2]
 if (process.platform !== 'darwin' || !output)
@@ -64,8 +65,16 @@ try {
   await run('/usr/bin/ditto', '-x', '-k', archive, unpacked)
   if (await readFile(join(app, 'Contents/Resources/goddard-daemon-profile'), 'utf8') !== 'debug')
     throw new Error('Expected a debug daemon in the preview.')
+  const plist = join(app, 'Contents/Info.plist')
+  const schemes = Bun.spawnSync([
+    '/usr/bin/plutil', '-extract', 'CFBundleURLTypes', 'json', '-o', '-', plist,
+  ])
+  const urlTypes = schemes.exitCode === 0 ? JSON.parse(schemes.stdout.toString()) : []
+  const registeredSchemes = urlTypes.flatMap((entry: { CFBundleURLSchemes: string[] }) => entry.CFBundleURLSchemes)
+  if (registeredSchemes.length !== 1 || registeredSchemes[0] !== previewLinkScheme)
+    throw new Error('The preview must register only its dedicated URL scheme.')
   const bundleId = Bun.spawnSync([
-    '/usr/libexec/PlistBuddy', '-c', 'Print CFBundleIdentifier', join(app, 'Contents/Info.plist'),
+    '/usr/libexec/PlistBuddy', '-c', 'Print CFBundleIdentifier', plist,
   ])
   const identity = bundleId.stdout.toString().trim()
   if (bundleId.exitCode !== 0 || !identity || ['org.goddardai.app', 'org.goddardai.app.debug'].includes(identity))
