@@ -181,6 +181,30 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 	if kind == "setTaskView" {
 		return b.handleTaskView(ctx, request, agent)
 	}
+	if kind == "closeSession" {
+		if agent != "" {
+			return nil, errors.New("an agent credential may only run agent commands")
+		}
+		if _, err := exactObject(request.Command, "type"); err != nil {
+			return nil, err
+		}
+		runtime, err := wireuuid.Normalize(request.RuntimeID)
+		if err != nil {
+			return nil, err
+		}
+		if runtime == nilTask {
+			runtime = ""
+		}
+		release, err := b.LockBossTaskLifecycles(ctx, request.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		if err := b.retireRuntimeSetMatching([]string{request.SessionID}, func() error { return nil }, true, runtime); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+	}
 	if kind == "removeSession" {
 		if agent != "" {
 			return nil, errors.New("an agent credential may only run agent commands")

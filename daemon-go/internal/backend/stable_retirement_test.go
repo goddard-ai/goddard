@@ -401,3 +401,35 @@ func TestRemoveSessionTreeDetachesItsRuntime(t *testing.T) {
 		t.Fatalf("task was not fenced: %v", err)
 	}
 }
+
+func TestCloseSessionFencesStaleRuntime(t *testing.T) {
+	const task = "00000000-0000-4000-8000-000000000001"
+	const current = "00000000-0000-4000-8000-000000000002"
+	const stale = "00000000-0000-4000-8000-000000000003"
+	for _, expected := range []string{current, nilTask} {
+		t.Run(expected, func(t *testing.T) {
+			hub, err := transport.NewHub()
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := &StableRuntimeBackend{Hub: hub}
+			owner := &retirementOwner{stopFixture: stopFixture{task: task}}
+			if err := b.Bind(task, current, owner); err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			req := transport.Request{SessionID: task, RuntimeID: stale, Command: json.RawMessage(`{"type":"closeSession"}`)}
+			if _, err := b.Handle(ctx, req, ""); err != nil || owner.closed.Load() != 0 {
+				t.Fatalf("stale close affected the current runtime: %v", err)
+			}
+			req.RuntimeID = expected
+			if _, err := b.Handle(ctx, req, ""); err != nil || owner.closed.Load() != 1 {
+				t.Fatalf("matching close did not detach the runtime: %v", err)
+			}
+			attached, err := b.handleAttachSession(req, "")
+			if err != nil || string(attached) != string(attachResult(nil)) {
+				t.Fatalf("attach after close: %s, %v", attached, err)
+			}
+		})
+	}
+}

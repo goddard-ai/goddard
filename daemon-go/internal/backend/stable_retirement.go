@@ -153,6 +153,10 @@ func (b *StableRuntimeBackend) commitTaskRemoval(tasks []string, commit func() e
 }
 
 func (b *StableRuntimeBackend) retireRuntimeSet(tasks []string, commit func() error, notify bool) error {
+	return b.retireRuntimeSetMatching(tasks, commit, notify, "")
+}
+
+func (b *StableRuntimeBackend) retireRuntimeSetMatching(tasks []string, commit func() error, notify bool, expectedRuntime string) error {
 	if b == nil || b.Hub == nil || commit == nil {
 		return errors.New("runtime retirement is not initialized")
 	}
@@ -174,7 +178,12 @@ func (b *StableRuntimeBackend) retireRuntimeSet(tasks []string, commit func() er
 	b.mu.Lock()
 	routes := make(map[string]*stableStopRoute, len(ids))
 	for _, id := range ids {
-		routes[id] = b.routes[id]
+		route := b.routes[id]
+		if expectedRuntime != "" && (route == nil || route.runtime != expectedRuntime) {
+			b.mu.Unlock()
+			return nil
+		}
+		routes[id] = route
 	}
 	b.mu.Unlock()
 	for _, id := range ids {
