@@ -1,4 +1,5 @@
 import { rejects } from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -144,20 +145,42 @@ async function checkTerminal(client: WakuClient) {
     exit() { failure = 'The smoke test terminal exited early.' },
     error(message) { failure = message },
   })
+  const write = (command: string) => terminal.write(new TextEncoder().encode(command + '\n'))
+  async function waitFor(condition: () => boolean, message: string) {
+    const deadline = Date.now() + 5000
+    while (!failure && !condition() && Date.now() < deadline) await Bun.sleep(25)
+    if (failure || !condition()) throw new Error(failure ?? message)
+  }
   try {
     await terminal.open(80, 24)
     await terminal.resize(91, 37)
     // Keep the expected line out of the PTY's echo of the input command.
-    await terminal.write(
-      new TextEncoder().encode("printf '\\n%s%s\\n' 'goddard-' 'terminal-ready'; stty size\n"),
+    await write("printf '\\n%s%s\\n' 'goddard-' 'terminal-ready'; stty size")
+    await waitFor(
+      () => /(?:^|\n)goddard-terminal-ready\r?\n37 91\r?\n/.test(output),
+      'The terminal did not return the command result and new dimensions.',
     )
-    const deadline = Date.now() + 5000
-    const received = () => /(?:^|\n)goddard-terminal-ready\r?\n37 91\r?\n/.test(output)
-    while (!failure && !received() && Date.now() < deadline) await Bun.sleep(25)
-    if (!received() || failure)
-      throw new Error(failure ?? 'The terminal did not return the command result and new dimensions.')
+
+    await write(
+      "smoke_terminal=original; touch smoke-waiting; " +
+      "while [ ! -f smoke-release ]; do sleep 0.05; done; " +
+      "printf '\\n%s%s\\n' 'goddard-' 'offline-output'; touch smoke-finished",
+    )
+    await waitFor(() => existsSync(join(data, 'smoke-waiting')), 'The shell did not reach the reconnect gate.')
+    client.disconnect()
+    await writeFile(join(data, 'smoke-release'), '')
+    await waitFor(() => existsSync(join(data, 'smoke-finished')), 'The shell stopped while disconnected.')
+    await client.connect()
+    await write("printf '\\n%s:%s\\n' 'goddard-reconnected' \"$smoke_terminal\"")
+    await waitFor(
+      () => /\ngoddard-reconnected:original\r?\n/.test(output),
+      'The reconnected terminal did not retain the original shell.',
+    )
+    if ([...output.matchAll(/\ngoddard-offline-output\r?\n/g)].length !== 1)
+      throw new Error('The terminal did not recover the disconnected output exactly once.')
   } finally {
-    await terminal.close()
+    if (client.connected) await terminal.close()
+    else terminal.detach()
   }
   await rejects(
     client.request({ type: 'resizeTerminal', cols: 91, rows: 37 }, id, id, { timeoutMs: 5000 }),
