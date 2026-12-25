@@ -1,3 +1,5 @@
+import { One } from 'one'
+import { transcriptTaskLink } from './transcript-task-link'
 import { RemoteRewindTranscript } from './remote-rewind-transcript'
 import { RemoteSessionComposer } from './remote-submission-recovery'
 import { RemoteDraftComposer } from './remote-draft-composer'
@@ -102,6 +104,7 @@ export function RemoteTranscript({
       focusComposer.current = null
     }
   }, [focusComposer])
+  const [taskLinkError, setTaskLinkError] = useState<string | null>(null)
   const [annotationError, setAnnotationError] = useState<string | null>(null)
   const [forkRecoveryMessage, setForkRecoveryMessage] = useState<string | null>(null)
   const { selection, forks } = workspace.catalogs
@@ -135,6 +138,7 @@ export function RemoteTranscript({
       : null
   const hosts = useSnapshot(workspace.remotes.state).hosts
   const identity = hostId && workspace.remotes.identityFor(hostId)
+  useEffect(() => setTaskLinkError(null), [identity, sessionId])
   const checked = useRef<typeof search | null>(null)
   useEffect(() => {
     if (!landing || !client || !sessionId || offline || connecting) return
@@ -427,6 +431,34 @@ export function RemoteTranscript({
             }}
             client={client}
             task={task as AgentSession}
+            onLinkPress={(target) => {
+              const link = transcriptTaskLink(target)
+              if (!link) {
+                void One.Linking.open(target).catch(console.error)
+                return
+              }
+              if (!current()) return
+              const linked = workspace.remotes.state.hosts[hostId]?.catalog?.sessions.find(
+                (session) => session.id === link.taskId,
+              )
+              if (!linked) {
+                setTaskLinkError('This task link points to an unknown task.')
+                return
+              }
+              setTaskLinkError(null)
+              void selection.select({
+                hostId,
+                identity,
+                projectId: linked.project_id,
+                sessionId: linked.id,
+              }, link.messageId).catch(() => {
+                const selected = selection.state
+                if (selected.hostId === hostId && selected.sessionId === sessionId &&
+                    workspace.remotes.identityFor(hostId) === identity) {
+                  setTaskLinkError('Could not open the linked task.')
+                }
+              })
+            }}
             data={data}
             live={live ?? undefined}
             liveFindLanding={liveFindLanding?.taskId === sessionId ? liveFindLanding : null}
@@ -566,6 +598,7 @@ export function RemoteTranscript({
             }
           }}
         />
+        {taskLinkError && <div role="alert">{taskLinkError}</div>}
         {annotationError && <div role="alert">{annotationError}</div>}
         <TaskComposer
           promptHandle={promptHandle}
