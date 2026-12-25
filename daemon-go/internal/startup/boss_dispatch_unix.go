@@ -214,10 +214,8 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 					return nil, nil, err
 				}
 				archived := entry.Projection["archived_at"]
-				if len(archived) != 0 && string(archived) != "null" {
-					return nil, nil, errors.New("archived Boss chat requires reconciliation")
-				}
-				if projectID != roster.Identity.ID || (workspace.Kind != "" && workspace.Kind != "local") {
+				if projectID != roster.Identity.ID || (workspace.Kind != "" && workspace.Kind != "local") ||
+					(len(archived) != 0 && string(archived) != "null") {
 					return repairBossChat(ctx, db, owner, runtime, gate, id, roster.Identity.ID)
 				}
 				for _, project := range projects {

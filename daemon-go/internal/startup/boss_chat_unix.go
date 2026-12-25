@@ -151,7 +151,7 @@ func repairBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirector
 			return err
 		}
 		return commit(nil, func() error {
-			err := runtime.Sessions.RepairBossChatWorkspace(ctx, task, projectID, func(ctx context.Context, conn *sql.Conn) error {
+			err := runtime.Sessions.RepairBossChatWorkspace(ctx, task, projectID, uint64(time.Now().Unix()), func(ctx context.Context, conn *sql.Conn) error {
 				if err := owner.ValidateBossConnection(ctx, conn); err != nil {
 					return err
 				}

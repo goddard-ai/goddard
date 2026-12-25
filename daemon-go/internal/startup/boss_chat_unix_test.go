@@ -115,4 +115,30 @@ func TestCreateBossChatReplacesMissingTask(t *testing.T) {
 		t.Fatalf("workspace repair did not persist the Boss project: %s, %v", repaired["project_id"], err)
 	}
 
+	current, columns, err = state.Live.BeginSessionUpdate(ctx, saved.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate = make(map[string]json.RawMessage, len(current))
+	for key, value := range current {
+		candidate[key] = value
+	}
+	archived := uint64(2)
+	columns.ArchivedAt = &archived
+	candidate["archived_at"] = json.RawMessage(`2`)
+	if err := state.Live.ApplySessionUpdates(ctx, []storage.LiveSessionChange{{Expected: current, Candidate: candidate, Columns: columns}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := repairBossChat(ctx, state.DB, state.Owner, runtime, gate, saved.SessionID, saved.Identity.ID); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err = storage.LoadLiveSessions(ctx, state.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, recovered, err := reloaded.BeginSessionUpdate(ctx, saved.SessionID)
+	if err != nil || recovered.ArchivedAt != nil || recovered.UpdatedAt < columns.UpdatedAt {
+		t.Fatalf("archived Boss chat was not recovered: %+v, %v", recovered, err)
+	}
+
 }
