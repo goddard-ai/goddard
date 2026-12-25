@@ -21,6 +21,44 @@ async function run(executable: string, ...args: string[]) {
   if (await child.exited) throw new Error(`Preview check failed: ${executable}`)
 }
 
+async function checkRuntimeHost() {
+  // Unix-domain socket paths are short even when the app is deeply nested.
+  const root = await mkdtemp('/tmp/goddard-one-runtime-')
+  const host = join(app, 'Contents/MacOS/waku-runtime-host')
+  const endpoint = join(root, 'endpoint.json')
+  const common = ['--namespace', 'one-preview-smoke', '--root', root]
+  async function request(operation: string, ...args: string[]) {
+    const child = Bun.spawn([host, operation, ...common, ...args], {
+      env: { HOME: fixture, PATH: '/usr/bin:/bin' },
+      stdout: 'pipe',
+      stderr: 'ignore',
+      signal: AbortSignal.timeout(15_000),
+    })
+    const [code, json] = await Promise.all([child.exited, new Response(child.stdout).text()])
+    if (code !== 0) throw new Error(`The relocated runtime host could not ${operation}.`)
+    return JSON.parse(json)
+  }
+  try {
+    const started = await request('start')
+    const status = await request('status')
+    if (started.namespace !== 'one-preview-smoke' || !started.instance ||
+        status.runtimeInstance !== started.instance || status.persistenceOk !== true ||
+        !Array.isArray(status.sessions) || status.sessions.length)
+      throw new Error('The relocated runtime host did not report a healthy empty instance.')
+    const adopted = await request('start')
+    if (adopted.instance !== started.instance || adopted.pid !== started.pid)
+      throw new Error('Starting a second time did not adopt the existing runtime host.')
+  } finally {
+    if (existsSync(endpoint)) {
+      await request('drain', '--policy', 'whenIdle')
+      const deadline = Date.now() + 6000
+      while (existsSync(endpoint) && Date.now() < deadline) await Bun.sleep(25)
+      if (existsSync(endpoint)) throw new Error('The isolated runtime host did not stop.')
+    }
+    await rm(root, { recursive: true, force: true })
+  }
+}
+
 try {
   await run('/usr/bin/ditto', '-c', '-k', '--keepParent', bundle, archive)
   await run('/usr/bin/ditto', '-x', '-k', archive, unpacked)
@@ -42,6 +80,7 @@ try {
   if (!bootstrap.version || typeof bootstrap.script !== 'string' ||
       !bootstrap.script.includes('%VERSION%') || !bootstrap.script.includes('%PROTOCOL%'))
     throw new Error('The relocated preview is missing its SSH bootstrap.')
+  await checkRuntimeHost()
   await run(process.execPath, fileURLToPath(new URL('smoke-macos-daemon.ts', import.meta.url)), app)
 } finally {
   await rm(fixture, { recursive: true, force: true })
