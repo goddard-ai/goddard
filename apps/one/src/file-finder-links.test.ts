@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession } from '@waku/client'
-import { transcriptFinderLinks, transcriptWorkspaceFile } from './file-finder-links'
+import { transcriptFilePath, transcriptFinderLinks, transcriptWorkspaceFile } from './file-finder-links'
 
 test('collects only visible in-workspace transcript links and file activities', async () => {
   const task = {
@@ -80,4 +80,12 @@ test('preserves a Markdown link heading as its destination', () => {
     path: 'guide.markdown',
     position: { heading: 'Café-tea' },
   })
+})
+
+test('decodes paths for file-manager reveal without passing caret suffixes or invalid paths', () => {
+  expect(transcriptFilePath('file:///tmp/a%20b.txt#L4C2')).toBe('/tmp/a b.txt')
+  expect(transcriptFilePath('/tmp/a.txt:4:2')).toBe('/tmp/a.txt')
+  expect(transcriptFilePath('file:///tmp/a%00b.txt')).toBeNull()
+  expect(transcriptFilePath('/tmp/a%00b.txt')).toBeNull()
+  expect(transcriptFilePath('file://other-host/tmp/a.txt')).toBeNull()
 })

@@ -1,4 +1,5 @@
 import { One } from 'one'
+import { transcriptFilePath } from './file-finder-links'
 import { transcriptTaskLink } from './transcript-task-link'
 import { RemoteRewindTranscript } from './remote-rewind-transcript'
 import { RemoteSessionComposer } from './remote-submission-recovery'
@@ -437,7 +438,13 @@ export function RemoteTranscript({
               if (!current()) return
               const link = transcriptTaskLink(target)
               if (!link) {
-                if (!onWorkspaceFileLink(target)) void One.Linking.open(target).catch(console.error)
+                if (onWorkspaceFileLink(target)) {
+                  setTaskLinkError(null)
+                } else if (transcriptFilePath(target) || /^file:/i.test(target.trim())) {
+                  setTaskLinkError('This file is on the remote host outside the task workspace.')
+                } else {
+                  void One.Linking.open(target).catch(console.error)
+                }
                 return
               }
               const linked = workspace.remotes.state.hosts[hostId]?.catalog?.sessions.find(

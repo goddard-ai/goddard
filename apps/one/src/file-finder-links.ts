@@ -46,14 +46,15 @@ function relativePath(root: string, raw: string): string | null {
   return relative && relative !== '.' ? relative : null
 }
 
-function markdownTarget(target: string): string | null {
+export function transcriptFilePath(target: string): string | null {
   let value = stripLocation(target.trim())
   if (/\.(?:md|markdown|mdx|mdown)#[^#]+$/i.test(value)) value = value.slice(0, value.lastIndexOf('#'))
   if (/^file:/i.test(value)) {
     try {
       const url = new URL(value)
       if (url.protocol !== 'file:' || (url.hostname && url.hostname !== 'localhost')) return null
-      return decodeURIComponent(url.pathname)
+      const path = decodeURIComponent(url.pathname)
+      return path.includes('\0') ? null : path
     } catch {
       return null
     }
@@ -63,13 +64,15 @@ function markdownTarget(target: string): string | null {
   } catch {
     return null
   }
-  return value.startsWith('/') || /^[a-z]:[\\/]/i.test(value) ? value : null
+  return !value.includes('\0') && (value.startsWith('/') || /^[a-z]:[\\/]/i.test(value))
+    ? value
+    : null
 }
 
 /** Resolve the file and caret location against the workspace that owns the transcript. */
 export function transcriptWorkspaceFile(root: string, target: string) {
   const raw = target.trim()
-  const path = markdownTarget(raw)
+  const path = transcriptFilePath(raw)
   const relative = path && relativePath(root, path)
   if (!relative) return null
   const position = /#L([1-9]\d*)(?:C([1-9]\d*))?$/.exec(raw) ??
@@ -118,7 +121,7 @@ function collectMarkdown(source: string, root: string, paths: Set<string>): void
     function inline(item: Node, skip = false): void {
       if (item.type === 'link' || item.type === 'linkReference') {
         const target = item.url ?? (item.identifier ? definitions.get(item.identifier) : undefined)
-        if (target) add(markdownTarget(target))
+        if (target) add(transcriptFilePath(target))
         for (const child of item.children ?? []) inline(child, true)
       } else if (item.type === 'text' || item.type === 'inlineCode') {
         append(item.value ?? '', skip || item.type === 'inlineCode')
@@ -191,7 +194,7 @@ export async function transcriptFinderLinks(
             ? activity.file_changes[0]?.path
             : undefined
       if (path) {
-        const relative = relativePath(root, markdownTarget(path) ?? path)
+        const relative = relativePath(root, transcriptFilePath(path) ?? path)
         if (relative) paths.add(relative)
       }
     }

@@ -1,4 +1,5 @@
-import { transcriptWorkspaceFile } from './file-finder-links'
+import { transcriptFilePath, transcriptWorkspaceFile } from './file-finder-links'
+import { revealWorkspacePath } from './workspace-tree-actions.macos'
 import { composerDraftTarget } from './composer-drafts'
 import { useAppEvent } from 'one/desktop'
 import { appendDeepLinkPrompt, desktopDeepLink } from './desktop-deep-link'
@@ -4768,6 +4769,15 @@ function DesktopWorkspace() {
                   },
                 })
                 setGitPanelOpen(true)
+                return
+              }
+              const path = transcriptFilePath(target)
+              if (path) {
+                if (daemonConfig.kind === 'unconfigured' && path.startsWith('/')) {
+                  revealWorkspacePath(path)
+                } else {
+                  setWorkspaceError('This file is on the daemon host.')
+                }
                 return
               }
               void One.Linking.open(target).catch(console.error)
