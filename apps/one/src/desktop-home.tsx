@@ -2500,23 +2500,25 @@ function DesktopWorkspace() {
     else void startProjectless(true, linkedPrompt)
   }
 
-  const [pendingDesktopLink, setPendingDesktopLink] = useState<ReturnType<typeof desktopDeepLink>>(null)
+  const [pendingDesktopLinks, setPendingDesktopLinks] = useState<
+    NonNullable<ReturnType<typeof desktopDeepLink>>[]
+  >([])
   const draftLoadStatus = useSnapshot(drafts$).status
   useAppEvent('openURL', (target) => {
     const link = target && desktopDeepLink(target)
-    if (link) setPendingDesktopLink(link)
+    if (link) setPendingDesktopLinks((pending) => [...pending, link])
   })
+  const pendingDesktopLink = pendingDesktopLinks[0]
   useEffect(() => {
-    if (!pendingDesktopLink || !taskState || !connectedClient) return
+    if (!pendingDesktopLink || !taskState || !connectedClient || projectlessPending) return
+    if (pendingDesktopLink.kind === 'new-task' && pendingDesktopLink.prompt &&
+        draftLoadStatus !== 'ready' && draftLoadStatus !== 'disabled') return
+    setPendingDesktopLinks((pending) => pending.slice(1))
     if (pendingDesktopLink.kind === 'new-task') {
-      if (projectlessPending || (pendingDesktopLink.prompt &&
-          draftLoadStatus !== 'ready' && draftLoadStatus !== 'disabled')) return
-      setPendingDesktopLink(null)
       newTaskFromSelection(pendingDesktopLink.prompt)
-      return
+    } else {
+      openLocalTranscriptTaskLink(pendingDesktopLink)
     }
-    setPendingDesktopLink(null)
-    openLocalTranscriptTaskLink(pendingDesktopLink)
   }, [pendingDesktopLink, taskState, connectedClient, draftLoadStatus, projectlessPending])
 
   function openLocalTranscriptTaskLink({ taskId, messageId }: {
