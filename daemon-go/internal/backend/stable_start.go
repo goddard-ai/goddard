@@ -26,6 +26,8 @@ type StableStartConfig struct {
 	ValidateLaunch   func(provider string) error
 	// AuthorizeBossChat pins the active coordinator for a desktop launch.
 	AuthorizeBossChat func(context.Context, string, string) (func(context.Context, *sql.Conn) error, func(), error)
+	// AuthorizeBossPrompt pins the active coordinator through prompt submission.
+	AuthorizeBossPrompt func(context.Context, string) (func(context.Context, *sql.Conn) error, func(), error)
 	// AgentLaunch supplies daemon-owned provisioning, never client-controlled data.
 	// A nil result starts without an agent surface.
 	AgentLaunch func(context.Context, string) (*storage.StableAgentLaunch, error)

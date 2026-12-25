@@ -328,6 +328,12 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatalf("Boss chat provider relaunched on reattach: starts=%q, err=%v", bossStarts, err)
 		}
 
+		send("20000000-0000-4000-8000-000000000041", map[string]any{
+			"type": "prompt", "prompt": "abandon", "runtimeMode": "ask",
+			"turnId": "20000000-0000-4000-8000-000000000042", "messageId": "20000000-0000-4000-8000-000000000043",
+		}, firstChat)
+		waitOutput(firstChat, "abandoned")
+
 		summoned := send("20000000-0000-4000-8000-000000000032", map[string]any{
 			"type": "boss", "operation": map[string]any{
 				"type": "summon", "jobTitle": "Candidate Boss Actor", "project": projectDir,

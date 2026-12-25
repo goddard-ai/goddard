@@ -3,6 +3,7 @@ package backend
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"time"
@@ -19,6 +20,10 @@ type stablePrompter interface {
 type stableConfiguredPrompter interface {
 	SubmitConfiguredPromptAndEnqueue(context.Context, storage.SubmittedPrompt, storage.StableSubmission, string, json.RawMessage, bool, uint64, uint64, func(), func(func()) error) (runtimeipc.CommandReceipt, error)
 }
+type stableBossChatPrompter interface {
+	SubmitBossChatPrompt(context.Context, storage.SubmittedPrompt, storage.StableSubmission, string, json.RawMessage, bool, bool, uint64, uint64, func(), func(func()) error, func(context.Context, *sql.Conn) error) (runtimeipc.CommandReceipt, error)
+}
+
 type parsedStablePrompt struct {
 	prompt        storage.SubmittedPrompt
 	input, mode   string
@@ -172,7 +177,24 @@ func (b *StableRuntimeBackend) handlePrompt(ctx context.Context, task, runtime s
 	}
 	var receipt runtimeipc.CommandReceipt
 	var submitErr error
-	if prepared != nil {
+	var authorize func(context.Context, *sql.Conn) error
+	if b.Start != nil && b.Start.AuthorizeBossPrompt != nil {
+		var release func()
+		authorize, release, err = b.Start.AuthorizeBossPrompt(ctx, task)
+		if err != nil {
+			return nil, err
+		}
+		if release != nil {
+			defer release()
+		}
+	}
+	if authorize != nil {
+		coordinator, ok := route.owner.(stableBossChatPrompter)
+		if !ok {
+			return nil, errors.New("Boss chat prompt delivery is unavailable")
+		}
+		receipt, submitErr = coordinator.SubmitBossChatPrompt(ctx, parsed.prompt, delivery, parsed.mode, parsed.configuration, prepared != nil, stopped, now, now*1000, notify, gate, authorize)
+	} else if prepared != nil {
 		configured, ok := route.owner.(stableConfiguredPrompter)
 		if !ok {
 			return nil, errors.New("stable configured prompt delivery is unavailable")

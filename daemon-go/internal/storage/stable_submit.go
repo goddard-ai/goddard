@@ -63,7 +63,7 @@ func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, s
 	if submission.PermitCommandID == submission.SubmitCommandID {
 		return empty, errors.New("runtime command identities must differ")
 	}
-	if (submission.BossDispatch != nil) != bossAuthorized {
+	if submission.BossDispatch != nil && !bossAuthorized {
 		return empty, errors.New("Boss dispatch submission authority changed")
 	}
 	if a.closed || a.manager == nil || a.attachment == nil || a.owner == nil {

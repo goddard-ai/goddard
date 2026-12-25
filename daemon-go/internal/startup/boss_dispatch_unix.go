@@ -50,16 +50,13 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	if err != nil {
 		return nil, fmt.Errorf("import Boss roster: %w", err)
 	}
-	runtime.Start.AuthorizeBossChat = func(ctx context.Context, task, cwd string) (func(context.Context, *sql.Conn) error, func(), error) {
+	authorizeBossChat := func(ctx context.Context, task string) (func(context.Context, *sql.Conn) error, func(), error) {
 		row, err := runtime.Sessions.Get(task)
 		if err != nil {
 			return nil, nil, err
 		}
 		if string(row["boss_managed"]) != "true" {
 			return nil, nil, nil
-		}
-		if filepath.Clean(cwd) != filepath.Join(owner.Root(), "boss", "workspace") {
-			return nil, nil, errors.New("Boss chat runtime must use its owned workspace")
 		}
 		lease, err := gate.TryObserve()
 		if err != nil {
@@ -78,17 +75,29 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				Identity  struct{ ID string }
 			}
 			if err := json.Unmarshal(raw, &roster); err != nil || roster.SessionID != task {
-				return errors.New("desktop launch requires the active Boss chat")
+				return errors.New("desktop runtime access requires the active Boss chat")
 			}
 			var project string
 			if err := conn.QueryRowContext(ctx, `SELECT project_id FROM sessions WHERE id=? AND boss_managed=1`, task).Scan(&project); err != nil {
 				return err
 			}
 			if project != roster.Identity.ID {
-				return errors.New("Boss chat project changed before launch")
+				return errors.New("Boss chat project changed")
 			}
 			return nil
 		}, lease.Close, nil
+	}
+	runtime.Start.AuthorizeBossPrompt = authorizeBossChat
+	runtime.Start.AuthorizeBossChat = func(ctx context.Context, task, cwd string) (func(context.Context, *sql.Conn) error, func(), error) {
+		validate, release, err := authorizeBossChat(ctx, task)
+		if err != nil || validate == nil {
+			return validate, release, err
+		}
+		if filepath.Clean(cwd) != filepath.Join(owner.Root(), "boss", "workspace") {
+			release()
+			return nil, nil, errors.New("Boss chat runtime must use its owned workspace")
+		}
+		return validate, release, nil
 	}
 	broker := cfg.Broker
 	type ticketOptions struct {

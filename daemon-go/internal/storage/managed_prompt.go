@@ -44,6 +44,14 @@ func (a *ManagedStableAttachment) submitAgentQueuedPrompt(ctx context.Context, p
 	return a.submitPromptAndEnqueue(ctx, prompt, delivery, runtimeMode, nil, false, false, nowSeconds, nowMillis, notify, nil, nil)
 }
 
+// SubmitBossChatPrompt records a human prompt under active coordinator authority.
+func (a *ManagedStableAttachment) SubmitBossChatPrompt(ctx context.Context, prompt SubmittedPrompt, delivery StableSubmission, runtimeMode string, configuration json.RawMessage, prepared, stopped bool, nowSeconds, nowMillis uint64, notify func(), gate func(func()) error, authorize func(context.Context, *sql.Conn) error) (runtimeipc.CommandReceipt, error) {
+	if authorize == nil || prompt.SentByTask != nil || delivery.BossDispatch != nil {
+		return runtimeipc.CommandReceipt{}, errors.New("Boss chat prompt authority is unavailable")
+	}
+	return a.submitPromptAndEnqueue(ctx, prompt, delivery, runtimeMode, configuration, prepared, stopped, nowSeconds, nowMillis, notify, gate, authorize)
+}
+
 // SubmitBossDispatchPrompt records and delivers a daemon-owned employee
 // dispatch. authorize must validate the current ticket and launch authority
 // using the supplied transaction. The caller holds the Boss and employee
@@ -57,7 +65,7 @@ func (a *ManagedStableAttachment) SubmitBossDispatchPrompt(ctx context.Context, 
 
 func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, prompt SubmittedPrompt, delivery StableSubmission, runtimeMode string, configuration json.RawMessage, prepared, stopped bool, nowSeconds, nowMillis uint64, notify func(), gate func(func()) error, bossAuthorize func(context.Context, *sql.Conn) error) (runtimeipc.CommandReceipt, error) {
 	var empty runtimeipc.CommandReceipt
-	if (delivery.BossDispatch != nil) != (bossAuthorize != nil) {
+	if delivery.BossDispatch != nil && bossAuthorize == nil {
 		return empty, errors.New("Boss dispatch submission identity is unavailable")
 	}
 	if notify == nil {
@@ -110,6 +118,13 @@ func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, pr
 	if attachment.stopped || attachment.gate.terminated {
 		attachment.mu.Unlock()
 		return empty, errors.New("stable runtime attachment is stopped")
+	}
+	// A held submission needs fresh coordinator authority when it is released.
+	// Until that path is wired, wait for the cancellation gate before recording.
+	if bossAuthorize != nil && delivery.BossDispatch == nil && !stopped &&
+		(len(attachment.gate.inherited) != 0 || len(attachment.gate.cancelling) != 0) {
+		attachment.mu.Unlock()
+		return empty, errors.New("Boss chat is still stopping its previous turn")
 	}
 	if prompt.agentQueue && (userStopped || attachment.needsAck || attachment.gate.active != "" || len(attachment.gate.inherited) != 0 || len(attachment.gate.cancelling) != 0 || attachment.gate.releasePending || a.localHold || a.switchStopConfirmed) {
 		attachment.mu.Unlock()
