@@ -861,7 +861,8 @@ impl Render for Waku {
         let theme = Theme::current(cx);
         let empty = should_render_empty_state(self.selected_session())
             && !self.selected_session().is_some_and(|session| {
-                self.boss_chat_key_for(session).is_some() && self.transcript_prompt_is_sending(session.id)
+                self.has_boss_chat_rows(session)
+                    || (self.boss_chat_key_for(session).is_some() && self.transcript_prompt_is_sending(session.id))
             });
         let permission = self
             .big_picture

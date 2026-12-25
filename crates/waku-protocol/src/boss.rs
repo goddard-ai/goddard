@@ -3474,6 +3474,9 @@ pub struct BossFile {
     deny_unknown_fields
 )]
 pub enum BossOperation {
+    /// Fetch the latest page, or extend a cached suffix backward one page.
+    GetChatPage { cursor: Option<crate::boss_chat::ChatCursor> },
+    GetChatChanges { cursor: crate::boss_chat::ChatCursor },
     SubmitChatPrompt {
         prompt: crate::boss_chat::Prompt,
         presentation: Option<crate::protocol::PromptPresentation>,
@@ -4248,6 +4251,14 @@ pub struct BossTaskHandoff {
     rename_all_fields = "camelCase"
 )]
 pub enum BossResult {
+    /// Metadata is current. On a delta, chat records are upserts and each
+    /// appearance has an insertion index in the resulting reader window.
+    ChatPage {
+        state: BossState,
+        cursor: crate::boss_chat::ChatCursor,
+        reset: bool,
+        positions: Vec<usize>,
+    },
     ChatRouting { routing: crate::boss_chat::Routing },
     DuoDelegated {
         request_id: Uuid,

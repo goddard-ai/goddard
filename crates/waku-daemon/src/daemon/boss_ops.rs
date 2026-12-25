@@ -96,13 +96,19 @@ impl WakuBackend {
             _ => prompt,
         };
         let answers = if self.boss.is_boss_principal(session_id) {
+            let document = self.boss.is_boss(session_id).then(|| self.boss.document());
             let mut state = self.task_state.lock();
             state.session_mut(session_id).and_then(|session| {
                 self.task_store.hydrate(session).ok()?;
-                let mut answers = session
-                    .messages
-                    .iter()
-                    .rev()
+                let streamed = document.iter().flat_map(|state| {
+                    state.chat_appearances.iter().rev()
+                        .filter(|row| !row.repeated_context)
+                        .filter_map(|row| state.chat_timeline.messages.get(&row.event_id))
+                });
+                let legacy = session.messages.iter().rev().filter(|message| {
+                    !document.as_ref().is_some_and(|state| state.chat_timeline.messages.contains_key(&message.id))
+                });
+                let mut answers = streamed.chain(legacy)
                     .filter_map(|message| {
                         let Some(crate::model::TranscriptNotice::BossAnswer { excerpt, .. }) =
                             &message.notice
@@ -294,7 +300,7 @@ impl WakuBackend {
                 }
             })
             .map(|mut result| {
-                if let waku_protocol::boss::BossResult::State { state } = &mut result {
+                if let waku_protocol::boss::BossResult::State { state } | waku_protocol::boss::BossResult::ChatPage { state, .. } = &mut result {
                     let projects = self.task_state.lock();
                     for chain in &mut state.chains {
                         for step in &mut chain.steps {
@@ -372,6 +378,9 @@ impl WakuBackend {
             self.drive_chains();
         }
         match operation {
+            BossOperation::GetChatPage { .. } | BossOperation::GetChatChanges { .. } => {
+                self.boss.handle(caller, operation)
+            }
             BossOperation::ChatViewport { viewport } => {
                 self.boss.set_chat_viewport(caller, viewport, events.source_subscription())
             }

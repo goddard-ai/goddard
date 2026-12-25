@@ -108,7 +108,11 @@ struct LiveChatViewport {
     subscription: Option<Weak<()>>,
 }
 
+#[path = "chat_pages.rs"]
+mod chat_pages;
+
 pub struct BossService {
+    chat_changes: Mutex<chat_pages::Changes>,
     root: PathBuf,
     active: std::sync::atomic::AtomicBool,
     state: Mutex<BossState>,
@@ -152,6 +156,7 @@ impl BossService {
         Self {
             root,
             active: std::sync::atomic::AtomicBool::new(false),
+            chat_changes: Default::default(),
             state: Mutex::new(disabled_state()),
             storage,
             chat_viewport: Mutex::new(None),
@@ -285,6 +290,7 @@ impl BossService {
                     .map(|entry| entry.session_id)
                     .collect(),
             ),
+            chat_changes: Default::default(),
             state: Mutex::new(state),
             storage,
             chat_viewport: Mutex::new(None),
@@ -448,6 +454,7 @@ impl BossService {
             }
             return Err(error);
         }
+        self.chat_changes.lock().committed(&state, &next);
         *state = next;
         // The host holds its task-state lease until it publishes the matching
         // session projection, then calls notify_session_commit outside that lease.
@@ -2483,6 +2490,14 @@ impl BossService {
                     state: self.document(),
                 })
             }
+            BossOperation::GetChatPage { cursor } => {
+                anyhow::ensure!(caller.is_none(), "only a human can read Boss Chat");
+                Ok(self.chat_page(cursor, true))
+            }
+            BossOperation::GetChatChanges { cursor } => {
+                anyhow::ensure!(caller.is_none(), "only a human can read Boss Chat");
+                Ok(self.chat_page(Some(cursor), false))
+            }
             BossOperation::View => {
                 let mut state = self.document();
                 if caller.is_some_and(|id| !self.is_counsel(id)) {
@@ -3189,6 +3204,7 @@ impl BossService {
                 return Err(error);
             }
         }
+        self.chat_changes.lock().committed(&state, &next);
         *state = next;
         drop(state);
         if let Some(notifier) = self.notifier.lock().clone() {
@@ -3222,6 +3238,7 @@ impl BossService {
             .filter(|entry| restart_interrupted(entry))
             .map(|entry| entry.session_id)
             .collect();
+        *self.chat_changes.lock() = Default::default();
         *state = fresh;
         Ok(())
     }

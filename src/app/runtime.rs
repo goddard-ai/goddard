@@ -588,21 +588,7 @@ pub(super) fn load_remote_boss_state(
     if !settings.boss_experiment_enabled {
         return None;
     }
-    match client
-        .request(
-            Uuid::nil(),
-            Uuid::nil(),
-            waku_client::Command::Boss {
-                operation: waku_client::boss::BossOperation::View,
-            },
-        )
-        .ok()?
-    {
-        waku_client::ResponsePayload::Boss {
-            result: waku_client::boss::BossResult::State { state },
-        } => Some(state),
-        _ => None,
-    }
+    client.boss_chat_state(false).ok()
 }
 
 fn load_remote_task_state(

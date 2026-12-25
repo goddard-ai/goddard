@@ -9701,10 +9701,16 @@ mod live_employee_approvals {
                 state: Default::default(),
             },
             Command::Boss {
-                operation: waku_client::boss::BossOperation::View,
+                operation: waku_client::boss::BossOperation::GetChatPage { .. }
+                    | waku_client::boss::BossOperation::GetChatChanges { .. },
             } => ResponsePayload::Boss {
-                result: waku_client::boss::BossResult::State {
+                result: waku_client::boss::BossResult::ChatPage {
                     state: boss.lock().clone(),
+                    positions: vec![],
+                    reset: true,
+                    cursor: waku_protocol::boss_chat::ChatCursor {
+                        epoch: Uuid::nil(), generation: 0, revision: 0, first: None, has_more: false,
+                    },
                 },
             },
             Command::Boss {
@@ -15477,6 +15483,15 @@ mod live_employee_approvals {
             assert!(rows.contains(&TranscriptRowKind::Message(0)));
             assert!(!rows.contains(&TranscriptRowKind::BossChatContext(request)));
             assert!(rows.contains(&TranscriptRowKind::BossChatContext(follow_up)));
+            waku.state.session_mut(ids.boss).unwrap().messages.clear();
+            waku.open_transcript_search(window, cx);
+            assert!(waku.transcript_search_open());
+        });
+        vcx.simulate_keystrokes("c h a n g e s");
+        update_app(vcx, &view, |waku, window, cx| {
+            assert!(waku.transcript_search_highlights(follow_up, None).is_some());
+            assert_eq!(waku.navigation_turns().iter().map(|turn| turn.message_id).collect::<Vec<_>>(), [request, follow_up]);
+            waku.close_transcript_search(true, window, cx);
             let focus = waku.transcript_control_focus(format!("boss-request-reply-{follow_up}"), cx);
             window.focus(&focus, cx);
         });

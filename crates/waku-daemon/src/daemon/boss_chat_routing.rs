@@ -190,10 +190,10 @@ impl WakuBackend {
             return Ok(routing);
         };
         if matches!(intent, Intent::Status | Intent::Cancel) {
-            let (result, request) = {
+            let request = {
                 let _guard = self.boss.chat_delivery_guard();
                 let _operation = self.boss.operation_guard();
-                let result = self.boss.record_chat_control(prompt.id, request_id, intent)?;
+                self.boss.record_chat_control(prompt.id, request_id, intent)?;
                 let request = self
                     .boss
                     .document()
@@ -201,13 +201,11 @@ impl WakuBackend {
                     .into_iter()
                     .find(|request| request.id == request_id)
                     .context("unknown Boss Chat request")?;
-                (result, request)
+                request
             };
             if intent == Intent::Cancel && request.status == RequestStatus::Cancelled {
                 self.stop_chat_workers(request)?;
             }
-            let _operation = self.boss.operation_guard();
-            self.publish_chat_intake_outcome(&result)?;
             return Ok(routing);
         }
         let (target, queued, delivered_routing) = {
@@ -251,7 +249,7 @@ impl WakuBackend {
             {
                 let evidence = self.chat_direct_reply_evidence(employee, prompt.id)?;
                 if !matches!(evidence, DirectReplyEvidence::Missing) {
-                    return self.reconcile_chat_direct_reply(&prompt, request_id, employee, evidence);
+                    return self.reconcile_chat_direct_reply(&prompt, employee, evidence);
                 }
             }
             if let (Some(employee), Some(blocker)) = (direct_employee, prompt.reply_to)
@@ -368,14 +366,6 @@ impl WakuBackend {
         let message = saved.unwrap_or(message);
         self.boss
             .accept_chat_submission(prompt.clone(), source, message.clone())?;
-        if registered.is_none()
-            || state
-                .chat_appearances
-                .iter()
-                .any(|row| row.event_id == prompt.id)
-        {
-            self.publish_boss_chat_message(source, message.clone())?;
-        }
         Ok((source, message))
     }
 
@@ -608,44 +598,6 @@ impl WakuBackend {
         )
     }
 
-    // Older stores keyed messages globally. Forwarding a prompt could move
-    // its transcript row to the coordinator. Restore only accepted payloads
-    // still on this timeline, without dispatching another provider turn.
-    fn restore_chat_transcript(&self, source: Uuid, document: &BossState) -> anyhow::Result<()> {
-        let _operation = self.boss.operation_guard();
-        if self.boss.identity_and_session().1 != Some(source) {
-            return Ok(());
-        }
-        let visible: HashSet<_> = document.chat_appearances.iter()
-            .filter(|row| !row.repeated_context)
-            .map(|row| row.event_id)
-            .collect();
-        let mut missing: HashSet<_> = document.chat_prompts.iter()
-            .map(|prompt| prompt.id)
-            .filter(|id| visible.contains(id))
-            .collect();
-        if missing.is_empty() {
-            return Ok(());
-        }
-        {
-            let mut tasks = self.task_state.lock();
-            let session = tasks.session_mut(source).context("Boss transcript is unavailable")?;
-            self.task_store.hydrate(session)?;
-            for message in &session.messages {
-                missing.remove(&message.id);
-            }
-        }
-        for prompt in &document.chat_prompts {
-            if missing.contains(&prompt.id)
-                && let Some(saved) = self.boss.accepted_chat_submission(prompt.id)
-            {
-                // Publication also checks retired generations for an existing copy.
-                self.publish_boss_chat_message(source, saved.message)?;
-            }
-        }
-        Ok(())
-    }
-
     /// Reconcile the dispatch receipt with the coordinator's durable queue and
     /// transcript before the scheduler can deliver parked work.
     pub(super) fn recover_chat_coordinators(&self) -> anyhow::Result<()> {
@@ -657,9 +609,6 @@ impl WakuBackend {
             let _guard = self.boss.chat_delivery_guard();
             if let Some(source) = self.boss.identity_and_session().1 {
                 let document = self.boss.document();
-                if let Err(error) = self.restore_chat_transcript(source, &document) {
-                    failure.get_or_insert(error);
-                }
                 for prompt in &document.chat_prompts {
                     if let Err(error) = self.recover_chat_intake(source, &document, prompt) {
                         eprintln!(
@@ -742,16 +691,10 @@ impl WakuBackend {
                     && (chat_intake_outcome(&current, prompt.id, request_id).is_some()
                         || self.saved_chat_submission(source, prompt.id)?.is_some())
                 {
-                    let result = self.boss.record_chat_control(prompt.id, request_id, intent)?;
-                    self.publish_chat_intake_outcome(&result)?;
+                    self.boss.record_chat_control(prompt.id, request_id, intent)?;
                 }
             }
-            Routing::Routed { request_id } => {
-                if let Some(result) = chat_intake_outcome(document, prompt.id, request_id) {
-                    let _operation = self.boss.operation_guard();
-                    self.publish_chat_intake_outcome(result)?;
-                }
-            }
+            Routing::Routed { .. } => {}
             Routing::Classified { request_id, intent } => {
                 let Some(request) = document
                     .chat_requests
@@ -783,7 +726,7 @@ impl WakuBackend {
                     if payload.is_none() && matches!(evidence, DirectReplyEvidence::Missing) {
                         return Ok(());
                     }
-                    self.reconcile_chat_direct_reply(prompt, request_id, employee, evidence)?;
+                    self.reconcile_chat_direct_reply(prompt, employee, evidence)?;
                 } else if payload.is_some_and(|payload| payload.turn_id.is_none()) {
                     let coordinator =
                         self.chat_request_coordinator(request_id, source, Some(prompt.id))?;
@@ -803,7 +746,6 @@ impl WakuBackend {
     fn reconcile_chat_direct_reply(
         &self,
         prompt: &Prompt,
-        request_id: Uuid,
         employee: Uuid,
         evidence: DirectReplyEvidence,
     ) -> anyhow::Result<Routing> {
@@ -821,11 +763,7 @@ impl WakuBackend {
             self.agent.remove_queued(employee, prompt.id);
         }
         let _operation = self.boss.operation_guard();
-        let routing = self.boss.finish_chat_direct_intake(prompt.id, !parked && !settled, None)?;
-        if let Some(result) = chat_intake_outcome(&self.boss.document(), prompt.id, request_id) {
-            self.publish_chat_intake_outcome(result)?;
-        }
-        Ok(routing)
+        self.boss.finish_chat_direct_intake(prompt.id, !parked && !settled, None)
     }
 
     fn reconcile_cancelled_chat_follow_up(
@@ -850,21 +788,6 @@ impl WakuBackend {
         } else {
             Ok(routing)
         }
-    }
-
-    // The caller holds the operation lock so Clear and rotation cannot move
-    // the chat between checking the appearance and saving its transcript row.
-    fn publish_chat_intake_outcome(&self, event: &Event) -> anyhow::Result<()> {
-        if let Some(source) = self.boss.identity_and_session().1
-            && !self.boss.chat_event_has_no_appearance(event.id)
-            && let EventContent::Outcome { text } = &event.content
-        {
-            let mut message = crate::model::Message::new(crate::model::MessageRole::Assistant, text.clone());
-            message.id = event.id;
-            message.created_at = event.created_at / 1000;
-            self.publish_boss_chat_message(source, message)?;
-        }
-        Ok(())
     }
 
     fn chat_direct_reply_evidence(
@@ -1866,7 +1789,9 @@ mod tests {
             let mut tasks = backend.task_state.lock();
             let session = tasks.session_mut(source).unwrap();
             backend.task_store.hydrate(session).unwrap();
+            // The original legacy row survives retries without a second copy.
             assert_eq!(session.messages.iter().filter(|message| message.id == id).count(), 1);
+            assert!(state.chat_timeline.messages.contains_key(&id));
         }
         drop(backend);
         std::fs::remove_dir_all(root).unwrap();
@@ -2509,7 +2434,7 @@ mod tests {
         assert!(
             replies
                 .iter()
-                .all(|reply| source_detail.messages.iter().any(|row| row.id == reply.id))
+                .all(|reply| source_detail.messages.iter().all(|row| row.id != reply.id) && backend.boss.chat_stream_contains(reply.id))
         );
 
         backend
@@ -2751,7 +2676,8 @@ mod tests {
         for prompt in [&uncertain, &legacy] {
             let outcomes = state.chat_events.iter().filter(|event| event.parent_id == Some(prompt.id)).collect::<Vec<_>>();
             assert_eq!(outcomes.len(), 1);
-            assert_eq!(chat.messages.iter().filter(|row| row.id == outcomes[0].id).count(), 1);
+            assert!(chat.messages.iter().all(|row| row.id != outcomes[0].id));
+            assert!(state.chat_timeline.events.contains(&outcomes[0].id));
         }
         let session = reopened.task_store.load_session_detail(employee_id).unwrap().unwrap();
         assert_eq!(session.queued_messages.iter().map(|row| row.id).collect::<Vec<_>>(), [parked.id, atomic.id]);
@@ -3005,19 +2931,18 @@ mod tests {
         ).unwrap();
         reopened.recover_chat_coordinators().unwrap();
         let chat = reopened.task_store.load_session_detail(source).unwrap().unwrap();
-        let restored = chat.messages.iter().filter(|row| row.id == sent).collect::<Vec<_>>();
-        assert_eq!(restored.len(), 1);
-        assert_eq!(restored[0].display_content.as_deref(), Some("Original display"));
+        let page = reopened.boss.document();
+        assert!(chat.messages.iter().all(|row| row.id != sent));
+        assert_eq!(page.chat_timeline.messages[&sent].display_content.as_deref(), Some("Original display"));
         let coordinator = reopened.task_store.load_session_detail(sent_coordinator).unwrap().unwrap();
         assert!(coordinator.messages.iter().any(|row| row.id == sent && row.content == "Submitted"));
         for (receipt, expected) in [
             (&cancellation, "Cancelled this request."),
             (&status_receipt, "This request is in progress."),
         ] {
-            let rows = chat.messages.iter().filter(|row| row.id == receipt.id).collect::<Vec<_>>();
-            assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].content, expected);
-            assert_eq!(rows[0].role, MessageRole::Assistant);
+            assert!(chat.messages.iter().all(|row| row.id != receipt.id));
+            assert!(page.chat_timeline.events.contains(&receipt.id));
+            assert_eq!(receipt.content, EventContent::Outcome { text: expected.into() });
         }
         let queued = |session| {
             reopened

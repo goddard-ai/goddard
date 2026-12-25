@@ -245,6 +245,12 @@ impl Waku {
         self.boss_chat_key_for(self.transcript_session()?)
     }
 
+    pub(super) fn has_boss_chat_rows(&self, session: &AgentSession) -> bool {
+        self.boss_chat_key_for(session)
+            .and_then(|key| self.boss_ui.states.get(&key))
+            .is_some_and(|state| !state.chat_appearances.is_empty() || state.chat_timeline.cleared.is_some())
+    }
+
     /// One list row per message plus each ordered non-message turn block.
     pub(super) fn transcript_row_count(&self) -> usize {
         self.refresh_transcript_row_kinds()
@@ -319,7 +325,7 @@ impl Waku {
             .map_or(0, |history| history.revision);
         let boss_revision = self.transcript_boss_chat_key()
             .and_then(|key| self.boss_ui.states.get(&key))
-            .map_or(0, |state| state.revision);
+            .map_or(0, |state| mix(state.revision, state.chat_appearances.len() as u64));
         let revision = mix_turn_id(mix(revision, boss_revision), self.boss_ui.chat_reading.marker);
         // Employee sessions can start or stop without a Boss roster revision.
         let tasks = self.boss_chat_task_count();
@@ -625,7 +631,7 @@ impl Waku {
             return;
         };
         let reader = &mut self.boss_ui.chat_reading;
-        let indexed_state = Some((key, state.revision));
+        let indexed_state = Some((key, state.revision, state.chat_appearances.len()));
         if reader.indexed_state == indexed_state {
             return;
         }
@@ -1119,7 +1125,7 @@ impl Waku {
         let fingerprint = self.transcript_row_kinds_fingerprint.get();
         if self.transcript_navigation_turns_fingerprint.get() != fingerprint {
             let kinds = self.transcript_row_kinds.borrow();
-            let turns =
+            let mut turns =
                 self.transcript_session()
                     .map(|session| {
                         if let Some(history) = self
@@ -1153,6 +1159,38 @@ impl Waku {
                 .iter()
                 .position(|kind| *kind == TranscriptRowKind::HistoryBoundary)
                 .unwrap_or(0);
+            if let Some(state) = self.transcript_boss_chat_key()
+                .and_then(|key| self.boss_ui.states.get(&key))
+            {
+                // The session index also includes unloaded legacy prompts.
+                // Prefer the actual row when a stream copy is materialized.
+                let mut stream = Vec::new();
+                for (index, kind) in kinds.iter().enumerate() {
+                    let TranscriptRowKind::BossChatContext(id) = kind else { continue };
+                    let Some(message) = state.chat_timeline.messages.get(id) else { continue };
+                    if message.role != MessageRole::User || message.hidden { continue; }
+                    let prompt = if message.visible_content().trim().is_empty() {
+                        message.attachments.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
+                    } else {
+                        navigation_preview_snippet(&waku_protocol::model::atom_visible_text(message.visible_content()), 100)
+                    };
+                    stream.push(TranscriptNavigationTurn {
+                        message_id: *id,
+                        message_index: index,
+                        row_index: Some(index),
+                        prompt,
+                        response: String::new(),
+                    });
+                }
+                if !stream.is_empty() {
+                    let ids: HashSet<_> = stream.iter().map(|turn| turn.message_id).collect();
+                    turns.retain(|turn| !ids.contains(&turn.message_id));
+                    turns.extend(stream);
+                    turns.sort_by_key(|turn| turn.row_index.unwrap_or_else(|| {
+                        if turn.message_index < base { window_start } else { usize::MAX }
+                    }));
+                }
+            }
             *self.transcript_navigation_positions.borrow_mut() =
                 TranscriptNavigationPositions::new(&turns, base, window_start);
             *self.transcript_navigation_turns.borrow_mut() = Rc::new(turns);
@@ -3480,7 +3518,7 @@ fn transcript_row_entry(session: &AgentSession, row: TranscriptRowKind) -> Optio
             .activities
             .first()
             .map(|activity| activity.id),
-        TranscriptRowKind::BossTrigger(message_id) => Some(message_id),
+        TranscriptRowKind::BossTrigger(message_id) | TranscriptRowKind::BossChatContext(message_id) => Some(message_id),
         _ => {
             let turn_id = row_turn_id(session, row)?;
             session

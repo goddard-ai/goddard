@@ -15,6 +15,8 @@ import {
   deliverableUnread,
   dismissDeliverable,
   loadBossState,
+  loadOlderBossChat,
+  hasOlderBossChat,
   markBossGoalsViewed,
   markDeliverableViewed,
   pinDeliverable,
@@ -208,13 +210,69 @@ describe("loadBossState", () => {
         type: "settings",
         settings: { boss_experiment_enabled: true } as DaemonSettings,
       },
-      bossPayload({ type: "state", state }),
+      bossPayload({ type: "chatPage", state, reset: true, positions: [],
+        cursor: { epoch: "test", generation: 0, revision: 1, first: null, hasMore: false } }),
     ]);
     await expect(loadBossState(client)).resolves.toEqual(state);
     expect(commands).toEqual([
       { type: "getSettings" },
-      { type: "boss", operation: { type: "view" } },
+      { type: "boss", operation: { type: "getChatPage", cursor: null } },
     ]);
+  });
+
+  test("opens through the first unread original and retains its notice on a delta", async () => {
+    const settings = { type: "settings" as const, settings: { boss_experiment_enabled: true } as DaemonSettings };
+    const page = (first: string, ids: string[], reset: boolean, revision: number) =>
+      bossPayload({
+        type: "chatPage", reset, positions: ids.map((_, i) => i),
+        cursor: { epoch: "test", generation: 0, revision, first, hasMore: first === "tail" },
+        state: bossState({
+          revision, chatReadPosition: { firstUnread: "answer" },
+          chatTimeline: {
+            generation: 0, messages: {}, cleared: null,
+            notices: ids.includes("prompt") ? { prompt: "started" } : {},
+            events: ids.includes("answer") ? ["answer"] : [],
+          },
+          chatAppearances: ids.map(id => ({
+            id, groupId: id, eventId: id, repeatedContext: false, priorityAfter: null,
+          })),
+        }),
+      });
+    const { client, commands } = stubClient([
+      settings, page("tail", ["tail"], true, 1), page("prompt", ["prompt", "answer"], false, 1),
+      settings, page("prompt", [], false, 2),
+    ]);
+    expect((await loadBossState(client))?.chatAppearances.map(r => r.id)).toEqual(["prompt", "answer", "tail"]);
+    expect(commands[2]).toMatchObject({ operation: { type: "getChatPage", cursor: { first: "tail" } } });
+    const next = await loadBossState(client);
+    expect(next?.chatTimeline.notices.prompt).toBe("started");
+    expect(next?.chatTimeline.events).toEqual(["answer"]);
+  });
+
+  test("merges inline inserts and earlier pages, then resets on Clear", async () => {
+    const settings = { type: "settings" as const, settings: { boss_experiment_enabled: true } as DaemonSettings };
+    const page = (revision: number, ids: string[], positions: number[], reset: boolean, hasMore: boolean) =>
+      bossPayload({
+        type: "chatPage", reset, positions,
+        cursor: { epoch: "test", generation: revision === 4 ? 1 : 0, revision, first: hasMore ? "a" : ids[0] ?? null, hasMore },
+        state: bossState({ revision, chatAppearances: ids.map(id => ({
+          id, groupId: id, eventId: id, repeatedContext: false, priorityAfter: null,
+        })) }),
+      });
+    const { client, commands } = stubClient([
+      settings, page(1, ["a", "b"], [0, 1], true, true),
+      settings, page(2, ["reply"], [1], false, true),
+      page(2, ["old"], [0], false, false),
+      settings, page(4, [], [], true, false),
+    ]);
+    const initial = await loadBossState(client);
+    expect(hasOlderBossChat(client)).toBe(true);
+    expect((await loadBossState(client))?.chatAppearances.map(r => r.id)).toEqual(["a", "reply", "b"]);
+    expect(commands[3]).toMatchObject({ operation: { type: "getChatChanges", cursor: { revision: 1 } } });
+    expect((await loadOlderBossChat(client)).chatAppearances.map(r => r.id)).toEqual(["old", "a", "reply", "b"]);
+    expect(hasOlderBossChat(client)).toBe(false);
+    expect((await loadBossState(client))?.chatAppearances).toEqual([]);
+    expect(initial?.chatAppearances).toHaveLength(2);
   });
 });
 

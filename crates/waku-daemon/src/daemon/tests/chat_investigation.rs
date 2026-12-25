@@ -103,12 +103,12 @@ fn boss_chat_questions_and_requests_keep_the_same_coordinator_authority() {
             let mut state = backend.task_state.lock();
             let chat = state.session_mut(source).unwrap();
             backend.task_store.hydrate(chat).unwrap();
-            assert!(
-                chat.messages
-                    .iter()
-                    .any(|message| { message.id == prompt.id && message.content == prompt.text })
-            );
+            assert!(chat.messages.iter().all(|message| message.id != prompt.id));
         }
+        assert_eq!(
+            backend.boss.document().chat_timeline.messages[&prompt.id].content,
+            prompt.text
+        );
         assert!(backend.boss.can_manage_instruction_pins(coordinator));
         assert!(!backend.boss.can_manage_instruction_pins(Uuid::new_v4()));
         drop(backend.remove_runtime(coordinator, None, true));

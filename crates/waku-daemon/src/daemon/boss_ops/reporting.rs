@@ -284,11 +284,14 @@ impl WakuBackend {
     ) -> anyhow::Result<()> {
         let target = self.boss_active_alias(target);
         let id = message.id;
+        if message.notice.is_none() && self.boss.is_boss(target) && self.boss.chat_stream_contains(id) {
+            return Ok(());
+        }
         if self.try_boss_lineage_message_landed(target, id)? {
             return Ok(());
         }
         if message.notice.is_some() && self.boss.is_boss(target) {
-            self.boss.record_chat_card(target, &message)?;
+            return self.boss.record_chat_card(target, &message);
         }
         {
             let mut state = self.task_state.lock();
@@ -436,25 +439,21 @@ impl WakuBackend {
                 .and_then(|ticket| ticket.assistant_prompt)
                 && !final_message.trim().is_empty()
             {
-                let excerpt = {
+                let excerpt = |message: &crate::model::Message| {
+                    message.visible_content().lines().next().unwrap_or_default()
+                        .chars().take(120).collect::<String>()
+                };
+                let excerpt = if let Some(submission) = self.boss.accepted_chat_submission(prompt) {
+                    excerpt(&submission.message)
+                } else {
                     let mut state = self.task_state.lock();
-                    let mut excerpt = String::new();
                     if let Some(session) = state.session_mut(employee.supervisor_id) {
                         self.task_store.hydrate(session)?;
-                        if let Some(message) =
-                            session.messages.iter().find(|message| message.id == prompt)
-                        {
-                            excerpt = message
-                                .visible_content()
-                                .lines()
-                                .next()
-                                .unwrap_or_default()
-                                .chars()
-                                .take(120)
-                                .collect();
-                        }
+                        session.messages.iter().find(|message| message.id == prompt)
+                            .map(excerpt).unwrap_or_default()
+                    } else {
+                        String::new()
                     }
-                    excerpt
                 };
                 self.boss.record_chat_answer(
                     id,
@@ -531,7 +530,8 @@ impl WakuBackend {
         let continuation = self.boss.plan_continuation_context(&employee);
         let blocker_needs_report = if let Some(blocker) = employee.blocker.as_deref() {
             match self.boss.direct_chat_blocker(session_id, blocker) {
-                Some(id) => !self.try_boss_lineage_message_landed(actor_events_target, id)?,
+                Some(id) => !self.boss.chat_stream_contains(id)
+                    && !self.try_boss_lineage_message_landed(actor_events_target, id)?,
                 None => true,
             }
         } else {

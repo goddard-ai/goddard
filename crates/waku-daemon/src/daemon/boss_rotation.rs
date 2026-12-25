@@ -221,6 +221,7 @@ impl WakuBackend {
     /// the session holding the pointer now.
     pub(super) fn boss_lineage_message_landed(&self, session_id: Uuid, message_id: Uuid) -> bool {
         if self.boss.is_boss(session_id) {
+            if self.boss.chat_stream_contains(message_id) { return true; }
             match ContinuityLedger::load(&self.boss_continuity_path()) {
                 Ok(ledger) if ledger.cleared_notification_ids.contains(&message_id) => return true,
                 Ok(_) => {}
@@ -1356,7 +1357,8 @@ impl WakuBackend {
         // A completion that has yet to reach chat can still arrive later.
         let (notification_ids, retired) = {
             let mut state = self.task_state.lock();
-            let mut ids = std::collections::BTreeSet::new();
+            let mut ids: std::collections::BTreeSet<_> = document.chat_timeline.messages.values()
+                .filter(|message| message.notice.is_some()).map(|message| message.id).collect();
             let mut retired = Vec::new();
             for session in state.sessions.iter_mut().filter(|session| {
                 chat_generations.contains(&session.id)
@@ -1404,8 +1406,6 @@ impl WakuBackend {
         // and-swap while nothing has changed, and a later failure leaves a
         // missing session `Open` repairs rather than a stray live chat.
         self.boss.clear_chat_session(active, new_id)?;
-        let clear_notice = self.boss.document().chat_timeline.cleared
-            .context("missing committed Boss Chat clear notice")?;
         let next = {
             let mut state = self.task_state.lock();
             if let Some(existing) = state
@@ -1446,7 +1446,6 @@ impl WakuBackend {
                 next.context_window = old.context_window.clone();
                 next.agent_preset = old.agent_preset.clone();
             }
-            next.messages.push(clear_notice);
             state.push_session(next.clone());
             self.task_store.save(&mut state)?;
             next
