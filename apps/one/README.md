@@ -40,6 +40,11 @@ It uses ad hoc signing by
 default; set `GODDARD_ONE_CODESIGN_IDENTITY` to use a local signing identity.
 This is a development build, not a release distribution or notarization flow.
 
+After building, run `bun apps/one/scripts/smoke-macos-daemon.ts` from the
+repository root. It starts the bundled daemon with temporary data, checks
+that the client can authenticate and read a fresh workspace, and stops the
+daemon without opening the app.
+
 To build the bundle with a release-profile daemon, run:
 
 ```sh
