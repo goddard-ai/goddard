@@ -114,14 +114,6 @@ fn agent_land_finishes_a_resolved_merge_and_reconciles_a_manual_fast_forward() {
         let git = |cwd: &Path, args: &[&str]| {
             let output = std::process::Command::new("git")
                 .current_dir(cwd)
-                .args([
-                    "-c",
-                    "user.name=Landing Test",
-                    "-c",
-                    "user.email=land@example.test",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
                 .args(args)
                 .output()
                 .unwrap();
@@ -137,6 +129,9 @@ fn agent_land_finishes_a_resolved_merge_and_reconciles_a_manual_fast_forward() {
             git(cwd, &["commit", "-m", text]);
         };
         git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["config", "user.name", "Landing Test"]);
+        git(&repo, &["config", "user.email", "land@example.test"]);
+        git(&repo, &["config", "commit.gpgsign", "false"]);
         commit(&repo, "original");
         git(
             &repo,
