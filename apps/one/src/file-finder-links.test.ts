@@ -74,3 +74,10 @@ test('resolves transcript file links to their workspace and caret position', () 
   expect(transcriptWorkspaceFile('/repo', '/repo/../other/app.ts')).toBeNull()
   expect(transcriptWorkspaceFile('/repo', 'https://example.com/repo/src/app.ts')).toBeNull()
 })
+
+test('preserves a Markdown link heading as its destination', () => {
+  expect(transcriptWorkspaceFile('/repo', '/repo/guide.markdown#Caf%C3%A9-tea')).toEqual({
+    path: 'guide.markdown',
+    position: { heading: 'Café-tea' },
+  })
+})

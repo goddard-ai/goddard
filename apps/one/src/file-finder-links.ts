@@ -48,7 +48,7 @@ function relativePath(root: string, raw: string): string | null {
 
 function markdownTarget(target: string): string | null {
   let value = stripLocation(target.trim())
-  if (/\.md#[^#]+$/i.test(value)) value = value.slice(0, value.lastIndexOf('#'))
+  if (/\.(?:md|markdown|mdx|mdown)#[^#]+$/i.test(value)) value = value.slice(0, value.lastIndexOf('#'))
   if (/^file:/i.test(value)) {
     try {
       const url = new URL(value)
@@ -76,11 +76,20 @@ export function transcriptWorkspaceFile(root: string, target: string) {
     /:([1-9]\d*)(?::([1-9]\d*))?$/.exec(raw)
   const line = Number(position?.[1])
   const column = Number(position?.[2] ?? 1)
+  const fragment = /#([^#]+)$/.exec(raw)?.[1]
+  let heading: string | undefined
+  if (!position && fragment && /\.(?:md|markdown|mdx|mdown)$/i.test(relative)) {
+    try {
+      heading = decodeURIComponent(fragment)
+    } catch {
+      heading = fragment
+    }
+  }
   return {
     path: relative,
     position: Number.isSafeInteger(line) && Number.isSafeInteger(column)
       ? { line, column }
-      : undefined,
+      : heading ? { heading } : undefined,
   }
 }
 

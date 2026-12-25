@@ -4,7 +4,7 @@ import { TextArea } from 'one/ui'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createGitFileEditor } from './git-file-editor-store'
 import type { GitFileTarget } from './git-file-content'
-import { filePositionOffset } from './file-position'
+import { filePositionOffset, markdownHeadingLine } from './file-position'
 import { FileFind } from './file-find'
 import { fileFindMemory } from './file-find-memory'
 import { WorkspaceTree } from './workspace-tree'
@@ -153,10 +153,12 @@ export function GitFilePreview({
     const field = input.current
     if (!position || position.id === appliedPosition.current || state.base === null || !field)
       return
-    const offset = filePositionOffset(state.text, position.line, position.column)
+    const line = 'heading' in position ? markdownHeadingLine(state.text, position.heading) : position.line
+    appliedPosition.current = position.id
+    if (line === undefined) return
+    const offset = filePositionOffset(state.text, line, 'column' in position ? position.column : 1)
     field.focus()
     field.setSelectionRange(offset, offset)
-    appliedPosition.current = position.id
   }, [target.position?.id, state.base, editor])
   useEffect(
     () =>

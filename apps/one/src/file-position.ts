@@ -1,4 +1,29 @@
-export type FilePosition = { line: number; column: number; id: string }
+export type FilePosition = { id: string } & (
+  | { line: number; column: number }
+  | { heading: string }
+)
+
+function headingSlug(text: string) {
+  return text.toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, '')
+    .replace(/[\s-]+/g, '-').replace(/^-|-$/g, '')
+}
+
+export function markdownHeadingLine(text: string, fragment: string): number | undefined {
+  const target = headingSlug(fragment)
+  if (!target) return
+  const duplicates = new Map<string, number>()
+  const lines = text.split('\n')
+  for (const [index, line] of lines.entries()) {
+    const heading = /^\s*#{1,6}\s+(.*)$/.exec(line)?.[1]
+    if (!heading) continue
+    const base = headingSlug(heading)
+    if (!base) continue
+    const duplicate = duplicates.get(base) ?? 0
+    const slug = duplicate ? `${base}-${duplicate}` : base
+    if (slug === target) return index + 1
+    duplicates.set(base, duplicate + 1)
+  }
+}
 
 /** Match the desktop finder's optional :line[:column] suffix. */
 export function splitFilePosition(value: string): {
