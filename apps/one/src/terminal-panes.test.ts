@@ -6,6 +6,7 @@ import {
   paneIds,
   removePane,
   splitPane,
+  taskPaneLimit,
 } from './terminal-panes'
 test('split the focused pane and promote survivors without flattening nested axes', () => {
   const pair = splitPane([], 'a', 'b', false)
@@ -41,4 +42,12 @@ test('limit includes anchor and rejects extra panes without disturbing unrelated
   expect(splitPane(groups, '0', '9', true)).toBe(groups)
   expect(splitPane(groups, 'y', '1', false)).toBe(groups)
   expect(paneIds(paneGroup(groups, 'x'))).toEqual(['x', 'y'])
+})
+
+test('a task panel can split up to three panes and still open the group as standalone', () => {
+  const two = splitPane([], 'a', 'b', false, taskPaneLimit)
+  const three = splitPane(two, 'b', 'c', true, taskPaneLimit)
+  expect(splitPane(three, 'c', 'd', false, taskPaneLimit)).toBe(three)
+  const standalone = splitPane(three, 'c', 'd', false)
+  expect(paneIds(standalone[0]!)).toEqual(['a', 'b', 'c', 'd'])
 })

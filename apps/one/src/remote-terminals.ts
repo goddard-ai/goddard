@@ -10,6 +10,7 @@ import {
   paneLimit,
   removePane,
   splitPane,
+  taskPaneLimit,
   type PaneTree,
 } from './terminal-panes'
 import type { TerminalShellState } from './terminal-shell-state'
@@ -93,8 +94,10 @@ function createDock(owner: string, cwd: string) {
     state.visible = !!id
     state.focus++
   }
-  function spawn(directory: string, split?: { source: string; down: boolean }) {
+  function spawn(directory: string, split?: { source: string; down: boolean; limit: number }) {
     const id = crypto.randomUUID()
+    const groups = split ? splitPane(state.groups, split.source, id, split.down, split.limit) : null
+    if (split && groups === state.groups) return
     state.panes.push({
       id,
       cwd: directory,
@@ -105,15 +108,15 @@ function createDock(owner: string, cwd: string) {
       error: null,
       shell: { workingDirectory: directory, running: false, lastExit: null },
     })
-    if (split) state.groups = splitPane(state.groups, split.source, id, split.down)
+    if (groups) state.groups = groups
     select(id)
   }
   function open(source?: string, down = false) {
     if (!source) return spawn(cwd)
     const parent = state.panes.find((item) => item.id === source)
-    if (!parent || parent.closing || paneIds(paneGroup(state.groups, source)).length >= paneLimit)
-      return
-    spawn(parent.shell.workingDirectory || cwd, { source, down })
+    if (!parent || parent.closing) return
+    const limit = state.zoom === source ? paneLimit : taskPaneLimit
+    spawn(parent.shell.workingDirectory || cwd, { source, down, limit })
   }
   function newTerminal(focused: string) {
     const source = state.visible && (state.zoom || focused)

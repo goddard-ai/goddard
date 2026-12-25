@@ -13,7 +13,7 @@ import { TerminalPaneMenu } from './terminal-pane-menu'
 import { activateRemoteCloseRecovery, finishRemoteTerminalClose } from './remote-terminal-close'
 import { createTerminalCloseQueue } from './terminal-close-queue'
 import { terminalHistory } from './terminal-history.macos'
-import { paneFrames, paneGroup, paneIds, paneLimit, removePane } from './terminal-panes'
+import { paneFrames, paneGroup, paneIds, paneLimit, removePane, taskPaneLimit } from './terminal-panes'
 import { applyTerminalShellEvent } from './terminal-shell-state'
 import styles from './desktop-home.style'
 
@@ -296,7 +296,7 @@ export function RemoteTerminalDock({
                     actions={
                       <TerminalPaneMenu
                         grouped={ids.length > 1}
-                        full={ids.length >= paneLimit}
+                        full={ids.length >= (zoom === id ? paneLimit : taskPaneLimit)}
                         maximized={zoom === id}
                         standalone={false}
                         split={(down) => dock.open(id, down)}

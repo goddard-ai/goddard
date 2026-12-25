@@ -12,7 +12,7 @@ import { readMacDesktopState, readMacLegacyTerminals } from './legacy-terminal-s
 import { relaunchTerminal, replacePaneId } from './terminal-relaunch'
 import { readTerminalLayout, writeTerminalLayout, type DesktopTerminal } from './terminal-layout'
 import { TerminalPaneMenu } from './terminal-pane-menu'
-import { joinPaneGroups, paneFrames, paneGroup, paneIds, paneLimit, removePane, splitPane, type PaneTree } from './terminal-panes'
+import { joinPaneGroups, paneFrames, paneGroup, paneIds, paneLimit, removePane, splitPane, taskPaneLimit, type PaneTree } from './terminal-panes'
 import { TerminalCardHeader } from './terminal-card-header'
 import { terminalHistoryAllowed } from './terminal-history-store'
 import { terminalCardHeight } from './terminal-card'
@@ -3348,7 +3348,7 @@ function DesktopWorkspace() {
     }
     const hit = terminalDropAt(x, y)
     const target = sidebarTerminals.find(({ members }) => members.some((item) => item.id === hit))
-    const limit = selectedTerminalId || standaloneDock ? paneLimit : 3
+    const limit = selectedTerminalId || standaloneDock ? paneLimit : taskPaneLimit
     const valid = target && joinPaneGroups(paneGroups, target.anchor.id, drag.source, limit) ? hit : null
     setTerminalDrop((current) => current === valid ? current : valid)
   }
@@ -3362,7 +3362,7 @@ function DesktopWorkspace() {
     const source = sidebarTerminals.find(({ anchor }) => anchor.id === drag.source)
     const targetId = !cancel && current ? terminalDropAt(x, y) : null
     const target = sidebarTerminals.find(({ members }) => members.some((item) => item.id === targetId))
-    const limit = selectedTerminalId || standaloneDock ? paneLimit : 3
+    const limit = selectedTerminalId || standaloneDock ? paneLimit : taskPaneLimit
     const unchanged = source && JSON.stringify(source.members.map((item) => item.id)) === JSON.stringify(drag.members)
     const joined = source && target && unchanged && !terminalToClose && connectedClient?.connected
       ? joinPaneGroups(paneGroups, target.anchor.id, source.anchor.id, limit)
@@ -3430,9 +3430,10 @@ function DesktopWorkspace() {
   function splitTerminal(terminal: (typeof terminals)[number], down: boolean) {
     if (!terminalIsVisible(terminal) || terminalToClose || !surface || !connectedClient?.connected) return
     const id = crypto.randomUUID()
-    const groups = splitPane(paneGroups, terminal.id, id, down)
+    const limit = selectedTerminalId || standaloneDock ? paneLimit : taskPaneLimit
+    const groups = splitPane(paneGroups, terminal.id, id, down, limit)
     if (groups === paneGroups) {
-      setWorkspaceError('A terminal group can have up to nine panes.')
+      setWorkspaceError(`A terminal group can have up to ${limit} panes.`)
       return
     }
     const directory = surface.shell.workingDirectory || surface.cwd
@@ -3450,7 +3451,7 @@ function DesktopWorkspace() {
   function paneMenu(terminal: (typeof terminals)[number]) {
     return <TerminalPaneMenu
       grouped={visibleIds.length > 1}
-      full={visibleIds.length >= paneLimit}
+      full={visibleIds.length >= (selectedTerminalId || standaloneDock ? paneLimit : taskPaneLimit)}
       maximized={zoomed === terminal.id}
       standalone={!!selectedTerminalId}
       split={(down) => splitTerminal(terminal, down)}

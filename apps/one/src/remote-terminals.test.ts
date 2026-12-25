@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { remoteDock } from './remote-terminals'
-import { paneIds } from './terminal-panes'
+import { paneGroup, paneIds } from './terminal-panes'
 
 test('remote terminals survive revisits without following a task to another checkout or transport', () => {
   const host = {}
@@ -219,4 +219,26 @@ test('late remote layout recovery keeps a live pane and restores saved splits', 
   expect(current.state.selected).toBe(live)
   expect(current.state.visible).toBe(true)
   expect(paneIds(current.state.groups[0]!)).toEqual([first, second])
+})
+
+test('remote task pane limits fence only splits, not new tabs or maximized panes', () => {
+  const dock = remoteDock({}, 'task', '/repo')
+  dock.open()
+  const first = dock.state.selected
+  dock.open(first)
+  dock.open(first, true)
+  const third = dock.state.selected
+  dock.open(third)
+  expect(dock.state.panes).toHaveLength(3)
+  expect(dock.state.selected).toBe(third)
+
+  dock.newTerminal(third)
+  expect(dock.state.panes).toHaveLength(4)
+  expect(paneIds(paneGroup(dock.state.groups, dock.state.selected))).toHaveLength(1)
+
+  dock.select(third)
+  dock.state.zoom = third
+  dock.newTerminal(third)
+  expect(paneIds(paneGroup(dock.state.groups, first))).toHaveLength(4)
+  expect(dock.state.zoom).toBe('')
 })

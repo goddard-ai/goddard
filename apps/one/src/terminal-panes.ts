@@ -1,5 +1,6 @@
 export type PaneTree = string | { first: PaneTree; second: PaneTree; down: boolean }
 export const paneLimit = 9
+export const taskPaneLimit = 3
 export function paneIds(tree: PaneTree): string[] {
   return typeof tree === 'string' ? [tree] : [...paneIds(tree.first), ...paneIds(tree.second)]
 }
@@ -16,13 +17,13 @@ export function joinPaneGroups(groups: PaneTree[], target: string, source: strin
     return null
   return [
     ...groups.filter((group) => group !== targetTree && group !== sourceTree),
-    { first: targetTree, second: sourceTree, down: limit === 3 },
+    { first: targetTree, second: sourceTree, down: limit === taskPaneLimit },
   ]
 }
-export function splitPane(groups: PaneTree[], target: string, id: string, down: boolean) {
+export function splitPane(groups: PaneTree[], target: string, id: string, down: boolean, limit = paneLimit) {
   const tree = paneGroup(groups, target)
   if (
-    paneIds(tree).length >= paneLimit ||
+    paneIds(tree).length >= limit ||
     id === target ||
     groups.some((group) => paneIds(group).includes(id))
   )
