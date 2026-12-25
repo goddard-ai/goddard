@@ -102,7 +102,17 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			release()
 			return "", nil, nil, err
 		}
-		return prefix, func(ctx context.Context, conn *sql.Conn) error {
+		projects, _ := runtime.Sessions.CatalogSnapshot()
+		names := make(map[string]string, len(projects))
+		for _, project := range projects {
+			names[project.ID] = project.Name
+		}
+		pins, err := boss.InstructionPinContext(raw, names)
+		if err != nil {
+			release()
+			return "", nil, nil, err
+		}
+		return pins + prefix, func(ctx context.Context, conn *sql.Conn) error {
 			if err := validate(ctx, conn); err != nil {
 				return err
 			}
@@ -111,7 +121,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				return err
 			}
 			if current != revision {
-				return errors.New("Boss persona changed before prompt submission")
+				return errors.New("Boss roster changed before prompt submission")
 			}
 			return nil
 		}, release, nil
