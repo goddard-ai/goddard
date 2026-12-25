@@ -35,7 +35,15 @@ func testCandidate(t *testing.T, host string) {
 	t.Helper()
 	root, projectDir := t.TempDir(), t.TempDir()
 	t.Setenv("GODDARD_DEV_DATA_DIR", root)
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.Mkdir(filepath.Join(home, ".goddard"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".goddard", "settings.json"),
+		[]byte(`{"agent_tools_enabled":true,"integrations_proxy_token":"fixture-proxy-token"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("WAKU_RUNTIME_HOST_BIN", host)
 	t.Setenv("WAKU_STABLE_RUNTIME_ROOT", "")
 	var provider string

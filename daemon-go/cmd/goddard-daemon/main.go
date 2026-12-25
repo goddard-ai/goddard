@@ -125,10 +125,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Snapshot: source.Snapshot, Fallback: metadata,
 	}
 	assets := backend.TaskAssets(state.DB, root, scratch, metadata.Blobs, catalog)
+	settings := &backend.SettingsReadBackend{
+		Read:     func() ([]byte, error) { return readDaemonSettings(home, root) },
+		Fallback: assets,
+	}
 	runtimeCtx, stopRuntime := context.WithCancel(ctx)
 	defer stopRuntime()
 	runtime := &backend.StableRuntimeBackend{
-		Hub: hub, Sessions: state.Live, Projectless: projectless, RecoveryWindow: windows.ReadWindow, Fallback: assets,
+		Hub: hub, Sessions: state.Live, Projectless: projectless, RecoveryWindow: windows.ReadWindow, Fallback: settings,
 		Scratch: scratch, Plans: plans,
 	}
 	metadata.Retire = runtime.RetireRuntimeSet
@@ -206,15 +210,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 // Read the release settings first, following the Rust daemon's legacy
 // fallback. The candidate does not migrate settings or their credentials.
 func validateProviderSettings(home, dataDir, provider string) error {
+	raw, err := readDaemonSettings(home, dataDir)
+	if err != nil {
+		return err
+	}
+	return integrations.ValidateStableRuntimeLaunch(raw, provider)
+}
+
+func readDaemonSettings(home, dataDir string) ([]byte, error) {
 	for _, path := range []string{filepath.Join(home, ".goddard", "settings.json"), filepath.Join(dataDir, "settings.json")} {
 		raw, err := os.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("read daemon settings: %w", err)
+			return nil, fmt.Errorf("read daemon settings: %w", err)
 		}
-		return integrations.ValidateStableRuntimeLaunch(raw, provider)
+		return raw, nil
 	}
-	return nil
+	return (storage.PartialDaemonSettingsCodec{}).DefaultDocument(), nil
 }

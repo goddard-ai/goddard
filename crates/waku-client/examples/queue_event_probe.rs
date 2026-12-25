@@ -22,6 +22,19 @@ fn main() -> anyhow::Result<()> {
     if mode.as_deref() == Some("candidate") {
         let task = Uuid::parse_str(&args.next().ok_or_else(|| anyhow::anyhow!("missing task"))?)?;
         let client = DaemonClient::connect_with_resume(&address, "isolated-test".into(), vec![])?;
+        let ResponsePayload::Settings { settings } =
+            client.request(Uuid::nil(), Uuid::nil(), Command::GetSettings)?
+        else {
+            anyhow::bail!("expected daemon settings");
+        };
+        anyhow::ensure!(
+            settings.agent_tools_enabled,
+            "stored settings were not loaded"
+        );
+        anyhow::ensure!(
+            settings.integrations_proxy_token.is_empty(),
+            "proxy token was exposed"
+        );
         let ResponsePayload::TaskState { sessions, .. } =
             client.request(Uuid::nil(), Uuid::nil(), Command::LoadTaskState)?
         else {

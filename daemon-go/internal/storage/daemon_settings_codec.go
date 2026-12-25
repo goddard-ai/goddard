@@ -36,16 +36,39 @@ func (c PartialDaemonSettingsCodec) Decode(raw []byte) ([]byte, bool, error) {
 	return c.decode(raw, false)
 }
 
-func (c PartialDaemonSettingsCodec) decode(raw []byte, allowStaged bool) ([]byte, bool, error) {
-	if !wirejson.ValidSurrogates(raw) {
-		return nil, false, invalidSettings()
-	}
+func daemonSettingsFieldNames() []string {
 	names := []string{"integrations", "mcp_servers", "computer_use_allowed_apps", "custom_commands", "route_classes", "provider_route_classes", "inference", "disabled_providers", "provider_binary_overrides", "title_models", "eval", "auto_prompts", "boss_rotation_context_threshold", "employee_chat_search_days", "runtime_idle_timeout_secs", "agent_memory_limit_mb", "qa_branch", "integrations_proxy_token"}
 	for name := range daemonSettingsBooleans {
 		names = append(names, name)
 	}
-	names = append(names, daemonSettingsExperiments...)
-	fields, err := strictFields(raw, names...)
+	return append(names, daemonSettingsExperiments...)
+}
+
+// PublicDocument projects the supported settings fields without exposing
+// daemon-only credentials or forwarding unknown keys from disk.
+func (c PartialDaemonSettingsCodec) PublicDocument(raw []byte) (json.RawMessage, error) {
+	settings, _, err := c.Decode(raw)
+	if err != nil {
+		return nil, err
+	}
+	var decoded map[string]json.RawMessage
+	if err := json.Unmarshal(settings, &decoded); err != nil {
+		return nil, err
+	}
+	public := make(map[string]json.RawMessage)
+	for _, name := range daemonSettingsFieldNames() {
+		if value, exists := decoded[name]; exists && name != "integrations_proxy_token" {
+			public[name] = value
+		}
+	}
+	return json.Marshal(public)
+}
+
+func (c PartialDaemonSettingsCodec) decode(raw []byte, allowStaged bool) ([]byte, bool, error) {
+	if !wirejson.ValidSurrogates(raw) {
+		return nil, false, invalidSettings()
+	}
+	fields, err := strictFields(raw, daemonSettingsFieldNames()...)
 	if err != nil {
 		return nil, false, invalidSettings()
 	}
