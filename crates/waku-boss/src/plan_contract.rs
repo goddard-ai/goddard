@@ -592,7 +592,7 @@ fn validate_binding_mode(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use waku_protocol::boss::{EmployeeGoal, PlanItem, PlanOutcome};
+    use waku_protocol::boss::{EmployeeGoal, ExpiryCause, OutcomeState, PlanItem, PlanOutcome};
 
     struct Fixture {
         service: BossService,

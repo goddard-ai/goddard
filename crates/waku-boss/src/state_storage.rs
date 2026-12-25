@@ -247,7 +247,7 @@ mod tests {
             .unwrap();
         employee.set_lifecycle(EmployeeLifecycle::Expired, 100);
         let id = employee.session_id;
-        let mut ticket = super::super::memory_op_tests::test_ticket(None);
+        let mut ticket = super::super::test_support::test_ticket(None);
         ticket.prompt = "retained assignment context ".repeat(50_000);
         employee.ticket = Some(ticket);
         let mut state = service.document();
