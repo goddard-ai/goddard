@@ -112,11 +112,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Sessions: state.Live, Fallback: reads, Hub: hub, Projectless: projectless,
 		Blobs: storage.NewBlobStore(state.Owner.Root()),
 	}
-	catalog := &backend.CatalogBackend{Snapshot: source.Snapshot, Fallback: metadata}
+	root := state.Owner.Root()
+	scratch := storage.NewScratchStore(root, state.Live)
+	scratch.StartSweep()
+	plans := storage.NewPlanDeliveryStore(root, state.Live)
+	if err := plans.Sweep(); err != nil {
+		return fmt.Errorf("sweep plan deliveries: %w", err)
+	}
+	catalog := &backend.CatalogBackend{
+		Prepare:  func(context.Context) error { scratch.StartSweep(); return nil },
+		Snapshot: source.Snapshot, Fallback: metadata,
+	}
+	assets := backend.TaskAssets(state.DB, root, scratch, metadata.Blobs, catalog)
 	runtimeCtx, stopRuntime := context.WithCancel(ctx)
 	defer stopRuntime()
 	runtime := &backend.StableRuntimeBackend{
-		Hub: hub, Sessions: state.Live, Projectless: projectless, RecoveryWindow: windows.ReadWindow, Fallback: catalog,
+		Hub: hub, Sessions: state.Live, Projectless: projectless, RecoveryWindow: windows.ReadWindow, Fallback: assets,
+		Scratch: scratch, Plans: plans,
 	}
 	metadata.Retire = runtime.RetireRuntimeSet
 	metadata.SaveGate = runtime.WithTaskStateSave
