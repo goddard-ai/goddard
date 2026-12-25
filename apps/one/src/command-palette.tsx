@@ -1,3 +1,4 @@
+import { loadCustomCommands } from './custom-commands'
 import { draftCommands } from './palette-save'
 import { SyncPicker, type SyncPickerContext } from './palette-sync-picker'
 import { paletteKey } from './palette-navigation'
@@ -56,6 +57,7 @@ export function CommandPalette({
   onNewTask,
   onNewTerminalIn,
   onRunCustomCommand,
+  onNewCustomCommand,
   onAddRemoteHost,
   onDaemonSettings,
   onGoToInbox,
@@ -82,6 +84,7 @@ export function CommandPalette({
   onNewTask: () => void
   onNewTerminalIn?: () => void
   onRunCustomCommand?: (command: CustomCommand) => void
+  onNewCustomCommand?: () => void
   onAddRemoteHost?: () => void
   onDaemonSettings?: () => void
   onGoToInbox?: () => void
@@ -245,9 +248,8 @@ export function CommandPalette({
   useEffect(() => {
     if (!client || !enableCustomCommands) return
     let active = true
-    void client.request({ type: 'getSettings' }).then((reply) => {
-      if (active && reply.type === 'settings')
-        setCommands({ client, items: reply.settings.custom_commands ?? [] })
+    void loadCustomCommands(client).then((items) => {
+      if (active) setCommands({ client, items })
     }).catch(() => {})
     return () => { active = false }
   }, [client, enableCustomCommands])
@@ -425,6 +427,18 @@ export function CommandPalette({
             onNewTerminalIn()
           },
           'new terminal in project directory shell console floating',
+        )
+      if (onNewCustomCommand)
+        add(
+          'new-custom-command',
+          'New custom command',
+          undefined,
+          0,
+          () => {
+            onClose()
+            onNewCustomCommand()
+          },
+          'new create custom command terminal shell script settings',
         )
       if (commands && commands.client === client && onRunCustomCommand)
         for (const command of commands.items) {
@@ -680,6 +694,7 @@ export function CommandPalette({
     onNewTask,
     onNewTerminalIn,
     onRunCustomCommand,
+    onNewCustomCommand,
     commands,
     onAddRemoteHost,
     onDaemonSettings,

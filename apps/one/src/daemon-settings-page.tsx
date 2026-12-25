@@ -91,6 +91,7 @@ export function DaemonSettingsPage({
   external,
   listener,
   add,
+  onCustomCommands,
   close,
 }: {
   catalogs: WorkspaceCatalogs
@@ -98,6 +99,7 @@ export function DaemonSettingsPage({
   external: boolean
   listener: ManagedListener | null
   add: boolean
+  onCustomCommands: () => void
   close(): void
 }) {
   const [query, setQuery] = useState('')
@@ -213,6 +215,16 @@ export function DaemonSettingsPage({
                 </section>
               )}
               {sections.awake && <KeepAwake client={client} />}
+              {sections.commands && (
+                <section className={styles.card}>
+                  <div className={styles.info}>
+                    <h2 className={styles.label}>Custom commands</h2>
+                  </div>
+                  <button type="button" disabled={!client?.connected} onClick={onCustomCommands}>
+                    Manage commands
+                  </button>
+                </section>
+              )}
               {builds.length > 0 && <BuildCard rows={builds} />}
               {!visible && <div>No settings match your search.</div>}
             </div>

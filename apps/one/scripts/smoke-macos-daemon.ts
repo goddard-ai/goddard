@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { loadComposerDrafts, WakuClient, type AgentSession, type Project } from '@waku/client'
 import { importPastedText, readPastedText } from '../src/attachments'
 import { codeBlockCommand } from '../src/code-block-command'
+import { changeCustomCommand, loadCustomCommands } from '../src/custom-commands'
 import { classifyComposerPaste } from '../src/composer-paste'
 import { saveTaskDraft } from '../src/composer-drafts'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
@@ -745,16 +746,19 @@ async function checkCommandTerminal(client: WakuClient, owner: string) {
   const proof = join(cwd, 'command-log')
   const command = codeBlockCommand('bash', '[[ -n "$BASH_VERSION" ]] && printf "ran\\n" >> command-log')
   if (!command) throw new Error('Could not prepare the Bash code block fixture.')
-  const settings = await client.request({ type: 'getSettings' })
-  if (settings.type !== 'settings') throw new Error('Could not load command fixture settings.')
-  const updated = await client.request({
-    type: 'updateSettings',
-    settings: { ...settings.settings, custom_commands: [command] },
-  })
-  const loaded = await client.request({ type: 'getSettings' })
-  const savedCommand = loaded.type === 'settings' && loaded.settings.custom_commands?.find((item) => item.id === command.id)
-  if (updated.type !== 'ack' || !savedCommand || savedCommand.script !== command.script)
-    throw new Error('Could not load the saved command through daemon settings.')
+  const current = () => client.connected
+  await changeCustomCommand(client, command, null, current)
+  const edited = { ...command, name: 'Smoke command', icon: 'command' as const }
+  await changeCustomCommand(client, edited, command, current)
+  await rejects(changeCustomCommand(client, null, command, current), /changed elsewhere/)
+  await rejects(
+    changeCustomCommand(client, { ...edited, id: crypto.randomUUID() }, null, current),
+    /already uses that name/,
+  )
+  const savedCommand = (await loadCustomCommands(client)).find((item) => item.id === edited.id)
+  if (!savedCommand || savedCommand.name !== edited.name || savedCommand.icon !== edited.icon ||
+      savedCommand.script !== edited.script)
+    throw new Error('The daemon did not preserve the edited command fields.')
   let error: string | undefined
   const events = {
     output() {},
@@ -782,6 +786,7 @@ async function checkCommandTerminal(client: WakuClient, owner: string) {
     }
   } finally {
     await terminal.close()
+    await changeCustomCommand(client, null, savedCommand, current)
   }
 }
 

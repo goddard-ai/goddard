@@ -68,6 +68,7 @@ export function daemonSections(query: string, external: boolean) {
     external:
       external && matches('external daemon managed outside goddard listener browser origins token'),
     awake: matches('keep awake sleep mobile web apps ac power lid closed'),
+    commands: matches('custom commands terminal shell script'),
   }
 }
 

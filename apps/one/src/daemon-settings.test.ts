@@ -13,15 +13,18 @@ test('daemon search filters the available cards and respects external ownership'
     hosts: true,
     external: true,
     awake: true,
+    commands: true,
   })
   expect(daemonSections('browser origins', false).external).toBe(false)
   expect(daemonSections('SSH', true)).toEqual({
     hosts: true,
     external: false,
     awake: false,
+    commands: false,
   })
   expect(listenerRows('browser origins', true, true).origins).toBe(true)
   expect(daemonSections('keep awake', false).awake).toBe(true)
+  expect(daemonSections('shell script', false).commands).toBe(true)
 })
 
 test('Keep awake reads the latest document before changing just that field', async () => {

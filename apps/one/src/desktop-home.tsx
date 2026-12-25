@@ -119,6 +119,7 @@ import {
 import type { RemoteWorkspace } from './remote-workspace-mount'
 import { mountMacRemoteWorkspace } from './remote-workspace.macos'
 import { createMacManagedListener } from './managed-listener.macos'
+import { CustomCommandsPage } from './custom-commands-page'
 import { DaemonSettingsPage } from './daemon-settings-page'
 import type { WorkspaceCatalogs } from './remote-host-settings'
 import { SshPrompt } from './ssh-prompt'
@@ -570,6 +571,7 @@ function DesktopWorkspace() {
     [],
   )
   const listener = useMemo(createMacManagedListener, [])
+  const [customCommandsPage, setCustomCommandsPage] = useState<'list' | 'create' | null>(null)
   const [daemonSettings, setDaemonSettings] = useState<'hosts' | 'add' | null>(null)
   const [paletteMode, setCommandPaletteOpen] = useState<boolean | 'sync'>(false)
   const commandPaletteOpen = Boolean(paletteMode)
@@ -2282,6 +2284,7 @@ function DesktopWorkspace() {
         !remoteFinderOpen &&
         !finderProjectPickerOpen &&
         !projectPickerOpen &&
+        !customCommandsPage &&
         !imageViewerOpen
       ) {
         event.preventDefault()
@@ -2291,7 +2294,7 @@ function DesktopWorkspace() {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [projectPickerOpen, imageViewerOpen, fileFinderOpen, remoteFinderOpen, finderProjectPickerOpen, focusedTerminalId])
+  }, [projectPickerOpen, customCommandsPage, imageViewerOpen, fileFinderOpen, remoteFinderOpen, finderProjectPickerOpen, focusedTerminalId])
 
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
@@ -3581,6 +3584,7 @@ function DesktopWorkspace() {
         event.isComposing ||
         commandPaletteOpen ||
         projectPickerOpen ||
+        customCommandsPage ||
         finderProjectPickerOpen ||
         imageViewerOpen ||
         terminalToClose
@@ -5466,6 +5470,10 @@ function DesktopWorkspace() {
           external={daemonConfig.kind === 'external'}
           add={daemonSettings === 'add'}
           catalogs={workspaceCatalogs.current}
+          onCustomCommands={() => {
+            setDaemonSettings(null)
+            setCustomCommandsPage('list')
+          }}
           close={() => setDaemonSettings(null)}
         />
       )}
@@ -5504,6 +5512,14 @@ function DesktopWorkspace() {
           message={taskToast.message}
           onUndo={taskToast.archive ? archive.undo : undefined}
           onDismiss={() => setTaskToast({ message: '', version: taskToast.version, archive: false })}
+        />
+      )}
+      {customCommandsPage && connectedClient && (
+        <CustomCommandsPage
+          key={daemonIdentity}
+          client={connectedClient}
+          create={customCommandsPage === 'create'}
+          close={() => setCustomCommandsPage(null)}
         />
       )}
       {commandPaletteOpen && (
@@ -5565,6 +5581,7 @@ function DesktopWorkspace() {
           }
           onNewTask={newTaskFromSelection}
           onNewTerminalIn={connectedClient?.connected ? openTerminalProjectPicker : undefined}
+          onNewCustomCommand={connectedClient?.connected ? () => setCustomCommandsPage('create') : undefined}
           onRunCustomCommand={selectedTask && gitCwd && !remoteSelected
             ? (command) => void runSavedTerminalCommand(command)
             : undefined}
