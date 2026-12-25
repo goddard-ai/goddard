@@ -2805,7 +2805,11 @@ impl WakuBackend {
                     .queued_messages
                     .iter()
                     .filter(|queued| {
-                        queued.is_agent_owned() && !already_transferred.contains(&queued.id)
+                        // Boss Chat replies must retain their ID, attachments,
+                        // and request fence at the normal queue dispatch boundary.
+                        queued.is_agent_owned()
+                            && self.boss.chat_prompt_status(queued.id).is_none()
+                            && !already_transferred.contains(&queued.id)
                     })
                     .cloned()
                     .collect::<Vec<_>>()
