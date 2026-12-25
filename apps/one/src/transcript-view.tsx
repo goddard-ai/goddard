@@ -1,4 +1,4 @@
-import { resolveTranscriptReference, transcriptReferencePath } from './file-finder-links'
+import { earlierTranscriptReference, resolveTranscriptReference, transcriptReferencePath } from './file-finder-links'
 import type { ReferenceContext } from '@waku/client'
 import styles from './transcript-view.style'
 import {
@@ -378,21 +378,34 @@ export function TranscriptView({
   const linkRequest = useRef(0)
   const [linkError, setLinkError] = useState<string | null>(null)
   useEffect(() => () => { linkRequest.current++ }, [client, task.id])
-  const openLink = useCallback((target: string, context?: ReferenceContext | null) => {
+  const openLink = useCallback((target: string, turnId?: string | null) => {
     const request = ++linkRequest.current
     setLinkError(null)
-    const path = context && transcriptReferencePath(target)
-    if (!context || !path) {
+    const path = turnId && transcriptReferencePath(target)
+    const window = data.kind === 'window' ? data.window : undefined
+    const context = turnId ? turnReferences.get(turnId) : undefined
+    const startsWithinTurn = window?.hasMoreBefore && window.entries[0]?.turnId === turnId
+    if (!turnId || !path || (!context && !startsWithinTurn)) {
       onLinkPress?.(target)
       return
     }
     if (!client?.connected) return
-    void resolveTranscriptReference(client, context, target, path).then((resolved) => {
-      if (linkRequest.current === request && client.connected) onLinkPress?.(resolved, true)
-    }).catch(() => {
-      if (linkRequest.current === request) setLinkError('Could not resolve the linked file.')
+    const current = () => linkRequest.current === request && client.connected
+    void (async () => {
+      const origin = startsWithinTurn && window
+        ? await earlierTranscriptReference(client, window, turnId, current, context)
+        : context
+      if (!current()) return
+      if (!origin) {
+        onLinkPress?.(target)
+        return
+      }
+      const resolved = await resolveTranscriptReference(client, origin, target, path)
+      if (current()) onLinkPress?.(resolved, true)
+    })().catch(() => {
+      if (current()) setLinkError('Could not resolve the linked file.')
     })
-  }, [client, onLinkPress])
+  }, [client, data, onLinkPress, turnReferences])
   const [expanded, setExpanded] = useState<Set<string>>(
     () =>
       new Set(
@@ -650,10 +663,7 @@ export function TranscriptView({
                 source={content}
                 run={onRunCodeBlock}
                 onLinkPress={onLinkPress && ((target) => {
-                  const context = row.message.role === 'assistant' && row.message.turn_id
-                    ? turnReferences.get(row.message.turn_id)
-                    : undefined
-                  openLink(target, context)
+                  openLink(target, row.message.role === 'assistant' ? row.message.turn_id : undefined)
                 })}
               />
             </div>
@@ -839,7 +849,6 @@ export function TranscriptView({
       onLinkPress,
       onRunCodeBlock,
       openLink,
-      turnReferences,
       previewError,
     ],
   )

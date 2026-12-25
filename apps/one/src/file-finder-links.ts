@@ -1,4 +1,5 @@
-import { atomVisibleText, type AgentSession, type ReferenceContext, type WakuClient } from '@waku/client'
+import { readEarlierTranscriptPage } from './transcript-data'
+import { atomVisibleText, type AgentSession, type ReferenceContext, type TranscriptWindow, type WakuClient } from '@waku/client'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { gfm } from 'micromark-extension-gfm'
@@ -117,6 +118,30 @@ export function transcriptReferencePath(target: string) {
   } catch {
     return null
   }
+}
+
+/** Read backward within the same turn without growing the visible transcript. */
+export async function earlierTranscriptReference(
+  client: WakuClient,
+  window: TranscriptWindow,
+  turnId: string,
+  current: () => boolean,
+  context?: ReferenceContext,
+) {
+  let page = window
+  while (page.hasMoreBefore && current()) {
+    page = await readEarlierTranscriptPage(client, page)
+    for (let index = page.entries.length - 1; index >= 0; index--) {
+      const entry = page.entries[index]!
+      if (entry.turnId && entry.turnId !== turnId) return context
+      if (entry.turnId !== turnId || entry.data.kind !== 'message') continue
+      const message = entry.data.message
+      if (message.role === 'user') {
+        context = message.reference_context ?? message.report_trigger?.referenceContext ?? undefined
+      }
+    }
+  }
+  return context
 }
 
 export async function resolveTranscriptReference(

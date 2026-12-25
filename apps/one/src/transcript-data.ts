@@ -67,7 +67,7 @@ export async function readSavedTranscript(
 
 /** Fetch an earlier page. A structural rewrite invalidates the old cursor,
  * so callers must replace the entire snapshot before showing more history. */
-export async function readEarlierTranscript(
+export async function readEarlierTranscriptPage(
   client: WakuClient,
   current: TranscriptWindow,
 ): Promise<TranscriptWindow> {
@@ -117,6 +117,14 @@ export async function readEarlierTranscript(
   if (firstCurrent !== undefined && page.entries.some((entry) => entry.seq >= firstCurrent)) {
     throw new Error('The daemon returned overlapping transcript pages.')
   }
+  return page
+}
+
+export async function readEarlierTranscript(
+  client: WakuClient,
+  current: TranscriptWindow,
+): Promise<TranscriptWindow> {
+  const page = await readEarlierTranscriptPage(client, current)
   // Each page carries metadata for its own turns (and often the latest
   // turn). Keep the current snapshot's version when the same turn appears.
   const turns = new Map((page.turns ?? []).map((turn) => [turn.id, turn]))

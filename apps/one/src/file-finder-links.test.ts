@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
-import type { AgentSession, WakuClient } from '@waku/client'
-import { resolveTranscriptReference, transcriptReferencePath, transcriptFilePath, transcriptFinderLinks, transcriptStandaloneFile, transcriptWorkspaceFile } from './file-finder-links'
+import type { AgentSession, TranscriptWindow, WakuClient } from '@waku/client'
+import { earlierTranscriptReference, resolveTranscriptReference, transcriptReferencePath, transcriptFilePath, transcriptFinderLinks, transcriptStandaloneFile, transcriptWorkspaceFile } from './file-finder-links'
 
 test('collects only visible in-workspace transcript links and file activities', async () => {
   const task = {
@@ -129,4 +129,31 @@ test('resolves a turn-relative reference on the daemon and preserves its heading
   })
   expect(transcriptReferencePath('goddard://task/id')).toBeNull()
   expect(transcriptReferencePath('https://example.com/file')).toBeNull()
+})
+
+test('reads earlier bounded pages for the original prompt without crossing into another turn', async () => {
+  const context = { projectRoot: '/project', worktree: '/earlier' }
+  const first = {
+    sessionId: 'task', revision: 4, entries: [{ seq: 10, turnId: 'turn' }],
+    previous: { seq: 10, entryId: 'ten' }, hasMoreBefore: true,
+  } as TranscriptWindow
+  const pages = [
+    { entries: [{ seq: 9, turnId: 'turn', data: { kind: 'activity' } }], previous: { seq: 9 }, hasMoreBefore: true },
+    { entries: [
+      { seq: 7, turnId: 'previous-turn' },
+      { seq: 8, turnId: 'turn', data: { kind: 'message', message: { role: 'user', reference_context: context } } },
+    ], previous: { seq: 7 }, hasMoreBefore: true },
+  ]
+  let reads = 0
+  const client = {
+    request: async () => ({
+      type: 'transcriptWindow',
+      window: { sessionId: 'task', revision: 4, ...pages[reads++] },
+    }),
+  } as unknown as WakuClient
+  expect(await earlierTranscriptReference(client, first, 'turn', () => true)).toEqual(context)
+  expect(reads).toBe(2)
+  expect(first.entries).toHaveLength(1)
+  expect(await earlierTranscriptReference(client, first, 'turn', () => false)).toBeUndefined()
+  expect(reads).toBe(2)
 })
