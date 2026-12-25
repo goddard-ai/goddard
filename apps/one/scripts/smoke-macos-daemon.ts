@@ -13,6 +13,7 @@ import { createFollowUpStore } from '../src/follow-up-store'
 import { loadCommitReview, runCommitAction } from '../src/git-dialog-actions'
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
 import { pushReviewedBranch } from '../src/git-push'
+import { runGitSync, syncDetails } from '../src/git-sync'
 import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
 import { newTask, prepareNewTask } from '../src/new-task'
@@ -240,12 +241,15 @@ async function checkWorktreeCommit(client: WakuClient, repository: string) {
   git(repository, 'clone', '--branch', 'smoke-worktree', upstream, peer)
   git(peer, 'config', 'user.name', 'Goddard Smoke Test')
   git(peer, 'config', 'user.email', 'smoke@example.invalid')
-  git(peer, 'commit', '--allow-empty', '-m', 'Upstream fixture change')
+  await writeFile(join(peer, 'upstream.txt'), 'from upstream\n')
+  git(peer, 'add', '--', 'upstream.txt')
+  git(peer, 'commit', '-m', 'Upstream fixture change')
   git(peer, 'push', 'origin', 'smoke-worktree')
-  const fetch = await client.request({
+  const fetchUpstream = () => client.request({
     type: 'workspace',
     operation: { type: 'fetchUpstream', cwd: worktree, base: 'smoke-worktree' },
   })
+  const fetch = await fetchUpstream()
   const fetched = await loadCommitReview(context)
   if (
     fetch.type !== 'workspace' || fetch.result.type !== 'bool' || !fetch.result.value ||
@@ -254,6 +258,54 @@ async function checkWorktreeCommit(client: WakuClient, repository: string) {
     git(worktree, 'rev-parse', 'HEAD') !== expectedHead ||
     await readFile(join(worktree, 'unstaged.txt'), 'utf8') !== 'unreviewed change\n'
   ) throw new Error('Fetching did not refresh upstream status while preserving the checkout.')
+
+  const syncKey = 'smoke-worktree-sync'
+  const sync = (action: Parameters<typeof runGitSync>[3]) =>
+    runGitSync(client, worktree, 'main', action, storage, syncKey, context.current)
+  git(worktree, 'config', 'rebase.autoStash', 'false')
+  await rejects(sync({ kind: 'sync', reviewed: fetched.reviewed }), /unstaged changes/i)
+  const refused = storage.getItem(syncKey)
+  if (
+    !refused || git(worktree, 'rev-parse', 'HEAD') !== expectedHead ||
+    await readFile(join(worktree, 'unstaged.txt'), 'utf8') !== 'unreviewed change\n'
+  ) throw new Error('A refused sync did not preserve the local changes or recovery record.')
+  await sync({ kind: 'abort', record: refused })
+  await writeFile(join(worktree, 'unstaged.txt'), 'original\n')
+  const clean = await loadCommitReview(context)
+  if (
+    await sync({ kind: 'sync', reviewed: clean.reviewed }) !== 'Sync completed.' ||
+    storage.getItem(syncKey) !== null ||
+    git(worktree, 'rev-parse', 'HEAD') !== git(peer, 'rev-parse', 'HEAD') ||
+    await readFile(join(worktree, 'upstream.txt'), 'utf8') !== 'from upstream\n'
+  ) throw new Error('The clean sync did not fast-forward the worktree and clear recovery state.')
+
+  await writeFile(stagedPath, 'local branch change\n')
+  await mutateFile('stageFile', 'staged.txt')
+  git(worktree, 'commit', '-m', 'Local conflicting fixture change')
+  const localHead = git(worktree, 'rev-parse', 'HEAD')
+  await writeFile(join(peer, 'staged.txt'), 'upstream branch change\n')
+  git(peer, 'add', '--', 'staged.txt')
+  git(peer, 'commit', '-m', 'Upstream conflicting fixture change')
+  git(peer, 'push', 'origin', 'smoke-worktree')
+  const conflictFetch = await fetchUpstream()
+  if (conflictFetch.type !== 'workspace' || conflictFetch.result.type !== 'bool' || !conflictFetch.result.value)
+    throw new Error('Could not fetch the conflicting upstream fixture commit.')
+  const beforeConflict = await loadCommitReview(context)
+  const conflict = await sync({ kind: 'sync', reviewed: beforeConflict.reviewed })
+  const stopped = storage.getItem(syncKey)
+  const details = syncDetails(stopped)
+  if (
+    conflict !== null || !stopped ||
+    !details?.canMerge || details.detail !== 'Conflict during rebase: staged.txt'
+  ) throw new Error('One did not record the actual stopped rebase and conflicted file.')
+  if (
+    await sync({ kind: 'abort', record: stopped }) !== 'Sync aborted.' ||
+    storage.getItem(syncKey) !== null ||
+    git(worktree, 'rev-parse', 'HEAD') !== localHead ||
+    git(worktree, 'branch', '--show-current').trim() !== 'smoke-worktree' ||
+    await readFile(stagedPath, 'utf8') !== 'local branch change\n'
+  ) throw new Error('Aborting the stopped rebase did not restore the original branch and file.')
+
 
   const ignoredPath = 'local output.log'
   await writeFile(join(worktree, ignoredPath), 'generated fixture output\n')
