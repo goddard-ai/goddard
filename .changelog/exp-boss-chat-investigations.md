@@ -1,0 +1,1 @@
+- Boss Chat can save instructions from active requests and tells you when a coordinator fails to start. Read-only investigations disable inherited Codex MCP servers for that session.

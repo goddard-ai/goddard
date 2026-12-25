@@ -160,6 +160,11 @@ pub fn candidate_hint(prompt: &str) -> bool {
 }
 
 impl BossService {
+    pub fn can_manage_instruction_pins(&self, session: Uuid) -> bool {
+        self.is_boss(session)
+            || (self.is_chat_coordinator(session) && !self.is_chat_investigator(session))
+    }
+
     pub fn instruction_pin_operation(
         &self,
         caller: Option<Uuid>,
@@ -167,7 +172,7 @@ impl BossService {
         source: Option<InstructionPinSource>,
     ) -> anyhow::Result<Vec<InstructionPin>> {
         ensure!(
-            caller.is_none_or(|id| self.is_boss(id)),
+            caller.is_none_or(|id| self.can_manage_instruction_pins(id)),
             "only the Boss chat or a human can manage instruction pins"
         );
         if let InstructionPinOperation::Show { id } = action {

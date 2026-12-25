@@ -208,11 +208,11 @@ impl WakuBackend {
                             trigger.kind == crate::model::ReportTriggerKind::PlanFinalized
                         })
                     });
-                    Some((sender, plan_finalized, session.active_turn_id().is_some()))
+                    Some((first.id, sender, plan_finalized, session.active_turn_id().is_some()))
                 });
             // Cancellation or another drain may have emptied the queue
             // since candidate selection. Never launch an empty recipient.
-            let Some((sender, plan_finalized, active_turn)) = pending else {
+            let Some((queued_id, sender, plan_finalized, active_turn)) = pending else {
                 continue;
             };
             // Ordinary tasks join reconciliation only at an idle boundary.
@@ -235,7 +235,7 @@ impl WakuBackend {
                 continue;
             }
             let result =
-                self.ensure_agent_runtime(target, &events)
+                self.ensure_queued_runtime(target, &events, Some(queued_id))
                     .and_then(|(runtime, driver)| {
                         if plan_finalized
                             && self.agent.has_open_turn(target)

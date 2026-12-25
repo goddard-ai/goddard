@@ -267,3 +267,86 @@ fn a_hinted_boss_prompt_delivers_under_the_operation_guard() {
     drop(backend);
     std::fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn boss_chat_coordinator_can_pin_the_original_human_request_until_settlement() {
+    use waku_protocol::boss_chat::{Intent, Prompt, Routing};
+
+    let root = std::env::temp_dir().join(format!("boss-chat-pin-{}", Uuid::new_v4()));
+    let (backend, _) = surface_test_backend(&root);
+    let mut settings = backend.settings.get();
+    settings.boss_experiment_enabled = true;
+    backend.settings.replace(settings).unwrap();
+    let source = rotation_boss(&backend);
+    let coordinator = Uuid::new_v4();
+    let id = Uuid::new_v4();
+    let human = "Always use medium reasoning for proposals.";
+    {
+        let mut state = backend.task_state.lock();
+        let session = state.session_mut(source).unwrap();
+        backend.task_store.hydrate(session).unwrap();
+        session.push_message(MessageRole::User, human);
+        session.messages.last_mut().unwrap().id = id;
+        state.mark_session_dirty(source);
+        backend.task_store.save(&mut state).unwrap();
+    }
+    backend
+        .boss
+        .register_chat_prompt(Prompt {
+            id,
+            text: human.into(),
+            submitted_at: 1,
+            project_id: None,
+            reply_to: None,
+            reply_appearance: None,
+            routing: Routing::Pending,
+        })
+        .unwrap();
+    backend
+        .boss
+        .route_chat_prompt(
+            id,
+            Routing::Classified {
+                request_id: id,
+                intent: Intent::Request,
+            },
+        )
+        .unwrap();
+    backend
+        .boss
+        .bind_chat_coordinator_with_turn(id, coordinator, Some(id), None)
+        .unwrap();
+    let pin = || {
+        backend.handle_boss_operation(
+            Some(coordinator),
+            BossOperation::InstructionPin {
+                action: Action::Pin {
+                    instruction: human.into(),
+                    retire_when: "When the user changes this preference".into(),
+                    project_id: None,
+                    retire_on: None,
+                    source_session_id: Some(source),
+                    source_message_id: Some(id),
+                },
+            },
+            &EventSink::detached(),
+        )
+    };
+    pin().unwrap();
+    let saved = backend.boss.document().instruction_pins.remove(0);
+    assert_eq!(saved.source.unwrap().quote, human);
+    backend
+        .boss
+        .settle_chat_coordinator_turn(
+            coordinator,
+            Uuid::new_v4(),
+            id,
+            2,
+            true,
+            Some("Saved".into()),
+        )
+        .unwrap();
+    assert!(pin().is_err());
+    drop(backend);
+    std::fs::remove_dir_all(root).unwrap();
+}

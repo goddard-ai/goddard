@@ -680,6 +680,28 @@ impl BossService {
         prompt_id: Uuid,
         at: u64,
     ) -> anyhow::Result<()> {
+        self.record_missing_chat_result(coordinator, prompt_id, at, CoordinatorTurn::Unconfirmed,
+            "Boss Chat could not confirm a result for this turn. Check any work it started before submitting a new request.")
+    }
+
+    pub fn record_chat_launch_failure(
+        &self,
+        coordinator: Uuid,
+        prompt_id: Uuid,
+        at: u64,
+    ) -> anyhow::Result<()> {
+        self.record_missing_chat_result(coordinator, prompt_id, at, CoordinatorTurn::Settled(false),
+            "Boss Chat could not start the coordinator. The prompt was not sent. Submit it again to retry.")
+    }
+
+    fn record_missing_chat_result(
+        &self,
+        coordinator: Uuid,
+        prompt_id: Uuid,
+        at: u64,
+        result: CoordinatorTurn,
+        message: &str,
+    ) -> anyhow::Result<()> {
         self.update(|state| {
             let Some(request) = state.chat_requests.iter_mut().find(|request| {
                 request.coordinator_session == Some(coordinator)
@@ -690,7 +712,7 @@ impl BossService {
             if request.status == RequestStatus::Cancelled {
                 return Ok(());
             }
-            request.set_coordinator_turn(prompt_id, CoordinatorTurn::Unconfirmed);
+            request.set_coordinator_turn(prompt_id, result);
             let request_id = request.id;
             let event = Event {
                 id: Uuid::new_v4(),
@@ -701,7 +723,7 @@ impl BossService {
                 outcome_id: None,
                 created_at: at.saturating_mul(1000),
                 content: EventContent::Outcome {
-                    text: "Boss Chat could not confirm a result for this turn. Check any work it started before submitting a new request.".into(),
+                    text: message.into(),
                 },
             };
             insert_event(state, event, None)?;

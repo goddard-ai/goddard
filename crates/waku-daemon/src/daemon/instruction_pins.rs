@@ -116,7 +116,7 @@ impl WakuBackend {
         action: InstructionPinOperation,
     ) -> anyhow::Result<waku_protocol::boss::BossResult> {
         anyhow::ensure!(
-            caller.is_none_or(|id| self.boss.is_boss(id)),
+            caller.is_none_or(|id| self.boss.can_manage_instruction_pins(id)),
             "only the Boss chat or a human can manage instruction pins"
         );
         let project_id = match &action {
