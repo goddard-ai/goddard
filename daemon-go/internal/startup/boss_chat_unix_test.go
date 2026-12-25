@@ -9,6 +9,7 @@ import (
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
 
@@ -51,6 +52,7 @@ func TestCreateBossChatReplacesMissingTask(t *testing.T) {
 	}
 	var saved struct {
 		SessionID string
+		Identity  struct{ ID string }
 		Personas  []json.RawMessage
 	}
 	if err := json.Unmarshal(after, &saved); err != nil {
@@ -69,4 +71,36 @@ func TestCreateBossChatReplacesMissingTask(t *testing.T) {
 	if _, current, err := boss.ReadSnapshot(ctx, state.DB); err != nil || current != revision {
 		t.Fatalf("attempt to replace an existing chat changed revision: %d, %v", current, err)
 	}
+	const drift = "00000000-0000-4000-8000-000000000011"
+	if _, err := state.DB.ExecContext(ctx, `INSERT INTO projects(id,name,path,position,created_at) VALUES(?,?,?,?,?)`, drift, "Other", t.TempDir(), 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	current, columns, err := state.Live.BeginSessionUpdate(ctx, saved.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := make(map[string]json.RawMessage, len(current))
+	for key, value := range current {
+		candidate[key] = value
+	}
+	candidate["project_id"], _ = json.Marshal(drift)
+	columns.ProjectID = drift
+	workspace := `{"kind":"worktree","path":"/other/worktree","name":"other"}`
+	columns.Workspace = &workspace
+	candidate["workspace"] = json.RawMessage(workspace)
+	if err := state.Live.ApplySessionUpdates(ctx, []storage.LiveSessionChange{{Expected: current, Candidate: candidate, Columns: columns}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := repairBossChat(ctx, state.Owner, runtime, gate, saved.SessionID, saved.Identity.ID); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := storage.LoadLiveSessions(ctx, state.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repaired, err := reloaded.Hydrate(ctx, saved.SessionID)
+	if err != nil || string(repaired["project_id"]) != `"`+saved.Identity.ID+`"` || string(repaired["workspace"]) == workspace {
+		t.Fatalf("workspace repair did not persist the Boss project: %s, %v", repaired["project_id"], err)
+	}
+
 }

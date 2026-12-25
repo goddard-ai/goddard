@@ -83,3 +83,23 @@ func (s *LiveSessions) PublishBossSession(ctx context.Context, task string) erro
 	s.updates[id] = &liveUpdate{baseline: baseline, columns: stored}
 	return nil
 }
+
+// RepairBossChatWorkspace restores the session's local workspace and project
+// in both stored projections. The caller fences the Boss roster and runtime.
+func (s *LiveSessions) RepairBossChatWorkspace(ctx context.Context, task, project string, verify func(context.Context, *sql.Conn) error) error {
+	current, columns, err := s.BeginSessionUpdate(ctx, task)
+	if err != nil {
+		return err
+	}
+	if current == nil || !columns.BossManaged || columns.ArchivedAt != nil || verify == nil {
+		return errors.New("Boss chat is unavailable for workspace repair")
+	}
+	candidate := cloneSession(current)
+	candidate["project_id"], _ = json.Marshal(project)
+	delete(candidate, "workspace")
+	columns.ProjectID = project
+	columns.Workspace = nil
+	return s.applySessionChanges(ctx, []LiveSessionChange{{
+		Expected: current, Candidate: candidate, Columns: columns,
+	}}, nil, verify)
+}

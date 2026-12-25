@@ -130,3 +130,65 @@ func createBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirector
 	runtime.Hub.BroadcastTaskStateChanged(nil)
 	return session, project, nil
 }
+
+func repairBossChat(ctx context.Context, owner *storage.DataDirectoryOwner, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, task, projectID string) (any, any, error) {
+	var project storage.Project
+	err := runtime.WithTaskStateSave(func(active map[string]string, commit func([]string, func() error) error) error {
+		if _, exists := active[task]; exists {
+			return errors.New("Boss chat still has an attached runtime")
+		}
+		lease, err := gate.TryObserve()
+		if err != nil {
+			return err
+		}
+		defer lease.Close()
+		projects, _ := runtime.Sessions.CatalogSnapshot()
+		for _, candidate := range projects {
+			if candidate.ID == projectID {
+				project = candidate
+				break
+			}
+		}
+		if project.ID == "" || project.Path != filepath.Join(owner.Root(), "boss", "workspace") || project.FriendPeerID != nil {
+			return errors.New("Boss project workspace requires reconciliation")
+		}
+		if err := os.MkdirAll(project.Path, 0700); err != nil {
+			return err
+		}
+		return commit(nil, func() error {
+			return runtime.Sessions.RepairBossChatWorkspace(ctx, task, projectID, func(ctx context.Context, conn *sql.Conn) error {
+				if err := owner.ValidateBossConnection(ctx, conn); err != nil {
+					return err
+				}
+				raw, _, err := boss.ReadSnapshotInTransaction(ctx, conn)
+				if err != nil {
+					return err
+				}
+				var roster struct {
+					SessionID string
+					Identity  struct{ ID string }
+				}
+				if err := json.Unmarshal(raw, &roster); err != nil || roster.SessionID != task || roster.Identity.ID != projectID {
+					return errors.New("Boss chat identity changed before workspace repair")
+				}
+				link, err := storage.LoadStableLink(ctx, conn, task)
+				if err != nil {
+					return err
+				}
+				if link != nil {
+					return errors.New("Boss chat still owns a runtime")
+				}
+				return nil
+			})
+		})
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	session, err := runtime.Sessions.Get(task)
+	if err != nil {
+		return nil, nil, err
+	}
+	runtime.Hub.BroadcastTaskStateChanged(nil)
+	return storage.ProjectLiveSession(session).Projection, project, nil
+}
