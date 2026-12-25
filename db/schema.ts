@@ -13,7 +13,7 @@
  */
 
 import { sql } from "drizzle-orm";
-import { blob, index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { blob, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 /** Independent of transcript saves: design regeneration never replaces discussion. */
 export const wireframeDiscussions = sqliteTable("wireframe_discussions", {
@@ -390,4 +390,28 @@ export const submittedCommits = sqliteTable("submitted_commits", {
 }, (table) => [
   primaryKey({ columns: [table.projectId, table.sha] }),
   index("submitted_commits_by_time").on(table.submittedAt),
+]);
+
+/** Ordered Boss Chat facts. A Clear starts a new generation within the same Boss. */
+export const bossChatEvents = sqliteTable("boss_chat_events", {
+  seq: integer("seq").primaryKey({ autoIncrement: true }),
+  bossId: text("boss_id").notNull(),
+  generation: integer("generation").notNull(),
+  kind: text("kind").notNull(),
+  subjectId: text("subject_id").notNull(),
+  data: text("data").notNull(),
+}, (table) => [
+  uniqueIndex("boss_chat_producer").on(table.bossId, table.kind, table.subjectId),
+  index("boss_chat_stream").on(table.bossId, table.generation, table.seq),
+]);
+
+/** Current reading order, including repeated context. Rebuilt from placement facts. */
+export const bossChatAppearances = sqliteTable("boss_chat_appearances", {
+  bossId: text("boss_id").notNull(),
+  id: text("id").notNull(),
+  position: integer("position").notNull(),
+  data: text("data").notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.bossId, table.id] }),
+  index("boss_chat_order").on(table.bossId, table.position),
 ]);

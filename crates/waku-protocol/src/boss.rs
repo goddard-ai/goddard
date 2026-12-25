@@ -2295,6 +2295,8 @@ pub struct BossRotationStatus {
 pub struct BossState {
     #[serde(default)]
     pub chat_prompts: Vec<crate::boss_chat::Prompt>,
+    #[serde(default)]
+    pub chat_timeline: crate::boss_chat::Timeline,
     /// Persisted intake receipts. The service omits these from client snapshots.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(skip)]

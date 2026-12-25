@@ -1404,6 +1404,8 @@ impl WakuBackend {
         // and-swap while nothing has changed, and a later failure leaves a
         // missing session `Open` repairs rather than a stray live chat.
         self.boss.clear_chat_session(active, new_id)?;
+        let clear_notice = self.boss.document().chat_timeline.cleared
+            .context("missing committed Boss Chat clear notice")?;
         let next = {
             let mut state = self.task_state.lock();
             if let Some(existing) = state
@@ -1444,7 +1446,7 @@ impl WakuBackend {
                 next.context_window = old.context_window.clone();
                 next.agent_preset = old.agent_preset.clone();
             }
-            next.push_message(MessageRole::System, "Boss session cleared.");
+            next.messages.push(clear_notice);
             state.push_session(next.clone());
             self.task_store.save(&mut state)?;
             next

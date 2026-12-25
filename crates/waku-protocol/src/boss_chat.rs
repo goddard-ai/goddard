@@ -17,6 +17,28 @@ pub struct Prompt {
     pub routing: Routing,
 }
 
+/// Current generation of the Boss-owned timeline. Legacy transcript rows
+/// have no entry. Intake quotes and coordinator briefings never cross here.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "BossChatTimeline")]
+pub struct Timeline {
+    pub generation: u64,
+    pub messages: std::collections::BTreeMap<Uuid, crate::model::Message>,
+    pub notices: std::collections::BTreeMap<Uuid, RequestNotice>,
+    pub events: std::collections::BTreeSet<Uuid>,
+    pub cleared: Option<crate::model::Message>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "BossChatRequestNotice")]
+pub enum RequestNotice {
+    Started,
+    Resumed,
+    Updated,
+}
+
 /// Daemon-owned input committed with prompt acceptance.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

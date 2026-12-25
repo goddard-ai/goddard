@@ -3738,7 +3738,10 @@ impl Backend for WakuBackend {
                             reply_appearance: reply.map(|target| target.appearance_id),
                             routing: waku_protocol::boss_chat::Routing::Pending,
                         };
-                        if self.boss.record_live_chat_prompt(record, session_id).is_err() {
+                        let presentation = self.task_state.lock().session_mut(session_id)
+                            .and_then(|session| session.messages.iter().rev()
+                                .find(|message| message.id == submitted_message_id).cloned());
+                        if self.boss.record_live_chat_message(record, session_id, presentation).is_err() {
                             // The task transcript has already durably accepted this input.
                             // Preserve delivery through the existing Boss session.
                             eprintln!(

@@ -10,7 +10,7 @@ pub(super) struct BossChatRowPositions {
 
 // Keep ordinary transcript rows in their original slots. Conversation slots
 // consume the stored order, including synthetic rows before the next loaded
-// appearance. Missing messages in a partial page never become phantom prompts.
+// appearance. Only committed timeline facts can supply a missing transcript row.
 fn project_boss_chat_rows(
     appearances: &[Appearance],
     represented: &HashMap<Uuid, TranscriptRowKind>,
@@ -933,7 +933,7 @@ impl Waku {
                         TranscriptRowKind::BossChatDeliverable(index)
                     }
                     EventContent::Deliverable { .. } => return None,
-                    _ if event
+                    _ if state.chat_timeline.events.contains(&event.id) || event
                         .task_id
                         .is_some_and(|task| coordinators.contains(&task)) =>
                     {
@@ -944,15 +944,26 @@ impl Waku {
                 Some((event.id, row))
             })
             .collect();
+        // Legacy prompts still require a transcript page. New prompts own
+        // their display payload even when the coordinator is the only copy
+        // loaded by the task store. A loaded mirror occupies the same slot.
+        represented.extend(state.chat_timeline.messages.keys()
+            .map(|&id| (id, TranscriptRowKind::BossChatContext(id))));
         represented.extend(
             rows.iter()
                 .copied()
                 .filter_map(|row| Some((self.boss_transcript_event_id(session, row, state)?, row))),
         );
 
-        project_boss_chat_rows(&state.chat_appearances, &represented, rows, |row| {
+        let mut projected = project_boss_chat_rows(&state.chat_appearances, &represented, rows, |row| {
             self.boss_transcript_event_id(session, row, state)
-        })
+        });
+        if let Some(clear) = &state.chat_timeline.cleared
+            && !represented.contains_key(&clear.id)
+        {
+            projected.insert(0, TranscriptRowKind::BossChatContext(clear.id));
+        }
+        projected
     }
 
     pub(super) fn boss_chat_task_count(&self) -> usize {
@@ -993,6 +1004,7 @@ impl Waku {
         rows.splice(
             status..status,
             self.pending_transcript_prompts(session_id)
+                .filter(|preview| self.boss_timeline_message(preview.id).is_none())
                 .filter(|preview| !self.transcript_session().is_some_and(|session| {
                     session.messages.iter().any(|message| message.id == preview.id)
                 }))
@@ -1028,13 +1040,26 @@ impl Waku {
         )
     }
 
+    pub(super) fn boss_timeline_message(&self, id: Uuid) -> Option<&Message> {
+        let timeline = &self.boss_ui.states.get(&self.transcript_boss_chat_key()?)?.chat_timeline;
+        timeline.messages.get(&id)
+            .or_else(|| timeline.cleared.as_ref().filter(|message| message.id == id))
+    }
+
     pub(super) fn transcript_prompt_message<'a>(
         &'a self,
         session: &'a AgentSession,
         kind: TranscriptRowKind,
     ) -> Option<&'a Message> {
         match kind {
-            TranscriptRowKind::Message(index) => session.messages.get(index),
+            TranscriptRowKind::Message(index) => {
+                let mirror = session.messages.get(index)?;
+                let message = self.boss_chat_key_for(session)
+                    .and_then(|key| self.boss_ui.states.get(&key))
+                    .and_then(|state| state.chat_timeline.messages.get(&mirror.id));
+                Some(message.unwrap_or(mirror))
+            }
+            TranscriptRowKind::BossChatContext(id) => self.boss_timeline_message(id),
             TranscriptRowKind::PendingPrompt(id) => self
                 .pending_transcript_prompts(session.id)
                 .find(|message| message.id == id),

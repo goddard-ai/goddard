@@ -71,6 +71,7 @@ fn deliverable_activation_only_navigates_for_previewable_files() {
 fn deliverable_state(updated_at: u64, viewed_at: Option<u64>) -> BossState {
     BossState {
         chat_prompts: Vec::new(),
+        chat_timeline: Default::default(),
         chat_submissions: Vec::new(),
         chat_requests: Vec::new(),
         chat_events: Vec::new(),
@@ -1934,6 +1935,7 @@ fn queued_boss_open_survives_a_rotation_repoint() {
 fn boss_state_for_queue_test() -> BossState {
     BossState {
         chat_prompts: Vec::new(),
+        chat_timeline: Default::default(),
         chat_submissions: Vec::new(),
         chat_requests: Vec::new(),
         chat_events: Vec::new(),

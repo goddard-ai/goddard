@@ -18,6 +18,8 @@ use waku_protocol::boss::BossState;
 // standalone Boss hosts, which do not own the task store's migration runner.
 const SCHEMA: &str = include_str!("../../../db/migrations/0033_clever_nitro.sql");
 const VERSION: i64 = 1;
+#[path = "chat_stream.rs"]
+mod chat_stream;
 
 struct Collection {
     field: &'static str,
@@ -241,6 +243,8 @@ fn extract(
 
 fn encode(state: &BossState) -> anyhow::Result<Snapshot> {
     let mut value = serde_json::to_value(state)?;
+    // The client projection is rebuilt from the stream on open.
+    value.as_object_mut().context("invalid Boss document")?.remove("chatTimeline");
     let mut snapshot = Snapshot::default();
     extract(&mut value, "", "", COLLECTIONS, &mut snapshot)?;
     if let Some(counsel) = value.get_mut("counsel") {
@@ -306,6 +310,7 @@ fn restore(
 }
 
 struct Saved {
+    timeline: chat_stream::Keys,
     revision: Option<i64>,
     snapshot: Snapshot,
 }
@@ -358,6 +363,7 @@ impl SqliteStorage {
         // the task store's per-second UI projection saves.
         connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
         connection.execute_batch(SCHEMA)?;
+        connection.execute_batch(chat_stream::SCHEMA)?;
         Ok(connection)
     }
 
@@ -376,6 +382,7 @@ impl SqliteStorage {
                 transaction.query_row("SELECT count(*) FROM boss_records", [], |r| r.get(0))?;
             ensure!(count == 0, "Boss records exist without a coordinator");
             *self.saved.lock() = Some(Saved {
+                timeline: Default::default(),
                 revision: None,
                 snapshot: Snapshot::default(),
             });
@@ -408,7 +415,6 @@ impl SqliteStorage {
                 snapshot.payloads.insert(key, value);
             }
         }
-        transaction.commit()?;
         let mut value = snapshot.coordinator.clone();
         let mut visited = BTreeSet::new();
         restore(&mut value, "", "", COLLECTIONS, &snapshot, &mut visited)?;
@@ -426,9 +432,12 @@ impl SqliteStorage {
             visited.len() == snapshot.rows.len(),
             "unreachable Boss records"
         );
-        let state: BossState =
+        let mut state: BossState =
             serde_json::from_value(value).context("invalid Boss database records")?;
+        let timeline = chat_stream::load(&transaction, &mut state)?;
+        transaction.commit()?;
         *self.saved.lock() = Some(Saved {
+            timeline,
             revision: Some(revision),
             snapshot,
         });
@@ -476,7 +485,17 @@ impl SqliteStorage {
         // activate save unconditionally, and a gratuitous commit would race
         // other hosts on this database. A shared commit still owns its
         // session rows, so the host transaction runs with an empty write.
-        if snapshot == previous.snapshot {
+        // A first save can import an older standalone Boss document. Its
+        // existing appearances are the baseline, just like a SQLite upgrade.
+        let baseline;
+        let old = if previous.revision.is_none() {
+            baseline = chat_stream::Keys::legacy(state);
+            &baseline
+        } else {
+            &previous.timeline
+        };
+        let (timeline, changes) = chat_stream::Keys::prepare(state, Some(old))?;
+        if snapshot == previous.snapshot && timeline == previous.timeline {
             if let Some(host) = host {
                 ensure!(
                     host.database_path() == self.path,
@@ -540,6 +559,7 @@ impl SqliteStorage {
                 }
                 .into());
             }
+            changes.write(transaction, state)?;
             for (digest, data) in &payloads {
                 transaction.execute(
                     "INSERT OR IGNORE INTO boss_payloads(digest,data) VALUES(?1,?2)",
@@ -588,6 +608,7 @@ impl SqliteStorage {
         }
         ensure!(calls == 1, "Host did not write Boss records");
         *saved = Some(Saved {
+            timeline,
             revision: Some(next_revision),
             snapshot,
         });

@@ -287,6 +287,9 @@ impl WakuBackend {
         if self.try_boss_lineage_message_landed(target, id)? {
             return Ok(());
         }
+        if message.notice.is_some() && self.boss.is_boss(target) {
+            self.boss.record_chat_card(target, &message)?;
+        }
         {
             let mut state = self.task_state.lock();
             let session = state

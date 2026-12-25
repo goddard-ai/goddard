@@ -1,0 +1,1 @@
+- New Boss Chat messages, request notices and replies stay in reading order even when their original session is unavailable.

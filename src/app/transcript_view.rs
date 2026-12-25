@@ -2579,14 +2579,16 @@ impl Waku {
             .and_then(|session| response_row_turn_id(session, kind));
         let (boss_header, needs_decision) = self.boss_chat_header(kind, &theme)
             .map_or((None, false), |(header, pending)| (Some(header), pending));
-        let boss_routing_notice = match kind {
-            TranscriptRowKind::Message(index) => self.boss_chat_routing_notice(index, &theme, cx),
+        let boss_message_id = match kind {
+            TranscriptRowKind::Message(index) => self.transcript_display_session()
+                .and_then(|session| session.messages.get(index)).map(|message| message.id),
+            TranscriptRowKind::BossChatContext(id) => Some(id),
             _ => None,
         };
-        let started_boss_outcomes = match kind {
-            TranscriptRowKind::Message(index) => self.boss_chat_started_outcome_titles(index),
-            _ => Vec::new(),
-        };
+        let boss_routing_notice = boss_message_id
+            .and_then(|id| self.boss_chat_routing_notice(id, &theme, cx));
+        let started_boss_outcomes = boss_message_id
+            .map(|id| self.boss_chat_started_outcome_titles(id)).unwrap_or_default();
         let inner = match kind {
             TranscriptRowKind::BossChatContext(id) if self.boss_context_is_quote(id) => {
                 self.boss_quote(id, &theme, cx)
@@ -2614,6 +2616,9 @@ impl Waku {
                 .transcript_display_session()
                 .and_then(|session| {
                     if let TranscriptRowKind::BossChatContext(id) = kind {
+                        if let Some(message) = self.boss_timeline_message(id) {
+                            return Some((message.clone(), None, session.provider));
+                        }
                         let event = self.boss_context_event(id)?;
                         let text = match &event.content {
                             waku_protocol::boss_chat::EventContent::Answer { text, .. }
@@ -5962,21 +5967,30 @@ impl Waku {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        use waku_protocol::boss_chat::{ReplyTarget, RequestStatus};
+        use waku_protocol::boss_chat::{ReplyTarget, RequestNotice, RequestStatus};
         let state = self.boss_ui.states.get(&key)?;
         let reader = &self.boss_ui.chat_reading;
-        let request = state.chat_requests.get(*reader.request_turns.get(&prompt.id)?)?;
-        let session = request.coordinator_session?;
-        let origin = state.chat_prompts.get(*reader.prompts.get(&request.id)?)?;
-        let label = if prompt.id == request.id {
+        let request = reader.request_turns.get(&prompt.id).and_then(|&i| state.chat_requests.get(i));
+        let saved = state.chat_timeline.notices.get(&prompt.id);
+        let label = if let Some(notice) = saved {
+            match notice {
+                RequestNotice::Started => tr!("boss.request_started"),
+                RequestNotice::Resumed => tr!("boss.request_resumed"),
+                RequestNotice::Updated => tr!("boss.request_updated"),
+            }
+        } else if prompt.id == request?.id {
             tr!("boss.request_started")
-        } else if request.resumed_prompts.contains(&prompt.id) {
+        } else if request?.resumed_prompts.contains(&prompt.id) {
             tr!("boss.request_resumed")
         } else {
             tr!("boss.request_updated")
         };
-        let project = self.boss_chat_context_label(state, request.project_id.or(prompt.project_id), None, None);
+        let project = self.boss_chat_context_label(state, request.and_then(|r| r.project_id).or(prompt.project_id), None, None);
         let header = Self::boss_event_header("icons/message-square.svg", label, project, theme.text, theme);
+        let Some((request, session)) = request.and_then(|r| Some((r, r.coordinator_session?))) else {
+            return Some(header.into_any_element());
+        };
+        let origin = reader.prompts.get(&request.id).and_then(|&i| state.chat_prompts.get(i)).unwrap_or(prompt);
         let title = crate::model::truncate_chars(origin.text.trim(), 100).replace(['\r', '\n'], " ");
         let status = match request.status {
             RequestStatus::Received => tr!("sidebar.status_waiting"),
@@ -6052,16 +6066,15 @@ impl Waku {
 
     fn boss_chat_routing_notice(
         &self,
-        index: usize,
+        message_id: Uuid,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         use waku_protocol::boss_chat::Routing;
         let key = self.transcript_boss_chat_key()?;
-        let message = self.transcript_display_session()?.messages.get(index)?;
         let state = self.boss_ui.states.get(&key)?;
-        let prompt = state.chat_prompts.get(*self.boss_ui.chat_reading.prompts.get(&message.id)?)?;
-        if prompt.id != message.id {
+        let prompt = state.chat_prompts.get(*self.boss_ui.chat_reading.prompts.get(&message_id)?)?;
+        if prompt.id != message_id {
             return None;
         }
         let (explanation, retry) = match &prompt.routing {
@@ -6078,7 +6091,9 @@ impl Waku {
             let id = format!("boss-chat-retry-{}", prompt.id);
             let focus = self.transcript_control_focus(id.clone(), cx);
             let prompt = prompt.clone();
-            let message = message.clone();
+            let message = self.boss_timeline_message(message_id).or_else(|| {
+                self.transcript_display_session()?.messages.iter().find(|m| m.id == message_id)
+            })?.clone();
             notice = notice.child(div()
                 .id(SharedString::from(id))
                 .track_focus(&focus)
@@ -6097,19 +6112,18 @@ impl Waku {
         Some(notice.into_any_element())
     }
 
-    fn boss_chat_started_outcome_titles(&self, index: usize) -> Vec<String> {
-        let Some((state, message)) = self
+    fn boss_chat_started_outcome_titles(&self, message_id: Uuid) -> Vec<String> {
+        let Some(state) = self
             .transcript_boss_chat_key()
             .and_then(|key| self.boss_ui.states.get(&key))
-            .zip(self.transcript_display_session().and_then(|session| session.messages.get(index)))
         else {
             return Vec::new();
         };
         let reader = &self.boss_ui.chat_reading;
-        let Some(outcomes) = reader.started_outcomes.get(&message.id) else {
+        let Some(outcomes) = reader.started_outcomes.get(&message_id) else {
             return Vec::new();
         };
-        let project = reader.prompts.get(&message.id)
+        let project = reader.prompts.get(&message_id)
             .and_then(|&i| state.chat_prompts.get(i))
             .and_then(|prompt| self.boss_chat_context_label(state, prompt.project_id, None, None));
         outcomes.iter()
