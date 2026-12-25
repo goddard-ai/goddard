@@ -2292,6 +2292,11 @@ impl Waku {
             {
                 self.resume_pending_remote_submissions(host, cx);
             }
+            if status == waku_client::DaemonStatus::Connected
+                && self.boss_ui.chat_viewport.desired.is_some_and(|(owner, _)| owner == key)
+            {
+                self.flush_boss_chat_viewport(cx);
+            }
         }
         changed
     }

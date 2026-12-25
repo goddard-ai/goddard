@@ -9705,6 +9705,11 @@ mod live_employee_approvals {
                     state: boss.lock().clone(),
                 },
             },
+            Command::Boss {
+                operation: waku_client::boss::BossOperation::ChatViewport { .. },
+            } => ResponsePayload::Boss {
+                result: waku_client::boss::BossResult::Saved,
+            },
             Command::LoadSkills { .. } => ResponsePayload::SkillsCatalog {
                 catalog: Default::default(),
             },
@@ -14864,6 +14869,150 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_chat_retries_viewport_and_resends_it_after_reconnect(cx: &mut gpui::TestAppContext) {
+        use waku_client::boss::{BossOperation, BossResult};
+        use waku_protocol::boss_chat::{Event, EventContent};
+
+        let (_env, daemon, view, vcx, supervisor, ids) = two_employee_app(cx);
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let observed = reports.clone();
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            let Command::Boss { operation: BossOperation::ChatViewport { viewport: Some(viewport) } } =
+                command else { return None; };
+            let mut observed = observed.lock();
+            observed.push(*viewport);
+            Some(if observed.len() == 1 {
+                ResponseOutcome::Error { error: anyhow::anyhow!("viewport write failed").into() }
+            } else {
+                ResponseOutcome::Ok {
+                    payload: ResponsePayload::Boss { result: BossResult::Saved },
+                }
+            })
+        }));
+        let request_id = Uuid::new_v4();
+        let events: Vec<_> = (0..30).map(|index| Event {
+            id: Uuid::new_v4(),
+            request_id,
+            parent_id: None,
+            created_at: index,
+            project_id: Some(ids.project.id),
+            task_id: Some(ids.first),
+            outcome_id: None,
+            content: EventContent::Outcome { text: format!("Finished {index}") },
+        }).collect();
+        install_boss_chat_backlog(&daemon, &view, vcx, ids.first, events);
+        vcx.run_until_parked();
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.pin_transcript_for_disclosure();
+            waku.active_transcript_rows().scroll_to(ListOffset {
+                item_ix: 6,
+                offset_in_item: Pixels::ZERO,
+            });
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.update_boss_chat_reading(cx);
+            assert!(waku.boss_ui.chat_viewport.desired.is_some());
+        });
+        wait_for(vcx, &view, |waku| waku.boss_ui.chat_viewport.failures > 0);
+        assert_eq!(reports.lock().len(), 1);
+        assert!(read_app(vcx, &view, |waku| waku.boss_ui.chat_viewport.acknowledged.is_none()));
+        vcx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(100));
+        wait_for(vcx, &view, |waku| waku.boss_ui.chat_viewport.acknowledged.is_some());
+
+        let old_client = supervisor.client();
+        old_client.force_disconnect();
+        wait_for(vcx, &view, |_| {
+            !supervisor.client().same_connection(&old_client) && reports.lock().len() >= 3
+        });
+        let reports = reports.lock();
+        assert_eq!(reports[0], reports[1]);
+        assert_eq!(reports[1], reports[2]);
+    }
+
+    #[gpui::test]
+    fn boss_chat_projects_closed_priority_before_the_inline_unread_group(cx: &mut gpui::TestAppContext) {
+        use waku_protocol::boss_chat::{Appearance, Event, EventContent, Prompt, Routing};
+
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let mut chat = AgentSession::new(ids.project.id, ProviderKind::Codex);
+        chat.id = ids.boss;
+        chat.boss_managed = true;
+        chat.detail_loaded = true;
+        chat.push_message(MessageRole::User, "How did it go?");
+        let question = chat.messages.last().unwrap().id;
+        *daemon.sessions.lock().iter_mut().find(|s| s.id == ids.boss).unwrap() = chat;
+
+        let event = |content, parent_id| Event {
+            id: Uuid::new_v4(),
+            request_id: question,
+            parent_id,
+            created_at: 1,
+            project_id: Some(ids.project.id),
+            task_id: Some(ids.first),
+            outcome_id: None,
+            content,
+        };
+        let answer = event(EventContent::Answer { text: "First unread".into() }, Some(question));
+        let backlog = event(EventContent::Outcome { text: "Later result".into() }, None);
+        let blocker = event(EventContent::Blocker { text: "Choose a branch".into(), urgent: true }, None);
+        let (answer_id, backlog_id, blocker_id) = (answer.id, backlog.id, blocker.id);
+        install_boss_chat_backlog(&daemon, &view, vcx, ids.first, vec![answer, backlog, blocker]);
+        {
+            let mut state = daemon.boss.lock();
+            state.chat_prompts.push(Prompt {
+                id: question,
+                text: "How did it go?".into(),
+                submitted_at: 1,
+                project_id: Some(ids.project.id),
+                reply_to: None,
+                reply_appearance: None,
+                routing: Routing::Routed { request_id: question },
+            });
+            // The service stores these edges when the first unread event is an inline answer.
+            state.chat_appearances.insert(0, Appearance {
+                id: question,
+                event_id: question,
+                group_id: question,
+                repeated_context: false,
+                priority_after: None,
+                priority_before: None,
+            });
+            state.chat_appearances[1].group_id = question;
+            let mut blocker = state.chat_appearances.pop().unwrap();
+            blocker.priority_before = Some(question);
+            state.chat_appearances.insert(0, blocker);
+            state.revision += 1;
+        }
+        update_app(vcx, &view, |waku, _, cx| waku.refresh_boss_states(cx));
+        wait_for(vcx, &view, |waku| {
+            waku.selected_session().is_some_and(|s| s.messages.iter().any(|m| m.id == question))
+                && waku.boss_ui.states.values().any(|state| state.chat_appearances.first()
+                    .is_some_and(|row| row.id == blocker_id))
+        });
+        update_app(vcx, &view, |waku, _, _| {
+            waku.index_boss_chat_rows();
+            waku.boss_ui.chat_reading.session = Some(ids.boss);
+            waku.boss_ui.chat_reading.marker = Some(answer_id);
+            waku.refresh_transcript_row_kinds();
+            let rows = waku.selected_transcript_row_kinds();
+            let position = |row| rows.iter().position(|candidate| *candidate == row).unwrap();
+            let question_index = waku.selected_session().unwrap().messages.iter()
+                .position(|message| message.id == question).unwrap();
+            assert!(position(TranscriptRowKind::BossChatContext(blocker_id))
+                < position(TranscriptRowKind::BossUnreadDivider(answer_id)));
+            assert!(position(TranscriptRowKind::BossUnreadDivider(answer_id))
+                < position(TranscriptRowKind::Message(question_index)));
+            assert!(position(TranscriptRowKind::Message(question_index))
+                < position(TranscriptRowKind::BossChatContext(answer_id)));
+            assert!(position(TranscriptRowKind::BossChatContext(answer_id))
+                < position(TranscriptRowKind::BossChatContext(backlog_id)));
+        });
+    }
+
+    #[gpui::test]
     fn boss_chat_scrollbar_reviews_events_but_automatic_positioning_does_not(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -14929,7 +15078,7 @@ mod live_employee_approvals {
             assert_eq!(waku.boss_ui.chat_reading.desired, Some(first));
             let position = waku.active_transcript_rows().logical_scroll_top();
             let anchor = waku.transcript_row_kinds.borrow()[position.item_ix];
-            let (_, visible) = waku.boss_ui.chat_viewport_sent.unwrap();
+            let (_, visible) = waku.boss_ui.chat_viewport.desired.unwrap();
             waku.composer.update(cx, |input, cx| input.set_content("Draft reply", cx));
             (visible.last, anchor, position.offset_in_item)
         });

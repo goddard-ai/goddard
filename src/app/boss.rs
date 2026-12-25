@@ -6,7 +6,7 @@ use super::boss_moods::AVATAR_SOURCE_SIZE;
 use super::sessions::session_archivable;
 use super::*;
 use crate::ui::ActivationExt;
-use waku_client::DaemonKey;
+use waku_client::{DaemonClient, DaemonKey};
 use waku_client::boss::{
     BossEmployee, BossFile, BossIdentity, BossOperation, BossPersona, BossPersonaUpsert,
     BossResult, BossState, MemoryOperation, PersonaDefaultAction, PersonaDefaultRole,
@@ -14,6 +14,7 @@ use waku_client::boss::{
     shipped_persona_prefix, shipped_persona_revision,
 };
 use waku_protocol::boss::AvatarStyle;
+use waku_protocol::boss_chat::ChatViewport;
 use waku_protocol::chains::{
     ChainControl, ChainOperation, ChainStatus, ChainStep, EmployeeChain, StepStatus,
 };
@@ -709,6 +710,17 @@ pub(super) struct BossChatReading {
     pub active_outcomes: HashMap<Uuid, Vec<usize>>,
 }
 
+#[derive(Default)]
+pub(super) struct BossChatViewportDelivery {
+    pub(super) desired: Option<(DaemonKey, ChatViewport)>,
+    // A timed-out write can still have reached the daemon. Keep its connection
+    // until a clear succeeds or that connection goes away.
+    owner: Option<(DaemonKey, DaemonClient)>,
+    pub(super) acknowledged: Option<ChatViewport>,
+    busy: bool,
+    pub(super) failures: u32,
+}
+
 pub(super) struct BossUi {
     pub states: HashMap<DaemonKey, BossState>,
     pub(super) chat_reading: BossChatReading,
@@ -716,8 +728,7 @@ pub(super) struct BossUi {
     pub(super) chat_workers: HashMap<DaemonKey, HashSet<Uuid>>,
     pub(super) chat_working_since: HashMap<DaemonKey, u64>,
     deferred_chat_refresh: Option<Uuid>,
-    pub(super) chat_viewport_sent: Option<(DaemonKey, waku_protocol::boss_chat::ChatViewport)>,
-    pub(super) chat_viewport_in_flight: bool,
+    pub(super) chat_viewport: BossChatViewportDelivery,
     pub(super) chat_retries_in_flight: HashSet<Uuid>,
     pub(super) chat_retry: HashMap<DaemonKey, (Uuid, String, Option<waku_protocol::boss_chat::ReplyTarget>)>,
     pub(super) reply_drafts: HashMap<DaemonKey, (waku_protocol::boss_chat::ReplyTarget, String)>,
@@ -972,8 +983,7 @@ impl Default for BossUi {
             chat_workers: HashMap::new(),
             chat_working_since: HashMap::new(),
             deferred_chat_refresh: None,
-            chat_viewport_sent: None,
-            chat_viewport_in_flight: false,
+            chat_viewport: BossChatViewportDelivery::default(),
             reply_drafts: HashMap::new(),
             chat_retries_in_flight: HashSet::new(),
             chat_retry: HashMap::new(),
@@ -1904,6 +1914,7 @@ impl Waku {
     // not carry the transcript and it may have no runtime to stream deltas.
     pub(super) fn refresh_boss_chat_transcript(&mut self, cx: &mut Context<Self>) {
         self.boss_ui.deferred_chat_refresh = None;
+        self.index_boss_chat_rows();
         let Some(key) = self.boss_chat_key() else { return };
         let Some(state) = self.boss_ui.states.get(&key) else { return };
         let Some(chat) = self.selected_session().filter(|chat| state.session_id == Some(chat.id)) else {
@@ -2781,35 +2792,95 @@ impl Waku {
 
     pub(super) fn send_boss_chat_viewport(
         &mut self,
-        next: Option<(DaemonKey, waku_protocol::boss_chat::ChatViewport)>,
+        next: Option<(DaemonKey, ChatViewport)>,
         cx: &mut Context<Self>,
     ) {
-        if self.boss_ui.chat_viewport_in_flight || self.boss_ui.chat_viewport_sent == next {
+        self.boss_ui.chat_viewport.desired = next;
+        self.flush_boss_chat_viewport(cx);
+    }
+
+    pub(super) fn flush_boss_chat_viewport(&mut self, cx: &mut Context<Self>) {
+        let delivery = &mut self.boss_ui.chat_viewport;
+        if delivery.busy {
             return;
         }
-        let previous = self.boss_ui.chat_viewport_sent;
-        let Some((key, _)) = previous.or(next) else { return; };
-        let send = next.filter(|(next_key, _)| *next_key == key);
-        let Some(client) = self.daemons.supervisor(key).map(|daemon| daemon.client()) else {
-            self.boss_ui.chat_viewport_sent = None;
+        if let Some((key, owner)) = &delivery.owner
+            && (owner.is_disconnected()
+                || self.daemons.supervisor(*key)
+                    .is_none_or(|daemon| !daemon.client().same_connection(owner)))
+        {
+            delivery.owner = None;
+            delivery.acknowledged = None;
+            delivery.failures = 0;
+        }
+
+        let (key, client) = if let Some((key, client)) = &delivery.owner {
+            (*key, client.clone())
+        } else if let Some((key, _)) = delivery.desired
+            && let Some(daemon) = self.daemons.supervisor(key)
+        {
+            let client = daemon.client();
+            if client.is_disconnected() {
+                return;
+            }
+            (key, client)
+        } else {
             return;
         };
-        self.boss_ui.chat_viewport_sent = send;
-        self.boss_ui.chat_viewport_in_flight = true;
+        let viewport = delivery.desired
+            .filter(|(desired_key, _)| *desired_key == key)
+            .map(|(_, viewport)| viewport);
+        if viewport.is_some() && viewport == delivery.acknowledged {
+            return;
+        }
+
+        delivery.owner = Some((key, client.clone()));
+        delivery.busy = true;
+        // Even an unsuccessful request could have replaced the previous value.
+        delivery.acknowledged = None;
         cx.spawn(async move |this, cx| {
-            let _ = cx.background_executor().spawn(async move {
-                client.request(
-                    Uuid::nil(), Uuid::nil(),
-                    waku_client::Command::Boss { operation: BossOperation::ChatViewport {
-                        viewport: send.map(|(_, viewport)| viewport),
-                    }},
-                )
-            }).await;
+            let acknowledged = cx
+                .background_executor()
+                .spawn(async move {
+                    matches!(
+                        client.request(
+                            Uuid::nil(),
+                            Uuid::nil(),
+                            waku_client::Command::Boss {
+                                operation: BossOperation::ChatViewport { viewport },
+                            },
+                        ),
+                        Ok(waku_client::ResponsePayload::Boss {
+                            result: BossResult::Saved
+                        })
+                    )
+                })
+                .await;
+            if !acknowledged {
+                let Ok(delay) = this.update(cx, |this, _| {
+                    let failures = &mut this.boss_ui.chat_viewport.failures;
+                    let delay = Duration::from_millis(100 << *failures);
+                    *failures = (*failures + 1).min(4);
+                    delay
+                }) else {
+                    return;
+                };
+                cx.background_executor().timer(delay).await;
+            }
             let _ = this.update(cx, |this, cx| {
-                this.boss_ui.chat_viewport_in_flight = false;
-                cx.notify();
+                let delivery = &mut this.boss_ui.chat_viewport;
+                delivery.busy = false;
+                if acknowledged {
+                    delivery.failures = 0;
+                    delivery.acknowledged = viewport;
+                    if viewport.is_none() {
+                        delivery.owner = None;
+                    }
+                }
+                this.flush_boss_chat_viewport(cx);
             });
-        }).detach();
+        })
+        .detach();
     }
 
     pub(super) fn boss_request(

@@ -539,10 +539,15 @@ impl Waku {
         state: &waku_protocol::boss::BossState,
         event_id: Uuid,
     ) -> Option<usize> {
-        let repeated = self.boss_ui.chat_reading.repeated_groups.get(&event_id);
+        let reader = &self.boss_ui.chat_reading;
+        let group_id = reader.appearances.get(&event_id)
+            .and_then(|&index| state.chat_appearances.get(index))
+            .filter(|appearance| !appearance.repeated_context && appearance.event_id == event_id)
+            .map_or(event_id, |appearance| appearance.group_id);
+        let repeated = reader.repeated_groups.get(&group_id);
         rows.iter().position(|row| {
             self.boss_transcript_event_id(session, *row, state).is_some_and(|id| {
-                id == event_id || repeated.is_some_and(|group| group.contains(&id))
+                id == group_id || id == event_id || repeated.is_some_and(|group| group.contains(&id))
             })
         })
     }

@@ -912,7 +912,7 @@ fn unread_outcome_deliverable<'a>(
     let first_unread = match state.chat_read_position {
         Some(position) => {
             let unread = position.first_unread?;
-            rows.iter().position(|row| row.event_id == unread)?
+            original_appearance_index(rows, unread)?
         }
         None => 0,
     };
@@ -983,6 +983,11 @@ fn original_appearance(event_id: Uuid) -> Appearance {
     }
 }
 
+fn original_appearance_index(rows: &[Appearance], event_id: Uuid) -> Option<usize> {
+    rows.iter()
+        .position(|row| !row.repeated_context && row.event_id == event_id)
+}
+
 fn group_end(rows: &[Appearance], index: usize) -> usize {
     let group = rows[index].group_id;
     // Explicit replies may be interleaved with an existing context group.
@@ -1034,7 +1039,11 @@ fn place_event(
     let question_row = question.and_then(|prompt| rows.iter().position(|row| row.id == prompt.id));
     let unread_boundary = saved.and_then(|position| {
         let unread = position.first_unread?;
-        rows.iter().position(|row| row.group_id == unread)
+        // The read position names an event, even when its original appearance
+        // belongs to a question or is preceded by repeated context.
+        let original = original_appearance_index(rows, unread)?;
+        let group = rows[original].group_id;
+        rows.iter().position(|row| row.group_id == group)
     });
     let attention_boundary = visible.map(|(first, _)| first).or(unread_boundary)
         .or_else(|| saved.map(|_| rows.len()));
@@ -1598,6 +1607,61 @@ mod tests {
         assert!(rows[1..4].iter().all(|row| row.priority_before == Some(backlog.id)));
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn boss_chat_places_closed_blockers_before_the_unread_answer_group() {
+        let prompt_id = Uuid::new_v4();
+        let answer_id = Uuid::new_v4();
+        let context_id = Uuid::new_v4();
+        let backlog_id = Uuid::new_v4();
+        let blocker = Event {
+            id: Uuid::new_v4(),
+            request_id: prompt_id,
+            parent_id: None,
+            created_at: 3,
+            project_id: None,
+            task_id: None,
+            outcome_id: None,
+            content: EventContent::Blocker { text: "Choose a branch".into(), urgent: true },
+        };
+        let prompt = original_appearance(prompt_id);
+        let inline_answer = Appearance {
+            group_id: prompt_id,
+            ..original_appearance(answer_id)
+        };
+        let repeated_prompt = Appearance {
+            id: context_id,
+            group_id: answer_id,
+            repeated_context: true,
+            ..prompt.clone()
+        };
+        let earlier_quote = Appearance {
+            id: Uuid::new_v4(),
+            group_id: backlog_id,
+            repeated_context: true,
+            ..original_appearance(answer_id)
+        };
+        let backlog = original_appearance(backlog_id);
+        for (appearances, group_start) in [
+            (vec![prompt.clone(), inline_answer, backlog.clone()], prompt_id),
+            (
+                vec![prompt, earlier_quote, backlog, repeated_prompt, original_appearance(answer_id)],
+                context_id,
+            ),
+        ] {
+            let mut state = BossService::disabled(Default::default()).document();
+            state.chat_read_position = Some(waku_protocol::boss_chat::ChatReadPosition {
+                first_unread: Some(answer_id),
+            });
+            state.chat_appearances = appearances;
+
+            assert!(place_event(&mut state, &blocker, None));
+            let rows = &state.chat_appearances;
+            let boundary = rows.iter().position(|row| row.id == group_start).unwrap();
+            assert_eq!(rows[boundary - 1].id, blocker.id);
+            assert_eq!(rows[boundary - 1].priority_before, Some(group_start));
+        }
     }
 
     #[test]
