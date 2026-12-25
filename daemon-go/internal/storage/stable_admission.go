@@ -21,8 +21,9 @@ type StableAdmissionOptions struct {
 	ProviderCursor, Sandbox, ComputerUse, MCPServers, Subagents, Agent, Ephemeral bool
 	AgentLaunch                                                                   *StableAgentLaunch
 	// BossAuthorize verifies the admitted generation in the launch fence transaction.
-	BossAuthorize func(context.Context, *sql.Conn) error
-	agentPrepared *runtimeipc.AgentProvisioning
+	BossAuthorize   func(context.Context, *sql.Conn) error
+	BossCoordinator bool
+	agentPrepared   *runtimeipc.AgentProvisioning
 }
 
 // StableAgentLaunch contains the caller-owned, non-secret provisioning inputs.

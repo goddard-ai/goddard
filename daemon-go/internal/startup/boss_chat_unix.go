@@ -70,8 +70,16 @@ func createBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirector
 		now := uint64(time.Now().Unix())
 		path := filepath.Join(owner.Root(), "boss", "workspace")
 		project = storage.Project{ID: projectID, Name: "Boss", Path: path, CreatedAt: now}
+		configuration, err := json.Marshal(map[string]any{
+			"type": "configuration", "auto_route": false,
+			"configuration": map[string]any{"provider": provider, "options": map[string]any{"mode": mode, "model": model}},
+		})
+		if err != nil {
+			return err
+		}
+		configText := string(configuration)
 		cols := storage.SessionColumns{ID: task, ProjectID: projectID, Title: roster.Identity.Name, Provider: provider, Model: model,
-			Status: "idle", BossManaged: true, CreatedAt: now, UpdatedAt: now}
+			Status: "idle", BossManaged: true, CreatedAt: now, UpdatedAt: now, TaskConfiguration: &configText}
 		fields, err := storage.ProjectSession(cols)
 		if err != nil {
 			return err

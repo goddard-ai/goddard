@@ -28,7 +28,7 @@ type BossDispatchConfig struct {
 
 // StartBossDispatch owns queue recovery and the associated request handlers.
 func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirectoryOwner, runtime *backend.StableRuntimeBackend, cfg BossDispatchConfig, stderr io.Writer) (func(), error) {
-	if cfg.Broker == nil || cfg.ValidatePath == nil || cfg.ResolveBinary == nil || cfg.Summon == nil {
+	if runtime == nil || runtime.Start == nil || cfg.Broker == nil || cfg.ValidatePath == nil || cfg.ResolveBinary == nil || cfg.Summon == nil {
 		return nil, errors.New("Boss dispatch configuration is incomplete")
 	}
 	gate, err := boss.NewPromptAuthorityGate(owner)
@@ -49,6 +49,46 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	lease.Close()
 	if err != nil {
 		return nil, fmt.Errorf("import Boss roster: %w", err)
+	}
+	runtime.Start.AuthorizeBossChat = func(ctx context.Context, task, cwd string) (func(context.Context, *sql.Conn) error, func(), error) {
+		row, err := runtime.Sessions.Get(task)
+		if err != nil {
+			return nil, nil, err
+		}
+		if string(row["boss_managed"]) != "true" {
+			return nil, nil, nil
+		}
+		if filepath.Clean(cwd) != filepath.Join(owner.Root(), "boss", "workspace") {
+			return nil, nil, errors.New("Boss chat runtime must use its owned workspace")
+		}
+		lease, err := gate.TryObserve()
+		if err != nil {
+			return nil, nil, err
+		}
+		return func(ctx context.Context, conn *sql.Conn) error {
+			if err := lease.EnsureCoordinatorInTransaction(ctx, conn, task); err != nil {
+				return err
+			}
+			raw, _, err := boss.ReadSnapshotInTransaction(ctx, conn)
+			if err != nil {
+				return err
+			}
+			var roster struct {
+				SessionID string
+				Identity  struct{ ID string }
+			}
+			if err := json.Unmarshal(raw, &roster); err != nil || roster.SessionID != task {
+				return errors.New("desktop launch requires the active Boss chat")
+			}
+			var project string
+			if err := conn.QueryRowContext(ctx, `SELECT project_id FROM sessions WHERE id=? AND boss_managed=1`, task).Scan(&project); err != nil {
+				return err
+			}
+			if project != roster.Identity.ID {
+				return errors.New("Boss chat project changed before launch")
+			}
+			return nil
+		}, lease.Close, nil
 	}
 	broker := cfg.Broker
 	type ticketOptions struct {

@@ -201,10 +201,14 @@ func testCandidate(t *testing.T, host string) {
 
 	if host != "" {
 		runtime := "20000000-0000-4000-8000-000000000017"
-		send := func(id string, command map[string]any) json.RawMessage {
+		send := func(id string, command map[string]any, target ...string) json.RawMessage {
 			t.Helper()
+			session := task
+			if len(target) != 0 {
+				session = target[0]
+			}
 			if err := ws.WriteJSON(map[string]any{
-				"type": "request", "requestId": id, "sessionId": task, "runtimeId": runtime, "command": command,
+				"type": "request", "requestId": id, "sessionId": session, "runtimeId": runtime, "command": command,
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -305,6 +309,23 @@ func testCandidate(t *testing.T, host string) {
 		firstChat := openChat("20000000-0000-4000-8000-000000000034")
 		if reopened := openChat("20000000-0000-4000-8000-000000000035"); reopened != firstChat {
 			t.Fatalf("Boss reopen replaced %s with %s", firstChat, reopened)
+		}
+
+		runtime = "20000000-0000-4000-8000-000000000037"
+		bossWorkspace := filepath.Join(root, "boss", "workspace")
+		startBossChat := map[string]any{
+			"type": "start", "options": map[string]any{
+				"provider": "codex", "binary": provider, "cwd": bossWorkspace,
+				"mode": "ask", "model": "fixture", "computerUseEnabled": false,
+			},
+		}
+		send("20000000-0000-4000-8000-000000000036", startBossChat, firstChat)
+		send("20000000-0000-4000-8000-000000000038", map[string]any{"type": "closeSession"}, firstChat)
+		runtime = "20000000-0000-4000-8000-000000000039"
+		send("20000000-0000-4000-8000-000000000040", startBossChat, firstChat)
+		bossStarts, err := os.ReadFile(filepath.Join(bossWorkspace, "provider-starts.txt"))
+		if err != nil || len(strings.Fields(string(bossStarts))) != 1 {
+			t.Fatalf("Boss chat provider relaunched on reattach: starts=%q, err=%v", bossStarts, err)
 		}
 
 		summoned := send("20000000-0000-4000-8000-000000000032", map[string]any{

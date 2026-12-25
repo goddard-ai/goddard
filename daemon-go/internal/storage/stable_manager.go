@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"sync"
@@ -353,7 +354,12 @@ func (m *StableRuntimeManager) StartOrReattach(ctx context.Context, taskID, atte
 		return owner, false, err
 	}
 	if opts.BossAuthorize != nil {
-		return nil, false, errors.New("existing Boss runtime requires launch reconciliation")
+		if !opts.BossCoordinator {
+			return nil, false, errors.New("existing Boss runtime requires launch reconciliation")
+		}
+		if err := m.validateBossReattachment(ctx, id, opts.BossAuthorize); err != nil {
+			return nil, false, err
+		}
 	}
 	owner, err := m.reattachLocked(ctx, id, root, credential, hello, &opts)
 	return owner, true, err
@@ -814,27 +820,28 @@ func (m *StableRuntimeManager) ReattachBossDispatchRuntime(ctx context.Context, 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.routeLineageClosed = true
-	conn, err := m.live.db.Conn(ctx)
-	if err != nil {
-		return nil, err
-	}
-	err = func() error {
-		defer conn.Close()
-		if _, err := conn.ExecContext(ctx, `BEGIN`); err != nil {
-			return err
-		}
-		defer conn.ExecContext(context.Background(), `ROLLBACK`)
-		link, err := LoadStableLink(ctx, conn, id)
-		if err != nil {
-			return err
-		}
-		if link == nil || link.Status != "live" {
-			return errors.New("Boss runtime link is unavailable for reattachment")
-		}
-		return validateBossRuntimeWrite(ctx, conn, opts.BossAuthorize)
-	}()
-	if err != nil {
+	if err := m.validateBossReattachment(ctx, id, opts.BossAuthorize); err != nil {
 		return nil, err
 	}
 	return m.reattachLocked(ctx, id, root, credential, hello, &opts)
+}
+
+func (m *StableRuntimeManager) validateBossReattachment(ctx context.Context, id string, authorize func(context.Context, *sql.Conn) error) error {
+	conn, err := m.live.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN`); err != nil {
+		return err
+	}
+	defer conn.ExecContext(context.Background(), `ROLLBACK`)
+	link, err := LoadStableLink(ctx, conn, id)
+	if err != nil {
+		return err
+	}
+	if link == nil || link.Status != "live" {
+		return errors.New("Boss runtime link is unavailable for reattachment")
+	}
+	return validateBossRuntimeWrite(ctx, conn, authorize)
 }

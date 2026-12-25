@@ -3,6 +3,7 @@ package backend
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -23,6 +24,8 @@ type StableStartConfig struct {
 	Context          context.Context
 	OnExit           func(taskID, runtimeID string, exit RuntimePumpExit)
 	ValidateLaunch   func(provider string) error
+	// AuthorizeBossChat pins the active coordinator for a desktop launch.
+	AuthorizeBossChat func(context.Context, string, string) (func(context.Context, *sql.Conn) error, func(), error)
 	// AgentLaunch supplies daemon-owned provisioning, never client-controlled data.
 	// A nil result starts without an agent surface.
 	AgentLaunch func(context.Context, string) (*storage.StableAgentLaunch, error)
@@ -117,6 +120,17 @@ func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transpor
 		return nil, err
 	}
 	defer release()
+	if authorize := b.Start.AuthorizeBossChat; authorize != nil {
+		check, done, err := authorize(ctx, request.SessionID, opts.CWD)
+		if err != nil {
+			return nil, err
+		}
+		if check != nil {
+			defer done()
+			opts.BossAuthorize = check
+			opts.BossCoordinator = true
+		}
+	}
 	return b.startRuntime(ctx, request.SessionID, request.RuntimeID, opts, false)
 }
 
