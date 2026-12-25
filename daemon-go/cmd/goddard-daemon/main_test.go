@@ -401,14 +401,33 @@ func testCandidate(t *testing.T, host string) {
 		assistantReply := send("20000000-0000-4000-8000-000000000047", map[string]any{
 			"type": "boss", "operation": map[string]any{
 				"type": "summon", "jobTitle": "Candidate Boss Assistant", "project": projectDir,
-				"provider": "codex", "model": "fixture", "workGoal": "assistant", "prompt": "cancel",
+				"provider": "codex", "model": "fixture", "workGoal": "assistant", "prompt": "assistant-answer",
 			},
 		})
 		bossReply.Result.SessionID = ""
 		if err := json.Unmarshal(assistantReply, &bossReply); err != nil || bossReply.Result.SessionID == "" {
 			t.Fatalf("Boss Assistant summon produced no task: %s, %v", assistantReply, err)
 		}
-		waitOutput(bossReply.Result.SessionID, "waiting")
+		waitOutput(bossReply.Result.SessionID, "assistant done")
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			var count int
+			err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE session_id=? AND id=? AND turn_id IS NULL
+				AND json_extract(notice,'$.type')='bossAnswer' AND json_extract(notice,'$.prompt')=?`,
+				firstChat, bossReply.Result.SessionID, "20000000-0000-4000-8000-000000000046").Scan(&count)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if count == 1 {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("Assistant reply did not land in Boss chat")
+			case <-ticker.C:
+			}
+		}
 		snapshot, _, err = boss.ReadSnapshot(ctx, db)
 		if err != nil || !strings.Contains(string(snapshot), `"assistantPrompt":"20000000-0000-4000-8000-000000000046"`) {
 			t.Fatalf("Boss Assistant origin was not recorded: %v", err)

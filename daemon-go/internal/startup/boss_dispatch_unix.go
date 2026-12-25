@@ -421,7 +421,9 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 					return owner.ValidateBossConnection(ctx, conn)
 				}}, nil, nil
 		},
-		Finish:    func(context.Context) error { return nil },
+		Finish: func(ctx context.Context) error {
+			return deliverBossAssistantAnswers(ctx, db, runtime, gate)
+		},
 		NextCheck: func(context.Context) time.Duration { return time.Second },
 		Report:    func(err error) { fmt.Fprintln(stderr, "Boss scheduler:", err) },
 	})

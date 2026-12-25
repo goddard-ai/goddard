@@ -1,10 +1,13 @@
 package storage
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
@@ -64,4 +67,50 @@ func projectBossAssistantAnswer(snapshot sessionFields, report, prompt, answer s
 		return nil, nil, err
 	}
 	return candidate, payload, nil
+}
+
+// PostBossAssistantAnswer commits a transcript-only reply under the current
+// route when attached, or against the idle session baseline otherwise.
+func (s *LiveSessions) PostBossAssistantAnswer(ctx context.Context, target, report, prompt, answer string, now uint64, attachment *ManagedStableAttachment, authorize func(context.Context, *sql.Conn) error) (json.RawMessage, error) {
+	var row *StableLink
+	var epoch uint64
+	if attachment != nil {
+		attachment.mu.Lock()
+		defer attachment.mu.Unlock()
+		if attachment.closed || attachment.attachment == nil || attachment.taskID != target {
+			return nil, errors.New("Boss Assistant answer route changed")
+		}
+		value := attachment.attachment.row
+		row = &value
+		if owner, ok := attachment.owner.(interface {
+			Grant() runtimeipc.ControlGrant
+		}); ok {
+			epoch = owner.Grant().Epoch
+		}
+	}
+	snapshot, columns, err := s.BeginSessionUpdate(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	candidate, payload, err := projectBossAssistantAnswer(snapshot, report, prompt, answer, now)
+	if err != nil || candidate == nil {
+		return nil, err
+	}
+	change := LiveSessionChange{Expected: snapshot, Candidate: candidate, Columns: columns, certifyRoute: row, certifyEpoch: epoch}
+	err = s.applySessionChanges(ctx, []LiveSessionChange{change}, nil, func(ctx context.Context, conn *sql.Conn) error {
+		if row == nil {
+			active, err := LoadStableLink(ctx, conn, target)
+			if err != nil {
+				return err
+			}
+			if active != nil && active.Status == "live" {
+				return errors.New("Boss Assistant answer requires its attached route")
+			}
+		}
+		return validateBossRuntimeWrite(ctx, conn, authorize)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return payload, nil
 }
