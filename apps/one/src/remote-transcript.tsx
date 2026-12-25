@@ -76,6 +76,7 @@ export function RemoteTranscript({
   findOpen,
   closeFind,
   onFinderDraft,
+  onWorkspaceFileLink,
   capturePasteAdvance,
   openPastedTextPanel,
   ...terminal
@@ -91,6 +92,7 @@ export function RemoteTranscript({
   onSubmittedPrompt?: React.ComponentProps<typeof Composer>['onSubmittedPrompt']
   findOpen: boolean
   closeFind: () => void
+  onWorkspaceFileLink: (target: string) => boolean
   onFinderDraft: (draft: RemoteDraftFinder | null) => void
   capturePasteAdvance?: () => () => void
   openPastedTextPanel?: OpenPastedTextPanel
@@ -432,12 +434,12 @@ export function RemoteTranscript({
             client={client}
             task={task as AgentSession}
             onLinkPress={(target) => {
+              if (!current()) return
               const link = transcriptTaskLink(target)
               if (!link) {
-                void One.Linking.open(target).catch(console.error)
+                if (!onWorkspaceFileLink(target)) void One.Linking.open(target).catch(console.error)
                 return
               }
-              if (!current()) return
               const linked = workspace.remotes.state.hosts[hostId]?.catalog?.sessions.find(
                 (session) => session.id === link.taskId,
               )

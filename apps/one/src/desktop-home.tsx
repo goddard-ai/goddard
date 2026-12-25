@@ -1648,6 +1648,32 @@ function DesktopWorkspace() {
     remoteFinderClient && remoteFinderVisit && remoteFinderCurrent(remoteWorkspace,
       remoteRow.target.hostId, remoteRow.target.sessionId, remoteRow.target.identity,
       remoteFinderClient, remoteTaskFileScope.key, remoteFinderVisit))
+  function openRemoteWorkspaceFile(target: GitFileTarget) {
+    if (!remoteFinderClient || !remoteTaskFileScope || !remoteFinderCurrentVisit()) return
+    const owner = remoteRow?.target ?? (activeRemoteDraft && {
+      hostId: activeRemoteDraft.hostId,
+      sessionId: activeRemoteDraft.task.id,
+      identity: activeRemoteDraft.identity,
+    })
+    if (!owner) return
+    setRemoteFileRequest({
+      id: crypto.randomUUID(),
+      hostId: owner.hostId,
+      sessionId: owner.sessionId,
+      identity: owner.identity,
+      client: remoteFinderClient,
+      cwd: remoteTaskFileScope.cwd,
+      scope: remoteTaskFileScope.key,
+      planned: remoteTaskFileScope.baseRef !== undefined,
+      standalone: !!activeRemoteDraft || remoteTaskFileScope.baseRef !== undefined,
+      draftProjectId: activeRemoteDraft?.projectId,
+      privateTask: !!(remoteRow?.task ?? activeRemoteDraft?.task)?.incognito,
+      target,
+      current: remoteFinderCurrentVisit,
+    })
+    setRemoteFinderOpen(false)
+    setGitPanelOpen(true)
+  }
   useEffect(() => {
     setRemoteFinderOpen(false)
     setRemoteFileRequest(null)
@@ -4345,6 +4371,19 @@ function DesktopWorkspace() {
             onSubmittedPrompt={recordRemotePrompt}
             openPastedTextPanel={openPastedTextPanel}
             capturePasteAdvance={capturePasteAdvance}
+            onWorkspaceFileLink={(url) => {
+              const scope = remoteTaskFileScope
+              if (!scope || scope.baseRef !== undefined) return false
+              const file = transcriptWorkspaceFile(scope.cwd, url)
+              if (!file) return false
+              openRemoteWorkspaceFile({
+                path: file.path,
+                root: scope.cwd,
+                source: 'worktree',
+                position: file.position && { ...file.position, id: crypto.randomUUID() },
+              })
+              return true
+            }}
             onFinderDraft={setRemoteDraftFinder}
             compact={compactTarget()}
             onLand={landFromComposer}
@@ -5623,32 +5662,7 @@ function DesktopWorkspace() {
           previousFocus={fileFinderPreviousFocus.current}
           canRestoreFocus={remoteFinderCurrentVisit}
           onClose={() => setRemoteFinderOpen(false)}
-          onSelect={(target) => {
-            if (!remoteFinderCurrentVisit()) return
-            const owner = remoteRow?.target ?? (activeRemoteDraft && {
-              hostId: activeRemoteDraft.hostId,
-              sessionId: activeRemoteDraft.task.id,
-              identity: activeRemoteDraft.identity,
-            })
-            if (!owner) return
-            setRemoteFileRequest({
-              id: crypto.randomUUID(),
-              hostId: owner.hostId,
-              sessionId: owner.sessionId,
-              identity: owner.identity,
-              client: remoteFinderClient,
-              cwd: remoteTaskFileScope.cwd,
-              scope: remoteTaskFileScope.key,
-              planned: remoteTaskFileScope.baseRef !== undefined,
-              standalone: !!activeRemoteDraft || remoteTaskFileScope.baseRef !== undefined,
-              draftProjectId: activeRemoteDraft?.projectId,
-              privateTask: !!(remoteRow?.task ?? activeRemoteDraft?.task)?.incognito,
-              target,
-              current: remoteFinderCurrentVisit,
-            })
-            setRemoteFinderOpen(false)
-            setGitPanelOpen(true)
-          }}
+          onSelect={openRemoteWorkspaceFile}
         />
       )}
       {daemonSettings && workspaceCatalogs.current && (
