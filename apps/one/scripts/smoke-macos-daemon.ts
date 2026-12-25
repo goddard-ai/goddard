@@ -338,6 +338,121 @@ async function checkWorktreeCommit(client: WakuClient, repository: string) {
   ) throw new Error('Ignoring the file did not preserve it or isolate the rule to the worktree.')
 }
 
+async function checkBaseChange(
+  client: WakuClient,
+  repository: string,
+  project: Project,
+  existingTask: AgentSession,
+) {
+  const destination = 'smoke-new-base'
+  const branch = 'smoke-base-change'
+  const baseCheckout = join(data, 'new-base')
+  const worktree = join(data, 'base-change')
+  git(repository, 'worktree', 'add', '-b', destination, baseCheckout, 'main')
+  await writeFile(join(baseCheckout, 'base.txt'), 'new base content\n')
+  git(baseCheckout, 'add', '--', 'base.txt')
+  git(baseCheckout, 'commit', '-m', 'New base fixture')
+  git(repository, 'worktree', 'add', '-b', branch, worktree, 'main')
+  await writeFile(join(worktree, 'topic.txt'), 'task change\n')
+  git(worktree, 'add', '--', 'topic.txt')
+  git(worktree, 'commit', '-m', 'Task change fixture')
+
+  const linked = ['Base-change owner', 'Linked task'].map((title) => ({
+    ...prepareNewTask(newTask(project.id), title).task,
+    title,
+    status: 'failed' as const,
+    workspace: { kind: 'worktree' as const, path: worktree, name: branch, branch, baseBranch: 'main' },
+  }))
+  const [owner, peer] = linked
+  if (!owner || !peer) throw new Error('Could not build the linked-task fixture.')
+  const current = await client.request({ type: 'hydrateSession', sessionId: existingTask.id })
+  if (current.type !== 'session' || !current.session)
+    throw new Error('Could not preserve the existing fixture task.')
+  const seed = await client.request({
+    type: 'saveTaskState',
+    projects: [project],
+    sessions: [current.session, ...linked],
+    liveSessionIds: [current.session.id, owner.id, peer.id],
+    sessionTails: [],
+  })
+  if (seed.type !== 'taskStateSaved') throw new Error('Could not seed the base-change fixture.')
+
+  const target = { taskId: owner.id, branch, original: 'main', destination }
+  let raw: string | null = null
+  const storage = {
+    getItem: () => raw,
+    setItem: (_: string, value: string) => { raw = value },
+    removeItem: () => { raw = null },
+  } as Storage
+  let saves = 0
+  const interrupted = {
+    get connected() { return client.connected },
+    request(...args: Parameters<WakuClient['request']>) {
+      if (args[0].type === 'applySidebarIntent' && ++saves === 2)
+        return Promise.reject(new Error('Fixture interrupted the second task metadata save.'))
+      return client.request(...args)
+    },
+  } as WakuClient
+  await rejects(
+    runGitSync(interrupted, worktree, 'main', { kind: 'base', target }, storage, branch, () => true),
+    /Git completed but task metadata may be stale/,
+  )
+  const receipt = storage.getItem(branch)
+  const details = syncDetails(receipt)
+  const rebasedHead = git(worktree, 'rev-parse', 'HEAD')
+  const upstreamHead = git(baseCheckout, 'rev-parse', 'HEAD')
+  const rebasedParent = git(worktree, 'rev-parse', 'HEAD^')
+  const partial = await client.request({ type: 'loadTaskState' })
+  if (
+    !receipt || !details?.completed || !details.canSave || saves !== 2 ||
+    partial.type !== 'taskState' ||
+    partial.sessions.filter((task) =>
+      linked.some((row) => row.id === task.id) &&
+      task.workspace?.kind === 'worktree' && task.workspace.baseBranch === destination
+    ).length !== 1 ||
+    rebasedParent !== upstreamHead ||
+    await readFile(join(worktree, 'topic.txt'), 'utf8') !== 'task change\n'
+  ) throw new Error('The interrupted base change did not preserve the completed Git result and partial metadata.')
+
+  await runGitSync(client, worktree, 'main', { kind: 'save', record: receipt }, storage, branch, () => true)
+  const saved = await client.request({ type: 'loadTaskState' })
+  if (
+    storage.getItem(branch) !== null || git(worktree, 'rev-parse', 'HEAD') !== rebasedHead ||
+    saved.type !== 'taskState' ||
+    !linked.every((row) => saved.sessions.some((task) =>
+      task.id === row.id && task.workspace?.kind === 'worktree' &&
+      task.workspace.path === worktree && task.workspace.baseBranch === destination
+    )) ||
+    !saved.sessions.some((task) => task.id === existingTask.id && task.workspace?.kind === current.session?.workspace?.kind)
+  ) throw new Error('Retrying metadata did not finish only the linked tasks without rebasing again.')
+
+  const savedOwner = saved.sessions.find((task) => task.id === owner.id)
+  if (savedOwner?.workspace?.kind !== 'worktree')
+    throw new Error('The repaired owner is no longer a worktree task.')
+  const edit = {
+    type: 'workspace' as const,
+    workspace: savedOwner.workspace,
+    moved_from: savedOwner.workspace_moved_from ?? null,
+  }
+  const denied = await client.request({
+    type: 'applySidebarIntent',
+    intent: {
+      client_id: crypto.randomUUID(),
+      generation: 1,
+      operation_id: crypto.randomUUID(),
+      expected_revision: savedOwner.metadata_revision ?? 0,
+      expected: { type: 'task', id: owner.id, edit },
+      edit: {
+        type: 'task',
+        id: owner.id,
+        edit: { ...edit, workspace: { ...edit.workspace, path: baseCheckout, baseBranch: 'main' } },
+      },
+    },
+  })
+  if (denied.type !== 'sidebarIntent' || denied.result.type !== 'blocked')
+    throw new Error('A worktree base edit was able to move the task to a different checkout.')
+}
+
 async function checkRewind(client: WakuClient, task: AgentSession, cwd: string) {
   // The rewind preflight resolves a provider binary. This fixture has no
   // provider turns, so any attempt to invoke it must fail rather than run Codex.
@@ -630,6 +745,7 @@ try {
     console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, reconnect, and cleanup checks.')
   }
   await checkWorktreeCommit(second, repository)
+  await checkBaseChange(second, repository, project, task)
   await checkRewind(second, task, repository)
   await checkTerminal(second)
   second.disconnect()

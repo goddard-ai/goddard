@@ -91,7 +91,8 @@ fn same_value(left: &SidebarEdit, right: &SidebarEdit) -> bool {
                 TaskMetadataEdit::Rename { title: left },
                 TaskMetadataEdit::Rename { title: right },
             ) => left.trim() == right.trim(),
-            (TaskMetadataEdit::Configuration { .. }, TaskMetadataEdit::Configuration { .. }) => {
+            (TaskMetadataEdit::Configuration { .. }, TaskMetadataEdit::Configuration { .. })
+            | (TaskMetadataEdit::Workspace { .. }, TaskMetadataEdit::Workspace { .. }) => {
                 left == right
             }
             _ => false,

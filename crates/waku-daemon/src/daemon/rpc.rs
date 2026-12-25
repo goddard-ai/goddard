@@ -2025,30 +2025,48 @@ impl Backend for WakuBackend {
                                 && self.boss.employee_including_retired(existing.id).is_none(),
                             "task cannot move to a worktree while busy or managed"
                         );
-                        anyhow::ensure!(
-                            existing.workspace.is_local(),
-                            "task is no longer in the local checkout"
-                        );
-                        anyhow::ensure!(
-                            matches!(
-                                workspace,
-                                SessionWorkspace::Worktree {
-                                    adopted_by: None,
-                                    borrowed: false,
+                        if existing.workspace.is_local() {
+                            anyhow::ensure!(
+                                matches!(
+                                    workspace,
+                                    SessionWorkspace::Worktree {
+                                        adopted_by: None,
+                                        borrowed: false,
+                                        ..
+                                    }
+                                ),
+                                "move requires a new task worktree"
+                            );
+                            let project = state
+                                .projects
+                                .iter()
+                                .find(|project| project.id == existing.project_id)
+                                .ok_or_else(|| anyhow!("task project no longer exists"))?;
+                            anyhow::ensure!(
+                                moved_from.as_ref() == Some(&project.path),
+                                "task checkout changed before the move"
+                            );
+                        } else {
+                            // Rebase completion updates the base of an existing
+                            // checkout without moving or reassigning the task.
+                            let mut expected = existing.workspace.clone();
+                            if let SessionWorkspace::Worktree { base_branch, .. } = &mut expected
+                                && let SessionWorkspace::Worktree {
+                                    base_branch: Some(base),
                                     ..
-                                }
-                            ),
-                            "move requires a new task worktree"
-                        );
-                        let project = state
-                            .projects
-                            .iter()
-                            .find(|project| project.id == existing.project_id)
-                            .ok_or_else(|| anyhow!("task project no longer exists"))?;
-                        anyhow::ensure!(
-                            moved_from.as_ref() == Some(&project.path),
-                            "task checkout changed before the move"
-                        );
+                                } = workspace
+                            {
+                                anyhow::ensure!(!base.is_empty(), "worktree base cannot be empty");
+                                base_branch.replace(base.clone());
+                            } else {
+                                bail!("task is no longer in the local checkout");
+                            }
+                            anyhow::ensure!(
+                                workspace == &expected
+                                    && moved_from == &existing.workspace_moved_from,
+                                "worktree base update cannot change the checkout"
+                            );
+                        }
                     }
                     if existing
                         .metadata_revision
