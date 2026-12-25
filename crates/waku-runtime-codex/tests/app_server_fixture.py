@@ -19,6 +19,8 @@ for line in sys.stdin:
         notice('thread/settings/updated',{'threadId':thread,'threadSettings':{'model':v['params'].get('model','native-default'),'effort':v['params'].get('effort','medium')}})
         notice('item/agentMessage/delta',{'threadId':thread,'turnId':'foreign-turn','delta':'must-ignore-foreign'})
         text=v['params']['input'][0]['text']
+        if text.startswith('<boss-persona>\n'):
+            _, _, text = text.partition('\n</boss-persona>\n\n')
         if text=='oversize':
             print('x'*1048577,flush=True)
         elif text=='cancel':

@@ -177,10 +177,11 @@ func (b *StableRuntimeBackend) handlePrompt(ctx context.Context, task, runtime s
 	}
 	var receipt runtimeipc.CommandReceipt
 	var submitErr error
+	var prefix string
 	var authorize func(context.Context, *sql.Conn) error
 	if b.Start != nil && b.Start.AuthorizeBossPrompt != nil {
 		var release func()
-		authorize, release, err = b.Start.AuthorizeBossPrompt(ctx, task)
+		prefix, authorize, release, err = b.Start.AuthorizeBossPrompt(ctx, task)
 		if err != nil {
 			return nil, err
 		}
@@ -193,6 +194,7 @@ func (b *StableRuntimeBackend) handlePrompt(ctx context.Context, task, runtime s
 		if !ok {
 			return nil, errors.New("Boss chat prompt delivery is unavailable")
 		}
+		delivery.Input = prefix + delivery.Input
 		receipt, submitErr = coordinator.SubmitBossChatPrompt(ctx, parsed.prompt, delivery, parsed.mode, parsed.configuration, prepared != nil, stopped, now, now*1000, notify, gate, authorize)
 	} else if prepared != nil {
 		configured, ok := route.owner.(stableConfiguredPrompter)

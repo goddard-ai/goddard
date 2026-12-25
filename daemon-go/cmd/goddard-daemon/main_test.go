@@ -334,6 +334,11 @@ func testCandidate(t *testing.T, host string) {
 			"turnId":        "20000000-0000-4000-8000-000000000042", "messageId": "20000000-0000-4000-8000-000000000043",
 		}, firstChat)
 		waitOutput(firstChat, "abandoned")
+		var humanPrompt string
+		err = db.QueryRowContext(ctx, `SELECT content FROM messages WHERE session_id=? AND role='user'`, firstChat).Scan(&humanPrompt)
+		if err != nil || humanPrompt != "abandon" {
+			t.Fatalf("Boss transcript did not preserve the original human prompt: content=%q, err=%v", humanPrompt, err)
+		}
 		bossReceived, err := os.ReadFile(filepath.Join(bossWorkspace, "received.jsonl"))
 		if err != nil {
 			t.Fatal(err)
@@ -342,13 +347,20 @@ func testCandidate(t *testing.T, host string) {
 		for _, line := range strings.Split(strings.TrimSpace(string(bossReceived)), "\n") {
 			var call struct {
 				Method string
-				Params struct{ Model string }
+				Params struct {
+					Model string
+					Input []struct{ Text string }
+				}
 			}
 			if err := json.Unmarshal([]byte(line), &call); err != nil {
 				t.Fatal(err)
 			}
 			if call.Method == "turn/start" && call.Params.Model == "fixture-updated" {
 				configuredTurns++
+				if len(call.Params.Input) != 1 || !strings.HasPrefix(call.Params.Input[0].Text, "<boss-persona>\n") ||
+					!strings.HasSuffix(call.Params.Input[0].Text, "</boss-persona>\n\nabandon") {
+					t.Fatal("provider input is missing the Boss persona or the human prompt")
+				}
 			}
 		}
 		if configuredTurns != 1 {

@@ -87,7 +87,35 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			return nil
 		}, lease.Close, nil
 	}
-	runtime.Start.AuthorizeBossPrompt = authorizeBossChat
+	runtime.Start.AuthorizeBossPrompt = func(ctx context.Context, task string) (string, func(context.Context, *sql.Conn) error, func(), error) {
+		validate, release, err := authorizeBossChat(ctx, task)
+		if err != nil || validate == nil {
+			return "", validate, release, err
+		}
+		raw, revision, err := boss.ReadSnapshot(ctx, db)
+		if err != nil {
+			release()
+			return "", nil, nil, err
+		}
+		prefix, err := boss.CoordinatorPersonaPrefix(raw, task)
+		if err != nil {
+			release()
+			return "", nil, nil, err
+		}
+		return prefix, func(ctx context.Context, conn *sql.Conn) error {
+			if err := validate(ctx, conn); err != nil {
+				return err
+			}
+			_, current, err := boss.ReadSnapshotInTransaction(ctx, conn)
+			if err != nil {
+				return err
+			}
+			if current != revision {
+				return errors.New("Boss persona changed before prompt submission")
+			}
+			return nil
+		}, release, nil
+	}
 	runtime.Start.AuthorizeBossChat = func(ctx context.Context, task, cwd string) (func(context.Context, *sql.Conn) error, func(), error) {
 		validate, release, err := authorizeBossChat(ctx, task)
 		if err != nil || validate == nil {
