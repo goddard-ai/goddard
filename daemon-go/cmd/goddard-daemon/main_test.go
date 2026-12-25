@@ -432,11 +432,40 @@ func testCandidate(t *testing.T, host string) {
 		if err != nil || !strings.Contains(string(snapshot), `"assistantPrompt":"20000000-0000-4000-8000-000000000046"`) {
 			t.Fatalf("Boss Assistant origin was not recorded: %v", err)
 		}
-		send("20000000-0000-4000-8000-000000000048", map[string]any{
-			"type": "boss", "operation": map[string]any{
-				"type": "control", "sessionId": bossReply.Result.SessionID, "action": map[string]string{"type": "stop"},
-			},
-		})
+		for {
+			snapshot, _, err := boss.ReadSnapshot(ctx, db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var roster struct {
+				Employees []struct {
+					SessionID, State string
+					Cancelled        bool
+					Expiry           struct{ Cause string }
+					Ticket           struct{ Reservation string }
+				}
+			}
+			if err := json.Unmarshal(snapshot, &roster); err != nil {
+				t.Fatal(err)
+			}
+			settled := false
+			for _, employee := range roster.Employees {
+				if employee.SessionID == bossReply.Result.SessionID && employee.State == "expired" {
+					if employee.Cancelled || employee.Expiry.Cause != "finished" || employee.Ticket.Reservation != "" {
+						t.Fatal("Assistant retirement did not release its admission as a clean finish")
+					}
+					settled = true
+				}
+			}
+			if settled {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("Assistant did not retire after answer delivery")
+			case <-ticker.C:
+			}
+		}
 
 	}
 	shutdown()

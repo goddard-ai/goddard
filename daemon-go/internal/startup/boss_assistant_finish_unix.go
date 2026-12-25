@@ -11,9 +11,10 @@ import (
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
+	"github.com/goddard-ai/goddard/daemon-go/internal/resourcebroker"
 )
 
-func deliverBossAssistantAnswers(ctx context.Context, db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate) error {
+func deliverBossAssistantAnswers(ctx context.Context, db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, broker *resourcebroker.Broker) error {
 	raw, revision, err := boss.ReadSnapshot(ctx, db)
 	if err != nil || len(raw) == 0 {
 		return err
@@ -24,6 +25,7 @@ func deliverBossAssistantAnswers(ctx context.Context, db *sql.DB, runtime *backe
 			SessionID, SupervisorID, State, WorkGoal string
 			Cancelled                                bool
 			Blocker                                  *json.RawMessage
+			Expiry                                   struct{ Cause string }
 			Ticket                                   struct{ AssistantPrompt string }
 		}
 	}
@@ -31,6 +33,12 @@ func deliverBossAssistantAnswers(ctx context.Context, db *sql.DB, runtime *backe
 		return err
 	}
 	for _, employee := range roster.Employees {
+		if employee.WorkGoal == "assistant" && employee.State == "finishing" && employee.Expiry.Cause == "finished" {
+			if err := retireBossAssistant(ctx, db, runtime, gate, broker, employee.SessionID); err != nil {
+				return err
+			}
+			continue
+		}
 		if employee.WorkGoal != "assistant" || employee.State != "working" || employee.Cancelled ||
 			employee.Blocker != nil || employee.SupervisorID != roster.SessionID || employee.Ticket.AssistantPrompt == "" {
 			continue
@@ -79,6 +87,53 @@ func deliverBossAssistantAnswers(ctx context.Context, db *sql.DB, runtime *backe
 		if err != nil {
 			return err
 		}
+		if err = retireBossAssistant(ctx, db, runtime, gate, broker, employee.SessionID); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+func retireBossAssistant(ctx context.Context, db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, broker *resourcebroker.Broker, task string) error {
+	release, err := runtime.LockBossTaskLifecycles(ctx, task)
+	if err != nil {
+		return err
+	}
+	defer release()
+	lease, err := gate.TryObserve()
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
+	change := func(settle bool) (json.RawMessage, error) {
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			return nil, err
+		}
+		row, err := lease.RetireAnsweredAssistant(ctx, conn, task, settle)
+		return row, errors.Join(err, conn.Close())
+	}
+	raw, err := change(false)
+	if err != nil {
+		return err
+	}
+	var employee struct {
+		State  string
+		Ticket struct{ Reservation, PendingReservation string }
+	}
+	if err = json.Unmarshal(raw, &employee); err != nil || employee.State == "expired" {
+		return err
+	}
+	if err = runtime.StopBossProviderRuntime(ctx, task); err != nil {
+		return err
+	}
+	for _, reservation := range []string{employee.Ticket.Reservation, employee.Ticket.PendingReservation} {
+		if reservation != "" {
+			if err = broker.CancelPrepared(task, reservation); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = change(true)
+	return err
 }
