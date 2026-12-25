@@ -15,15 +15,40 @@ target_dir="${CARGO_TARGET_DIR:-target}"
 version="$(cargo metadata --no-deps --format-version 1 | sed -n 's/.*"name":"waku","version":"\([^"]*\)".*/\1/p')"
 target_triple="$(rustc -vV | sed -n 's/^host: //p')"
 
-cargo build --locked --release --package waku-daemon --bin goddard-daemon
-
-binary="$target_dir/release/goddard-daemon${EXE_SUFFIX:-}"
-archive="goddard-daemon-${version}-${target_triple}.tar.gz"
 staging="$(mktemp -d)"
 trap 'rm -rf -- "$staging"' EXIT
+mkdir -p "$staging/bin" "$target_dir/release"
 
-mkdir -p "$staging/bin"
-install -m 0755 "$binary" "$staging/bin/goddard-daemon"
+case "${1:-}" in
+  "")
+    cargo build --locked --release --package waku-daemon --bin goddard-daemon
+    archive="goddard-daemon-${version}-${target_triple}.tar.gz"
+    install -m 0755 "$target_dir/release/goddard-daemon${EXE_SUFFIX:-}" "$staging/bin/goddard-daemon"
+    ;;
+  --go-candidate)
+    case "$(go env GOHOSTOS)" in
+      darwin|linux) ;;
+      *) printf 'Go candidate bundles require macOS or Linux\n' >&2; exit 1 ;;
+    esac
+    host_binary="${WAKU_RUNTIME_HOST_BIN:-}"
+    if [[ -z "$host_binary" ]]; then
+      cargo build --locked --release --package waku-runtime-host --bin waku-runtime-host
+      host_binary="$target_dir/release/waku-runtime-host"
+    fi
+    archive="goddard-daemon-go-candidate-${version}-${target_triple}.tar.gz"
+    (
+      cd "$root/daemon-go"
+      CGO_ENABLED=1 GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" \
+        go build -trimpath -o "$staging/bin/goddard-daemon" ./cmd/goddard-daemon
+    )
+    install -m 0755 "$host_binary" "$staging/bin/waku-runtime-host"
+    ;;
+  *)
+    printf 'Usage: %s [--go-candidate]\n' "$0" >&2
+    exit 2
+    ;;
+esac
+
 tar -C "$staging" -czf "$target_dir/release/$archive" bin
 (cd "$target_dir/release" && shasum -a 256 "$archive" >"$archive.sha256")
 printf 'Created %s\n' "$target_dir/release/$archive"

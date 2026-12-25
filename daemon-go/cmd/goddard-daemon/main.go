@@ -134,16 +134,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	metadata.Retire = runtime.RetireRuntimeSet
 	metadata.SaveGate = runtime.WithTaskStateSave
 	metadata.SwitchGate = runtime.WithProviderSwitch
-	if root, binary := os.Getenv("WAKU_STABLE_RUNTIME_ROOT"), os.Getenv("WAKU_RUNTIME_HOST_BIN"); root != "" || binary != "" {
+	runtimeRoot, binary := os.Getenv("WAKU_STABLE_RUNTIME_ROOT"), os.Getenv("WAKU_RUNTIME_HOST_BIN")
+	if binary == "" {
+		executable, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		sibling := filepath.Join(filepath.Dir(executable), "waku-runtime-host")
+		if _, err := os.Stat(sibling); runtimeRoot != "" || err == nil {
+			binary = sibling
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if binary != "" {
+		root := runtimeRoot
 		if root == "" {
 			root = filepath.Join(state.Owner.Root(), "runtime", "goddard")
-		}
-		if binary == "" {
-			executable, err := os.Executable()
-			if err != nil {
-				return err
-			}
-			binary = filepath.Join(filepath.Dir(executable), "waku-runtime-host")
 		}
 		host, err := runtimeipc.EnsureHost(runtimeCtx, root, "goddard", binary)
 		if err != nil {
