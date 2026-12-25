@@ -12,14 +12,17 @@ type Preferences = {
   starredCompletionSound: boolean
 }
 
+type TaskSummary = Pick<AgentSession, 'id' | 'project_id' | 'status' | 'title' | 'auto_title' | 'boss_managed'>
+type ProjectSummary = Pick<Project, 'id' | 'starred'>
+
 /** Notify on observed task transitions, not on the initial workspace snapshot. */
-export function createTaskNotifications(preferences: () => Preferences, daemonIdentity: string) {
+export function createTaskNotifications(preferences: () => Preferences, daemonIdentity?: string) {
   let previous: Map<string, AgentSession['status']> | undefined
   let generation = 0
-  let currentTasks = new Map<string, AgentSession>()
+  let currentTasks = new Map<string, TaskSummary>()
   const transitions = new Map<string, number>()
   let transitionSequence = 0
-  let currentProjects: readonly Project[] = []
+  let currentProjects: readonly ProjectSummary[] = []
   let selected: string | null = null
   let focusedProject: string | null = null
   const seenRequests = new Set<string>()
@@ -55,8 +58,8 @@ export function createTaskNotifications(preferences: () => Preferences, daemonId
     generation++
   }
   function observe(
-    tasks: readonly AgentSession[],
-    projects: readonly Project[],
+    tasks: readonly TaskSummary[],
+    projects: readonly ProjectSummary[],
     selectedTaskId: string | null,
     client: WakuClient,
     focusedProjectId: string | null,
@@ -115,21 +118,22 @@ export function createTaskNotifications(preferences: () => Preferences, daemonId
           await playCompletionSound(sound, prefs.completionSoundVolume)
         })().catch(() => {})
       }
-      if (!waiting && !finished) continue
+      if (!daemonIdentity || (!waiting && !finished)) continue
       const request = generation
       void (async () => {
         const app = await NSApplication.shared
         if (
           (await app.isActive) ||
           request !== generation ||
-          previous?.get(task.id) !== task.status
+          transitions.get(task.id) !== version
         )
           return
         const granted = await ensurePermission()
         if (
           !granted ||
           request !== generation ||
-          previous?.get(task.id) !== task.status ||
+          transitions.get(task.id) !== version ||
+          (waiting && focusedProject !== null && task.project_id !== focusedProject) ||
           (waiting ? !preferences().notifyWaitingInput : !preferences().notifyTurnFinished) ||
           (await app.isActive)
         )

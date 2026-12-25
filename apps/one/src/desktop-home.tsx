@@ -851,6 +851,59 @@ function DesktopWorkspace() {
     focusedProject?.id,
   ])
 
+  const refreshRemoteSoundView = useRef<(() => void) | null>(null)
+  const remoteSoundView = useRef({ terminal: selectedTerminalId, focusedProject })
+  remoteSoundView.current = { terminal: selectedTerminalId, focusedProject }
+  useEffect(() => {
+    if (!remoteWorkspace) return
+    const { remotes, catalogs: { selection } } = remoteWorkspace
+    const observers = new Map<string, {
+      client: WakuClient
+      observer: ReturnType<typeof createTaskNotifications>
+      unsubscribe: () => void
+    }>()
+    function observe() {
+      for (const [hostId, entry] of observers) {
+        if (!remoteSoundView.current.focusedProject &&
+            remotes.state.hosts[hostId]?.phase === 'connected' &&
+            remotes.clientFor(hostId) === entry.client) continue
+        entry.observer.reset()
+        entry.unsubscribe()
+        observers.delete(hostId)
+      }
+      if (remoteSoundView.current.focusedProject) return
+      for (const [hostId, host] of Object.entries(remotes.state.hosts)) {
+        const client = remotes.clientFor(hostId)
+        if (!client || host.phase !== 'connected' || !host.catalog || !('type' in host.catalog)) continue
+        let entry = observers.get(hostId)
+        if (!entry) {
+          const observer = createTaskNotifications(() => notificationPreferences.current)
+          const unsubscribe = client.subscribeRuntimeControls((event) => observer.observeControl(event, client))
+          entry = { client, observer, unsubscribe }
+          observers.set(hostId, entry)
+        }
+        const selected = !remoteSoundView.current.terminal && selection.state.hostId === hostId
+          ? selection.state.sessionId
+          : null
+        entry.observer.observe(host.catalog.sessions, host.catalog.projects, selected, client, null)
+      }
+    }
+    refreshRemoteSoundView.current = observe
+    const unsubscribeHosts = subscribe(remotes.state, observe, true)
+    const unsubscribeSelection = subscribe(selection.state, observe, true)
+    observe()
+    return () => {
+      refreshRemoteSoundView.current = null
+      unsubscribeHosts()
+      unsubscribeSelection()
+      for (const entry of observers.values()) {
+        entry.observer.reset()
+        entry.unsubscribe()
+      }
+    }
+  }, [remoteWorkspace, focusedProject?.id])
+  useEffect(() => refreshRemoteSoundView.current?.(), [selectedTerminalId])
+
   useEffect(() => {
     if (connectedClient && selectedTaskId && draftTask?.id !== selectedTaskId)
       void followUps$.refresh(selectedTaskId)
