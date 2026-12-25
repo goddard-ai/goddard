@@ -2,8 +2,10 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +17,11 @@ type testAcknowledger func(context.Context, uint64, runtimeipc.EventCursor) erro
 
 func (f testAcknowledger) Acknowledge(ctx context.Context, epoch uint64, cursor runtimeipc.EventCursor) error {
 	return f(ctx, epoch, cursor)
+}
+
+func commitStableCheckpointTest(ctx context.Context, conn *sql.Conn, row StableLink, sequence uint64, write *ExistingSessionWrite, epoch uint64) error {
+	_, err := commitStableCheckpoint(ctx, conn, row, sequence, write, epoch, nil, nil, nil, nil, nil, nil, false)
+	return err
 }
 
 func TestStableCheckpointRollsBackAndFencesReplacement(t *testing.T) {
@@ -67,15 +74,78 @@ func TestStableCheckpointRollsBackAndFencesReplacement(t *testing.T) {
 	if err = SaveStableLink(ctx, conn, link); err != nil {
 		t.Fatal(err)
 	}
-	applying, err := BeginStableCheckpoint(ctx, conn, link)
+	const daemonRuntime = "00000000-0000-4000-8000-000000000010"
+	if err = writeStableDaemonRoute(ctx, conn, link, daemonRuntime, 7, false); err != nil {
+		t.Fatal(err)
+	}
+	if err = writeStableDaemonRoute(ctx, conn, link, daemonRuntime, 7, true); err != nil {
+		t.Fatal(err)
+	}
+	applying, err := beginStableCheckpointForEpoch(ctx, conn, link, 7)
 	if err != nil {
+		t.Fatal(err)
+	}
+	var routeState string
+	var pending int
+	if err = conn.QueryRowContext(ctx, `SELECT state,checkpoint_pending FROM go_stable_daemon_routes WHERE task_id=?`, link.SessionID).Scan(&routeState, &pending); err != nil || routeState != "active" || pending != 1 {
+		t.Fatalf("checkpoint route was not fenced: %q %d %v", routeState, pending, err)
+	}
+	if runtime, err := LoadActiveDaemonRoute(ctx, conn, link.SessionID); err != nil || runtime != "" {
+		t.Fatalf("incomplete checkpoint exposed route: %q %v", runtime, err)
+	}
+	if count, err := claimStableDaemonRouteEpoch(ctx, conn, link.Namespace, link.RuntimeInstance, 8); err != nil || count != 0 {
+		t.Fatalf("incomplete checkpoint claimed route: %d %v", count, err)
+	}
+	if _, err = conn.ExecContext(ctx, stableHistoricalPendingSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, stableCodexReasoningCursorSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, stableCodexTextCursorSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, stableACPStateSchema); err != nil {
+		t.Fatal(err)
+	}
+	acpState := cloneStableACPState(nil)
+	acpState.Tools["child"] = stableACPToolState{Kind: "command", Title: "Echo"}
+	acpState.Calls["parent"] = map[string]bool{"child": true}
+	const pendingTurn = "00000000-0000-4000-8000-000000000011"
+	cursorChanges := map[string]stableCodexReasoningCursor{pendingTurn: {Thread: "thread", NativeTurn: "native", Item: "item", Index: 2}}
+	const unassociatedTurn = "00000000-0000-4000-8000-000000000012"
+	textChanges := map[string]*stableCodexTextCursor{
+		pendingTurn:      {Thread: "thread", NativeTurn: "native", Buffer: "partial", Next: 1},
+		unassociatedTurn: {Thread: "thread", NativeTurn: "next-native", Next: 1},
+	}
+	textObserved := map[string]bool{unassociatedTurn: true}
+	if err = recordStableSettledTurns(ctx, conn, link, []StableResourceLifecycleEvent{{Kind: "turnCompleted", TurnID: pendingTurn, Sequence: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = recordStableRuntimeTurnProducts(ctx, conn, link, map[string]string{pendingTurn: "00000000-0000-4000-8000-000000000007"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = conn.ExecContext(ctx, `CREATE TRIGGER reject_checkpoint BEFORE UPDATE ON stable_runtime_links WHEN NEW.applied_seq > OLD.applied_seq BEGIN SELECT RAISE(ABORT,'injected checkpoint failure'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if err = CommitStableCheckpoint(ctx, conn, applying, 3, update); err == nil {
+	if _, err = commitStableCheckpoint(ctx, conn, applying, 3, update, 7, nil, map[string]uint8{pendingTurn: 1}, cursorChanges, textChanges, textObserved, acpState, false); err == nil {
 		t.Fatal("checkpoint unexpectedly succeeded")
+	}
+	var pendingRows int
+	if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_historical_reasoning_pending`).Scan(&pendingRows); err != nil || pendingRows != 0 {
+		t.Fatalf("failed checkpoint persisted reasoning boundary: %d %v", pendingRows, err)
+	}
+	if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_codex_reasoning_cursors`).Scan(&pendingRows); err != nil || pendingRows != 0 {
+		t.Fatalf("failed checkpoint persisted Codex cursor: %d %v", pendingRows, err)
+	}
+	if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_codex_text_cursors`).Scan(&pendingRows); err != nil || pendingRows != 0 {
+		t.Fatalf("failed checkpoint persisted Codex text: %d %v", pendingRows, err)
+	}
+	if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_acp_state`).Scan(&pendingRows); err != nil || pendingRows != 0 {
+		t.Fatalf("failed checkpoint persisted ACP state: %d %v", pendingRows, err)
+	}
+	if err = conn.QueryRowContext(ctx, `SELECT state,checkpoint_pending FROM go_stable_daemon_routes WHERE task_id=?`, link.SessionID).Scan(&routeState, &pending); err != nil || routeState != "active" || pending != 1 {
+		t.Fatalf("failed commit changed route fence: %q %d %v", routeState, pending, err)
 	}
 	stored, err := LoadStableLink(ctx, conn, link.SessionID)
 	if err != nil || stored == nil || *stored != applying {
@@ -88,8 +158,29 @@ func TestStableCheckpointRollsBackAndFencesReplacement(t *testing.T) {
 	if _, err = conn.ExecContext(ctx, "DROP TRIGGER reject_checkpoint"); err != nil {
 		t.Fatal(err)
 	}
-	if err = CommitStableCheckpoint(ctx, conn, applying, 3, update); err != nil {
+	if _, err = commitStableCheckpoint(ctx, conn, applying, 3, update, 7, nil, map[string]uint8{pendingTurn: 1}, cursorChanges, textChanges, textObserved, acpState, false); err != nil {
 		t.Fatal(err)
+	}
+	if err = conn.QueryRowContext(ctx, `SELECT newlines FROM go_stable_historical_reasoning_pending WHERE task_id=? AND turn_id=?`, link.SessionID, pendingTurn).Scan(&pendingRows); err != nil || pendingRows != 1 {
+		t.Fatalf("checkpoint omitted reasoning boundary: %d %v", pendingRows, err)
+	}
+	var savedIndex string
+	if err = conn.QueryRowContext(ctx, `SELECT section_index FROM go_stable_codex_reasoning_cursors WHERE task_id=? AND turn_id=?`, link.SessionID, pendingTurn).Scan(&savedIndex); err != nil || savedIndex != "2" {
+		t.Fatalf("checkpoint omitted Codex cursor: %q %v", savedIndex, err)
+	}
+	var savedBuffer string
+	if err = conn.QueryRowContext(ctx, `SELECT json_extract(cursor_json,'$.buffer') FROM go_stable_codex_text_cursors WHERE task_id=? AND turn_id=?`, link.SessionID, pendingTurn).Scan(&savedBuffer); err != nil || savedBuffer != "partial" {
+		t.Fatalf("checkpoint omitted Codex text: %q %v", savedBuffer, err)
+	}
+	if err = conn.QueryRowContext(ctx, `SELECT json_extract(cursor_json,'$.nativeTurn') FROM go_stable_codex_text_cursors WHERE task_id=? AND turn_id=?`, link.SessionID, unassociatedTurn).Scan(&savedBuffer); err != nil || savedBuffer != "next-native" {
+		t.Fatalf("checkpoint omitted observed unassociated turn: %q %v", savedBuffer, err)
+	}
+	storedACP, err := loadStableACPState(ctx, conn, link)
+	if err != nil || storedACP == nil || storedACP.Tools["child"].Kind != "command" || !storedACP.Calls["parent"]["child"] {
+		t.Fatalf("checkpoint omitted ACP state: %+v %v", storedACP, err)
+	}
+	if runtime, err := LoadActiveDaemonRoute(ctx, conn, link.SessionID); err != nil || runtime != daemonRuntime {
+		t.Fatalf("committed checkpoint did not preserve route: %q %v", runtime, err)
 	}
 	stored, err = LoadStableLink(ctx, conn, link.SessionID)
 	if err != nil || stored == nil || stored.Status != "live" || stored.AppliedSeq != 3 {
@@ -99,7 +190,7 @@ func TestStableCheckpointRollsBackAndFencesReplacement(t *testing.T) {
 	if err != nil || !strings.Contains(string(got["messages"]), "after") {
 		t.Fatalf("committed transcript: %s %v", got["messages"], err)
 	}
-	applying, err = BeginStableCheckpoint(ctx, conn, *stored)
+	applying, err = beginStableCheckpointForEpoch(ctx, conn, *stored, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,5 +450,138 @@ func TestRetireStoppedHostHoldIsAtomic(t *testing.T) {
 	intent, err := LoadStableSubmissionIntent(ctx, conn, row.SessionID, submission.SubmitCommandID)
 	if err != nil || intent == nil || intent.Receipt == nil || string(intent.Receipt.Disposition) != string(receipt.Disposition) {
 		t.Fatalf("retirement changed original receipt: %+v %v", intent, err)
+	}
+}
+
+func TestStableCheckpointDoesNotRecertifyInterleavedReceipt(t *testing.T) {
+	ctx := context.Background()
+	db, conn, live := persistedTasks(t, persistedTask)
+	skeleton, err := live.Get(persistedTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, baseline, err := LoadSessionForUpdate(ctx, conn, skeleton)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write, err := PrepareExistingSessionWrite(taskColumns(persistedTask), session, baseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := StableLink{SessionID: persistedTask, Namespace: "test", RuntimeSessionID: "00000000-0000-4000-8000-000000000004", RuntimeInstance: "00000000-0000-4000-8000-000000000005", Generation: 1, Status: "live"}
+	const runtime = "00000000-0000-4000-8000-000000000006"
+	if err := SaveStableLink(ctx, conn, row); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStableDaemonRoute(ctx, conn, row, runtime, 7, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStableDaemonRoute(ctx, conn, row, runtime, 7, true); err != nil {
+		t.Fatal(err)
+	}
+	applying, err := beginStableCheckpointForEpoch(ctx, conn, row, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = other.ExecContext(ctx, `INSERT INTO stable_runtime_receipts(request_id,session_id,generation,class,outcome,recorded_at) VALUES(?,?,?,?,?,?)`, "00000000-0000-4000-8000-000000000007", persistedTask, 1, "cli", `{}`, 1); err != nil {
+		t.Fatal(err)
+	}
+	_ = other.Close()
+	if err := commitStableCheckpointTest(ctx, conn, applying, 1, write, 7); err != nil {
+		t.Fatalf("valid checkpoint failed: %v", err)
+	}
+	var state string
+	if err := conn.QueryRowContext(ctx, `SELECT state FROM go_stable_daemon_routes WHERE task_id=?`, persistedTask).Scan(&state); err != nil || state != "dirty" {
+		t.Fatalf("interleaved receipt was recertified: %q %v", state, err)
+	}
+	if got, err := LoadActiveDaemonRoute(ctx, conn, persistedTask); err != nil || got != "" {
+		t.Fatalf("dirty route became recoverable: %q %v", got, err)
+	}
+}
+
+func TestStableCheckpointDoesNotTrustMissingWriteFence(t *testing.T) {
+	ctx := context.Background()
+	_, conn, live := persistedTasks(t, persistedTask)
+	skeleton, err := live.Get(persistedTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, baseline, err := LoadSessionForUpdate(ctx, conn, skeleton)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write, err := PrepareExistingSessionWrite(taskColumns(persistedTask), session, baseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := StableLink{SessionID: persistedTask, Namespace: "test", RuntimeSessionID: "00000000-0000-4000-8000-000000000004", RuntimeInstance: "00000000-0000-4000-8000-000000000005", Generation: 1, Status: "live"}
+	if err := SaveStableLink(ctx, conn, row); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStableDaemonRoute(ctx, conn, row, "00000000-0000-4000-8000-000000000006", 7, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStableDaemonRoute(ctx, conn, row, "00000000-0000-4000-8000-000000000006", 7, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `DROP TRIGGER go_route_fence_stable_runtime_links_update`); err != nil {
+		t.Fatal(err)
+	}
+	applying, err := beginStableCheckpointForEpoch(ctx, conn, row, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := commitStableCheckpointTest(ctx, conn, applying, 1, write, 7); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	if err := conn.QueryRowContext(ctx, `SELECT state FROM go_stable_daemon_routes WHERE task_id=?`, persistedTask).Scan(&state); err != nil || state != "dirty" {
+		t.Fatalf("missing fence retained route: %q %v", state, err)
+	}
+}
+
+func TestStableCheckpointStaleEpochCannotRecertifyRoute(t *testing.T) {
+	for _, epoch := range []uint64{0, 7} {
+		t.Run(fmt.Sprintf("epoch_%d", epoch), func(t *testing.T) {
+			ctx := context.Background()
+			_, conn, live := persistedTasks(t, persistedTask)
+			skeleton, err := live.Get(persistedTask)
+			if err != nil {
+				t.Fatal(err)
+			}
+			session, baseline, err := LoadSessionForUpdate(ctx, conn, skeleton)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write, err := PrepareExistingSessionWrite(taskColumns(persistedTask), session, baseline)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := StableLink{SessionID: persistedTask, Namespace: "test", RuntimeSessionID: "00000000-0000-4000-8000-000000000004", RuntimeInstance: "00000000-0000-4000-8000-000000000005", Generation: 1, Status: "live"}
+			if err := SaveStableLink(ctx, conn, row); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeStableDaemonRoute(ctx, conn, row, "00000000-0000-4000-8000-000000000006", 8, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeStableDaemonRoute(ctx, conn, row, "00000000-0000-4000-8000-000000000006", 8, true); err != nil {
+				t.Fatal(err)
+			}
+			applying, err := beginStableCheckpointForEpoch(ctx, conn, row, epoch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := commitStableCheckpointTest(ctx, conn, applying, 1, write, epoch); err != nil {
+				t.Fatal(err)
+			}
+			var state string
+			if err := conn.QueryRowContext(ctx, `SELECT state FROM go_stable_daemon_routes WHERE task_id=?`, persistedTask).Scan(&state); err != nil || state != "dirty" {
+				t.Fatalf("stale epoch recertified route: %q %v", state, err)
+			}
+		})
 	}
 }

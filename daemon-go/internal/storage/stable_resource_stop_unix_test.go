@@ -199,11 +199,11 @@ func TestManagedResourceLifecycleRecoversStopBeforeServing(t *testing.T) {
 	runtimeID := "70000000-0000-4000-8000-000000000001"
 	managed.ingressRuntime = runtimeID
 	managed.ingress = &stableIngressWorker{cancel: func() {}}
-	if err = managed.BindResourceOwner(broker, 0); err == nil {
+	if err = managed.BindResourceOwner(ctx, broker, 0); err == nil {
 		t.Fatal("resource owner was bound after ingress started")
 	}
 	managed.ingress = nil
-	if err = managed.BindResourceOwner(broker, 0); err != nil {
+	if err = managed.BindResourceOwner(ctx, broker, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, _, _, err = manager.LeaseResourceOwner(ctx, row.SessionID, "70000000-0000-4000-8000-000000000002"); err == nil {

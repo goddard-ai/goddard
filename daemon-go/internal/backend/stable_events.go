@@ -23,6 +23,12 @@ func (b *StableRuntimeBackend) PollRuntime(ctx context.Context, taskID, runtimeI
 }
 
 func (b *StableRuntimeBackend) pollRuntime(ctx context.Context, taskID, runtimeID string) (storage.StablePageResult, error) {
+	return b.pollRuntimeExpected(ctx, taskID, runtimeID, nil)
+}
+
+// When expected is set, do not poll a replacement owner even if its runtime
+// identity happens to match the route that requested catch-up.
+func (b *StableRuntimeBackend) pollRuntimeExpected(ctx context.Context, taskID, runtimeID string, expected *stableStopRoute) (storage.StablePageResult, error) {
 	task, err := wireuuid.Normalize(taskID)
 	if err != nil {
 		return storage.StablePageResult{}, err
@@ -40,10 +46,13 @@ func (b *StableRuntimeBackend) pollRuntime(ctx context.Context, taskID, runtimeI
 	route.mu.Lock()
 	defer route.mu.Unlock()
 	b.mu.Lock()
-	current := b.routes[task] == route && route.runtime == runtime
+	current := b.routes[task] == route && route.runtime == runtime && (expected == nil || expected == route)
 	b.mu.Unlock()
 	if !current {
 		return storage.StablePageResult{}, errors.New("daemon runtime was replaced")
+	}
+	if expected != nil && (route.pump == nil || route.pump.ctx == nil || route.pump.ctx.Err() != nil || route.pump.stopped.Load()) {
+		return storage.StablePageResult{}, errors.New("runtime event pump is not running")
 	}
 	poller, ok := route.owner.(stablePoller)
 	if !ok {

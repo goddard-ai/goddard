@@ -476,3 +476,18 @@ func TestSavedTranscriptFlushOnlyRequestedSession(t *testing.T) {
 	}
 	checkOther("second task still dirty")
 }
+
+func TestRecoveryBudgetPagesBeforeOversizedActivityMetadata(t *testing.T) {
+	f := newSavedTranscript(t, 1)
+	f.activities[0]["title"] = strings.Repeat("large activity ", 1200)
+	f.save(t)
+	budget := uint64(8192)
+	latest, err := ReadTranscriptWindow(t.Context(), f.reader, TranscriptWindowRequest{SessionID: transcriptTask, Target: TranscriptWindowTarget{Kind: "latest"}, DeferNavigation: true, MetadataBudget: &budget})
+	if err != nil || latest == nil || len(latest.Entries) != 1 || latest.Entries[0].id != f.ids[2] || latest.Previous == nil {
+		t.Fatalf("latest: %+v %v", latest, err)
+	}
+	before, err := ReadTranscriptWindow(t.Context(), f.reader, TranscriptWindowRequest{SessionID: transcriptTask, Target: TranscriptWindowTarget{Kind: "before", Cursor: latest.Previous}, DeferNavigation: true})
+	if err != nil || before == nil || len(before.Entries) == 0 || before.Entries[len(before.Entries)-1].id != f.ids[1] {
+		t.Fatalf("before: %+v %v", before, err)
+	}
+}

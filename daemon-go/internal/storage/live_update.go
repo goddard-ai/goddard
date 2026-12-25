@@ -216,6 +216,11 @@ type LiveSessionChange struct {
 	Expected, Candidate map[string]json.RawMessage
 	Columns             SessionColumns
 	fromCold            bool
+	certifyRoute        *StableLink // only a managed owner holding its task route may set this
+	certifyEpoch        uint64
+	agentQueueOnly      bool // bounded detail and updated-at write for agent queue admission
+	agentQueueCert      *agentPromptRouteCertification
+	agentPromptSender   *agentPromptSenderEvidence // source metadata used in the provider input
 }
 
 // StageSessionUpdate stages a single tracked session change.
@@ -420,7 +425,7 @@ func (s *LiveSessions) ApplyTaskMetadataChanges(ctx context.Context, changes []L
 	return s.applySessionChangesWithTree(ctx, changes, removals, nil, "", true, nil, nil)
 }
 
-func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes []LiveSessionChange, removals []map[string]json.RawMessage, beforeCommit func(context.Context, *sql.Conn) error, removalRoot string, archiveCascade bool, projectRemoval *projectlessRemoval, stateCommit *taskStateCommit) error {
+func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes []LiveSessionChange, removals []map[string]json.RawMessage, beforeCommit func(context.Context, *sql.Conn) error, removalRoot string, archiveCascade bool, projectRemoval *projectlessRemoval, stateCommit *taskStateCommit, tryWrite ...bool) error {
 	type item struct {
 		id       string
 		change   LiveSessionChange
@@ -430,6 +435,29 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 		prepared *ExistingSessionWrite
 		columns  *SessionColumnBatch
 		next     *SessionWriteBaseline
+	}
+	var certifyRoute *StableLink
+	for _, change := range changes {
+		if change.agentPromptSender != nil && (len(changes) != 1 || len(removals) != 0 || removalRoot != "" || archiveCascade || projectRemoval != nil || stateCommit != nil) {
+			return errors.New("invalid agent prompt sender reservation")
+		}
+		if change.agentQueueCert != nil && !change.agentQueueOnly {
+			return errors.New("invalid agent queue certification")
+		}
+		if change.agentQueueOnly && (len(changes) != 1 || len(removals) != 0 || beforeCommit == nil || change.certifyRoute != nil || removalRoot != "" || archiveCascade || projectRemoval != nil || stateCommit != nil) {
+			return errors.New("invalid agent queue write")
+		}
+		if change.certifyRoute != nil {
+			if certifyRoute != nil || len(changes) != 1 || len(removals) != 0 || beforeCommit == nil || removalRoot != "" || archiveCascade || projectRemoval != nil || stateCommit != nil {
+				return errors.New("invalid managed route write")
+			}
+			copy := *change.certifyRoute
+			id, err := sessionID(change.Expected)
+			if err != nil || id != copy.SessionID || copy.Status != "live" {
+				return errors.New("invalid managed route write")
+			}
+			certifyRoute = &copy
+		}
 	}
 	items := make([]item, 0, len(changes)+len(removals))
 	seen := make(map[string]bool, len(changes)+len(removals))
@@ -465,7 +493,16 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 	if len(items) == 0 && stateCommit == nil {
 		return nil
 	}
-	s.writeMu.Lock()
+	if len(tryWrite) > 1 {
+		return errors.New("invalid session write reservation")
+	}
+	if len(tryWrite) == 1 && tryWrite[0] {
+		if !s.writeMu.TryLock() {
+			return errAgentPromptGateBusy
+		}
+	} else {
+		s.writeMu.Lock()
+	}
 	defer s.writeMu.Unlock()
 	s.mu.Lock()
 	if stateCommit != nil {
@@ -626,10 +663,39 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 			s.mu.Unlock()
 			return ErrSessionWriteConflict
 		}
+		if v.change.agentQueueOnly {
+			candidate := cloneSession(v.change.Expected)
+			candidate["queued_messages"] = v.change.Candidate["queued_messages"]
+			candidate["updated_at"] = v.change.Candidate["updated_at"]
+			columns := cloneColumns(v.track.columns)
+			columns.UpdatedAt = v.change.Columns.UpdatedAt
+			if v.track.ephemeral || v.track.cold || v.track.missingDetail || !reflect.DeepEqual(candidate, v.change.Candidate) || !reflect.DeepEqual(columns, v.change.Columns) {
+				s.mu.Unlock()
+				return errors.New("invalid agent queue write")
+			}
+		}
 		v.baseline = *v.track.baseline
+	}
+	var senderTrack *liveUpdate
+	if len(changes) == 1 && changes[0].agentPromptSender != nil {
+		evidence := changes[0].agentPromptSender
+		if s.agentPromptSenderLocked(evidence.id) != *evidence {
+			s.mu.Unlock()
+			return ErrSessionWriteConflict
+		}
+		if !seen[evidence.id] {
+			senderTrack = s.updates[evidence.id]
+			if senderTrack != nil && senderTrack.reserved {
+				s.mu.Unlock()
+				return ErrSessionWriteConflict
+			}
+		}
 	}
 	for _, v := range items {
 		v.track.reserved = true
+	}
+	if senderTrack != nil {
+		senderTrack.reserved = true
 	}
 	if removalRoot != "" || archiveCascade || stateCommit != nil {
 		s.removalInProgress = true
@@ -643,6 +709,9 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 		}
 		for _, v := range items {
 			v.track.reserved = false
+		}
+		if senderTrack != nil {
+			senderTrack.reserved = false
 		}
 	}()
 	if s.db == nil {
@@ -696,6 +765,27 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 		return err
 	}
 	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	var agentQueueCert *agentPromptRouteCertification
+	if len(changes) == 1 && changes[0].agentQueueCert != nil {
+		agentQueueCert = changes[0].agentQueueCert
+		if err = agentQueueCert.begin(ctx, conn, agentQueueCert.source.link.SessionID, items[0].id); err != nil {
+			return err
+		}
+	}
+	cleanRoute := false
+	if certifyRoute != nil {
+		stored, err := LoadStableLink(ctx, conn, certifyRoute.SessionID)
+		if err != nil {
+			return err
+		}
+		if stored == nil || *stored != *certifyRoute {
+			return errors.New("stable runtime attachment owner changed")
+		}
+		cleanRoute, err = daemonRouteCleanAtWriteStart(ctx, conn, *certifyRoute, changes[0].certifyEpoch, false)
+		if err != nil {
+			return err
+		}
+	}
 	for i := range items {
 		v := &items[i]
 		if v.track.ephemeral {
@@ -736,7 +826,36 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 			}
 			continue
 		}
-		if v.track.cold && v.prepared == nil {
+		if v.change.agentQueueOnly {
+			current, checkErr := sessionBaselineInTransaction(ctx, conn, v.id)
+			if errors.Is(checkErr, sql.ErrNoRows) {
+				return ErrSessionWriteConflict
+			}
+			if checkErr != nil {
+				return checkErr
+			}
+			if current.digest != v.baseline.digest {
+				return ErrSessionWriteConflict
+			}
+			result, writeErr := conn.ExecContext(ctx, `UPDATE session_details SET data=json_set(data,'$.queued_messages',json(?)) WHERE session_id=?`, string(v.change.Candidate["queued_messages"]), v.id)
+			if writeErr != nil {
+				return writeErr
+			}
+			if count, e := result.RowsAffected(); e != nil {
+				return e
+			} else if count != 1 {
+				return ErrSessionWriteConflict
+			}
+			result, writeErr = conn.ExecContext(ctx, `UPDATE sessions SET updated_at=? WHERE id=?`, int64(v.change.Columns.UpdatedAt), v.id)
+			if writeErr != nil {
+				return writeErr
+			}
+			if count, e := result.RowsAffected(); e != nil {
+				return e
+			} else if count != 1 {
+				return ErrSessionWriteConflict
+			}
+		} else if v.track.cold && v.prepared == nil {
 			current, checkErr := sessionBaselineInTransaction(ctx, conn, v.id)
 			if errors.Is(checkErr, sql.ErrNoRows) {
 				return ErrSessionWriteConflict
@@ -762,8 +881,23 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 			return err
 		}
 	}
+	if agentQueueCert != nil {
+		if err = agentQueueCert.queueWritten(ctx, conn); err != nil {
+			return err
+		}
+	}
 	if beforeCommit != nil {
 		if err = beforeCommit(ctx, conn); err != nil {
+			return err
+		}
+	}
+	if agentQueueCert != nil {
+		if err = agentQueueCert.finish(ctx, conn); err != nil {
+			return err
+		}
+	}
+	if cleanRoute {
+		if err = finishDaemonRouteWrite(ctx, conn, *certifyRoute, changes[0].certifyEpoch, false); err != nil {
 			return err
 		}
 	}
@@ -855,6 +989,154 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 }
 
 func deleteStoredSessionRows(ctx context.Context, conn *sql.Conn, id string) error {
+	var hasACPState bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_acp_state')`).Scan(&hasACPState); err != nil {
+		return err
+	}
+	if hasACPState {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM go_stable_acp_state WHERE task_id=?`, id); err != nil {
+			return err
+		}
+	}
+	var hasTextCursors bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_codex_text_cursors')`).Scan(&hasTextCursors); err != nil {
+		return err
+	}
+	if hasTextCursors {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM go_stable_codex_text_cursors WHERE task_id=?`, id); err != nil {
+			return err
+		}
+	}
+	var hasCodexReasoningCursors bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_codex_reasoning_cursors')`).Scan(&hasCodexReasoningCursors); err != nil {
+		return err
+	}
+	if hasCodexReasoningCursors {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM go_stable_codex_reasoning_cursors WHERE task_id=?`, id); err != nil {
+			return err
+		}
+	}
+	var hasHistoricalPending bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_historical_reasoning_pending')`).Scan(&hasHistoricalPending); err != nil {
+		return err
+	}
+	if hasHistoricalPending {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM go_stable_historical_reasoning_pending WHERE task_id=?`, id); err != nil {
+			return err
+		}
+	}
+	var hasDaemonRoutes bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_daemon_routes')`).Scan(&hasDaemonRoutes); err != nil {
+		return err
+	}
+	if hasDaemonRoutes {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM go_stable_daemon_routes WHERE task_id=?`, id); err != nil {
+			return err
+		}
+	}
+	// A removed task cannot retain an unfinished read's route authority.
+	var hasReadFences bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_read_ingress_fences')`).Scan(&hasReadFences); err != nil {
+		return err
+	}
+	if hasReadFences {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM go_stable_read_ingress_fences WHERE task_id=?`, id); err != nil {
+			return err
+		}
+	}
+	// Retain the ingress identity as a tombstone while removing prompt text
+	// when either endpoint is deleted.
+	var hasAgentPrompts bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_agent_prompt_admissions')`).Scan(&hasAgentPrompts); err != nil {
+		return err
+	}
+	if hasAgentPrompts {
+		if _, err := conn.ExecContext(ctx, `UPDATE stable_runtime_receipts SET outcome=? WHERE request_id IN (SELECT request_id FROM go_stable_agent_prompt_admissions WHERE source_task=? OR target_task=?)`, string(stableIngressPending), id, id); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `UPDATE go_stable_agent_prompt_admissions SET subject_json='null' WHERE source_task=? OR target_task=?`, id, id); err != nil {
+			return err
+		}
+	}
+	// Keep the command identity as a tombstone while removing both the
+	// original request and provider-facing attributed input.
+	var hasAgentSteers bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_agent_steer_intents')`).Scan(&hasAgentSteers); err != nil {
+		return err
+	}
+	if hasAgentSteers {
+		if _, err := conn.ExecContext(ctx, `UPDATE go_stable_agent_steer_intents SET subject_json='null',action_json='null',receipt_json=NULL,phase='redacted' WHERE source_task=? OR target_task=?`, id, id); err != nil {
+			return err
+		}
+	}
+	// Preserve admission identity as a tombstone, but remove deferred question
+	// and rename payloads when their task is deleted. The caller owns the transaction.
+	var hasAskAdmissions bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_ask_admissions')`).Scan(&hasAskAdmissions); err != nil {
+		return err
+	}
+	if hasAskAdmissions {
+		if _, err := conn.ExecContext(ctx, `UPDATE stable_runtime_receipts SET outcome=? WHERE request_id IN (SELECT request_id FROM go_stable_ask_admissions WHERE task_id=?)`, string(stableIngressPending), id); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `UPDATE go_stable_ask_admissions SET subject_json='null' WHERE task_id=?`, id); err != nil {
+			return err
+		}
+	}
+	var hasAskCards bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_ask_cards')`).Scan(&hasAskCards); err != nil {
+		return err
+	}
+	if hasAskCards {
+		if _, err := conn.ExecContext(ctx, `UPDATE go_stable_ask_cards SET questions_json='null' WHERE task_id=?`, id); err != nil {
+			return err
+		}
+	}
+	var hasRenameCards bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_rename_cards')`).Scan(&hasRenameCards); err != nil {
+		return err
+	}
+	if hasRenameCards {
+		if _, err := conn.ExecContext(ctx, `UPDATE go_stable_rename_cards SET payload_json='null' WHERE task_id=?`, id); err != nil {
+			return err
+		}
+	}
+	var hasRenameRouteClaims bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_rename_route_claims')`).Scan(&hasRenameRouteClaims); err != nil {
+		return err
+	}
+	if hasRenameRouteClaims {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM go_stable_rename_route_claims WHERE task_id=?`, id); err != nil {
+			return err
+		}
+	}
+	var hasRenameIntents bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_rename_intents')`).Scan(&hasRenameIntents); err != nil {
+		return err
+	}
+	if hasRenameIntents {
+		if _, err := conn.ExecContext(ctx, `UPDATE go_stable_rename_intents SET option_id='redacted' WHERE task_id=?`, id); err != nil {
+			return err
+		}
+	}
+	var hasAskAnswers bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_ask_answers')`).Scan(&hasAskAnswers); err != nil {
+		return err
+	}
+	if hasAskAnswers {
+		if _, err := conn.ExecContext(ctx, `UPDATE go_stable_ask_answers SET outcome_json='null' WHERE task_id=?`, id); err != nil {
+			return err
+		}
+	}
+	var hasAskIntents bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_ask_answer_intents')`).Scan(&hasAskIntents); err != nil {
+		return err
+	}
+	if hasAskIntents {
+		if _, err := conn.ExecContext(ctx, `UPDATE go_stable_ask_answer_intents SET outcome_json='null' WHERE task_id=?`, id); err != nil {
+			return err
+		}
+	}
 	for _, query := range []string{
 		`DELETE FROM sessions WHERE id=?`, `DELETE FROM session_details WHERE session_id=?`,
 		`DELETE FROM messages WHERE session_id=?`, `DELETE FROM transcript_entries WHERE session_id=?`,

@@ -10,7 +10,51 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
+
+func TestAgentPromptSettingsFenceConcurrentRevocation(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	owner, err := OpenPartialSettingsOwner(ctx, filepath.Join(root, "settings.json"), nil, PartialDaemonSettingsCodec{}, &SecretStore{dir: filepath.Join(root, "secrets")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = owner.Replace(ctx, []byte(`{"agent_tools_enabled":true}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		finished <- owner.withAgentPromptTools(func() error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	<-entered
+	revoking, revoked := make(chan struct{}), make(chan error, 1)
+	go func() {
+		close(revoking)
+		revoked <- owner.Replace(ctx, []byte(`{"agent_tools_enabled":false}`), nil)
+	}()
+	<-revoking
+	select {
+	case err := <-revoked:
+		close(release)
+		t.Fatalf("revocation overtook an admission: %v", err)
+	case <-time.After(25 * time.Millisecond):
+	}
+	close(release)
+	if err := <-finished; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-revoked; err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.withAgentPromptTools(func() error { t.Fatal("revoked tools admitted prompt"); return nil }); err == nil {
+		t.Fatal("revoked agent tools remained enabled")
+	}
+}
 
 func TestPartialSettingsOwnerAbsorbsLegacyBeforePublishing(t *testing.T) {
 	ctx := context.Background()

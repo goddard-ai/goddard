@@ -1946,6 +1946,63 @@ impl StateStore {
                 .map_err(to_io_error)
             };
             let id = session_id.to_string();
+            if exists("go_stable_agent_steer_intents")? {
+                let relevant: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM go_stable_agent_steer_intents WHERE source_task=?1 OR target_task=?1)",
+                    [&id],
+                    |row| row.get(0),
+                ).map_err(to_io_error)?;
+                if relevant {
+                    if !exists("go_stable_agent_prompt_admissions")? || !exists("stable_runtime_receipts")? {
+                        return Ok(true);
+                    }
+                    let mut identities = tx.prepare("SELECT request_id,command_id,delivery_id,source_task,target_task,runtime_instance,source_session,target_session,grant_id,turn_id,product_turn_id,namespace,source_generation,target_generation,deadline_ms,epoch,class FROM go_stable_agent_steer_intents WHERE (source_task=?1 OR target_task=?1) AND phase!='redacted'").map_err(to_io_error)?;
+                    let rows = identities.query_map([&id], |row| {
+                        let mut ids = Vec::with_capacity(10);
+                        for column in 0..10 { ids.push(row.get::<_, String>(column)?); }
+                        Ok((ids,row.get::<_, Option<String>>(10)?,row.get::<_, String>(11)?,row.get::<_, i64>(12)?,row.get::<_, i64>(13)?,row.get::<_, String>(14)?,row.get::<_, String>(15)?,row.get::<_, String>(16)?))
+                    }).map_err(to_io_error)?;
+                    let valid_id = |id: &str| Uuid::parse_str(id).is_ok_and(|parsed| !parsed.is_nil() && parsed.to_string() == id);
+                    for row in rows {
+                        let (ids, product, namespace, source_generation, target_generation, deadline, epoch, class) = row.map_err(to_io_error)?;
+                        let canonical_number = |text: &str| text.parse::<u64>().is_ok_and(|n| n > 0 && n.to_string() == text);
+                        if ids.iter().any(|id| !valid_id(id)) || product.as_deref().is_some_and(|id| !valid_id(id)) || namespace.is_empty() || source_generation < 0 || target_generation < 0 || !canonical_number(&deadline) || !canonical_number(&epoch) || !matches!(class.as_str(), "cli" | "mcp" | "callback") {
+                            return Ok(true);
+                        }
+                    }
+                    let reported = if exists("go_stable_agent_steer_settlements")? && exists("go_stable_agent_steer_reports")? {
+                        "EXISTS(SELECT 1 FROM go_stable_agent_steer_settlements s JOIN go_stable_agent_steer_reports p ON p.request_id=s.request_id AND p.command_id=s.command_id AND p.delivery_id=s.delivery_id WHERE s.request_id=i.request_id AND s.command_id=i.command_id AND s.delivery_id=i.delivery_id)"
+                    } else { "0" };
+                    let expired = if exists("go_stable_agent_steer_expirations")? {
+                        "EXISTS(SELECT 1 FROM go_stable_agent_steer_expirations x WHERE x.request_id=i.request_id AND x.command_id=i.command_id AND x.delivery_id=i.delivery_id)"
+                    } else { "0" };
+                    let any_expiration = if exists("go_stable_agent_steer_expirations")? {
+                        "EXISTS(SELECT 1 FROM go_stable_agent_steer_expirations x WHERE x.request_id=i.request_id)"
+                    } else { "0" };
+                    let any_settlement = if exists("go_stable_agent_steer_settlements")? {
+                        "EXISTS(SELECT 1 FROM go_stable_agent_steer_settlements s WHERE s.request_id=i.request_id)"
+                    } else { "0" };
+                    let any_report = if exists("go_stable_agent_steer_reports")? {
+                        "EXISTS(SELECT 1 FROM go_stable_agent_steer_reports p WHERE p.request_id=i.request_id)"
+                    } else { "0" };
+                    // A marker is meaningful only with the same admission,
+                    // command and receipt. Partial evidence fences both tasks.
+                    let sql = format!(r#"SELECT EXISTS(SELECT 1 FROM go_stable_agent_steer_intents i
+WHERE (i.source_task=?1 OR i.target_task=?1) AND NOT COALESCE(
+ (i.phase='redacted' AND i.subject_json='null' AND i.action_json='null' AND i.receipt_json IS NULL)
+ OR (EXISTS(SELECT 1 FROM go_stable_agent_prompt_admissions a JOIN stable_runtime_receipts r ON r.request_id=a.request_id
+ WHERE a.request_id=i.request_id AND a.source_task=i.source_task AND a.target_task=i.target_task AND a.runtime_session_id=i.source_session AND a.generation=i.source_generation AND a.grant_id=i.grant_id AND a.class=i.class AND a.subject_json=i.subject_json AND a.deadline_ms=i.deadline_ms AND a.namespace=i.namespace AND a.runtime_instance=i.runtime_instance AND a.epoch=i.epoch AND r.session_id=i.source_task AND r.generation=i.source_generation AND r.class=i.class AND
+ CASE WHEN json_valid(i.subject_json) AND json_valid(i.action_json) THEN
+ json_extract(i.subject_json,'$.type')='agentPrompt' AND json_extract(i.subject_json,'$.taskId')=i.target_task AND json_type(i.subject_json,'$.prompt')='text' AND length(trim(json_extract(i.subject_json,'$.prompt')))>0 AND
+ json_extract(i.action_json,'$.op')='steer' AND json_extract(i.action_json,'$.deliveryId')=i.delivery_id AND json_extract(i.action_json,'$.turnId')=i.turn_id AND json_type(i.action_json,'$.input')='text' AND length(trim(json_extract(i.action_json,'$.input')))>0 AND (SELECT count(*) FROM json_each(i.action_json))=4
+ ELSE 0 END AND
+ ((i.phase='prepared' AND i.product_turn_id IS NULL AND i.receipt_json IS NULL AND r.outcome='{{"outcome":"failed","detail":"agent prompt expired before steer dispatch"}}' AND {expired} AND NOT {any_settlement} AND NOT {any_report})
+ OR (i.phase='recorded' AND i.product_turn_id IS NOT NULL AND r.outcome='{{"outcome":"completed","result":{{"type":"ack"}}}}' AND {reported} AND NOT {any_expiration} AND CASE WHEN json_valid(i.receipt_json) THEN json_extract(i.receipt_json,'$.commandId')=i.command_id AND (json_extract(i.receipt_json,'$.disposition.state')='providerAccepted' OR (json_extract(i.receipt_json,'$.disposition.state')='rejected' AND json_type(i.receipt_json,'$.disposition.detail')='text' AND json_extract(i.receipt_json,'$.disposition.code') IN ('unknownSession','generationMismatch','fenced','held','providerRefused','spawnFailed','invalidAction','requiresReplacement','alreadyResolved','unknownRequest','interrupted','capacity','stale'))) ELSE 0 END))
+ )),0))"#);
+                    let unresolved: bool = tx.query_row(&sql, [&id], |row| row.get(0)).map_err(to_io_error)?;
+                    if unresolved { return Ok(true); }
+                }
+            }
             if exists("go_stable_switch_stops")? {
                 let pending: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM go_stable_switch_stops WHERE task_id=?1)",
@@ -3690,6 +3747,11 @@ pub fn apply_session_detail(session: &mut AgentSession, stored: AgentSession) {
     session.antigravity_acp = stored.antigravity_acp;
     session.suspended_provider_sessions = stored.suspended_provider_sessions;
     session.pending_provider_context = stored.pending_provider_context;
+    // A list skeleton has no goal column. Keep a live goal if one is already
+    // present; otherwise restore the saved detail before the next write.
+    if session.thread_goal.is_none() {
+        session.thread_goal = stored.thread_goal;
+    }
     session.runtime_mode = stored.runtime_mode;
     // Effort is a list column; a column-only save may be ahead of the blob.
     session.service_tier = stored.service_tier;
@@ -5263,6 +5325,128 @@ mod tests {
             directory.join("app.json"),
             vec![directory.join("settings.json")],
         )
+    }
+
+    #[test]
+    fn go_steer_fences_both_tasks_until_exact_resolution() {
+        let directory = temporary_directory();
+        let store = StateStore::daemon(directory.join("app.db"));
+        let connection = store.open().unwrap();
+        connection.execute_batch("CREATE TABLE go_stable_agent_steer_intents (request_id TEXT PRIMARY KEY,command_id TEXT,delivery_id TEXT,source_task TEXT,target_task TEXT,namespace TEXT,runtime_instance TEXT,source_session TEXT,source_generation INTEGER,grant_id TEXT,class TEXT,subject_json TEXT,deadline_ms TEXT,target_session TEXT,target_generation INTEGER,turn_id TEXT,product_turn_id TEXT,action_json TEXT,epoch TEXT,phase TEXT,receipt_json TEXT); CREATE TABLE go_stable_agent_prompt_admissions (request_id TEXT PRIMARY KEY,source_task TEXT,target_task TEXT,runtime_session_id TEXT,generation INTEGER,grant_id TEXT,class TEXT,subject_json TEXT,deadline_ms TEXT,namespace TEXT,runtime_instance TEXT,epoch TEXT);").unwrap();
+        let source = Uuid::new_v4();
+        let target = Uuid::new_v4();
+        let request = Uuid::new_v4().to_string();
+        let command = Uuid::new_v4().to_string();
+        let delivery = Uuid::new_v4().to_string();
+        let source_host = Uuid::new_v4().to_string();
+        let target_host = Uuid::new_v4().to_string();
+        let grant = Uuid::new_v4().to_string();
+        let instance = Uuid::new_v4().to_string();
+        let turn = Uuid::new_v4().to_string();
+        let product = Uuid::new_v4().to_string();
+        let subject = serde_json::json!({"type":"agentPrompt","taskId":target,"prompt":"hello","delivery":"steer"}).to_string();
+        let action =
+            serde_json::json!({"op":"steer","deliveryId":delivery,"turnId":turn,"input":"hello"})
+                .to_string();
+        connection.execute("INSERT INTO go_stable_agent_steer_intents VALUES (?1,?2,?3,?4,?5,'test',?6,?7,1,?8,'cli',?9,'123',?10,1,?11,NULL,?12,'7','prepared',NULL)", params![request,command,delivery,source.to_string(),target.to_string(),instance,source_host,grant,subject,target_host,turn,action]).unwrap();
+        assert!(store.has_unreconciled_go_runtime_work(source).unwrap());
+        assert!(store.has_unreconciled_go_runtime_work(target).unwrap());
+        assert!(
+            !store
+                .has_unreconciled_go_runtime_work(Uuid::new_v4())
+                .unwrap()
+        );
+        connection.execute("INSERT INTO go_stable_agent_prompt_admissions VALUES (?1,?2,?3,?4,1,?5,'cli',?6,'123','test',?7,'7')", params![request,source.to_string(),target.to_string(),source_host,grant,subject,instance]).unwrap();
+        connection.execute("INSERT INTO stable_runtime_receipts(request_id,session_id,generation,class,outcome,recorded_at) VALUES (?1,?2,1,'cli',?3,0)", params![request,source.to_string(),r#"{"outcome":"uncertain","detail":"pending"}"#]).unwrap();
+        assert!(store.has_unreconciled_go_runtime_work(source).unwrap());
+        connection.execute_batch("CREATE TABLE go_stable_agent_steer_expirations (request_id TEXT PRIMARY KEY,command_id TEXT,delivery_id TEXT); CREATE TABLE go_stable_agent_steer_settlements (request_id TEXT PRIMARY KEY,command_id TEXT,delivery_id TEXT); CREATE TABLE go_stable_agent_steer_reports (request_id TEXT PRIMARY KEY,command_id TEXT,delivery_id TEXT);").unwrap();
+        connection
+            .execute(
+                "INSERT INTO go_stable_agent_steer_expirations VALUES (?1,?2,?3)",
+                params![request, command, delivery],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE stable_runtime_receipts SET outcome=?1 WHERE request_id=?2",
+                params![
+                    r#"{"outcome":"failed","detail":"agent prompt expired before steer dispatch"}"#,
+                    request
+                ],
+            )
+            .unwrap();
+        assert!(!store.has_unreconciled_go_runtime_work(source).unwrap());
+        assert!(!store.has_unreconciled_go_runtime_work(target).unwrap());
+        connection
+            .execute(
+                "UPDATE go_stable_agent_steer_expirations SET command_id='changed'",
+                [],
+            )
+            .unwrap();
+        assert!(store.has_unreconciled_go_runtime_work(target).unwrap());
+        connection
+            .execute("DELETE FROM go_stable_agent_steer_expirations", [])
+            .unwrap();
+        let receipt =
+            serde_json::json!({"commandId":command,"disposition":{"state":"providerAccepted"}})
+                .to_string();
+        connection.execute("UPDATE go_stable_agent_steer_intents SET phase='recorded',product_turn_id=?1,receipt_json=?2", params![product,receipt]).unwrap();
+        connection
+            .execute(
+                "UPDATE stable_runtime_receipts SET outcome=?1 WHERE request_id=?2",
+                params![
+                    r#"{"outcome":"completed","result":{"type":"ack"}}"#,
+                    request
+                ],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO go_stable_agent_steer_settlements VALUES (?1,?2,?3)",
+                params![request, command, delivery],
+            )
+            .unwrap();
+        assert!(store.has_unreconciled_go_runtime_work(source).unwrap());
+        connection
+            .execute(
+                "INSERT INTO go_stable_agent_steer_reports VALUES (?1,?2,?3)",
+                params![request, command, delivery],
+            )
+            .unwrap();
+        assert!(!store.has_unreconciled_go_runtime_work(source).unwrap());
+        assert!(!store.has_unreconciled_go_runtime_work(target).unwrap());
+        connection
+            .execute(
+                "UPDATE go_stable_agent_steer_intents SET product_turn_id='changed'",
+                [],
+            )
+            .unwrap();
+        assert!(store.has_unreconciled_go_runtime_work(source).unwrap());
+        connection
+            .execute(
+                "UPDATE go_stable_agent_steer_intents SET product_turn_id=?1",
+                [&product],
+            )
+            .unwrap();
+        connection
+            .execute("UPDATE go_stable_agent_prompt_admissions SET epoch='8'", [])
+            .unwrap();
+        assert!(store.has_unreconciled_go_runtime_work(source).unwrap());
+        connection
+            .execute("UPDATE go_stable_agent_prompt_admissions SET epoch='7'", [])
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE go_stable_agent_steer_intents SET receipt_json='not-json'",
+                [],
+            )
+            .unwrap();
+        assert!(store.has_unreconciled_go_runtime_work(target).unwrap());
+        connection.execute("UPDATE go_stable_agent_steer_intents SET phase='redacted',subject_json='null',action_json='null',receipt_json=NULL", []).unwrap();
+        assert!(!store.has_unreconciled_go_runtime_work(source).unwrap());
+        drop(connection);
+        drop(store);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -6946,6 +7130,47 @@ mod tests {
         let restored = store.load_session_detail(first).unwrap().unwrap();
         assert_eq!(restored.messages[0].id, message.id);
         assert_eq!(restored.messages[0].content, "keep this");
+        fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn hydration_preserves_saved_thread_goal() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::fresh(PathBuf::from("/tmp/project"));
+        let id = state.sessions[0].id;
+        let session = state.session_mut(id).unwrap();
+        session.begin_turn("question");
+        session.thread_goal =
+            Some(serde_json::from_str(r#"{"objective":"Finish task","status":"active"}"#).unwrap());
+        store.save(&mut state).unwrap();
+
+        let mut restored = store.load().unwrap();
+        let session = restored.session_mut(id).unwrap();
+        assert!(!session.detail_loaded);
+        store.hydrate(session).unwrap();
+        assert_eq!(
+            session.thread_goal.as_ref().unwrap().objective,
+            "Finish task"
+        );
+
+        let mut newer = store.load().unwrap();
+        let session = newer.session_mut(id).unwrap();
+        session.thread_goal =
+            Some(serde_json::from_str(r#"{"objective":"Live update","status":"active"}"#).unwrap());
+        store.hydrate(session).unwrap();
+        assert_eq!(
+            session.thread_goal.as_ref().unwrap().objective,
+            "Live update"
+        );
+
+        state.session_mut(id).unwrap().thread_goal = None;
+        state.mark_session_dirty(id);
+        store.save(&mut state).unwrap();
+        let mut cleared = store.load().unwrap();
+        let session = cleared.session_mut(id).unwrap();
+        store.hydrate(session).unwrap();
+        assert!(session.thread_goal.is_none());
         fs::remove_dir_all(directory).ok();
     }
 

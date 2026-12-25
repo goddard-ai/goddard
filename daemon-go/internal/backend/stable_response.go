@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
 type stableRequestResponder interface {
@@ -34,6 +36,42 @@ func (b *StableRuntimeBackend) handleStableResponse(ctx context.Context, route *
 	if kind == "respond" {
 		if json.Unmarshal(fields["optionId"], &option) != nil || option == nil {
 			return nil, errors.New("invalid runtime response option")
+		}
+		if strings.HasPrefix(*id, "agent-rename-") {
+			task, err := wireuuid.Normalize(request.SessionID)
+			if err != nil {
+				return nil, err
+			}
+			claim, durable, found := b.Hub.ClaimAgentPermissionReply(task, route.runtime, *id)
+			if !found {
+				return nil, errors.New("agent rename request is no longer pending")
+			}
+			choice := *option
+			if choice != "once" && choice != "always" {
+				choice = "deny"
+			}
+			if durable {
+				owner, ok := route.owner.(interface {
+					RecordAgentRenameAnswerIntent(context.Context, string, string, string) error
+				})
+				if !ok {
+					b.Hub.AbortAgentPermissionReply(claim)
+					return nil, errors.New("agent rename answer persistence is unavailable")
+				}
+				if err := ctx.Err(); err != nil {
+					b.Hub.AbortAgentPermissionReply(claim)
+					return nil, err
+				}
+				if err := owner.RecordAgentRenameAnswerIntent(ctx, route.runtime, *id, choice); err != nil {
+					return nil, err
+				}
+				if !b.Hub.CompleteAgentPermissionReply(claim, choice) {
+					return nil, errors.New("agent rename request changed during answer")
+				}
+			} else if !b.Hub.ResolveAgentPermission(task, route.runtime, *id, choice) {
+				return nil, errors.New("agent rename request is no longer pending")
+			}
+			return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
 		}
 	} else if kind == "respondUserInput" {
 		var rows []json.RawMessage

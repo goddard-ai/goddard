@@ -435,6 +435,89 @@ func ProvisionAgentIngress(ctx context.Context, client *Client, epoch uint64, ro
 	return provisionAgentIngress(ctx, client, epoch, root, task, session, prepared, reservations, reattaching, false)
 }
 
+// verifiedAgentPeerPID takes the same stream lease used by authenticated RPCs.
+// Checking the peer's kernel-reported PID prevents an endpoint record from
+// redirecting reservations to a different live process.
+func (c *Client) verifiedAgentPeerPID(ctx context.Context) (uint32, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return 0, errors.New("runtime connection is closed")
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if c.owner != nil {
+		stream, release, err := c.owner.leaseTaskStream(ctx)
+		if err != nil {
+			return 0, err
+		}
+		defer release()
+		return stream.verifiedAgentPeerPID(ctx)
+	}
+	if c.conn == nil {
+		return 0, errors.New("runtime connection is unavailable")
+	}
+	return peerPID(c.conn)
+}
+
+func verifyAgentPeer(ctx context.Context, client *Client, endpoint Endpoint) error {
+	pid, err := client.verifiedAgentPeerPID(ctx)
+	if err != nil {
+		return err
+	}
+	if pid != endpoint.PID {
+		return errors.New("runtime endpoint process does not match connected peer")
+	}
+	return nil
+}
+
+// VerifyResourceAnchor ties a process identity to an authenticated runtime
+// stream and live session before it can own future broker reservations.
+func VerifyResourceAnchor(ctx context.Context, client *Client, epoch uint64, instance string, session SessionRef, pid uint32) (resourcebroker.AnchorIdentity, error) {
+	var empty resourcebroker.AnchorIdentity
+	if client == nil {
+		return empty, errors.New("runtime connection is unavailable")
+	}
+	normalized, err := wireuuid.Normalize(instance)
+	if err != nil || normalized != instance {
+		return empty, errors.New("invalid runtime instance")
+	}
+	observed, err := client.verifiedAgentPeerPID(ctx)
+	if err != nil {
+		return empty, err
+	}
+	if observed != pid {
+		return empty, errors.New("resource anchor does not match connected runtime peer")
+	}
+	anchor, err := resourcebroker.CaptureAnchorIdentity(pid)
+	if err != nil {
+		return empty, err
+	}
+	inventory, err := client.Reconcile(ctx, epoch)
+	if err != nil {
+		return empty, err
+	}
+	if !hasLiveAgentSession(inventory, instance, session) {
+		return empty, errors.New("resource anchor runtime requires reconciliation")
+	}
+	observed, err = client.verifiedAgentPeerPID(ctx)
+	if err != nil {
+		return empty, err
+	}
+	if observed != pid {
+		return empty, errors.New("runtime peer changed during resource binding")
+	}
+	current, err := resourcebroker.CaptureAnchorIdentity(pid)
+	if err != nil {
+		return empty, err
+	}
+	if current != anchor {
+		return empty, errors.New("runtime process changed during resource binding")
+	}
+	return anchor, nil
+}
+
 // ProvisionReconciledAgentIngress reanchors the task's live unscoped broker
 // claims before publishing them in the host lease. An error may follow broker
 // changes or host contact; the caller must reconcile before another attempt.
@@ -465,6 +548,9 @@ func ProvisionReconciledAgentIngress(ctx context.Context, client *Client, epoch 
 	if !hasLiveAgentSession(inventory, endpoint.Instance, session) {
 		return nil, errors.New("agent runtime session requires reconciliation")
 	}
+	if err = verifyAgentPeer(ctx, client, endpoint); err != nil {
+		return nil, err
+	}
 	if reattaching {
 		descriptor, e := readAgentDescriptor(prepared.Descriptor)
 		if e != nil {
@@ -486,9 +572,42 @@ func ProvisionReconciledAgentIngress(ctx context.Context, client *Client, epoch 
 			return nil, errors.New("original ingress authority expired or was revoked; attachment blocked")
 		}
 	}
-	ids, err := broker.ReanchorTaskClaims(task, endpoint.PID)
+	anchor, err := resourcebroker.CaptureAnchorIdentity(endpoint.PID)
+	if err != nil {
+		return nil, err
+	}
+	// The start stamp is meaningful only if this is still the authenticated
+	// live host whose socket supplied the PID.
+	if err = verifyAgentPeer(ctx, client, endpoint); err != nil {
+		return nil, err
+	}
+	inventory, err = client.Reconcile(ctx, epoch)
+	if err != nil {
+		return nil, err
+	}
+	if !hasLiveAgentSession(inventory, endpoint.Instance, session) {
+		return nil, errors.New("agent runtime session changed before reservation handoff")
+	}
+	ids, err := broker.ReanchorTaskClaimsVerified(task, anchor)
 	if err != nil {
 		return ids, err
+	}
+	current, err := ReadEndpoint(root)
+	if err != nil {
+		return ids, err
+	}
+	if current.Instance != endpoint.Instance || current.Namespace != endpoint.Namespace || current.Socket != endpoint.Socket || current.PID != endpoint.PID {
+		return ids, errors.New("runtime endpoint changed during reservation handoff")
+	}
+	if err = verifyAgentPeer(ctx, client, current); err != nil {
+		return ids, err
+	}
+	inventory, err = client.Reconcile(ctx, epoch)
+	if err != nil {
+		return ids, err
+	}
+	if !hasLiveAgentSession(inventory, endpoint.Instance, session) {
+		return ids, errors.New("agent runtime session changed during reservation handoff")
 	}
 	if err = provisionAgentIngress(ctx, client, epoch, root, task, session, prepared, ids, reattaching, true); err != nil {
 		return ids, err

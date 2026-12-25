@@ -8,6 +8,8 @@ import (
 	"math"
 )
 
+var ErrRuntimeWorkUnsettled = errors.New("runtime work requires reconciliation before switching providers")
+
 // The Rust rollback fence needs an owner-specific durable cursor to prove that
 // terminal delivery events were applied. Never rewrite the original receipts.
 func ensureSwitchCanRetireIntents(ctx context.Context, conn *sql.Conn, task string, current *StableLink) error {
@@ -17,7 +19,12 @@ func ensureSwitchCanRetireIntents(ctx context.Context, conn *sql.Conn, task stri
 // The only pre-termination exception is an individually verified, stopped
 // host-held command; retirement still requires its eventual terminal receipt.
 func ensureSwitchCanStopIntents(ctx context.Context, conn *sql.Conn, task string, current *StableLink, stopped map[string]bool) error {
-	unsettled := errors.New("runtime work requires reconciliation before switching providers")
+	unsettled := ErrRuntimeWorkUnsettled
+	if pending, err := hasUnreportedAgentSteer(ctx, conn, task); err != nil {
+		return err
+	} else if pending {
+		return unsettled
+	}
 	if current != nil {
 		pending, err := loadDeferredStableCancel(ctx, conn, *current)
 		if err != nil {

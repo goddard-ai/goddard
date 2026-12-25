@@ -36,7 +36,7 @@ func TestHelloAdmission(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			credentials := &testCredentials{}
-			got, rejection := AdmitHello(Hello{ProtocolVersion: tt.version, Token: tt.token, ResumeFrom: cursor}, 21, "master", credentials)
+			got, rejection := AdmitHello(Hello{ProtocolVersion: tt.version, Token: tt.token, ResumeFrom: cursor, HistoricalTranscriptInvalidation: true}, 21, "master", credentials)
 			if tt.rejection == "" && rejection != nil {
 				t.Fatalf("unexpected rejection: %+v", rejection)
 			}
@@ -48,6 +48,9 @@ func TestHelloAdmission(t *testing.T) {
 			}
 			if rejection == nil && got.ReceivesEvents() != (tt.agent == "") {
 				t.Fatal("incorrect event hub access")
+			}
+			if rejection == nil && got.HistoricalTranscriptInvalidation != (tt.agent == "") {
+				t.Fatal("incorrect historical capability scope")
 			}
 			if strings.Join(credentials.calls, ",") != tt.calls {
 				t.Fatalf("credential lookups = %v, want %s", credentials.calls, tt.calls)

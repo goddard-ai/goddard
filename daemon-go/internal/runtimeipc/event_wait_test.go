@@ -146,6 +146,50 @@ func TestSharedEventSubscriptionsAgainstRustHost(t *testing.T) {
 		t.Fatalf("control request while waiting: %v", err)
 	}
 	replies := bufio.NewReader(stdout)
+	localWake := make(chan struct{}, 1)
+	woken := make(chan error, 1)
+	go func() {
+		local, err := subscriptions[0].WaitOrWake(ctx, owner.Grant().Epoch, cursors[0], localWake)
+		if err == nil && !local {
+			err = errors.New("host readiness arrived before local work")
+		}
+		woken <- err
+	}()
+	for {
+		owner.eventHub.mu.Lock()
+		pending := owner.eventHub.pending[subscriptions[0]] != nil
+		owner.eventHub.mu.Unlock()
+		if pending {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("local wake subscription did not start")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	localWake <- struct{}{}
+	if err := <-woken; err != nil {
+		t.Fatalf("local wake: %v", err)
+	}
+	go func() { results[0] <- subscriptions[0].Wait(ctx, owner.Grant().Epoch, cursors[0]) }()
+	payload, _ := json.Marshal(map[string]any{"sessionId": cursors[0].SessionID, "event": map[string]any{"kind": "terminated", "reason": map[string]any{"kind": "requested"}}})
+	if _, err := fmt.Fprintln(stdin, string(payload)); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := replies.ReadString('\n'); err != nil || strings.TrimSpace(line) != `{"accepted":true}` {
+		t.Fatalf("fixture event after local wake: %q %v", line, err)
+	}
+	select {
+	case err := <-results[0]:
+		if err != nil {
+			t.Fatalf("host readiness after local wake: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("host event did not arrive after local wake")
+	}
+	if page, err := stream.Events(ctx, owner.Grant().Epoch, cursors[0], 0); err != nil || len(page.Events) == 0 {
+		t.Fatalf("host event lost after local wake: %+v %v", page, err)
+	}
 	for i := count - 1; i >= 1; i-- {
 		payload, _ := json.Marshal(map[string]any{"sessionId": cursors[i].SessionID, "event": map[string]any{"kind": "terminated", "reason": map[string]any{"kind": "requested"}}})
 		if _, err := fmt.Fprintln(stdin, string(payload)); err != nil {

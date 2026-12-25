@@ -26,6 +26,10 @@ type stableStopRoute struct {
 	runtime      string
 	owner        stableStopper
 	pump         *runtimeEventPump
+	queuePump    *runtimeEventPump // guarded by StableRuntimeBackend.mu
+	queueReady   bool              // guarded by route.mu; route activation completed
+	// Recovery requires restored requests and initial replay to have completed.
+	recoveryReady bool
 }
 
 // StableRuntimeBackend connects prompt and cancel commands to explicitly bound
@@ -37,17 +41,25 @@ type StableRuntimeBackend struct {
 	Scratch     *storage.ScratchStore
 	Plans       *storage.PlanDeliveryStore
 	Projectless *storage.ProjectlessStore
-	Start       *StableStartConfig
+	// RecoveryWindow reads a latest indexed page while the task route is held.
+	RecoveryWindow func(context.Context, storage.TranscriptWindowRequest) (*storage.TranscriptWindow, error)
+	Start          *StableStartConfig
 	// ResourceManager coordinates removals with any separately attached owner.
 	// When Start is configured its manager supplies the same coordination.
 	ResourceManager *storage.StableRuntimeManager
 	Labels          storage.StopLabels
 	Fallback        transport.RequestBackend
-	Now             func() uint64
-	NewID           func() (string, error)
-	lifecycle       sync.RWMutex
-	mu              sync.Mutex
-	routes          map[string]*stableStopRoute
+	// Experimental: caller must supply the agent-tools setting and lifecycle.
+	AgentAskEnabled func() bool
+	// ExperimentalAgentQueueDrain is only for an owner that provides queue
+	// wakeups, startup recovery and user-stop reconciliation.
+	ExperimentalAgentQueueDrain bool
+	Now                         func() uint64
+	NewID                       func() (string, error)
+	lifecycle                   sync.RWMutex
+	mu                          sync.Mutex
+	routes                      map[string]*stableStopRoute
+	taskLifecycles              map[string]*taskLifecycle
 }
 
 // StableStopBackend retains the earlier experimental name.
@@ -149,6 +161,17 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 	if json.Unmarshal(fields["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
 	}
+	if kind == "agentAsk" {
+		return b.handleAgentAsk(ctx, request, agent)
+	}
+	if agent == "" && (kind == "respondUserInput" || kind == "clarifyUserInput" || kind == "cancelUserInput") {
+		if handled, err := b.tryResolveAgentAsk(ctx, request, kind); handled || err != nil {
+			if err != nil {
+				return nil, err
+			}
+			return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+		}
+	}
 	if kind == "start" && b.Start != nil {
 		return b.handleStart(ctx, request, agent)
 	}
@@ -240,7 +263,13 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 	}
 	defer route.mu.Unlock()
 	if kind == "steer" {
-		return b.rejectUnsupportedSteer(ctx, task, runtime, request.Command)
+		result, err := b.rejectUnsupportedSteer(ctx, task, runtime, request.Command)
+		if err == nil {
+			if owner, ok := route.owner.(interface{ ResumeAgentQueueAfterUserSteer() error }); ok {
+				err = owner.ResumeAgentQueueAfterUserSteer()
+			}
+		}
+		return result, err
 	}
 	if kind == "respond" || kind == "respondUserInput" || kind == "cancelUserInput" {
 		return b.handleStableResponse(ctx, route, request, kind)

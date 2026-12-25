@@ -17,6 +17,10 @@ type cancellationCommander struct {
 	failure    error
 }
 
+func (*cancellationCommander) Grant() runtimeipc.ControlGrant {
+	return runtimeipc.ControlGrant{Epoch: 7}
+}
+
 func (c *cancellationCommander) Execute(_ context.Context, command string, session *runtimeipc.SessionRef, action json.RawMessage) (runtimeipc.CommandReceipt, error) {
 	c.calls++
 	var body struct {

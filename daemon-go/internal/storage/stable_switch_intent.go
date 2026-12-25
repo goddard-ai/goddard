@@ -170,6 +170,11 @@ func insertSwitchStop(ctx context.Context, conn *sql.Conn, row StableLink, comma
 	if err := ensureNoPendingSwitchStop(ctx, conn, row.SessionID); err != nil {
 		return err
 	}
+	if collision, err := agentSteerCommandExists(ctx, conn, command, command); err != nil {
+		return err
+	} else if collision {
+		return errors.New("runtime command identity was already used")
+	}
 	if collision, err := deferredCancelCommandExists(ctx, conn, command, command); err != nil {
 		return err
 	} else if collision {
@@ -244,4 +249,36 @@ func deleteSwitchStop(ctx context.Context, conn *sql.Conn, row StableLink, comma
 		}
 	}
 	return nil
+}
+
+// An uncertain outcome is recoverable only with independent evidence for
+// this exact generation. A missing or mismatched command is insufficient.
+func switchStopUncertain(receipt *runtimeipc.CommandReceipt, command string) bool {
+	if receipt == nil || receipt.CommandID != command {
+		return false
+	}
+	fields, err := strictFields(receipt.Disposition, "state", "stage", "detail")
+	return err == nil && jsonString(fields["state"]) == "uncertain" && jsonString(fields["stage"]) == "outcomeUnknown" && jsonString(fields["detail"]) != ""
+}
+
+func confirmRequestedStopEvent(ctx context.Context, host StableRuntimeReader, epoch uint64, row StableLink) (bool, error) {
+	cursor := runtimeipc.EventCursor{SessionID: row.RuntimeSessionID, Generation: row.Generation, Applied: row.AppliedSeq}
+	page, err := host.Events(ctx, epoch, cursor, 0)
+	if err != nil {
+		return false, err
+	}
+	last, err := validateStablePage(row, page)
+	if err != nil || len(page.Events) == 0 || last != page.HighWater {
+		return false, err
+	}
+	envelope, err := strictFields(page.Events[len(page.Events)-1], "event")
+	if err != nil {
+		return false, err
+	}
+	event, err := strictFields(envelope["event"], "kind", "reason")
+	if err != nil || jsonString(event["kind"]) != "terminated" {
+		return false, nil
+	}
+	reason, err := strictFields(event["reason"], "kind")
+	return err == nil && jsonString(reason["kind"]) == "requested", err
 }

@@ -217,3 +217,125 @@ func TestTranscriptWindowKnownRevisionKeepsCursorAndOmitsEntries(t *testing.T) {
 		t.Fatalf("eventCursor wire fields: %s", payload["eventCursor"])
 	}
 }
+
+func TestRecoveryMetadataBudgetRejectsOversizedStoredFields(t *testing.T) {
+	const task = "00000000-0000-4000-8000-000000000001"
+	for _, tc := range []struct {
+		name, sql string
+		value     string
+	}{
+		{"queued", `UPDATE transcript_heads SET queued_messages=? WHERE session_id=?`, `[{"content":"` + strings.Repeat("q", 8192) + `"}]`},
+		{"header", `UPDATE transcript_heads SET session_header=? WHERE session_id=?`, `{"padding":"` + strings.Repeat("h", 8192) + `"}`},
+		{"session", `UPDATE sessions SET title=? WHERE id=?`, strings.Repeat("s", 8192)},
+		{"turn", `INSERT INTO transcript_turns (data,session_id,turn_id,turn_count,position) VALUES(?,?, '00000000-0000-4000-8000-000000000004',1,0)`, strings.Repeat("t", 8192)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+			defer db.Close()
+			defer conn.Close()
+			if _, err := ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
+				t.Fatal(err)
+			}
+			cols := SessionColumns{ID: task, ProjectID: "00000000-0000-4000-8000-000000000002", Title: "task", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2}
+			session, err := ProjectSession(cols)
+			if err != nil {
+				t.Fatal(err)
+			}
+			delete(session, "detail_loaded")
+			encoded, err := json.Marshal(session)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var detail map[string]json.RawMessage
+			if err := json.Unmarshal(encoded, &detail); err != nil {
+				t.Fatal(err)
+			}
+			prepared, err := PrepareIndexedNewSessionWrite(cols, detail)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+				t.Fatal(err)
+			}
+			if err = prepared.Write(ctx, conn); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = conn.ExecContext(ctx, tc.sql, tc.value, task); err != nil {
+				t.Fatal(err)
+			}
+			budget := uint64(4096)
+			_, err = ReadTranscriptWindow(ctx, conn, TranscriptWindowRequest{SessionID: task, Target: TranscriptWindowTarget{Kind: "latest"}, DeferNavigation: true, MetadataBudget: &budget})
+			if err == nil || !strings.Contains(err.Error(), "metadata exceeds the byte budget") {
+				t.Fatalf("expected metadata budget error, got %v", err)
+			}
+			var unchanged string
+			if err := conn.QueryRowContext(ctx, "SELECT id FROM sessions WHERE id=?", task).Scan(&unchanged); err != nil || unchanged != task {
+				t.Fatalf("session changed: %s %v", unchanged, err)
+			}
+		})
+	}
+}
+
+func TestRecoveryMetadataBudgetKeepsNewestSuffixAndOlderCursor(t *testing.T) {
+	ctx := context.Background()
+	db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+	defer db.Close()
+	defer conn.Close()
+	if _, err := ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
+		t.Fatal(err)
+	}
+	cols := SessionColumns{ID: "00000000-0000-4000-8000-000000000001", ProjectID: "00000000-0000-4000-8000-000000000002", Title: "task", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2}
+	session, err := ProjectSession(cols)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(session, "detail_loaded")
+	older := "00000000-0000-4000-8000-000000000003"
+	newer := "00000000-0000-4000-8000-000000000004"
+	session["messages"] = []any{map[string]any{"id": older, "role": "user", "content": "older", "created_at": 3, "streaming": false}, map[string]any{"id": newer, "role": "user", "content": "newer", "created_at": 4, "streaming": false}}
+	encoded, err := json.Marshal(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var detail map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &detail); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := PrepareIndexedNewSessionWrite(cols, detail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	if err = prepared.Write(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	huge := strings.Repeat(" ", 16000) + "[]"
+	if _, err = conn.ExecContext(ctx, "UPDATE messages SET attachments=? WHERE id=?", huge, older); err != nil {
+		t.Fatal(err)
+	}
+	budget := uint64(8192)
+	window, err := ReadTranscriptWindow(ctx, conn, TranscriptWindowRequest{SessionID: cols.ID, Target: TranscriptWindowTarget{Kind: "latest"}, DeferNavigation: true, MetadataBudget: &budget})
+	if err != nil || len(window.Entries) != 1 || window.Entries[0].id != newer || !window.HasMoreBefore || window.Previous == nil {
+		t.Fatalf("latest: %+v %v", window, err)
+	}
+	previous, err := ReadTranscriptWindow(ctx, conn, TranscriptWindowRequest{SessionID: cols.ID, Target: TranscriptWindowTarget{Kind: "before", Cursor: window.Previous}, DeferNavigation: true})
+	if err != nil || len(previous.Entries) != 1 || previous.Entries[0].id != older {
+		t.Fatalf("previous: %+v %v", previous, err)
+	}
+	if _, err = conn.ExecContext(ctx, "UPDATE messages SET attachments=? WHERE id=?", huge, newer); err != nil {
+		t.Fatal(err)
+	}
+	_, err = ReadTranscriptWindow(ctx, conn, TranscriptWindowRequest{SessionID: cols.ID, Target: TranscriptWindowTarget{Kind: "latest"}, DeferNavigation: true, MetadataBudget: &budget})
+	if err == nil || !strings.Contains(err.Error(), "metadata exceeds the byte budget") {
+		t.Fatalf("oversized newest: %v", err)
+	}
+}

@@ -1,0 +1,543 @@
+{
+  "template": {
+    "sessionId": "20000000-0000-4000-8000-000000000001",
+    "supervisorId": "10000000-0000-4000-8000-000000000001",
+    "identity": {
+      "id": "20000000-0000-4000-8000-000000000001",
+      "name": "worker 1",
+      "avatarSeed": "1"
+    },
+    "personaId": "10000000-0000-4000-8000-000000000002",
+    "permissions": {},
+    "state": "queued",
+    "expired": false,
+    "ticket": {
+      "sequence": 9,
+      "generation": 1,
+      "provider": "codex",
+      "model": "fixture",
+      "prompt": "work",
+      "project": "/tmp",
+      "forceStart": false,
+      "priority": 5
+    }
+  },
+  "cases": [
+    {
+      "name": "standalone",
+      "expected": true,
+      "employee": {
+        "assignment": null
+      },
+      "employees": [],
+      "retiredEmployees": [],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "Goal",
+          "createdAt": 1,
+          "state": "open"
+        }
+      ]
+    },
+    {
+      "name": "missing outcome projection",
+      "expected": true,
+      "employee": {
+        "assignment": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005"
+        }
+      },
+      "employees": [],
+      "retiredEmployees": [],
+      "outcomes": []
+    },
+    {
+      "name": "closed outcome",
+      "expected": false,
+      "employee": {
+        "assignment": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005"
+        }
+      },
+      "employees": [],
+      "retiredEmployees": [],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "Goal",
+          "createdAt": 1,
+          "state": "cancelled"
+        }
+      ]
+    },
+    {
+      "name": "no prerequisites",
+      "expected": true,
+      "employee": {
+        "assignment": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005"
+        }
+      },
+      "employees": [],
+      "retiredEmployees": [],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "Goal",
+          "createdAt": 1,
+          "state": "open"
+        }
+      ]
+    },
+    {
+      "name": "missing prerequisite",
+      "expected": false,
+      "employee": {
+        "assignment": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "prerequisites": [
+            "20000000-0000-4000-8000-000000000002"
+          ]
+        }
+      },
+      "employees": [],
+      "retiredEmployees": [],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "Goal",
+          "createdAt": 1,
+          "state": "open"
+        }
+      ]
+    },
+    {
+      "name": "live prerequisite",
+      "expected": false,
+      "employee": {
+        "assignment": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "prerequisites": [
+            "20000000-0000-4000-8000-000000000002"
+          ]
+        }
+      },
+      "employees": [
+        {
+          "sessionId": "20000000-0000-4000-8000-000000000002",
+          "assignment": {
+            "outcomeId": "10000000-0000-4000-8000-000000000005"
+          },
+          "state": "working"
+        }
+      ],
+      "retiredEmployees": [],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "Goal",
+          "createdAt": 1,
+          "state": "open"
+        }
+      ]
+    },
+    {
+      "name": "legacy expired prerequisite",
+      "expected": true,
+      "employee": {
+        "assignment": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "prerequisites": [
+            "20000000-0000-4000-8000-000000000002"
+          ]
+        }
+      },
+      "employees": [],
+      "retiredEmployees": [
+        {
+          "sessionId": "20000000-0000-4000-8000-000000000002",
+          "assignment": {
+            "outcomeId": "10000000-0000-4000-8000-000000000005"
+          },
+          "state": "working",
+          "expired": true
+        }
+      ],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "Goal",
+          "createdAt": 1,
+          "state": "open"
+        }
+      ]
+    },
+    {
+      "name": "successful prerequisite",
+      "expected": true,
+      "employee": {
+        "assignment": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "prerequisites": [
+            "20000000-0000-4000-8000-000000000002"
+          ]
+        }
+      },
+      "employees": [
+        {
+          "sessionId": "20000000-0000-4000-8000-000000000002",
+          "assignment": {
+            "outcomeId": "10000000-0000-4000-8000-000000000005"
+          },
+          "state": "expired",
+          "expiry": {
+            "cause": "finished",
+            "resumable": false
+          }
+        }
+      ],
+      "retiredEmployees": [],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "Goal",
+          "createdAt": 1,
+          "state": "open"
+        }
+      ]
+    },
+    {
+      "name": "failed prerequisite",
+      "expected": false,
+      "employee": {
+        "assignment": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "prerequisites": [
+            "20000000-0000-4000-8000-000000000002"
+          ]
+        }
+      },
+      "employees": [
+        {
+          "sessionId": "20000000-0000-4000-8000-000000000002",
+          "assignment": {
+            "outcomeId": "10000000-0000-4000-8000-000000000005"
+          },
+          "state": "expired",
+          "expiry": {
+            "cause": "failed",
+            "resumable": true
+          }
+        }
+      ],
+      "retiredEmployees": [],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "Goal",
+          "createdAt": 1,
+          "state": "open"
+        }
+      ]
+    },
+    {
+      "name": "blocked prerequisite",
+      "expected": false,
+      "employee": {
+        "assignment": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "prerequisites": [
+            "20000000-0000-4000-8000-000000000002"
+          ]
+        }
+      },
+      "employees": [
+        {
+          "sessionId": "20000000-0000-4000-8000-000000000002",
+          "assignment": {
+            "outcomeId": "10000000-0000-4000-8000-000000000005"
+          },
+          "state": "expired",
+          "blocker": "needs help"
+        }
+      ],
+      "retiredEmployees": [],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "Goal",
+          "createdAt": 1,
+          "state": "open"
+        }
+      ]
+    },
+    {
+      "name": "cancelled prerequisite",
+      "expected": false,
+      "employee": {
+        "assignment": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "prerequisites": [
+            "20000000-0000-4000-8000-000000000002"
+          ]
+        }
+      },
+      "employees": [
+        {
+          "sessionId": "20000000-0000-4000-8000-000000000002",
+          "assignment": {
+            "outcomeId": "10000000-0000-4000-8000-000000000005"
+          },
+          "state": "expired",
+          "cancelled": true
+        }
+      ],
+      "retiredEmployees": [],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "Goal",
+          "createdAt": 1,
+          "state": "open"
+        }
+      ]
+    },
+    {
+      "name": "first duplicate prerequisite wins",
+      "expected": false,
+      "employee": {
+        "assignment": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "prerequisites": [
+            "20000000-0000-4000-8000-000000000002"
+          ]
+        }
+      },
+      "employees": [
+        {
+          "sessionId": "20000000-0000-4000-8000-000000000002",
+          "assignment": {
+            "outcomeId": "10000000-0000-4000-8000-000000000005"
+          },
+          "state": "working"
+        }
+      ],
+      "retiredEmployees": [
+        {
+          "sessionId": "20000000-0000-4000-8000-000000000002",
+          "assignment": {
+            "outcomeId": "10000000-0000-4000-8000-000000000005"
+          },
+          "state": "expired"
+        }
+      ],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "Goal",
+          "createdAt": 1,
+          "state": "open"
+        }
+      ]
+    },
+    {
+      "name": "finisher alone",
+      "expected": true,
+      "employee": {
+        "assignment": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "finishesOutcome": true
+        }
+      },
+      "employees": [],
+      "retiredEmployees": [],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "Goal",
+          "createdAt": 1,
+          "state": "open"
+        }
+      ]
+    },
+    {
+      "name": "finisher live sibling",
+      "expected": false,
+      "employee": {
+        "assignment": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "finishesOutcome": true
+        }
+      },
+      "employees": [
+        {
+          "sessionId": "20000000-0000-4000-8000-000000000002",
+          "assignment": {
+            "outcomeId": "10000000-0000-4000-8000-000000000005"
+          },
+          "state": "working"
+        }
+      ],
+      "retiredEmployees": [],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "Goal",
+          "createdAt": 1,
+          "state": "open"
+        }
+      ]
+    },
+    {
+      "name": "finisher expired failure",
+      "expected": true,
+      "employee": {
+        "assignment": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "finishesOutcome": true
+        }
+      },
+      "employees": [
+        {
+          "sessionId": "20000000-0000-4000-8000-000000000002",
+          "assignment": {
+            "outcomeId": "10000000-0000-4000-8000-000000000005"
+          },
+          "state": "expired",
+          "expiry": {
+            "cause": "failed",
+            "resumable": true
+          }
+        }
+      ],
+      "retiredEmployees": [],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "Goal",
+          "createdAt": 1,
+          "state": "open"
+        }
+      ]
+    },
+    {
+      "name": "finisher cancelled sibling",
+      "expected": true,
+      "employee": {
+        "assignment": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "finishesOutcome": true
+        }
+      },
+      "employees": [
+        {
+          "sessionId": "20000000-0000-4000-8000-000000000002",
+          "assignment": {
+            "outcomeId": "10000000-0000-4000-8000-000000000005"
+          },
+          "state": "working",
+          "cancelled": true
+        }
+      ],
+      "retiredEmployees": [],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "Goal",
+          "createdAt": 1,
+          "state": "open"
+        }
+      ]
+    },
+    {
+      "name": "finisher unrelated sibling",
+      "expected": true,
+      "employee": {
+        "assignment": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "finishesOutcome": true
+        }
+      },
+      "employees": [
+        {
+          "sessionId": "20000000-0000-4000-8000-000000000002",
+          "assignment": {
+            "outcomeId": "10000000-0000-4000-8000-000000000006"
+          },
+          "state": "working"
+        }
+      ],
+      "retiredEmployees": [],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "Goal",
+          "createdAt": 1,
+          "state": "open"
+        }
+      ]
+    },
+    {
+      "name": "finisher pending handoff",
+      "expected": false,
+      "employee": {
+        "assignment": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "finishesOutcome": true
+        }
+      },
+      "employees": [],
+      "retiredEmployees": [],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "Goal",
+          "createdAt": 1,
+          "state": "open",
+          "handoffs": [
+            {
+              "id": "10000000-0000-4000-8000-000000000006",
+              "assignment": "20000000-0000-4000-8000-000000000002",
+              "createdAt": 1,
+              "resolution": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "finisher resolved handoff",
+      "expected": true,
+      "employee": {
+        "assignment": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "finishesOutcome": true
+        }
+      },
+      "employees": [],
+      "retiredEmployees": [],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "Goal",
+          "createdAt": 1,
+          "state": "open",
+          "handoffs": [
+            {
+              "id": "10000000-0000-4000-8000-000000000006",
+              "assignment": "20000000-0000-4000-8000-000000000002",
+              "createdAt": 1,
+              "resolution": {
+                "decision": {
+                  "type": "dismiss"
+                },
+                "at": 1
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

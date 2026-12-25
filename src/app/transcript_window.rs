@@ -138,6 +138,59 @@ pub(super) fn materialize_session(
     view
 }
 
+/// Prepare an ordered recovery window without mutating the live session.
+/// The caller swaps it in only after checking the current recovery barrier.
+pub(super) fn prepare_recovery_window(
+    session: &AgentSession,
+    window: &TranscriptWindow,
+) -> Option<(AgentSession, TranscriptViewState)> {
+    let header = window.session_header.as_deref()?;
+    if window.session_id != session.id
+        || header.id != session.id
+        || header.history_generation != session.history_generation
+        || window.event_cursor.is_some()
+        || header.runtime_event_cursor.is_some()
+        || !window.converted
+        || window.legacy_read
+        || window.unchanged
+        || window.invalid_cursor
+        || window.has_more_after
+        || window.entry_count < 0
+        || window.message_base > window.message_count
+        || window.entries.last().map(|entry| entry.seq)
+            != window.entry_count.checked_sub(1).filter(|seq| *seq >= 0)
+    {
+        return None;
+    }
+    let mut ids = HashSet::new();
+    let mut next_message = window.message_base;
+    for (index, entry) in window.entries.iter().enumerate() {
+        if entry.seq < 0
+            || entry.seq >= window.entry_count
+            || entry.after_message > window.message_count
+            || entry.after_message != next_message
+            || (matches!(&entry.data, TranscriptEntryData::Message { .. })
+                && entry.after_message == window.message_count)
+            || !ids.insert(entry.entry_id())
+            || (index > 0 && window.entries[index - 1].seq.checked_add(1) != Some(entry.seq))
+        {
+            return None;
+        }
+        if matches!(&entry.data, TranscriptEntryData::Message { .. }) {
+            next_message = next_message.checked_add(1)?;
+        }
+    }
+    if next_message != window.message_count {
+        return None;
+    }
+    let mut prepared = session.clone();
+    super::runtime::merge_session_catalog_row(&mut prepared, header.clone(), false);
+    prepared.turns.clear();
+    let view = materialize_session(&mut prepared, window);
+    waku_protocol::streaming::merge_task_view_snapshot(session, &mut prepared, false);
+    Some((prepared, view))
+}
+
 /// Merge a `Before`/`After` page into the materialized slice. Pages carry
 /// absolute anchors; the merge rebases once and tolerates up to one
 /// overlapping cursor entry.
@@ -1670,6 +1723,65 @@ mod tests {
 
     fn session() -> AgentSession {
         AgentSession::new(Uuid::new_v4(), ProviderKind::Codex)
+    }
+
+    #[test]
+    fn recovery_window_preserves_local_prompt_and_rejects_foreign_history() {
+        let mut current = session();
+        current.begin_turn("unsent local prompt");
+        let original = current.clone();
+        let mut recovered = window(
+            current.id,
+            vec![message_entry(0, "stored", 0)],
+            0,
+            false,
+            false,
+        );
+        recovered.entry_count = 1;
+        recovered.message_count = 1;
+        recovered.session_header = Some(Box::new(current.list_projection()));
+        recovered
+            .session_header
+            .as_mut()
+            .unwrap()
+            .history_generation += 1;
+        assert!(prepare_recovery_window(&current, &recovered).is_none());
+        assert_eq!(
+            serde_json::to_value(&current).unwrap(),
+            serde_json::to_value(&original).unwrap()
+        );
+        recovered
+            .session_header
+            .as_mut()
+            .unwrap()
+            .history_generation = current.history_generation;
+        recovered.entries[0].after_message = recovered.message_count;
+        assert!(prepare_recovery_window(&current, &recovered).is_none());
+        assert_eq!(
+            serde_json::to_value(&current).unwrap(),
+            serde_json::to_value(&original).unwrap()
+        );
+        recovered.entries[0].after_message = 0;
+        recovered.message_base = 1;
+        assert!(prepare_recovery_window(&current, &recovered).is_none());
+        assert_eq!(
+            serde_json::to_value(&current).unwrap(),
+            serde_json::to_value(&original).unwrap()
+        );
+        recovered.message_base = 0;
+        let (current, _) = prepare_recovery_window(&current, &recovered).unwrap();
+        assert!(
+            current
+                .messages
+                .iter()
+                .any(|message| message.content == "stored")
+        );
+        assert!(
+            current
+                .messages
+                .iter()
+                .any(|message| message.content == "unsent local prompt")
+        );
     }
 
     #[test]

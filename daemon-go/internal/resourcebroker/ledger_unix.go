@@ -67,19 +67,11 @@ func openLedger(root string) (_ *lockedLedger, err error) {
 	} else if ledger.fields, err = object(data, ledgerSchema, false); err != nil {
 		return nil, fmt.Errorf("invalid broker ledger (left intact): %w", err)
 	}
-	data, err = os.ReadFile(filepath.Join(root, "policy.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		ledger.policy = resourcePolicy{ResidentDevices: 1, NativeBuilds: 1, DesktopInput: 1}
-	} else if err != nil {
+	ledger.policy, err = readPolicy(root)
+	if err != nil {
 		return nil, err
-	} else {
-		if _, err = object(data, policySchema, true); err != nil {
-			return nil, fmt.Errorf("invalid broker policy (left intact): %w", err)
-		}
-		if err = json.Unmarshal(data, &ledger.policy); err != nil {
-			return nil, err
-		}
 	}
+
 	return ledger, nil
 }
 

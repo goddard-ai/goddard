@@ -18,6 +18,30 @@ type CommandConnection interface {
 }
 type ControllerRedial func(context.Context) (CommandConnection, Hello, error)
 
+func isSteerAction(action json.RawMessage) bool {
+	var kind struct {
+		Op string `json:"op"`
+	}
+	return json.Unmarshal(action, &kind) == nil && kind.Op == "steer"
+}
+
+// executeOnce treats every error or malformed reply after send as uncertain,
+// without invoking a redial or issuing a second action. A host can report a
+// persistence error after it has already routed the action to the provider.
+func executeOnce(ctx context.Context, connection CommandConnection, envelope ActionEnvelope) (CommandReceipt, error) {
+	if err := ctx.Err(); err != nil {
+		return CommandReceipt{}, err
+	}
+	receipt, err := connection.Execute(ctx, cloneActionEnvelope(envelope))
+	if err == nil {
+		receipt, err = verifyRecoveryReceipt(receipt, envelope.CommandID)
+		if err == nil {
+			return receipt, nil
+		}
+	}
+	return CommandReceipt{}, &CommandOutcomeUnknown{CommandID: envelope.CommandID, Cause: err}
+}
+
 // CommandOutcomeUnknown means the action may have reached the host, and no
 // authoritative receipt was obtained. The caller must retain its command ID
 // and exact action and reconcile before accepting a second decision.
@@ -38,6 +62,9 @@ func (e *CommandOutcomeUnknown) Unwrap() error { return e.Cause }
 // an identity unique to this exact action and retain it through recovery.
 func ExecuteWithRecovery(ctx context.Context, initial CommandConnection, redial ControllerRedial, envelope ActionEnvelope) (CommandReceipt, error) {
 	var empty CommandReceipt
+	if isSteerAction(envelope.Action) {
+		return empty, errors.New("steer requires single-attempt execution")
+	}
 	if initial == nil || redial == nil {
 		return empty, errors.New("runtime command recovery is not initialized")
 	}

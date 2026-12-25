@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"slices"
 	"sync"
@@ -19,6 +20,7 @@ import (
 
 const MaxFrameBytes = 8 * 1024 * 1024
 const ProtocolVersion = 1
+const AgentSteerFenceCapability = "agent-steer-fence-v1"
 
 type ClientHello struct {
 	ProtocolMin  uint32   `json:"protocolMin"`
@@ -29,6 +31,14 @@ type ClientHello struct {
 
 func CurrentHello() ClientHello {
 	return ClientHello{ProtocolMin: ProtocolVersion, ProtocolMax: ProtocolVersion, Capabilities: []string{}}
+}
+
+// AgentSteerGuardedHello opts into the host's controller-fence contract.
+// It does not by itself authorize enabling steering on older host binaries.
+func AgentSteerGuardedHello() ClientHello {
+	hello := CurrentHello()
+	hello.Capabilities = append(hello.Capabilities, AgentSteerFenceCapability)
+	return hello
 }
 
 type Hello struct {
@@ -67,10 +77,11 @@ func (e *HostError) Error() string { return "runtime host rejected request: " + 
 // Client serializes requests on one authenticated stream. Any framing or I/O
 // failure closes it because a partially read response cannot be resynchronized.
 type Client struct {
-	mu     sync.Mutex
-	conn   *net.UnixConn
-	closed bool
-	owner  *SharedController
+	mu           sync.Mutex
+	conn         *net.UnixConn
+	closed       bool
+	owner        *SharedController
+	capabilities []string
 }
 
 func writeFrame(w io.Writer, value any) error {
@@ -190,6 +201,7 @@ func dialPrivileged(ctx context.Context, root, credential string, epoch uint64, 
 			return fail(errors.New("required runtime capability unavailable"))
 		}
 	}
+	client.capabilities = append([]string(nil), value.Hello.Capabilities...)
 	return client, value.Hello, nil
 }
 
@@ -215,6 +227,17 @@ func validHello(response json.RawMessage) bool {
 	return recovery.State == "fresh" || recovery.State == "clean" || (recovery.State == "interrupted" && recovery.Sessions != nil)
 }
 
+// SupportsCapability reports a capability advertised by this authenticated
+// host instance. Task streams share the owning controller's initial hello.
+func (c *Client) SupportsCapability(capability string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.owner != nil {
+		return slices.Contains(c.owner.hostCapabilities, capability)
+	}
+	return slices.Contains(c.capabilities, capability)
+}
+
 func (c *Client) call(ctx context.Context, request any, expected string) (json.RawMessage, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -238,6 +261,9 @@ func (c *Client) call(ctx context.Context, request any, expected string) (json.R
 			c.closed = true
 		}
 		return raw, err
+	}
+	if expected == "pendingRequestSet" && !slices.Contains(c.capabilities, "pending-request-set-v1") {
+		return nil, errors.New("runtime pending request snapshots are unavailable")
 	}
 	deadline := time.Now().Add(35 * time.Second)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
@@ -329,6 +355,46 @@ func (c *Client) AcquireControl(ctx context.Context, hello ClientHello) (Control
 		return ControlGrant{}, errors.New("invalid runtime control grant")
 	}
 	return value.Grant, nil
+}
+
+// SetCompatibilityFence controls the host's live-controller fence. The
+// caller must negotiate the capability when acquiring control and retain the
+// fence until all guarded work is reconciled. Older host binaries may ignore
+// its journal field, so this operation alone does not establish rollback safety.
+func (c *Client) SetCompatibilityFence(ctx context.Context, epoch uint64, armed bool, owner string, revision uint64) error {
+	if c == nil || epoch == 0 || !c.SupportsCapability(AgentSteerFenceCapability) {
+		return errors.New("runtime compatibility fence is unavailable")
+	}
+	id, err := wireuuid.Normalize(owner)
+	if err != nil || id != owner || id == "00000000-0000-0000-0000-000000000000" {
+		return errors.New("invalid runtime compatibility fence owner")
+	}
+	_, err = c.call(ctx, map[string]any{"op": "setCompatibilityFence", "epoch": epoch, "armed": armed, "owner": owner, "revision": revision}, "ok")
+	return err
+}
+
+// AdvanceCompatibilityFence reserves one host revision. A lost response is
+// uncertain; callers must not retry it or commit the guarded intent.
+func (c *Client) AdvanceCompatibilityFence(ctx context.Context, epoch uint64, owner string, expected uint64) (uint64, error) {
+	if c == nil || epoch == 0 || expected == math.MaxUint64 || !c.SupportsCapability(AgentSteerFenceCapability) {
+		return 0, errors.New("runtime compatibility fence is unavailable")
+	}
+	id, err := wireuuid.Normalize(owner)
+	if err != nil || id != owner || id == "00000000-0000-0000-0000-000000000000" {
+		return 0, errors.New("invalid runtime compatibility fence owner")
+	}
+	raw, err := c.call(ctx, map[string]any{"op": "advanceCompatibilityFence", "epoch": epoch, "owner": owner, "expectedRevision": expected}, "compatibilityFence")
+	if err != nil {
+		return 0, err
+	}
+	var response struct {
+		Revision *uint64 `json:"revision"`
+	}
+	if json.Unmarshal(raw, &response) != nil || response.Revision == nil || *response.Revision != expected+1 {
+		_ = c.Close()
+		return 0, errors.New("invalid runtime compatibility fence revision")
+	}
+	return *response.Revision, nil
 }
 
 // Reconcile returns the host's inventory as JSON until its complete typed

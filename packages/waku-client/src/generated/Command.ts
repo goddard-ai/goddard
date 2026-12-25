@@ -59,7 +59,15 @@ export type Command = { "type": "transcribe", pcm: Array<number>, language?: str
  * range-reads expanded payloads instead. Absent (`All`) preserves
  * full delivery for older clients.
  */
-payloads: TaskViewPayloadInterest, } | { "type": "start", options: WireDriverStartOptions, } | { "type": "promptWithConfiguration", configuration: PromptConfiguration, prompt: string, turnId?: string | null, messageId?: string | null, hidden?: boolean, attachments?: Array<MessageAttachment>, presentation?: PromptPresentation | null, } | { "type": "prompt", prompt: string,
+payloads: TaskViewPayloadInterest,
+/**
+ * Exact daemon-owned question retained by a reconnecting client.
+ */
+pendingAgentAsk?: string | null,
+/**
+ * Exact daemon-owned rename permission retained by a reconnecting client.
+ */
+pendingAgentRename?: string | null, } | { "type": "start", options: WireDriverStartOptions, } | { "type": "promptWithConfiguration", configuration: PromptConfiguration, prompt: string, turnId?: string | null, messageId?: string | null, hidden?: boolean, attachments?: Array<MessageAttachment>, presentation?: PromptPresentation | null, } | { "type": "prompt", prompt: string,
 /**
  * Permission mode required by this turn, including hidden Resume
  * prompts. A stale runtime must be rejected before accepting input.

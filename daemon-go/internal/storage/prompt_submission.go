@@ -22,6 +22,7 @@ type SubmittedPrompt struct {
 	ReportTrigger, ReferenceContext json.RawMessage
 	Attachments                     []json.RawMessage
 	Presentation                    *PromptPresentation
+	agentQueue                      bool // internal drain of the oldest daemon-owned agent entry
 }
 
 type PromptPresentation struct {
@@ -116,6 +117,11 @@ func projectPromptSubmission(columns SessionColumns, session map[string]json.Raw
 	active := ""
 	if len(turns) > 0 && jsonString(turns[len(turns)-1]["status"]) == "running" {
 		active = jsonString(turns[len(turns)-1]["id"])
+	}
+	if p.agentQueue {
+		if err := validateAgentQueueSubmission(p, queue, turns, active); err != nil {
+			return columns, nil, err
+		}
 	}
 	foundDurable := false
 	remaining := make([]map[string]json.RawMessage, 0, len(queue))

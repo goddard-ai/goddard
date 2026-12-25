@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -34,6 +35,51 @@ use crate::adapter::{
 };
 use crate::contract::*;
 use crate::journal::{Frame, Journal, JournalError, JournalFault, JournalRecord, mint_credential};
+
+// Count the encoded bytes without allocating a copy of a provider payload.
+// Serialization stops as soon as the remaining response budget is exceeded.
+struct BoundedByteCounter {
+    bytes: usize,
+    limit: usize,
+}
+
+impl Write for BoundedByteCounter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > self.limit - self.bytes {
+            return Err(io::Error::other("pending request set exceeds byte budget"));
+        }
+        self.bytes += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub(crate) fn bounded_serialized_size<T: Serialize>(
+    value: &T,
+    limit: usize,
+) -> Result<usize, HostError> {
+    let mut counter = BoundedByteCounter { bytes: 0, limit };
+    serde_json::to_writer(&mut counter, value).map_err(|error| {
+        if error.is_io() {
+            HostError::Capacity("pending request set is too large".into())
+        } else {
+            HostError::Malformed("pending request encoding".into())
+        }
+    })?;
+    Ok(counter.bytes)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingRequestSnapshotRef<'a> {
+    request_id: &'a str,
+    answer: &'a AnswerDisposition,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opened: Option<&'a EventEnvelope>,
+}
 
 /// Wall time in epoch milliseconds. Tests substitute `ManualClock` so
 /// expiry and rollback behavior is deterministic.
@@ -339,6 +385,10 @@ pub struct RuntimeHost {
     windows: HashMap<Uuid, u64>,
     /// The window issued for the live epoch, re-emitted on compaction.
     current_window: Option<(u64, Uuid, u64)>,
+    compatibility_fence: bool,
+    compatibility_owner: Option<Uuid>,
+    compatibility_revision: Option<u64>,
+    compatible_controller: bool,
     sessions: BTreeMap<Uuid, Session>,
     commands: BTreeMap<Uuid, CommandState>,
     /// Tombstoned command ids: retained only to keep rejecting.
@@ -411,6 +461,10 @@ impl RuntimeHost {
             next_epoch: 1,
             windows: HashMap::new(),
             current_window: None,
+            compatibility_fence: false,
+            compatibility_owner: None,
+            compatibility_revision: None,
+            compatible_controller: false,
             sessions: BTreeMap::new(),
             commands: BTreeMap::new(),
             expired: HashSet::new(),
@@ -596,7 +650,15 @@ impl RuntimeHost {
                 client.protocol_min, client.protocol_max
             )));
         }
-        let mut capabilities = vec!["emergency-stop".into(), "reconfigure".into()];
+        let mut capabilities = vec![
+            "emergency-stop".into(),
+            "reconfigure".into(),
+            "pending-request-set-v1".into(),
+            "pending-request-working-turns-v1".into(),
+            "service-ingress-inspect-v1".into(),
+            "service-ingress-grant-v1".into(),
+            AGENT_STEER_FENCE_CAPABILITY.into(),
+        ];
         if cfg!(unix) {
             capabilities.push("private-ipc-v1".into());
         }
@@ -632,6 +694,15 @@ impl RuntimeHost {
         client: &ClientHello,
     ) -> Result<ControlGrant, HostError> {
         self.hello(credential, client)?;
+        let compatible = client
+            .capabilities
+            .iter()
+            .any(|cap| cap == AGENT_STEER_FENCE_CAPABILITY);
+        if self.compatibility_fence && !compatible {
+            return Err(HostError::Incompatible(
+                "controller cannot reconcile guarded agent steering".into(),
+            ));
+        }
         self.pump();
         if self.drained {
             return Err(HostError::Drained);
@@ -649,13 +720,121 @@ impl RuntimeHost {
             epoch,
             retry_window_id: window,
             expires_at_ms: expires,
+            compatibility_fence: None,
+            compatibility_owner: None,
+            compatibility_revision: None,
         })
         .map_err(|_| HostError::PersistenceUnavailable)?;
         self.epoch = epoch;
+        self.compatible_controller = compatible;
         self.next_epoch += 1;
         self.windows.insert(window, expires);
         self.current_window = Some((epoch, window, expires));
         Ok(grant)
+    }
+
+    /// Only a controller that explicitly requested the compatibility
+    /// contract may change the durable fence. Its owner must arm before
+    /// committing guarded work and release only after reconciling it all.
+    pub fn set_compatibility_fence(
+        &mut self,
+        credential: &str,
+        epoch: u64,
+        armed: bool,
+        owner: Uuid,
+        revision: u64,
+    ) -> Result<(), HostError> {
+        self.check_controller(credential)?;
+        self.check_epoch(epoch)?;
+        if !self.compatible_controller {
+            return Err(HostError::Incompatible(
+                "controller did not negotiate the compatibility fence".into(),
+            ));
+        }
+        if owner.is_nil() {
+            return Err(HostError::Malformed(
+                "invalid compatibility fence owner".into(),
+            ));
+        }
+        if self.compatibility_fence && self.compatibility_owner != Some(owner) {
+            return Err(HostError::Incompatible(
+                "compatibility fence belongs to another owner".into(),
+            ));
+        }
+        if self.compatibility_fence && self.compatibility_revision != Some(revision) {
+            return Err(HostError::Incompatible(
+                "compatibility fence revision changed".into(),
+            ));
+        }
+        if !self.compatibility_fence && armed && revision != 0 {
+            return Err(HostError::Incompatible(
+                "new compatibility fence requires revision zero".into(),
+            ));
+        }
+        if self.compatibility_fence != armed {
+            let Some((window_epoch, window, expires)) = self.current_window else {
+                return Err(HostError::NoControl);
+            };
+            if window_epoch != epoch {
+                return Err(HostError::NoControl);
+            }
+            self.journal_record(JournalRecord::ControllerAcquired {
+                epoch,
+                retry_window_id: window,
+                expires_at_ms: expires,
+                compatibility_fence: Some(armed),
+                compatibility_owner: armed.then_some(owner),
+                compatibility_revision: armed.then_some(revision),
+            })
+            .map_err(|_| HostError::PersistenceUnavailable)?;
+            self.compatibility_fence = armed;
+            self.compatibility_owner = armed.then_some(owner);
+            self.compatibility_revision = armed.then_some(revision);
+        }
+        Ok(())
+    }
+
+    /// A caller commits the returned revision with its guarded intent. A
+    /// lost reply or failed database commit leaves the fence ahead, so a
+    /// stale database cannot release it without explicit reconciliation.
+    pub fn advance_compatibility_fence(
+        &mut self,
+        credential: &str,
+        epoch: u64,
+        owner: Uuid,
+        expected: u64,
+    ) -> Result<u64, HostError> {
+        self.check_controller(credential)?;
+        self.check_epoch(epoch)?;
+        if !self.compatible_controller
+            || !self.compatibility_fence
+            || self.compatibility_owner != Some(owner)
+            || self.compatibility_revision != Some(expected)
+        {
+            return Err(HostError::Incompatible(
+                "compatibility fence ownership or revision changed".into(),
+            ));
+        }
+        let next = expected
+            .checked_add(1)
+            .ok_or_else(|| HostError::Capacity("compatibility fence revisions exhausted".into()))?;
+        let Some((window_epoch, window, expires)) = self.current_window else {
+            return Err(HostError::NoControl);
+        };
+        if window_epoch != epoch {
+            return Err(HostError::NoControl);
+        }
+        self.journal_record(JournalRecord::ControllerAcquired {
+            epoch,
+            retry_window_id: window,
+            expires_at_ms: expires,
+            compatibility_fence: Some(true),
+            compatibility_owner: Some(owner),
+            compatibility_revision: Some(next),
+        })
+        .map_err(|_| HostError::PersistenceUnavailable)?;
+        self.compatibility_revision = Some(next);
+        Ok(next)
     }
 
     /// Inventory truth the controller must consume after detachment or
@@ -892,6 +1071,88 @@ impl RuntimeHost {
                 answer: pending.answer.clone(),
                 opened: pending.opened.clone(),
             }))
+    }
+
+    /// Capture request delivery state and the event watermark under the same
+    /// host lock. Refuse an oversized set rather than return a partial view.
+    pub fn pending_request_set(
+        &mut self,
+        credential: &str,
+        epoch: u64,
+        target: SessionRef,
+    ) -> Result<PendingRequestSet, HostError> {
+        self.check_controller(credential)?;
+        self.check_epoch(epoch)?;
+        self.pump();
+        if !self.persistence_ok {
+            return Err(HostError::PersistenceUnavailable);
+        }
+        let session = self
+            .sessions
+            .get(&target.session_id)
+            .ok_or(HostError::UnknownSession(target.session_id))?;
+        if target.generation != session.generation() {
+            return Err(HostError::GenerationMismatch {
+                presented: target.generation,
+                current: session.generation(),
+            });
+        }
+        let generation = session.current();
+        // Keep ample space for the response envelope and turn identities in
+        // the 8 MiB IPC frame. No request is silently omitted.
+        const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
+        const MAX_ENTRIES: usize = 4096;
+        let mut requests = Vec::new();
+        let mut bytes = 0usize;
+        for (id, pending) in generation.pending.iter().filter(|(_, p)| !p.consumed) {
+            if requests.len() == MAX_ENTRIES {
+                return Err(HostError::Capacity(
+                    "pending request set is too large".into(),
+                ));
+            }
+            let snapshot = PendingRequestSnapshotRef {
+                request_id: id,
+                answer: &pending.answer,
+                opened: pending.opened.as_ref(),
+            };
+            let remaining = MAX_REQUEST_BYTES
+                .checked_sub(bytes + 1)
+                .ok_or_else(|| HostError::Capacity("pending request set is too large".into()))?;
+            bytes += bounded_serialized_size(&snapshot, remaining)? + 1;
+            requests.push(PendingRequestSnapshot {
+                request_id: id.clone(),
+                answer: pending.answer.clone(),
+                opened: pending.opened.clone(),
+            });
+        }
+        requests.sort_unstable_by(|a, b| a.request_id.cmp(&b.request_id));
+        let mut open_turns: Vec<_> = generation
+            .turns
+            .iter()
+            .filter(|(_, state)| **state != TurnState::Closed)
+            .map(|(id, _)| *id)
+            .take(MAX_ENTRIES + 1)
+            .collect();
+        if open_turns.len() > MAX_ENTRIES {
+            return Err(HostError::Capacity(
+                "pending request set is too large".into(),
+            ));
+        }
+        open_turns.sort_unstable();
+        let working_turns = open_turns
+            .iter()
+            .copied()
+            .filter(|id| generation.turns.get(id) == Some(&TurnState::Open))
+            .collect();
+        Ok(PendingRequestSet {
+            runtime_instance: self.instance,
+            session: target,
+            status: session.status,
+            high_water: generation.high_water(),
+            open_turns,
+            working_turns: Some(working_turns),
+            requests,
+        })
     }
 
     /// The controller's durable applied cursor. Advances only when the
@@ -1191,7 +1452,10 @@ impl RuntimeHost {
             let session = self.sessions.get(&target.session_id).unwrap();
             let g = session.generation_at(target.generation).unwrap();
             if let Some(existing) = g.ingress.get(&request.request_id) {
-                if existing.class == request.class && existing.subject == request.subject {
+                if existing.grant_id == grant.grant_id
+                    && existing.class == request.class
+                    && existing.subject == request.subject
+                {
                     return Ok(existing.clone());
                 }
                 return Err(HostError::PayloadMismatch);
@@ -1201,6 +1465,17 @@ impl RuntimeHost {
                     "ingress record budget exhausted for this generation".into(),
                 ));
             }
+        }
+        // Service results and journal records carry only the request ID.
+        // Never admit the same ID in another session or generation, where
+        // those operations could otherwise update the wrong request.
+        if self.sessions.values().any(|session| {
+            session
+                .gens
+                .iter()
+                .any(|generation| generation.ingress.contains_key(&request.request_id))
+        }) {
+            return Err(HostError::PayloadMismatch);
         }
         // A request landing on a fenced or ended generation is evidence,
         // not execution — recorded as refused. One already past its
@@ -1257,6 +1532,50 @@ impl RuntimeHost {
             Some(record) if record.grant_id == grant.grant_id => Ok(record.clone()),
             _ => Err(HostError::Unauthorized),
         }
+    }
+
+    /// Inspect a specific service request without forwarding or resolving it.
+    /// The caller must verify this record against its own durable evidence.
+    pub fn service_ingress_inspect(
+        &mut self,
+        credential: &str,
+        epoch: u64,
+        target: SessionRef,
+        request_id: Uuid,
+    ) -> Result<Option<(IngressRecord, Option<u64>, bool)>, HostError> {
+        self.check_controller(credential)?;
+        self.check_epoch(epoch)?;
+        self.pump();
+        if !self.persistence_ok {
+            return Err(HostError::PersistenceUnavailable);
+        }
+        let mut matches = self.sessions.values().flat_map(|session| {
+            session
+                .gens
+                .iter()
+                .filter_map(|generation| generation.ingress.get(&request_id))
+        });
+        let Some(record) = matches.next() else {
+            return Ok(None);
+        };
+        if matches.next().is_some() {
+            return Err(HostError::Malformed("ambiguous ingress request".into()));
+        }
+        if record.session != target {
+            return Ok(None);
+        }
+        let session = &self.sessions[&target.session_id];
+        let generation = session.generation_at(target.generation).unwrap();
+        let expires_at = generation
+            .grants
+            .get(&record.grant_id)
+            .map(|grant| grant.expires_at_ms);
+        let authorized = session.status == SessionStatus::Live
+            && session.generation() == target.generation
+            && generation.fence.is_none()
+            && !generation.ended
+            && expires_at.is_some_and(|expires| self.now() < expires);
+        Ok(Some((record.clone(), expires_at, authorized)))
     }
 
     /// Everything the current controller's service must answer. Pending
@@ -1324,17 +1643,19 @@ impl RuntimeHost {
         self.check_controller(credential)?;
         self.check_epoch(epoch)?;
         self.pump();
-        let (session_id, generation) = self
-            .sessions
-            .iter()
-            .find_map(|(sid, s)| {
-                s.gens.iter().find_map(|g| {
-                    g.ingress
-                        .contains_key(&request_id)
-                        .then_some((*sid, g.number))
-                })
+        let mut matches = self.sessions.iter().flat_map(|(sid, s)| {
+            s.gens.iter().filter_map(|g| {
+                g.ingress
+                    .contains_key(&request_id)
+                    .then_some((*sid, g.number))
             })
+        });
+        let (session_id, generation) = matches
+            .next()
             .ok_or(HostError::Malformed("unknown ingress request".into()))?;
+        if matches.next().is_some() {
+            return Err(HostError::Malformed("ambiguous ingress request".into()));
+        }
         {
             let s = self.sessions.get(&session_id).unwrap();
             let existing = &s.generation_at(generation).unwrap().ingress[&request_id];
@@ -1832,6 +2153,12 @@ impl RuntimeHost {
             .filter(|(_, c)| c.session == Some(target) && !c.disposition.is_terminal())
             .filter(|(_, c)| match &c.action {
                 CanonicalAction::Submit { turn_id: t, .. } => *t == turn_id,
+                // Turn completion alone cannot prove an uncertain steer was
+                // accepted. Only a previously confirmed acceptance can be
+                // settled by the turn's terminal event.
+                CanonicalAction::Steer { turn_id: t, .. } => {
+                    *t == turn_id && c.disposition == CommandDisposition::ProviderAccepted
+                }
                 CanonicalAction::CancelTurn { turn_id: t } => *t == turn_id,
                 _ => false,
             })
@@ -2046,6 +2373,20 @@ impl RuntimeHost {
             return self.reject(command_id, code, detail);
         }
         match action {
+            CanonicalAction::Steer { turn_id, .. } => {
+                let generation = self.sessions[&session_id].current();
+                if generation.hold {
+                    return self.reject(command_id, RejectCode::Held, "dispatch is held");
+                }
+                if generation.turns.get(&turn_id) != Some(&TurnState::Open) {
+                    return self.reject(
+                        command_id,
+                        RejectCode::InvalidAction,
+                        "no open turn with that id",
+                    );
+                }
+                self.dispatch(command_id, target, action);
+            }
             CanonicalAction::Submit { .. } => {
                 if self.sessions[&session_id].current().hold {
                     // Dispatch is held until the settling cancellation is
@@ -2594,6 +2935,9 @@ impl RuntimeHost {
                 epoch,
                 retry_window_id: window,
                 expires_at_ms: expires,
+                compatibility_fence: self.compatibility_fence.then_some(true),
+                compatibility_owner: self.compatibility_owner,
+                compatibility_revision: self.compatibility_revision,
             });
         }
         for session in self.sessions.values() {
@@ -2821,12 +3165,20 @@ impl RuntimeHost {
                     epoch,
                     retry_window_id,
                     expires_at_ms,
+                    compatibility_fence,
+                    compatibility_owner,
+                    compatibility_revision,
                 } => {
                     // New epochs continue forward; the old lease itself is
                     // dead until someone re-acquires control.
                     self.next_epoch = self.next_epoch.max(epoch + 1);
                     self.windows.insert(*retry_window_id, *expires_at_ms);
                     self.current_window = Some((*epoch, *retry_window_id, *expires_at_ms));
+                    if let Some(armed) = compatibility_fence {
+                        self.compatibility_fence = *armed;
+                        self.compatibility_owner = if *armed { *compatibility_owner } else { None };
+                        self.compatibility_revision = if *armed { *compatibility_revision } else { None };
+                    }
                 }
                 JournalRecord::Admitted {
                     session_id,
@@ -3088,6 +3440,31 @@ impl RuntimeHost {
                 }
                 JournalRecord::Drained => {
                     drained = true;
+                }
+            }
+        }
+        // Older hosts could admit the same request ID in multiple generations.
+        // Their journal outcomes name only the ID, so replay cannot attribute
+        // those outcomes to either owner. Preserve both as unresolved evidence.
+        let mut seen = HashSet::new();
+        let mut ambiguous = HashSet::new();
+        for session in self.sessions.values() {
+            for generation in &session.gens {
+                for id in generation.ingress.keys() {
+                    if !seen.insert(*id) {
+                        ambiguous.insert(*id);
+                    }
+                }
+            }
+        }
+        for session in self.sessions.values_mut() {
+            for generation in &mut session.gens {
+                for (id, record) in &mut generation.ingress {
+                    if ambiguous.contains(id) {
+                        record.disposition = IngressDisposition::Uncertain {
+                            detail: "ingress identity is shared by multiple sessions".into(),
+                        };
+                    }
                 }
             }
         }

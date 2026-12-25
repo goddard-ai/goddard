@@ -17,16 +17,17 @@ import (
 // fixture. It has no terminals, Boss state, or automatic prompts. A production
 // host must implement those effects and coordinate all state owners.
 type FixtureMetadataBackend struct {
-	Sessions    *storage.LiveSessions
-	Fallback    transport.RequestBackend
-	Retire      func([]string, func() error) error
-	Now         func() uint64
-	Hub         *transport.Hub
-	Projectless *storage.ProjectlessStore
-	Blobs       *storage.BlobStore
-	SaveGate    func(func(map[string]string, func([]string, func() error) error) error) error
-	SwitchGate  func(context.Context, string, string, func(func() error) error) error
-	mu          sync.Mutex
+	Sessions       *storage.LiveSessions
+	Fallback       transport.RequestBackend
+	Retire         func([]string, func() error) error
+	Now            func() uint64
+	Hub            *transport.Hub
+	Projectless    *storage.ProjectlessStore
+	Blobs          *storage.BlobStore
+	SaveGate       func(func(map[string]string, func([]string, func() error) error) error) error
+	SwitchGate     func(context.Context, string, string, func(func() error) error) error
+	RenameApproval func(context.Context, transport.Request, string, string, string) (bool, error)
+	mu             sync.Mutex
 }
 
 func (b *FixtureMetadataBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
@@ -37,6 +38,9 @@ func (b *FixtureMetadataBackend) Handle(ctx context.Context, request transport.R
 	var kind string
 	if json.Unmarshal(fields["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
+	}
+	if kind == "agentRenameSelf" {
+		return b.agentRenameSelf(ctx, request, agent)
 	}
 	if kind == "cancelQueuedPrompt" {
 		return b.cancelQueuedPrompt(ctx, request, agent)

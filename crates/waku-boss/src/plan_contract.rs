@@ -1251,6 +1251,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn plan_binding_matches_go_fixture() {
+        let fixture = Fixture::new();
+        let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+            "../../../daemon-go/testdata/boss_plan_binding.json"
+        ))
+        .unwrap();
+        for case in cases {
+            let mut state = serde_json::to_value(fixture.service.document()).unwrap();
+            state["identity"]["id"] = case["state"]["identity"]["id"].clone();
+            state["planning"] = case["state"]["planning"].clone();
+            state["outcomes"] = case["state"]["outcomes"].clone();
+            let state: BossState = serde_json::from_value(state).unwrap();
+            let employee: BossEmployee = serde_json::from_value(case["employee"].clone()).unwrap();
+            let result =
+                validate_binding_mode(&state, &employee, !case["revival"].as_bool().unwrap());
+            let actual = result
+                .err()
+                .map(|error| serde_json::to_value(error.kind).unwrap());
+            let expected = (!case["expected"].is_null()).then(|| case["expected"].clone());
+            assert_eq!(actual, expected, "{}", case["name"]);
+        }
+    }
+
     /// The revival variant drops the first-dispatch scope gates — settled
     /// outcome, closed plan, finished item — while keeping the binding's
     /// owner, link, revision, and digest verification.

@@ -43,6 +43,36 @@ func (s *LiveSessions) applyStableLivePage(ctx context.Context, host StableAckno
 		return empty, state, err
 	}
 	defer conn.Close()
+	settled, err := loadStableSettledTurns(ctx, conn, row)
+	if err != nil {
+		return empty, state, err
+	}
+	state.SettledRuntimeTurns = settled
+	products, err := loadStableRuntimeTurnProducts(ctx, conn, row)
+	if err != nil {
+		return empty, state, err
+	}
+	state.RuntimeTurnProducts = products
+	pending, err := loadStableReasoningPending(ctx, conn, row, products)
+	if err != nil {
+		return empty, state, err
+	}
+	state.ReasoningPending = pending
+	cursors, err := loadStableCodexReasoningCursors(ctx, conn, row, products)
+	if err != nil {
+		return empty, state, err
+	}
+	state.CodexReasoningCursors = cursors
+	textCursors, err := loadStableCodexTextCursors(ctx, conn, row)
+	if err != nil {
+		return empty, state, err
+	}
+	state.CodexTextCursors = textCursors
+	acpState, err := loadStableACPState(ctx, conn, row)
+	if err != nil {
+		return empty, state, err
+	}
+	state.ACPState = acpState
 	var candidate *ExistingSessionWrite
 	var nextColumns SessionColumns
 	nextState := state
@@ -60,6 +90,18 @@ func (s *LiveSessions) applyStableLivePage(ctx context.Context, host StableAckno
 		nextColumns, nextState = projectedColumns, projectedState
 		return candidate, nil
 	}, func(next *SessionWriteBaseline) {
+		if next.hasTranscriptRevision {
+			for i := range eventsOut {
+				if eventsOut[i].Kind != "historicalTranscriptSnapshot" {
+					continue
+				}
+				var payload map[string]json.RawMessage
+				if json.Unmarshal(eventsOut[i].Payload, &payload) == nil && payload != nil {
+					payload["transcriptRevision"], _ = json.Marshal(next.transcriptRevision)
+					eventsOut[i].Payload, _ = json.Marshal(payload)
+				}
+			}
+		}
 		s.mu.Lock()
 		s.sessions[row.SessionID] = candidate.Session()
 		track.baseline = next
@@ -70,10 +112,17 @@ func (s *LiveSessions) applyStableLivePage(ctx context.Context, host StableAckno
 		if notify != nil {
 			notify(eventsOut)
 		}
-	})
+	}, &nextState)
 	if err != nil || !result.Committed {
 		return result, state, err
 	}
 	result.Events = eventsOut
+	nextState.NewRuntimeTurnProducts = nil
+	nextState.HistoricalChanged = false
+	nextState.ReasoningPendingChanges = nil
+	nextState.CodexReasoningCursorChanges = nil
+	nextState.CodexTextCursorChanges = nil
+	nextState.CodexTextCursorObserved = nil
+	nextState.ACPStateChanged = false
 	return result, nextState, nil
 }

@@ -50,9 +50,20 @@ func TestUserStopFinalizesTurnAndIgnoresLateSettlement(t *testing.T) {
 
 func TestManagedStopPersistsAfterUnknownCancelAndStillCancelsOnWriteFailure(t *testing.T) {
 	for _, tc := range []struct {
-		name                           string
-		failHost, failWrite, failFence bool
-	}{{"lost cancel response", true, false, false}, {"stop persistence fails", false, true, false}, {"resource fence persistence fails", false, true, true}} {
+		name                                string
+		failHost, failWrite, failFence      bool
+		receipt                             string
+		routeEpoch                          uint64
+		missingFence, wantError, wantActive bool
+	}{
+		{name: "accepted", receipt: `{"state":"providerAccepted"}`, routeEpoch: 7, wantActive: true},
+		{name: "lost cancel response", failHost: true, routeEpoch: 7, wantError: true},
+		{name: "uncertain receipt", receipt: `{"state":"uncertain","stage":"acceptanceUnknown","detail":"lost"}`, routeEpoch: 7},
+		{name: "stale epoch", receipt: `{"state":"providerAccepted"}`, routeEpoch: 8},
+		{name: "missing fence", receipt: `{"state":"providerAccepted"}`, routeEpoch: 7, missingFence: true},
+		{name: "stop persistence fails", failWrite: true, routeEpoch: 7, wantError: true, wantActive: true},
+		{name: "resource fence persistence fails", failWrite: true, failFence: true, routeEpoch: 7, wantError: true, wantActive: true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
@@ -89,6 +100,13 @@ func TestManagedStopPersistsAfterUnknownCancelAndStillCancelsOnWriteFailure(t *t
 			if err = SaveStableLink(ctx, conn, row); err != nil {
 				t.Fatal(err)
 			}
+			const daemonRuntime = "00000000-0000-4000-8000-000000000010"
+			if err = writeStableDaemonRoute(ctx, conn, row, daemonRuntime, tc.routeEpoch, false); err != nil {
+				t.Fatal(err)
+			}
+			if err = writeStableDaemonRoute(ctx, conn, row, daemonRuntime, tc.routeEpoch, true); err != nil {
+				t.Fatal(err)
+			}
 			if err = WatchStableResourceLifecycle(ctx, conn, row); err != nil {
 				t.Fatal(err)
 			}
@@ -104,7 +122,7 @@ func TestManagedStopPersistsAfterUnknownCancelAndStillCancelsOnWriteFailure(t *t
 				t.Fatal(err)
 			}
 			attachment := &StableAttachment{live: live, row: row, gate: stableDispatchGate{active: "00000000-0000-4000-8000-000000000007"}}
-			owner := &cancellationCommander{attachment: attachment, receipt: `{"state":"providerAccepted"}`}
+			owner := &cancellationCommander{attachment: attachment, receipt: tc.receipt}
 			if tc.failHost {
 				owner.failure = errors.New("lost response")
 			}
@@ -120,6 +138,11 @@ func TestManagedStopPersistsAfterUnknownCancelAndStillCancelsOnWriteFailure(t *t
 				return nil
 			}); err != nil {
 				t.Fatal(err)
+			}
+			if tc.missingFence {
+				if _, err = conn.ExecContext(ctx, `DROP TRIGGER go_route_fence_messages_insert`); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if tc.failFence {
 				if _, err = conn.ExecContext(ctx, stableResourceStopSchema); err != nil {
@@ -139,8 +162,12 @@ func TestManagedStopPersistsAfterUnknownCancelAndStillCancelsOnWriteFailure(t *t
 			if !notified || (notificationErr != nil) != tc.failWrite {
 				t.Fatalf("wrong notification: called=%v err=%v", notified, notificationErr)
 			}
-			if err == nil || owner.calls != 1 {
-				t.Fatalf("stop did not report failure after cancel: calls=%d err=%v", owner.calls, err)
+			if (err != nil) != tc.wantError || owner.calls != 1 {
+				t.Fatalf("stop result: calls=%d err=%v", owner.calls, err)
+			}
+			route, routeErr := LoadActiveDaemonRoute(ctx, conn, cols.ID)
+			if routeErr != nil || (route == daemonRuntime) != tc.wantActive {
+				t.Fatalf("stop route: %q %v", route, routeErr)
 			}
 			got, err := live.Get(cols.ID)
 			if err != nil {

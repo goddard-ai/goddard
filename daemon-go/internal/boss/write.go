@@ -15,6 +15,8 @@ import (
 	"reflect"
 	"sort"
 	"strconv"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 )
 
 // ErrRevisionConflict indicates that another owner changed the Boss store.
@@ -330,9 +332,23 @@ func saveSnapshot(ctx context.Context, db *sql.DB, expected *int64, raw json.Raw
 			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
 		}
 	}()
+	revision, err := saveSnapshotUnderTransaction(ctx, conn, expected, next, session, false)
+	if err != nil {
+		return 0, err
+	}
+	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return 0, err
+	}
+	committed = true
+	return revision, nil
+}
+
+// saveSnapshotUnderTransaction never commits or rolls back. The caller owns an
+// immediate transaction and must roll it back after any error.
+func saveSnapshotUnderTransaction(ctx context.Context, conn *sql.Conn, expected *int64, next *encodedSnapshot, session SessionWrite, certifyWrites bool) (int64, error) {
 	var revision, version int64
 	var coordinator string
-	err = conn.QueryRowContext(ctx, "SELECT schema_version,revision,data FROM boss_coordinator WHERE id=1").Scan(&version, &revision, &coordinator)
+	err := conn.QueryRowContext(ctx, "SELECT schema_version,revision,data FROM boss_coordinator WHERE id=1").Scan(&version, &revision, &coordinator)
 	exists := err == nil
 	if err != nil && err != sql.ErrNoRows {
 		return 0, err
@@ -436,10 +452,6 @@ func saveSnapshot(ctx context.Context, db *sql.DB, expected *int64, raw json.Raw
 		}
 	}
 	if !changed {
-		if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
-			return 0, err
-		}
-		committed = true
 		return revision, nil
 	}
 	if exists && revision == math.MaxInt64 {
@@ -449,30 +461,39 @@ func saveSnapshot(ctx context.Context, db *sql.DB, expected *int64, raw json.Raw
 	if !exists {
 		newRevision = 1
 	}
+	// The experimental admission path certifies the expected global route
+	// invalidation along with each Boss write. Errors require a rollback.
+	write := func(query string, args ...any) error {
+		if certifyWrites {
+			return storage.CertifyBossSnapshotWrite(ctx, conn, query, args...)
+		}
+		_, err := conn.ExecContext(ctx, query, args...)
+		return err
+	}
 	for digest, data := range next.payloads {
 		if _, ok := old.payloads[digest]; !ok {
-			if _, err = conn.ExecContext(ctx, "INSERT OR IGNORE INTO boss_payloads(digest,data) VALUES(?,?)", digest, data); err != nil {
+			if err = write("INSERT OR IGNORE INTO boss_payloads(digest,data) VALUES(?,?)", digest, data); err != nil {
 				return 0, err
 			}
 		}
 	}
 	for k, r := range next.rows {
 		if prev, ok := old.rows[k]; !ok || !sameRecord(prev, r) {
-			if _, err = conn.ExecContext(ctx, "INSERT INTO boss_records(collection,parent_id,id,position,lifecycle,data) VALUES(?,?,?,?,?,?) ON CONFLICT(collection,parent_id,id) DO UPDATE SET position=excluded.position,lifecycle=excluded.lifecycle,data=excluded.data", k.collection, k.parent, k.id, r.position, r.lifecycle, r.data); err != nil {
+			if err = write("INSERT INTO boss_records(collection,parent_id,id,position,lifecycle,data) VALUES(?,?,?,?,?,?) ON CONFLICT(collection,parent_id,id) DO UPDATE SET position=excluded.position,lifecycle=excluded.lifecycle,data=excluded.data", k.collection, k.parent, k.id, r.position, r.lifecycle, r.data); err != nil {
 				return 0, err
 			}
 		}
 	}
 	for k := range old.rows {
 		if _, ok := next.rows[k]; !ok {
-			if _, err = conn.ExecContext(ctx, "DELETE FROM boss_records WHERE collection=? AND parent_id=? AND id=?", k.collection, k.parent, k.id); err != nil {
+			if err = write("DELETE FROM boss_records WHERE collection=? AND parent_id=? AND id=?", k.collection, k.parent, k.id); err != nil {
 				return 0, err
 			}
 		}
 	}
 	for digest := range old.payloads {
 		if _, ok := next.payloads[digest]; exists && !ok {
-			if _, err = conn.ExecContext(ctx, "DELETE FROM boss_payloads WHERE digest=?", digest); err != nil {
+			if err = write("DELETE FROM boss_payloads WHERE digest=?", digest); err != nil {
 				return 0, err
 			}
 		}
@@ -480,12 +501,8 @@ func saveSnapshot(ctx context.Context, db *sql.DB, expected *int64, raw json.Raw
 	if exists && sameJSON(old.coordinator, next.coordinator) {
 		next.coordinator = old.coordinator
 	}
-	if _, err = conn.ExecContext(ctx, "INSERT INTO boss_coordinator(id,schema_version,revision,data) VALUES(1,1,?,?) ON CONFLICT(id) DO UPDATE SET schema_version=1,revision=excluded.revision,data=excluded.data", newRevision, next.coordinator); err != nil {
+	if err = write("INSERT INTO boss_coordinator(id,schema_version,revision,data) VALUES(1,1,?,?) ON CONFLICT(id) DO UPDATE SET schema_version=1,revision=excluded.revision,data=excluded.data", newRevision, next.coordinator); err != nil {
 		return 0, err
 	}
-	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return 0, err
-	}
-	committed = true
 	return newRevision, nil
 }

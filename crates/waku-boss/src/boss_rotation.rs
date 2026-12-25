@@ -598,6 +598,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rotation_journal_fixture_matches_go_daemon_records() {
+        let data = include_str!("../../../daemon-go/testdata/boss_rotation.json");
+        let journal: RotationJournal = serde_json::from_str(data).unwrap();
+        assert_eq!(journal.generation, 5);
+        assert_eq!(journal.rotations.len(), 1);
+        assert_eq!(journal.signals.len(), 2);
+        assert!(journal.incident.is_some());
+    }
+
+    #[test]
     fn trigger_requires_threshold_crossing_only() {
         let config = BossRotationConfig::default();
         assert!(!config.should_rotate(74, Some(100)));

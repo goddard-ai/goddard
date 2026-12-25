@@ -1,0 +1,1698 @@
+[
+  {
+    "name": "approved",
+    "state": {
+      "identity": {
+        "id": "10000000-0000-4000-8000-000000000001"
+      },
+      "planning": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "sessionId": "10000000-0000-4000-8000-000000000006",
+          "planFile": "plans/a.md",
+          "idea": "plan",
+          "finalizedAt": 1,
+          "outcome": "approved",
+          "items": [
+            {
+              "id": "10000000-0000-4000-8000-000000000003",
+              "title": "work",
+              "state": "toDo"
+            }
+          ],
+          "approvedRevisions": [
+            {
+              "id": "10000000-0000-4000-8000-000000000004",
+              "review": {
+                "ownerId": "10000000-0000-4000-8000-000000000001",
+                "planId": "10000000-0000-4000-8000-000000000002",
+                "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+              },
+              "approvedAt": 1,
+              "actor": "user",
+              "content": "Approved work\nβ\n"
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "goal",
+          "createdAt": 1,
+          "state": "open",
+          "planId": "10000000-0000-4000-8000-000000000002"
+        }
+      ]
+    },
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "planId": "10000000-0000-4000-8000-000000000002",
+      "itemId": "10000000-0000-4000-8000-000000000003",
+      "assignment": {
+        "outcomeId": "10000000-0000-4000-8000-000000000005"
+      },
+      "assignmentKind": "implementation",
+      "planBinding": {
+        "ownerId": "10000000-0000-4000-8000-000000000001",
+        "planId": "10000000-0000-4000-8000-000000000002",
+        "revisionId": "10000000-0000-4000-8000-000000000004",
+        "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+      }
+    },
+    "revival": false,
+    "expected": null
+  },
+  {
+    "name": "outcome closed",
+    "state": {
+      "identity": {
+        "id": "10000000-0000-4000-8000-000000000001"
+      },
+      "planning": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "sessionId": "10000000-0000-4000-8000-000000000006",
+          "planFile": "plans/a.md",
+          "idea": "plan",
+          "finalizedAt": 1,
+          "outcome": "approved",
+          "items": [
+            {
+              "id": "10000000-0000-4000-8000-000000000003",
+              "title": "work",
+              "state": "toDo"
+            }
+          ],
+          "approvedRevisions": [
+            {
+              "id": "10000000-0000-4000-8000-000000000004",
+              "review": {
+                "ownerId": "10000000-0000-4000-8000-000000000001",
+                "planId": "10000000-0000-4000-8000-000000000002",
+                "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+              },
+              "approvedAt": 1,
+              "actor": "user",
+              "content": "Approved work\nβ\n"
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "goal",
+          "createdAt": 1,
+          "state": "completed",
+          "planId": "10000000-0000-4000-8000-000000000002"
+        }
+      ]
+    },
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "planId": "10000000-0000-4000-8000-000000000002",
+      "itemId": "10000000-0000-4000-8000-000000000003",
+      "assignment": {
+        "outcomeId": "10000000-0000-4000-8000-000000000005"
+      },
+      "assignmentKind": "implementation",
+      "planBinding": {
+        "ownerId": "10000000-0000-4000-8000-000000000001",
+        "planId": "10000000-0000-4000-8000-000000000002",
+        "revisionId": "10000000-0000-4000-8000-000000000004",
+        "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+      }
+    },
+    "revival": false,
+    "expected": "lifecycle"
+  },
+  {
+    "name": "revival of closed outcome",
+    "state": {
+      "identity": {
+        "id": "10000000-0000-4000-8000-000000000001"
+      },
+      "planning": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "sessionId": "10000000-0000-4000-8000-000000000006",
+          "planFile": "plans/a.md",
+          "idea": "plan",
+          "finalizedAt": 1,
+          "outcome": "approved",
+          "items": [
+            {
+              "id": "10000000-0000-4000-8000-000000000003",
+              "title": "work",
+              "state": "toDo"
+            }
+          ],
+          "approvedRevisions": [
+            {
+              "id": "10000000-0000-4000-8000-000000000004",
+              "review": {
+                "ownerId": "10000000-0000-4000-8000-000000000001",
+                "planId": "10000000-0000-4000-8000-000000000002",
+                "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+              },
+              "approvedAt": 1,
+              "actor": "user",
+              "content": "Approved work\nβ\n"
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "goal",
+          "createdAt": 1,
+          "state": "completed",
+          "planId": "10000000-0000-4000-8000-000000000002"
+        }
+      ]
+    },
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "planId": "10000000-0000-4000-8000-000000000002",
+      "itemId": "10000000-0000-4000-8000-000000000003",
+      "assignment": {
+        "outcomeId": "10000000-0000-4000-8000-000000000005"
+      },
+      "assignmentKind": "implementation",
+      "planBinding": {
+        "ownerId": "10000000-0000-4000-8000-000000000001",
+        "planId": "10000000-0000-4000-8000-000000000002",
+        "revisionId": "10000000-0000-4000-8000-000000000004",
+        "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+      }
+    },
+    "revival": true,
+    "expected": null
+  },
+  {
+    "name": "outcome missing",
+    "state": {
+      "identity": {
+        "id": "10000000-0000-4000-8000-000000000001"
+      },
+      "planning": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "sessionId": "10000000-0000-4000-8000-000000000006",
+          "planFile": "plans/a.md",
+          "idea": "plan",
+          "finalizedAt": 1,
+          "outcome": "approved",
+          "items": [
+            {
+              "id": "10000000-0000-4000-8000-000000000003",
+              "title": "work",
+              "state": "toDo"
+            }
+          ],
+          "approvedRevisions": [
+            {
+              "id": "10000000-0000-4000-8000-000000000004",
+              "review": {
+                "ownerId": "10000000-0000-4000-8000-000000000001",
+                "planId": "10000000-0000-4000-8000-000000000002",
+                "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+              },
+              "approvedAt": 1,
+              "actor": "user",
+              "content": "Approved work\nβ\n"
+            }
+          ]
+        }
+      ],
+      "outcomes": []
+    },
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "planId": "10000000-0000-4000-8000-000000000002",
+      "itemId": "10000000-0000-4000-8000-000000000003",
+      "assignment": {
+        "outcomeId": "10000000-0000-4000-8000-000000000005"
+      },
+      "assignmentKind": "implementation",
+      "planBinding": {
+        "ownerId": "10000000-0000-4000-8000-000000000001",
+        "planId": "10000000-0000-4000-8000-000000000002",
+        "revisionId": "10000000-0000-4000-8000-000000000004",
+        "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+      }
+    },
+    "revival": false,
+    "expected": "lifecycle"
+  },
+  {
+    "name": "missing binding",
+    "state": {
+      "identity": {
+        "id": "10000000-0000-4000-8000-000000000001"
+      },
+      "planning": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "sessionId": "10000000-0000-4000-8000-000000000006",
+          "planFile": "plans/a.md",
+          "idea": "plan",
+          "finalizedAt": 1,
+          "outcome": "approved",
+          "items": [
+            {
+              "id": "10000000-0000-4000-8000-000000000003",
+              "title": "work",
+              "state": "toDo"
+            }
+          ],
+          "approvedRevisions": [
+            {
+              "id": "10000000-0000-4000-8000-000000000004",
+              "review": {
+                "ownerId": "10000000-0000-4000-8000-000000000001",
+                "planId": "10000000-0000-4000-8000-000000000002",
+                "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+              },
+              "approvedAt": 1,
+              "actor": "user",
+              "content": "Approved work\nβ\n"
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "goal",
+          "createdAt": 1,
+          "state": "open",
+          "planId": "10000000-0000-4000-8000-000000000002"
+        }
+      ]
+    },
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "planId": "10000000-0000-4000-8000-000000000002",
+      "itemId": "10000000-0000-4000-8000-000000000003",
+      "assignment": {
+        "outcomeId": "10000000-0000-4000-8000-000000000005"
+      },
+      "assignmentKind": "implementation"
+    },
+    "revival": false,
+    "expected": "bindingChanged"
+  },
+  {
+    "name": "attached conflict",
+    "state": {
+      "identity": {
+        "id": "10000000-0000-4000-8000-000000000001"
+      },
+      "planning": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "sessionId": "10000000-0000-4000-8000-000000000006",
+          "planFile": "plans/a.md",
+          "idea": "plan",
+          "finalizedAt": 1,
+          "outcome": "approved",
+          "items": [
+            {
+              "id": "10000000-0000-4000-8000-000000000003",
+              "title": "work",
+              "state": "toDo"
+            }
+          ],
+          "approvedRevisions": [
+            {
+              "id": "10000000-0000-4000-8000-000000000004",
+              "review": {
+                "ownerId": "10000000-0000-4000-8000-000000000001",
+                "planId": "10000000-0000-4000-8000-000000000002",
+                "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+              },
+              "approvedAt": 1,
+              "actor": "user",
+              "content": "Approved work\nβ\n"
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "goal",
+          "createdAt": 1,
+          "state": "open",
+          "planId": "10000000-0000-4000-8000-000000000006"
+        }
+      ]
+    },
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "planId": "10000000-0000-4000-8000-000000000002",
+      "itemId": "10000000-0000-4000-8000-000000000003",
+      "assignment": {
+        "outcomeId": "10000000-0000-4000-8000-000000000005"
+      },
+      "assignmentKind": "implementation",
+      "planBinding": {
+        "ownerId": "10000000-0000-4000-8000-000000000001",
+        "planId": "10000000-0000-4000-8000-000000000002",
+        "revisionId": "10000000-0000-4000-8000-000000000004",
+        "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+      }
+    },
+    "revival": false,
+    "expected": "bindingChanged"
+  },
+  {
+    "name": "owner conflict",
+    "state": {
+      "identity": {
+        "id": "10000000-0000-4000-8000-000000000001"
+      },
+      "planning": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "sessionId": "10000000-0000-4000-8000-000000000006",
+          "planFile": "plans/a.md",
+          "idea": "plan",
+          "finalizedAt": 1,
+          "outcome": "approved",
+          "items": [
+            {
+              "id": "10000000-0000-4000-8000-000000000003",
+              "title": "work",
+              "state": "toDo"
+            }
+          ],
+          "approvedRevisions": [
+            {
+              "id": "10000000-0000-4000-8000-000000000004",
+              "review": {
+                "ownerId": "10000000-0000-4000-8000-000000000001",
+                "planId": "10000000-0000-4000-8000-000000000002",
+                "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+              },
+              "approvedAt": 1,
+              "actor": "user",
+              "content": "Approved work\nβ\n"
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "goal",
+          "createdAt": 1,
+          "state": "open",
+          "planId": "10000000-0000-4000-8000-000000000002"
+        }
+      ]
+    },
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "planId": "10000000-0000-4000-8000-000000000002",
+      "itemId": "10000000-0000-4000-8000-000000000003",
+      "assignment": {
+        "outcomeId": "10000000-0000-4000-8000-000000000005"
+      },
+      "assignmentKind": "implementation",
+      "planBinding": {
+        "ownerId": "10000000-0000-4000-8000-000000000006",
+        "planId": "10000000-0000-4000-8000-000000000002",
+        "revisionId": "10000000-0000-4000-8000-000000000004",
+        "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+      }
+    },
+    "revival": false,
+    "expected": "conflict"
+  },
+  {
+    "name": "plan missing",
+    "state": {
+      "identity": {
+        "id": "10000000-0000-4000-8000-000000000001"
+      },
+      "planning": [],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "goal",
+          "createdAt": 1,
+          "state": "open",
+          "planId": "10000000-0000-4000-8000-000000000002"
+        }
+      ]
+    },
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "planId": "10000000-0000-4000-8000-000000000002",
+      "itemId": "10000000-0000-4000-8000-000000000003",
+      "assignment": {
+        "outcomeId": "10000000-0000-4000-8000-000000000005"
+      },
+      "assignmentKind": "implementation",
+      "planBinding": {
+        "ownerId": "10000000-0000-4000-8000-000000000001",
+        "planId": "10000000-0000-4000-8000-000000000002",
+        "revisionId": "10000000-0000-4000-8000-000000000004",
+        "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+      }
+    },
+    "revival": false,
+    "expected": "missingPlan"
+  },
+  {
+    "name": "closed plan",
+    "state": {
+      "identity": {
+        "id": "10000000-0000-4000-8000-000000000001"
+      },
+      "planning": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "sessionId": "10000000-0000-4000-8000-000000000006",
+          "planFile": "plans/a.md",
+          "idea": "plan",
+          "finalizedAt": 1,
+          "outcome": "completed",
+          "items": [
+            {
+              "id": "10000000-0000-4000-8000-000000000003",
+              "title": "work",
+              "state": "toDo"
+            }
+          ],
+          "approvedRevisions": [
+            {
+              "id": "10000000-0000-4000-8000-000000000004",
+              "review": {
+                "ownerId": "10000000-0000-4000-8000-000000000001",
+                "planId": "10000000-0000-4000-8000-000000000002",
+                "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+              },
+              "approvedAt": 1,
+              "actor": "user",
+              "content": "Approved work\nβ\n"
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "goal",
+          "createdAt": 1,
+          "state": "open",
+          "planId": "10000000-0000-4000-8000-000000000002"
+        }
+      ]
+    },
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "planId": "10000000-0000-4000-8000-000000000002",
+      "itemId": "10000000-0000-4000-8000-000000000003",
+      "assignment": {
+        "outcomeId": "10000000-0000-4000-8000-000000000005"
+      },
+      "assignmentKind": "implementation",
+      "planBinding": {
+        "ownerId": "10000000-0000-4000-8000-000000000001",
+        "planId": "10000000-0000-4000-8000-000000000002",
+        "revisionId": "10000000-0000-4000-8000-000000000004",
+        "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+      }
+    },
+    "revival": false,
+    "expected": "lifecycle"
+  },
+  {
+    "name": "revival of closed plan",
+    "state": {
+      "identity": {
+        "id": "10000000-0000-4000-8000-000000000001"
+      },
+      "planning": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "sessionId": "10000000-0000-4000-8000-000000000006",
+          "planFile": "plans/a.md",
+          "idea": "plan",
+          "finalizedAt": 1,
+          "outcome": "completed",
+          "items": [
+            {
+              "id": "10000000-0000-4000-8000-000000000003",
+              "title": "work",
+              "state": "toDo"
+            }
+          ],
+          "approvedRevisions": [
+            {
+              "id": "10000000-0000-4000-8000-000000000004",
+              "review": {
+                "ownerId": "10000000-0000-4000-8000-000000000001",
+                "planId": "10000000-0000-4000-8000-000000000002",
+                "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+              },
+              "approvedAt": 1,
+              "actor": "user",
+              "content": "Approved work\nβ\n"
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "goal",
+          "createdAt": 1,
+          "state": "open",
+          "planId": "10000000-0000-4000-8000-000000000002"
+        }
+      ]
+    },
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "planId": "10000000-0000-4000-8000-000000000002",
+      "itemId": "10000000-0000-4000-8000-000000000003",
+      "assignment": {
+        "outcomeId": "10000000-0000-4000-8000-000000000005"
+      },
+      "assignmentKind": "implementation",
+      "planBinding": {
+        "ownerId": "10000000-0000-4000-8000-000000000001",
+        "planId": "10000000-0000-4000-8000-000000000002",
+        "revisionId": "10000000-0000-4000-8000-000000000004",
+        "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+      }
+    },
+    "revival": true,
+    "expected": null
+  },
+  {
+    "name": "done item",
+    "state": {
+      "identity": {
+        "id": "10000000-0000-4000-8000-000000000001"
+      },
+      "planning": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "sessionId": "10000000-0000-4000-8000-000000000006",
+          "planFile": "plans/a.md",
+          "idea": "plan",
+          "finalizedAt": 1,
+          "outcome": "approved",
+          "items": [
+            {
+              "id": "10000000-0000-4000-8000-000000000003",
+              "title": "work",
+              "state": "done"
+            }
+          ],
+          "approvedRevisions": [
+            {
+              "id": "10000000-0000-4000-8000-000000000004",
+              "review": {
+                "ownerId": "10000000-0000-4000-8000-000000000001",
+                "planId": "10000000-0000-4000-8000-000000000002",
+                "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+              },
+              "approvedAt": 1,
+              "actor": "user",
+              "content": "Approved work\nβ\n"
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "goal",
+          "createdAt": 1,
+          "state": "open",
+          "planId": "10000000-0000-4000-8000-000000000002"
+        }
+      ]
+    },
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "planId": "10000000-0000-4000-8000-000000000002",
+      "itemId": "10000000-0000-4000-8000-000000000003",
+      "assignment": {
+        "outcomeId": "10000000-0000-4000-8000-000000000005"
+      },
+      "assignmentKind": "implementation",
+      "planBinding": {
+        "ownerId": "10000000-0000-4000-8000-000000000001",
+        "planId": "10000000-0000-4000-8000-000000000002",
+        "revisionId": "10000000-0000-4000-8000-000000000004",
+        "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+      }
+    },
+    "revival": false,
+    "expected": "item"
+  },
+  {
+    "name": "revival of done item",
+    "state": {
+      "identity": {
+        "id": "10000000-0000-4000-8000-000000000001"
+      },
+      "planning": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "sessionId": "10000000-0000-4000-8000-000000000006",
+          "planFile": "plans/a.md",
+          "idea": "plan",
+          "finalizedAt": 1,
+          "outcome": "approved",
+          "items": [
+            {
+              "id": "10000000-0000-4000-8000-000000000003",
+              "title": "work",
+              "state": "done"
+            }
+          ],
+          "approvedRevisions": [
+            {
+              "id": "10000000-0000-4000-8000-000000000004",
+              "review": {
+                "ownerId": "10000000-0000-4000-8000-000000000001",
+                "planId": "10000000-0000-4000-8000-000000000002",
+                "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+              },
+              "approvedAt": 1,
+              "actor": "user",
+              "content": "Approved work\nβ\n"
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "goal",
+          "createdAt": 1,
+          "state": "open",
+          "planId": "10000000-0000-4000-8000-000000000002"
+        }
+      ]
+    },
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "planId": "10000000-0000-4000-8000-000000000002",
+      "itemId": "10000000-0000-4000-8000-000000000003",
+      "assignment": {
+        "outcomeId": "10000000-0000-4000-8000-000000000005"
+      },
+      "assignmentKind": "implementation",
+      "planBinding": {
+        "ownerId": "10000000-0000-4000-8000-000000000001",
+        "planId": "10000000-0000-4000-8000-000000000002",
+        "revisionId": "10000000-0000-4000-8000-000000000004",
+        "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+      }
+    },
+    "revival": true,
+    "expected": null
+  },
+  {
+    "name": "wrong item",
+    "state": {
+      "identity": {
+        "id": "10000000-0000-4000-8000-000000000001"
+      },
+      "planning": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "sessionId": "10000000-0000-4000-8000-000000000006",
+          "planFile": "plans/a.md",
+          "idea": "plan",
+          "finalizedAt": 1,
+          "outcome": "approved",
+          "items": [
+            {
+              "id": "10000000-0000-4000-8000-000000000003",
+              "title": "work",
+              "state": "toDo"
+            }
+          ],
+          "approvedRevisions": [
+            {
+              "id": "10000000-0000-4000-8000-000000000004",
+              "review": {
+                "ownerId": "10000000-0000-4000-8000-000000000001",
+                "planId": "10000000-0000-4000-8000-000000000002",
+                "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+              },
+              "approvedAt": 1,
+              "actor": "user",
+              "content": "Approved work\nβ\n"
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "goal",
+          "createdAt": 1,
+          "state": "open",
+          "planId": "10000000-0000-4000-8000-000000000002"
+        }
+      ]
+    },
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "planId": "10000000-0000-4000-8000-000000000002",
+      "itemId": "10000000-0000-4000-8000-000000000006",
+      "assignment": {
+        "outcomeId": "10000000-0000-4000-8000-000000000005"
+      },
+      "assignmentKind": "implementation",
+      "planBinding": {
+        "ownerId": "10000000-0000-4000-8000-000000000001",
+        "planId": "10000000-0000-4000-8000-000000000002",
+        "revisionId": "10000000-0000-4000-8000-000000000004",
+        "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+      }
+    },
+    "revival": false,
+    "expected": "item"
+  },
+  {
+    "name": "unapproved",
+    "state": {
+      "identity": {
+        "id": "10000000-0000-4000-8000-000000000001"
+      },
+      "planning": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "sessionId": "10000000-0000-4000-8000-000000000006",
+          "planFile": "plans/a.md",
+          "idea": "plan",
+          "outcome": "approved",
+          "items": [
+            {
+              "id": "10000000-0000-4000-8000-000000000003",
+              "title": "work",
+              "state": "toDo"
+            }
+          ],
+          "approvedRevisions": [
+            {
+              "id": "10000000-0000-4000-8000-000000000004",
+              "review": {
+                "ownerId": "10000000-0000-4000-8000-000000000001",
+                "planId": "10000000-0000-4000-8000-000000000002",
+                "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+              },
+              "approvedAt": 1,
+              "actor": "user",
+              "content": "Approved work\nβ\n"
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "goal",
+          "createdAt": 1,
+          "state": "open",
+          "planId": "10000000-0000-4000-8000-000000000002"
+        }
+      ]
+    },
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "planId": "10000000-0000-4000-8000-000000000002",
+      "itemId": "10000000-0000-4000-8000-000000000003",
+      "assignment": {
+        "outcomeId": "10000000-0000-4000-8000-000000000005"
+      },
+      "assignmentKind": "implementation",
+      "planBinding": {
+        "ownerId": "10000000-0000-4000-8000-000000000001",
+        "planId": "10000000-0000-4000-8000-000000000002",
+        "revisionId": "10000000-0000-4000-8000-000000000004",
+        "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+      }
+    },
+    "revival": false,
+    "expected": "unapproved"
+  },
+  {
+    "name": "legacy approval",
+    "state": {
+      "identity": {
+        "id": "10000000-0000-4000-8000-000000000001"
+      },
+      "planning": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "sessionId": "10000000-0000-4000-8000-000000000006",
+          "planFile": "plans/a.md",
+          "idea": "plan",
+          "finalizedAt": 1,
+          "outcome": "approved",
+          "items": [
+            {
+              "id": "10000000-0000-4000-8000-000000000003",
+              "title": "work",
+              "state": "toDo"
+            }
+          ],
+          "approvedRevisions": []
+        }
+      ],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "goal",
+          "createdAt": 1,
+          "state": "open",
+          "planId": "10000000-0000-4000-8000-000000000002"
+        }
+      ]
+    },
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "planId": "10000000-0000-4000-8000-000000000002",
+      "itemId": "10000000-0000-4000-8000-000000000003",
+      "assignment": {
+        "outcomeId": "10000000-0000-4000-8000-000000000005"
+      },
+      "assignmentKind": "implementation",
+      "planBinding": {
+        "ownerId": "10000000-0000-4000-8000-000000000001",
+        "planId": "10000000-0000-4000-8000-000000000002",
+        "revisionId": "10000000-0000-4000-8000-000000000004",
+        "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+      }
+    },
+    "revival": false,
+    "expected": "legacyApproval"
+  },
+  {
+    "name": "revision missing",
+    "state": {
+      "identity": {
+        "id": "10000000-0000-4000-8000-000000000001"
+      },
+      "planning": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "sessionId": "10000000-0000-4000-8000-000000000006",
+          "planFile": "plans/a.md",
+          "idea": "plan",
+          "finalizedAt": 1,
+          "outcome": "approved",
+          "items": [
+            {
+              "id": "10000000-0000-4000-8000-000000000003",
+              "title": "work",
+              "state": "toDo"
+            }
+          ],
+          "approvedRevisions": [
+            {
+              "id": "10000000-0000-4000-8000-000000000004",
+              "review": {
+                "ownerId": "10000000-0000-4000-8000-000000000001",
+                "planId": "10000000-0000-4000-8000-000000000002",
+                "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+              },
+              "approvedAt": 1,
+              "actor": "user",
+              "content": "Approved work\nβ\n"
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "goal",
+          "createdAt": 1,
+          "state": "open",
+          "planId": "10000000-0000-4000-8000-000000000002"
+        }
+      ]
+    },
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "planId": "10000000-0000-4000-8000-000000000002",
+      "itemId": "10000000-0000-4000-8000-000000000003",
+      "assignment": {
+        "outcomeId": "10000000-0000-4000-8000-000000000005"
+      },
+      "assignmentKind": "implementation",
+      "planBinding": {
+        "ownerId": "10000000-0000-4000-8000-000000000001",
+        "planId": "10000000-0000-4000-8000-000000000002",
+        "revisionId": "10000000-0000-4000-8000-000000000006",
+        "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+      }
+    },
+    "revival": false,
+    "expected": "integrity"
+  },
+  {
+    "name": "tampered content",
+    "state": {
+      "identity": {
+        "id": "10000000-0000-4000-8000-000000000001"
+      },
+      "planning": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "sessionId": "10000000-0000-4000-8000-000000000006",
+          "planFile": "plans/a.md",
+          "idea": "plan",
+          "finalizedAt": 1,
+          "outcome": "approved",
+          "items": [
+            {
+              "id": "10000000-0000-4000-8000-000000000003",
+              "title": "work",
+              "state": "toDo"
+            }
+          ],
+          "approvedRevisions": [
+            {
+              "id": "10000000-0000-4000-8000-000000000004",
+              "review": {
+                "ownerId": "10000000-0000-4000-8000-000000000001",
+                "planId": "10000000-0000-4000-8000-000000000002",
+                "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+              },
+              "approvedAt": 1,
+              "actor": "user",
+              "content": "changed"
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "goal",
+          "createdAt": 1,
+          "state": "open",
+          "planId": "10000000-0000-4000-8000-000000000002"
+        }
+      ]
+    },
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "planId": "10000000-0000-4000-8000-000000000002",
+      "itemId": "10000000-0000-4000-8000-000000000003",
+      "assignment": {
+        "outcomeId": "10000000-0000-4000-8000-000000000005"
+      },
+      "assignmentKind": "implementation",
+      "planBinding": {
+        "ownerId": "10000000-0000-4000-8000-000000000001",
+        "planId": "10000000-0000-4000-8000-000000000002",
+        "revisionId": "10000000-0000-4000-8000-000000000004",
+        "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+      }
+    },
+    "revival": false,
+    "expected": "integrity"
+  },
+  {
+    "name": "wrong approver",
+    "state": {
+      "identity": {
+        "id": "10000000-0000-4000-8000-000000000001"
+      },
+      "planning": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "sessionId": "10000000-0000-4000-8000-000000000006",
+          "planFile": "plans/a.md",
+          "idea": "plan",
+          "finalizedAt": 1,
+          "outcome": "approved",
+          "items": [
+            {
+              "id": "10000000-0000-4000-8000-000000000003",
+              "title": "work",
+              "state": "toDo"
+            }
+          ],
+          "approvedRevisions": [
+            {
+              "id": "10000000-0000-4000-8000-000000000004",
+              "review": {
+                "ownerId": "10000000-0000-4000-8000-000000000001",
+                "planId": "10000000-0000-4000-8000-000000000002",
+                "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+              },
+              "approvedAt": 1,
+              "actor": "boss",
+              "content": "Approved work\nβ\n"
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "goal",
+          "createdAt": 1,
+          "state": "open",
+          "planId": "10000000-0000-4000-8000-000000000002"
+        }
+      ]
+    },
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "planId": "10000000-0000-4000-8000-000000000002",
+      "itemId": "10000000-0000-4000-8000-000000000003",
+      "assignment": {
+        "outcomeId": "10000000-0000-4000-8000-000000000005"
+      },
+      "assignmentKind": "implementation",
+      "planBinding": {
+        "ownerId": "10000000-0000-4000-8000-000000000001",
+        "planId": "10000000-0000-4000-8000-000000000002",
+        "revisionId": "10000000-0000-4000-8000-000000000004",
+        "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+      }
+    },
+    "revival": false,
+    "expected": "integrity"
+  },
+  {
+    "name": "draft research",
+    "state": {
+      "identity": {
+        "id": "10000000-0000-4000-8000-000000000001"
+      },
+      "planning": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "sessionId": "10000000-0000-4000-8000-000000000006",
+          "planFile": "plans/a.md",
+          "idea": "plan",
+          "outcome": "approved",
+          "items": [
+            {
+              "id": "10000000-0000-4000-8000-000000000003",
+              "title": "work",
+              "state": "toDo"
+            }
+          ],
+          "approvedRevisions": [
+            {
+              "id": "10000000-0000-4000-8000-000000000004",
+              "review": {
+                "ownerId": "10000000-0000-4000-8000-000000000001",
+                "planId": "10000000-0000-4000-8000-000000000002",
+                "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+              },
+              "approvedAt": 1,
+              "actor": "user",
+              "content": "Approved work\nβ\n"
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "goal",
+          "createdAt": 1,
+          "state": "open",
+          "planId": "10000000-0000-4000-8000-000000000002"
+        }
+      ]
+    },
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "planId": "10000000-0000-4000-8000-000000000002",
+      "itemId": "10000000-0000-4000-8000-000000000003",
+      "assignment": {
+        "outcomeId": "10000000-0000-4000-8000-000000000005"
+      },
+      "assignmentKind": "research",
+      "planBinding": {
+        "ownerId": "10000000-0000-4000-8000-000000000001",
+        "planId": "10000000-0000-4000-8000-000000000002",
+        "revisionId": null,
+        "contentDigest": null
+      }
+    },
+    "revival": false,
+    "expected": null
+  },
+  {
+    "name": "draft digest",
+    "state": {
+      "identity": {
+        "id": "10000000-0000-4000-8000-000000000001"
+      },
+      "planning": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "sessionId": "10000000-0000-4000-8000-000000000006",
+          "planFile": "plans/a.md",
+          "idea": "plan",
+          "finalizedAt": 1,
+          "outcome": "approved",
+          "items": [
+            {
+              "id": "10000000-0000-4000-8000-000000000003",
+              "title": "work",
+              "state": "toDo"
+            }
+          ],
+          "approvedRevisions": [
+            {
+              "id": "10000000-0000-4000-8000-000000000004",
+              "review": {
+                "ownerId": "10000000-0000-4000-8000-000000000001",
+                "planId": "10000000-0000-4000-8000-000000000002",
+                "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+              },
+              "approvedAt": 1,
+              "actor": "user",
+              "content": "Approved work\nβ\n"
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "goal",
+          "createdAt": 1,
+          "state": "open",
+          "planId": "10000000-0000-4000-8000-000000000002"
+        }
+      ]
+    },
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "planId": "10000000-0000-4000-8000-000000000002",
+      "itemId": "10000000-0000-4000-8000-000000000003",
+      "assignment": {
+        "outcomeId": "10000000-0000-4000-8000-000000000005"
+      },
+      "assignmentKind": "research",
+      "planBinding": {
+        "ownerId": "10000000-0000-4000-8000-000000000001",
+        "planId": "10000000-0000-4000-8000-000000000002",
+        "revisionId": null,
+        "contentDigest": "bad"
+      }
+    },
+    "revival": false,
+    "expected": "integrity"
+  },
+  {
+    "name": "standalone",
+    "state": {
+      "identity": {
+        "id": "10000000-0000-4000-8000-000000000001"
+      },
+      "planning": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "sessionId": "10000000-0000-4000-8000-000000000006",
+          "planFile": "plans/a.md",
+          "idea": "plan",
+          "finalizedAt": 1,
+          "outcome": "approved",
+          "items": [
+            {
+              "id": "10000000-0000-4000-8000-000000000003",
+              "title": "work",
+              "state": "toDo"
+            }
+          ],
+          "approvedRevisions": [
+            {
+              "id": "10000000-0000-4000-8000-000000000004",
+              "review": {
+                "ownerId": "10000000-0000-4000-8000-000000000001",
+                "planId": "10000000-0000-4000-8000-000000000002",
+                "contentDigest": "832775bd0642a1aeb00b21cfca39ebb497291c1d315c94dfc1888410eb2771bd"
+              },
+              "approvedAt": 1,
+              "actor": "user",
+              "content": "Approved work\nβ\n"
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000005",
+          "outcome": "goal",
+          "createdAt": 1,
+          "state": "open",
+          "planId": "10000000-0000-4000-8000-000000000002"
+        }
+      ]
+    },
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "assignmentKind": "implementation"
+    },
+    "revival": false,
+    "expected": null
+  }
+]

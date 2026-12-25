@@ -369,6 +369,31 @@ impl BossService {
 mod tests {
     use super::*;
 
+    #[test]
+    fn instruction_pin_reconciliation_matches_go_fixtures() {
+        let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+            "../../../daemon-go/testdata/boss_instruction_reconcile.json"
+        ))
+        .unwrap();
+        let root = std::env::temp_dir().join(format!("instruction-pin-parity-{}", Uuid::new_v4()));
+        let service = BossService::open(root.clone()).unwrap();
+        for case in cases {
+            let mut state = service.document();
+            state.outcomes = serde_json::from_value(case["input"]["outcomes"].clone()).unwrap();
+            state.instruction_pins =
+                serde_json::from_value(case["input"]["instructionPins"].clone()).unwrap();
+            reconcile(&mut state, case["now"].as_u64().unwrap());
+            assert_eq!(
+                serde_json::to_value(&state.instruction_pins).unwrap(),
+                case["expectedPins"],
+                "{}",
+                case["name"]
+            );
+        }
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     fn source() -> InstructionPinSource {
         InstructionPinSource {
             session_id: Uuid::new_v4(),

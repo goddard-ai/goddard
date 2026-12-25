@@ -44,6 +44,14 @@ pub enum JournalRecord {
         epoch: u64,
         retry_window_id: Uuid,
         expires_at_ms: u64,
+        /// Old hosts ignore this field; current hosts retain it through
+        /// restart and compaction. It does not make old hosts enforce it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compatibility_fence: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compatibility_owner: Option<Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compatibility_revision: Option<u64>,
     },
     /// A persisted, controller-authorized admission created a session.
     Admitted {

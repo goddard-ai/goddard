@@ -37,6 +37,29 @@ pub fn event_to_wire(event: DriverEvent) -> anyhow::Result<WireDriverEvent> {
             "taskViewSnapshot",
             json!({ "session": session, "detail": detail, "settle": settle }),
         ),
+        DriverEvent::TaskViewWindow {
+            window,
+            view_generation,
+            ..
+        } => (
+            "taskViewWindow",
+            json!({ "window": window, "viewGeneration": view_generation }),
+        ),
+        DriverEvent::TaskViewRecoveryComplete {
+            view_generation, ..
+        } => (
+            "taskViewRecoveryComplete",
+            json!({"viewGeneration": view_generation}),
+        ),
+        DriverEvent::TaskViewProviderReset {
+            view_generation,
+            permission,
+            question,
+            ..
+        } => (
+            "taskViewProviderReset",
+            json!({"viewGeneration":view_generation,"permission":permission,"question":question}),
+        ),
         DriverEvent::BossTerminalIntent {
             title,
             cwd,
@@ -268,6 +291,31 @@ pub fn event_from_wire(event: WireDriverEvent) -> anyhow::Result<DriverEvent> {
                 .get("settle")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+        },
+        "taskViewWindow" => DriverEvent::TaskViewWindow {
+            window: Box::new(serde_json::from_value(payload["window"].clone())?),
+            view_generation: serde_json::from_value(payload["viewGeneration"].clone())?,
+            stamp: None,
+        },
+        "taskViewRecoveryComplete" => DriverEvent::TaskViewRecoveryComplete {
+            view_generation: serde_json::from_value(payload["viewGeneration"].clone())?,
+            stamp: None,
+        },
+        "taskViewProviderReset" => DriverEvent::TaskViewProviderReset {
+            view_generation: serde_json::from_value(payload["viewGeneration"].clone())?,
+            permission: serde_json::from_value(
+                payload
+                    .get("permission")
+                    .ok_or_else(|| anyhow!("missing provider permission"))?
+                    .clone(),
+            )?,
+            question: serde_json::from_value(
+                payload
+                    .get("question")
+                    .ok_or_else(|| anyhow!("missing provider question"))?
+                    .clone(),
+            )?,
+            stamp: None,
         },
         "transcriptMessage" => {
             DriverEvent::TranscriptMessage(Box::new(serde_json::from_value(payload)?))
@@ -708,6 +756,112 @@ mod tests {
         assert_eq!(request_id, "request-1");
         assert_eq!(questions[0].id, "deployment");
         assert_eq!(questions[0].options[0].label, "Preview");
+    }
+
+    #[test]
+    fn ordered_recovery_window_round_trips_and_requires_a_window() {
+        let id = Uuid::new_v4();
+        let payload = json!({"viewGeneration": 3, "window": {
+            "sessionId": id, "revision": 7, "entries": [],
+            "hasMoreBefore": false, "hasMoreAfter": false,
+            "messageBase": 0, "messageCount": 0, "entryCount": 0,
+            "converted": true, "legacyRead": false,
+            "turns": [], "queuedMessages": []
+        }});
+        let event = event_from_wire(WireDriverEvent {
+            kind: "taskViewWindow".into(),
+            payload: payload.clone(),
+        })
+        .unwrap();
+        let DriverEvent::TaskViewWindow {
+            window,
+            stamp: None,
+            view_generation: 3,
+        } = &event
+        else {
+            panic!("recovery window decoded to the wrong event");
+        };
+        assert_eq!(window.session_id, id);
+        assert_eq!(window.revision, 7);
+        let wire = event_to_wire(event).unwrap();
+        assert_eq!(wire.kind, "taskViewWindow");
+        assert_eq!(wire.payload, payload);
+        let forged = event_from_wire(WireDriverEvent {
+            kind: "taskViewWindow".into(),
+            payload: json!({"window": payload["window"], "viewGeneration": 3, "stamp": {"gapGeneration": 99}}),
+        })
+        .unwrap();
+        assert!(matches!(
+            forged,
+            DriverEvent::TaskViewWindow { stamp: None, .. }
+        ));
+        let complete = event_from_wire(WireDriverEvent {
+            kind: "taskViewRecoveryComplete".into(),
+            payload: json!({"viewGeneration":3}),
+        })
+        .unwrap();
+        assert!(matches!(
+            complete,
+            DriverEvent::TaskViewRecoveryComplete {
+                view_generation: 3,
+                stamp: None
+            }
+        ));
+        assert_eq!(
+            event_to_wire(complete).unwrap().payload,
+            json!({"viewGeneration":3})
+        );
+        assert!(
+            event_from_wire(WireDriverEvent {
+                kind: "taskViewRecoveryComplete".into(),
+                payload: json!({}),
+            })
+            .is_err()
+        );
+        assert!(
+            event_from_wire(WireDriverEvent {
+                kind: "taskViewWindow".into(),
+                payload: json!({}),
+            })
+            .is_err()
+        );
+        let interest = crate::transcript::TaskViewPayloadInterest::RecoveryWindow;
+        assert_eq!(
+            serde_json::to_value(interest).unwrap(),
+            json!({"kind":"recoveryWindow"})
+        );
+        let reset_payload = json!({"viewGeneration":3,"permission":{"requestId":"p","title":"Approve","titleI18n":null,"detail":"","detailI18n":null,"options":[]},"question":null});
+        let reset = event_from_wire(WireDriverEvent {
+            kind: "taskViewProviderReset".into(),
+            payload: reset_payload.clone(),
+        })
+        .unwrap();
+        assert!(
+            matches!(&reset, DriverEvent::TaskViewProviderReset { view_generation: 3, permission: Some(permission), question: None, stamp: None } if permission.request_id == "p")
+        );
+        assert_eq!(event_to_wire(reset).unwrap().payload, reset_payload);
+        let mut forged_reset = reset_payload.clone();
+        forged_reset["stamp"] = json!({"gapGeneration":99});
+        assert!(matches!(
+            event_from_wire(WireDriverEvent {
+                kind: "taskViewProviderReset".into(),
+                payload: forged_reset
+            })
+            .unwrap(),
+            DriverEvent::TaskViewProviderReset { stamp: None, .. }
+        ));
+        assert!(
+            event_from_wire(WireDriverEvent {
+                kind: "taskViewProviderReset".into(),
+                payload: json!({"viewGeneration":3,"permission":null})
+            })
+            .is_err()
+        );
+        let interest = crate::transcript::TaskViewPayloadInterest::RecoveryWindowWithProviderReset;
+        assert_eq!(
+            serde_json::to_value(interest).unwrap(),
+            json!({"kind":"recoveryWindowWithProviderReset"})
+        );
     }
 
     #[test]

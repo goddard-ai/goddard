@@ -274,7 +274,7 @@ func TestStoppedRecoveryRequiresTerminatedInventory(t *testing.T) {
 }
 
 func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
-	for _, mode := range []string{"saved", "product", "stop_after_restart", "stop_write_failure", "receipt_write_failure", "settled_before_restart", "old_request", "untracked_stop_race", "untracked_stop_race_restart", "untracked_stop_live", "untracked_stop_lost", "untracked_stop_ack_failure", "untracked_stop_write_failure", "untracked_stop_collision", "untracked_stop_ambiguous", "untracked_stop_host_held", "untracked_stop_stale_epoch", "untracked_stop_host_loss", "open_stop_race", "open_stop_race_restart", "open_stop_race_receipt_failure", "open_stop_already_completed", "open_stop_restart", "open_stop_lost", "open_stop_write_failure", "open_stop_collision", "prestart_stop", "prestart_stop_live", "prestart_stop_restart", "prestart_stop_lost", "prestart_stop_receipt_failure", "prestart_stop_write_failure", "prestart_stop_retire_failure", "prestart_stop_host_loss", "prestart_stop_ambiguous", "legacy_stopped", "legacy_untracked", "legacy_receipt_failure", "stale_epoch", "provider_terminated"} {
+	for _, mode := range []string{"saved", "product", "stop_after_restart", "stop_write_failure", "receipt_write_failure", "settled_before_restart", "old_request", "untracked_stop_race", "untracked_stop_race_restart", "untracked_stop_live", "untracked_stop_working_snapshot", "untracked_stop_lost", "untracked_stop_ack_failure", "untracked_stop_write_failure", "untracked_stop_collision", "untracked_stop_ambiguous", "untracked_stop_host_held", "untracked_stop_stale_epoch", "untracked_stop_host_loss", "open_stop_race", "open_stop_race_restart", "open_stop_race_receipt_failure", "open_stop_already_completed", "open_stop_restart", "open_stop_lost", "open_stop_write_failure", "open_stop_collision", "prestart_stop", "prestart_stop_live", "prestart_stop_restart", "prestart_stop_lost", "prestart_stop_receipt_failure", "prestart_stop_write_failure", "prestart_stop_retire_failure", "prestart_stop_host_loss", "prestart_stop_ambiguous", "legacy_stopped", "legacy_untracked", "legacy_receipt_failure", "stale_epoch", "provider_terminated"} {
 		t.Run(mode, func(t *testing.T) { testStableAttachmentInventoryAgainstRustFixture(t, mode) })
 	}
 }
@@ -411,6 +411,9 @@ func testStableAttachmentInventoryAgainstRustFixture(t *testing.T, mode string) 
 		t.Fatal(err)
 	}
 	testStableIngressServiceAgainstHost(t, ctx, root, owner, db, session)
+	if mode == "saved" {
+		testStableDeferredIngressAgainstHost(t, ctx, root, owner, db, session)
+	}
 	columns := SessionColumns{ID: "10000000-0000-4000-8000-000000000012", ProjectID: "10000000-0000-4000-8000-000000000013", Provider: "devin", Status: "working", Title: "task", CreatedAt: 1, UpdatedAt: 1}
 	configuration := `{"type":"configuration","configuration":{"provider":"devin","options":{"mode":"ask"}},"auto_route":false}`
 	columns.TaskConfiguration = &configuration
@@ -478,9 +481,24 @@ func testStableAttachmentInventoryAgainstRustFixture(t *testing.T, mode string) 
 	// A request may already be checkpointed when a daemon restarts. Recreate
 	// that state without applying the managed attachment's approval policy.
 	inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"requestOpened","requestId":"restored-read","class":"approval","subject":{"toolCall":{"toolCallId":"read-tool","title":"Read task","kind":"execute","rawInput":{"command":"goddard-agent read task"}},"options":[{"optionId":"once","name":"Allow","kind":"allow_once"}]},"deadlineMs":null}}`)
+	if os.Getenv("GODDARD_REQUIRE_PENDING_SET") != "" {
+		snapshot, err := second.stream.PendingRequestSet(ctx, owner.Grant().Epoch, runtimeipc.SessionRef{SessionID: runtimeSession, Generation: 1})
+		if err != nil || snapshot.RuntimeInstance != link.RuntimeInstance || len(snapshot.Requests) != 1 || snapshot.Requests[0].RequestID != "restored-read" || !strings.Contains(string(snapshot.Requests[0].Answer), `"state":"pending"`) || len(snapshot.Requests[0].Opened) == 0 {
+			t.Fatalf("host request snapshot: %+v %v", snapshot, err)
+		}
+		if _, err := second.RecoveryProviderRequests(ctx); err == nil {
+			t.Fatal("recovery accepted a host snapshot ahead of its committed cursor")
+		}
+	}
 	newID := func() (string, error) { return "10000000-0000-4000-8000-000000000091", nil }
 	if _, err = second.attachment.Poll(ctx, 100, 1, 1000, newID); err != nil {
 		t.Fatal(err)
+	}
+	if os.Getenv("GODDARD_REQUIRE_PENDING_SET") != "" {
+		events, err := second.RecoveryProviderRequests(ctx)
+		if err != nil || len(events) != 1 || events[0].Kind != "permission" || !strings.Contains(string(events[0].Payload), `"requestId":"restored-read"`) {
+			t.Fatalf("provider recovery requests: %+v %v", events, err)
+		}
 	}
 	if err = second.Close(); err != nil {
 		t.Fatal(err)
@@ -493,11 +511,22 @@ func testStableAttachmentInventoryAgainstRustFixture(t *testing.T, mode string) 
 	if err != nil || len(restored) != 0 {
 		t.Fatalf("restored read-only request: %+v %v", restored, err)
 	}
+	if os.Getenv("GODDARD_REQUIRE_PENDING_SET") != "" {
+		if _, err := second.RecoveryProviderRequests(ctx); err == nil {
+			t.Fatal("recovery accepted an in-flight automatic answer")
+		}
+	}
 	checkRestored, err := owner.OpenStream(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	resolved, err := checkRestored.PendingRequest(ctx, owner.Grant().Epoch, runtimeipc.SessionRef{SessionID: runtimeSession, Generation: 1}, "restored-read")
+	if os.Getenv("GODDARD_REQUIRE_PENDING_SET") != "" {
+		snapshot, snapshotErr := checkRestored.PendingRequestSet(ctx, owner.Grant().Epoch, runtimeipc.SessionRef{SessionID: runtimeSession, Generation: 1})
+		if snapshotErr != nil || len(snapshot.Requests) != 1 || !strings.Contains(string(snapshot.Requests[0].Answer), `"state":"accepted"`) {
+			t.Fatalf("accepted host request snapshot: %+v %v", snapshot, snapshotErr)
+		}
+	}
 	_ = checkRestored.Close()
 	if err != nil || resolved == nil || !strings.Contains(string(resolved.Answer), `"state":"accepted"`) {
 		t.Fatalf("restored approval was not delivered: %+v %v", resolved, err)
@@ -505,6 +534,30 @@ func testStableAttachmentInventoryAgainstRustFixture(t *testing.T, mode string) 
 	inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"requestAnswered","requestId":"restored-read"}}`)
 	if _, err = second.PollAndNotify(ctx, 100, 1, 1000, newID, nil, nil); err != nil {
 		t.Fatal(err)
+	}
+	if os.Getenv("GODDARD_REQUIRE_PENDING_SET") != "" {
+		events, err := second.RecoveryProviderRequests(ctx)
+		if err != nil || len(events) != 0 {
+			t.Fatalf("consumed provider recovery requests: %+v %v", events, err)
+		}
+		for _, id := range []string{"parallel-a", "parallel-b"} {
+			inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"requestOpened","requestId":"` + id + `","class":"approval","subject":{"title":"Approve?"},"deadlineMs":null}}`)
+		}
+		if _, err = second.PollAndNotify(ctx, 100, 1, 1000, newID, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = second.RecoveryProviderRequests(ctx); err == nil {
+			t.Fatal("recovery accepted two simultaneous permission cards")
+		}
+		for _, id := range []string{"parallel-a", "parallel-b"} {
+			inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"requestAnswered","requestId":"` + id + `"}}`)
+		}
+		if _, err = second.PollAndNotify(ctx, 100, 1, 1000, newID, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if events, err = second.RecoveryProviderRequests(ctx); err != nil || len(events) != 0 {
+			t.Fatalf("parallel requests did not settle: %+v %v", events, err)
+		}
 	}
 	// A lost reply after provider acceptance must not cause another approval.
 	lost := &lostApprovalReceipt{owner: second.owner}
@@ -857,6 +910,42 @@ func testStableAttachmentInventoryAgainstRustFixture(t *testing.T, mode string) 
 		second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
 		if err != nil {
 			t.Fatal(err)
+		}
+		if mode == "untracked_stop_working_snapshot" {
+			if _, err := second.RecoveryWorkingTurn(ctx); !errors.Is(err, ErrWorkingTurnEventsPending) {
+				t.Fatalf("unapplied host turn did not request catch-up: %v", err)
+			}
+			newID := func() (string, error) { return "40000000-0000-4000-8000-000000000071", nil }
+			if _, err := second.PollAndNotify(ctx, 100, 2, 2000, newID, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			if working, err := second.RecoveryWorkingTurn(ctx); err != nil || !working {
+				t.Fatalf("committed working turn unavailable: %v %v", working, err)
+			}
+			if turn, err := second.RecoveryWorkingTurnID(ctx); err != nil || turn != hostTurn {
+				t.Fatalf("committed working turn identity: %q %v", turn, err)
+			}
+			if err := second.Close(); err != nil {
+				t.Fatal(err)
+			}
+			second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if working, err := second.RecoveryWorkingTurn(ctx); err != nil || !working {
+				t.Fatalf("reattached working turn unavailable: %v %v", working, err)
+			}
+			testManagedPreparedAskTakeover(t, ctx, root, owner, second, db, columns.ID, runtimeipc.SessionRef{SessionID: runtimeSession, Generation: 1}, hostTurn)
+			if _, err := second.StopCurrent(ctx, "40000000-0000-4000-8000-000000000072", 3, StopLabels{Stopped: "Stopped", BeforeStart: "Stopped before start"}, newID); err != nil {
+				t.Fatal(err)
+			}
+			if working, _ := second.RecoveryWorkingTurn(ctx); working {
+				t.Fatal("cancelling turn was accepted as working")
+			}
+			if turn, _ := second.RecoveryWorkingTurnID(ctx); turn != "" {
+				t.Fatal("cancelling turn exposed as working")
+			}
+			return
 		}
 		const cancelID = "40000000-0000-4000-8000-000000000001"
 		var replacement *runtimeipc.SharedController

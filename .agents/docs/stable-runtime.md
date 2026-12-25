@@ -93,6 +93,17 @@ product edits cannot rebuild it. Keep it that way.
   events) are separate facts; adapter evidence reconciles uncertain
   deliveries without resending.
 
+- **Pending request snapshot.** Hosts advertising
+  `pending-request-set-v1` can capture a current session's pending request
+  openings, answer dispositions, open turns, status, and event high-water
+  under one host lock. It rejects stale epochs and generations and refuses
+  oversized sets instead of truncating them. A consumer must validate the
+  host/session identities, account for uncertain answers, and apply events
+  through the returned watermark before treating the snapshot as current.
+  Go recovery requires the snapshot to match its committed cursor and the
+  hub's cached provider cards. It still needs an ordered client reset and
+  authoritative daemon-owned controls before recovery can be completed.
+
 - **Ingress truth.** Requests are durable before forwarding; a `Pending`
   deadline miss is `Expired`, a `Forwarded` one is `Uncertain` — never
   resent. The daemon dedups effects by `request_id` receipt before

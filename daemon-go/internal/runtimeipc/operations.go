@@ -39,6 +39,104 @@ type PendingRequestSnapshot struct {
 	Opened    json.RawMessage `json:"opened"`
 }
 
+// PendingRequestSet is a single host observation, not an acknowledgement.
+type PendingRequestSet struct {
+	RuntimeInstance string     `json:"runtimeInstance"`
+	Session         SessionRef `json:"session"`
+	Status          string     `json:"-"`
+	HighWater       uint64     `json:"highWater"`
+	OpenTurns       []string   `json:"openTurns"`
+	// Nil means the host did not advertise authoritative working turns.
+	WorkingTurns []string                 `json:"workingTurns,omitempty"`
+	Requests     []PendingRequestSnapshot `json:"requests"`
+}
+
+// PendingRequestSet reads a bounded, atomic host snapshot. Older hosts that
+// lack pending-request-set-v1 cannot supply an authoritative recovery view.
+func (c *Client) PendingRequestSet(ctx context.Context, epoch uint64, session SessionRef) (PendingRequestSet, error) {
+	var empty PendingRequestSet
+	raw, err := c.call(ctx, map[string]any{"op": "pendingRequestSet", "epoch": epoch, "session": session}, "pendingRequestSet")
+	if err != nil {
+		return empty, err
+	}
+	var envelope struct {
+		Snapshot struct {
+			RuntimeInstance *string     `json:"runtimeInstance"`
+			Session         *SessionRef `json:"session"`
+			Status          struct {
+				State string `json:"state"`
+			} `json:"status"`
+			HighWater    *uint64           `json:"highWater"`
+			OpenTurns    []string          `json:"openTurns"`
+			WorkingTurns json.RawMessage   `json:"workingTurns"`
+			Requests     []json.RawMessage `json:"requests"`
+		} `json:"snapshot"`
+	}
+	var required struct {
+		Snapshot struct {
+			Session struct {
+				SessionID  *string `json:"sessionId"`
+				Generation *uint64 `json:"generation"`
+			} `json:"session"`
+		} `json:"snapshot"`
+	}
+	invalid := func() (PendingRequestSet, error) {
+		_ = c.Close()
+		return empty, errors.New("invalid runtime pending request set")
+	}
+	if json.Unmarshal(raw, &envelope) != nil || json.Unmarshal(raw, &required) != nil || required.Snapshot.Session.SessionID == nil || required.Snapshot.Session.Generation == nil || envelope.Snapshot.RuntimeInstance == nil || envelope.Snapshot.Session == nil || *envelope.Snapshot.Session != session || envelope.Snapshot.HighWater == nil || envelope.Snapshot.OpenTurns == nil || envelope.Snapshot.Requests == nil {
+		return invalid()
+	}
+	instance, err := wireuuid.Normalize(*envelope.Snapshot.RuntimeInstance)
+	if err != nil {
+		return invalid()
+	}
+	status := envelope.Snapshot.Status.State
+	if status != "live" && status != "stopping" && status != "terminated" && status != "exited" && status != "interrupted" {
+		return invalid()
+	}
+	result := PendingRequestSet{RuntimeInstance: instance, Session: session, Status: status, HighWater: *envelope.Snapshot.HighWater, OpenTurns: envelope.Snapshot.OpenTurns, Requests: make([]PendingRequestSnapshot, 0, len(envelope.Snapshot.Requests))}
+	turns := make(map[string]bool, len(result.OpenTurns))
+	for i, id := range result.OpenTurns {
+		normalized, err := wireuuid.Normalize(id)
+		if err != nil || turns[normalized] {
+			return invalid()
+		}
+		turns[normalized] = true
+		result.OpenTurns[i] = normalized
+	}
+	if c.SupportsCapability("pending-request-working-turns-v1") {
+		if len(envelope.Snapshot.WorkingTurns) == 0 || json.Unmarshal(envelope.Snapshot.WorkingTurns, &result.WorkingTurns) != nil || result.WorkingTurns == nil {
+			return invalid()
+		}
+		working := make(map[string]bool, len(result.WorkingTurns))
+		for i, id := range result.WorkingTurns {
+			normalized, err := wireuuid.Normalize(id)
+			if err != nil || !turns[normalized] || working[normalized] {
+				return invalid()
+			}
+			working[normalized] = true
+			result.WorkingTurns[i] = normalized
+		}
+	}
+	seen := make(map[string]bool, len(envelope.Snapshot.Requests))
+	for _, item := range envelope.Snapshot.Requests {
+		var snapshot PendingRequestSnapshot
+		var required struct {
+			RequestID *string `json:"requestId"`
+		}
+		var answer struct {
+			State string `json:"state"`
+		}
+		if json.Unmarshal(item, &snapshot) != nil || json.Unmarshal(item, &required) != nil || required.RequestID == nil || seen[snapshot.RequestID] || json.Unmarshal(snapshot.Answer, &answer) != nil || answer.State == "" {
+			return invalid()
+		}
+		seen[snapshot.RequestID] = true
+		result.Requests = append(result.Requests, snapshot)
+	}
+	return result, nil
+}
+
 // PendingRequest reads one original native request under the current epoch.
 // Nil means the host no longer has an unconsumed request with this identity.
 func (c *Client) PendingRequest(ctx context.Context, epoch uint64, session SessionRef, requestID string) (*PendingRequestSnapshot, error) {

@@ -762,7 +762,17 @@ impl Backend for WakuBackend {
                 detail,
                 generation,
                 payloads,
+                pending_agent_ask: _,
+                pending_agent_rename: _,
             } => {
+                anyhow::ensure!(
+                    matches!(
+                        payloads,
+                        waku_protocol::transcript::TaskViewPayloadInterest::All
+                            | waku_protocol::transcript::TaskViewPayloadInterest::Compact
+                    ),
+                    "ordered transcript recovery is unavailable"
+                );
                 if session_id.is_nil() {
                     events.set_task_view(false, generation, payloads);
                     return Ok(ResponsePayload::Ack);

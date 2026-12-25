@@ -33,6 +33,35 @@ func TestIngressRouteRequiresCurrentControllerAndGeneration(t *testing.T) {
 	}
 	_ = run(context.Background(), request)
 	release()
+	life, stop := context.WithCancel(context.Background())
+	a.ingress.life = life
+	stop()
+	if _, _, run, _ := route(context.Background(), request, true); run != nil {
+		t.Fatal("retired ingress worker was routed for receipt replay")
+	}
+	a.ingress.life = nil
+	certified := manager.certifiedIngressRoute(controller, execute)
+	for _, tc := range []struct {
+		enabled        bool
+		class, subject string
+		want           bool
+	}{
+		{false, "cli", `{"type":"agentReadSession"}`, false},
+		{true, "cli", `{"type":"agentReadSession"}`, true},
+		{true, "mcp", `{"type":"agentReadSession"}`, false},
+		{true, "cli", `{"type":"agentScratch"}`, false},
+		{true, "cli", `{"type":`, false},
+	} {
+		a.ingress.certifyRead = tc.enabled
+		r := request
+		r.Class = tc.class
+		r.Subject = json.RawMessage(tc.subject)
+		_, _, run, release, got := certified(context.Background(), r, false)
+		if run == nil || release == nil || got != tc.want {
+			t.Fatalf("certification %q %q = %v", tc.class, tc.subject, got)
+		}
+		release()
+	}
 	turn := "10000000-0000-4000-8000-000000000007"
 	a.resourceOwner = struct{}{}
 	a.attachment.gate.active = turn

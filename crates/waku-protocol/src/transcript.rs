@@ -439,4 +439,9 @@ pub enum TaskViewPayloadInterest {
     /// Strip bulk fields from detail events; the client range-reads the
     /// fields it renders expanded.
     Compact,
+    /// Request an ordered, bounded recovery window from a daemon that has
+    /// explicitly negotiated historical transcript recovery.
+    RecoveryWindow,
+    /// Also request the ordered provider-control reset marker.
+    RecoveryWindowWithProviderReset,
 }

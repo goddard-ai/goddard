@@ -21,6 +21,10 @@ use uuid::Uuid;
 /// range does not contain it is rejected while existing sessions survive.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// Live-host controller fencing only. Older host binaries ignore the
+/// journal extension, so this alone does not authorize steering on rollback.
+pub const AGENT_STEER_FENCE_CAPABILITY: &str = "agent-steer-fence-v1";
+
 /// One owner of a provider session. The generation changes on provider
 /// replacement — never merely because a controller detached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +54,14 @@ pub enum CanonicalAction {
     /// originating identity; `turn_id` attributes the resulting provider
     /// execution.
     Submit {
+        delivery_id: Uuid,
+        turn_id: Uuid,
+        input: Value,
+    },
+    /// Deliver one input into an already-open turn. The host records the
+    /// command identity before contacting the adapter and never retries an
+    /// uncertain dispatch.
+    Steer {
         delivery_id: Uuid,
         turn_id: Uuid,
         input: Value,
@@ -516,6 +528,23 @@ pub struct PendingRequestSnapshot {
     pub answer: AnswerDisposition,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened: Option<EventEnvelope>,
+}
+
+/// Pending provider requests and their journal watermark captured together.
+/// Consumers must apply all events through `high_water` before restoring it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingRequestSet {
+    pub runtime_instance: Uuid,
+    pub session: SessionRef,
+    pub status: SessionStatus,
+    pub high_water: u64,
+    pub open_turns: Vec<Uuid>,
+    /// Open turns not currently fenced by a cancellation. Absent on older
+    /// hosts; this is authoritative only with the advertised capability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_turns: Option<Vec<Uuid>>,
+    pub requests: Vec<PendingRequestSnapshot>,
 }
 
 /// Per-session truth returned by inventory reconciliation.

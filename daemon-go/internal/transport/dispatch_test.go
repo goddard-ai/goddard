@@ -16,6 +16,19 @@ type testBackend struct {
 
 type malformedAgentBackend struct{}
 
+type replacedAttentionBackend struct {
+	hub     *Hub
+	runtime string
+}
+
+func (b replacedAttentionBackend) Handle(_ context.Context, request Request, _ string) (json.RawMessage, error) {
+	if b.runtime != request.RuntimeID {
+		b.hub.BeginRuntime(request.SessionID, b.runtime)
+	}
+	b.hub.Emit(request.SessionID, b.runtime, DriverEvent{Kind: "permission", Payload: json.RawMessage(`{"requestId":"permit","title":"new"}`)}, true)
+	return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+}
+
 func (malformedAgentBackend) Handle(context.Context, Request, string) (json.RawMessage, error) {
 	return json.RawMessage(`{"status":"ok"}`), nil
 }
@@ -92,6 +105,11 @@ func TestAgentIngressAuthorizesBeforeBackendAndReturnsPayload(t *testing.T) {
 	const task = "10000000-0000-4000-8000-000000000001"
 	const runtime = "10000000-0000-4000-8000-000000000002"
 	const request = "10000000-0000-4000-8000-000000000003"
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if result := ExecuteDeferredAgentIngress(cancelled, backend, task, runtime, request, json.RawMessage(`{"type":"agentAsk"}`)); !strings.Contains(string(result), `"outcome":"uncertain"`) || backend.calls != 0 {
+		t.Fatalf("cancelled deferred request executed: %s", result)
+	}
 	for _, subject := range []string{`{"type":"getSettings"}`, `{"type":"getInferenceCredential","provider":"vercelGateway"}`, `{"type":"start","type":"agentScratch"}`, `null`} {
 		result := ExecuteAgentIngress(context.Background(), backend, task, runtime, request, json.RawMessage(subject))
 		if !strings.Contains(string(result), `"outcome":"failed"`) || backend.calls != 0 {
@@ -157,6 +175,33 @@ func TestDispatcherRuntimeAndAttention(t *testing.T) {
 	case event := <-sub.Messages:
 		t.Fatalf("permission remained: %+v", event)
 	default:
+	}
+}
+
+func TestAnswerDoesNotClearAReplacedAttention(t *testing.T) {
+	for _, runtime := range []string{"old", "new"} {
+		t.Run(runtime, func(t *testing.T) {
+			hub, err := NewHub()
+			if err != nil {
+				t.Fatal(err)
+			}
+			hub.BeginRuntime("s", "old")
+			hub.Emit("s", "old", DriverEvent{Kind: "permission", Payload: json.RawMessage(`{"requestId":"permit","title":"old"}`)}, true)
+			d := Dispatcher{Hub: hub, Cache: &ResponseCache{}, Backend: replacedAttentionBackend{hub: hub, runtime: runtime}}
+			request := Request{RequestID: "answer", SessionID: "s", RuntimeID: "old", Command: json.RawMessage(`{"type":"respond","requestId":"permit"}`)}
+			if _, err := d.Dispatch(context.Background(), request, Admission{Primary: true}); err != nil {
+				t.Fatal(err)
+			}
+			sub, err := hub.Subscribe(Admission{ResumeFrom: []ReplayCursor{{SessionID: "s", RuntimeID: runtime, Epoch: hub.epoch, Sequence: 999}}}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer hub.Unsubscribe(sub)
+			hub.RestoreAttention("s", runtime, sub)
+			if event := nextReplay(t, sub); event.Event.Kind != "permission" || !strings.Contains(string(event.Event.Payload), `"title":"new"`) {
+				t.Fatalf("new request was cleared by an earlier answer: %+v", event)
+			}
+		})
 	}
 }
 

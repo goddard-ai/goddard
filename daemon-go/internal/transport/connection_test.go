@@ -109,6 +109,90 @@ func TestExperimentalConnectionRoundTrip(t *testing.T) {
 	}
 }
 
+func TestHistoricalRefreshNegotiationOverWebSocket(t *testing.T) {
+	hub, err := NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &connectionBackend{hub: hub}
+	dispatcher := &Dispatcher{Hub: hub, Cache: &ResponseCache{}, Backend: backend}
+	connection := &ExperimentalConnection{Dispatcher: dispatcher, Runtime: NewRuntimeQueues(dispatcher)}
+	server := httptest.NewServer(&Server{ProtocolVersion: 21, PrimaryToken: "secret", Capabilities: HelloCapabilities{DaemonVersion: "test"}, Pair: func(context.Context, string) PairDecision { return PairDecision{} }, Handle: connection.Handle})
+	defer server.Close()
+	const id = "00000000-0000-4000-8000-000000000001"
+	const session = "00000000-0000-4000-8000-000000000002"
+	const runtime = "00000000-0000-4000-8000-000000000003"
+	connect := func(capable bool, requestID string) *websocket.Conn {
+		t.Helper()
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if err := conn.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "secret", "clientId": id, "historicalTranscriptInvalidation": capable}); err != nil {
+			t.Fatal(err)
+		}
+		var reply map[string]any
+		if err := conn.ReadJSON(&reply); err != nil || reply["type"] != "hello" {
+			t.Fatalf("hello: %+v %v", reply, err)
+		}
+		if err := conn.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": session, "runtimeId": runtime, "command": map[string]any{"type": "getSettings"}}); err != nil {
+			t.Fatal(err)
+		}
+		seenResponse, seenGap := false, !capable
+		for !seenResponse || !seenGap {
+			if err := conn.ReadJSON(&reply); err != nil {
+				t.Fatalf("subscription barrier: %+v %v", reply, err)
+			}
+			switch reply["type"] {
+			case "response":
+				seenResponse = true
+			case "replayGap":
+				if !capable {
+					t.Fatal("legacy client received replay gap")
+				}
+				seenGap = true
+			default:
+				t.Fatalf("unexpected subscription message: %+v", reply)
+			}
+		}
+		return conn
+	}
+	legacy := connect(false, "00000000-0000-4000-8000-000000000004")
+	capable := connect(true, "00000000-0000-4000-8000-000000000005")
+	hub.BeginRuntime(session, runtime)
+	hub.Emit(session, runtime, DriverEvent{Kind: "historicalTranscriptSnapshot", Payload: json.RawMessage(`{"session":{"id":"s","messages":["large transcript"]},"detail":true,"settle":false,"transcriptRevision":42,"historicalUpdates":[{"messageId":"00000000-0000-4000-8000-000000000006","turnId":"00000000-0000-4000-8000-000000000007","messageIndex":7,"nextMessageId":null,"inserted":false,"content":"private text"}]}`)}, false)
+	hub.Emit(session, runtime, DriverEvent{Kind: "textDelta", Payload: json.RawMessage(`"successor output"`)}, false)
+	var oldEvent, newEvent struct {
+		Type     string      `json:"type"`
+		Sequence uint64      `json:"sequence"`
+		Event    DriverEvent `json:"event"`
+	}
+	if err := legacy.ReadJSON(&oldEvent); err != nil {
+		t.Fatal(err)
+	}
+	if err := capable.ReadJSON(&newEvent); err != nil {
+		t.Fatal(err)
+	}
+	if oldEvent.Type != "event" || oldEvent.Event.Kind != "taskViewSnapshot" || !bytes.Contains(oldEvent.Event.Payload, []byte("large transcript")) {
+		t.Fatalf("legacy refresh: %+v", oldEvent)
+	}
+	if newEvent.Type != "event" || newEvent.Event.Kind != "transcriptInvalidated" || string(newEvent.Event.Payload) != `{"revision":42,"updates":[{"messageId":"00000000-0000-4000-8000-000000000006","turnId":"00000000-0000-4000-8000-000000000007","inserted":false}]}` || newEvent.Sequence != oldEvent.Sequence {
+		t.Fatalf("bounded refresh: %+v", newEvent)
+	}
+	oldSequence := oldEvent.Sequence
+	if err := legacy.ReadJSON(&oldEvent); err != nil {
+		t.Fatal(err)
+	}
+	if err := capable.ReadJSON(&newEvent); err != nil {
+		t.Fatal(err)
+	}
+	if oldEvent.Event.Kind != "textDelta" || newEvent.Event.Kind != "textDelta" || oldEvent.Sequence != oldSequence+1 || newEvent.Sequence != oldEvent.Sequence {
+		t.Fatalf("successor output overtook refresh: legacy=%+v capable=%+v", oldEvent, newEvent)
+	}
+}
+
 func TestExperimentalConnectionDeliversPopulatedQueueEvent(t *testing.T) {
 	hub, err := NewHub()
 	if err != nil {

@@ -21,6 +21,10 @@ type StableEventWaiter struct {
 	cancel       context.CancelFunc
 }
 
+// CanWake reports whether a local signal can interrupt the wait without
+// disrupting its host stream.
+func (w *StableEventWaiter) CanWake() bool { return w != nil && w.subscription != nil }
+
 func (a *ManagedStableAttachment) OpenEventWaiter(ctx context.Context) (*StableEventWaiter, error) {
 	a.mu.Lock()
 	if a.closed || a.manager == nil || a.attachment == nil {
@@ -67,25 +71,40 @@ func (a *ManagedStableAttachment) OpenEventWaiter(ctx context.Context) (*StableE
 // Wait waits for availability, without applying or acknowledging the page.
 // A subsequent gated poll validates and commits the current cursor's page.
 func (w *StableEventWaiter) Wait(ctx context.Context) error {
+	_, err := w.waitOrWake(ctx, nil)
+	return err
+}
+
+// WaitOrWake returns on host readiness or local work without consuming host
+// events. Local wakeups require a shared subscription: cancelling a legacy
+// dedicated stream can discard an in-flight response and poison that stream.
+func (w *StableEventWaiter) WaitOrWake(ctx context.Context, wake <-chan struct{}) (bool, error) {
+	if wake == nil || w.subscription == nil {
+		return false, errors.New("runtime event wakeup is unavailable")
+	}
+	return w.waitOrWake(ctx, wake)
+}
+
+func (w *StableEventWaiter) waitOrWake(ctx context.Context, wake <-chan struct{}) (bool, error) {
 	a := w.owner
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
-		return errors.New("stable runtime attachment is closed")
+		return false, errors.New("stable runtime attachment is closed")
 	}
 	a.manager.mu.Lock()
 	current := a.manager.attachments[a.taskID] == a
 	a.manager.mu.Unlock()
 	if !current {
 		a.mu.Unlock()
-		return errors.New("stable runtime attachment was replaced")
+		return false, errors.New("stable runtime attachment was replaced")
 	}
 	attachment := a.attachment
 	attachment.mu.Lock()
 	if attachment.stopped {
 		attachment.mu.Unlock()
 		a.mu.Unlock()
-		return errors.New("stable runtime attachment is stopped")
+		return false, errors.New("stable runtime attachment is stopped")
 	}
 	cursor := runtimeipc.EventCursor{SessionID: attachment.row.RuntimeSessionID, Generation: attachment.row.Generation, Applied: attachment.row.AppliedSeq}
 	epoch := attachment.epoch
@@ -95,15 +114,16 @@ func (w *StableEventWaiter) Wait(ctx context.Context) error {
 	stop := context.AfterFunc(w.life, cancel)
 	defer func() { stop(); cancel() }()
 	var err error
+	var woke bool
 	if w.subscription != nil {
-		err = w.subscription.Wait(waitCtx, epoch, cursor)
+		woke, err = w.subscription.WaitOrWake(waitCtx, epoch, cursor, wake)
 	} else {
 		_, err = w.stream.Events(waitCtx, epoch, cursor, 30000)
 	}
 	if err != nil && w.life.Err() != nil && ctx.Err() == nil {
-		return errors.New("stable runtime attachment is closed")
+		return false, errors.New("stable runtime attachment is closed")
 	}
-	return err
+	return woke, err
 }
 func (w *StableEventWaiter) Close() error {
 	w.cancel()

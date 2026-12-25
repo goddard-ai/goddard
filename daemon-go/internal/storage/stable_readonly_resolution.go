@@ -8,6 +8,7 @@ import (
 	"reflect"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
 // stableReadonlyResolution only identifies the same explicit read-only
@@ -85,10 +86,36 @@ func (a *ManagedStableAttachment) resolveReadonlyApprovals(ctx context.Context, 
 	}
 	candidates := make(map[string]readonlyOpening)
 	var order []string
+	settled := make(map[string]bool, len(a.attachment.state.SettledRuntimeTurns))
+	for turn := range a.attachment.state.SettledRuntimeTurns {
+		settled[turn] = true
+	}
 	for _, raw := range openings {
-		ignored, err := ignoredStableRequest(raw, a.localHoldTurns)
+		var envelope struct {
+			Event struct {
+				Kind string `json:"kind"`
+				Turn string `json:"turnId"`
+			} `json:"event"`
+		}
+		if json.Unmarshal(raw, &envelope) != nil {
+			return nil, errors.New("invalid runtime event")
+		}
+		if envelope.Event.Kind == "turnCompleted" || envelope.Event.Kind == "turnCancelled" {
+			turn, err := wireuuid.Normalize(envelope.Event.Turn)
+			if err != nil {
+				return nil, errors.New("invalid runtime terminal turn identity")
+			}
+			settled[turn] = true
+		}
+		ignored, err := a.ignoredManagedRequest(raw)
 		if err != nil {
 			return nil, err
+		}
+		if !ignored {
+			ignored, err = ignoredStableRequest(raw, settled)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if ignored {
 			continue
@@ -135,6 +162,7 @@ func (a *ManagedStableAttachment) resolveReadonlyApprovals(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
+	a.attachment.state.noteUnsettledAnswers(pending)
 	suppressed := make(map[string]bool, len(candidates))
 	for _, id := range order {
 		candidate := candidates[id]
@@ -174,6 +202,7 @@ func (a *ManagedStableAttachment) resolveReadonlyApprovals(ctx context.Context, 
 		if json.Unmarshal(receipt.Disposition, &disposition) != nil || (disposition.State != "providerAccepted" && !(disposition.State == "terminal" && disposition.Outcome.Kind == "completed")) {
 			return nil, errors.New("automatic approval outcome requires reconciliation")
 		}
+		a.attachment.state.noteUnsettledAnswer(id, details.HighWater)
 		suppressed[id] = true
 	}
 	return suppressed, nil

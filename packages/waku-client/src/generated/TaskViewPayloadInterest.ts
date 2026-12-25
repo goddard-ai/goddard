@@ -5,4 +5,4 @@
  * [`crate::protocol::Command::SetTaskView`]. Default (`None` on the wire)
  * preserves legacy delivery: every detail event ships complete.
  */
-export type TaskViewPayloadInterest = { "kind": "all" } | { "kind": "compact" };
+export type TaskViewPayloadInterest = { "kind": "all" } | { "kind": "compact" } | { "kind": "recoveryWindow" } | { "kind": "recoveryWindowWithProviderReset" };

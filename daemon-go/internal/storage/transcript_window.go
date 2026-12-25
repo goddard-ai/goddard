@@ -28,6 +28,7 @@ type TranscriptWindowRequest struct {
 	MaxBytes        *uint32                `json:"maxBytes,omitempty"`
 	KnownRevision   *uint64                `json:"knownRevision,omitempty"`
 	DeferNavigation bool                   `json:"deferNavigation,omitempty"`
+	MetadataBudget  *uint64                `json:"-"`
 }
 type TranscriptNavigationEntry struct {
 	MessageID    string `json:"messageId"`
@@ -182,6 +183,44 @@ func ReadTranscriptWindow(ctx context.Context, conn *sql.Conn, req TranscriptWin
 }
 func readTranscriptWindow(ctx context.Context, conn *sql.Conn, req TranscriptWindowRequest) (*TranscriptWindow, error) {
 	w := emptyWindow(req.SessionID)
+	var metadataUsed uint64
+	consumeMetadata := func(size int64) error {
+		if req.MetadataBudget == nil {
+			return nil
+		}
+		if size < 0 || uint64(size) > *req.MetadataBudget-metadataUsed {
+			return errors.New("transcript recovery metadata exceeds the byte budget")
+		}
+		metadataUsed += uint64(size)
+		return nil
+	}
+	if req.MetadataBudget != nil {
+		// Measure large columns in the same SQLite snapshot before copying
+		// their contents into Go. The final encoded-payload limit still applies.
+		var size int64
+		header := req.Target.Kind == "latest" || req.Target.Kind == "around"
+		err := conn.QueryRowContext(ctx, `SELECT octet_length(queued_messages) + CASE WHEN ? THEN COALESCE(octet_length(session_header),0) ELSE 0 END FROM transcript_heads WHERE session_id=?`, header, req.SessionID).Scan(&size)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err = consumeMetadata(size); err != nil {
+			return nil, err
+		}
+		if header {
+			err = conn.QueryRowContext(ctx, `SELECT COALESCE(octet_length(id),0) + COALESCE(octet_length(project_id),0) + COALESCE(octet_length(title),0) + COALESCE(octet_length(auto_title),0) + COALESCE(octet_length(provider),0) + COALESCE(octet_length(model),0) + COALESCE(octet_length(status),0) + COALESCE(octet_length(workspace),0) + COALESCE(octet_length(side_chat_of),0) + COALESCE(octet_length(planning),0) + COALESCE(octet_length(runtime_event_cursor),0) + COALESCE(octet_length(friend_peer_id),0) + COALESCE(octet_length(friend_peer_name),0) + COALESCE(octet_length(reasoning_effort),0) + COALESCE(octet_length(config_activation),0) + COALESCE(octet_length(task_configuration),0) + COALESCE(octet_length(work_activity),0) + COALESCE(octet_length(spawn_group_root),0) FROM sessions WHERE id=?`, req.SessionID).Scan(&size)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+			if err == nil {
+				if err = consumeMetadata(size); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
 	var rev, entries, messages int64
 	var queued string
 	var pruned bool
@@ -344,6 +383,45 @@ func readTranscriptWindow(ctx context.Context, conn *sql.Conn, req TranscriptWin
 		w.InvalidCursor = true
 		return w, nil
 	}
+	if req.MetadataBudget != nil && req.Target.Kind == "latest" {
+		// Keep the newest suffix that fits the remaining raw-data budget.
+		// Older entries remain accessible via the normal previous cursor.
+		sizes, e := conn.QueryContext(ctx, `SELECT e.seq,
+            COALESCE(octet_length(e.entry_id),0) + COALESCE(octet_length(e.kind),0) + COALESCE(octet_length(e.turn_id),0) + COALESCE(octet_length(e.compact),0) +
+            COALESCE(octet_length(m.id),0) + COALESCE(octet_length(m.turn_id),0) + COALESCE(octet_length(m.role),0) +
+            MIN(COALESCE(octet_length(m.content),0),32776) + MIN(COALESCE(octet_length(m.display_content),0),32776) +
+            COALESCE(octet_length(m.attachments),0) + COALESCE(octet_length(m.atoms),0) + COALESCE(octet_length(m.sent_by_task),0) +
+            COALESCE(octet_length(m.notice),0) + COALESCE(octet_length(m.context_mark),0) + COALESCE(octet_length(m.report_trigger),0) + COALESCE(octet_length(m.reference_context),0)
+            FROM transcript_entries e LEFT JOIN messages m ON e.kind='message' AND m.session_id=e.session_id AND m.position=e.after_message
+            WHERE e.session_id=? AND e.seq>=? AND e.seq<? ORDER BY e.seq DESC`, req.SessionID, lo, hi)
+		if e != nil {
+			return nil, e
+		}
+		count := 0
+		for sizes.Next() {
+			var seq, size int64
+			if e = sizes.Scan(&seq, &size); e != nil {
+				sizes.Close()
+				return nil, e
+			}
+			if e = consumeMetadata(size); e != nil {
+				if count == 0 {
+					sizes.Close()
+					return nil, e
+				}
+				lo = seq + 1
+				break
+			}
+			count++
+		}
+		if e = sizes.Err(); e != nil {
+			sizes.Close()
+			return nil, e
+		}
+		if e = sizes.Close(); e != nil {
+			return nil, e
+		}
+	}
 	rows, err := readWindowRows(ctx, conn, req, lo, hi)
 	if err != nil {
 		return nil, err
@@ -452,6 +530,16 @@ func readTranscriptWindow(ctx context.Context, conn *sql.Conn, req TranscriptWin
 		for id := range ids {
 			holders = append(holders, "?")
 			args = append(args, id)
+		}
+		if req.MetadataBudget != nil {
+			var size int64
+			e := conn.QueryRowContext(ctx, `SELECT COALESCE(SUM(octet_length(data)),0) FROM transcript_turns WHERE session_id=? AND turn_id IN (`+strings.Join(holders, ",")+`)`, args...).Scan(&size)
+			if e != nil {
+				return nil, e
+			}
+			if e = consumeMetadata(size); e != nil {
+				return nil, e
+			}
 		}
 		rs, e := conn.QueryContext(ctx, `SELECT data FROM transcript_turns WHERE session_id=? AND turn_id IN (`+strings.Join(holders, ",")+`)`, args...)
 		if e != nil {
@@ -569,7 +657,7 @@ func queryWindowMessages(ctx context.Context, conn *sql.Conn, id string, positio
 		holders[i] = "?"
 		args = append(args, p)
 	}
-	query := `SELECT position,id,turn_id,role,CAST(substr(CAST(content AS BLOB),1,32776) AS BLOB),octet_length(content),CAST(substr(CAST(COALESCE(display_content,'') AS BLOB),1,32776) AS BLOB),CASE WHEN display_content IS NULL THEN NULL ELSE octet_length(display_content) END,attachments,atoms,created_at,streaming,sent_by_task,hidden,notice,context_mark,report_trigger,reference_context FROM messages WHERE session_id=? AND position IN (` + strings.Join(holders, ",") + `)`
+	query := `SELECT position,id,turn_id,role,` + transcriptContentPrefixSQL + `,octet_length(content),` + transcriptDisplayPrefixSQL + `,CASE WHEN display_content IS NULL THEN NULL ELSE octet_length(display_content) END,attachments,atoms,created_at,streaming,sent_by_task,hidden,notice,context_mark,report_trigger,reference_context FROM messages WHERE session_id=? AND position IN (` + strings.Join(holders, ",") + `)`
 	rows, err := conn.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -648,7 +736,7 @@ func queryWindowPayloads(ctx context.Context, conn *sql.Conn, id string, ids []s
 		holders[i] = "?"
 		args = append(args, value)
 	}
-	rows, err := conn.QueryContext(ctx, `SELECT entry_id,field,revision,bytes,truncated FROM transcript_payloads WHERE session_id=? AND entry_id IN (`+strings.Join(holders, ",")+`)`, args...)
+	rows, err := conn.QueryContext(ctx, `SELECT entry_id,field,revision,bytes,truncated FROM transcript_payloads WHERE session_id=? AND field IN ('output','arguments','detail','reasoning','file_changes','image_urls') AND entry_id IN (`+strings.Join(holders, ",")+`)`, args...)
 	if err != nil {
 		return nil, err
 	}

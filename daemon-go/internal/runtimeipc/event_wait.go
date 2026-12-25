@@ -70,23 +70,31 @@ func (h *eventWaitHub) signal() {
 
 // Wait observes a cursor without consuming or acknowledging its events.
 func (s *EventSubscription) Wait(ctx context.Context, epoch uint64, cursor EventCursor) error {
+	_, err := s.WaitOrWake(ctx, epoch, cursor, nil)
+	return err
+}
+
+// WaitOrWake also returns when local work is signalled. It removes only this
+// subscription's pending cursor; the shared host stream remains usable. A true
+// result means the local signal fired, not that a host event was consumed.
+func (s *EventSubscription) WaitOrWake(ctx context.Context, epoch uint64, cursor EventCursor, wake <-chan struct{}) (bool, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	h := s.hub
 	h.mu.Lock()
 	if s.closed {
 		h.mu.Unlock()
-		return errors.New("runtime event subscription is closed")
+		return false, errors.New("runtime event subscription is closed")
 	}
 	if h.err != nil {
 		err := h.err
 		h.mu.Unlock()
-		return err
+		return false, err
 	}
 	if h.pending[s] != nil {
 		h.mu.Unlock()
-		return errors.New("runtime event subscription is already waiting")
+		return false, errors.New("runtime event subscription is already waiting")
 	}
 	pending := &eventPending{cursor: cursor, epoch: epoch, deadline: time.Now().Add(30 * time.Second), result: make(chan error, 1)}
 	h.pending[s] = pending
@@ -94,7 +102,17 @@ func (s *EventSubscription) Wait(ctx context.Context, epoch uint64, cursor Event
 	h.signal()
 	select {
 	case err := <-pending.result:
-		return err
+		return false, err
+	case <-wake:
+		h.mu.Lock()
+		if h.pending[s] != pending {
+			h.mu.Unlock()
+			return false, <-pending.result
+		}
+		delete(h.pending, s)
+		h.mu.Unlock()
+		h.signal()
+		return true, nil
 	case <-ctx.Done():
 		h.mu.Lock()
 		if h.pending[s] == pending {
@@ -102,7 +120,7 @@ func (s *EventSubscription) Wait(ctx context.Context, epoch uint64, cursor Event
 		}
 		h.mu.Unlock()
 		h.signal()
-		return ctx.Err()
+		return false, ctx.Err()
 	}
 }
 

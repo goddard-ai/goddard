@@ -638,6 +638,45 @@ fn temporary_path(path: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
+    #[test]
+    fn coordinator_continuity_fixture_matches_go_daemon_records() {
+        let data = include_str!("../../../daemon-go/testdata/boss_continuity.json");
+        let ledger: ContinuityLedger = serde_json::from_str(data).unwrap();
+        let predecessor = Uuid::parse_str("10000000-0000-4000-8000-000000000001").unwrap();
+        let successor = Uuid::parse_str("10000000-0000-4000-8000-000000000002").unwrap();
+        assert!(ledger.coordinator_frozen(predecessor));
+        assert!(ledger.coordinator_frozen(successor));
+        assert_eq!(ledger.replacement_leases.len(), 1);
+        assert_eq!(ledger.coordinator_effects.len(), 1);
+    }
+
+    #[test]
+    fn continuity_package_encoding_matches_go_daemon_fixtures() {
+        let vectors = [
+            (
+                ContinuityPackage {
+                    identity_revision: "rev".into(),
+                    scope: ContinuityScope::Coordinator,
+                    instructions: "hello <Boss>".into(),
+                    context: "x".into(),
+                },
+                "506658664ec2b6a8cbe2f34021748236e2e2c955a1063a23a3044251c5ee4268",
+            ),
+            (
+                ContinuityPackage {
+                    identity_revision: "修訂\u{2028}".into(),
+                    scope: ContinuityScope::Planning,
+                    instructions: "line\n\"<&>".into(),
+                    context: "𐐷".into(),
+                },
+                "ff9b1170679429e8fe078705535b71104d70b06ede77d596a9d73ac324891c59",
+            ),
+        ];
+        for (package, expected) in vectors {
+            assert_eq!(package.digest().unwrap(), expected);
+        }
+    }
+
     fn package() -> ContinuityPackage {
         ContinuityPackage {
             identity_revision: "policy-revision-7".into(),

@@ -26,17 +26,40 @@ func (a *ManagedStableAttachment) SubmitPromptAndNotify(ctx context.Context, pro
 // once. A nil gate executes immediately. This entry point only accepts the
 // saved configuration; changed settings use the configured prompt path.
 func (a *ManagedStableAttachment) SubmitPromptAndEnqueue(ctx context.Context, prompt SubmittedPrompt, delivery StableSubmission, runtimeMode string, configuration json.RawMessage, nowSeconds, nowMillis uint64, notify func(), gate func(func()) error) (runtimeipc.CommandReceipt, error) {
-	return a.submitPromptAndEnqueue(ctx, prompt, delivery, runtimeMode, configuration, false, false, nowSeconds, nowMillis, notify, gate)
+	return a.submitPromptAndEnqueue(ctx, prompt, delivery, runtimeMode, configuration, false, false, nowSeconds, nowMillis, notify, gate, nil)
 }
 
 // SubmitConfiguredPromptAndEnqueue is used only after the same owner has
 // confirmed the prompt's settings while the runtime route remains fenced.
 func (a *ManagedStableAttachment) SubmitConfiguredPromptAndEnqueue(ctx context.Context, prompt SubmittedPrompt, delivery StableSubmission, runtimeMode string, configuration json.RawMessage, stopped bool, nowSeconds, nowMillis uint64, notify func(), gate func(func()) error) (runtimeipc.CommandReceipt, error) {
-	return a.submitPromptAndEnqueue(ctx, prompt, delivery, runtimeMode, configuration, true, stopped, nowSeconds, nowMillis, notify, gate)
+	return a.submitPromptAndEnqueue(ctx, prompt, delivery, runtimeMode, configuration, true, stopped, nowSeconds, nowMillis, notify, gate, nil)
 }
 
-func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, prompt SubmittedPrompt, delivery StableSubmission, runtimeMode string, configuration json.RawMessage, prepared, stopped bool, nowSeconds, nowMillis uint64, notify func(), gate func(func()) error) (runtimeipc.CommandReceipt, error) {
+// submitAgentQueuedPrompt atomically moves the oldest eligible agent queue
+// entry into the transcript and durable delivery intent before dispatch. Its
+// caller publishes the matching prompt and queue events in notify. Provider
+// input is derived from the current sender state. It does not schedule drains.
+func (a *ManagedStableAttachment) submitAgentQueuedPrompt(ctx context.Context, prompt SubmittedPrompt, delivery StableSubmission, runtimeMode string, nowSeconds, nowMillis uint64, notify func()) (runtimeipc.CommandReceipt, error) {
+	prompt.agentQueue = true
+	return a.submitPromptAndEnqueue(ctx, prompt, delivery, runtimeMode, nil, false, false, nowSeconds, nowMillis, notify, nil, nil)
+}
+
+// SubmitBossDispatchPrompt records and delivers a daemon-owned employee
+// dispatch. authorize must validate the current ticket and launch authority
+// using the supplied transaction. The caller holds the Boss and employee
+// lifecycle gates until it reconciles or confirms provider acceptance.
+func (a *ManagedStableAttachment) SubmitBossDispatchPrompt(ctx context.Context, prompt SubmittedPrompt, delivery StableSubmission, nowSeconds, nowMillis uint64, notify func(), authorize func(context.Context, *sql.Conn) error) (runtimeipc.CommandReceipt, error) {
+	if authorize == nil || prompt.SentByTask == nil || delivery.BossDispatch == nil {
+		return runtimeipc.CommandReceipt{}, errors.New("Boss dispatch prompt authority is unavailable")
+	}
+	return a.submitPromptAndEnqueue(ctx, prompt, delivery, "", nil, false, false, nowSeconds, nowMillis, notify, nil, authorize)
+}
+
+func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, prompt SubmittedPrompt, delivery StableSubmission, runtimeMode string, configuration json.RawMessage, prepared, stopped bool, nowSeconds, nowMillis uint64, notify func(), gate func(func()) error, bossAuthorize func(context.Context, *sql.Conn) error) (runtimeipc.CommandReceipt, error) {
 	var empty runtimeipc.CommandReceipt
+	if (delivery.BossDispatch != nil) != (bossAuthorize != nil) {
+		return empty, errors.New("Boss dispatch submission identity is unavailable")
+	}
 	if notify == nil {
 		return empty, errors.New("prompt notification is unavailable")
 	}
@@ -77,6 +100,7 @@ func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, pr
 	}
 	a.manager.mu.Lock()
 	current := a.manager.attachments[a.taskID] == a
+	userStopped := a.manager.agentUserStops[a.taskID]
 	a.manager.mu.Unlock()
 	if !current {
 		return empty, errors.New("stable runtime attachment was replaced")
@@ -87,8 +111,17 @@ func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, pr
 		attachment.mu.Unlock()
 		return empty, errors.New("stable runtime attachment is stopped")
 	}
+	if prompt.agentQueue && (userStopped || attachment.needsAck || attachment.gate.active != "" || len(attachment.gate.inherited) != 0 || len(attachment.gate.cancelling) != 0 || attachment.gate.releasePending || a.localHold || a.switchStopConfirmed) {
+		attachment.mu.Unlock()
+		return empty, errAgentPromptNotReady
+	}
 	row := attachment.row
 	attachment.mu.Unlock()
+	if !prompt.agentQueue && !stopped {
+		a.manager.mu.Lock()
+		delete(a.manager.agentUserStops, a.taskID)
+		a.manager.mu.Unlock()
+	}
 	live := attachment.live
 	snapshot, columns, err := live.BeginSessionUpdate(ctx, a.taskID)
 	if err != nil {
@@ -103,8 +136,20 @@ func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, pr
 		}
 	}
 	delivery.RuntimeMode = jsonString(snapshot["runtime_mode"])
-	if metadataBool(snapshot, "boss_managed") {
+	if bossAuthorize == nil && metadataBool(snapshot, "boss_managed") {
 		return empty, errors.New("Boss prompt coordination is not yet supported")
+	}
+	if bossAuthorize != nil && (!columns.BossManaged || columns.ArchivedAt != nil || metadataBool(snapshot, "incognito")) {
+		return empty, errors.New("Boss dispatch requires an active persistent managed session")
+	}
+	var senderEvidence *agentPromptSenderEvidence
+	if prompt.agentQueue {
+		delivery.Input = prompt.Message
+		if prompt.SentByTask != nil && *prompt.SentByTask != a.taskID {
+			evidence := live.agentPromptSender(*prompt.SentByTask)
+			senderEvidence = &evidence
+			delivery.Input = agentPromptEnvelope(a.taskID, evidence, prompt.Message)
+		}
 	}
 	delivery.Input, err = providerSwitchInput(snapshot, delivery.Input)
 	if err != nil {
@@ -130,7 +175,12 @@ func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, pr
 	if !found {
 		return empty, errors.New("prompt could not be assigned to the requested turn")
 	}
-	change := LiveSessionChange{Expected: snapshot, Candidate: candidate, Columns: updated}
+	change := LiveSessionChange{Expected: snapshot, Candidate: candidate, Columns: updated, certifyRoute: &row, agentPromptSender: senderEvidence}
+	if owner, ok := a.owner.(interface {
+		Grant() runtimeipc.ControlGrant
+	}); ok {
+		change.certifyEpoch = owner.Grant().Epoch
+	}
 	err = live.applySessionChanges(ctx, []LiveSessionChange{change}, nil, func(ctx context.Context, conn *sql.Conn) error {
 		stored, err := LoadStableLink(ctx, conn, a.taskID)
 		if err != nil {
@@ -139,11 +189,25 @@ func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, pr
 		if stored == nil || *stored != row {
 			return errors.New("stable runtime attachment owner changed")
 		}
+		if bossAuthorize != nil {
+			if err = validateBossRuntimeWrite(ctx, conn, bossAuthorize); err != nil {
+				return err
+			}
+		}
 		if stopped {
 			return nil
 		}
 		if err = ensureNoAmbiguousStableIntents(ctx, conn, a.taskID, &row); err != nil {
 			return err
+		}
+		if delivery.BossDispatch != nil {
+			prior, err := FindBossDispatchSubmission(ctx, conn, a.taskID, *delivery.BossDispatch)
+			if err != nil {
+				return err
+			}
+			if prior != nil {
+				return errors.New("Boss dispatch already has a recorded submission")
+			}
 		}
 		return insertStableSubmissionIntentPhase(ctx, conn, row, delivery, "prepared")
 	})
@@ -155,7 +219,7 @@ func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, pr
 		return empty, nil
 	}
 	if gate == nil {
-		return a.submitSavedPromptLocked(ctx, delivery, true, true)
+		return a.submitSavedPromptLocked(ctx, delivery, true, true, bossAuthorize != nil)
 	}
 	type result struct {
 		receipt runtimeipc.CommandReceipt
@@ -172,7 +236,7 @@ func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, pr
 		}
 		started = true
 		go func() {
-			receipt, err := a.submitSavedPromptLocked(ctx, delivery, true, true)
+			receipt, err := a.submitSavedPromptLocked(ctx, delivery, true, true, bossAuthorize != nil)
 			done <- result{receipt, err}
 		}()
 	})
@@ -331,5 +395,26 @@ func (a *ManagedStableAttachment) ResumePreparedPrompt(ctx context.Context, comm
 		return empty, errors.New("prepared prompt transcript is unavailable")
 	}
 	notify(*submitted)
-	return a.submitSavedPromptLocked(ctx, intent.Submission, true, true)
+	return a.submitSavedPromptLocked(ctx, intent.Submission, true, true, false)
+}
+
+func validateBossRuntimeWrite(ctx context.Context, conn *sql.Conn, authorize func(context.Context, *sql.Conn) error) error {
+	var synchronous int
+	if err := conn.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&synchronous); err != nil {
+		return err
+	}
+	if synchronous < 2 {
+		return errors.New("Boss dispatch requires FULL synchronous durability")
+	}
+	var before, after, schema, afterSchema int64
+	if err := conn.QueryRowContext(ctx, `SELECT total_changes(),(SELECT schema_version FROM pragma_schema_version)`).Scan(&before, &schema); err != nil {
+		return err
+	}
+	if err := authorize(ctx, conn); err != nil {
+		return err
+	}
+	if err := conn.QueryRowContext(ctx, `SELECT total_changes(),(SELECT schema_version FROM pragma_schema_version)`).Scan(&after, &afterSchema); err != nil || before != after || schema != afterSchema {
+		return errors.New("Boss dispatch validation changed storage")
+	}
+	return nil
 }

@@ -18,10 +18,10 @@ type StopLabels struct{ Stopped, BeforeStart string }
 // TurnCancelled event. Its caller must hold the task lifecycle owner and
 // publish the corresponding client event separately.
 func (s *LiveSessions) RecordUserStop(ctx context.Context, taskID string, now uint64, labels StopLabels, newID func() (string, error)) error {
-	return s.recordUserStop(ctx, taskID, now, labels, newID, nil)
+	return s.recordUserStop(ctx, taskID, now, labels, newID, nil, 0, nil)
 }
 
-func (s *LiveSessions) recordUserStop(ctx context.Context, taskID string, now uint64, labels StopLabels, newID func() (string, error), resourceStop func(context.Context, *sql.Conn, map[string]json.RawMessage) error) error {
+func (s *LiveSessions) recordUserStop(ctx context.Context, taskID string, now uint64, labels StopLabels, newID func() (string, error), route *StableLink, epoch uint64, resourceStop func(context.Context, *sql.Conn, map[string]json.RawMessage) error) error {
 	var err error
 	taskID, err = wireuuid.Normalize(taskID)
 	if err != nil {
@@ -35,7 +35,8 @@ func (s *LiveSessions) recordUserStop(ctx context.Context, taskID string, now ui
 	if err != nil {
 		return err
 	}
-	return s.applySessionChanges(ctx, []LiveSessionChange{{Expected: snapshot, Candidate: candidate, Columns: updated}}, nil, func(ctx context.Context, conn *sql.Conn) error {
+	change := LiveSessionChange{Expected: snapshot, Candidate: candidate, Columns: updated, certifyRoute: route, certifyEpoch: epoch}
+	return s.applySessionChanges(ctx, []LiveSessionChange{change}, nil, func(ctx context.Context, conn *sql.Conn) error {
 		if resourceStop != nil {
 			if err := resourceStop(ctx, conn, snapshot); err != nil {
 				return err
@@ -152,8 +153,8 @@ func projectUserStop(columns SessionColumns, session map[string]json.RawMessage,
 
 // Stop records a user interruption under the managed lifecycle gate, after
 // contacting the host when a runtime turn is known. Even if that host contact
-// is uncertain, the user Stop is persisted. Client publication and queued
-// agent-prompt suspension are not yet connected to this experimental seam.
+// is uncertain, the user Stop is persisted and agent queue delivery is held.
+// Client publication is owned by the caller.
 func (a *ManagedStableAttachment) Stop(ctx context.Context, runtimeTurnID, commandID string, now uint64, labels StopLabels, newID func() (string, error)) (runtimeipc.CommandReceipt, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -195,6 +196,32 @@ func (a *ManagedStableAttachment) StopCurrentAndNotify(ctx context.Context, comm
 // TaskID returns this attachment's immutable task identity.
 func (a *ManagedStableAttachment) TaskID() string { return a.taskID }
 
+// ResumeAgentQueueAfterUserSteer releases the local Stop hold after a
+// validated user steer. The caller must own the corresponding runtime route.
+func (a *ManagedStableAttachment) ResumeAgentQueueAfterUserSteer() error {
+	if a == nil {
+		return errors.New("stable runtime attachment is closed")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.manager == nil || a.attachment == nil {
+		return errors.New("stable runtime attachment is closed")
+	}
+	a.attachment.mu.Lock()
+	stopped := a.attachment.stopped || a.attachment.gate.terminated
+	a.attachment.mu.Unlock()
+	if stopped {
+		return errors.New("stable runtime attachment is stopped")
+	}
+	a.manager.mu.Lock()
+	defer a.manager.mu.Unlock()
+	if a.manager.attachments[a.taskID] != a {
+		return errors.New("stable runtime attachment was replaced")
+	}
+	delete(a.manager.agentUserStops, a.taskID)
+	return nil
+}
+
 func (a *ManagedStableAttachment) stopLocked(ctx context.Context, runtimeTurnID, commandID string, now uint64, labels StopLabels, newID func() (string, error), notify func(error)) (runtimeipc.CommandReceipt, error) {
 	var receipt runtimeipc.CommandReceipt
 	if a.closed || a.manager == nil || a.attachment == nil || a.owner == nil {
@@ -202,6 +229,12 @@ func (a *ManagedStableAttachment) stopLocked(ctx context.Context, runtimeTurnID,
 	}
 	a.manager.mu.Lock()
 	current := a.manager.attachments[a.taskID] == a
+	if current {
+		if a.manager.agentUserStops == nil {
+			a.manager.agentUserStops = make(map[string]bool)
+		}
+		a.manager.agentUserStops[a.taskID] = true
+	}
 	a.manager.mu.Unlock()
 	if !current {
 		return receipt, errors.New("stable runtime attachment was replaced")
@@ -282,15 +315,37 @@ func (a *ManagedStableAttachment) stopLocked(ctx context.Context, runtimeTurnID,
 			return receipt, errors.New("stable runtime attachment owner changed")
 		}
 	}
+	var certified *StableLink
+	var certifiedEpoch uint64
+	// An ambiguous or deferred cancellation still records the user's Stop,
+	// but does not certify the route for later automatic recovery.
+	if deferred == nil && !untracked && cancelErr == nil {
+		definitive := runtimeTurnID == ""
+		if runtimeTurnID != "" {
+			fields, err := strictFields(receipt.Disposition, "state")
+			definitive = err == nil && oneOf(jsonString(fields["state"]), "providerAccepted", "rejected", "terminal")
+		}
+		if owner, ok := a.owner.(interface {
+			Grant() runtimeipc.ControlGrant
+		}); definitive && ok && owner.Grant().Epoch != 0 {
+			a.attachment.mu.Lock()
+			if !a.attachment.stopped {
+				row := a.attachment.row
+				certified = &row
+				certifiedEpoch = owner.Grant().Epoch
+			}
+			a.attachment.mu.Unlock()
+		}
+	}
 	var stoppedHostHold bool
 	var fallbackCancel bool
-	stopErr := a.attachment.live.recordUserStop(context.WithoutCancel(ctx), a.taskID, now, labels, newID, func(ctx context.Context, conn *sql.Conn, snapshot map[string]json.RawMessage) error {
+	stopErr := a.attachment.live.recordUserStop(context.WithoutCancel(ctx), a.taskID, now, labels, newID, certified, certifiedEpoch, func(ctx context.Context, conn *sql.Conn, snapshot map[string]json.RawMessage) error {
 		if deferred != nil {
 			candidate, err := candidateDeferredCancel(ctx, conn, a.attachment.row, snapshot, runtimeTurnID)
 			if err != nil {
 				return err
 			}
-			if candidate == nil || candidate.Submission != deferred.Submission {
+			if candidate == nil || !sameStableSubmission(candidate.Submission, deferred.Submission) {
 				return errors.New("deferred cancellation submission changed")
 			}
 			if err = validateDeferredCancelCommand(ctx, conn, candidate.Submission, commandID); err != nil {

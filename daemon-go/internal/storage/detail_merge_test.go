@@ -31,3 +31,29 @@ func TestMergeSessionDetailKeepsNewerConfigurationAndActivation(t *testing.T) {
 		t.Fatalf("empty messages: %s", merged["messages"])
 	}
 }
+
+func TestMergeSessionDetailRestoresGoalWithoutOverwritingLiveGoal(t *testing.T) {
+	for _, tc := range []struct{ name, current, stored, want string }{
+		{"cold placeholder", `null`, `{"objective":"saved","status":"active"}`, `saved`},
+		{"current goal", `{"objective":"live","status":"active"}`, `{"objective":"saved","status":"active"}`, `live`},
+		{"cleared stored goal", `null`, `null`, ``},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			skeleton := map[string]json.RawMessage{"provider": json.RawMessage(`"codex"`), "runtime_mode": json.RawMessage(`"ask"`), "thread_goal": json.RawMessage(tc.current)}
+			detail := map[string]json.RawMessage{"provider": json.RawMessage(`"codex"`), "runtime_mode": json.RawMessage(`"ask"`), "thread_goal": json.RawMessage(tc.stored)}
+			got, err := mergeSessionDetail(skeleton, detail, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var value struct {
+				Objective string `json:"objective"`
+			}
+			if raw := got["thread_goal"]; len(raw) > 0 && json.Unmarshal(raw, &value) != nil {
+				t.Fatalf("invalid goal: %s", raw)
+			}
+			if value.Objective != tc.want {
+				t.Fatalf("goal = %q, want %q", value.Objective, tc.want)
+			}
+		})
+	}
+}

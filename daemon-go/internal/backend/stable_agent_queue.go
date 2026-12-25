@@ -1,0 +1,185 @@
+package backend
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
+)
+
+type stableAgentQueueDrainer interface {
+	DrainAgentQueueOnce(context.Context, uint64, uint64, func() (string, error), func(storage.SubmittedPrompt)) (bool, error)
+}
+
+// PublishAgentSteer publishes a committed result once for the current
+// runtime. A busy or replaced route is retryable without resending the steer.
+func (b *StableRuntimeBackend) PublishAgentSteer(taskID, runtimeID, deliveryID, kind string, payload json.RawMessage) error {
+	if b == nil || b.Hub == nil {
+		return errors.New("agent steer publication is unavailable")
+	}
+	task, err := wireuuid.Normalize(taskID)
+	if err != nil || task != taskID {
+		return errors.New("invalid agent steer task")
+	}
+	runtime, err := wireuuid.Normalize(runtimeID)
+	if err != nil || runtime != runtimeID {
+		return errors.New("invalid agent steer runtime")
+	}
+	if !b.mu.TryLock() {
+		return storage.ErrAgentPromptScheduleUnavailable
+	}
+	route := b.routes[task]
+	b.mu.Unlock()
+	if route == nil || !route.mu.TryLock() {
+		return storage.ErrAgentPromptScheduleUnavailable
+	}
+	defer route.mu.Unlock()
+	if !b.mu.TryLock() {
+		return storage.ErrAgentPromptScheduleUnavailable
+	}
+	defer b.mu.Unlock()
+	if b.routes[task] != route || route.runtime != runtime || !b.Hub.EmitAgentSteerOnce(task, runtime, deliveryID, kind, payload) {
+		return storage.ErrAgentPromptScheduleUnavailable
+	}
+	return nil
+}
+
+// ForgetAgentSteer releases the in-memory deduplication entry after the
+// storage owner commits its durable acknowledgment marker.
+func (b *StableRuntimeBackend) ForgetAgentSteer(taskID, runtimeID, deliveryID string) {
+	if b != nil && b.Hub != nil {
+		b.Hub.ForgetAgentSteer(taskID, runtimeID, deliveryID)
+	}
+}
+
+// ScheduleAgentPrompt publishes the current daemon queue and wakes its active
+// pump without waiting for a busy route. It must be called only after the
+// queue transaction commits; an unavailable or idle target requires retry.
+func (b *StableRuntimeBackend) ScheduleAgentPrompt(taskID string) error {
+	if b == nil || b.Hub == nil || b.Sessions == nil {
+		return errors.New("agent queue delivery is unavailable")
+	}
+	task, err := wireuuid.Normalize(taskID)
+	if err != nil {
+		return err
+	}
+	b.mu.Lock()
+	route := b.routes[task]
+	b.mu.Unlock()
+	if route == nil || !route.mu.TryLock() {
+		return storage.ErrAgentPromptScheduleUnavailable
+	}
+	defer route.mu.Unlock()
+	if !route.queueReady {
+		return storage.ErrAgentPromptScheduleUnavailable
+	}
+	queue, err := b.Sessions.AgentQueuedMessages(task)
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(map[string]any{"messages": queue})
+	if err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	pump := route.queuePump
+	if b.routes[task] != route || pump == nil || pump.wake == nil || pump.ctx == nil || pump.ctx.Err() != nil || pump.stopped.Load() {
+		return storage.ErrAgentPromptScheduleUnavailable
+	}
+	b.Hub.Emit(task, route.runtime, transport.DriverEvent{Kind: "queuedMessagesChanged", Payload: payload}, true)
+	select {
+	case pump.wake <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// WakeAgentQueue schedules a drain on the current runtime's event pump. The
+// caller must also arrange startup for a target without a bound runtime.
+func (b *StableRuntimeBackend) WakeAgentQueue(taskID, runtimeID string) bool {
+	if b == nil {
+		return false
+	}
+	task, err := wireuuid.Normalize(taskID)
+	if err != nil {
+		return false
+	}
+	runtime, err := wireuuid.Normalize(runtimeID)
+	if err != nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	route := b.routes[task]
+	if route == nil {
+		return false
+	}
+	pump := route.queuePump
+	if route.runtime != runtime || pump == nil || pump.wake == nil || pump.ctx == nil || pump.ctx.Err() != nil || pump.stopped.Load() {
+		return false
+	}
+	select {
+	case pump.wake <- struct{}{}:
+	default:
+	}
+	return true
+}
+
+// The expected route prevents a retiring pump from draining into its
+// replacement. It holds the same route gate as Stop and ordinary prompts.
+func (b *StableRuntimeBackend) drainAgentQueue(ctx context.Context, task, runtime string, expected *stableStopRoute) error {
+	if b.Hub == nil || b.Sessions == nil || expected == nil {
+		return errors.New("agent queue delivery is unavailable")
+	}
+	expected.mu.Lock()
+	defer expected.mu.Unlock()
+	b.mu.Lock()
+	current := b.routes[task] == expected && expected.runtime == runtime
+	b.mu.Unlock()
+	if !current || expected.pump == nil || expected.pump.ctx == nil || expected.pump.ctx.Err() != nil || expected.pump.stopped.Load() {
+		return errors.New("agent queue runtime was replaced")
+	}
+	if !expected.queueReady {
+		return nil
+	}
+	owner, ok := expected.owner.(stableAgentQueueDrainer)
+	if !ok {
+		return errors.New("agent queue owner is unavailable")
+	}
+	newID := b.NewID
+	if newID == nil {
+		newID = runtimeUUID
+	}
+	now := time.Now()
+	seconds, millis := uint64(now.Unix()), uint64(now.UnixMilli())
+	if b.Now != nil {
+		seconds = b.Now()
+		millis = seconds * 1000
+	}
+	var notifyErr error
+	_, err := owner.DrainAgentQueueOnce(ctx, seconds, millis, newID, func(prompt storage.SubmittedPrompt) {
+		payload, e := json.Marshal(map[string]any{"message": prompt.Message, "turnId": prompt.TurnID, "messageId": prompt.MessageID, "sentByTask": prompt.SentByTask, "hidden": prompt.Hidden, "reportTrigger": nil, "referenceContext": nil})
+		if e != nil {
+			notifyErr = e
+			return
+		}
+		queue, e := b.Sessions.AgentQueuedMessages(task)
+		if e != nil {
+			notifyErr = e
+			return
+		}
+		queuePayload, e := json.Marshal(map[string]any{"messages": queue})
+		if e != nil {
+			notifyErr = e
+			return
+		}
+		b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: "promptSubmitted", Payload: payload}, true)
+		b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: "queuedMessagesChanged", Payload: queuePayload}, true)
+	})
+	return errors.Join(err, notifyErr)
+}

@@ -50,7 +50,14 @@ for raw in sys.stdin:
             continue
         if request["params"]["prompt"][0]["text"] == "lose-connection":
             sys.exit(1)
-        if request["params"]["prompt"][0]["text"] == "input":
+        if request["params"]["prompt"][0]["text"] in ("plan-first", "echo-first"):
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "original", "update": {"sessionUpdate": "usage_update", "used": 1, "size": 100}}})
+            if request["params"]["prompt"][0]["text"] == "plan-first":
+                update_value = {"sessionUpdate": "plan", "entries": []}
+            else:
+                update_value = {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "echo"}}
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "original", "update": update_value}})
+        elif request["params"]["prompt"][0]["text"] == "input":
             send({"jsonrpc":"2.0", "id":"original-input", "method":"elicitation/create", "params":{"sessionId":"original", "message":"Release label?", "requestedSchema":{"type":"object", "properties":{"label":{"type":"string"}}, "required":["label"]}}})
         elif request["params"]["prompt"][0]["text"] == "flood":
             for i in range(10000):

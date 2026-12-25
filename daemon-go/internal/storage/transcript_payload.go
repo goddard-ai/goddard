@@ -109,8 +109,8 @@ func readTranscriptPayloadInTransaction(ctx context.Context, conn *sql.Conn, req
 		default:
 			return payloadUnavailable(req, revision, "field does not exist on messages"), nil
 		}
-		query := fmt.Sprintf(`SELECT CAST(substr(CAST(%s AS BLOB),?,?) AS BLOB),octet_length(%s) FROM messages WHERE session_id=? AND id=?`, field, field)
-		err = conn.QueryRowContext(ctx, query, int64(pad)+1, int64(limit)+8, req.SessionID, req.EntryID).Scan(&blob, &total)
+		query := fmt.Sprintf(`SELECT %s,octet_length(%s) FROM messages WHERE session_id=? AND id=?`, transcriptMessageRangeSQL(field), field)
+		err = conn.QueryRowContext(ctx, query, int64(pad), int64(limit)+8, req.SessionID, req.EntryID).Scan(&blob, &total)
 		if errors.Is(err, sql.ErrNoRows) {
 			return payloadUnavailable(req, revision, "field is absent"), nil
 		}
@@ -123,7 +123,7 @@ func readTranscriptPayloadInTransaction(ctx context.Context, conn *sql.Conn, req
 	} else {
 		var truncated int64
 		var payloadRev int64
-		err = conn.QueryRowContext(ctx, `SELECT CAST(substr(content,?,?) AS BLOB),bytes,truncated,revision FROM transcript_payloads WHERE session_id=? AND entry_id=? AND field=?`, int64(pad)+1, int64(limit)+8, req.SessionID, req.EntryID, field).Scan(&blob, &total, &truncated, &payloadRev)
+		err = conn.QueryRowContext(ctx, `SELECT `+transcriptPayloadRangeSQL+`,bytes,truncated,revision FROM transcript_payloads WHERE session_id=? AND entry_id=? AND field=?`, int64(pad), int64(limit)+8, req.SessionID, req.EntryID, field).Scan(&blob, &total, &truncated, &payloadRev)
 		if errors.Is(err, sql.ErrNoRows) {
 			return payloadUnavailable(req, revision, "payload was pruned"), nil
 		}

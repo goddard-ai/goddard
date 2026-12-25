@@ -113,12 +113,14 @@ fn connect_remote(
         .name(format!("goddard-daemon-session-{session_id}"))
         .spawn(move || {
             let mut client = thread_initial_client;
-            let mut remote_events = client.subscribe(session_id, runtime_id);
-            let set_view = |client: &waku_client::DaemonClient| {
+            let mut remote_events = client.subscribe_ordered(session_id, runtime_id);
+            let mut pending_agent_ask: Option<String> = None;
+            let mut pending_agent_rename: Option<String> = None;
+            let set_view = |client: &waku_client::DaemonClient, pending: Option<&str>, rename: Option<&str>| {
                 // Compact interests strip bulk activity fields the viewer
                 // range-reads back on expansion; older daemons ignore the
                 // field and keep their legacy shape.
-                client.set_task_view_payloads(
+                client.set_task_view_payloads_with_pending_requests(
                     session_id,
                     runtime_id,
                     forwarding_detail_visible.load(Ordering::Acquire),
@@ -127,9 +129,11 @@ fn connect_remote(
                     } else {
                         waku_protocol::transcript::TaskViewPayloadInterest::All
                     },
+                    pending,
+                    rename,
                 )
             };
-            if let Err(error) = set_view(&client) {
+            if let Err(error) = set_view(&client, pending_agent_ask.as_deref(), pending_agent_rename.as_deref()) {
                 let _ = forwarding_events.send(DriverEvent::Error(format!("Could not load task view: {error:#}")));
             }
             loop {
@@ -137,15 +141,16 @@ fn connect_remote(
                     select! {
                         recv(forwarding_shutdown) -> _ => return,
                         recv(view_changes) -> _ => {
-                            if let Err(error) = set_view(&client) {
+                            if let Err(error) = set_view(&client, pending_agent_ask.as_deref(), pending_agent_rename.as_deref()) {
                                 let _ = forwarding_events.send(DriverEvent::Error(format!("Could not load task view: {error:#}")));
                             }
                         },
                         recv(remote_events) -> sequenced => {
-                            let Ok(mut sequenced) = sequenced else {
+                            let Ok(delivered) = sequenced else {
                                 break true;
                             };
-                            if replay_cursor.is_some_and(|cursor| {
+                            let mut sequenced = delivered.event;
+                            if !client.has_seen_replay_gap() && replay_cursor.is_some_and(|cursor| {
                                 cursor.runtime_id == sequenced.runtime_id
                                     && cursor.epoch == sequenced.epoch
                                     && cursor.sequence >= sequenced.sequence
@@ -177,12 +182,54 @@ fn connect_remote(
                                 serde_json::from_value(sequenced.event.payload["turn"].clone())
                                     .map(DriverEvent::TaskTurnStarted).map_err(anyhow::Error::from)
                             } else { waku_client::event_from_wire(sequenced.event) };
-                            let event = match decoded {
+                            let mut event = match decoded {
                                 Ok(event) => event,
                                 Err(error) => DriverEvent::Error(format!(
                                     "Goddard daemon sent an invalid event: {error}"
                                 )),
                             };
+                            if let DriverEvent::TaskViewWindow { stamp, .. } | DriverEvent::TaskViewRecoveryComplete { stamp, .. } | DriverEvent::TaskViewProviderReset { stamp, .. } = &mut event {
+                                let Some(gap_generation) = delivered.gap_generation else {
+                                    let _ = forwarding_events.send(DriverEvent::Error(
+                                        "Could not recover task history".into(),
+                                    ));
+                                    continue;
+                                };
+                                *stamp = Some(waku_protocol::model::RecoveryWindowStamp {
+                                    connection_id: delivered.connection_id,
+                                    gap_generation,
+                                    cursor,
+                                });
+                                // The UI must explicitly reconcile this barrier;
+                                // receiving it alone cannot advance the cursor.
+                                if forwarding_events.send(event).is_err() {
+                                    return;
+                                }
+                                continue;
+                            }
+                            match &event {
+                                DriverEvent::Permission { request_id, .. }
+                                    if request_id.starts_with(waku_protocol::AGENT_RENAME_REQUEST_PREFIX) =>
+                                {
+                                    pending_agent_rename = Some(request_id.clone());
+                                }
+                                DriverEvent::UserInputRequested { request_id, .. } => {
+                                    pending_agent_ask = request_id
+                                        .starts_with(waku_protocol::AGENT_ASK_REQUEST_PREFIX)
+                                        .then(|| request_id.clone());
+                                }
+                                DriverEvent::RequestSettled { request_id }
+                                    if pending_agent_ask.as_deref() == Some(request_id) =>
+                                {
+                                    pending_agent_ask = None;
+                                }
+                                DriverEvent::RequestSettled { request_id }
+                                    if pending_agent_rename.as_deref() == Some(request_id) =>
+                                {
+                                    pending_agent_rename = None;
+                                }
+                                _ => {}
+                            }
                             let process_exited = matches!(&event, DriverEvent::ProcessExited);
                             if forwarding_events.send_sequenced(event, cursor).is_err() {
                                 return;
@@ -227,8 +274,8 @@ fn connect_remote(
                     }) if attached_runtime_id == runtime_id => {
                         *forwarding_client.lock() = replacement.clone();
                         client = replacement;
-                        remote_events = client.subscribe(session_id, runtime_id);
-                        let _ = set_view(&client);
+                        remote_events = client.subscribe_ordered(session_id, runtime_id);
+                        let _ = set_view(&client, pending_agent_ask.as_deref(), pending_agent_rename.as_deref());
                     }
                     Ok(waku_client::ResponsePayload::SessionRuntime { .. }) => {
                         // The runtime is gone, but the daemon answering is
@@ -360,6 +407,60 @@ impl RemoteDriverControl {
 impl DriverControl for RemoteDriverControl {
     fn daemon_runtime_id(&self) -> Option<uuid::Uuid> {
         Some(self.runtime_id)
+    }
+
+    fn note_event_applied(&self, cursor: RuntimeEventCursor) -> bool {
+        self.client
+            .lock()
+            .note_event_applied(self.session_id, cursor)
+    }
+
+    fn recovery_stamp_is_current(&self, stamp: waku_protocol::model::RecoveryWindowStamp) -> bool {
+        stamp.cursor.runtime_id == self.runtime_id
+            && self
+                .client
+                .lock()
+                .recovery_stamp_is_current(self.session_id, stamp)
+    }
+
+    fn apply_recovery_window(
+        &self,
+        stamp: waku_protocol::model::RecoveryWindowStamp,
+        view_generation: u64,
+        apply: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        stamp.cursor.runtime_id == self.runtime_id
+            && self.client.lock().apply_recovery_window(
+                self.session_id,
+                stamp,
+                view_generation,
+                apply,
+            )
+    }
+
+    fn apply_recovery_provider_reset(
+        &self,
+        stamp: waku_protocol::model::RecoveryWindowStamp,
+        view_generation: u64,
+        apply: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        stamp.cursor.runtime_id == self.runtime_id
+            && self.client.lock().apply_recovery_provider_reset(
+                self.session_id, stamp, view_generation, apply,
+            )
+    }
+
+    fn note_recovery_controls_applied(
+        &self,
+        stamp: waku_protocol::model::RecoveryWindowStamp,
+        view_generation: u64,
+    ) -> bool {
+        stamp.cursor.runtime_id == self.runtime_id
+            && self.client.lock().note_recovery_controls_applied(
+                self.session_id,
+                stamp,
+                view_generation,
+            )
     }
 
     fn prompt_with_configuration(
@@ -717,3 +818,6 @@ impl Drop for FriendWatchControl {
         self.close();
     }
 }
+
+#[cfg(test)]
+mod tests;

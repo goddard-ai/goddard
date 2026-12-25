@@ -1,5 +1,33 @@
 use super::*;
 
+// Decide outside the replay lock; the eventual guarded mutation only swaps
+// options, so parsing and dropping user data cannot stall the socket reader.
+fn provider_reset_actions(
+    permission: &Option<PendingPermission>,
+    question: &Option<PendingUserInput>,
+    permission_id: Option<&str>,
+    question_id: Option<&str>,
+) -> Option<(bool, bool)> {
+    // The existing desktop has one slot for each kind. Never overwrite a
+    // daemon/local request merely to install a provider request.
+    if permission_id.is_some() && permission.as_ref().is_some_and(|pending| {
+        waku_protocol::computer_use::ComputerApprovalId::decode(&pending.request_id).is_some()
+    }) || question_id.is_some() && question.as_ref().is_some_and(|pending| {
+        pending.request_id.starts_with(waku_protocol::AGENT_ASK_REQUEST_PREFIX)
+    }) {
+        return None;
+    }
+    let remove_permission = permission.as_ref().is_some_and(|pending| {
+        waku_protocol::computer_use::ComputerApprovalId::decode(&pending.request_id).is_none()
+            && Some(pending.request_id.as_str()) != permission_id
+    });
+    let removed_question = question.as_ref().is_some_and(|pending| {
+        !pending.request_id.starts_with(waku_protocol::AGENT_ASK_REQUEST_PREFIX)
+            && Some(pending.request_id.as_str()) != question_id
+    });
+    Some((remove_permission, removed_question))
+}
+
 /// Shared by completed turns and approvals that need the user's attention.
 fn attention_sound(
     state: &PersistedState,
@@ -329,6 +357,125 @@ impl Waku {
         // gets one labeled continuation on a fresh runtime first.
         let runtime_lost = matches!(event, DriverEvent::RuntimeLost);
         match event {
+            DriverEvent::TaskViewWindow { window, view_generation, stamp } => {
+                let Some(stamp) = stamp else { return true };
+                if !runtime.driver.recovery_stamp_is_current(stamp)
+                    || self
+                        .transcript_views
+                        .get(&session_id)
+                        .is_some_and(|view| view.revision > window.revision)
+                {
+                    return true;
+                }
+                let Some(session) = self.state.session_mut(session_id) else {
+                    return true;
+                };
+                let Some((mut prepared, view)) =
+                    super::transcript_window::prepare_recovery_window(session, &window)
+                else {
+                    return true;
+                };
+                if !runtime.driver.apply_recovery_window(stamp, view_generation, &mut || {
+                    std::mem::swap(session, &mut prepared);
+                    true
+                }) {
+                    return true;
+                }
+                runtime.pending_reasoning_newlines = 0;
+                runtime.stream_phase = if !session.status.is_busy() {
+                    None
+                } else if session
+                    .messages
+                    .last()
+                    .is_some_and(|message| message.streaming)
+                {
+                    Some(StreamPhase::Text)
+                } else if session
+                    .transcript_blocks
+                    .last()
+                    .and_then(|block| block.activities.last())
+                    .is_some_and(|activity| activity.reasoning.is_some() && !activity.complete)
+                {
+                    Some(StreamPhase::Reasoning)
+                } else if session
+                    .transcript_blocks
+                    .last()
+                    .is_some_and(|block| !block.activities.is_empty())
+                {
+                    Some(StreamPhase::Activity)
+                } else {
+                    None
+                };
+                runtime.detail_visible = Some(true);
+                self.stale_task_details.remove(&session_id);
+                self.transcript_views.insert(session_id, view);
+                if self.transcript_session_id() == Some(session_id) {
+                    self.reset_transcript_after_refresh(session_id, cx);
+                }
+            }
+            DriverEvent::TaskViewProviderReset {
+                view_generation,
+                permission,
+                question,
+                stamp,
+            } => {
+                let Some(stamp) = stamp else { return true };
+                if question.as_ref().is_some_and(|request| request.questions.is_empty())
+                    || self.recovery_answer_fences.conflicts(
+                        session_id,
+                        permission.as_ref().map(|request| request.request_id.as_str()),
+                    )
+                    || self.recovery_answer_fences.conflicts(
+                        session_id,
+                        question.as_ref().map(|request| request.request_id.as_str()),
+                    )
+                {
+                    return true;
+                }
+                let Some((clear_permission, clear_question)) = provider_reset_actions(
+                    &runtime.pending_permission,
+                    &runtime.pending_user_input,
+                    permission.as_ref().map(|request| request.request_id.as_str()),
+                    question.as_ref().map(|request| request.request_id.as_str()),
+                ) else {
+                    return true;
+                };
+                let question_unchanged = question.as_ref().is_some_and(|request| {
+                    runtime.pending_user_input.as_ref().is_some_and(|pending| {
+                        pending.request_id == request.request_id
+                            && pending.questions == request.questions
+                    })
+                });
+                let replace_permission = permission.is_some() || clear_permission;
+                let replace_question = !question_unchanged && (question.is_some() || clear_question);
+                let has_provider_card = permission.is_some() || question.is_some();
+                let mut next_permission = permission;
+                let mut next_question = question.map(|request| {
+                    PendingUserInput::new(request.request_id, request.questions)
+                });
+                if !runtime.driver.apply_recovery_provider_reset(stamp, view_generation, &mut || {
+                    if replace_permission {
+                        std::mem::swap(&mut runtime.pending_permission, &mut next_permission);
+                    }
+                    if replace_question {
+                        std::mem::swap(&mut runtime.pending_user_input, &mut next_question);
+                    }
+                    true
+                }) {
+                    return true;
+                }
+                if replace_question {
+                    self.clear_user_input_answer(session_id, cx);
+                }
+                if has_provider_card && let Some(session) = self.state.session_mut(session_id) {
+                    session.status = SessionStatus::Waiting;
+                }
+            }
+            DriverEvent::TaskViewRecoveryComplete { view_generation, stamp } => {
+                if let Some(stamp) = stamp {
+                    runtime.driver.note_recovery_controls_applied(stamp, view_generation);
+                }
+            }
             DriverEvent::TaskViewSnapshot {
                 session,
                 detail,
@@ -490,7 +637,9 @@ impl Waku {
             DriverEvent::RuntimeEventBatch { .. } => {}
             DriverEvent::RuntimeEventCursorAdvanced(cursor) => {
                 if let Some(session) = self.state.session_mut(session_id) {
-                    session.runtime_event_cursor = Some(cursor);
+                    if runtime.driver.note_event_applied(cursor) {
+                        session.runtime_event_cursor = Some(cursor);
+                    }
                 }
             }
             DriverEvent::Connected { provider_cursor } => {
@@ -869,14 +1018,19 @@ impl Waku {
                         .pending_user_input
                         .as_ref()
                         .is_none_or(|pending| pending.request_id != request_id);
-                    runtime.pending_user_input = Some(PendingUserInput::new(request_id, questions));
+                    let unchanged = runtime.pending_user_input.as_ref().is_some_and(|pending| {
+                        pending.request_id == request_id && pending.questions == questions
+                    });
+                    if !unchanged {
+                        runtime.pending_user_input =
+                            Some(PendingUserInput::new(request_id, questions));
+                        // A new or changed request starts with an empty answer.
+                        // Replayed copies must keep the user's in-progress work.
+                        self.clear_user_input_answer(session_id, cx);
+                    }
                     if new_request {
                         self.queue_rush_attention(session_id);
                     }
-                    // A fresh request starts its answer field empty —
-                    // the selected session's shared input or an employee
-                    // card's own, whichever this session edits through.
-                    self.clear_user_input_answer(session_id, cx);
                     if let Some(session) = self.state.session_mut(session_id) {
                         session.status = SessionStatus::Waiting;
                     }
@@ -2025,6 +2179,62 @@ pub(super) fn append_text_delta_to_session(
 #[cfg(test)]
 mod config_activation_tests {
     use super::*;
+
+    #[test]
+    fn provider_reset_preserves_local_and_daemon_owned_attention() {
+        let permission = |id: String| PendingPermission {
+            request_id: id, title: "Approve".into(), title_i18n: None,
+            detail: String::new(), detail_i18n: None, options: Vec::new(),
+        };
+        let mut current_permission = Some(permission("p".into()));
+        let mut current_question = Some(PendingUserInput::new("q".into(), Vec::new()));
+        current_question.as_mut().unwrap().custom_answers.insert("one".into(), "draft".into());
+        assert_eq!(provider_reset_actions(&current_permission, &current_question, Some("p"), Some("q")), Some((false, false)));
+        assert_eq!(current_question.as_ref().unwrap().custom_answers["one"], "draft");
+        assert_eq!(provider_reset_actions(&current_permission, &current_question, None, None), Some((true, true)));
+
+        let computer = waku_protocol::computer_use::ComputerApprovalId {
+            nonce: "nonce".into(), scope: "desktop".into(), app_name: "App".into(), bundle_id: None,
+        }.encode();
+        current_permission = Some(permission(computer.clone()));
+        current_question = Some(PendingUserInput::new("agent-ask-1".into(), Vec::new()));
+        assert_eq!(provider_reset_actions(&current_permission, &current_question, Some("new-provider"), None), None);
+        assert_eq!(provider_reset_actions(&current_permission, &current_question, None, Some("new-question")), None);
+        assert_eq!(provider_reset_actions(&current_permission, &current_question, None, None), Some((false, false)));
+        assert_eq!(current_permission.unwrap().request_id, computer);
+        assert_eq!(current_question.unwrap().request_id, "agent-ask-1");
+    }
+
+    #[test]
+    fn locally_answered_requests_fence_only_matching_recovery_cards() {
+        let mut fence = RecoveryAnswerFence::default();
+        fence.record("answer");
+        assert!(fence.conflicts(Some("answer")));
+        assert!(!fence.conflicts(Some("other")));
+        assert!(!fence.conflicts(None));
+        for index in 0..256 {
+            fence.record(&format!("request-{index}"));
+        }
+        assert!(fence.saturated);
+        assert!(fence.conflicts(Some("unknown")));
+        assert!(!fence.conflicts(None));
+    }
+
+    #[test]
+    fn recovery_answer_fences_are_task_scoped_and_bounded() {
+        let mut fences = RecoveryAnswerFences::default();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        fences.record(first, "answered");
+        assert!(fences.conflicts(first, Some("answered")));
+        assert!(!fences.conflicts(second, Some("answered")));
+        for _ in 0..64 {
+            fences.record(Uuid::new_v4(), "answered");
+        }
+        assert!(fences.saturated);
+        assert!(fences.conflicts(second, Some("new-request")));
+        assert!(!fences.conflicts(second, None));
+    }
 
     #[test]
     fn provider_activation_never_replaces_the_shared_user_selection() {

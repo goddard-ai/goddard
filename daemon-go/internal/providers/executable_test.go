@@ -8,6 +8,25 @@ import (
 	"testing"
 )
 
+func TestChildSearchPathKeepsSearchPriorityAndAddsBinaryDirectory(t *testing.T) {
+	root := t.TempDir()
+	inherited := filepath.Join(root, "first")
+	program := filepath.Join(root, "install", "provider")
+	env := SearchEnvironment{InheritedPath: &inherited}
+	path, ok := env.ChildSearchPath(program)
+	if !ok {
+		t.Fatal("valid search path was rejected")
+	}
+	parts := strings.Split(path, string(os.PathListSeparator))
+	if parts[0] != inherited || parts[len(parts)-1] != filepath.Dir(program) {
+		t.Fatalf("unexpected child search order: %v", parts)
+	}
+	bad := filepath.Join(root, "bad"+string(os.PathListSeparator)+"dir", "provider")
+	if _, ok := env.ChildSearchPath(bad); ok {
+		t.Fatal("unjoinable binary directory was accepted")
+	}
+}
+
 func TestSearchPathsPrioritizeShellAndInheritedPath(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix search directories")

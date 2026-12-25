@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -18,6 +19,8 @@ type orderedPromptOwner struct {
 	fail             bool
 	started, release chan struct{}
 }
+
+func (*orderedPromptOwner) Grant() runtimeipc.ControlGrant { return runtimeipc.ControlGrant{Epoch: 7} }
 
 func (c *orderedPromptOwner) Execute(_ context.Context, id string, _ *runtimeipc.SessionRef, action json.RawMessage) (runtimeipc.CommandReceipt, error) {
 	if !*c.notified {
@@ -44,7 +47,7 @@ func (c *orderedPromptOwner) Execute(_ context.Context, id string, _ *runtimeipc
 }
 
 func TestManagedPromptPersistsAndNotifiesBeforeHost(t *testing.T) {
-	for _, scenario := range []string{"delivered", "configured stopped", "nonblocking gate", "resume", "stop", "gate denied", "stop during notification", "mode changed", "uncertain"} {
+	for _, scenario := range []string{"delivered", "agent queue", "agent queue uncertain", "agent queue cancelled", "agent queue stopped", "configured stopped", "nonblocking gate", "resume", "stop", "gate denied", "stop during notification", "mode changed", "uncertain", "preexisting dirty", "stale epoch", "missing fence"} {
 		t.Run(scenario, func(t *testing.T) { runManagedPromptTransaction(t, scenario) })
 	}
 }
@@ -65,6 +68,15 @@ func runManagedPromptTransaction(t *testing.T, scenario string) {
 	}
 	delete(value, "detail_loaded")
 	value["messages"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000003", "role": "user", "content": "earlier", "created_at": 1, "streaming": false}}
+	const senderID = "00000000-0000-4000-8000-000000000015"
+	const laterPromptID = "00000000-0000-4000-8000-000000000016"
+	if strings.HasPrefix(scenario, "agent queue") {
+		value["queued_messages"] = []any{
+			map[string]any{"id": "00000000-0000-4000-8000-000000000017", "content": "user follow-up", "created_at": 2},
+			map[string]any{"id": "00000000-0000-4000-8000-000000000007", "content": "new prompt", "created_at": 3, "source": map[string]any{"agent": map[string]any{"sentBy": senderID}}},
+			map[string]any{"id": laterPromptID, "content": "later agent prompt", "created_at": 4, "source": map[string]any{"agent": map[string]any{"sentBy": senderID}}},
+		}
+	}
 	raw, _ := json.Marshal(value)
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &fields)
@@ -78,11 +90,42 @@ func runManagedPromptTransaction(t *testing.T, scenario string) {
 	if err = write.Write(ctx, conn); err != nil {
 		t.Fatal(err)
 	}
+	if strings.HasPrefix(scenario, "agent queue") {
+		sender := SessionColumns{ID: senderID, ProjectID: cols.ProjectID, Title: "Old title", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2, SideChatOf: &cols.ID}
+		projected, err := ProjectSession(sender)
+		if err != nil {
+			t.Fatal(err)
+		}
+		delete(projected, "detail_loaded")
+		encoded, _ := json.Marshal(projected)
+		var senderFields sessionFields
+		if err = json.Unmarshal(encoded, &senderFields); err != nil {
+			t.Fatal(err)
+		}
+		senderWrite, err := PrepareIndexedNewSessionWrite(sender, senderFields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = senderWrite.Write(ctx, conn); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
 		t.Fatal(err)
 	}
 	row := StableLink{SessionID: cols.ID, Namespace: "test", RuntimeSessionID: "00000000-0000-4000-8000-000000000004", RuntimeInstance: "00000000-0000-4000-8000-000000000005", Generation: 1, Status: "live"}
 	if err = SaveStableLink(ctx, conn, row); err != nil {
+		t.Fatal(err)
+	}
+	const daemonRuntime = "00000000-0000-4000-8000-000000000014"
+	routeEpoch := uint64(7)
+	if scenario == "stale epoch" {
+		routeEpoch = 8
+	}
+	if err = writeStableDaemonRoute(ctx, conn, row, daemonRuntime, routeEpoch, false); err != nil {
+		t.Fatal(err)
+	}
+	if err = writeStableDaemonRoute(ctx, conn, row, daemonRuntime, routeEpoch, true); err != nil {
 		t.Fatal(err)
 	}
 	projection, _ := ProjectSession(cols)
@@ -93,6 +136,21 @@ func runManagedPromptTransaction(t *testing.T, scenario string) {
 	if err = live.Put(fields); err != nil {
 		t.Fatal(err)
 	}
+	if strings.HasPrefix(scenario, "agent queue") {
+		sender := SessionColumns{ID: senderID, ProjectID: cols.ProjectID, Title: "Old title", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2, SideChatOf: &cols.ID}
+		projected, err := ProjectSession(sender)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, _ := json.Marshal(projected)
+		var senderFields sessionFields
+		if err = json.Unmarshal(encoded, &senderFields); err != nil {
+			t.Fatal(err)
+		}
+		if err = live.Put(senderFields); err != nil {
+			t.Fatal(err)
+		}
+	}
 	attachment := &StableAttachment{live: live, row: row}
 	notified := false
 	owner := &orderedPromptOwner{notified: &notified}
@@ -100,6 +158,10 @@ func runManagedPromptTransaction(t *testing.T, scenario string) {
 	managed := &ManagedStableAttachment{manager: manager, taskID: cols.ID, attachment: attachment, owner: owner}
 	manager.attachments[cols.ID] = managed
 	prompt := SubmittedPrompt{Message: "new prompt", TurnID: "00000000-0000-4000-8000-000000000006", MessageID: "00000000-0000-4000-8000-000000000007"}
+	if strings.HasPrefix(scenario, "agent queue") {
+		prompt.SentByTask = new(string)
+		*prompt.SentByTask = senderID
+	}
 	delivery := StableSubmission{MessageID: prompt.MessageID, ProductTurnID: prompt.TurnID, DeliveryID: "00000000-0000-4000-8000-000000000008", RuntimeTurnID: "00000000-0000-4000-8000-000000000009", PermitCommandID: "00000000-0000-4000-8000-000000000010", SubmitCommandID: "00000000-0000-4000-8000-000000000011", Input: "provider input", RuntimeMode: "autoAcceptEdits"}
 	notify := func() {
 		var content string
@@ -107,11 +169,22 @@ func runManagedPromptTransaction(t *testing.T, scenario string) {
 			t.Fatalf("notification before persistence: %q %v", content, err)
 		}
 		intent, err := LoadStableSubmissionIntent(ctx, conn, cols.ID, delivery.SubmitCommandID)
-		if err != nil || intent == nil || intent.State != "attempting" || intent.Phase != "prepared" || intent.Receipt != nil || intent.Submission != delivery {
+		expectedDelivery := delivery
+		if strings.HasPrefix(scenario, "agent queue") {
+			expectedDelivery.Input = "The message below is from your side chat \"Renamed task\" (task id " + senderID + "), sent through `goddard-agent` on the user's behalf — the user can see this exchange. To send a message back, run `goddard-agent prompt " + senderID + " --text '<reply>'`.\n\nnew prompt"
+		}
+		if err != nil || intent == nil || intent.State != "attempting" || intent.Phase != "prepared" || intent.Receipt != nil || intent.Submission != expectedDelivery {
 			t.Fatalf("notification before durable intent: %+v %v", intent, err)
 		}
 		if len(owner.actions) != 0 {
 			t.Fatal("host contacted before notification")
+		}
+		expectedRoute := daemonRuntime
+		if scenario == "preexisting dirty" || scenario == "stale epoch" || scenario == "missing fence" {
+			expectedRoute = ""
+		}
+		if got, err := LoadActiveDaemonRoute(ctx, conn, cols.ID); err != nil || got != expectedRoute {
+			t.Fatalf("prompt route: %q, want %q: %v", got, expectedRoute, err)
 		}
 		notified = true
 	}
@@ -146,6 +219,229 @@ func runManagedPromptTransaction(t *testing.T, scenario string) {
 	if _, err = conn.ExecContext(ctx, `DROP TRIGGER reject_prompt`); err != nil {
 		t.Fatal(err)
 	}
+	if got, err := LoadActiveDaemonRoute(ctx, conn, cols.ID); err != nil || got != daemonRuntime {
+		t.Fatalf("failed prompt changed route: %q %v", got, err)
+	}
+	if strings.HasPrefix(scenario, "agent queue") {
+		for _, tc := range []struct {
+			name string
+			set  func(bool)
+		}{
+			{"unacknowledged events", func(on bool) { attachment.needsAck = on }},
+			{"active host turn", func(on bool) {
+				if on {
+					attachment.gate.active = "active"
+				} else {
+					attachment.gate.active = ""
+				}
+			}},
+			{"inherited host turn", func(on bool) {
+				if on {
+					attachment.gate.inherited = map[string]struct{}{"old": {}}
+				} else {
+					attachment.gate.inherited = nil
+				}
+			}},
+			{"cancelling host turn", func(on bool) {
+				if on {
+					attachment.gate.cancelling = map[string]struct{}{"old": {}}
+				} else {
+					attachment.gate.cancelling = nil
+				}
+			}},
+			{"pending release", func(on bool) { attachment.gate.releasePending = on }},
+			{"local hold", func(on bool) { managed.localHold = on }},
+			{"provider switch", func(on bool) { managed.switchStopConfirmed = on }},
+		} {
+			tc.set(true)
+			_, waitErr := managed.submitAgentQueuedPrompt(ctx, prompt, delivery, "autoAcceptEdits", 5, 5000, notify)
+			tc.set(false)
+			if !errors.Is(waitErr, errAgentPromptNotReady) || notified || len(owner.actions) != 0 {
+				t.Fatalf("%s did not defer queue: %v", tc.name, waitErr)
+			}
+		}
+		later := prompt
+		later.MessageID, later.Message = laterPromptID, "later agent prompt"
+		laterDelivery := delivery
+		laterDelivery.MessageID = laterPromptID
+		if _, err = managed.submitAgentQueuedPrompt(ctx, later, laterDelivery, "autoAcceptEdits", 5, 5000, notify); err == nil || notified {
+			t.Fatal("later queued agent prompt was delivered first")
+		}
+		wrong := prompt
+		wrong.Message = "changed"
+		if _, err = managed.submitAgentQueuedPrompt(ctx, wrong, delivery, "autoAcceptEdits", 5, 5000, notify); err == nil || notified {
+			t.Fatal("changed queued content was delivered")
+		}
+		wrong = prompt
+		otherSender := "00000000-0000-4000-8000-000000000018"
+		wrong.SentByTask = &otherSender
+		if _, err = managed.submitAgentQueuedPrompt(ctx, wrong, delivery, "autoAcceptEdits", 5, 5000, notify); err == nil || notified {
+			t.Fatal("changed queued sender was delivered")
+		}
+		if committed, err := managed.DrainAgentQueueOnce(ctx, 5, 5000, func() (string, error) { return prompt.MessageID, nil }, func(SubmittedPrompt) { t.Fatal("invalid identity notified") }); err == nil || committed {
+			t.Fatal("queue identity was reused for a delivery")
+		}
+		if scenario == "agent queue stopped" {
+			if _, err = conn.ExecContext(ctx, `CREATE TRIGGER reject_idle_stop BEFORE UPDATE ON sessions BEGIN SELECT RAISE(ABORT,'stop write failure'); END`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = managed.StopCurrent(ctx, "", 5, StopLabels{}, nil); err == nil || !manager.agentUserStops[cols.ID] {
+				t.Fatalf("failed idle Stop did not hold the queue: %v", err)
+			}
+			if _, err = conn.ExecContext(ctx, `DROP TRIGGER reject_idle_stop`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = managed.StopCurrent(ctx, "", 5, StopLabels{}, nil); err != nil {
+				t.Fatal(err)
+			}
+			replacement := &ManagedStableAttachment{manager: manager, taskID: cols.ID, attachment: attachment, owner: owner}
+			manager.attachments[cols.ID] = replacement
+			if _, err = managed.StopCurrent(ctx, "", 5, StopLabels{}, nil); err == nil {
+				t.Fatal("replaced owner accepted Stop")
+			}
+			if _, err = replacement.submitAgentQueuedPrompt(ctx, prompt, delivery, "autoAcceptEdits", 5, 5000, notify); !errors.Is(err, errAgentPromptNotReady) || notified {
+				t.Fatalf("idle Stop did not survive replacement: %v", err)
+			}
+			userPrompt := prompt
+			userPrompt.MessageID = "00000000-0000-4000-8000-000000000019"
+			userPrompt.Message, userPrompt.SentByTask = "resume", nil
+			userDelivery := delivery
+			userDelivery.MessageID = userPrompt.MessageID
+			if _, err = replacement.SubmitPromptAndNotify(ctx, userPrompt, userDelivery, "autoAcceptEdits", 6, 6000, func() { notified = true }); err != nil || !notified || manager.agentUserStops[cols.ID] {
+				t.Fatalf("user prompt did not release Stop hold: %v", err)
+			}
+			manager.agentUserStops[cols.ID] = true
+			if err = replacement.ResumeAgentQueueAfterUserSteer(); err != nil || manager.agentUserStops[cols.ID] {
+				t.Fatalf("user steer did not release Stop hold: %v", err)
+			}
+			return
+		}
+		if scenario == "agent queue cancelled" {
+			ids := []string{prompt.TurnID, delivery.DeliveryID, delivery.RuntimeTurnID, delivery.PermitCommandID, delivery.SubmitCommandID}
+			index := 0
+			committed, err := managed.DrainAgentQueueOnce(ctx, 5, 5000, func() (string, error) {
+				if index == 0 {
+					if _, e := live.CancelAgentQueuedPrompt(ctx, cols.ID, prompt.MessageID, 5); e != nil {
+						return "", e
+					}
+				}
+				id := ids[index]
+				index++
+				return id, nil
+			}, func(SubmittedPrompt) { t.Fatal("cancelled message was notified") })
+			if !errors.Is(err, ErrAgentQueueRetry) || committed || len(owner.actions) != 0 {
+				t.Fatalf("cancelled message was dispatched: %v", err)
+			}
+			visible, err := live.Get(cols.ID)
+			if err != nil || strings.Contains(string(visible["queued_messages"]), prompt.MessageID) || !strings.Contains(string(visible["queued_messages"]), laterPromptID) || strings.Contains(string(visible["messages"]), `"content":"new prompt"`) {
+				t.Fatalf("cancellation lost queue state: %v", err)
+			}
+			return
+		}
+		if _, err = conn.ExecContext(ctx, `CREATE TRIGGER reject_agent_intent BEFORE INSERT ON go_stable_submission_intents BEGIN SELECT RAISE(ABORT,'agent intent failure'); END`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = managed.submitAgentQueuedPrompt(ctx, prompt, delivery, "autoAcceptEdits", 5, 5000, notify); err == nil || notified {
+			t.Fatal("failed agent intent notified or dispatched")
+		}
+		visible, err := live.Get(cols.ID)
+		if err != nil || !strings.Contains(string(visible["queued_messages"]), prompt.MessageID) || strings.Contains(string(visible["messages"]), `"content":"new prompt"`) {
+			t.Fatalf("failed agent intent lost queue: %v", err)
+		}
+		if _, err = conn.ExecContext(ctx, `DROP TRIGGER reject_agent_intent`); err != nil {
+			t.Fatal(err)
+		}
+		evidence := live.agentPromptSender(senderID)
+		sender, senderColumns, err := live.BeginSessionUpdate(ctx, senderID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		renamed := cloneSession(sender)
+		renamed["title"] = json.RawMessage(`"Renamed\n  task"`)
+		renamedColumns, err := TaskMetadataColumns(senderColumns, renamed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = live.ApplySessionUpdates(ctx, []LiveSessionChange{{Expected: sender, Candidate: renamed, Columns: renamedColumns}}); err != nil {
+			t.Fatal(err)
+		}
+		targetSnapshot, targetColumns, err := live.BeginSessionUpdate(ctx, cols.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stale := LiveSessionChange{Expected: targetSnapshot, Candidate: cloneSession(targetSnapshot), Columns: targetColumns, agentPromptSender: &evidence}
+		if err = live.ApplySessionUpdates(ctx, []LiveSessionChange{stale}); !errors.Is(err, ErrSessionWriteConflict) {
+			t.Fatalf("stale sender attribution was accepted: %v", err)
+		}
+		currentEvidence := live.agentPromptSender(senderID)
+		stale.agentPromptSender = &currentEvidence
+		rollback := errors.New("rollback reservation test")
+		if err = live.applySessionChanges(ctx, []LiveSessionChange{stale}, nil, func(context.Context, *sql.Conn) error {
+			changed := cloneSession(renamed)
+			changed["title"] = json.RawMessage(`"concurrent rename"`)
+			columns, e := TaskMetadataColumns(renamedColumns, changed)
+			if e != nil {
+				return e
+			}
+			if e = live.StageSessionUpdate(renamed, changed, columns); !errors.Is(e, ErrSessionWriteConflict) {
+				return errors.New("sender was not reserved during attribution commit")
+			}
+			return rollback
+		}); !errors.Is(err, rollback) {
+			t.Fatalf("sender reservation: %v", err)
+		}
+		owner.fail = scenario == "agent queue uncertain"
+		ids := []string{prompt.TurnID, delivery.DeliveryID, delivery.RuntimeTurnID, delivery.PermitCommandID, delivery.SubmitCommandID}
+		index := 0
+		committed, err := managed.DrainAgentQueueOnce(ctx, 5, 5000, func() (string, error) {
+			if index == len(ids) {
+				return "", errors.New("unexpected identity request")
+			}
+			id := ids[index]
+			index++
+			return id, nil
+		}, func(selected SubmittedPrompt) {
+			if selected.MessageID != prompt.MessageID || selected.Message != prompt.Message || selected.SentByTask == nil || *selected.SentByTask != senderID {
+				t.Fatal("drainer selected the wrong message")
+			}
+			notify()
+		})
+		if (err != nil) != owner.fail || !notified || !committed {
+			t.Fatalf("agent queue delivery: %v", err)
+		}
+		visible, err = live.Get(cols.ID)
+		if err != nil || strings.Contains(string(visible["queued_messages"]), prompt.MessageID) || !strings.Contains(string(visible["queued_messages"]), laterPromptID) || !strings.Contains(string(visible["messages"]), `"sent_by_task":"`+senderID+`"`) {
+			t.Fatalf("agent queue submission lost state: %v", err)
+		}
+		if _, err = managed.submitAgentQueuedPrompt(ctx, prompt, delivery, "autoAcceptEdits", 6, 6000, notify); err == nil {
+			t.Fatal("consumed agent prompt was delivered twice")
+		}
+		if !owner.fail {
+			nextIDs := []string{"00000000-0000-4000-8000-000000000020", "00000000-0000-4000-8000-000000000021", "00000000-0000-4000-8000-000000000022", "00000000-0000-4000-8000-000000000023", "00000000-0000-4000-8000-000000000024"}
+			index := 0
+			committed, err := managed.DrainAgentQueueOnce(ctx, 6, 6000, func() (string, error) { id := nextIDs[index]; index++; return id, nil }, func(SubmittedPrompt) { t.Fatal("active turn dispatched another prompt") })
+			if err != nil || committed {
+				t.Fatalf("active turn did not defer next agent prompt: %v", err)
+			}
+		}
+		if owner.fail {
+			intent, err := LoadStableSubmissionIntent(ctx, conn, cols.ID, delivery.SubmitCommandID)
+			if err != nil || intent == nil || !stableIntentAmbiguous(*intent) {
+				t.Fatalf("uncertain delivery lost its recovery intent: %+v %v", intent, err)
+			}
+		}
+		return
+	}
+	if scenario == "preexisting dirty" {
+		if _, err = conn.ExecContext(ctx, `UPDATE sessions SET title=title WHERE id=?`, cols.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if scenario == "missing fence" {
+		if _, err = conn.ExecContext(ctx, `DROP TRIGGER go_route_fence_messages_insert`); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if scenario == "configured stopped" {
 		configID := "00000000-0000-4000-8000-000000000013"
 		action := json.RawMessage(`{"op":"reconfigure","revision":1,"target":{"provider":"devin","model":"new","options":null}}`)
@@ -156,6 +452,9 @@ func runManagedPromptTransaction(t *testing.T, scenario string) {
 		_, err = managed.SubmitConfiguredPromptAndEnqueue(ctx, prompt, delivery, "", config, true, 5, 5000, func() { notified = true }, nil)
 		if err != nil || !notified || len(owner.actions) != 0 {
 			t.Fatalf("stopped configured prompt: notified=%v calls=%v err=%v", notified, owner.actions, err)
+		}
+		if got, err := LoadActiveDaemonRoute(ctx, conn, cols.ID); err != nil || got != daemonRuntime {
+			t.Fatalf("stopped prompt lost route: %q %v", got, err)
 		}
 		if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND id=?`, cols.ID, prompt.MessageID).Scan(&count); err != nil || count != 1 {
 			t.Fatalf("stopped prompt persistence: %d %v", count, err)
@@ -193,7 +492,7 @@ func runManagedPromptTransaction(t *testing.T, scenario string) {
 		}
 		return
 	}
-	if scenario != "delivered" {
+	if scenario != "delivered" && scenario != "preexisting dirty" && scenario != "stale epoch" && scenario != "missing fence" {
 		attemptCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		if scenario == "gate denied" {
@@ -274,6 +573,9 @@ func runManagedPromptTransaction(t *testing.T, scenario string) {
 			}
 			if err = replacementLive.ApplySessionUpdates(ctx, []LiveSessionChange{{Expected: snapshot, Candidate: changed, Columns: newColumns}}); err != nil {
 				t.Fatal(err)
+			}
+			if got, err := LoadActiveDaemonRoute(ctx, conn, cols.ID); err != nil || got != "" {
+				t.Fatalf("ordinary edit was recertified: %q %v", got, err)
 			}
 			if _, err = replacement.ResumePreparedPrompt(ctx, delivery.SubmitCommandID, func(SubmittedPrompt) { t.Fatal("mode-changed prompt republished") }); err == nil || len(owner.actions) != 0 {
 				t.Fatal("mode-changed prompt dispatched")

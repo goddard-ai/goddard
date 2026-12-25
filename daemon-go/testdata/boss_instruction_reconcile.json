@@ -1,0 +1,265 @@
+[
+  {
+    "name": "completed evidence and untouched pins",
+    "now": 123,
+    "input": {
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000001",
+          "outcome": "Fixture outcome",
+          "createdAt": 1,
+          "state": "completed",
+          "evidence": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+          "completedAt": 8
+        },
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "outcome": "Fixture outcome",
+          "createdAt": 1,
+          "state": "completed",
+          "evidence": "  ",
+          "completedAt": 8
+        },
+        {
+          "id": "10000000-0000-4000-8000-000000000003",
+          "outcome": "Fixture outcome",
+          "createdAt": 1,
+          "state": "cancelled",
+          "evidence": "proof",
+          "completedAt": 8
+        },
+        {
+          "id": "10000000-0000-4000-8000-000000000004",
+          "outcome": "Fixture outcome",
+          "createdAt": 1,
+          "state": "completed",
+          "evidence": "proof"
+        }
+      ],
+      "instructionPins": [
+        {
+          "id": "20000000-0000-4000-8000-000000000001",
+          "revision": 4,
+          "instruction": "Hold work",
+          "retireWhen": "Outcome finishes",
+          "projectId": null,
+          "retireOn": {
+            "type": "outcomeCompleted",
+            "outcomeId": "10000000-0000-4000-8000-000000000001"
+          },
+          "source": null,
+          "state": "active",
+          "createdAt": 1,
+          "updatedAt": 2,
+          "resolution": null
+        },
+        {
+          "id": "20000000-0000-4000-8000-000000000002",
+          "revision": 4,
+          "instruction": "Hold work",
+          "retireWhen": "Outcome finishes",
+          "projectId": null,
+          "retireOn": {
+            "type": "outcomeCompleted",
+            "outcomeId": "10000000-0000-4000-8000-000000000002"
+          },
+          "source": null,
+          "state": "active",
+          "createdAt": 1,
+          "updatedAt": 2,
+          "resolution": null
+        },
+        {
+          "id": "20000000-0000-4000-8000-000000000003",
+          "revision": 4,
+          "instruction": "Hold work",
+          "retireWhen": "Outcome finishes",
+          "projectId": null,
+          "retireOn": {
+            "type": "outcomeCompleted",
+            "outcomeId": "10000000-0000-4000-8000-000000000003"
+          },
+          "source": null,
+          "state": "active",
+          "createdAt": 1,
+          "updatedAt": 2,
+          "resolution": null
+        },
+        {
+          "id": "20000000-0000-4000-8000-000000000004",
+          "revision": 4,
+          "instruction": "Hold work",
+          "retireWhen": "Outcome finishes",
+          "projectId": null,
+          "retireOn": {
+            "type": "outcomeCompleted",
+            "outcomeId": "10000000-0000-4000-8000-000000000001"
+          },
+          "source": null,
+          "state": "candidate",
+          "createdAt": 1,
+          "updatedAt": 2,
+          "resolution": null
+        },
+        {
+          "id": "20000000-0000-4000-8000-000000000005",
+          "revision": 4,
+          "instruction": "Hold work",
+          "retireWhen": "Outcome finishes",
+          "projectId": null,
+          "retireOn": {
+            "type": "outcomeCompleted",
+            "outcomeId": "10000000-0000-4000-8000-000000000004"
+          },
+          "source": null,
+          "state": "active",
+          "createdAt": 1,
+          "updatedAt": 2,
+          "resolution": null
+        }
+      ]
+    },
+    "expectedPins": [
+      {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "revision": 5,
+        "instruction": "Hold work",
+        "retireWhen": "Outcome finishes",
+        "projectId": null,
+        "retireOn": {
+          "type": "outcomeCompleted",
+          "outcomeId": "10000000-0000-4000-8000-000000000001"
+        },
+        "source": null,
+        "state": "retired",
+        "createdAt": 1,
+        "updatedAt": 123,
+        "resolution": {
+          "at": 123,
+          "evidence": "Linked outcome 10000000-0000-4000-8000-000000000001 completed; evidence: éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé […]",
+          "supersededBy": null
+        }
+      },
+      {
+        "id": "20000000-0000-4000-8000-000000000002",
+        "revision": 4,
+        "instruction": "Hold work",
+        "retireWhen": "Outcome finishes",
+        "projectId": null,
+        "retireOn": {
+          "type": "outcomeCompleted",
+          "outcomeId": "10000000-0000-4000-8000-000000000002"
+        },
+        "source": null,
+        "state": "active",
+        "createdAt": 1,
+        "updatedAt": 2,
+        "resolution": null
+      },
+      {
+        "id": "20000000-0000-4000-8000-000000000003",
+        "revision": 4,
+        "instruction": "Hold work",
+        "retireWhen": "Outcome finishes",
+        "projectId": null,
+        "retireOn": {
+          "type": "outcomeCompleted",
+          "outcomeId": "10000000-0000-4000-8000-000000000003"
+        },
+        "source": null,
+        "state": "active",
+        "createdAt": 1,
+        "updatedAt": 2,
+        "resolution": null
+      },
+      {
+        "id": "20000000-0000-4000-8000-000000000004",
+        "revision": 4,
+        "instruction": "Hold work",
+        "retireWhen": "Outcome finishes",
+        "projectId": null,
+        "retireOn": {
+          "type": "outcomeCompleted",
+          "outcomeId": "10000000-0000-4000-8000-000000000001"
+        },
+        "source": null,
+        "state": "candidate",
+        "createdAt": 1,
+        "updatedAt": 2,
+        "resolution": null
+      },
+      {
+        "id": "20000000-0000-4000-8000-000000000005",
+        "revision": 4,
+        "instruction": "Hold work",
+        "retireWhen": "Outcome finishes",
+        "projectId": null,
+        "retireOn": {
+          "type": "outcomeCompleted",
+          "outcomeId": "10000000-0000-4000-8000-000000000004"
+        },
+        "source": null,
+        "state": "active",
+        "createdAt": 1,
+        "updatedAt": 2,
+        "resolution": null
+      }
+    ]
+  },
+  {
+    "name": "exact truncation limit",
+    "now": 456,
+    "input": {
+      "outcomes": [
+        {
+          "id": "10000000-0000-4000-8000-000000000001",
+          "outcome": "Fixture outcome",
+          "createdAt": 1,
+          "state": "completed",
+          "evidence": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "completedAt": 8
+        }
+      ],
+      "instructionPins": [
+        {
+          "id": "20000000-0000-4000-8000-000000000006",
+          "revision": 4,
+          "instruction": "Hold work",
+          "retireWhen": "Outcome finishes",
+          "projectId": null,
+          "retireOn": {
+            "type": "outcomeCompleted",
+            "outcomeId": "10000000-0000-4000-8000-000000000001"
+          },
+          "source": null,
+          "state": "active",
+          "createdAt": 1,
+          "updatedAt": 2,
+          "resolution": null
+        }
+      ]
+    },
+    "expectedPins": [
+      {
+        "id": "20000000-0000-4000-8000-000000000006",
+        "revision": 5,
+        "instruction": "Hold work",
+        "retireWhen": "Outcome finishes",
+        "projectId": null,
+        "retireOn": {
+          "type": "outcomeCompleted",
+          "outcomeId": "10000000-0000-4000-8000-000000000001"
+        },
+        "source": null,
+        "state": "retired",
+        "createdAt": 1,
+        "updatedAt": 456,
+        "resolution": {
+          "at": 456,
+          "evidence": "Linked outcome 10000000-0000-4000-8000-000000000001 completed; evidence: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "supersededBy": null
+        }
+      }
+    ]
+  }
+]

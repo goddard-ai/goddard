@@ -830,7 +830,7 @@ async fn connection(
                 if state.native_session.as_deref() != Some(update.session_id.to_string().as_str()) { return Ok(()); }
                 let delta = serde_json::to_value(&update.update)?;
                 // Configuration/title updates are not proof that a prompt ran.
-                if matches!(delta.get("sessionUpdate").and_then(Value::as_str), Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update")) {
+                if matches!(delta.get("sessionUpdate").and_then(Value::as_str), Some("user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "plan")) {
                     shared.started(&mut state);
                 }
                 if let Some(turn) = &state.turn { shared.emit(ProviderEvent::TurnDelta { turn_id: turn.id, delta }); }

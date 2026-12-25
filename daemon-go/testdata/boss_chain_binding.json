@@ -1,0 +1,959 @@
+[
+  {
+    "name": "no chain",
+    "session": "20000000-0000-4000-8000-000000000001",
+    "chains": [],
+    "expected": null
+  },
+  {
+    "name": "current queued",
+    "session": "20000000-0000-4000-8000-000000000001",
+    "chains": [
+      {
+        "schemaVersion": 1,
+        "id": "10000000-0000-4000-8000-000000000001",
+        "requestId": "10000000-0000-4000-8000-000000000004",
+        "request": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "finishesOutcome": false,
+          "steps": [
+            {
+              "title": "work",
+              "prompt": "work",
+              "projectId": "10000000-0000-4000-8000-000000000004",
+              "personaId": null,
+              "provider": "codex",
+              "model": "fixture",
+              "reasoningEffort": null,
+              "permissions": {},
+              "resources": {},
+              "workspace": "local",
+              "baseRevision": null,
+              "boundary": "artifactsReady",
+              "requiredChecks": [],
+              "requiredArtifacts": [],
+              "requiredApprovals": [],
+              "maxRetries": 1,
+              "planId": null,
+              "itemId": null,
+              "successorBrief": ""
+            }
+          ]
+        },
+        "supervisorId": null,
+        "definitionVersion": 1,
+        "revision": 1,
+        "currentStep": 0,
+        "status": "queued",
+        "reason": null,
+        "finisherReserved": false,
+        "steps": [
+          {
+            "definition": {
+              "title": "work",
+              "prompt": "work",
+              "projectId": "10000000-0000-4000-8000-000000000004",
+              "personaId": null,
+              "provider": "codex",
+              "model": "fixture",
+              "reasoningEffort": null,
+              "permissions": {},
+              "resources": {},
+              "workspace": "local",
+              "baseRevision": null,
+              "boundary": "artifactsReady",
+              "requiredChecks": [],
+              "requiredArtifacts": [],
+              "requiredApprovals": [],
+              "maxRetries": 1,
+              "planId": null,
+              "itemId": null,
+              "successorBrief": ""
+            },
+            "status": "queued",
+            "attempts": [
+              {
+                "id": "10000000-0000-4000-8000-000000000002",
+                "dispatchId": "10000000-0000-4000-8000-000000000003",
+                "definitionVersion": 1,
+                "employeeId": "20000000-0000-4000-8000-000000000001",
+                "status": "queued",
+                "startingRevision": null,
+                "workspace": null,
+                "executionReleased": false,
+                "workspaceReleased": false,
+                "provisionalResult": null,
+                "terminal": null,
+                "sealed": null,
+                "handoffAccepted": false,
+                "reconciledRetryRevision": null,
+                "createdAt": 1
+              }
+            ],
+            "approvals": []
+          }
+        ],
+        "attention": null,
+        "history": []
+      }
+    ],
+    "expected": {
+      "stale": false,
+      "chainId": "10000000-0000-4000-8000-000000000001",
+      "chainStatus": "queued",
+      "attemptId": "10000000-0000-4000-8000-000000000002",
+      "definitionVersion": 1,
+      "dispatchId": "10000000-0000-4000-8000-000000000003",
+      "stepStatus": "queued",
+      "terminal": false
+    }
+  },
+  {
+    "name": "paused current",
+    "session": "20000000-0000-4000-8000-000000000001",
+    "chains": [
+      {
+        "schemaVersion": 1,
+        "id": "10000000-0000-4000-8000-000000000001",
+        "requestId": "10000000-0000-4000-8000-000000000004",
+        "request": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "finishesOutcome": false,
+          "steps": [
+            {
+              "title": "work",
+              "prompt": "work",
+              "projectId": "10000000-0000-4000-8000-000000000004",
+              "personaId": null,
+              "provider": "codex",
+              "model": "fixture",
+              "reasoningEffort": null,
+              "permissions": {},
+              "resources": {},
+              "workspace": "local",
+              "baseRevision": null,
+              "boundary": "artifactsReady",
+              "requiredChecks": [],
+              "requiredArtifacts": [],
+              "requiredApprovals": [],
+              "maxRetries": 1,
+              "planId": null,
+              "itemId": null,
+              "successorBrief": ""
+            }
+          ]
+        },
+        "supervisorId": null,
+        "definitionVersion": 1,
+        "revision": 1,
+        "currentStep": 0,
+        "status": "paused",
+        "reason": null,
+        "finisherReserved": false,
+        "steps": [
+          {
+            "definition": {
+              "title": "work",
+              "prompt": "work",
+              "projectId": "10000000-0000-4000-8000-000000000004",
+              "personaId": null,
+              "provider": "codex",
+              "model": "fixture",
+              "reasoningEffort": null,
+              "permissions": {},
+              "resources": {},
+              "workspace": "local",
+              "baseRevision": null,
+              "boundary": "artifactsReady",
+              "requiredChecks": [],
+              "requiredArtifacts": [],
+              "requiredApprovals": [],
+              "maxRetries": 1,
+              "planId": null,
+              "itemId": null,
+              "successorBrief": ""
+            },
+            "status": "queued",
+            "attempts": [
+              {
+                "id": "10000000-0000-4000-8000-000000000002",
+                "dispatchId": "10000000-0000-4000-8000-000000000003",
+                "definitionVersion": 1,
+                "employeeId": "20000000-0000-4000-8000-000000000001",
+                "status": "queued",
+                "startingRevision": null,
+                "workspace": null,
+                "executionReleased": false,
+                "workspaceReleased": false,
+                "provisionalResult": null,
+                "terminal": null,
+                "sealed": null,
+                "handoffAccepted": false,
+                "reconciledRetryRevision": null,
+                "createdAt": 1
+              }
+            ],
+            "approvals": []
+          }
+        ],
+        "attention": null,
+        "history": []
+      }
+    ],
+    "expected": {
+      "stale": false,
+      "chainId": "10000000-0000-4000-8000-000000000001",
+      "chainStatus": "paused",
+      "attemptId": "10000000-0000-4000-8000-000000000002",
+      "definitionVersion": 1,
+      "dispatchId": "10000000-0000-4000-8000-000000000003",
+      "stepStatus": "queued",
+      "terminal": false
+    }
+  },
+  {
+    "name": "working attempt",
+    "session": "20000000-0000-4000-8000-000000000001",
+    "chains": [
+      {
+        "schemaVersion": 1,
+        "id": "10000000-0000-4000-8000-000000000001",
+        "requestId": "10000000-0000-4000-8000-000000000004",
+        "request": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "finishesOutcome": false,
+          "steps": [
+            {
+              "title": "work",
+              "prompt": "work",
+              "projectId": "10000000-0000-4000-8000-000000000004",
+              "personaId": null,
+              "provider": "codex",
+              "model": "fixture",
+              "reasoningEffort": null,
+              "permissions": {},
+              "resources": {},
+              "workspace": "local",
+              "baseRevision": null,
+              "boundary": "artifactsReady",
+              "requiredChecks": [],
+              "requiredArtifacts": [],
+              "requiredApprovals": [],
+              "maxRetries": 1,
+              "planId": null,
+              "itemId": null,
+              "successorBrief": ""
+            }
+          ]
+        },
+        "supervisorId": null,
+        "definitionVersion": 1,
+        "revision": 1,
+        "currentStep": 0,
+        "status": "queued",
+        "reason": null,
+        "finisherReserved": false,
+        "steps": [
+          {
+            "definition": {
+              "title": "work",
+              "prompt": "work",
+              "projectId": "10000000-0000-4000-8000-000000000004",
+              "personaId": null,
+              "provider": "codex",
+              "model": "fixture",
+              "reasoningEffort": null,
+              "permissions": {},
+              "resources": {},
+              "workspace": "local",
+              "baseRevision": null,
+              "boundary": "artifactsReady",
+              "requiredChecks": [],
+              "requiredArtifacts": [],
+              "requiredApprovals": [],
+              "maxRetries": 1,
+              "planId": null,
+              "itemId": null,
+              "successorBrief": ""
+            },
+            "status": "queued",
+            "attempts": [
+              {
+                "id": "10000000-0000-4000-8000-000000000002",
+                "dispatchId": "10000000-0000-4000-8000-000000000003",
+                "definitionVersion": 1,
+                "employeeId": "20000000-0000-4000-8000-000000000001",
+                "status": "working",
+                "startingRevision": null,
+                "workspace": null,
+                "executionReleased": false,
+                "workspaceReleased": false,
+                "provisionalResult": null,
+                "terminal": null,
+                "sealed": null,
+                "handoffAccepted": false,
+                "reconciledRetryRevision": null,
+                "createdAt": 1
+              }
+            ],
+            "approvals": []
+          }
+        ],
+        "attention": null,
+        "history": []
+      }
+    ],
+    "expected": {
+      "stale": false,
+      "chainId": "10000000-0000-4000-8000-000000000001",
+      "chainStatus": "queued",
+      "attemptId": "10000000-0000-4000-8000-000000000002",
+      "definitionVersion": 1,
+      "dispatchId": "10000000-0000-4000-8000-000000000003",
+      "stepStatus": "working",
+      "terminal": false
+    }
+  },
+  {
+    "name": "terminal current",
+    "session": "20000000-0000-4000-8000-000000000001",
+    "chains": [
+      {
+        "schemaVersion": 1,
+        "id": "10000000-0000-4000-8000-000000000001",
+        "requestId": "10000000-0000-4000-8000-000000000004",
+        "request": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "finishesOutcome": false,
+          "steps": [
+            {
+              "title": "work",
+              "prompt": "work",
+              "projectId": "10000000-0000-4000-8000-000000000004",
+              "personaId": null,
+              "provider": "codex",
+              "model": "fixture",
+              "reasoningEffort": null,
+              "permissions": {},
+              "resources": {},
+              "workspace": "local",
+              "baseRevision": null,
+              "boundary": "artifactsReady",
+              "requiredChecks": [],
+              "requiredArtifacts": [],
+              "requiredApprovals": [],
+              "maxRetries": 1,
+              "planId": null,
+              "itemId": null,
+              "successorBrief": ""
+            }
+          ]
+        },
+        "supervisorId": null,
+        "definitionVersion": 1,
+        "revision": 1,
+        "currentStep": 0,
+        "status": "queued",
+        "reason": null,
+        "finisherReserved": false,
+        "steps": [
+          {
+            "definition": {
+              "title": "work",
+              "prompt": "work",
+              "projectId": "10000000-0000-4000-8000-000000000004",
+              "personaId": null,
+              "provider": "codex",
+              "model": "fixture",
+              "reasoningEffort": null,
+              "permissions": {},
+              "resources": {},
+              "workspace": "local",
+              "baseRevision": null,
+              "boundary": "artifactsReady",
+              "requiredChecks": [],
+              "requiredArtifacts": [],
+              "requiredApprovals": [],
+              "maxRetries": 1,
+              "planId": null,
+              "itemId": null,
+              "successorBrief": ""
+            },
+            "status": "queued",
+            "attempts": [
+              {
+                "id": "10000000-0000-4000-8000-000000000002",
+                "dispatchId": "10000000-0000-4000-8000-000000000003",
+                "definitionVersion": 1,
+                "employeeId": "20000000-0000-4000-8000-000000000001",
+                "status": "queued",
+                "startingRevision": null,
+                "workspace": null,
+                "executionReleased": false,
+                "workspaceReleased": false,
+                "provisionalResult": null,
+                "terminal": {
+                  "message": "done",
+                  "disposition": "failed"
+                },
+                "sealed": null,
+                "handoffAccepted": false,
+                "reconciledRetryRevision": null,
+                "createdAt": 1
+              }
+            ],
+            "approvals": []
+          }
+        ],
+        "attention": null,
+        "history": []
+      }
+    ],
+    "expected": {
+      "stale": false,
+      "chainId": "10000000-0000-4000-8000-000000000001",
+      "chainStatus": "queued",
+      "attemptId": "10000000-0000-4000-8000-000000000002",
+      "definitionVersion": 1,
+      "dispatchId": "10000000-0000-4000-8000-000000000003",
+      "stepStatus": "queued",
+      "terminal": true
+    }
+  },
+  {
+    "name": "older attempt stale",
+    "session": "20000000-0000-4000-8000-000000000001",
+    "chains": [
+      {
+        "schemaVersion": 1,
+        "id": "10000000-0000-4000-8000-000000000001",
+        "requestId": "10000000-0000-4000-8000-000000000004",
+        "request": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "finishesOutcome": false,
+          "steps": [
+            {
+              "title": "work",
+              "prompt": "work",
+              "projectId": "10000000-0000-4000-8000-000000000004",
+              "personaId": null,
+              "provider": "codex",
+              "model": "fixture",
+              "reasoningEffort": null,
+              "permissions": {},
+              "resources": {},
+              "workspace": "local",
+              "baseRevision": null,
+              "boundary": "artifactsReady",
+              "requiredChecks": [],
+              "requiredArtifacts": [],
+              "requiredApprovals": [],
+              "maxRetries": 1,
+              "planId": null,
+              "itemId": null,
+              "successorBrief": ""
+            }
+          ]
+        },
+        "supervisorId": null,
+        "definitionVersion": 1,
+        "revision": 1,
+        "currentStep": 0,
+        "status": "queued",
+        "reason": null,
+        "finisherReserved": false,
+        "steps": [
+          {
+            "definition": {
+              "title": "work",
+              "prompt": "work",
+              "projectId": "10000000-0000-4000-8000-000000000004",
+              "personaId": null,
+              "provider": "codex",
+              "model": "fixture",
+              "reasoningEffort": null,
+              "permissions": {},
+              "resources": {},
+              "workspace": "local",
+              "baseRevision": null,
+              "boundary": "artifactsReady",
+              "requiredChecks": [],
+              "requiredArtifacts": [],
+              "requiredApprovals": [],
+              "maxRetries": 1,
+              "planId": null,
+              "itemId": null,
+              "successorBrief": ""
+            },
+            "status": "queued",
+            "attempts": [
+              {
+                "id": "10000000-0000-4000-8000-000000000002",
+                "dispatchId": "10000000-0000-4000-8000-000000000003",
+                "definitionVersion": 1,
+                "employeeId": "20000000-0000-4000-8000-000000000001",
+                "status": "queued",
+                "startingRevision": null,
+                "workspace": null,
+                "executionReleased": false,
+                "workspaceReleased": false,
+                "provisionalResult": null,
+                "terminal": null,
+                "sealed": null,
+                "handoffAccepted": false,
+                "reconciledRetryRevision": null,
+                "createdAt": 1
+              },
+              {
+                "id": "10000000-0000-4000-8000-000000000004",
+                "dispatchId": "10000000-0000-4000-8000-000000000003",
+                "definitionVersion": 1,
+                "employeeId": "20000000-0000-4000-8000-000000000002",
+                "status": "queued",
+                "startingRevision": null,
+                "workspace": null,
+                "executionReleased": false,
+                "workspaceReleased": false,
+                "provisionalResult": null,
+                "terminal": null,
+                "sealed": null,
+                "handoffAccepted": false,
+                "reconciledRetryRevision": null,
+                "createdAt": 1
+              }
+            ],
+            "approvals": []
+          }
+        ],
+        "attention": null,
+        "history": []
+      }
+    ],
+    "expected": {
+      "stale": true
+    }
+  },
+  {
+    "name": "older step stale",
+    "session": "20000000-0000-4000-8000-000000000001",
+    "chains": [
+      {
+        "schemaVersion": 1,
+        "id": "10000000-0000-4000-8000-000000000001",
+        "requestId": "10000000-0000-4000-8000-000000000004",
+        "request": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "finishesOutcome": false,
+          "steps": [
+            {
+              "title": "work",
+              "prompt": "work",
+              "projectId": "10000000-0000-4000-8000-000000000004",
+              "personaId": null,
+              "provider": "codex",
+              "model": "fixture",
+              "reasoningEffort": null,
+              "permissions": {},
+              "resources": {},
+              "workspace": "local",
+              "baseRevision": null,
+              "boundary": "artifactsReady",
+              "requiredChecks": [],
+              "requiredArtifacts": [],
+              "requiredApprovals": [],
+              "maxRetries": 1,
+              "planId": null,
+              "itemId": null,
+              "successorBrief": ""
+            }
+          ]
+        },
+        "supervisorId": null,
+        "definitionVersion": 1,
+        "revision": 1,
+        "currentStep": 1,
+        "status": "queued",
+        "reason": null,
+        "finisherReserved": false,
+        "steps": [
+          {
+            "definition": {
+              "title": "work",
+              "prompt": "work",
+              "projectId": "10000000-0000-4000-8000-000000000004",
+              "personaId": null,
+              "provider": "codex",
+              "model": "fixture",
+              "reasoningEffort": null,
+              "permissions": {},
+              "resources": {},
+              "workspace": "local",
+              "baseRevision": null,
+              "boundary": "artifactsReady",
+              "requiredChecks": [],
+              "requiredArtifacts": [],
+              "requiredApprovals": [],
+              "maxRetries": 1,
+              "planId": null,
+              "itemId": null,
+              "successorBrief": ""
+            },
+            "status": "queued",
+            "attempts": [
+              {
+                "id": "10000000-0000-4000-8000-000000000002",
+                "dispatchId": "10000000-0000-4000-8000-000000000003",
+                "definitionVersion": 1,
+                "employeeId": "20000000-0000-4000-8000-000000000001",
+                "status": "queued",
+                "startingRevision": null,
+                "workspace": null,
+                "executionReleased": false,
+                "workspaceReleased": false,
+                "provisionalResult": null,
+                "terminal": null,
+                "sealed": null,
+                "handoffAccepted": false,
+                "reconciledRetryRevision": null,
+                "createdAt": 1
+              }
+            ],
+            "approvals": []
+          },
+          {
+            "definition": {
+              "title": "work",
+              "prompt": "work",
+              "projectId": "10000000-0000-4000-8000-000000000004",
+              "personaId": null,
+              "provider": "codex",
+              "model": "fixture",
+              "reasoningEffort": null,
+              "permissions": {},
+              "resources": {},
+              "workspace": "local",
+              "baseRevision": null,
+              "boundary": "artifactsReady",
+              "requiredChecks": [],
+              "requiredArtifacts": [],
+              "requiredApprovals": [],
+              "maxRetries": 1,
+              "planId": null,
+              "itemId": null,
+              "successorBrief": ""
+            },
+            "status": "queued",
+            "attempts": [
+              {
+                "id": "10000000-0000-4000-8000-000000000002",
+                "dispatchId": "10000000-0000-4000-8000-000000000003",
+                "definitionVersion": 1,
+                "employeeId": "20000000-0000-4000-8000-000000000002",
+                "status": "queued",
+                "startingRevision": null,
+                "workspace": null,
+                "executionReleased": false,
+                "workspaceReleased": false,
+                "provisionalResult": null,
+                "terminal": null,
+                "sealed": null,
+                "handoffAccepted": false,
+                "reconciledRetryRevision": null,
+                "createdAt": 1
+              }
+            ],
+            "approvals": []
+          }
+        ],
+        "attention": null,
+        "history": []
+      }
+    ],
+    "expected": {
+      "stale": true
+    }
+  },
+  {
+    "name": "later current beats stale",
+    "session": "20000000-0000-4000-8000-000000000001",
+    "chains": [
+      {
+        "schemaVersion": 1,
+        "id": "10000000-0000-4000-8000-000000000001",
+        "requestId": "10000000-0000-4000-8000-000000000004",
+        "request": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "finishesOutcome": false,
+          "steps": [
+            {
+              "title": "work",
+              "prompt": "work",
+              "projectId": "10000000-0000-4000-8000-000000000004",
+              "personaId": null,
+              "provider": "codex",
+              "model": "fixture",
+              "reasoningEffort": null,
+              "permissions": {},
+              "resources": {},
+              "workspace": "local",
+              "baseRevision": null,
+              "boundary": "artifactsReady",
+              "requiredChecks": [],
+              "requiredArtifacts": [],
+              "requiredApprovals": [],
+              "maxRetries": 1,
+              "planId": null,
+              "itemId": null,
+              "successorBrief": ""
+            }
+          ]
+        },
+        "supervisorId": null,
+        "definitionVersion": 1,
+        "revision": 1,
+        "currentStep": 0,
+        "status": "queued",
+        "reason": null,
+        "finisherReserved": false,
+        "steps": [
+          {
+            "definition": {
+              "title": "work",
+              "prompt": "work",
+              "projectId": "10000000-0000-4000-8000-000000000004",
+              "personaId": null,
+              "provider": "codex",
+              "model": "fixture",
+              "reasoningEffort": null,
+              "permissions": {},
+              "resources": {},
+              "workspace": "local",
+              "baseRevision": null,
+              "boundary": "artifactsReady",
+              "requiredChecks": [],
+              "requiredArtifacts": [],
+              "requiredApprovals": [],
+              "maxRetries": 1,
+              "planId": null,
+              "itemId": null,
+              "successorBrief": ""
+            },
+            "status": "queued",
+            "attempts": [
+              {
+                "id": "10000000-0000-4000-8000-000000000002",
+                "dispatchId": "10000000-0000-4000-8000-000000000003",
+                "definitionVersion": 1,
+                "employeeId": "20000000-0000-4000-8000-000000000001",
+                "status": "queued",
+                "startingRevision": null,
+                "workspace": null,
+                "executionReleased": false,
+                "workspaceReleased": false,
+                "provisionalResult": null,
+                "terminal": null,
+                "sealed": null,
+                "handoffAccepted": false,
+                "reconciledRetryRevision": null,
+                "createdAt": 1
+              },
+              {
+                "id": "10000000-0000-4000-8000-000000000002",
+                "dispatchId": "10000000-0000-4000-8000-000000000003",
+                "definitionVersion": 1,
+                "employeeId": "20000000-0000-4000-8000-000000000002",
+                "status": "queued",
+                "startingRevision": null,
+                "workspace": null,
+                "executionReleased": false,
+                "workspaceReleased": false,
+                "provisionalResult": null,
+                "terminal": null,
+                "sealed": null,
+                "handoffAccepted": false,
+                "reconciledRetryRevision": null,
+                "createdAt": 1
+              }
+            ],
+            "approvals": []
+          }
+        ],
+        "attention": null,
+        "history": []
+      },
+      {
+        "schemaVersion": 1,
+        "id": "10000000-0000-4000-8000-000000000005",
+        "requestId": "10000000-0000-4000-8000-000000000004",
+        "request": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "finishesOutcome": false,
+          "steps": [
+            {
+              "title": "work",
+              "prompt": "work",
+              "projectId": "10000000-0000-4000-8000-000000000004",
+              "personaId": null,
+              "provider": "codex",
+              "model": "fixture",
+              "reasoningEffort": null,
+              "permissions": {},
+              "resources": {},
+              "workspace": "local",
+              "baseRevision": null,
+              "boundary": "artifactsReady",
+              "requiredChecks": [],
+              "requiredArtifacts": [],
+              "requiredApprovals": [],
+              "maxRetries": 1,
+              "planId": null,
+              "itemId": null,
+              "successorBrief": ""
+            }
+          ]
+        },
+        "supervisorId": null,
+        "definitionVersion": 1,
+        "revision": 1,
+        "currentStep": 0,
+        "status": "queued",
+        "reason": null,
+        "finisherReserved": false,
+        "steps": [
+          {
+            "definition": {
+              "title": "work",
+              "prompt": "work",
+              "projectId": "10000000-0000-4000-8000-000000000004",
+              "personaId": null,
+              "provider": "codex",
+              "model": "fixture",
+              "reasoningEffort": null,
+              "permissions": {},
+              "resources": {},
+              "workspace": "local",
+              "baseRevision": null,
+              "boundary": "artifactsReady",
+              "requiredChecks": [],
+              "requiredArtifacts": [],
+              "requiredApprovals": [],
+              "maxRetries": 1,
+              "planId": null,
+              "itemId": null,
+              "successorBrief": ""
+            },
+            "status": "queued",
+            "attempts": [
+              {
+                "id": "10000000-0000-4000-8000-000000000002",
+                "dispatchId": "10000000-0000-4000-8000-000000000003",
+                "definitionVersion": 1,
+                "employeeId": "20000000-0000-4000-8000-000000000001",
+                "status": "queued",
+                "startingRevision": null,
+                "workspace": null,
+                "executionReleased": false,
+                "workspaceReleased": false,
+                "provisionalResult": null,
+                "terminal": null,
+                "sealed": null,
+                "handoffAccepted": false,
+                "reconciledRetryRevision": null,
+                "createdAt": 1
+              }
+            ],
+            "approvals": []
+          }
+        ],
+        "attention": null,
+        "history": []
+      }
+    ],
+    "expected": {
+      "stale": false,
+      "chainId": "10000000-0000-4000-8000-000000000005",
+      "chainStatus": "queued",
+      "attemptId": "10000000-0000-4000-8000-000000000002",
+      "definitionVersion": 1,
+      "dispatchId": "10000000-0000-4000-8000-000000000003",
+      "stepStatus": "queued",
+      "terminal": false
+    }
+  },
+  {
+    "name": "empty attempt",
+    "session": "20000000-0000-4000-8000-000000000001",
+    "chains": [
+      {
+        "schemaVersion": 1,
+        "id": "10000000-0000-4000-8000-000000000001",
+        "requestId": "10000000-0000-4000-8000-000000000004",
+        "request": {
+          "outcomeId": "10000000-0000-4000-8000-000000000005",
+          "finishesOutcome": false,
+          "steps": [
+            {
+              "title": "work",
+              "prompt": "work",
+              "projectId": "10000000-0000-4000-8000-000000000004",
+              "personaId": null,
+              "provider": "codex",
+              "model": "fixture",
+              "reasoningEffort": null,
+              "permissions": {},
+              "resources": {},
+              "workspace": "local",
+              "baseRevision": null,
+              "boundary": "artifactsReady",
+              "requiredChecks": [],
+              "requiredArtifacts": [],
+              "requiredApprovals": [],
+              "maxRetries": 1,
+              "planId": null,
+              "itemId": null,
+              "successorBrief": ""
+            }
+          ]
+        },
+        "supervisorId": null,
+        "definitionVersion": 1,
+        "revision": 1,
+        "currentStep": 0,
+        "status": "queued",
+        "reason": null,
+        "finisherReserved": false,
+        "steps": [
+          {
+            "definition": {
+              "title": "work",
+              "prompt": "work",
+              "projectId": "10000000-0000-4000-8000-000000000004",
+              "personaId": null,
+              "provider": "codex",
+              "model": "fixture",
+              "reasoningEffort": null,
+              "permissions": {},
+              "resources": {},
+              "workspace": "local",
+              "baseRevision": null,
+              "boundary": "artifactsReady",
+              "requiredChecks": [],
+              "requiredArtifacts": [],
+              "requiredApprovals": [],
+              "maxRetries": 1,
+              "planId": null,
+              "itemId": null,
+              "successorBrief": ""
+            },
+            "status": "queued",
+            "attempts": [],
+            "approvals": []
+          }
+        ],
+        "attention": null,
+        "history": []
+      }
+    ],
+    "expected": null
+  }
+]

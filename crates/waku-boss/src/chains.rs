@@ -2438,6 +2438,151 @@ mod tests {
     }
 
     #[test]
+    fn starting_observation_matches_go_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../daemon-go/testdata/boss_chain_starting.json"
+        ))
+        .unwrap();
+        let fixture_service = Fixture::new();
+        for case in fixture["cases"].as_array().unwrap() {
+            let chain: EmployeeChain = serde_json::from_value(case["chain"].clone()).unwrap();
+            let outcome: BossOutcome = serde_json::from_value(case["outcome"].clone()).unwrap();
+            let chain_id = chain.id;
+            let attempt_id = chain.steps[0].attempts[0].id;
+            let event = Uuid::parse_str(case["eventId"].as_str().unwrap()).unwrap();
+            let old_history = chain.history.len();
+            let old_revision = chain.revision;
+            fixture_service
+                .service
+                .update(|state| {
+                    state.chains = vec![chain];
+                    state.outcomes = vec![outcome];
+                    Ok(())
+                })
+                .unwrap();
+            let before = fixture_service.service.document().revision;
+            let result = fixture_service.service.observe_chain(
+                chain_id,
+                attempt_id,
+                case["version"].as_u64().unwrap(),
+                event,
+                ChainObservation::Starting,
+            );
+            let expected = case["expected"].as_str().unwrap();
+            assert_eq!(result.is_err(), expected == "error", "{}", case["name"]);
+            let state = fixture_service.service.document();
+            let chain = &state.chains[0];
+            let changed = expected == "starting" || expected == "parent unavailable";
+            assert_eq!(state.revision != before, changed, "{}", case["name"]);
+            assert_eq!(
+                chain.history.len(),
+                old_history + usize::from(changed),
+                "{}",
+                case["name"]
+            );
+            if changed {
+                assert_eq!(chain.revision, old_revision + 1);
+                assert_eq!(chain.history.last().unwrap().event, expected);
+                assert_eq!(chain.history.last().unwrap().event_id, event);
+                if expected == "starting" {
+                    assert_eq!(chain.status, ChainStatus::Starting);
+                    assert_eq!(chain.steps[0].status, StepStatus::Starting);
+                    assert_eq!(chain.steps[0].attempts[0].status, StepStatus::Starting);
+                } else {
+                    assert_eq!(chain.status, ChainStatus::Paused);
+                    assert_eq!(
+                        chain.reason.as_deref(),
+                        Some("chain outcome missing or closed")
+                    );
+                    assert!(chain.attention.is_some());
+                    if case["name"] == "closed parent retains attention" {
+                        let attention = chain.attention.as_ref().unwrap();
+                        assert_eq!(
+                            attention.id.to_string(),
+                            "10000000-0000-4000-8000-000000000006"
+                        );
+                        assert_eq!(attention.reason, "prior");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn working_observation_matches_go_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../daemon-go/testdata/boss_chain_working.json"
+        ))
+        .unwrap();
+        let fixture_service = Fixture::new();
+        for case in fixture["cases"].as_array().unwrap() {
+            let chain: EmployeeChain = serde_json::from_value(case["chain"].clone()).unwrap();
+            let outcome: BossOutcome = serde_json::from_value(case["outcome"].clone()).unwrap();
+            let chain_id = chain.id;
+            let attempt_id = chain.steps[0].attempts[0].id;
+            let event = Uuid::parse_str(case["eventId"].as_str().unwrap()).unwrap();
+            let old_history = chain.history.len();
+            let old_revision = chain.revision;
+            fixture_service
+                .service
+                .update(|state| {
+                    state.chains = vec![chain];
+                    state.outcomes = vec![outcome];
+                    Ok(())
+                })
+                .unwrap();
+            let before = fixture_service.service.document().revision;
+            let result = fixture_service.service.observe_chain(
+                chain_id,
+                attempt_id,
+                case["version"].as_u64().unwrap(),
+                event,
+                ChainObservation::Working {
+                    starting_revision: case["revision"].as_str().unwrap().to_owned(),
+                    workspace: case["workspace"].as_str().unwrap().to_owned(),
+                },
+            );
+            let expected = case["expected"].as_str().unwrap();
+            assert_eq!(result.is_err(), expected == "error", "{}", case["name"]);
+            let state = fixture_service.service.document();
+            let chain = &state.chains[0];
+            let changed = expected == "working" || expected == "parent unavailable";
+            assert_eq!(state.revision != before, changed, "{}", case["name"]);
+            assert_eq!(
+                chain.history.len(),
+                old_history + usize::from(changed),
+                "{}",
+                case["name"]
+            );
+            if changed {
+                assert_eq!(chain.revision, old_revision + 1);
+                assert_eq!(chain.history.last().unwrap().event, expected);
+                assert_eq!(chain.history.last().unwrap().event_id, event);
+                if expected == "working" {
+                    assert_eq!(chain.status, ChainStatus::Working);
+                    assert_eq!(chain.steps[0].status, StepStatus::Working);
+                    assert_eq!(chain.steps[0].attempts[0].status, StepStatus::Working);
+                    assert_eq!(
+                        chain.steps[0].attempts[0].starting_revision.as_deref(),
+                        case["revision"].as_str()
+                    );
+                    assert_eq!(
+                        chain.steps[0].attempts[0].workspace.as_deref(),
+                        case["workspace"].as_str()
+                    );
+                } else {
+                    assert_eq!(chain.status, ChainStatus::Paused);
+                    assert_eq!(
+                        chain.reason.as_deref(),
+                        Some("chain outcome missing or closed")
+                    );
+                    assert!(chain.attention.is_some());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn lifecycle_observations_are_truthful_stale_safe_and_restart_pauses_unknown_execution() {
         let fixture = Fixture::new();
         let chain = fixture.create();

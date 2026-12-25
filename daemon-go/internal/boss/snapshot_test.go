@@ -46,6 +46,37 @@ func addRecord(t *testing.T, db *sql.DB, collection, parent, id string, position
 	t.Helper()
 	exec(t, db, "INSERT INTO boss_records (collection,parent_id,id,position,data) VALUES (?,?,?,?,?)", collection, parent, id, position, data)
 }
+
+func TestReadSnapshotInTransactionSeesUncommittedBossChanges(t *testing.T) {
+	ctx := context.Background()
+	db := testDB(t)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err = conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(ctx, `ROLLBACK`)
+	if _, err = conn.ExecContext(ctx, `INSERT INTO boss_coordinator VALUES (1,1,7,'{"employees":[]}')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, `INSERT INTO boss_records (collection,parent_id,id,position,data) VALUES ('employees','','"employee"',0,'{"sessionId":"employee"}')`); err != nil {
+		t.Fatal(err)
+	}
+	got, revision, err := ReadSnapshotInTransaction(ctx, conn)
+	if err != nil || revision != 7 || !sameJSON(string(got), `{"employees":[{"sessionId":"employee"}]}`) {
+		t.Fatalf("transaction snapshot: %s revision %d: %v", got, revision, err)
+	}
+	if _, err = conn.ExecContext(ctx, `ROLLBACK`); err != nil {
+		t.Fatal(err)
+	}
+	got, revision, err = ReadSnapshot(ctx, db)
+	if err != nil || got != nil || revision != 0 {
+		t.Fatalf("rollback retained Boss state: %s revision %d: %v", got, revision, err)
+	}
+}
 func TestReadSnapshotRestoresNestedRecordsAndPayloads(t *testing.T) {
 	db := testDB(t)
 	exec(t, db, "INSERT INTO boss_coordinator VALUES (1,1,42,?)", `{"chains":[],"counsel":{"recommendations":[]},"untouched":9007199254740993}`)

@@ -385,6 +385,29 @@ fn respond(inner: &Arc<Inner>, role: &Role, request: WireRequest) -> WireRespons
                 .map(|grant| WireResponse::Control { grant })
                 .unwrap_or_else(error)
         }
+        WireRequest::SetCompatibilityFence {
+            epoch,
+            armed,
+            owner,
+            revision,
+        } => {
+            let credential = controller!();
+            let mut host = inner.host.lock().unwrap();
+            host.set_compatibility_fence(credential, epoch, armed, owner, revision)
+                .map(|()| WireResponse::Ok)
+                .unwrap_or_else(error)
+        }
+        WireRequest::AdvanceCompatibilityFence {
+            epoch,
+            owner,
+            expected_revision,
+        } => {
+            let credential = controller!();
+            let mut host = inner.host.lock().unwrap();
+            host.advance_compatibility_fence(credential, epoch, owner, expected_revision)
+                .map(|revision| WireResponse::CompatibilityFence { revision })
+                .unwrap_or_else(error)
+        }
         WireRequest::Reconcile { epoch } => {
             let credential = controller!();
             let mut host = inner.host.lock().unwrap();
@@ -414,6 +437,24 @@ fn respond(inner: &Arc<Inner>, role: &Role, request: WireRequest) -> WireRespons
                     "pending request exceeds IPC frame budget".into(),
                 )),
                 Err(_) => error(HostError::Malformed("pending request encoding".into())),
+            }
+        }
+        WireRequest::PendingRequestSet { epoch, session } => {
+            let credential = controller!();
+            let mut host = inner.host.lock().unwrap();
+            let response = host
+                .pending_request_set(credential, epoch, session)
+                .map(|snapshot| WireResponse::PendingRequestSet {
+                    snapshot: Box::new(snapshot),
+                })
+                .unwrap_or_else(error);
+            drop(host);
+            match serde_json::to_vec(&response) {
+                Ok(bytes) if bytes.len() <= ipc::MAX_FRAME_BYTES => response,
+                Ok(_) => error(HostError::Capacity(
+                    "pending request set exceeds IPC frame budget".into(),
+                )),
+                Err(_) => error(HostError::Malformed("pending request set encoding".into())),
             }
         }
         WireRequest::Execute { envelope } => {
@@ -571,6 +612,38 @@ fn respond(inner: &Arc<Inner>, role: &Role, request: WireRequest) -> WireRespons
                     record: Box::new(r),
                 })
                 .unwrap_or_else(error)
+        }
+        WireRequest::ServiceIngressInspect {
+            epoch,
+            session,
+            request_id,
+        } => {
+            let credential = service!(epoch);
+            let mut host = inner.host.lock().unwrap();
+            let response = host
+                .service_ingress_inspect(credential, epoch, session, request_id)
+                .map(|snapshot| {
+                    let (record, grant_expires_at_ms, grant_authorized) = match snapshot {
+                        Some((record, expires, authorized)) => {
+                            (Some(Box::new(record)), expires, authorized)
+                        }
+                        None => (None, None, false),
+                    };
+                    WireResponse::ServiceIngress {
+                        record,
+                        grant_expires_at_ms,
+                        grant_authorized,
+                    }
+                })
+                .unwrap_or_else(error);
+            drop(host);
+            match serde_json::to_vec(&response) {
+                Ok(bytes) if bytes.len() <= ipc::MAX_FRAME_BYTES => response,
+                Ok(_) => error(HostError::Capacity(
+                    "ingress record exceeds IPC frame budget".into(),
+                )),
+                Err(_) => error(HostError::Malformed("ingress record encoding".into())),
+            }
         }
         WireRequest::Ingress { request } => {
             let grant = match role {

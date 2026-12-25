@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -206,7 +207,8 @@ func TestFixtureProcessWithProductionCodexHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = db.Close()
-	_, client = connect()
+	second, nextClient := connect()
+	client = nextClient
 	defer client.Close()
 	const reattached = "00000000-0000-4000-8000-000000000047"
 	failedID := "00000000-0000-4000-8000-000000000050"
@@ -233,6 +235,10 @@ func TestFixtureProcessWithProductionCodexHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var routeState, routeRuntime string
+	if err = db.QueryRow(`SELECT state,daemon_runtime_id FROM go_stable_daemon_routes WHERE task_id=?`, fixtureSession).Scan(&routeState, &routeRuntime); err != nil || routeState != "preparing" || routeRuntime != reattached {
+		t.Fatalf("failed replacement route: %q %q %v", routeState, routeRuntime, err)
+	}
 	if _, err = db.Exec(`DROP TRIGGER fail_restored_error`); err != nil {
 		t.Fatal(err)
 	}
@@ -254,6 +260,12 @@ func TestFixtureProcessWithProductionCodexHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = db.QueryRow(`SELECT status, (SELECT count(*) FROM messages WHERE session_id=? AND role='system' AND content=?) FROM sessions WHERE id=?`, fixtureSession, "provider tool is waiting for the unqualified product bridge", fixtureSession).Scan(&savedStatus, &savedErrors)
+	if err == nil {
+		err = db.QueryRow(`SELECT state,daemon_runtime_id FROM go_stable_daemon_routes WHERE task_id=?`, fixtureSession).Scan(&routeState, &routeRuntime)
+		if err == nil && (routeState != "active" || routeRuntime != reattached) {
+			t.Fatalf("replacement route: %q %q", routeState, routeRuntime)
+		}
+	}
 	_ = db.Close()
 	if err != nil || savedStatus != "failed" || savedErrors != 2 {
 		t.Fatalf("restored tool error checkpoint: status=%q messages=%d err=%v", savedStatus, savedErrors, err)
@@ -277,5 +289,182 @@ func TestFixtureProcessWithProductionCodexHost(t *testing.T) {
 	starts, err := os.ReadFile(filepath.Join(root, "provider-starts.txt"))
 	if err != nil || len(strings.Fields(string(starts))) != 1 {
 		t.Fatalf("provider was not preserved across restart: %q %v", starts, err)
+	}
+	if rustBinary := os.Getenv("GODDARD_RUST_DAEMON_BINARY"); rustBinary != "" {
+		_ = client.Close()
+		if err = second.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		_ = second.Wait()
+		db, err = sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_busy_timeout=5000")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Prepare a real task-scoped discussion before the old daemon starts.
+		if _, err = db.Exec(`UPDATE projects SET path=? WHERE id=?`, root, fixtureProject); err != nil {
+			t.Fatal(err)
+		}
+		wireframe, err := os.ReadFile("../../../crates/waku-protocol/tests/fixtures/tasks.wireframe.html")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(root, "design.wireframe.html"), wireframe, 0600); err != nil {
+			t.Fatal(err)
+		}
+		settingsPath := filepath.Join(root, "settings.json")
+		settings := map[string]any{}
+		if raw, readErr := os.ReadFile(settingsPath); readErr == nil {
+			if err = json.Unmarshal(raw, &settings); err != nil {
+				t.Fatal(err)
+			}
+		} else if !os.IsNotExist(readErr) {
+			t.Fatal(readErr)
+		}
+		settings["wireframes_experiment_enabled"] = true
+		rawSettings, err := json.Marshal(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(settingsPath, rawSettings, 0600); err != nil {
+			t.Fatal(err)
+		}
+		// Track Rust startup's global writes independently of the route fence.
+		if _, err = db.Exec(`CREATE TABLE route_test_boss_writes (n INTEGER)`); err != nil {
+			t.Fatal(err)
+		}
+		for _, table := range []string{"boss_coordinator", "boss_payloads", "boss_records"} {
+			for _, op := range []string{"INSERT", "UPDATE", "DELETE"} {
+				query := fmt.Sprintf("CREATE TRIGGER route_test_%s_%s AFTER %s ON %s BEGIN INSERT INTO route_test_boss_writes VALUES (1); END", table, op, op, table)
+				if _, err = db.Exec(query); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		// Model the last certified Go binding immediately before rollback.
+		if _, err = db.Exec(`UPDATE go_stable_daemon_routes SET state='active' WHERE task_id=?`, fixtureSession); err != nil {
+			t.Fatal(err)
+		}
+		_ = db.Close()
+		rustCtx, cancelRust := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancelRust()
+		rust := exec.CommandContext(rustCtx, rustBinary, "--bind", "127.0.0.1:0")
+		rust.Env = []string{"HOME=" + root, "PATH=/usr/bin:/bin", "GODDARD_DATA_DIR=" + root, "GODDARD_DEV_DATA_DIR=" + root, "GODDARD_DAEMON_TOKEN=fixture-secret"}
+		out, err := rust.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = rust.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = rust.Process.Kill(); _ = rust.Wait() }()
+		var ready struct {
+			Address string `json:"address"`
+		}
+		if err = json.NewDecoder(out).Decode(&ready); err != nil || ready.Address == "" {
+			t.Fatalf("Rust rollback readiness: %v", err)
+		}
+		rollback, _, err := websocket.DefaultDialer.Dial("ws://"+ready.Address+"/v1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rollback.Close()
+		_ = rollback.SetReadDeadline(time.Now().Add(15 * time.Second))
+		if err = rollback.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "fixture-secret", "clientId": fixtureSession}); err != nil {
+			t.Fatal(err)
+		}
+		var hello map[string]any
+		if err = rollback.ReadJSON(&hello); err != nil || hello["type"] != "hello" {
+			t.Fatalf("rollback hello: %v", err)
+		}
+		db, err = sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_busy_timeout=5000")
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = db.QueryRow(`SELECT state FROM go_stable_daemon_routes WHERE task_id=?`, fixtureSession).Scan(&routeState)
+		if err != nil || routeState != "invalid" {
+			t.Fatalf("Rust startup retained a valid route: %q %v", routeState, err)
+		}
+		var bossWrites int
+		if err = db.QueryRow(`SELECT count(*) FROM route_test_boss_writes`).Scan(&bossWrites); err != nil || bossWrites == 0 {
+			t.Fatalf("Rust startup did not write Boss state: %d %v", bossWrites, err)
+		}
+		// Re-establish a synthetic certificate for the independent checks below.
+		if _, err = db.Exec(`UPDATE go_stable_daemon_routes SET state='active' WHERE task_id=?`, fixtureSession); err != nil {
+			t.Fatal(err)
+		}
+		_ = db.Close()
+		// Observe the old daemon's task-table writes separately: this check
+		// only proves the project fence if the save leaves those rows alone.
+		db, err = sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_busy_timeout=5000")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec(`CREATE TABLE route_test_task_writes (n INTEGER)`); err != nil {
+			t.Fatal(err)
+		}
+		for _, table := range []string{"sessions", "session_details", "messages", "transcript_heads", "transcript_entries", "transcript_payloads", "transcript_turns", "stable_runtime_links", "stable_runtime_receipts"} {
+			for _, op := range []string{"INSERT", "UPDATE", "DELETE"} {
+				query := fmt.Sprintf("CREATE TRIGGER route_test_%s_%s AFTER %s ON %s BEGIN INSERT INTO route_test_task_writes VALUES (1); END", table, op, op, table)
+				if _, err = db.Exec(query); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		_ = db.Close()
+		send(rollback, "00000000-0000-4000-8000-000000000053", "00000000-0000-0000-0000-000000000000", map[string]any{"type": "wireframeComments", "path": "design.wireframe.html", "operation": map[string]any{"type": "add", "screen": "tasks", "anchor": "task-sidebar", "body": "Keep this visible", "key": "fixture-comment"}})
+		db, err = sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_busy_timeout=5000")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var discussionRows, taskWrites int
+		if err = db.QueryRow(`SELECT count(*) FROM wireframe_discussions WHERE task_id=?`, fixtureSession).Scan(&discussionRows); err != nil || discussionRows != 1 {
+			t.Fatalf("Rust discussion: %d %v", discussionRows, err)
+		}
+		if err = db.QueryRow(`SELECT count(*) FROM route_test_task_writes`).Scan(&taskWrites); err != nil || taskWrites != 0 {
+			t.Fatalf("discussion touched task tables: %d %v", taskWrites, err)
+		}
+		if err = db.QueryRow(`SELECT state FROM go_stable_daemon_routes WHERE task_id=?`, fixtureSession).Scan(&routeState); err != nil || routeState != "dirty" {
+			t.Fatalf("Rust discussion retained active route: %q %v", routeState, err)
+		}
+		// Re-establish the synthetic certificate to test project writes separately.
+		if _, err = db.Exec(`UPDATE go_stable_daemon_routes SET state='active' WHERE task_id=?`, fixtureSession); err != nil {
+			t.Fatal(err)
+		}
+		_ = db.Close()
+		project := map[string]any{"id": fixtureProject, "name": "Changed fixture", "path": "/fixture", "created_at": 1}
+		send(rollback, "00000000-0000-4000-8000-000000000052", "00000000-0000-0000-0000-000000000000", map[string]any{"type": "saveTaskState", "projects": []any{project}, "liveSessionIds": []string{fixtureSession}, "sessions": []any{}})
+		db, err = sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_busy_timeout=5000")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var writes int
+		var projectName string
+		if err = db.QueryRow(`SELECT name FROM projects WHERE id=?`, fixtureProject).Scan(&projectName); err != nil || projectName != "Changed fixture" {
+			t.Fatalf("Rust project save: %q %v", projectName, err)
+		}
+		if err = db.QueryRow(`SELECT count(*) FROM route_test_task_writes`).Scan(&writes); err != nil || writes != 0 {
+			t.Fatalf("project save changed task tables: %d %v", writes, err)
+		}
+		if err = db.QueryRow(`SELECT state FROM go_stable_daemon_routes WHERE task_id=?`, fixtureSession).Scan(&routeState); err != nil || routeState != "dirty" {
+			t.Fatalf("Rust project save retained active route: %q %v", routeState, err)
+		}
+		// Model a separately certified route to retain the existing deletion check.
+		if _, err = db.Exec(`UPDATE go_stable_daemon_routes SET state='active' WHERE task_id=?`, fixtureSession); err != nil {
+			t.Fatal(err)
+		}
+		_ = db.Close()
+		send(rollback, "00000000-0000-4000-8000-000000000051", "00000000-0000-0000-0000-000000000000", map[string]any{"type": "removeSession"})
+		db, err = sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_busy_timeout=5000")
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = db.QueryRow(`SELECT state FROM go_stable_daemon_routes WHERE task_id=?`, fixtureSession).Scan(&routeState)
+		_ = db.Close()
+		if err != nil && err != sql.ErrNoRows {
+			t.Fatal(err)
+		}
+		if err == nil && routeState != "dirty" {
+			t.Fatalf("Rust deletion retained active Go route: %q", routeState)
+		}
 	}
 }

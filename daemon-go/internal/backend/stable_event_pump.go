@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
@@ -16,7 +17,26 @@ type stableEventWaiterOwner interface {
 type stableInitialReplayer interface {
 	CatchUpInitial(context.Context, uint64, uint64, func() (string, error), func([]storage.StableDriverEvent), func() bool) error
 }
-type runtimeEventPump struct{ cancel context.CancelFunc }
+type runtimeEventPump struct {
+	cancel  context.CancelFunc
+	ctx     context.Context
+	stopped atomic.Bool
+	wake    chan struct{}
+}
+
+// The caller holds route.mu. A stopped pump fences recovery even before its
+// cleanup can acquire that lock.
+func (route *stableStopRoute) canRecover() bool {
+	pump := route.pump
+	if !route.recoveryReady || pump == nil || pump.ctx == nil || pump.ctx.Err() != nil || pump.stopped.Load() {
+		return false
+	}
+	controls, ok := route.owner.(interface{ RecoveryControlsReady() bool })
+	if !ok || !controls.RecoveryControlsReady() {
+		return false
+	}
+	return pump.ctx.Err() == nil && !pump.stopped.Load()
+}
 
 // RuntimePumpExit distinguishes a committed provider exit from cancellation.
 type RuntimePumpExit struct {
@@ -67,9 +87,14 @@ func (b *StableRuntimeBackend) startRuntimeEventsLocked(ctx, lifetime context.Co
 	if err != nil {
 		return nil, err
 	}
-	if restorer, ok := route.owner.(interface {
+	if b.ExperimentalAgentQueueDrain && !waiter.CanWake() {
+		_ = waiter.Close()
+		return nil, errors.New("agent queue requires a wakeable event subscription")
+	}
+	restorer, canRestore := route.owner.(interface {
 		TakeRestoredRequests(context.Context, uint64, uint64, func() (string, error)) ([]storage.StableRequestEvent, error)
-	}); ok {
+	})
+	if canRestore {
 		newID := b.NewID
 		if newID == nil {
 			newID = runtimeUUID
@@ -89,7 +114,8 @@ func (b *StableRuntimeBackend) startRuntimeEventsLocked(ctx, lifetime context.Co
 			b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: event.Kind, Payload: event.Payload}, true)
 		}
 	}
-	if replayer, ok := route.owner.(stableInitialReplayer); ok {
+	replayer, canReplay := route.owner.(stableInitialReplayer)
+	if canReplay {
 		newID := b.NewID
 		if newID == nil {
 			newID = runtimeUUID
@@ -110,12 +136,28 @@ func (b *StableRuntimeBackend) startRuntimeEventsLocked(ctx, lifetime context.Co
 		}
 	}
 	pumpCtx, cancel := context.WithCancel(lifetime)
-	pump := &runtimeEventPump{cancel: cancel}
+	pump := &runtimeEventPump{cancel: cancel, ctx: pumpCtx}
+	if b.ExperimentalAgentQueueDrain {
+		pump.wake = make(chan struct{}, 1)
+	}
 	route.pump = pump
+	if pump.wake != nil {
+		b.mu.Lock()
+		route.queuePump = pump
+		b.mu.Unlock()
+	}
+	route.recoveryReady = canRestore && canReplay
 	result := make(chan RuntimePumpExit, 1)
 	go func() {
 		var exit RuntimePumpExit
+		retryDelay := 100 * time.Millisecond
 		defer func() {
+			pump.stopped.Store(true)
+			b.mu.Lock()
+			if route.queuePump == pump {
+				route.queuePump = nil
+			}
+			b.mu.Unlock()
 			_ = waiter.Close()
 			exit = finishRuntimePump(route, pump, pumpCtx, exit)
 			cancel()
@@ -137,7 +179,38 @@ func (b *StableRuntimeBackend) startRuntimeEventsLocked(ctx, lifetime context.Co
 				exit.Terminated = true
 				return
 			}
-			if err = waiter.Wait(pumpCtx); err != nil {
+			if pump.wake != nil {
+				if !page.CaughtUp() {
+					continue
+				}
+				if err = b.drainAgentQueue(pumpCtx, task, runtime, route); err != nil {
+					if errors.Is(err, storage.ErrAgentQueueRetry) {
+						timer := time.NewTimer(retryDelay)
+						if retryDelay < 2*time.Second {
+							retryDelay *= 2
+							if retryDelay > 2*time.Second {
+								retryDelay = 2 * time.Second
+							}
+						}
+						select {
+						case <-timer.C:
+						case <-pumpCtx.Done():
+							timer.Stop()
+							return
+						}
+						continue
+					}
+					if pumpCtx.Err() == nil {
+						exit.Err = err
+					}
+					return
+				}
+				retryDelay = 100 * time.Millisecond
+				_, err = waiter.WaitOrWake(pumpCtx, pump.wake)
+			} else {
+				err = waiter.Wait(pumpCtx)
+			}
+			if err != nil {
 				if pumpCtx.Err() == nil {
 					exit.Err = err
 				}
@@ -159,6 +232,8 @@ func finishRuntimePump(route *stableStopRoute, pump *runtimeEventPump, ctx conte
 	}
 	if route.pump == pump {
 		route.pump = nil
+		route.recoveryReady = false
+		route.queueReady = false
 	}
 	return exit
 }

@@ -2551,6 +2551,88 @@ mod tests {
         path
     }
 
+    // Invoked by the Go compatibility suite with isolated fixture paths. This
+    // bypasses discover_catalog's debug cache while exercising the same CLI
+    // discovery and normalization functions as the daemon.
+    #[cfg(unix)]
+    #[test]
+    fn go_catalog_discovery_oracle() {
+        let Some(request_path) = std::env::var_os("GODDARD_GO_CATALOG_ORACLE_REQUEST") else {
+            return;
+        };
+        let request: Value = serde_json::from_slice(&std::fs::read(request_path).unwrap()).unwrap();
+        if request["provider"] == "copilotDecode" {
+            let accepted: Vec<bool> = request["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|case| {
+                    serde_json::from_value::<github_copilot_sdk::types::ModelList>(case.clone())
+                        .is_ok()
+                })
+                .collect();
+            std::fs::write(
+                request["output"].as_str().unwrap(),
+                serde_json::to_vec(&accepted).unwrap(),
+            )
+            .unwrap();
+            return;
+        }
+        if request["provider"] == "unicode" {
+            let mut mappings = std::collections::BTreeMap::new();
+            for value in 0..=char::MAX as u32 {
+                if let Some(ch) = char::from_u32(value) {
+                    let uppercase = ch.to_uppercase().collect::<String>();
+                    if uppercase != ch.to_string() {
+                        mappings.insert(ch.to_string(), uppercase);
+                    }
+                }
+            }
+            std::fs::write(
+                request["output"].as_str().unwrap(),
+                serde_json::to_vec(&mappings).unwrap(),
+            )
+            .unwrap();
+            return;
+        }
+        let binary = Path::new(request["binary"].as_str().unwrap());
+        if request["provider"] == "deepSeek" || request["provider"] == "openCode" {
+            let (models, presets) = if request["provider"] == "deepSeek" {
+                discover_deepseek_catalog(binary)
+            } else {
+                crate::opencode_session::discover_catalog(binary)
+            };
+            let models = fold_packed_aliases(deduplicate(models));
+            std::fs::write(
+                request["output"].as_str().unwrap(),
+                serde_json::to_vec(&json!({"models": models, "presets": presets})).unwrap(),
+            )
+            .unwrap();
+            return;
+        }
+        let models = match request["provider"].as_str().unwrap() {
+            "antigravity" => discover_antigravity_models(binary),
+            "fx" => discover_fx_models(binary),
+            "kimi" => discover_kimi_models(binary),
+            "grok" => discover_grok_models(binary),
+            "claude" => discover_claude_models(binary),
+            "codex" => discover_codex_models(binary),
+            "copilot" => discover_copilot_models(binary),
+            "cursor" => discover_cursor_models(binary),
+            "droid" => discover_droid_models(binary),
+            "pi" => discover_pi_models(binary, PiDialect::Pi),
+            "ohMyPi" => discover_pi_models(binary, PiDialect::OhMyPi),
+            "devin" => discover_devin_models(binary),
+            _ => panic!("unknown catalog oracle provider"),
+        };
+        let models = fold_packed_aliases(deduplicate(models));
+        std::fs::write(
+            request["output"].as_str().unwrap(),
+            serde_json::to_vec(&models).unwrap(),
+        )
+        .unwrap();
+    }
+
     #[test]
     fn model_cache_round_trips_and_rejects_empty_or_invalid_files() {
         let directory =

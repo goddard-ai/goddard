@@ -22,6 +22,11 @@ type FastProbeConfig struct {
 	ShellLookup func(provider, command string) (string, bool, error)
 }
 
+// ProviderCommands is the Rust provider cohort used by one shell lookup.
+func ProviderCommands() []string {
+	return []string{"agy", "amp", "claude", "codex", "copilot", "cursor-agent", "dsh", "devin", "droid", "fx", "opencode", "goose", "grok", "kimi", "muse", "omp", "pi"}
+}
+
 func providerCommand(provider string) (string, string, bool) {
 	switch provider {
 	case "openCode2":
@@ -46,12 +51,24 @@ func providerCommand(provider string) (string, string, bool) {
 // FastProbe returns the Rust daemon's cached probe without spawning provider
 // processes. Callers remain responsible for refreshing shell state first.
 func (c FastProbeConfig) FastProbe(provider string, binaryOverride *string) (Probe, error) {
+	return c.probe(provider, binaryOverride, true)
+}
+
+// UncachedProbe is the discovery/version starting point: live Rust probes use
+// fallback models without reading the cached catalog.
+func (c FastProbeConfig) UncachedProbe(provider string, binaryOverride *string) (Probe, error) {
+	return c.probe(provider, binaryOverride, false)
+}
+
+func (c FastProbeConfig) probe(provider string, binaryOverride *string, useCache bool) (Probe, error) {
 	canonical, command, ok := providerCommand(provider)
 	if !ok {
 		return Probe{}, errors.New("unknown provider")
 	}
 	models, presets, _ := FallbackCatalog(canonical, c.Translate)
-	models = SelectCachedModels(c.CacheDir, canonical, models)
+	if useCache {
+		models = SelectCachedModels(c.CacheDir, canonical, models)
+	}
 	var path string
 	var installed bool
 	if binaryOverride != nil {

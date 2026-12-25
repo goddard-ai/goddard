@@ -32,6 +32,9 @@ for line in sys.stdin:
         else:
             notice('item/agentMessage/delta',{'threadId':thread,'turnId':turn,'delta':'before'})
             request(11,'item/tool/call')
+    elif method=='turn/steer':
+        if v['params']['input'][0]['text']=='refuse-steer': emit({'id':v['id'],'error':{'code':-32000,'message':'refused'}})
+        else: emit({'id':v['id'],'result':{}})
     elif method=='turn/interrupt':
         emit({'id':v['id'],'result':{}})
         notice('turn/completed',{'threadId':thread,'turn':{'id':turn,'status':'interrupted'}})

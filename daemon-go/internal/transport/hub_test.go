@@ -6,6 +6,49 @@ import (
 	"testing"
 )
 
+func TestAgentSteerPublicationDeduplicatesWithinRuntime(t *testing.T) {
+	hub, err := NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const delivery = "10000000-0000-4000-8000-000000000001"
+	hub.BeginRuntime("task", "runtime")
+	sub, err := hub.Subscribe(Admission{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Unsubscribe(sub)
+	payload := json.RawMessage(`{"message":"hello","sentByTask":"sender"}`)
+	if !hub.EmitAgentSteerOnce("task", "runtime", delivery, "steerAccepted", payload) || !hub.EmitAgentSteerOnce("task", "runtime", delivery, "steerAccepted", payload) {
+		t.Fatal("valid steer publication failed")
+	}
+	if hub.EmitAgentSteerOnce("task", "runtime", delivery, "steerAccepted", json.RawMessage(`{"message":"different"}`)) || hub.EmitAgentSteerOnce("task", "other", delivery, "steerAccepted", payload) {
+		t.Fatal("changed steer publication was accepted")
+	}
+	if hub.EmitAgentSteerOnce("task", "runtime", delivery, "steerRejected", payload) {
+		t.Fatal("same delivery accepted a conflicting result")
+	}
+	if len(sub.Messages) != 1 {
+		t.Fatalf("published %d events, expected one", len(sub.Messages))
+	}
+	first := <-sub.Messages
+	if first.Event.Kind != "steerAccepted" || string(first.Event.Payload) != string(payload) {
+		t.Fatalf("incorrect event: %+v", first)
+	}
+	replay, err := hub.Subscribe(Admission{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Unsubscribe(replay)
+	if len(replay.Messages) != 1 || (<-replay.Messages).Event.Kind != "steerAccepted" {
+		t.Fatal("steer acceptance was not replayable")
+	}
+	hub.BeginRuntime("task", "replacement")
+	if hub.EmitAgentSteerOnce("task", "runtime", delivery, "steerAccepted", payload) || !hub.EmitAgentSteerOnce("task", "replacement", delivery, "steerAccepted", payload) {
+		t.Fatal("runtime replacement did not fence publication")
+	}
+}
+
 func TestHubDeliversAndReplaysEmptyQueuedMessages(t *testing.T) {
 	hub, err := NewHub()
 	if err != nil {

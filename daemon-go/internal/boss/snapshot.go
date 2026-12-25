@@ -61,9 +61,35 @@ func ReadSnapshot(ctx context.Context, db *sql.DB) (json.RawMessage, int64, erro
 		return nil, 0, err
 	}
 	defer tx.Rollback()
+	result, revision, err := readSnapshot(ctx, tx)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, 0, err
+	}
+	return result, revision, nil
+}
+
+// ReadSnapshotInTransaction reads Boss state using the caller's existing
+// transaction. The caller must hold its reservation through the dependent
+// write; this function neither starts nor ends that transaction.
+func ReadSnapshotInTransaction(ctx context.Context, conn *sql.Conn) (json.RawMessage, int64, error) {
+	if conn == nil {
+		return nil, 0, fmt.Errorf("Boss transaction is unavailable")
+	}
+	return readSnapshot(ctx, conn)
+}
+
+type snapshotReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func readSnapshot(ctx context.Context, tx snapshotReader) (json.RawMessage, int64, error) {
 	var version, revision int64
 	var coordinator string
-	err = tx.QueryRowContext(ctx, "SELECT schema_version, revision, data FROM boss_coordinator WHERE id=1").Scan(&version, &revision, &coordinator)
+	err := tx.QueryRowContext(ctx, "SELECT schema_version, revision, data FROM boss_coordinator WHERE id=1").Scan(&version, &revision, &coordinator)
 	if err == sql.ErrNoRows {
 		var count int64
 		if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM boss_records").Scan(&count); err != nil {
@@ -71,9 +97,6 @@ func ReadSnapshot(ctx context.Context, db *sql.DB) (json.RawMessage, int64, erro
 		}
 		if count != 0 {
 			return nil, 0, fmt.Errorf("Boss records exist without a coordinator")
-		}
-		if err = tx.Commit(); err != nil {
-			return nil, 0, err
 		}
 		return nil, 0, nil
 	}
@@ -121,9 +144,6 @@ func ReadSnapshot(ctx context.Context, db *sql.DB) (json.RawMessage, int64, erro
 		return nil, 0, err
 	}
 	if err = rows.Close(); err != nil {
-		return nil, 0, err
-	}
-	if err = tx.Commit(); err != nil {
 		return nil, 0, err
 	}
 	value, err := decode(coordinator)

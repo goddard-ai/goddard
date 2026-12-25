@@ -208,6 +208,9 @@ func TestResourceBackendReanchorsUnscopedLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err = owner.BindAnchor(uint32(os.Getpid())); err != nil {
+		t.Fatal(err)
+	}
 	b := &ResourcesBackend{IsBoss: func(string) bool { return false }, Resolve: func(context.Context, string, string) (*resourcebroker.TurnOwner, uint32, func(context.Context, string) (string, error), func(), error) {
 		return owner, uint32(os.Getpid()), func(context.Context, string) (string, error) { return "", nil }, func() {}, nil
 	}}

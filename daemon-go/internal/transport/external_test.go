@@ -2,8 +2,176 @@ package transport
 
 import (
 	"encoding/json"
+	"sync"
 	"testing"
 )
+
+func TestExternalCloseAndEventHaveOneOrder(t *testing.T) {
+	for i := 0; i < 2000; i++ {
+		hub, err := NewHub()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sub, err := hub.Subscribe(Admission{}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		var done sync.WaitGroup
+		done.Add(2)
+		go func() {
+			defer done.Done()
+			<-start
+			hub.FriendSessionClosed("friend", false)
+		}()
+		go func() {
+			defer done.Done()
+			<-start
+			hub.EmitExternal(SequencedEvent{SessionID: "friend", RuntimeID: "peer", Epoch: "origin", Sequence: 1, Event: DriverEvent{Kind: "connected", Payload: json.RawMessage(`null`)}})
+		}()
+		close(start)
+		done.Wait()
+		first, second := nextReplay(t, sub), nextReplay(t, sub)
+		_, active := hub.active["friend"]
+		if first.Type == "event" && second.Type == "friendSessionClosed" && active {
+			t.Fatalf("iteration %d: close arrived after event but retained its runtime", i)
+		}
+		if first.Type == "friendSessionClosed" && second.Type == "event" && !active {
+			t.Fatalf("iteration %d: event arrived after close but its runtime was retired", i)
+		}
+		if first.Type == second.Type || (first.Type != "event" && first.Type != "friendSessionClosed") || (second.Type != "event" && second.Type != "friendSessionClosed") {
+			t.Fatalf("iteration %d: unexpected messages: %+v %+v", i, first, second)
+		}
+		hub.Unsubscribe(sub)
+	}
+}
+
+func TestExternalReplayUsesOriginEpochAndDetectsMissingEvents(t *testing.T) {
+	hub, err := NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.BeginRuntime("local", "own")
+	hub.Emit("local", "own", DriverEvent{Kind: "connected", Payload: json.RawMessage(`null`)}, true)
+	emit := func(epoch string, sequence uint64, kind string) {
+		hub.EmitExternal(SequencedEvent{SessionID: "friend", RuntimeID: "peer", Epoch: epoch, Sequence: sequence, Event: DriverEvent{Kind: kind, Payload: json.RawMessage(`null`)}})
+	}
+	local := ReplayCursor{SessionID: "local", RuntimeID: "own", Epoch: hub.epoch, Sequence: 1}
+	friend := ReplayCursor{SessionID: "friend", RuntimeID: "peer", Epoch: "peer-epoch", Sequence: 1}
+	subscribe := func(cursor ReplayCursor) *Subscription {
+		t.Helper()
+		sub, err := hub.Subscribe(Admission{HistoricalTranscriptInvalidation: true, ResumeFrom: []ReplayCursor{local, cursor}}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { hub.Unsubscribe(sub) })
+		return sub
+	}
+	emit("peer-epoch", 1, "connected")
+	emit("peer-epoch", 2, "notice")
+	sub := subscribe(friend)
+	if event := nextReplay(t, sub); event.Type != "event" || event.Epoch != "peer-epoch" || event.Sequence != 2 {
+		t.Fatalf("wrong origin replay: %+v", event)
+	}
+	if len(sub.Messages) != 0 {
+		t.Fatal("current origin cursor caused an unnecessary gap or duplicate")
+	}
+	friend.Sequence = 2
+	watch := subscribe(friend)
+	legacy, err := hub.Subscribe(Admission{ResumeFrom: []ReplayCursor{local, friend}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Unsubscribe(legacy)
+	unrelated, err := hub.Subscribe(Admission{HistoricalTranscriptInvalidation: true, ResumeFrom: []ReplayCursor{local}}, "local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Unsubscribe(unrelated)
+	emit("peer-epoch", 3, "textDelta") // live-only friend output
+	if event := nextReplay(t, watch); event.Type != "event" || event.Sequence != 3 {
+		t.Fatalf("live friend output missing: %+v", event)
+	}
+	if event := nextReplay(t, subscribe(friend)); event.Type != "replayGap" {
+		t.Fatalf("missing friend output did not signal a gap: %+v", event)
+	}
+	friend.Sequence = 3
+	if sub := subscribe(friend); len(sub.Messages) != 0 {
+		t.Fatal("already applied friend output caused a gap")
+	}
+	emit("peer-epoch", 5, "notice") // the relay did not receive sequence 4
+	if event := nextReplay(t, watch); event.Type != "replayGap" {
+		t.Fatalf("live peer gap was not fenced before later output: %+v", event)
+	}
+	if event := nextReplay(t, watch); event.Type != "event" || event.Sequence != 5 {
+		t.Fatalf("later peer output missing: %+v", event)
+	}
+	for _, sequence := range []uint64{3, 5} {
+		if event := nextReplay(t, legacy); event.Type != "event" || event.Sequence != sequence {
+			t.Fatalf("legacy friend stream changed: %+v", event)
+		}
+	}
+	if len(unrelated.Messages) != 0 {
+		t.Fatal("friend gap leaked into unrelated filtered stream")
+	}
+	if event := nextReplay(t, subscribe(friend)); event.Type != "replayGap" {
+		t.Fatalf("missing peer sequence did not signal a gap: %+v", event)
+	}
+	emit("new-peer-epoch", 1, "connected")
+	if event := nextReplay(t, watch); event.Type != "replayGap" {
+		t.Fatalf("peer epoch change did not fence live output: %+v", event)
+	}
+	if event := nextReplay(t, watch); event.Type != "event" || event.Epoch != "new-peer-epoch" {
+		t.Fatalf("new peer epoch event missing: %+v", event)
+	}
+	if event := nextReplay(t, subscribe(friend)); event.Type != "replayGap" {
+		t.Fatalf("changed peer epoch did not signal a gap: %+v", event)
+	}
+	friend.Epoch, friend.Sequence = "new-peer-epoch", 1
+	if sub := subscribe(friend); len(sub.Messages) != 0 {
+		t.Fatal("new epoch retained old replay or caused a gap")
+	}
+	emit("new-peer-epoch", 0, "notice")
+	if event := nextReplay(t, subscribe(friend)); event.Type != "replayGap" {
+		t.Fatalf("regressing peer sequence did not signal a gap: %+v", event)
+	}
+	hub.BeginRuntime("friend", "peer") // local ownership can reuse the same IDs
+	hub.Emit("friend", "peer", DriverEvent{Kind: "connected", Payload: json.RawMessage(`null`)}, true)
+	friend.Epoch, friend.Sequence = hub.epoch, 1
+	if sub := subscribe(friend); len(sub.Messages) != 0 {
+		t.Fatal("external epoch or uncertainty survived local runtime ownership")
+	}
+}
+
+func TestExternalEvictedInvalidationRetainsOriginEpoch(t *testing.T) {
+	hub, err := NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for sequence := uint64(1); sequence <= maxReplayEvents+1; sequence++ {
+		kind := "notice"
+		payload := json.RawMessage(`null`)
+		if sequence == 1 {
+			kind = "historicalTranscriptSnapshot"
+			payload = json.RawMessage(`{"large":"snapshot"}`)
+		}
+		hub.EmitExternal(SequencedEvent{SessionID: "friend", RuntimeID: "peer", Epoch: "peer-epoch", Sequence: sequence, Event: DriverEvent{Kind: kind, Payload: payload}})
+		if sequence == 1 && string(hub.journals[eventKey{"friend", "peer"}].events[0].Event.Payload) != "null" {
+			t.Fatal("friend history retained a full snapshot")
+		}
+	}
+	sub, err := hub.Subscribe(Admission{HistoricalTranscriptInvalidation: true, ResumeFrom: []ReplayCursor{{SessionID: "friend", RuntimeID: "peer", Epoch: "peer-epoch"}}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Unsubscribe(sub)
+	if event := nextReplay(t, sub); event.Type != "replayGap" {
+		t.Fatalf("evicted history did not cause a gap: %+v", event)
+	}
+	if event := nextReplay(t, sub); event.Event.Kind != "transcriptInvalidated" || event.Epoch != "peer-epoch" || event.Sequence != 1 {
+		t.Fatalf("evicted friend marker lost its origin: %+v", event)
+	}
+}
 
 func TestExternalEventsPreserveOriginAndBypassLocalInterest(t *testing.T) {
 	hub, err := NewHub()

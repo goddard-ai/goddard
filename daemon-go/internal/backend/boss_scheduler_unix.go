@@ -1,0 +1,126 @@
+//go:build darwin || linux
+
+package backend
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
+	"github.com/goddard-ai/goddard/daemon-go/internal/resourcebroker"
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+)
+
+// BossSchedulerConfig provides the daemon's policy and recovery hooks. Select
+// resolves daemon-owned provider executables. Validate rechecks the policy
+// and candidate under the lifecycle locks before admission and submission.
+type BossSchedulerConfig struct {
+	DB        *sql.DB
+	Gate      *boss.PromptAuthorityGate
+	Broker    *resourcebroker.Broker
+	Select    func(context.Context, boss.QueuedEmployeeCandidate) (binary string, chain bool, err error)
+	Validate  func(context.Context, *sql.Conn, json.RawMessage, json.RawMessage) error
+	Settle    func(context.Context, *boss.PromptAuthorityLease, boss.QueuedDispatchResult, BossPromptAcceptance, error) error
+	Reconcile func(context.Context) error
+	// Recovery supplies daemon-owned restart options and observed workspace
+	// evidence for a dispatch that may already have reached the provider.
+	Recovery  func(context.Context, boss.QueuedEmployeeCandidate) (*storage.StableAdmissionOptions, *boss.ChainWorkspaceEvidence, error)
+	Finish    func(context.Context) error
+	NextCheck func(context.Context) time.Duration
+	Report    func(error)
+}
+
+// StartBossDispatchScheduler wires the serial queue worker to broker admission,
+// managed task lifecycle, and stable provider acceptance.
+func (b *StableRuntimeBackend) StartBossDispatchScheduler(ctx context.Context, cfg BossSchedulerConfig) (*boss.QueueWorker, error) {
+	if b == nil || b.Sessions == nil || b.Start == nil || cfg.DB == nil || cfg.Gate == nil || cfg.Broker == nil ||
+		cfg.Select == nil || cfg.Validate == nil || cfg.Settle == nil || cfg.Reconcile == nil || cfg.Report == nil {
+		return nil, errors.New("Boss dispatch scheduler is unavailable")
+	}
+	return boss.StartQueueWorker(ctx, func(ctx context.Context) error {
+		if err := cfg.Reconcile(ctx); err != nil {
+			return err
+		}
+		if cfg.Recovery != nil {
+			return b.reconcileBossDispatches(ctx, cfg)
+		}
+		return nil
+	}, func(ctx context.Context) (bool, error) {
+		return cfg.Gate.RunQueuedDispatchPass(ctx, cfg.DB, b.Sessions, cfg.Broker, func(ctx context.Context, candidate boss.QueuedEmployeeCandidate) (*boss.QueuedDispatchSession, error) {
+			binary, chain, err := cfg.Select(ctx, candidate)
+			if err != nil {
+				return nil, err
+			}
+			return b.PrepareSavedBossDispatch(ctx, candidate, cfg.Broker, binary, chain, cfg.Validate, cfg.Settle)
+		})
+	}, cfg.Finish, cfg.NextCheck, cfg.Report)
+}
+
+func (b *StableRuntimeBackend) reconcileBossDispatches(ctx context.Context, cfg BossSchedulerConfig) error {
+	raw, _, err := boss.ReadSnapshot(ctx, cfg.DB)
+	if err != nil || len(raw) == 0 {
+		return err
+	}
+	candidates, err := boss.DispatchingEmployeeCandidates(raw)
+	if err != nil {
+		return err
+	}
+	for _, candidate := range candidates {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !candidate.HasTicket {
+			continue
+		}
+		if err := b.reconcileBossDispatch(ctx, cfg, raw, candidate); err != nil {
+			cfg.Report(fmt.Errorf("recover Boss dispatch %s: %w", candidate.SessionID, err))
+		}
+	}
+	return nil
+}
+
+func (b *StableRuntimeBackend) reconcileBossDispatch(ctx context.Context, cfg BossSchedulerConfig, state json.RawMessage, candidate boss.QueuedEmployeeCandidate) error {
+	request, err := boss.BuildQueuedAdmission(state, candidate.Record)
+	if err != nil {
+		return err
+	}
+	status, err := cfg.Broker.Operate(request.Session, "", resourcebroker.Operation{Action: "lease_status", ID: request.Reservation})
+	if err != nil {
+		return err
+	}
+	valid, err := resourcebroker.VerifyAdmissionStatus(status, request.Session, request.Reservation, request.Operation.Resources, request.Operation.Claim)
+	if err != nil || !valid {
+		return errors.Join(errors.New("Boss dispatch reservation requires reconciliation"), err)
+	}
+	opts, evidence, err := cfg.Recovery(ctx, candidate)
+	if err != nil {
+		return err
+	}
+	validate := func(ctx context.Context, conn *sql.Conn, state, employee json.RawMessage) error {
+		current, err := boss.BuildQueuedAdmission(state, employee)
+		if err != nil {
+			return err
+		}
+		var selected struct{ Ticket struct{ Reservation string } }
+		if err = json.Unmarshal(employee, &selected); err != nil {
+			return err
+		}
+		if selected.Ticket.Reservation != request.Reservation || current.Generation != request.Generation {
+			return errors.New("Boss dispatch reservation changed during recovery")
+		}
+		valid, err := resourcebroker.VerifyAdmissionStatus(status, current.Session, current.Reservation, current.Operation.Resources, current.Operation.Claim)
+		if err != nil || !valid {
+			return errors.Join(errors.New("Boss dispatch reservation changed during recovery"), err)
+		}
+		return cfg.Validate(ctx, conn, state, employee)
+	}
+	result, err := b.RecoverAcceptedBossDispatch(ctx, cfg.DB, cfg.Gate, candidate.SessionID, evidence, opts, validate)
+	if err == nil && (result.NeedsReconciliation || result.TeardownRequired) {
+		return errors.New("Boss dispatch still requires runtime reconciliation")
+	}
+	return err
+}

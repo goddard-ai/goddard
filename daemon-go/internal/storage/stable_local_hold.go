@@ -167,7 +167,7 @@ func (a *ManagedStableAttachment) resumeLocalHold(ctx context.Context) error {
 		}
 		return err
 	}
-	_, err = a.submitSavedPromptLocked(ctx, intent.Submission, true, requireActive)
+	_, err = a.submitSavedPromptLocked(ctx, intent.Submission, true, requireActive, false)
 	if err == nil {
 		a.localHold = false
 	}

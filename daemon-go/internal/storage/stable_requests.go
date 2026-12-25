@@ -24,6 +24,9 @@ type StablePendingRequests struct {
 	Unanswered map[string]bool
 	Restore    []json.RawMessage
 	Openings   map[string]json.RawMessage
+	// Unsettled answers or their consumption evidence have not been applied.
+	// They are not safe to resend or clear from recovery state.
+	Unsettled map[string]string
 }
 
 // The host attributes request openings in the envelope, not the event body.
@@ -59,6 +62,15 @@ func ignoredStableRequest(opening json.RawMessage, ignored map[string]bool) (boo
 	return ignored[turn], nil
 }
 
+// The managed and attachment gates are held by the caller.
+func (a *ManagedStableAttachment) ignoredManagedRequest(opening json.RawMessage) (bool, error) {
+	ignored, err := ignoredStableRequest(opening, a.localHoldTurns)
+	if err != nil || ignored {
+		return ignored, err
+	}
+	return ignoredStableRequest(opening, a.attachment.state.SettledRuntimeTurns)
+}
+
 // ReconcileStablePendingRequests fetches original openings, never answers them.
 // The caller must use a validated inventory from the same epoch and retain its
 // attachment gate while consuming the result. This does not publish UI events.
@@ -87,7 +99,7 @@ func ReconcileStablePendingRequests(ctx context.Context, host StablePendingReade
 		raw json.RawMessage
 	}
 	var restore []opening
-	result := StablePendingRequests{Through: highWater, Unanswered: make(map[string]bool), Openings: make(map[string]json.RawMessage)}
+	result := StablePendingRequests{Through: highWater, Unanswered: make(map[string]bool), Openings: make(map[string]json.RawMessage), Unsettled: make(map[string]string)}
 	seen := make(map[string]bool, len(requestIDs))
 	for _, id := range requestIDs {
 		if seen[id] {
@@ -99,6 +111,10 @@ func ReconcileStablePendingRequests(ctx context.Context, host StablePendingReade
 			return empty, err
 		}
 		if snapshot == nil {
+			// The inventory listed this request as unconsumed. The host can
+			// ingest its answer between that inventory and this lookup, so the
+			// corresponding event may still be beyond the committed cursor.
+			result.Unsettled[id] = "consumedAfterInventory"
 			continue
 		}
 		if snapshot.RequestID != id {
@@ -119,6 +135,7 @@ func ReconcileStablePendingRequests(ctx context.Context, host StablePendingReade
 			}
 		}
 		if state != "pending" {
+			result.Unsettled[id] = state
 			continue
 		}
 		if len(snapshot.Opened) == 0 || bytes.Equal(bytes.TrimSpace(snapshot.Opened), []byte("null")) {

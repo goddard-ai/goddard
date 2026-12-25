@@ -1,0 +1,358 @@
+[
+  {
+    "name": "missing policy",
+    "identity": "10000000-0000-4000-8000-000000000001",
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 42,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "jobTitle": "Fixture work"
+    },
+    "modelLimits": [],
+    "reservation": "20000000-0000-4000-8000-00000000002b",
+    "claim": {
+      "daemon": "10000000-0000-4000-8000-000000000001",
+      "provider": "codex",
+      "model": "fixture",
+      "live_limit": 4294967295,
+      "hard_cap": 4294967295,
+      "allow_burst": false,
+      "skip_wait_order": false
+    }
+  },
+  {
+    "name": "configured model",
+    "identity": "10000000-0000-4000-8000-000000000001",
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 42,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "jobTitle": "Fixture work"
+    },
+    "modelLimits": [
+      {
+        "provider": "codex",
+        "model": "fixture",
+        "liveLimit": 2,
+        "hardCap": 5
+      }
+    ],
+    "reservation": "20000000-0000-4000-8000-00000000002b",
+    "claim": {
+      "daemon": "10000000-0000-4000-8000-000000000001",
+      "provider": "codex",
+      "model": "fixture",
+      "live_limit": 2,
+      "hard_cap": 5,
+      "allow_burst": false,
+      "skip_wait_order": false
+    }
+  },
+  {
+    "name": "burst",
+    "identity": "10000000-0000-4000-8000-000000000001",
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 42,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5,
+        "allowBurst": true
+      },
+      "jobTitle": "Fixture work"
+    },
+    "modelLimits": [
+      {
+        "provider": "codex",
+        "model": "fixture",
+        "liveLimit": 2,
+        "hardCap": 5
+      }
+    ],
+    "reservation": "20000000-0000-4000-8000-00000000002b",
+    "claim": {
+      "daemon": "10000000-0000-4000-8000-000000000001",
+      "provider": "codex",
+      "model": "fixture",
+      "live_limit": 2,
+      "hard_cap": 5,
+      "allow_burst": true,
+      "skip_wait_order": false
+    }
+  },
+  {
+    "name": "force",
+    "identity": "10000000-0000-4000-8000-000000000001",
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 42,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": true,
+        "priority": 5
+      },
+      "jobTitle": "Fixture work"
+    },
+    "modelLimits": [
+      {
+        "provider": "codex",
+        "model": "fixture",
+        "liveLimit": 2,
+        "hardCap": 5
+      }
+    ],
+    "reservation": "20000000-0000-4000-8000-00000000002b",
+    "claim": {
+      "daemon": "10000000-0000-4000-8000-000000000001",
+      "provider": "codex",
+      "model": "fixture",
+      "live_limit": 2,
+      "hard_cap": 5,
+      "allow_burst": true,
+      "skip_wait_order": true
+    }
+  },
+  {
+    "name": "human ignores cap",
+    "identity": "10000000-0000-4000-8000-000000000001",
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 42,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5,
+        "humanInteraction": true
+      },
+      "jobTitle": "Fixture work"
+    },
+    "modelLimits": [
+      {
+        "provider": "codex",
+        "model": "fixture",
+        "liveLimit": 2,
+        "hardCap": 5
+      }
+    ],
+    "reservation": "20000000-0000-4000-8000-00000000002b",
+    "claim": {
+      "daemon": "10000000-0000-4000-8000-000000000001",
+      "provider": "codex",
+      "model": "fixture",
+      "live_limit": 4294967295,
+      "hard_cap": 4294967295,
+      "allow_burst": false,
+      "skip_wait_order": false
+    }
+  },
+  {
+    "name": "different model",
+    "identity": "10000000-0000-4000-8000-000000000001",
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 42,
+        "provider": "codex",
+        "model": "other",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "jobTitle": "Fixture work"
+    },
+    "modelLimits": [
+      {
+        "provider": "codex",
+        "model": "fixture",
+        "liveLimit": 2,
+        "hardCap": 5
+      }
+    ],
+    "reservation": "20000000-0000-4000-8000-00000000002b",
+    "claim": {
+      "daemon": "10000000-0000-4000-8000-000000000001",
+      "provider": "codex",
+      "model": "other",
+      "live_limit": 4294967295,
+      "hard_cap": 4294967295,
+      "allow_burst": false,
+      "skip_wait_order": false
+    }
+  },
+  {
+    "name": "legacy provider alias",
+    "identity": "10000000-0000-4000-8000-000000000001",
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 42,
+        "provider": "openCode2",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "jobTitle": "Fixture work"
+    },
+    "modelLimits": [
+      {
+        "provider": "openCode",
+        "model": "fixture",
+        "liveLimit": 1,
+        "hardCap": 3
+      }
+    ],
+    "reservation": "20000000-0000-4000-8000-00000000002b",
+    "claim": {
+      "daemon": "10000000-0000-4000-8000-000000000001",
+      "provider": "opencode",
+      "model": "fixture",
+      "live_limit": 1,
+      "hard_cap": 3,
+      "allow_burst": false,
+      "skip_wait_order": false
+    }
+  },
+  {
+    "name": "maximum generation",
+    "identity": "10000000-0000-4000-8000-000000000001",
+    "employee": {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 18446744073709551615,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      },
+      "jobTitle": "Fixture work"
+    },
+    "modelLimits": [],
+    "reservation": "20000000-0000-4000-7fff-fffffffffffe",
+    "claim": {
+      "daemon": "10000000-0000-4000-8000-000000000001",
+      "provider": "codex",
+      "model": "fixture",
+      "live_limit": 4294967295,
+      "hard_cap": 4294967295,
+      "allow_burst": false,
+      "skip_wait_order": false
+    }
+  }
+]

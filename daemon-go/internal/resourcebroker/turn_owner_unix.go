@@ -23,6 +23,7 @@ type TurnOwner struct {
 	turnID  string
 	ids     []string
 	seen    map[string]struct{}
+	anchor  *AnchorIdentity
 }
 
 func NewTurnOwner(task string, broker *Broker) (*TurnOwner, error) {
@@ -90,6 +91,37 @@ func (o *TurnOwner) ApplyCommittedState(phase, turn string) error {
 	return nil
 }
 
+// BindAnchor captures the runtime process identity when ownership is bound.
+// The caller is responsible for authenticating the runtime peer itself.
+func (o *TurnOwner) BindAnchor(pid uint32) error {
+	if pid == 0 {
+		return nil
+	}
+	anchor, err := CaptureAnchorIdentity(pid)
+	if err != nil {
+		return err
+	}
+	return o.BindAnchorIdentity(anchor)
+}
+
+// BindAnchorIdentity retains an identity already tied to the authenticated
+// runtime peer. It refuses a process that changed while being verified.
+func (o *TurnOwner) BindAnchorIdentity(anchor AnchorIdentity) error {
+	if err := verifyAnchorIdentity(hostProcesses{}, anchor); err != nil {
+		return err
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !o.active {
+		return errors.New("agent resource authority is revoked")
+	}
+	if o.anchor != nil {
+		return errors.New("resource anchor is already bound")
+	}
+	o.anchor = &anchor
+	return nil
+}
+
 // AnchorGranted best-effort transfers a granted unscoped lease to the
 // surviving runtime host. The returned status still describes the original
 // operation, matching the Rust daemon's re-anchoring behavior.
@@ -97,9 +129,19 @@ func (o *TurnOwner) AnchorGranted(status Status, anchor uint32) {
 	if anchor == 0 || status.RequestID == nil {
 		return
 	}
+	o.mu.Lock()
+	var identity AnchorIdentity
+	bound := o.active && o.anchor != nil && o.anchor.PID == anchor
+	if bound {
+		identity = *o.anchor
+	}
+	o.mu.Unlock()
+	if !bound {
+		return
+	}
 	for _, row := range status.Reservations {
 		if row.ID == *status.RequestID && row.GrantedAt != nil && !row.Cancelled && !row.Released && row.TurnID == nil && (row.OwnerPID == nil || *row.OwnerPID != anchor) {
-			_, _ = o.broker.Operate(o.task, "", Operation{Action: "reanchor", ID: row.ID, OwnerPID: anchor})
+			_ = o.broker.reanchorClaimVerified(o.task, row.ID, identity, hostProcesses{})
 			return
 		}
 	}

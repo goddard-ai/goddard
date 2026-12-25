@@ -1,0 +1,285 @@
+{
+  "employees": [
+    {
+      "sessionId": "20000000-0000-4000-8000-000000000001",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "name": "worker 1",
+        "avatarSeed": "1"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 9,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      }
+    },
+    {
+      "sessionId": "20000000-0000-4000-8000-000000000002",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000002",
+        "name": "worker 2",
+        "avatarSeed": "2"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 1,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": true,
+        "priority": -100
+      }
+    },
+    {
+      "sessionId": "20000000-0000-4000-8000-000000000003",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000003",
+        "name": "worker 3",
+        "avatarSeed": "3"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 4,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5,
+        "reservation": "30000000-0000-4000-8000-000000000003"
+      }
+    },
+    {
+      "sessionId": "20000000-0000-4000-8000-000000000004",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000004",
+        "name": "worker 4",
+        "avatarSeed": "4"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 5,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 9223372036854775807
+      }
+    },
+    {
+      "sessionId": "20000000-0000-4000-8000-000000000005",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000005",
+        "name": "worker 5",
+        "avatarSeed": "5"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false
+    },
+    {
+      "sessionId": "20000000-0000-4000-8000-000000000006",
+      "supervisorId": "20000000-0000-4000-8000-000000000009",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000006",
+        "name": "worker 6",
+        "avatarSeed": "6"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 2,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false
+      }
+    },
+    {
+      "sessionId": "20000000-0000-4000-8000-000000000007",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000007",
+        "name": "worker 7",
+        "avatarSeed": "7"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 4,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": 5
+      }
+    },
+    {
+      "sessionId": "20000000-0000-4000-8000-000000000008",
+      "supervisorId": "10000000-0000-4000-8000-000000000009",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000008",
+        "name": "worker 8",
+        "avatarSeed": "8"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 2,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false,
+        "priority": -9223372036854775808
+      }
+    },
+    {
+      "sessionId": "20000000-0000-4000-8000-000000000009",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000009",
+        "name": "worker 9",
+        "avatarSeed": "9"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "working",
+      "expired": false,
+      "ticket": {
+        "sequence": 1,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": false
+      }
+    },
+    {
+      "sessionId": "20000000-0000-4000-8000-000000000010",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000010",
+        "name": "worker 10",
+        "avatarSeed": "10"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": true,
+      "ticket": {
+        "sequence": 1,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": true
+      }
+    },
+    {
+      "sessionId": "20000000-0000-4000-8000-000000000011",
+      "supervisorId": "10000000-0000-4000-8000-000000000001",
+      "identity": {
+        "id": "20000000-0000-4000-8000-000000000011",
+        "name": "worker 11",
+        "avatarSeed": "11"
+      },
+      "personaId": "10000000-0000-4000-8000-000000000002",
+      "permissions": {},
+      "state": "queued",
+      "expired": false,
+      "ticket": {
+        "sequence": 8,
+        "generation": 1,
+        "provider": "codex",
+        "model": "fixture",
+        "prompt": "work",
+        "project": "/tmp",
+        "forceStart": true,
+        "priority": 10,
+        "blockedBy": [
+          {
+            "kind": "modelLimit",
+            "used": 1,
+            "limit": 1
+          }
+        ],
+        "reservation": "30000000-0000-4000-8000-000000000001"
+      },
+      "queuedAt": 22,
+      "workspaceTransition": true
+    }
+  ],
+  "expected": [
+    "20000000-0000-4000-8000-000000000011",
+    "20000000-0000-4000-8000-000000000002",
+    "20000000-0000-4000-8000-000000000004",
+    "20000000-0000-4000-8000-000000000003",
+    "20000000-0000-4000-8000-000000000007",
+    "20000000-0000-4000-8000-000000000001",
+    "20000000-0000-4000-8000-000000000005",
+    "20000000-0000-4000-8000-000000000006",
+    "20000000-0000-4000-8000-000000000008"
+  ],
+  "positions": {
+    "20000000-0000-4000-8000-000000000011": 1,
+    "20000000-0000-4000-8000-000000000003": 5,
+    "20000000-0000-4000-8000-000000000007": 5,
+    "20000000-0000-4000-8000-000000000005": null,
+    "20000000-0000-4000-8000-000000000008": 1,
+    "20000000-0000-4000-8000-000000000010": null,
+    "20000000-0000-4000-8000-000000000099": null
+  },
+  "dispatch": {
+    "session": "20000000-0000-4000-8000-000000000011",
+    "generation": 1,
+    "reservation": "30000000-0000-4000-8000-000000000002"
+  },
+  "retainedReservation": {
+    "session": "20000000-0000-4000-8000-000000000003",
+    "generation": 1,
+    "reservation": "30000000-0000-4000-8000-000000000003"
+  }
+}

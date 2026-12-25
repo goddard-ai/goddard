@@ -1,9 +1,13 @@
 package transport
 
 import (
+	"bytes"
 	"encoding/json"
 	"sort"
+	"strings"
 	"unicode/utf8"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/localization"
 )
 
 const maxBackgroundItems = 32
@@ -21,6 +25,41 @@ type backgroundItem struct {
 }
 type taskOutput struct {
 	items map[backgroundKey]*backgroundItem
+}
+
+func validOptionalBackgroundField[T any](fields map[string]json.RawMessage, name string) bool {
+	raw, ok := fields[name]
+	if !ok || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return true
+	}
+	var value T
+	return json.Unmarshal(raw, &value) == nil
+}
+
+func validOptionalTranslation(fields map[string]json.RawMessage, name string) bool {
+	raw, ok := fields[name]
+	if !ok || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return true
+	}
+	var translation map[string]json.RawMessage
+	if json.Unmarshal(raw, &translation) != nil || translation == nil {
+		return false
+	}
+	if _, err := stringField(translation, "key"); err != nil {
+		return false
+	}
+	if raw, ok := translation["args"]; ok {
+		var args map[string]json.RawMessage
+		if json.Unmarshal(raw, &args) != nil || args == nil {
+			return false
+		}
+		for key := range args {
+			if _, err := stringField(args, key); err != nil {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func decodeBackgroundItem(raw json.RawMessage) *backgroundItem {
@@ -53,6 +92,14 @@ func decodeBackgroundItem(raw json.RawMessage) *backgroundItem {
 		if !ok || string(raw) == "null" || json.Unmarshal(raw, &value) != nil {
 			return nil
 		}
+	}
+	for _, field := range []string{"detail", "command", "cwd", "output", "controlId", "originActivityId", "role", "model", "parentId"} {
+		if !validOptionalBackgroundField[string](fields, field) {
+			return nil
+		}
+	}
+	if !validOptionalBackgroundField[uint64](fields, "durationMs") || !validOptionalBackgroundField[int32](fields, "exitCode") || !validOptionalTranslation(fields, "titleI18n") {
+		return nil
 	}
 	return &backgroundItem{key: key, fields: fields, started: started, updated: updated, status: status}
 }
@@ -195,10 +242,9 @@ func (o *taskOutput) apply(event DriverEvent) {
 			item.set("status", "stopping")
 		}
 	case "stopFailed":
-		// TODO: render message_i18n once the Go localization catalog is ported.
 		key, ok := decodeBackgroundKey(fields["key"])
 		message, err := stringField(fields, "message")
-		if !ok || err != nil {
+		if !ok || err != nil || !validOptionalTranslation(fields, "message_i18n") {
 			return
 		}
 		if item := o.items[key]; item != nil && liveBackground(item.status) {
@@ -208,6 +254,13 @@ func (o *taskOutput) apply(event DriverEvent) {
 				item.status = "running"
 			}
 			item.set("status", item.status)
+			var translation *struct {
+				Key  string            `json:"key"`
+				Args map[string]string `json:"args"`
+			}
+			if raw := fields["message_i18n"]; len(raw) != 0 && json.Unmarshal(raw, &translation) == nil && translation != nil {
+				message = localization.Render(translation.Key, translation.Args)
+			}
 			item.set("detail", message)
 		}
 	}
@@ -236,12 +289,116 @@ func (o *taskOutput) snapshot() []DriverEvent {
 // RestoreTaskOutput sends retained process state to one subscriber without replaying it.
 func (h *Hub) RestoreTaskOutput(session, runtime string, target *Subscription) {
 	h.mu.Lock()
-	var events []DriverEvent
+	defer h.mu.Unlock()
 	if output := h.taskOutput[session]; output != nil {
-		events = output.snapshot()
+		for _, event := range output.snapshot() {
+			if !h.emitToLocked(session, runtime, event, target) {
+				return
+			}
+		}
 	}
-	h.mu.Unlock()
-	for _, event := range events {
-		h.EmitTo(session, runtime, event, target)
+}
+
+// RestoreRecoveryState queues the cached attention and background state as one
+// ordered handoff. It does not establish that either cache is authoritative.
+func (h *Hub) RestoreRecoveryState(session, runtime string, generation uint64, target *Subscription) bool {
+	return h.restoreRecoveryState(session, runtime, generation, target, nil, false)
+}
+
+// RestoreRecoveryStateMatchingProviders refuses completion when the hub's
+// provider cards differ from the current host snapshot. A nil slice still
+// represents an authoritative empty provider snapshot.
+func (h *Hub) RestoreRecoveryStateMatchingProviders(session, runtime string, generation uint64, target *Subscription, providers []DriverEvent, reset bool) bool {
+	return h.restoreRecoveryState(session, runtime, generation, target, &providers, reset)
+}
+
+func (h *Hub) restoreRecoveryState(session, runtime string, generation uint64, target *Subscription, providers *[]DriverEvent, reset bool) bool {
+	if target == nil || target.owner != h {
+		return false
 	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.currentRecoveryLocked(session, runtime, generation, target) {
+		return false
+	}
+	if reset && !h.subscribers[target.id].views[session].ProviderReset {
+		return false
+	}
+	if providers != nil && !h.attention[session].matchesProvider(*providers) {
+		return false
+	}
+	if reset {
+		if providers == nil {
+			return false
+		}
+		var permission, question json.RawMessage
+		for _, event := range *providers {
+			if _, ok := requestID(event); !ok {
+				return false
+			}
+			switch event.Kind {
+			case "permission":
+				permission = event.Payload
+			case "userInputRequested":
+				question = event.Payload
+			default:
+				return false
+			}
+		}
+		payload, err := json.Marshal(map[string]any{"viewGeneration": generation, "permission": permission, "question": question})
+		if err != nil || !h.emitToLocked(session, runtime, DriverEvent{Kind: "taskViewProviderReset", Payload: payload}, target) {
+			return false
+		}
+	}
+	if attention := h.attention[session]; attention != nil {
+		for _, event := range attention.snapshot() {
+			if reset {
+				id, ok := requestID(event)
+				if !ok {
+					return false
+				}
+				if event.Kind == "permission" && !isDaemonRequest(id) || event.Kind == "userInputRequested" && !strings.HasPrefix(id, "agent-ask-") {
+					continue // Provider cards are part of the fenced reset.
+				}
+			}
+			if !h.emitToLocked(session, runtime, event, target) {
+				return false
+			}
+		}
+	}
+	if output := h.taskOutput[session]; output != nil {
+		for _, event := range output.snapshot() {
+			if !h.emitToLocked(session, runtime, event, target) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// CompleteRecovery delivers the completion only while the same recovery view
+// is still active. A newer view must not be completed by an older request.
+func (h *Hub) CompleteRecovery(session, runtime string, generation uint64, target *Subscription, event DriverEvent) bool {
+	if target == nil || target.owner != h {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.currentRecoveryLocked(session, runtime, generation, target) {
+		return false
+	}
+	return h.emitToLocked(session, runtime, event, target)
+}
+
+func (h *Hub) currentRecoveryLocked(session, runtime string, generation uint64, target *Subscription) bool {
+	active, ok := h.active[session]
+	if !ok || active != runtime {
+		return false
+	}
+	sub := h.subscribers[target.id]
+	if sub == nil || (sub.filter != "" && sub.filter != session) {
+		return false
+	}
+	view, ok := sub.views[session]
+	return ok && view.Generation == generation && view.Detail && view.Recovery
 }

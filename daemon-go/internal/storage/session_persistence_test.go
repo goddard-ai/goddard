@@ -339,12 +339,72 @@ func TestPersistedLegacySessionWithoutTranscriptBlocks(t *testing.T) {
 func TestPersistedDeletionKeepsOtherSession(t *testing.T) {
 	db, conn, live := persistedTasks(t, persistedTask, persistedPeer)
 	ctx := context.Background()
+	if _, err := conn.ExecContext(ctx, `CREATE TABLE go_stable_ask_admissions (request_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, runtime_session_id TEXT NOT NULL, generation INTEGER NOT NULL, grant_id TEXT NOT NULL, class TEXT NOT NULL, subject_json TEXT NOT NULL, deadline_ms TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `CREATE TABLE go_stable_ask_cards (request_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, questions_json TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `CREATE TABLE go_stable_ask_answers (request_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, outcome_json TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `CREATE TABLE go_stable_ask_answer_intents (request_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, outcome_json TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{persistedTask, persistedPeer} {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO go_stable_ask_admissions VALUES (?, ?, '', 1, '', 'cli', '{"type":"agentAsk"}', '0')`, id, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO go_stable_ask_cards VALUES (?, ?, '[{"question":"private"}]')`, id, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO go_stable_ask_answers VALUES (?, ?, '{"answer":"private"}')`, id, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO go_stable_ask_answer_intents VALUES (?, ?, '{"answer":"private"}')`, id, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO stable_runtime_receipts VALUES (?, ?, 1, 'cli', '{"answer":"private"}', 0)`, id, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		t.Fatal(err)
+	}
+	if err := deleteStoredSessionRows(ctx, conn, persistedPeer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `ROLLBACK`); err != nil {
+		t.Fatal(err)
+	}
+	var subject string
+	if err := conn.QueryRowContext(ctx, `SELECT subject_json FROM go_stable_ask_admissions WHERE task_id=?`, persistedPeer).Scan(&subject); err != nil || subject == "null" {
+		t.Fatalf("rollback lost admission: %s %v", subject, err)
+	}
 	plan, err := live.BeginSessionRemoval(ctx, persistedPeer)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := live.CommitSessionRemoval(ctx, plan); err != nil {
 		t.Fatal(err)
+	}
+	if err := conn.QueryRowContext(ctx, `SELECT subject_json FROM go_stable_ask_admissions WHERE task_id=?`, persistedPeer).Scan(&subject); err != nil || subject != "null" {
+		t.Fatalf("removed task retained question: %s %v", subject, err)
+	}
+	if err := conn.QueryRowContext(ctx, `SELECT subject_json FROM go_stable_ask_admissions WHERE task_id=?`, persistedTask).Scan(&subject); err != nil || subject == "null" {
+		t.Fatalf("other task lost question: %s %v", subject, err)
+	}
+	if err := conn.QueryRowContext(ctx, `SELECT questions_json FROM go_stable_ask_cards WHERE task_id=?`, persistedPeer).Scan(&subject); err != nil || subject != "null" {
+		t.Fatalf("removed task retained card: %s %v", subject, err)
+	}
+	if err := conn.QueryRowContext(ctx, `SELECT outcome_json FROM go_stable_ask_answers WHERE task_id=?`, persistedPeer).Scan(&subject); err != nil || subject != "null" {
+		t.Fatalf("removed task retained answer: %s %v", subject, err)
+	}
+	if err := conn.QueryRowContext(ctx, `SELECT outcome_json FROM go_stable_ask_answer_intents WHERE task_id=?`, persistedPeer).Scan(&subject); err != nil || subject != "null" {
+		t.Fatalf("removed task retained intent: %s %v", subject, err)
+	}
+	if err := conn.QueryRowContext(ctx, `SELECT outcome FROM stable_runtime_receipts WHERE request_id=?`, persistedPeer).Scan(&subject); err != nil || subject != string(stableIngressPending) {
+		t.Fatalf("removed task retained receipt outcome: %s %v", subject, err)
 	}
 	rows, err := LoadSessionColumns(ctx, conn)
 	if err != nil || len(rows) != 1 || rows[0].ID != persistedTask {

@@ -13,6 +13,10 @@ import (
 // the task. The caller must reload and prepare the handoff again.
 var ErrSwitchReplayChanged = errors.New("the task changed while the provider handoff was prepared")
 
+var ErrProviderStopReconciliation = errors.New("provider stop requires reconciliation")
+
+var ErrProviderTerminationPending = errors.New("provider termination is not confirmed")
+
 var ErrSwitchReplayPending = errors.New("stopped runtime has events requiring reconciliation")
 
 // StopProviderSessionForSwitch fences the attached host generation before a
@@ -133,6 +137,9 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 		} else if err = clearRefusedSwitchStop(context.WithoutCancel(ctx), conn, *row, switchStopIntent{Command: commandID, Instance: row.RuntimeInstance, Session: row.RuntimeSessionID, Generation: row.Generation}); err != nil {
 			attachment.stopped = true
 			return receipt, err
+		}
+		if switchStopUncertain(&receipt, commandID) {
+			return receipt, ErrProviderTerminationPending
 		}
 		return receipt, errors.New("provider termination is not confirmed")
 	}

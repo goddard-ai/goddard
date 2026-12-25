@@ -85,6 +85,10 @@ func (s *LiveSessions) reattachStableRuntimeForRecovery(ctx context.Context, hos
 		return nil, err
 	}
 	stored, err = LoadStableLink(ctx, conn, row.SessionID)
+	var settled map[string]bool
+	if err == nil {
+		settled, err = loadStableSettledTurns(ctx, conn, row)
+	}
 	_ = conn.Close()
 	if err != nil {
 		return nil, err
@@ -150,7 +154,8 @@ func (s *LiveSessions) reattachStableRuntimeForRecovery(ctx context.Context, hos
 			return nil, err
 		}
 	}
-	state := StableProjectionState{RequestThrough: pending.Through, UnansweredRequests: pending.Unanswered}
+	state := StableProjectionState{RequestThrough: pending.Through, UnansweredRequests: pending.Unanswered, SettledRuntimeTurns: settled}
+	state.noteUnsettledAnswers(pending)
 	if columns.Provider == "codex" {
 		state.CodexThread, err = stableInventoryCodexThread(details.Effective)
 		if err != nil {
@@ -190,7 +195,16 @@ func (a *StableAttachment) poll(ctx context.Context, waitMS, nowSeconds, nowMill
 		a.stopped = true
 		return StablePageResult{}, err
 	}
-	nextGate, err := a.gate.afterPage(page.Events, ignored...)
+	suppressed := make(map[string]bool, len(a.state.SettledRuntimeTurns))
+	for id := range a.state.SettledRuntimeTurns {
+		suppressed[id] = true
+	}
+	if len(ignored) > 0 {
+		for id := range ignored[0] {
+			suppressed[id] = true
+		}
+	}
+	nextGate, err := a.gate.afterPage(page.Events, suppressed)
 	if err != nil {
 		a.stopped = true
 		return StablePageResult{}, err
@@ -200,17 +214,19 @@ func (a *StableAttachment) poll(ctx context.Context, waitMS, nowSeconds, nowMill
 		a.stopped = true
 		return StablePageResult{}, err
 	}
-	stateBefore := a.state
-	if len(ignored) > 0 {
-		stateBefore.IgnoredRuntimeTurns = ignored[0]
-	}
+	var autoResolved map[string]bool
 	if prepare != nil {
-		stateBefore.AutoResolvedRequests, err = prepare(ctx, page.Events)
+		autoResolved, err = prepare(ctx, page.Events)
 		if err != nil {
 			a.stopped = true
 			return StablePageResult{}, err
 		}
 	}
+	stateBefore := a.state
+	if len(ignored) > 0 {
+		stateBefore.IgnoredRuntimeTurns = ignored[0]
+	}
+	stateBefore.AutoResolvedRequests = autoResolved
 	result, state, err := a.live.applyStableLivePage(ctx, a.host, a.epoch, a.row, page, nowSeconds, nowMillis, newID, stateBefore, notify, wantsSnapshot)
 	if err != nil {
 		a.stopped = true
@@ -226,12 +242,18 @@ func (a *StableAttachment) poll(ctx context.Context, waitMS, nowSeconds, nowMill
 		for _, raw := range page.Events {
 			var event struct {
 				Event struct {
-					Kind string `json:"kind"`
+					Kind   string `json:"kind"`
+					TurnID string `json:"turnId"`
 				} `json:"event"`
 			}
-			if json.Unmarshal(raw, &event) == nil && event.Event.Kind == "terminated" {
-				a.stopped = true
-				result.Terminated = true
+			if json.Unmarshal(raw, &event) == nil {
+				if event.Event.Kind == "turnCompleted" || event.Event.Kind == "turnCancelled" {
+					a.state.SettledRuntimeTurns[event.Event.TurnID] = true
+				}
+				if event.Event.Kind == "terminated" {
+					a.stopped = true
+					result.Terminated = true
+				}
 			}
 		}
 	}

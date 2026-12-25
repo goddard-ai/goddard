@@ -76,6 +76,46 @@ impl DriverHandle {
         self.inner.daemon_runtime_id()
     }
 
+    pub fn note_event_applied(&self, cursor: RuntimeEventCursor) -> bool {
+        self.inner.note_event_applied(cursor)
+    }
+
+    pub fn recovery_stamp_is_current(
+        &self,
+        stamp: waku_protocol::model::RecoveryWindowStamp,
+    ) -> bool {
+        self.inner.recovery_stamp_is_current(stamp)
+    }
+
+    pub fn apply_recovery_window(
+        &self,
+        stamp: waku_protocol::model::RecoveryWindowStamp,
+        view_generation: u64,
+        apply: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        self.inner
+            .apply_recovery_window(stamp, view_generation, apply)
+    }
+
+    pub fn apply_recovery_provider_reset(
+        &self,
+        stamp: waku_protocol::model::RecoveryWindowStamp,
+        view_generation: u64,
+        apply: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        self.inner
+            .apply_recovery_provider_reset(stamp, view_generation, apply)
+    }
+
+    pub fn note_recovery_controls_applied(
+        &self,
+        stamp: waku_protocol::model::RecoveryWindowStamp,
+        view_generation: u64,
+    ) -> bool {
+        self.inner
+            .note_recovery_controls_applied(stamp, view_generation)
+    }
+
     pub fn same_control(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
@@ -224,6 +264,42 @@ impl DriverHandle {
 pub trait DriverControl: Send + Sync {
     fn daemon_runtime_id(&self) -> Option<Uuid> {
         None
+    }
+
+    fn note_event_applied(&self, _cursor: RuntimeEventCursor) -> bool {
+        true
+    }
+
+    fn recovery_stamp_is_current(&self, _stamp: waku_protocol::model::RecoveryWindowStamp) -> bool {
+        false
+    }
+
+    /// The callback must be bounded, local, and must not call the driver.
+    fn apply_recovery_window(
+        &self,
+        _stamp: waku_protocol::model::RecoveryWindowStamp,
+        _view_generation: u64,
+        _apply: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        false
+    }
+
+    /// The callback must be bounded, local, and must not call the driver.
+    fn apply_recovery_provider_reset(
+        &self,
+        _stamp: waku_protocol::model::RecoveryWindowStamp,
+        _view_generation: u64,
+        _apply: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        false
+    }
+
+    fn note_recovery_controls_applied(
+        &self,
+        _stamp: waku_protocol::model::RecoveryWindowStamp,
+        _view_generation: u64,
+    ) -> bool {
+        false
     }
 
     fn prompt(

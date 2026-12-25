@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn legacy_daemon_rejects_ordered_recovery_window_interest() {
+    let root = std::env::temp_dir().join(format!("waku-recovery-interest-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    for payloads in [
+        waku_protocol::transcript::TaskViewPayloadInterest::RecoveryWindow,
+        waku_protocol::transcript::TaskViewPayloadInterest::RecoveryWindowWithProviderReset,
+    ] {
+        let result = backend.handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id,
+                runtime_id: Uuid::nil(),
+                command: Command::SetTaskView {
+                    detail: true,
+                    generation: 1,
+                    payloads,
+                    pending_agent_ask: None,
+                    pending_agent_rename: None,
+                },
+            },
+            EventSink::detached(),
+            None,
+        );
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("ordered transcript recovery is unavailable")
+        );
+    }
+    drop(backend);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn landing_receipt_settles_in_place_and_stale_progress_cannot_restore_it() {
     use crate::model::{Message, TranscriptNotice};
 
@@ -186,6 +221,8 @@ fn task_view_release_after_runtime_exit_fences_a_stale_reopen() {
                         detail,
                         generation,
                         payloads: Default::default(),
+                        pending_agent_ask: None,
+                        pending_agent_rename: None,
                     },
                 },
                 client.clone(),
@@ -231,6 +268,8 @@ fn task_view_release_after_runtime_exit_fences_a_stale_reopen() {
                     detail: false,
                     generation: 1,
                     payloads: Default::default(),
+                    pending_agent_ask: None,
+                    pending_agent_rename: None,
                 },
             },
             unknown_client.clone(),
@@ -282,6 +321,8 @@ fn task_views_hydrate_off_the_state_lock_and_publish_before_waiting_deltas() {
                 detail: true,
                 generation,
                 payloads,
+                pending_agent_ask: None,
+                pending_agent_rename: None,
             })
         };
         backend.task_state.lock().sessions[0].release_transcript();
@@ -389,6 +430,8 @@ fn task_views_handoff_recovers_hidden_output_and_fences_stale_saves() {
                         detail,
                         generation,
                         payloads: Default::default(),
+                        pending_agent_ask: None,
+                        pending_agent_rename: None,
                     },
                 },
                 client.clone(),

@@ -425,6 +425,30 @@ impl AdapterHandle for CodexAdapter {
             };
         }
         match action {
+            CanonicalAction::Steer { turn_id, input, .. } => {
+                let Some(text) = input.as_str().filter(|text| text.len() < MAX_MESSAGE / 2) else {
+                    return refused("input must be a text string");
+                };
+                let native = {
+                    let state = self.state.lock();
+                    match &state.turn {
+                        Some(turn) if turn.id == *turn_id => {
+                            (state.thread.clone(), turn.native.clone())
+                        }
+                        _ => return refused("no matching Codex turn is open"),
+                    }
+                };
+                let (Some(thread), Some(turn)) = native else {
+                    return refused("native Codex turn identity is unavailable");
+                };
+                match self.rpc("turn/steer", json!({"threadId":thread,"expectedTurnId":turn,"input":[{"type":"text","text":text}]})) {
+                    Ok(_) => DispatchOutcome::Accepted,
+                    Err(RpcError::Refused) => refused("Codex refused turn/steer"),
+                    Err(RpcError::Unknown) => DispatchOutcome::Unknown {
+                        detail: "turn/steer acceptance unconfirmed; never resend".into(),
+                    },
+                }
+            }
             CanonicalAction::Submit {
                 delivery_id,
                 turn_id,

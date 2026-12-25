@@ -4761,6 +4761,17 @@ fn go_runtime_work_fences_rust_provider_launch_until_settled() {
     runtime_generation_start(&backend, session_id, Uuid::new_v4(), &events, false).unwrap();
     launched.try_recv().unwrap();
     drop_detached(backend.remove_runtime(session_id, None, false));
+    db.execute_batch("CREATE TABLE go_stable_agent_steer_intents (source_task TEXT, target_task TEXT)")
+        .unwrap();
+    let sender = Uuid::new_v4().to_string();
+    db.execute("INSERT INTO go_stable_agent_steer_intents VALUES (?1,?2)", [&sender, &task])
+        .unwrap();
+    assert!(runtime_generation_start(&backend, session_id, Uuid::new_v4(), &events, false).is_err());
+    assert!(launched.try_recv().is_err());
+    db.execute("DELETE FROM go_stable_agent_steer_intents", []).unwrap();
+    runtime_generation_start(&backend, session_id, Uuid::new_v4(), &events, false).unwrap();
+    launched.try_recv().unwrap();
+    drop_detached(backend.remove_runtime(session_id, None, false));
     drop(db);
     drop(backend);
     std::fs::remove_dir_all(root).ok();
@@ -9774,6 +9785,80 @@ fn set_model_policy(
         .boss
         .set_resource_policy(None, policy.revision, policy.model_limits, policy.host)
         .unwrap();
+}
+
+#[test]
+fn chain_binding_matches_go_fixture() {
+    let root = std::env::temp_dir().join(format!("chain-binding-parity-{}", Uuid::new_v4()));
+    let service = crate::boss::BossService::open(root.clone()).unwrap();
+    let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+        "../../../../daemon-go/testdata/boss_chain_binding.json"
+    ))
+    .unwrap();
+    for case in cases {
+        let mut state = service.document();
+        state.chains = serde_json::from_value(case["chains"].clone()).unwrap();
+        let session = Uuid::parse_str(case["session"].as_str().unwrap()).unwrap();
+        let actual = match chain_exec::chain_binding_in(&state, session) {
+            None => serde_json::Value::Null,
+            Some(chain_exec::ChainBinding::Stale) => serde_json::json!({"stale":true}),
+            Some(chain_exec::ChainBinding::Current {
+                chain_id,
+                chain_status,
+                attempt_id,
+                definition_version,
+                dispatch_id,
+                status,
+                terminal,
+            }) => serde_json::json!({
+                "stale":false,"chainId":chain_id,"chainStatus":chain_status,"attemptId":attempt_id,
+                "definitionVersion":definition_version,"dispatchId":dispatch_id,"stepStatus":status,"terminal":terminal
+            }),
+        };
+        assert_eq!(actual, case["expected"], "{}", case["name"]);
+    }
+    drop(service);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn queued_admission_matches_go_fixture() {
+    let root = std::env::temp_dir().join(format!("summon-claim-parity-{}", Uuid::new_v4()));
+    let (backend, _) = summon_test_backend(&root);
+    let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+        "../../../../daemon-go/testdata/boss_queue_admission.json"
+    ))
+    .unwrap();
+    for case in cases {
+        let employee: waku_protocol::boss::BossEmployee =
+            serde_json::from_value(case["employee"].clone()).unwrap();
+        let ticket = employee.ticket.unwrap();
+        let rules = serde_json::from_value(case["modelLimits"].clone()).unwrap();
+        let current = backend.boss.document().resource_policy;
+        backend
+            .boss
+            .set_resource_policy(None, current.revision, rules, current.host)
+            .unwrap();
+        let actual = backend.admission_claim(&ticket);
+        let mut expected = case["claim"].clone();
+        expected["daemon"] = serde_json::to_value(backend.boss.document().identity.id).unwrap();
+        assert_eq!(
+            serde_json::to_value(actual).unwrap(),
+            expected,
+            "{}",
+            case["name"]
+        );
+        let reservation =
+            Uuid::from_u128(employee.session_id.as_u128() ^ u128::from(ticket.generation));
+        assert_eq!(
+            reservation.to_string(),
+            case["reservation"].as_str().unwrap(),
+            "{}",
+            case["name"]
+        );
+    }
+    drop(backend);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// Pick a provider model and an effort that differs from its effective

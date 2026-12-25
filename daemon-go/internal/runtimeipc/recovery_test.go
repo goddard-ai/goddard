@@ -21,6 +21,61 @@ func (c *recoveryConnection) Command(ctx context.Context, id string) (*CommandRe
 }
 func (c *recoveryConnection) Close() error { return nil }
 
+func TestExecuteOnceDoesNotResendAnUncertainCommand(t *testing.T) {
+	const id = "00000000-0000-4000-8000-000000000001"
+	env := ActionEnvelope{CommandID: id, Action: json.RawMessage(`{"op":"steer"}`)}
+	for _, tc := range []struct {
+		name    string
+		receipt CommandReceipt
+		err     error
+		unknown bool
+	}{
+		{name: "accepted", receipt: CommandReceipt{CommandID: id, Disposition: json.RawMessage(`{"state":"providerAccepted"}`)}},
+		{name: "lost reply", err: io.ErrUnexpectedEOF, unknown: true},
+		{name: "wrong receipt", receipt: CommandReceipt{CommandID: "00000000-0000-4000-8000-000000000002", Disposition: json.RawMessage(`{"state":"providerAccepted"}`)}, unknown: true},
+		{name: "host persistence failure after routing", err: &HostError{Code: "persistenceUnavailable"}, unknown: true},
+		{name: "host epoch failure", err: &HostError{Code: "staleEpoch"}, unknown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sends := 0
+			connection := &recoveryConnection{execute: func(_ context.Context, got ActionEnvelope) (CommandReceipt, error) {
+				sends++
+				if got.CommandID != id || string(got.Action) != string(env.Action) {
+					t.Fatal("command changed")
+				}
+				return tc.receipt, tc.err
+			}}
+			_, err := executeOnce(context.Background(), connection, env)
+			var unknown *CommandOutcomeUnknown
+			if sends != 1 || errors.As(err, &unknown) != tc.unknown || (tc.err != nil && !tc.unknown && !errors.Is(err, tc.err)) || (tc.err == nil && !tc.unknown && err != nil) {
+				t.Fatalf("sends %d, error %v", sends, err)
+			}
+			if tc.err != nil && !errors.Is(err, tc.err) {
+				t.Fatalf("original cause was lost: %v", err)
+			}
+		})
+	}
+}
+
+func TestRetryingControllerRejectsSteer(t *testing.T) {
+	controller := &SharedController{}
+	action := json.RawMessage(`{"op":"steer"}`)
+	if _, err := controller.Execute(context.Background(), "00000000-0000-4000-8000-000000000001", nil, action); err == nil {
+		t.Fatal("retrying controller accepted a steer")
+	}
+	initial := &recoveryConnection{execute: func(context.Context, ActionEnvelope) (CommandReceipt, error) {
+		t.Fatal("retry helper sent a steer")
+		return CommandReceipt{}, nil
+	}}
+	redial := func(context.Context) (CommandConnection, Hello, error) {
+		t.Fatal("retry helper redialed a steer")
+		return nil, Hello{}, nil
+	}
+	if _, err := ExecuteWithRecovery(context.Background(), initial, redial, ActionEnvelope{Action: action}); err == nil {
+		t.Fatal("retry helper accepted a steer")
+	}
+}
+
 func TestCommandRecoveryKeepsIdentityAndFencesUncertainty(t *testing.T) {
 	id := "00000000-0000-4000-8000-000000000001"
 	instance := "00000000-0000-4000-8000-000000000002"

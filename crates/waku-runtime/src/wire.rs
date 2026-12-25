@@ -56,6 +56,19 @@ pub enum WireRequest {
     AcquireControl {
         client: ClientHello,
     },
+    /// Persist or release the compatibility fence for the current epoch.
+    SetCompatibilityFence {
+        epoch: u64,
+        armed: bool,
+        owner: Uuid,
+        revision: u64,
+    },
+    /// Reserve the next durable revision before a guarded intent commits.
+    AdvanceCompatibilityFence {
+        epoch: u64,
+        owner: Uuid,
+        expected_revision: u64,
+    },
     Reconcile {
         epoch: u64,
     },
@@ -65,6 +78,11 @@ pub enum WireRequest {
         epoch: u64,
         session: SessionRef,
         request_id: String,
+    },
+    /// Atomic session-scoped request inventory for ordered control recovery.
+    PendingRequestSet {
+        epoch: u64,
+        session: SessionRef,
     },
     Execute {
         envelope: Box<ActionEnvelope>,
@@ -112,6 +130,12 @@ pub enum WireRequest {
         #[serde(default)]
         wait_ms: u64,
     },
+    /// Inspect one recorded request for receipt reconciliation, without dispatch.
+    ServiceIngressInspect {
+        epoch: u64,
+        session: SessionRef,
+        request_id: Uuid,
+    },
     /// The daemon service reporting one forwarded outcome.
     ServiceResult {
         epoch: u64,
@@ -148,11 +172,17 @@ pub enum WireResponse {
     Control {
         grant: ControlGrant,
     },
+    CompatibilityFence {
+        revision: u64,
+    },
     Inventory {
         inventory: Box<Inventory>,
     },
     PendingRequest {
         request: Option<Box<PendingRequestSnapshot>>,
+    },
+    PendingRequestSet {
+        snapshot: Box<PendingRequestSet>,
     },
     Receipt {
         receipt: CommandReceipt,
@@ -178,6 +208,13 @@ pub enum WireResponse {
     },
     Forwarded {
         requests: Vec<ForwardedRequest>,
+    },
+    ServiceIngress {
+        record: Option<Box<IngressRecord>>,
+        #[serde(default)]
+        grant_expires_at_ms: Option<u64>,
+        #[serde(default)]
+        grant_authorized: bool,
     },
     Ingress {
         record: Box<IngressRecord>,

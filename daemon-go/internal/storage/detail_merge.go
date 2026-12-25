@@ -72,6 +72,12 @@ func mergeSessionDetail(skeleton, detail map[string]json.RawMessage, messages []
 	if len(result["provider"]) == 0 || len(result["runtime_mode"]) == 0 {
 		return nil, errors.New("missing session configuration")
 	}
+	// A cold catalog skeleton carries a null placeholder for this detail-only
+	// field. Keep a live goal if one is already present; otherwise hydrate it
+	// from the saved session before a later write can erase it.
+	if raw := bytes.TrimSpace(skeleton["thread_goal"]); len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		copyOptional(detail, "thread_goal")
+	}
 	for _, key := range []string{"workspace", "side_chat_of", "antigravity_acp", "suspended_provider_sessions", "pending_provider_context", "context_usage", "runtime_event_cursor", "quarantined", "details_pruned"} {
 		copyOptional(detail, key)
 	}

@@ -52,6 +52,130 @@ func TestFrameBoundariesAndTornFrames(t *testing.T) {
 	}
 }
 
+func TestPendingRequestSetRejectsMalformedSnapshots(t *testing.T) {
+	const session = "10000000-0000-4000-8000-000000000001"
+	const instance = "10000000-0000-4000-8000-000000000002"
+	for _, tc := range []struct{ name, body string }{
+		{"missing high water", `"session":{"sessionId":"` + session + `","generation":1},"openTurns":[],"requests":[]`},
+		{"missing generation", `"session":{"sessionId":"` + session + `"},"highWater":0,"openTurns":[],"requests":[]`},
+		{"missing requests", `"session":{"sessionId":"` + session + `","generation":1},"highWater":0,"openTurns":[]`},
+		{"duplicate requests", `"session":{"sessionId":"` + session + `","generation":1},"highWater":0,"openTurns":[],"requests":[{"requestId":"a","answer":{"state":"pending"}},{"requestId":"a","answer":{"state":"pending"}}]`},
+		{"duplicate turns", `"session":{"sessionId":"` + session + `","generation":1},"highWater":0,"openTurns":["` + session + `","` + session + `"],"requests":[]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := os.MkdirTemp("/tmp", "goddard-snapshot-test-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(dir)
+			addr := &net.UnixAddr{Name: filepath.Join(dir, "socket"), Net: "unix"}
+			listener, err := net.ListenUnix("unix", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			done := make(chan error, 1)
+			go func() {
+				conn, err := listener.AcceptUnix()
+				if err != nil {
+					done <- err
+					return
+				}
+				defer conn.Close()
+				if _, err := readFrame(conn); err != nil {
+					done <- err
+					return
+				}
+				done <- writeFrame(conn, json.RawMessage(`{"response":"pendingRequestSet","snapshot":{"runtimeInstance":"`+instance+`","status":{"state":"live"},`+tc.body+`}}`))
+			}()
+			conn, err := net.DialUnix("unix", nil, addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := &Client{conn: conn, capabilities: []string{"pending-request-set-v1"}}
+			defer client.Close()
+			if _, err := client.PendingRequestSet(context.Background(), 1, SessionRef{SessionID: session, Generation: 1}); err == nil {
+				t.Fatal("malformed snapshot accepted")
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestPendingRequestSetWorkingTurnsRequireCapabilityAndValidSubset(t *testing.T) {
+	const session = "10000000-0000-4000-8000-000000000001"
+	const instance = "10000000-0000-4000-8000-000000000002"
+	const other = "10000000-0000-4000-8000-000000000003"
+	for _, tc := range []struct {
+		name, field                string
+		advertised, valid, present bool
+	}{
+		{"legacy missing", "", false, true, false},
+		{"legacy unadvertised field", `,"workingTurns":["` + session + `"]`, false, true, false},
+		{"advertised missing", "", true, false, false},
+		{"advertised null", `,"workingTurns":null`, true, false, false},
+		{"not open", `,"workingTurns":["` + other + `"]`, true, false, false},
+		{"duplicate", `,"workingTurns":["` + session + `","` + session + `"]`, true, false, false},
+		{"valid", `,"workingTurns":["` + session + `"]`, true, true, true},
+		{"valid empty", `,"workingTurns":[]`, true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := os.MkdirTemp("/tmp", "goddard-working-test-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(dir)
+			addr := &net.UnixAddr{Name: filepath.Join(dir, "socket"), Net: "unix"}
+			listener, err := net.ListenUnix("unix", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			done := make(chan error, 1)
+			go func() {
+				conn, err := listener.AcceptUnix()
+				if err != nil {
+					done <- err
+					return
+				}
+				defer conn.Close()
+				if _, err = readFrame(conn); err != nil {
+					done <- err
+					return
+				}
+				done <- writeFrame(conn, json.RawMessage(`{"response":"pendingRequestSet","snapshot":{"runtimeInstance":"`+instance+`","status":{"state":"live"},"session":{"sessionId":"`+session+`","generation":1},"highWater":1,"openTurns":["`+session+`"],"requests":[]`+tc.field+`}}`))
+			}()
+			conn, err := net.DialUnix("unix", nil, addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			caps := []string{"pending-request-set-v1"}
+			if tc.advertised {
+				caps = append(caps, "pending-request-working-turns-v1")
+			}
+			client := &Client{conn: conn, capabilities: caps}
+			defer client.Close()
+			result, err := client.PendingRequestSet(context.Background(), 1, SessionRef{SessionID: session, Generation: 1})
+			if (err == nil) != tc.valid || (result.WorkingTurns != nil) != tc.present {
+				t.Fatalf("result=%+v err=%v", result, err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestPendingRequestSetRequiresHostCapability(t *testing.T) {
+	client := &Client{}
+	_, err := client.PendingRequestSet(context.Background(), 1, SessionRef{SessionID: "10000000-0000-4000-8000-000000000001", Generation: 1})
+	if err == nil || client.closed {
+		t.Fatalf("unsupported host did not fail locally: %v", err)
+	}
+}
+
 func TestHelloRequiresRecoveryAndIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -212,6 +336,58 @@ func TestServiceDrainRejectsIncompleteForwardedRequest(t *testing.T) {
 	}
 }
 
+func TestServiceIngressInspectRejectsUnboundEvidence(t *testing.T) {
+	const id = "10000000-0000-4000-8000-000000000001"
+	const session = "10000000-0000-4000-8000-000000000002"
+	const grant = "10000000-0000-4000-8000-000000000003"
+	for _, tc := range []struct{ name, body string }{
+		{"missing record", `{"unused":null}`},
+		{"wrong session", `{"record":{"requestId":"` + id + `","session":{"sessionId":"` + grant + `","generation":1},"grantId":"` + grant + `","class":"cli","subject":{},"deadlineMs":3,"forwarded":true,"disposition":{"state":"forwarded"}}}`},
+		{"missing forwarded", `{"record":{"requestId":"` + id + `","session":{"sessionId":"` + session + `","generation":1},"grantId":"` + grant + `","class":"cli","subject":{},"deadlineMs":3,"disposition":{"state":"forwarded"}}}`},
+		{"missing result", `{"record":{"requestId":"` + id + `","session":{"sessionId":"` + session + `","generation":1},"grantId":"` + grant + `","class":"cli","subject":{},"deadlineMs":3,"forwarded":true,"disposition":{"state":"completed"}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := os.MkdirTemp("/tmp", "goddard-inspect-test-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(dir)
+			addr := &net.UnixAddr{Name: filepath.Join(dir, "socket"), Net: "unix"}
+			listener, err := net.ListenUnix("unix", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			done := make(chan error, 1)
+			go func() {
+				conn, err := listener.AcceptUnix()
+				if err != nil {
+					done <- err
+					return
+				}
+				defer conn.Close()
+				if _, err = readFrame(conn); err != nil {
+					done <- err
+					return
+				}
+				done <- writeFrame(conn, json.RawMessage(`{"response":"serviceIngress",`+tc.body[1:]))
+			}()
+			conn, err := net.DialUnix("unix", nil, addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := &Client{conn: conn, capabilities: []string{"service-ingress-inspect-v1"}}
+			defer client.Close()
+			if _, err := client.ServiceIngressInspect(context.Background(), 1, SessionRef{SessionID: session, Generation: 1}, id); err == nil || !client.closed {
+				t.Fatal("unbound ingress evidence accepted")
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestEndpointRequiresPrivateOwnedFiles(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "private")
 	if err := os.Mkdir(root, 0700); err != nil {
@@ -354,6 +530,36 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 	envelope.CommandID = "10000000-0000-4000-8000-000000000003"
 	envelope.Session = &SessionRef{SessionID: sessionID, Generation: 1}
 	wrongGeneration := SessionRef{SessionID: sessionID, Generation: 2}
+	snapshotSupported := false
+	for _, capability := range hello.Capabilities {
+		if capability == "pending-request-set-v1" {
+			snapshotSupported = true
+			snapshot, snapshotErr := first.PendingRequestSet(ctx, grant.Epoch, *envelope.Session)
+			if snapshotErr != nil || snapshot.RuntimeInstance != hello.RuntimeInstance || snapshot.Session != *envelope.Session || snapshot.Status != "live" || len(snapshot.Requests) != 0 {
+				t.Fatalf("pending request set: %+v %v", snapshot, snapshotErr)
+			}
+			if _, snapshotErr = first.PendingRequestSet(ctx, grant.Epoch, wrongGeneration); snapshotErr == nil {
+				t.Fatal("pending request set accepted a foreign generation")
+			}
+		}
+	}
+	if os.Getenv("GODDARD_REQUIRE_PENDING_SET") != "" && !snapshotSupported {
+		t.Fatal("runtime fixture did not advertise pending request snapshots")
+	}
+	anchorEndpoint, err := ReadEndpoint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchor, err := VerifyResourceAnchor(ctx, first, grant.Epoch, hello.RuntimeInstance, *envelope.Session, anchorEndpoint.PID)
+	if err != nil || anchor.PID != anchorEndpoint.PID {
+		t.Fatalf("valid resource anchor: %v", err)
+	}
+	if _, err = VerifyResourceAnchor(ctx, first, grant.Epoch, hello.RuntimeInstance, wrongGeneration, anchorEndpoint.PID); err == nil {
+		t.Fatal("wrong-generation resource anchor accepted")
+	}
+	if _, err = VerifyResourceAnchor(ctx, first, grant.Epoch, "10000000-0000-4000-8000-000000000099", *envelope.Session, anchorEndpoint.PID); err == nil {
+		t.Fatal("foreign-instance resource anchor accepted")
+	}
 	if _, err := first.IssueGrant(ctx, grant.Epoch, wrongGeneration, 60_000); err == nil {
 		t.Fatal("grant issued to the wrong generation")
 	} else {
@@ -455,6 +661,37 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 	}
 	if err = writeAgentDescriptor(prepared.Descriptor, original); err != nil {
 		t.Fatal(err)
+	}
+	endpointPath := filepath.Join(root, "endpoint.json")
+	originalEndpoint, err := os.ReadFile(endpointPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var altered Endpoint
+	if err = json.Unmarshal(originalEndpoint, &altered); err != nil {
+		t.Fatal(err)
+	}
+	if altered.PID == uint32(os.Getpid()) {
+		t.Fatal("fixture host unexpectedly shares test process")
+	}
+	altered.PID = uint32(os.Getpid())
+	fakeEndpoint, err := json.Marshal(altered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(endpointPath, fakeEndpoint, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, tamperErr := ProvisionReconciledAgentIngress(ctx, first, grant.Epoch, root, sessionID, *envelope.Session, prepared, broker, true)
+	if err = os.WriteFile(endpointPath, originalEndpoint, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if tamperErr == nil || !strings.Contains(tamperErr.Error(), "does not match connected peer") {
+		t.Fatalf("mismatched runtime process accepted: %v", tamperErr)
+	}
+	before, err = broker.Operate(sessionID, "", resourcebroker.Operation{Action: "lease_status", ID: reservation[0]})
+	if err != nil || len(before.Reservations) != 1 || before.Reservations[0].OwnerPID != nil {
+		t.Fatal("mismatched process changed broker ownership")
 	}
 	anchored, err := ProvisionReconciledAgentIngress(ctx, first, grant.Epoch, root, sessionID, *envelope.Session, prepared, broker, true)
 	if err != nil || len(anchored) != 1 || anchored[0] != reservation[0] {
@@ -561,6 +798,15 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 	forwarded, err := service.ServiceDrain(ctx, grant.Epoch, 0)
 	if err != nil || len(forwarded) != 1 || forwarded[0].RequestID != ingressID || forwarded[0].Session != *envelope.Session || forwarded[0].GrantID != scoped.GrantID || forwarded[0].Class != "cli" {
 		t.Fatalf("forwarded request: %v", err)
+	}
+	inspected, err := service.ServiceIngressInspect(ctx, grant.Epoch, *envelope.Session, ingressID)
+	if err != nil || inspected == nil || !inspected.Forwarded || inspected.Request.RequestID != ingressID || inspected.Request.GrantID != scoped.GrantID || inspected.GrantAuthorized == nil || !*inspected.GrantAuthorized || inspected.GrantExpiresAtMS == nil || *inspected.GrantExpiresAtMS != scoped.ExpiresAtMS || !strings.Contains(string(inspected.Disposition), `"state":"forwarded"`) {
+		t.Fatalf("inspected request: %+v %v", inspected, err)
+	}
+	foreign := *envelope.Session
+	foreign.SessionID = "10000000-0000-4000-8000-000000000099"
+	if inspected, err := service.ServiceIngressInspect(ctx, grant.Epoch, foreign, ingressID); err != nil || inspected != nil {
+		t.Fatalf("foreign inspection: %+v %v", inspected, err)
 	}
 	redelivered, err := service.ServiceDrain(ctx, grant.Epoch, 0)
 	if err != nil || len(redelivered) != 1 || redelivered[0].RequestID != ingressID || redelivered[0].DeadlineMS != forwarded[0].DeadlineMS {
@@ -903,5 +1149,46 @@ func TestDialControllerRequiresAdvertisedCapabilities(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestServiceIngressInspectRequiresAdvertisedGrantEvidence(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "goddard-grant-inspect-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	addr := &net.UnixAddr{Name: filepath.Join(dir, "socket"), Net: "unix"}
+	listener, err := net.ListenUnix("unix", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	done := make(chan error, 1)
+	go func() {
+		conn, err := listener.AcceptUnix()
+		if err != nil {
+			done <- err
+			return
+		}
+		defer conn.Close()
+		if _, err = readFrame(conn); err != nil {
+			done <- err
+			return
+		}
+		done <- writeFrame(conn, json.RawMessage(`{"response":"serviceIngress","record":null}`))
+	}()
+	conn, err := net.DialUnix("unix", nil, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &Client{conn: conn, capabilities: []string{"service-ingress-inspect-v1", "service-ingress-grant-v1"}}
+	defer client.Close()
+	session := SessionRef{SessionID: "10000000-0000-4000-8000-000000000001", Generation: 1}
+	if _, err := client.ServiceIngressInspect(context.Background(), 1, session, "10000000-0000-4000-8000-000000000002"); err == nil || !client.closed {
+		t.Fatal("missing advertised grant evidence accepted")
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

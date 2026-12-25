@@ -23,6 +23,7 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
 	"github.com/goddard-ai/goddard/daemon-go/internal/integrations"
+	"github.com/goddard-ai/goddard/daemon-go/internal/localization"
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
@@ -76,9 +77,13 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 	runtimeDiscover := flags.Bool("runtime-discover", false, "discover or launch the isolated fixture runtime host")
 	runtimeNamespace := flags.String("runtime-namespace", "goddard", "fixture runtime namespace")
 	runtimeBinary := flags.String("runtime-host-bin", "", "optional fixture runtime host binary")
+	bossBinary := flags.String("fixture-boss-provider-bin", "", "enable isolated Boss dispatch with an absolute provider executable")
 	draftsEnabled := flags.Bool("composer-drafts-enabled", true, "enable the fixture composer drafts experiment")
 	partialSettings := flags.Bool("partial-settings", false, "enable the isolated partial settings service")
-	partialProviderProbe := flags.Bool("partial-provider-probe", false, "enable isolated cached provider probes for absolute overrides")
+	agentAsk := flags.Bool("experimental-agent-ask", false, "enable isolated agent question handling")
+	agentHelper := flags.String("experimental-agent-helper", "", "absolute agent helper path for isolated managed launches")
+	partialProviderProbe := flags.Bool("partial-provider-probe", false, "enable isolated provider probes")
+	providerShell := flags.String("provider-shell", "", "optional absolute shell or auto for isolated provider environment capture")
 	integrationProxy := flags.Bool("integration-proxy", false, "enable the isolated experimental integration proxy")
 	providerFiles := flags.Bool("integration-json-provider-files", false, "write isolated fixture provider JSON files at startup")
 	integrationOAuth := flags.Bool("integration-oauth", false, "enable browser authorization in the isolated fixture")
@@ -103,6 +108,9 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 	if *integrationOAuth && !*providerFiles {
 		return errors.New("fixture OAuth requires integration provider files")
 	}
+	if *providerShell != "" && !*partialProviderProbe {
+		return errors.New("fixture provider shell requires provider probing")
+	}
 	if *providerFiles && !*integrationProxy {
 		return errors.New("fixture provider files require integration proxy")
 	}
@@ -122,21 +130,40 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 		return errors.New("fixture daemon token is missing")
 	}
 	runtimeCredential := os.Getenv("GODDARD_FIXTURE_RUNTIME_CONTROLLER")
+	if *bossBinary != "" && (*runtimeRoot == "" || !filepath.IsAbs(*bossBinary)) {
+		return errors.New("fixture Boss dispatch requires a runtime root and absolute provider binary")
+	}
 	if *runtimeDiscover && *runtimeRoot == "" {
 		return errors.New("fixture runtime discovery requires a runtime root")
 	}
 	if *runtimeRoot != "" && runtimeCredential == "" && !*runtimeDiscover {
 		return errors.New("fixture runtime controller credential is missing")
 	}
+	if *agentHelper != "" && (*runtimeRoot == "" || !filepath.IsAbs(*agentHelper)) {
+		return errors.New("fixture agent helper requires an absolute path and a runtime root")
+	}
 	for _, key := range []string{"GODDARD_DAEMON_TOKEN", "GODDARD_AGENT_TOKEN", "GODDARD_TASK_ID", "GODDARD_DAEMON_ADDRESS", "GODDARD_FIXTURE_RUNTIME_CONTROLLER"} {
 		_ = os.Unsetenv(key)
 	}
-	lock, err := storage.LockDataDirectory(root, func(format string, args ...any) { fmt.Fprintf(stderr, format+"\n", args...) })
-	if err != nil {
-		return err
-	}
-	if lock != nil {
-		defer lock.Close()
+	var bossOwner *storage.DataDirectoryOwner
+	var exclusiveLock bool
+	logLock := func(format string, args ...any) { fmt.Fprintf(stderr, format+"\n", args...) }
+	if *bossBinary != "" {
+		bossOwner, err = storage.OpenDataDirectoryOwner(root, logLock)
+		if err != nil {
+			return err
+		}
+		defer bossOwner.Close()
+		exclusiveLock = true
+	} else {
+		lock, err := storage.LockDataDirectory(root, logLock)
+		if err != nil {
+			return err
+		}
+		if lock != nil {
+			defer lock.Close()
+			exclusiveLock = true
+		}
 	}
 	migrations, err := storage.LoadMigrations(os.DirFS(*migrationDir), ".")
 	if err != nil {
@@ -146,14 +173,19 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 	query := uri.Query()
 	query.Set("_journal_mode", "WAL")
 	query.Set("_busy_timeout", "5000")
+	if bossOwner != nil {
+		query.Set("_synchronous", "FULL")
+	}
 	uri.RawQuery = query.Encode()
 	db, err := sql.Open("sqlite3", uri.String())
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	if err := ensureFixtureNoBoss(ctx, db); err != nil {
-		return err
+	if bossOwner == nil {
+		if err := ensureFixtureNoBoss(ctx, db); err != nil {
+			return err
+		}
 	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -184,11 +216,22 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 		projectless = projectlessRoot
 		projectlessStore = storage.NewProjectlessStore(*projectlessRoot)
 	}
-	// A marked fixture explicitly has no Boss state.
-	boss := func(context.Context) (backend.BossCatalogView, error) { return backend.BossCatalogView{}, nil }
-	projection := backend.BossProjection(func(context.Context, string) (*backend.EmployeeSelection, error) { return nil, nil })
+	bossCatalog := func(ctx context.Context) (backend.BossCatalogView, error) {
+		return backend.ReadBossCatalog(ctx, db)
+	}
+	projection := backend.BossProjection(func(ctx context.Context, id string) (*backend.EmployeeSelection, error) {
+		view, err := bossCatalog(ctx)
+		if err != nil {
+			return nil, err
+		}
+		employee, ok := view.Employees[id]
+		if !ok {
+			return nil, nil
+		}
+		return &employee, nil
+	})
 	hydration := &backend.HydrationBackend{Sessions: live, Projection: projection}
-	source := &backend.LiveCatalogSource{Sessions: live, Boss: boss, DefaultCWD: cwd, ProjectlessRoot: projectless}
+	source := &backend.LiveCatalogSource{Sessions: live, Boss: bossCatalog, DefaultCWD: cwd, ProjectlessRoot: projectless}
 	payloads := &backend.TranscriptPayloadBackend{DB: db, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, db, id) }, Fallback: hydration}
 	windows := &backend.TranscriptWindowBackend{DB: db, Flush: live.FlushSession, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, db, id) }, Fallback: payloads}
 	find := &backend.TranscriptFindBackend{DB: db, Flush: live.FlushSession, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, db, id) }, Fallback: windows}
@@ -226,7 +269,18 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 	drafts := &backend.ComposerDraftBackend{Store: storage.NewComposerDraftStore(root), Enabled: func(context.Context) bool { return *draftsEnabled }, Fallback: blobs}
 	var fallback transport.RequestBackend = drafts
 	if *partialProviderProbe {
-		fallback = &backend.FixtureProviderProbeBackend{Config: providers.FastProbeConfig{CacheDir: filepath.Join(root, "model-cache"), Translate: fixtureProviderTranslation}, Fallback: fallback}
+		var shell *backend.ProviderShellOwner
+		if *providerShell != "" {
+			if *providerShell == "auto" {
+				shell, err = backend.NewDefaultProviderShellOwner()
+			} else {
+				shell, err = backend.NewProviderShellOwner(*providerShell)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		fallback = &backend.FixtureProviderProbeBackend{Config: providers.FastProbeConfig{Environment: providers.CurrentSearchEnvironment(), CacheDir: filepath.Join(root, "model-cache"), Translate: localization.Translate}, Shell: shell, Fallback: fallback}
 	}
 	var settingsOwner *storage.PartialSettingsOwner
 	var settingsBackend *backend.PartialSettingsBackend
@@ -241,10 +295,23 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 		settingsBackend = &backend.PartialSettingsBackend{Owner: owner, Hub: hub, Fallback: fallback}
 		fallback = settingsBackend
 	}
-	stableBackend := &backend.StableRuntimeBackend{Hub: hub, Sessions: live, Scratch: scratchStore, Plans: planStore, Projectless: projectlessStore, Fallback: fallback}
+	agentToolsEnabled := func() bool {
+		if settingsOwner == nil {
+			return false
+		}
+		var settings struct {
+			Enabled bool `json:"agent_tools_enabled"`
+		}
+		return json.Unmarshal(settingsOwner.Get(), &settings) == nil && settings.Enabled
+	}
+	fallback = &backend.AgentHistoryBackend{DB: db, Sessions: live, ToolsEnabled: agentToolsEnabled, Fallback: fallback}
+	fallback = &backend.AgentSearchBackend{DB: db, Sessions: live, ToolsEnabled: agentToolsEnabled, Fallback: fallback}
+	fallback = &backend.AgentReadBackend{Sessions: live, ToolsEnabled: agentToolsEnabled, Fallback: fallback}
+	stableBackend := &backend.StableRuntimeBackend{Hub: hub, Sessions: live, Scratch: scratchStore, Plans: planStore, Projectless: projectlessStore, RecoveryWindow: windows.ReadWindow, Fallback: fallback, AgentAskEnabled: func() bool { return *agentAsk }}
 	metadata.Retire = stableBackend.RetireRuntimeSet
 	metadata.SaveGate = stableBackend.WithTaskStateSave
 	metadata.SwitchGate = stableBackend.WithProviderSwitch
+	metadata.RenameApproval = stableBackend.RequestAgentRenameApproval
 	runtimeCtx, cancelRuntime := context.WithCancel(ctx)
 	defer cancelRuntime()
 	if hasParent {
@@ -329,7 +396,13 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 		}()
 	}
 	if *runtimeRoot != "" {
+		if !exclusiveLock {
+			return errors.New("fixture runtime route recovery requires an exclusive data directory lock")
+		}
 		manager := storage.NewStableRuntimeManager(live, &runtimeipc.ControllerRegistry{})
+		if _, err := manager.ClaimDaemonRouteEpoch(ctx, *runtimeRoot, runtimeCredential, runtimeipc.CurrentHello()); err != nil {
+			return fmt.Errorf("fixture runtime route claim: %w", err)
+		}
 		var validateLaunch func(string) error
 		if settingsOwner != nil {
 			validateLaunch = func(provider string) error {
@@ -359,6 +432,27 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 				}
 			},
 		}
+		if *agentHelper != "" {
+			stableBackend.Start.CertifyAgentRead = true
+			stableBackend.Start.AgentLaunch = func(ctx context.Context, task string) (*storage.StableAgentLaunch, error) {
+				row, err := live.Get(task)
+				if err != nil {
+					return nil, err
+				}
+				if row == nil {
+					return nil, errors.New("agent launch task is unavailable")
+				}
+				var parent *string
+				if raw := row["side_chat_of"]; len(raw) > 0 && json.Unmarshal(raw, &parent) != nil {
+					return nil, errors.New("invalid agent parent task")
+				}
+				parentID := ""
+				if parent != nil {
+					parentID = *parent
+				}
+				return &storage.StableAgentLaunch{HelperPath: *agentHelper, DescriptorDir: filepath.Join(root, "agent", task), ParentTask: parentID, DeveloperInstructions: "The scoped goddard-agent helper can read this task with `goddard-agent read` and create scratch paths with `goddard-agent scratch`."}, nil
+			}
+		}
 	}
 	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: stableBackend}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatcher, Runtime: transport.NewRuntimeQueues(dispatcher)}
@@ -376,6 +470,13 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 	defer listener.Close()
 	if addr, ok := listener.Addr().(*net.TCPAddr); !ok || !addr.IP.IsLoopback() {
 		return errors.New("fixture daemon requires a loopback bind")
+	}
+	if bossOwner != nil {
+		stop, err := startFixtureBossDispatch(runtimeCtx, db, bossOwner, stableBackend, *bossBinary, stderr)
+		if err != nil {
+			return err
+		}
+		defer stop()
 	}
 	server := &http.Server{Handler: handler}
 	ready := map[string]any{"address": listener.Addr().String(), "protocolVersion": 21, "pid": os.Getpid(), "experimental": true}

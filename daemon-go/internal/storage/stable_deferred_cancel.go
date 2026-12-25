@@ -41,6 +41,8 @@ type deferredStableCancel struct {
 	receipt                                         sql.NullString
 }
 
+var ErrDeferredCancellationUnsettled = errors.New("deferred cancellation outcome requires reconciliation")
+
 func deferredCancelCommandExists(ctx context.Context, conn *sql.Conn, first, second string) (bool, error) {
 	var exists bool
 	for _, table := range []string{"go_stable_deferred_cancels", "go_stable_deferred_cancel_history"} {
@@ -181,6 +183,11 @@ func validateDeferredCancelCommand(ctx context.Context, conn *sql.Conn, submissi
 	id, err := wireuuid.Normalize(command)
 	if err != nil || id != command || command == submission.SubmitCommandID || command == submission.PermitCommandID {
 		return errors.New("invalid deferred cancellation command")
+	}
+	if collision, err := agentSteerCommandExists(ctx, conn, command, command); err != nil {
+		return err
+	} else if collision {
+		return errors.New("deferred cancellation command identity was already used")
 	}
 	var collision, submissionTable bool
 	if err = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_submission_intents')`).Scan(&submissionTable); err != nil {
@@ -466,7 +473,7 @@ func (a *ManagedStableAttachment) advanceDeferredCancel(ctx context.Context) (ru
 		}
 		receipt, err := a.stream.Command(ctx, item.command)
 		if err != nil || receipt == nil || receipt.CommandID != item.command {
-			return empty, errors.New("deferred cancellation outcome requires reconciliation")
+			return empty, ErrDeferredCancellationUnsettled
 		}
 		return a.recordDeferredCancelReceipt(ctx, conn, row, *item, *receipt)
 	}
@@ -519,7 +526,7 @@ func (a *ManagedStableAttachment) recordDeferredCancelReceipt(ctx context.Contex
 		}
 	}
 	if err != nil || jsonString(fields["state"]) != "providerAccepted" {
-		return receipt, errors.New("deferred cancellation outcome requires reconciliation")
+		return receipt, ErrDeferredCancellationUnsettled
 	}
 	encoded, err := json.Marshal(receipt)
 	if err != nil {

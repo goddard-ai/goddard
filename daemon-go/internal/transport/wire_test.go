@@ -13,6 +13,10 @@ func TestDecodeFirstMessage(t *testing.T) {
 		valid       bool
 	}{
 		{"hello defaults replay", valid, true},
+		{"historical capability", strings.TrimSuffix(valid, "}") + `,"historicalTranscriptInvalidation":true}`, true},
+		{"historical capability null", strings.TrimSuffix(valid, "}") + `,"historicalTranscriptInvalidation":null}`, false},
+		{"historical capability wrong type", strings.TrimSuffix(valid, "}") + `,"historicalTranscriptInvalidation":"true"}`, false},
+		{"duplicate historical capability", strings.TrimSuffix(valid, "}") + `,"historicalTranscriptInvalidation":true,"historicalTranscriptInvalidation":false}`, false},
 		{"pair request", `{"type":"pairRequest","protocolVersion":21,"deviceName":"Phone"}`, true},
 		{"simple UUID", strings.Replace(valid, id, "67E5504410B1426F9247BB680E5FE0C8", 1), true},
 		{"braced UUID", strings.Replace(valid, id, "{"+id+"}", 1), true},
@@ -42,5 +46,9 @@ func TestDecodeFirstMessage(t *testing.T) {
 				t.Fatalf("client UUID = %s", result.Hello.ClientID)
 			}
 		})
+	}
+	decoded, err := DecodeFirstMessage([]byte(strings.TrimSuffix(valid, "}") + `,"historicalTranscriptInvalidation":true}`))
+	if err != nil || decoded.Hello == nil || !decoded.Hello.HistoricalTranscriptInvalidation {
+		t.Fatalf("historical capability not decoded: %+v %v", decoded, err)
 	}
 }

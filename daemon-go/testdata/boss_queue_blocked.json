@@ -1,0 +1,268 @@
+{
+  "template": {
+    "sessionId": "20000000-0000-4000-8000-000000000001",
+    "supervisorId": "10000000-0000-4000-8000-000000000001",
+    "identity": {
+      "id": "20000000-0000-4000-8000-000000000001",
+      "name": "worker 1",
+      "avatarSeed": "1"
+    },
+    "personaId": "10000000-0000-4000-8000-000000000002",
+    "permissions": {},
+    "state": "queued",
+    "expired": false,
+    "ticket": {
+      "sequence": 9,
+      "generation": 1,
+      "provider": "codex",
+      "model": "fixture",
+      "prompt": "work",
+      "project": "/tmp",
+      "forceStart": false,
+      "priority": 5
+    }
+  },
+  "cases": [
+    {
+      "name": "queued hold",
+      "employee": {
+        "state": "queued",
+        "ticketPatch": {}
+      },
+      "blockers": [
+        {
+          "kind": "hostResources",
+          "detail": "host capacity is occupied"
+        }
+      ],
+      "expected": [
+        {
+          "kind": "hostResources",
+          "detail": "host capacity is occupied"
+        }
+      ],
+      "changed": true
+    },
+    {
+      "name": "repeat same hold",
+      "employee": {
+        "state": "queued",
+        "ticketPatch": {
+          "blockedBy": [
+            {
+              "kind": "hostResources",
+              "detail": "host capacity is occupied"
+            }
+          ]
+        }
+      },
+      "blockers": [
+        {
+          "kind": "hostResources",
+          "detail": "host capacity is occupied"
+        }
+      ],
+      "expected": [
+        {
+          "kind": "hostResources",
+          "detail": "host capacity is occupied"
+        }
+      ],
+      "changed": false
+    },
+    {
+      "name": "replace hold",
+      "employee": {
+        "state": "queued",
+        "ticketPatch": {
+          "blockedBy": [
+            {
+              "kind": "hostResources",
+              "detail": "host capacity is occupied"
+            }
+          ]
+        }
+      },
+      "blockers": [
+        {
+          "kind": "modelLimit",
+          "used": 2,
+          "limit": 2
+        },
+        {
+          "kind": "hostResources",
+          "detail": "host capacity is occupied"
+        }
+      ],
+      "expected": [
+        {
+          "kind": "modelLimit",
+          "used": 2,
+          "limit": 2
+        },
+        {
+          "kind": "hostResources",
+          "detail": "host capacity is occupied"
+        }
+      ],
+      "changed": true
+    },
+    {
+      "name": "clear hold",
+      "employee": {
+        "state": "queued",
+        "ticketPatch": {
+          "blockedBy": [
+            {
+              "kind": "hostResources",
+              "detail": "host capacity is occupied"
+            }
+          ]
+        }
+      },
+      "blockers": [],
+      "expected": [],
+      "changed": true
+    },
+    {
+      "name": "empty remains empty",
+      "employee": {
+        "state": "queued",
+        "ticketPatch": {
+          "blockedBy": []
+        }
+      },
+      "blockers": [],
+      "expected": [],
+      "changed": false
+    },
+    {
+      "name": "plan rejection",
+      "employee": {
+        "state": "queued",
+        "ticketPatch": {}
+      },
+      "blockers": [
+        {
+          "kind": "plan",
+          "error": {
+            "kind": "bindingChanged",
+            "detail": "reassign"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "kind": "plan",
+          "error": {
+            "kind": "bindingChanged",
+            "detail": "reassign"
+          }
+        }
+      ],
+      "changed": true
+    },
+    {
+      "name": "working ignores hold",
+      "employee": {
+        "state": "working",
+        "ticketPatch": {}
+      },
+      "blockers": [
+        {
+          "kind": "hostResources",
+          "detail": "host capacity is occupied"
+        }
+      ],
+      "expected": [],
+      "changed": false
+    },
+    {
+      "name": "working parked update",
+      "employee": {
+        "state": "working",
+        "ticketPatch": {
+          "pendingResources": {}
+        }
+      },
+      "blockers": [
+        {
+          "kind": "hostResources",
+          "detail": "host capacity is occupied"
+        }
+      ],
+      "expected": [
+        {
+          "kind": "hostResources",
+          "detail": "host capacity is occupied"
+        }
+      ],
+      "changed": true
+    },
+    {
+      "name": "expired parked update",
+      "employee": {
+        "state": "expired",
+        "ticketPatch": {
+          "pendingResources": {}
+        }
+      },
+      "blockers": [
+        {
+          "kind": "hostResources",
+          "detail": "host capacity is occupied"
+        }
+      ],
+      "expected": [
+        {
+          "kind": "hostResources",
+          "detail": "host capacity is occupied"
+        }
+      ],
+      "changed": true
+    },
+    {
+      "name": "legacy expired ignores hold",
+      "employee": {
+        "state": "queued",
+        "expired": true,
+        "ticketPatch": {}
+      },
+      "blockers": [
+        {
+          "kind": "hostResources",
+          "detail": "host capacity is occupied"
+        }
+      ],
+      "expected": [],
+      "changed": false
+    },
+    {
+      "name": "missing employee",
+      "employee": null,
+      "blockers": [
+        {
+          "kind": "hostResources",
+          "detail": "host capacity is occupied"
+        }
+      ],
+      "expected": null,
+      "changed": false
+    },
+    {
+      "name": "no ticket",
+      "employee": {
+        "state": "queued",
+        "ticket": null
+      },
+      "blockers": [
+        {
+          "kind": "hostResources",
+          "detail": "host capacity is occupied"
+        }
+      ],
+      "expected": null,
+      "changed": false
+    }
+  ]
+}

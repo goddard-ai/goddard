@@ -11,6 +11,16 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
 
+type steerResumeOwner struct {
+	stopFixture
+	resumes int
+}
+
+func (o *steerResumeOwner) ResumeAgentQueueAfterUserSteer() error {
+	o.resumes++
+	return nil
+}
+
 func TestUnsupportedSteerRetainsSubmissionAndReportsRejection(t *testing.T) {
 	ctx := context.Background()
 	db := seedHydrationDB(t, t.TempDir(), true, false, false, false)
@@ -31,7 +41,8 @@ func TestUnsupportedSteerRetainsSubmissionAndReportsRejection(t *testing.T) {
 	const runtime = "00000000-0000-4000-8000-000000000050"
 	const id = "00000000-0000-4000-8000-000000000051"
 	b := &StableRuntimeBackend{Hub: hub, Sessions: live, Now: func() uint64 { return 99 }, NewID: func() (string, error) { return id, nil }}
-	if err := b.Bind(fixtureID, runtime, &stopFixture{task: fixtureID}); err != nil {
+	owner := &steerResumeOwner{stopFixture: stopFixture{task: fixtureID}}
+	if err := b.Bind(fixtureID, runtime, owner); err != nil {
 		t.Fatal(err)
 	}
 	call := func(command string) error {
@@ -58,6 +69,9 @@ func TestUnsupportedSteerRetainsSubmissionAndReportsRejection(t *testing.T) {
 	if err := call(`{"type":"steer","prompt":"keep going"}`); err != nil {
 		t.Fatal(err)
 	}
+	if owner.resumes != 1 {
+		t.Fatal("validated user steer did not release the agent queue hold")
+	}
 	expect("taskStateChanged")
 	event := expect("event")
 	if event.Event.Kind != "steerRejected" {
@@ -81,6 +95,9 @@ func TestUnsupportedSteerRetainsSubmissionAndReportsRejection(t *testing.T) {
 	// Reusing an identity with different content is rejected without events.
 	if err := call(`{"type":"steer","prompt":"different","queuedMessage":{"id":"` + id + `","content":"different","created_at":99}}`); err == nil {
 		t.Fatal("accepted conflicting steer identity")
+	}
+	if owner.resumes != 1 {
+		t.Fatal("invalid steer released the agent queue hold")
 	}
 	select {
 	case msg := <-sub.Messages:

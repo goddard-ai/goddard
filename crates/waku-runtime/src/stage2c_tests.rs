@@ -222,6 +222,130 @@ fn ingress_dedups_identity_and_rejects_payload_mismatch() {
 }
 
 #[test]
+fn ingress_identity_cannot_cross_session_or_grant() {
+    let root = TestRoot::new();
+    let mut rig = open(&root);
+    let control = rig.control();
+    let first_session = rig.admit(&control);
+    let second_session = rig.admit(&control);
+    let first = rig.grant_for(&control, first_session, 60_000);
+    let another_grant = rig.grant_for(&control, first_session, 60_000);
+    let second = rig.grant_for(&control, second_session, 60_000);
+    let request = rig.request(2_000_000);
+    let accepted = rig.host.ingress_submit(&first, request.clone()).unwrap();
+
+    assert_eq!(
+        rig.host.ingress_submit(&another_grant, request.clone()),
+        Err(HostError::PayloadMismatch)
+    );
+    assert_eq!(
+        rig.host.ingress_submit(&second, request.clone()),
+        Err(HostError::PayloadMismatch)
+    );
+    assert_eq!(
+        rig.host.ingress_query(&first, request.request_id),
+        Ok(accepted)
+    );
+    assert_eq!(
+        rig.host.ingress_query(&second, request.request_id),
+        Err(HostError::Unauthorized)
+    );
+    let forwarded = rig
+        .host
+        .ingress_drain(&rig.creds().0, control.epoch)
+        .unwrap();
+    assert_eq!(forwarded.len(), 1);
+    assert_eq!(forwarded[0].session, rig.sref(first_session));
+    let result = rig
+        .host
+        .ingress_resolve(
+            &rig.creds().0,
+            control.epoch,
+            request.request_id,
+            ForwardedOutcome::Completed {
+                result: json!({"ok": true}),
+            },
+        )
+        .unwrap();
+    assert_eq!(result.session, rig.sref(first_session));
+}
+
+#[test]
+fn legacy_duplicate_ingress_ids_recover_as_uncertain() {
+    let root = TestRoot::new();
+    let (first, second, request_id, duplicate) = {
+        let mut rig = open(&root);
+        let control = rig.control();
+        let first_session = rig.admit(&control);
+        let second_session = rig.admit(&control);
+        let first = rig.grant_for(&control, first_session, 60_000);
+        let second = rig.grant_for(&control, second_session, 60_000);
+        let request = rig.request(2_000_000);
+        let mut duplicate = rig.host.ingress_submit(&first, request.clone()).unwrap();
+        duplicate.session = rig.sref(second_session);
+        duplicate.grant_id = second.grant_id;
+        (first, second, request.request_id, duplicate)
+    };
+    // Simulate a journal written by the older host, which admitted both
+    // owners and recorded an outcome without a session binding.
+    let (mut journal, _) =
+        crate::journal::Journal::open(&root.path().join("journal.log"), None).unwrap();
+    journal
+        .append(
+            1_000_000,
+            crate::journal::JournalRecord::IngressOpened {
+                record: Box::new(duplicate),
+            },
+        )
+        .unwrap();
+    journal
+        .append(
+            1_000_000,
+            crate::journal::JournalRecord::IngressOutcome {
+                request_id,
+                disposition: IngressDisposition::Completed {
+                    result: json!({"private": true}),
+                },
+            },
+        )
+        .unwrap();
+    drop(journal);
+
+    let mut rig = open(&root);
+    let control = rig.control();
+    for grant in [&first, &second] {
+        let record = rig.host.ingress_query(grant, request_id).unwrap();
+        assert!(matches!(
+            record.disposition,
+            IngressDisposition::Uncertain { .. }
+        ));
+        assert!(matches!(
+            rig.host.service_ingress_inspect(
+                &rig.creds().0,
+                control.epoch,
+                SessionRef {
+                    session_id: grant.session_id,
+                    generation: grant.generation
+                },
+                request_id
+            ),
+            Err(HostError::Malformed(_))
+        ));
+    }
+    assert!(matches!(
+        rig.host.ingress_resolve(
+            &rig.creds().0,
+            control.epoch,
+            request_id,
+            ForwardedOutcome::Completed {
+                result: json!({"ok": true})
+            }
+        ),
+        Err(HostError::Malformed(_))
+    ));
+}
+
+#[test]
 fn ingress_forward_resolve_and_single_terminal_truth() {
     let root = TestRoot::new();
     let mut rig = open(&root);
@@ -274,6 +398,63 @@ fn ingress_forward_resolve_and_single_terminal_truth() {
         )
         .unwrap();
     assert_eq!(still.disposition, resolved.disposition);
+}
+
+#[test]
+fn service_inspection_is_scoped_and_does_not_redeliver_uncertain_work() {
+    let root = TestRoot::new();
+    let mut rig = open(&root);
+    let control = rig.control();
+    let session = rig.admit(&control);
+    let target = rig.sref(session);
+    let grant = rig.grant_for(&control, session, 10_000_000);
+    let request = rig.request(1_500_000);
+    rig.host.ingress_submit(&grant, request.clone()).unwrap();
+    rig.host
+        .ingress_drain(&rig.creds().0, control.epoch)
+        .unwrap();
+    rig.clock.set(1_600_000);
+    let (inspected, expiry, authorized) = rig
+        .host
+        .service_ingress_inspect(&rig.creds().0, control.epoch, target, request.request_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(inspected.grant_id, grant.grant_id);
+    assert_eq!(expiry, Some(grant.expires_at_ms));
+    assert!(authorized);
+    assert_eq!(inspected.subject, request.subject);
+    assert!(matches!(
+        inspected.disposition,
+        IngressDisposition::Uncertain { .. }
+    ));
+    rig.clock.set(grant.expires_at_ms);
+    let (_, expiry, authorized) = rig
+        .host
+        .service_ingress_inspect(&rig.creds().0, control.epoch, target, request.request_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(expiry, None);
+    assert!(!authorized);
+    assert!(
+        rig.host
+            .ingress_drain(&rig.creds().0, control.epoch)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        rig.host
+            .service_ingress_inspect("wrong", control.epoch, target, request.request_id),
+        Err(HostError::Unauthorized)
+    );
+    assert!(matches!(
+        rig.host.service_ingress_inspect(
+            &rig.creds().0,
+            control.epoch + 1,
+            target,
+            request.request_id
+        ),
+        Err(HostError::StaleEpoch { .. })
+    ));
 }
 
 #[test]

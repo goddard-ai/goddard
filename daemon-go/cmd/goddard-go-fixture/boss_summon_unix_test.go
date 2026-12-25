@@ -1,0 +1,185 @@
+//go:build darwin || linux
+
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
+	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
+	"github.com/goddard-ai/goddard/daemon-go/internal/resourcebroker"
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+)
+
+func TestFixtureBossSummonEnqueuesAndDeduplicatesActor(t *testing.T) {
+	ctx := context.Background()
+	root, _ := prepareFixture(t)
+	project := filepath.Join(root, "project")
+	if err := os.Mkdir(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_synchronous=FULL")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec(`UPDATE projects SET path=? WHERE id=?`, project, fixtureProject); err != nil {
+		t.Fatal(err)
+	}
+	const persona = "20000000-0000-4000-8000-000000000001"
+	const supervisor = "20000000-0000-4000-8000-000000000002"
+	const outcome = "20000000-0000-4000-8000-000000000003"
+	const requestID = "20000000-0000-4000-8000-000000000004"
+	raw := json.RawMessage(`{"revision":1,"identity":{"id":"` + supervisor + `","name":"Boss"},"sessionId":"` + supervisor + `","employeePersonaId":"` + persona + `","personas":[{"id":"` + persona + `","defaultPurpose":"building","permissions":{}}],"outcomes":[{"id":"` + outcome + `","state":"open"}],"employees":[]}`)
+	if _, err = boss.SaveSnapshot(ctx, db, nil, raw); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := storage.OpenDataDirectoryOwner(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	gate, err := boss.NewPromptAuthorityGate(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wakes := 0
+	runtime := &backend.StableRuntimeBackend{Sessions: live}
+	wake := func() { wakes++ }
+	service := fixtureBossSummon(db, root, runtime, gate, wake)
+	path, _ := json.Marshal(project)
+	command := `{"type":"boss","operation":{"type":"summon","jobTitle":"Work","prompt":"Proceed","project":` + string(path) + `,"workGoal":"actor","provider":"codex","model":"fixture","outcomeId":"` + outcome + `","requestId":"` + requestID + `"}}`
+	req := transport.Request{Command: json.RawMessage(command)}
+	initial, err := service.Handle(ctx, req, "")
+	if err != nil || wakes != 1 || !strings.Contains(string(initial), `"queuePosition":1`) {
+		t.Fatalf("summon=%s wakes=%d err=%v", initial, wakes, err)
+	}
+	replay, err := service.Handle(ctx, req, "")
+	if err != nil || wakes != 1 || string(replay) != string(initial) {
+		t.Fatalf("summon replay=%s wakes=%d err=%v", replay, wakes, err)
+	}
+	req.Command = json.RawMessage(strings.Replace(command, "Proceed", "Different intent", 1))
+	if _, err = service.Handle(ctx, req, ""); err == nil {
+		t.Fatal("changed summon reused a prior request ID")
+	}
+	newCommand := strings.Replace(command, `"outcomeId":"`+outcome+`"`, `"newOutcome":{"outcome":"New deliverable","successCriteria":"Tests pass"},"finishesOutcome":true`, 1)
+	newCommand = strings.Replace(newCommand, requestID, "20000000-0000-4000-8000-000000000005", 1)
+	req.Command = json.RawMessage(newCommand)
+	created, err := service.Handle(ctx, req, "")
+	if err != nil || wakes != 2 || !strings.Contains(string(created), `"queuePosition":2`) {
+		t.Fatalf("new outcome summon=%s wakes=%d err=%v", created, wakes, err)
+	}
+	state, _, err := boss.ReadSnapshot(ctx, db)
+	if err != nil || !strings.Contains(string(state), `"outcome":"New deliverable"`) || !strings.Contains(string(state), `"finishingAssignment"`) {
+		t.Fatalf("new outcome and finishing assignment unavailable: %s %v", state, err)
+	}
+
+	var response struct {
+		Payload struct {
+			Result backend.BossSummonResult
+		}
+	}
+	if err = json.Unmarshal(created, &response); err != nil || response.Payload.Result.SessionID == "" {
+		t.Fatalf("new summon identity: %v", err)
+	}
+	control := backend.BossControlBackend{Enabled: func(context.Context) bool { return true },
+		StartNow: func(ctx context.Context, caller, task string) (backend.BossSummonResult, error) {
+			return fixtureBossStartNow(ctx, db, runtime, gate, wake, caller, task)
+		},
+	}
+	press := transport.Request{Command: json.RawMessage(`{"type":"boss","operation":{"type":"control","sessionId":"` + response.Payload.Result.SessionID + `","action":{"type":"startNow"}}}`)}
+	result, err := control.Handle(ctx, press, "")
+	if err != nil || !strings.Contains(string(result), `"forceStart":true`) || !strings.Contains(string(result), `"queuePosition":1`) {
+		t.Fatalf("start now result=%s err=%v", result, err)
+	}
+	_, revision, err := boss.ReadSnapshot(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = control.Handle(ctx, press, "employee"); err == nil {
+		t.Fatal("fixture employee could force admission")
+	}
+	if _, err = control.Handle(ctx, press, ""); err != nil {
+		t.Fatal(err)
+	}
+	_, repeatedRevision, err := boss.ReadSnapshot(ctx, db)
+	if err != nil || repeatedRevision != revision {
+		t.Fatalf("repeat changed persisted queue: %d -> %d, err=%v", revision, repeatedRevision, err)
+	}
+
+	broker, err := resourcebroker.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	control.Stop = func(ctx context.Context, _, task string) error {
+		lease, err := gate.TryObserve()
+		if err != nil {
+			return err
+		}
+		defer lease.Close()
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		return lease.StopQueuedEmployee(ctx, conn, broker, task, func(context.Context, *sql.Conn, json.RawMessage, json.RawMessage) error {
+			return nil
+		})
+	}
+	stop := transport.Request{Command: json.RawMessage(strings.Replace(string(press.Command), `"startNow"`, `"stop"`, 1))}
+	// Leave the committed cancellation intent and broker release in place
+	// while simulating interruption of the final roster write.
+	if _, err = db.ExecContext(ctx, `CREATE TRIGGER interrupt_stop BEFORE UPDATE ON boss_records
+		WHEN NEW.collection='employees' AND NEW.lifecycle='expired'
+		BEGIN SELECT RAISE(ABORT,'stop interrupted'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = control.Handle(ctx, stop, ""); err == nil || !strings.Contains(err.Error(), "stop interrupted") {
+		t.Fatalf("expected interrupted stop settlement, got %v", err)
+	}
+	pendingSnapshot, _, err := boss.ReadSnapshot(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := boss.CancelledQueuedEmployeeIDs(pendingSnapshot)
+	if err != nil || len(pending) != 1 || pending[0] != response.Payload.Result.SessionID {
+		t.Fatalf("persisted pending cancellation = %v, err=%v", pending, err)
+	}
+	if _, err = control.Handle(ctx, press, ""); err == nil {
+		t.Fatal("force start accepted a cancelled ticket")
+	}
+	if _, err = db.ExecContext(ctx, `DROP TRIGGER interrupt_stop`); err != nil {
+		t.Fatal(err)
+	}
+	stopped, err := control.Handle(ctx, stop, "")
+	if err != nil || !strings.Contains(string(stopped), `"type":"saved"`) {
+		t.Fatalf("stop result=%s err=%v", stopped, err)
+	}
+	snapshot, stopRevision, err := boss.ReadSnapshot(ctx, db)
+	if err != nil || !strings.Contains(string(snapshot), `"cause":"stopped"`) || !strings.Contains(string(snapshot), `"state":"expired"`) {
+		t.Fatalf("missing stopped employee state: %s, err=%v", snapshot, err)
+	}
+	if _, err = control.Handle(ctx, stop, ""); err != nil {
+		t.Fatal(err)
+	}
+	_, afterRetry, err := boss.ReadSnapshot(ctx, db)
+	if err != nil || afterRetry != stopRevision {
+		t.Fatalf("repeat stop changed revision: %d -> %d, err=%v", stopRevision, afterRetry, err)
+	}
+
+	_, sessions := live.CatalogSnapshot()
+	if len(sessions) != 3 {
+		t.Fatalf("task count = %d, want existing task and two summoned employees", len(sessions))
+	}
+}

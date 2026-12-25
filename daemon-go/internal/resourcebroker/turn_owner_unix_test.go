@@ -194,3 +194,49 @@ func TestTurnOwnerRevocationFencesInFlightAcquisition(t *testing.T) {
 		t.Fatal("revoked acquisition retained capacity")
 	}
 }
+
+func TestAnchorGrantedRequiresBoundLiveProcessIdentity(t *testing.T) {
+	const task = "20000000-0000-4000-8000-000000000001"
+	broker, err := New(filepath.Join(t.TempDir(), "broker"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := NewTurnOwner(task, broker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := uint32(os.Getpid())
+	status, err := broker.Operate(task, "", Operation{Action: "acquire", Resources: ResourceSet{NativeBuilds: 1}, Purpose: "identity fence", HolderPID: pid, WaitSeconds: 60})
+	if err != nil || status.RequestID == nil {
+		t.Fatalf("acquire: %+v %v", status, err)
+	}
+	owner.AnchorGranted(status, pid)
+	check := func(anchored bool) {
+		t.Helper()
+		current, err := broker.Operate(task, "", Operation{Action: "lease_status", ID: *status.RequestID})
+		if err != nil || len(current.Reservations) != 1 {
+			t.Fatalf("status: %+v %v", current, err)
+		}
+		got := current.Reservations[0].OwnerPID
+		if anchored && (got == nil || *got != pid) || !anchored && got != nil {
+			t.Fatalf("owner: %v", got)
+		}
+	}
+	check(false)
+	if err = owner.BindAnchor(pid); err != nil {
+		t.Fatal(err)
+	}
+	owner.mu.Lock()
+	owner.anchor.Started++
+	owner.mu.Unlock()
+	owner.AnchorGranted(status, pid)
+	check(false)
+	owner.mu.Lock()
+	owner.anchor.Started--
+	owner.mu.Unlock()
+	owner.AnchorGranted(status, pid)
+	check(true)
+	if err = broker.CancelPrepared(task, *status.RequestID); err != nil {
+		t.Fatal(err)
+	}
+}

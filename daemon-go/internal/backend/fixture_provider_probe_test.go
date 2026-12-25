@@ -19,7 +19,7 @@ func TestFixtureProviderProbeFencesUnsupportedRequests(t *testing.T) {
 	}
 	b := FixtureProviderProbeBackend{Config: providers.FastProbeConfig{CacheDir: root}}
 	request := func(override any, discover, version bool) transport.Request {
-		encoded, err := json.Marshal(map[string]any{"type": "probeProvider", "provider": "codex", "binaryOverride": override, "discoverModels": discover, "probeVersion": version})
+		encoded, err := json.Marshal(map[string]any{"type": "probeProvider", "provider": "copilot", "binaryOverride": override, "discoverModels": discover, "probeVersion": version})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -37,7 +37,11 @@ func TestFixtureProviderProbeFencesUnsupportedRequests(t *testing.T) {
 	if err := json.Unmarshal(response, &result); err != nil || !result.Payload.Probe.Installed || result.Payload.Probe.Path == nil || *result.Payload.Probe.Path != binary {
 		t.Fatalf("probe response %s: %v", response, err)
 	}
-	for _, req := range []transport.Request{request(binary, true, false), request(binary, false, true), request(nil, false, false), request("codex", false, false), {Command: json.RawMessage(`{"type":"probeProvider","provider":"codex","binaryOverride":null,"discoverModels":false}`)}} {
+	unsupported := []transport.Request{{Command: json.RawMessage(`{"type":"probeProvider","provider":"muse","binaryOverride":"/fixture","discoverModels":true,"probeVersion":false}`)}, request(nil, false, false), request("codex", false, false), {Command: json.RawMessage(`{"type":"probeProvider","provider":"codex","binaryOverride":null,"discoverModels":false}`)}}
+	if !providerVersionSupported() {
+		unsupported = append(unsupported, request(binary, false, true))
+	}
+	for _, req := range unsupported {
 		if _, err := b.Handle(context.Background(), req, ""); err == nil {
 			t.Fatalf("unsupported probe accepted: %s", req.Command)
 		}

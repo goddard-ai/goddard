@@ -18,6 +18,23 @@ type SearchEnvironment struct {
 	PathExt                  string
 }
 
+// CurrentSearchEnvironment captures inherited inputs without starting a shell.
+// A shell owner may add a fresher ShellPath before using this snapshot.
+func CurrentSearchEnvironment() SearchEnvironment {
+	env := SearchEnvironment{
+		Home: os.Getenv("HOME"), LocalAppData: os.Getenv("LOCALAPPDATA"),
+		ProgramFiles: os.Getenv("ProgramFiles"), SystemRoot: os.Getenv("SystemRoot"),
+		PathExt: os.Getenv("PATHEXT"),
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		env.Home = home
+	}
+	if path, ok := os.LookupEnv("PATH"); ok {
+		env.InheritedPath = &path
+	}
+	return env
+}
+
 // SearchPaths returns directories in the same priority order as the Rust daemon.
 func (env SearchEnvironment) SearchPaths() []string {
 	var paths []string
@@ -62,6 +79,32 @@ func (env SearchEnvironment) SearchPaths() []string {
 		}
 	}
 	return result
+}
+
+// ChildSearchPath mirrors Rust's provider launch path: searched directories
+// retain priority, with the executable's own directory appended as a fallback.
+// A directory containing the path separator cannot be joined losslessly.
+func (env SearchEnvironment) ChildSearchPath(program string) (string, bool) {
+	paths := env.SearchPaths()
+	parent := filepath.Dir(program)
+	if parent != "." || strings.ContainsRune(program, filepath.Separator) {
+		found := false
+		for _, path := range paths {
+			if path == parent {
+				found = true
+				break
+			}
+		}
+		if !found {
+			paths = append(paths, parent)
+		}
+	}
+	for _, path := range paths {
+		if strings.ContainsRune(path, os.PathListSeparator) {
+			return "", false
+		}
+	}
+	return strings.Join(paths, string(os.PathListSeparator)), true
 }
 
 // ResolveOverride resolves a trimmed user override. It intentionally checks

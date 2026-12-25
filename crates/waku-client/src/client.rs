@@ -32,6 +32,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// bound only orphans a result that lands anyway.
 const WORKTREE_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_BUFFERED_EVENTS_PER_RUNTIME: usize = 4096;
+const MAX_TRACKED_LOCAL_GAP_STREAMS: usize = 4096;
 
 /// The daemon answers most requests quickly, but anything that snapshots or
 /// rebuilds a worktree — checkpoint captures, worktree creation, a rewind's
@@ -81,6 +82,7 @@ struct ClientInner {
     /// The address this connection was opened against — the one a webhook
     /// URL must point at to reach the same daemon.
     address: String,
+    connection_id: Uuid,
     daemon_version: String,
     daemon_commit: Option<String>,
     /// Whether the daemon can place `goddard-agent` on a session's PATH —
@@ -94,12 +96,13 @@ struct ClientInner {
     landing_receipts_available: bool,
     task_view_generation: std::sync::atomic::AtomicU64,
     pending: Mutex<HashMap<Uuid, Sender<Result<ResponsePayload, RpcError>>>>,
-    sessions: Mutex<HashMap<(Uuid, Uuid), Sender<SequencedEvent>>>,
+    sessions: Mutex<HashMap<(Uuid, Uuid), SessionSubscriber>>,
     /// Friend-session watchers: deliver every event for the session
     /// regardless of the sharer's runtime id — runtimes rotate on the
     /// friend's side and a watcher follows them all.
     session_watchers: Mutex<HashMap<Uuid, Vec<Sender<SequencedEvent>>>>,
-    pending_events: Mutex<HashMap<(Uuid, Uuid), VecDeque<SequencedEvent>>>,
+    pending_events: Mutex<HashMap<(Uuid, Uuid), VecDeque<DeliveredEvent>>>,
+    replay_gap_subscribers: Mutex<Vec<Sender<u64>>>,
     task_state_subscribers: Mutex<Vec<Sender<u64>>>,
     settings_subscribers: Mutex<Vec<Sender<DaemonSettings>>>,
     friends_subscribers: Mutex<Vec<Sender<waku_protocol::friends::FriendsState>>>,
@@ -116,14 +119,182 @@ struct ClientInner {
     wireframe_subscribers: Mutex<Vec<Sender<(Uuid, String)>>>,
     wireframe_comment_subscribers: Mutex<Vec<Sender<(Uuid, String)>>>,
     boss_browse_subscribers: Mutex<Vec<Sender<(Uuid, Uuid, String, Option<String>)>>>,
-    last_sequences: Mutex<HashMap<(Uuid, Uuid), LastSequence>>,
+    replay_progress: Mutex<ReplayProgress>,
     disconnected: AtomicBool,
+}
+
+/// A socket event and the recovery state observed with it on this connection.
+#[derive(Clone, Debug)]
+pub struct DeliveredEvent {
+    pub event: SequencedEvent,
+    pub connection_id: Uuid,
+    pub gap_generation: Option<u64>,
+}
+
+#[derive(Clone)]
+enum SessionSubscriber {
+    Legacy(Sender<SequencedEvent>),
+    Ordered(Sender<DeliveredEvent>),
+}
+
+impl SessionSubscriber {
+    fn send(&self, delivered: DeliveredEvent) -> Result<(), DeliveredEvent> {
+        match self {
+            Self::Legacy(sender) => {
+                let DeliveredEvent {
+                    event,
+                    connection_id,
+                    gap_generation,
+                } = delivered;
+                sender.send(event).map_err(|error| DeliveredEvent {
+                    event: error.0,
+                    connection_id,
+                    gap_generation,
+                })
+            }
+            Self::Ordered(sender) => sender.send(delivered).map_err(|error| error.0),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
 struct LastSequence {
     epoch: Uuid,
     sequence: u64,
+}
+
+struct AppliedRecoveryBarrier {
+    cursor: waku_protocol::model::RuntimeEventCursor,
+    view_generation: u64,
+    provider_reset_required: bool,
+    provider_reset_cursor: Option<waku_protocol::model::RuntimeEventCursor>,
+    controls_cursor: Option<waku_protocol::model::RuntimeEventCursor>,
+    applied_through: Option<waku_protocol::model::RuntimeEventCursor>,
+}
+
+#[derive(Default)]
+struct ReplayProgress {
+    received: HashMap<(Uuid, Uuid), LastSequence>,
+    applied: HashMap<(Uuid, Uuid), LastSequence>,
+    /// The resume point from before an unresolved gap. Socket receive order
+    /// alone cannot prove the UI applied a recovery snapshot.
+    resume_fence: Option<HashMap<(Uuid, Uuid), LastSequence>>,
+    gap_generation: u64,
+    applied_recovery_barriers: HashMap<(Uuid, Uuid), AppliedRecoveryBarrier>,
+    requested_recovery_views: HashMap<(Uuid, Uuid), (u64, bool)>,
+    // None means losses crossed epochs, so no cursor is safe for this key.
+    local_losses: HashMap<(Uuid, Uuid), Option<LastSequence>>,
+    untracked_local_loss: bool,
+    track_local_gaps: bool,
+}
+
+impl ReplayProgress {
+    fn mark_gap(&mut self) -> u64 {
+        self.applied_recovery_barriers.clear();
+        self.requested_recovery_views.clear();
+        if self.resume_fence.is_none() {
+            self.resume_fence = Some(if self.track_local_gaps {
+                self.applied.clone()
+            } else {
+                self.received.clone()
+            });
+            // The daemon can report a gap because a persisted cursor is
+            // ahead of its current stream. Keep that cursor fenced for a
+            // reconnect, but do not use it to discard a lower-sequence
+            // recovery snapshot on this connection.
+            self.received.clear();
+        }
+        self.gap_generation = self.gap_generation.saturating_add(1);
+        self.gap_generation
+    }
+
+    fn record_local_loss(&mut self, event: &SequencedEvent) -> bool {
+        let key = (event.session_id, event.runtime_id);
+        if !self.local_losses.contains_key(&key)
+            && self.local_losses.len() >= MAX_TRACKED_LOCAL_GAP_STREAMS
+        {
+            let first = !self.untracked_local_loss;
+            self.untracked_local_loss = true;
+            return first;
+        }
+        let floor = LastSequence {
+            epoch: event.epoch,
+            sequence: event.sequence.saturating_sub(1),
+        };
+        match self.local_losses.entry(key) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(Some(floor));
+                true
+            }
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                if let Some(previous) = entry.get_mut() {
+                    if previous.epoch == floor.epoch {
+                        previous.sequence = previous.sequence.min(floor.sequence);
+                    } else {
+                        *entry.get_mut() = None;
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    fn mark_local_gap(&mut self) -> u64 {
+        self.applied_recovery_barriers.clear();
+        self.requested_recovery_views.clear();
+        let fence = self
+            .resume_fence
+            .get_or_insert_with(|| self.applied.clone());
+        if self.untracked_local_loss {
+            fence.clear();
+            self.gap_generation = self.gap_generation.saturating_add(1);
+            return self.gap_generation;
+        }
+        for (key, floor) in &self.local_losses {
+            match (fence.get_mut(key), floor) {
+                (Some(cursor), Some(floor)) if cursor.epoch == floor.epoch => {
+                    cursor.sequence = cursor.sequence.min(floor.sequence);
+                }
+                (Some(_), _) => {
+                    fence.remove(key);
+                }
+                _ => {}
+            }
+        }
+        self.gap_generation = self.gap_generation.saturating_add(1);
+        self.gap_generation
+    }
+
+    fn restrict_fence_to_applied(&mut self) {
+        if let Some(fence) = &mut self.resume_fence {
+            fence.retain(|key, cursor| match self.applied.get(key) {
+                Some(applied) if cursor.epoch == applied.epoch => {
+                    cursor.sequence = cursor.sequence.min(applied.sequence);
+                    true
+                }
+                _ => false,
+            });
+        }
+    }
+
+    fn fence_pending(&mut self, pending: &HashMap<(Uuid, Uuid), VecDeque<DeliveredEvent>>) {
+        let Some(fence) = &mut self.resume_fence else {
+            return;
+        };
+        for (key, events) in pending {
+            let Some(cursor) = fence.get_mut(key) else {
+                continue;
+            };
+            for delivered in events {
+                let event = &delivered.event;
+                if event.epoch != cursor.epoch {
+                    fence.remove(key);
+                    break;
+                }
+                cursor.sequence = cursor.sequence.min(event.sequence.saturating_sub(1));
+            }
+        }
+    }
 }
 
 /// A `TcpStream` whose blocking operations are each clamped to the time
@@ -347,14 +518,67 @@ impl DaemonClient {
         detail: bool,
         payloads: waku_protocol::transcript::TaskViewPayloadInterest,
     ) -> anyhow::Result<()> {
+        self.set_task_view_payloads_with_pending_ask(session_id, runtime_id, detail, payloads, None)
+    }
+
+    /// Also asks the daemon to reconcile the exact question retained locally.
+    pub fn set_task_view_payloads_with_pending_ask(
+        &self,
+        session_id: Uuid,
+        runtime_id: Uuid,
+        detail: bool,
+        payloads: waku_protocol::transcript::TaskViewPayloadInterest,
+        pending_agent_ask: Option<&str>,
+    ) -> anyhow::Result<()> {
+        self.set_task_view_payloads_with_pending_requests(
+            session_id,
+            runtime_id,
+            detail,
+            payloads,
+            pending_agent_ask,
+            None,
+        )
+    }
+
+    /// Reconcile daemon-owned requests retained by this client after reconnecting.
+    pub fn set_task_view_payloads_with_pending_requests(
+        &self,
+        session_id: Uuid,
+        runtime_id: Uuid,
+        detail: bool,
+        payloads: waku_protocol::transcript::TaskViewPayloadInterest,
+        pending_agent_ask: Option<&str>,
+        pending_agent_rename: Option<&str>,
+    ) -> anyhow::Result<()> {
         if !self.task_views_available() {
             return Ok(());
         }
-        let generation = self
-            .inner
-            .task_view_generation
-            .fetch_add(1, Ordering::AcqRel)
-            + 1;
+        let generation = {
+            let mut progress = self.inner.replay_progress.lock();
+            let key = (session_id, runtime_id);
+            let recovery = matches!(payloads, waku_protocol::transcript::TaskViewPayloadInterest::RecoveryWindow | waku_protocol::transcript::TaskViewPayloadInterest::RecoveryWindowWithProviderReset);
+            let require_reset = payloads == waku_protocol::transcript::TaskViewPayloadInterest::RecoveryWindowWithProviderReset;
+            if recovery
+                && !progress.requested_recovery_views.contains_key(&key)
+                && progress.requested_recovery_views.len() >= MAX_TRACKED_LOCAL_GAP_STREAMS
+            {
+                bail!("too many concurrent recovery views");
+            }
+            let generation = self
+                .inner
+                .task_view_generation
+                .fetch_add(1, Ordering::AcqRel)
+                + 1;
+            progress.applied_recovery_barriers.remove(&key);
+            if recovery {
+                progress
+                    .requested_recovery_views
+                    .insert(key, (generation, require_reset));
+            } else {
+                progress.requested_recovery_views.remove(&key);
+            }
+            generation
+        };
         match self.request(
             session_id,
             runtime_id,
@@ -362,6 +586,8 @@ impl DaemonClient {
                 detail,
                 generation,
                 payloads,
+                pending_agent_ask: pending_agent_ask.map(str::to_owned),
+                pending_agent_rename: pending_agent_rename.map(str::to_owned),
             },
         )? {
             ResponsePayload::Ack => Ok(()),
@@ -541,6 +767,7 @@ impl DaemonClient {
             outgoing,
             bulk,
             address: address.to_owned(),
+            connection_id: Uuid::new_v4(),
             daemon_version,
             daemon_commit,
             agent_cli_available,
@@ -553,6 +780,7 @@ impl DaemonClient {
             sessions: Mutex::new(HashMap::new()),
             session_watchers: Mutex::new(HashMap::new()),
             pending_events: Mutex::new(HashMap::new()),
+            replay_gap_subscribers: Mutex::new(Vec::new()),
             task_state_subscribers: Mutex::new(Vec::new()),
             settings_subscribers: Mutex::new(Vec::new()),
             friends_subscribers: Mutex::new(Vec::new()),
@@ -565,7 +793,10 @@ impl DaemonClient {
             wireframe_subscribers: Mutex::new(Vec::new()),
             wireframe_comment_subscribers: Mutex::new(Vec::new()),
             boss_browse_subscribers: Mutex::new(Vec::new()),
-            last_sequences: Mutex::new(last_sequences),
+            replay_progress: Mutex::new(ReplayProgress {
+                received: last_sequences,
+                ..ReplayProgress::default()
+            }),
             disconnected: AtomicBool::new(false),
         });
         // The reader holds a `Weak` so dropping every client handle —
@@ -608,18 +839,242 @@ impl DaemonClient {
 
     pub fn subscribe(&self, session_id: Uuid, runtime_id: Uuid) -> Receiver<SequencedEvent> {
         let (events, receiver) = unbounded();
+        self.install_session_subscriber(session_id, runtime_id, SessionSubscriber::Legacy(events));
+        receiver
+    }
+
+    /// Subscribe with the connection and gap generation captured at receipt.
+    pub fn subscribe_ordered(
+        &self,
+        session_id: Uuid,
+        runtime_id: Uuid,
+    ) -> Receiver<DeliveredEvent> {
+        let (events, receiver) = unbounded();
+        self.install_session_subscriber(session_id, runtime_id, SessionSubscriber::Ordered(events));
+        receiver
+    }
+
+    fn install_session_subscriber(
+        &self,
+        session_id: Uuid,
+        runtime_id: Uuid,
+        subscriber: SessionSubscriber,
+    ) {
         let key = (session_id, runtime_id);
         let mut sessions = self.inner.sessions.lock();
-        sessions.insert(key, events.clone());
+        sessions.insert(key, subscriber.clone());
         // Keep the subscription lock while draining the pre-subscription
         // replay queue. The socket thread takes these locks in the same order,
         // so a new live event cannot overtake older replayed events here.
         if let Some(buffered) = self.inner.pending_events.lock().remove(&key) {
             for event in buffered {
-                let _ = events.send(event);
+                let _ = subscriber.send(event);
             }
         }
-        receiver
+    }
+
+    /// Identifies this connection even when a daemon retains its epoch.
+    pub fn connection_id(&self) -> Uuid {
+        self.inner.connection_id
+    }
+
+    /// Validate the connection, generation and received stream position of a
+    /// recovery barrier. This does not acknowledge or apply the snapshot.
+    pub fn recovery_stamp_is_current(
+        &self,
+        session_id: Uuid,
+        stamp: waku_protocol::model::RecoveryWindowStamp,
+    ) -> bool {
+        if self.inner.disconnected.load(Ordering::Acquire)
+            || stamp.connection_id != self.inner.connection_id
+        {
+            return false;
+        }
+        let progress = self.inner.replay_progress.lock();
+        progress.resume_fence.is_some()
+            && progress.gap_generation == stamp.gap_generation
+            && progress
+                .received
+                .get(&(session_id, stamp.cursor.runtime_id))
+                .is_some_and(|received| {
+                    received.epoch == stamp.cursor.epoch
+                        && received.sequence >= stamp.cursor.sequence
+                })
+    }
+
+    /// Apply a bounded local window mutation while the connection's gap and
+    /// view barrier are stable. The callback must not call this client, block,
+    /// or perform I/O. A rejected callback does not record an applied window.
+    pub fn apply_recovery_window(
+        &self,
+        session_id: Uuid,
+        stamp: waku_protocol::model::RecoveryWindowStamp,
+        view_generation: u64,
+        apply: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        let mut progress = self.inner.replay_progress.lock();
+        let key = (session_id, stamp.cursor.runtime_id);
+        if self.inner.disconnected.load(Ordering::Acquire)
+            || stamp.connection_id != self.inner.connection_id
+            || progress.resume_fence.is_none()
+            || progress.gap_generation != stamp.gap_generation
+            || !progress
+                .requested_recovery_views
+                .get(&key)
+                .is_some_and(|(generation, _)| *generation == view_generation)
+            || progress.applied_recovery_barriers.contains_key(&key)
+            || !progress.received.get(&key).is_some_and(|received| {
+                received.epoch == stamp.cursor.epoch && received.sequence >= stamp.cursor.sequence
+            })
+            || !apply()
+        {
+            return false;
+        }
+        let provider_reset_required = progress.requested_recovery_views[&key].1;
+        progress.applied_recovery_barriers.insert(
+            key,
+            AppliedRecoveryBarrier {
+                cursor: stamp.cursor,
+                view_generation,
+                provider_reset_required,
+                provider_reset_cursor: None,
+                controls_cursor: None,
+                applied_through: None,
+            },
+        );
+        true
+    }
+
+    /// Apply a provider reset only after its matching window. The callback
+    /// must be a bounded local mutation and must not call this client.
+    pub fn apply_recovery_provider_reset(
+        &self,
+        session_id: Uuid,
+        stamp: waku_protocol::model::RecoveryWindowStamp,
+        view_generation: u64,
+        apply: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        let mut progress = self.inner.replay_progress.lock();
+        let key = (session_id, stamp.cursor.runtime_id);
+        if self.inner.disconnected.load(Ordering::Acquire)
+            || stamp.connection_id != self.inner.connection_id
+            || progress.resume_fence.is_none()
+            || progress.gap_generation != stamp.gap_generation
+            || progress.requested_recovery_views.get(&key) != Some(&(view_generation, true))
+            || !progress.received.get(&key).is_some_and(|received| {
+                received.epoch == stamp.cursor.epoch && received.sequence >= stamp.cursor.sequence
+            })
+        {
+            return false;
+        }
+        let Some(barrier) = progress.applied_recovery_barriers.get_mut(&key) else {
+            return false;
+        };
+        if barrier.view_generation != view_generation
+            || !barrier.provider_reset_required
+            || barrier.provider_reset_cursor.is_some()
+            || barrier.controls_cursor.is_some()
+            || barrier.cursor.epoch != stamp.cursor.epoch
+            || barrier.cursor.sequence >= stamp.cursor.sequence
+            || !apply()
+        {
+            return false;
+        }
+        barrier.provider_reset_cursor = Some(stamp.cursor);
+        true
+    }
+
+    /// Record a marker only after the corresponding window and its restored
+    /// controls have passed through the UI event queue.
+    pub fn note_recovery_controls_applied(
+        &self,
+        session_id: Uuid,
+        stamp: waku_protocol::model::RecoveryWindowStamp,
+        view_generation: u64,
+    ) -> bool {
+        if stamp.connection_id != self.inner.connection_id {
+            return false;
+        }
+        let mut progress = self.inner.replay_progress.lock();
+        let key = (session_id, stamp.cursor.runtime_id);
+        if self.inner.disconnected.load(Ordering::Acquire)
+            || progress.resume_fence.is_none()
+            || progress.gap_generation != stamp.gap_generation
+            || !progress.received.get(&key).is_some_and(|received| {
+                received.epoch == stamp.cursor.epoch && received.sequence >= stamp.cursor.sequence
+            })
+        {
+            return false;
+        }
+        let Some(barrier) = progress.applied_recovery_barriers.get_mut(&key) else {
+            return false;
+        };
+        if barrier.view_generation != view_generation
+            || barrier.cursor.epoch != stamp.cursor.epoch
+            || barrier.cursor.sequence >= stamp.cursor.sequence
+            || (barrier.provider_reset_required
+                && !barrier.provider_reset_cursor.is_some_and(|reset| {
+                    reset.epoch == stamp.cursor.epoch && reset.sequence < stamp.cursor.sequence
+                }))
+        {
+            return false;
+        }
+        barrier.controls_cursor = Some(stamp.cursor);
+        barrier.applied_through = Some(stamp.cursor);
+        true
+    }
+
+    /// Complete recovery only after the caller has identified every resident
+    /// runtime and applied its window and control marker for this generation.
+    /// Cursors for unlisted streams are omitted from future resumes.
+    pub fn complete_replay_gap_after_all_views(
+        &self,
+        generation: u64,
+        required: &[(Uuid, Uuid)],
+    ) -> bool {
+        if required.is_empty() || generation == u64::MAX {
+            return false;
+        }
+        let mut progress = self.inner.replay_progress.lock();
+        if self.inner.disconnected.load(Ordering::Acquire)
+            || !progress.track_local_gaps
+            || progress.resume_fence.is_none()
+            || progress.gap_generation != generation
+        {
+            return false;
+        }
+        let mut applied = HashMap::with_capacity(required.len());
+        for &key in required {
+            let Some(barrier) = progress.applied_recovery_barriers.get(&key) else {
+                return false;
+            };
+            let Some(cursor) = barrier.applied_through else {
+                return false;
+            };
+            if barrier.controls_cursor.is_none()
+                || !progress.received.get(&key).is_some_and(|received| {
+                    received.epoch == cursor.epoch && received.sequence >= cursor.sequence
+                })
+                || applied
+                    .insert(
+                        key,
+                        LastSequence {
+                            epoch: cursor.epoch,
+                            sequence: cursor.sequence,
+                        },
+                    )
+                    .is_some()
+            {
+                return false;
+            }
+        }
+        progress.applied = applied;
+        progress.resume_fence = None;
+        progress.applied_recovery_barriers.clear();
+        progress.requested_recovery_views.clear();
+        progress.local_losses.clear();
+        progress.untracked_local_loss = false;
+        true
     }
 
     /// Every event for `session_id` under any runtime — the watch side of
@@ -713,12 +1168,112 @@ impl DaemonClient {
 
     pub fn unsubscribe(&self, session_id: Uuid, runtime_id: Uuid) {
         self.inner.sessions.lock().remove(&(session_id, runtime_id));
+        let mut progress = self.inner.replay_progress.lock();
+        let key = (session_id, runtime_id);
+        progress.requested_recovery_views.remove(&key);
+        progress.applied_recovery_barriers.remove(&key);
     }
 
     pub fn subscribe_task_state(&self) -> Receiver<u64> {
         let (events, receiver) = unbounded();
         self.inner.task_state_subscribers.lock().push(events);
         receiver
+    }
+
+    /// Observe replay gaps, including one received before this subscription.
+    /// The connection-local generation changes when another gap arrives
+    /// during recovery. A gap remains unresolved until ordered task-view
+    /// recovery is applied. Subscribing also opts into local buffer-gap
+    /// tracking; callers must reconcile gaps before relying on its cursors.
+    pub fn subscribe_replay_gaps(&self) -> Receiver<u64> {
+        let (events, receiver) = unbounded();
+        // Match the socket reader's pending -> subscribers -> progress lock
+        // order, and include undelivered events from every runtime.
+        let pending = self.inner.pending_events.lock();
+        let mut subscribers = self.inner.replay_gap_subscribers.lock();
+        let mut progress = self.inner.replay_progress.lock();
+        if !progress.track_local_gaps {
+            progress.track_local_gaps = true;
+            if !progress.local_losses.is_empty() || progress.untracked_local_loss {
+                progress.mark_local_gap();
+            }
+            progress.restrict_fence_to_applied();
+        }
+        progress.fence_pending(&pending);
+        if progress.resume_fence.is_some() {
+            let _ = events.send(progress.gap_generation);
+        }
+        drop(progress);
+        subscribers.push(events);
+        receiver
+    }
+
+    /// Whether this connection has reported a gap that has not been
+    /// reconciled by the application.
+    pub fn has_unresolved_replay_gap(&self) -> bool {
+        self.inner.replay_progress.lock().resume_fence.is_some()
+    }
+
+    /// A saved pre-connection cursor must never filter this connection again
+    /// after a gap, even once recovery has completed.
+    pub fn has_seen_replay_gap(&self) -> bool {
+        self.inner.replay_progress.lock().gap_generation != 0
+    }
+
+    /// Read the latest generation after a gap notification. Local overflow
+    /// notifications are coalesced, but every loss advances this value.
+    pub fn replay_gap_generation(&self) -> Option<u64> {
+        let progress = self.inner.replay_progress.lock();
+        progress
+            .resume_fence
+            .as_ref()
+            .map(|_| progress.gap_generation)
+    }
+
+    /// Record a cursor only after its event has been applied to the session.
+    /// During unresolved recovery the caller must retain its prior cursor.
+    pub fn note_event_applied(
+        &self,
+        session_id: Uuid,
+        cursor: waku_protocol::model::RuntimeEventCursor,
+    ) -> bool {
+        let mut progress = self.inner.replay_progress.lock();
+        if progress.resume_fence.is_some() {
+            let key = (session_id, cursor.runtime_id);
+            let received = progress.received.get(&key).is_some_and(|received| {
+                received.epoch == cursor.epoch && received.sequence >= cursor.sequence
+            });
+            if received
+                && let Some(barrier) = progress.applied_recovery_barriers.get_mut(&key)
+                && let Some(previous) = barrier.applied_through
+                && previous.epoch == cursor.epoch
+                && cursor.sequence > previous.sequence
+            {
+                barrier.applied_through = Some(cursor);
+            }
+            return false;
+        }
+        let key = (session_id, cursor.runtime_id);
+        let received = progress.received.get(&key);
+        let valid = received.is_some_and(|received| {
+            received.epoch == cursor.epoch && received.sequence >= cursor.sequence
+        });
+        if valid {
+            let previous = progress.applied.get(&key);
+            if previous.is_some_and(|previous| {
+                previous.epoch == cursor.epoch && previous.sequence > cursor.sequence
+            }) {
+                return !progress.track_local_gaps;
+            }
+            progress.applied.insert(
+                key,
+                LastSequence {
+                    epoch: cursor.epoch,
+                    sequence: cursor.sequence,
+                },
+            );
+        }
+        valid || !progress.track_local_gaps
     }
 
     /// Every `settingsChanged` the daemon broadcasts — a client edit or an
@@ -932,9 +1487,15 @@ impl DaemonClient {
     }
 
     pub fn last_sequences(&self) -> Vec<ReplayCursor> {
-        self.inner
-            .last_sequences
-            .lock()
+        let progress = self.inner.replay_progress.lock();
+        progress
+            .resume_fence
+            .as_ref()
+            .unwrap_or(if progress.track_local_gaps {
+                &progress.applied
+            } else {
+                &progress.received
+            })
             .iter()
             .map(|(&(session_id, runtime_id), cursor)| ReplayCursor {
                 session_id,
@@ -1101,9 +1662,10 @@ fn run_client(
                         }
                     }
                     ServerMessage::Event(event) => {
-                        let should_deliver = {
-                            let mut sequences = inner.last_sequences.lock();
-                            let previous = sequences
+                        let delivery_generation = {
+                            let mut progress = inner.replay_progress.lock();
+                            let previous = progress
+                                .received
                                 .entry((event.session_id, event.runtime_id))
                                 .or_insert(LastSequence {
                                     epoch: event.epoch,
@@ -1111,32 +1673,80 @@ fn run_client(
                                 });
                             if previous.epoch == event.epoch && event.sequence <= previous.sequence
                             {
-                                false
+                                None
                             } else {
                                 previous.epoch = event.epoch;
                                 previous.sequence = event.sequence;
-                                true
+                                Some(
+                                    progress
+                                        .resume_fence
+                                        .as_ref()
+                                        .map(|_| progress.gap_generation),
+                                )
                             }
                         };
-                        if should_deliver {
+                        if let Some(gap_generation) = delivery_generation {
                             if let Some(watchers) =
                                 inner.session_watchers.lock().get_mut(&event.session_id)
                             {
                                 watchers.retain(|watcher| watcher.send(event.clone()).is_ok());
                             }
                             let key = (event.session_id, event.runtime_id);
-                            let sessions = inner.sessions.lock();
-                            if let Some(events) = sessions.get(&key) {
-                                let _ = events.send(event);
+                            let delivered = DeliveredEvent {
+                                event,
+                                connection_id: inner.connection_id,
+                                gap_generation,
+                            };
+                            let mut sessions = inner.sessions.lock();
+                            let buffered_event = if let Some(events) = sessions.get(&key) {
+                                match events.send(delivered) {
+                                    Ok(()) => None,
+                                    Err(error) => {
+                                        sessions.remove(&key);
+                                        Some(error)
+                                    }
+                                }
                             } else {
+                                Some(delivered)
+                            };
+                            if let Some(event) = buffered_event {
                                 let mut pending = inner.pending_events.lock();
-                                let buffered = pending.entry(key).or_default();
-                                buffered.push_back(event);
-                                while buffered.len() > MAX_BUFFERED_EVENTS_PER_RUNTIME {
-                                    buffered.pop_front();
+                                let lost = {
+                                    let buffered = pending.entry(key).or_default();
+                                    buffered.push_back(event);
+                                    if buffered.len() > MAX_BUFFERED_EVENTS_PER_RUNTIME {
+                                        buffered.pop_front()
+                                    } else {
+                                        None
+                                    }
+                                };
+                                if let Some(lost) = lost {
+                                    let mut subscribers = inner.replay_gap_subscribers.lock();
+                                    let mut progress = inner.replay_progress.lock();
+                                    let first_for_stream = progress.record_local_loss(&lost.event);
+                                    if progress.track_local_gaps {
+                                        let already_fenced = progress.resume_fence.is_some();
+                                        let generation = progress.mark_local_gap();
+                                        if !already_fenced {
+                                            progress.fence_pending(&pending);
+                                        }
+                                        if first_for_stream {
+                                            subscribers.retain(|subscriber| {
+                                                subscriber.send(generation).is_ok()
+                                            });
+                                        }
+                                    }
                                 }
                             }
                         }
+                    }
+                    ServerMessage::ReplayGap => {
+                        let pending = inner.pending_events.lock();
+                        let mut subscribers = inner.replay_gap_subscribers.lock();
+                        let mut progress = inner.replay_progress.lock();
+                        let generation = progress.mark_gap();
+                        progress.fence_pending(&pending);
+                        subscribers.retain(|subscriber| subscriber.send(generation).is_ok());
                     }
                     ServerMessage::TaskStateChanged { revision } => {
                         inner
@@ -1272,7 +1882,12 @@ fn close_socket(socket: &mut DaemonSocket, deadline: Instant) {
 }
 
 fn fail_connection(inner: &ClientInner) {
-    inner.disconnected.store(true, Ordering::Release);
+    {
+        // Recovery window application holds this lock while changing the UI
+        // projection. Order disconnect against that mutation as well as gaps.
+        let _progress = inner.replay_progress.lock();
+        inner.disconnected.store(true, Ordering::Release);
+    }
     let pending = std::mem::take(&mut *inner.pending.lock());
     for (_, response) in pending {
         let _ = response.send(Err(RpcError {
@@ -1289,6 +1904,7 @@ fn fail_connection(inner: &ClientInner) {
     drop(std::mem::take(&mut *inner.sessions.lock()));
     drop(std::mem::take(&mut *inner.session_watchers.lock()));
     inner.task_state_subscribers.lock().clear();
+    inner.replay_gap_subscribers.lock().clear();
     inner.settings_subscribers.lock().clear();
     inner.friends_subscribers.lock().clear();
     inner.pairing_subscribers.lock().clear();
@@ -1369,6 +1985,7 @@ mod tests {
                 outgoing,
                 bulk,
                 address: "fixture".into(),
+                connection_id: Uuid::new_v4(),
                 daemon_version: "fixture".into(),
                 daemon_commit: None,
                 agent_cli_available: false,
@@ -1381,6 +1998,7 @@ mod tests {
                 sessions: Mutex::new(HashMap::new()),
                 session_watchers: Mutex::new(HashMap::new()),
                 pending_events: Mutex::new(HashMap::new()),
+                replay_gap_subscribers: Mutex::new(Vec::new()),
                 task_state_subscribers: Mutex::new(Vec::new()),
                 settings_subscribers: Mutex::new(Vec::new()),
                 friends_subscribers: Mutex::new(Vec::new()),
@@ -1393,7 +2011,7 @@ mod tests {
                 wireframe_subscribers: Mutex::new(Vec::new()),
                 wireframe_comment_subscribers: Mutex::new(Vec::new()),
                 boss_browse_subscribers: Mutex::new(Vec::new()),
-                last_sequences: Mutex::new(HashMap::new()),
+                replay_progress: Mutex::new(ReplayProgress::default()),
                 disconnected: AtomicBool::new(false),
             }),
         };
@@ -1569,6 +2187,953 @@ mod tests {
             let _ = frames.send(seen);
         });
         (address, frames_rx)
+    }
+
+    #[test]
+    fn replay_gap_keeps_reconnect_cursor_before_unreconciled_events() {
+        for prior in [Some(5), None, Some(100)] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let (session_id, runtime_id, epoch) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            let (release, ready) = bounded(1);
+            let server = std::thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut socket = tungstenite::accept(stream).unwrap();
+                assert!(matches!(socket.read().unwrap(), Message::Text(_)));
+                write_json(
+                    &mut socket,
+                    &ServerMessage::Hello {
+                        protocol_version: PROTOCOL_VERSION,
+                        daemon_version: "test".into(),
+                        daemon_commit: None,
+                        agent_cli_available: false,
+                        task_views_available: true,
+                        transcript_windows_available: true,
+                        landing_queue_available: false,
+                        landing_receipts_available: false,
+                    },
+                )
+                .unwrap();
+                ready.recv_timeout(Duration::from_secs(5)).unwrap();
+                socket
+                    .send(Message::Text(r#"{"type":"replayGap"}"#.into()))
+                    .unwrap();
+                for sequence in [6, 7] {
+                    if sequence == 7 {
+                        socket
+                            .send(Message::Text(r#"{"type":"replayGap"}"#.into()))
+                            .unwrap();
+                        let duplicate = serde_json::json!({"type":"event","sessionId":session_id,"runtimeId":runtime_id,"epoch":epoch,"sequence":6,"event":{"kind":"connected","payload":null}});
+                        socket
+                            .send(Message::Text(duplicate.to_string().into()))
+                            .unwrap();
+                    }
+                    let event = serde_json::json!({"type":"event","sessionId":session_id,"runtimeId":runtime_id,"epoch":epoch,"sequence":sequence,"event":{"kind":"connected","payload":null}});
+                    socket
+                        .send(Message::Text(event.to_string().into()))
+                        .unwrap();
+                }
+                let _ = socket.read();
+            });
+            let client = DaemonClient::connect_before(
+                &address,
+                "token".into(),
+                prior
+                    .into_iter()
+                    .map(|sequence| ReplayCursor {
+                        session_id,
+                        runtime_id,
+                        epoch,
+                        sequence,
+                    })
+                    .collect(),
+                Instant::now() + Duration::from_secs(5),
+            )
+            .unwrap();
+            if let Some(sequence) = prior {
+                assert!(client.note_event_applied(
+                    session_id,
+                    waku_protocol::model::RuntimeEventCursor {
+                        runtime_id,
+                        epoch,
+                        sequence,
+                    }
+                ));
+            }
+            let early_gaps = client.subscribe_replay_gaps();
+            let events = client.subscribe(session_id, runtime_id);
+            release.send(()).unwrap();
+            assert_eq!(
+                events
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .sequence,
+                6
+            );
+            assert_eq!(
+                events
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .sequence,
+                7
+            );
+            assert_eq!(early_gaps.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+            assert_eq!(early_gaps.recv_timeout(Duration::from_secs(5)).unwrap(), 2);
+            let gaps = client.subscribe_replay_gaps();
+            assert_eq!(gaps.recv_timeout(Duration::from_secs(5)).unwrap(), 2);
+            assert!(client.has_unresolved_replay_gap());
+            assert!(!client.note_event_applied(
+                session_id,
+                waku_protocol::model::RuntimeEventCursor {
+                    runtime_id,
+                    epoch,
+                    sequence: 7,
+                }
+            ));
+            let cursors = client.last_sequences();
+            assert_eq!(cursors.len(), usize::from(prior.is_some()));
+            if let Some(sequence) = prior {
+                assert_eq!(
+                    cursors[0].sequence, sequence,
+                    "unreconciled replay must not advance reconnect cursor"
+                );
+            }
+            client.force_disconnect();
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn local_buffer_loss_fences_each_runtime_for_early_and_late_listeners() {
+        for early in [false, true] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let epoch = Uuid::new_v4();
+            let first = (Uuid::new_v4(), Uuid::new_v4());
+            let second = (Uuid::new_v4(), Uuid::new_v4());
+            let buffered = (Uuid::new_v4(), Uuid::new_v4());
+            let (release, ready) = bounded(1);
+            let server = std::thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(15)))
+                    .unwrap();
+                let mut socket = tungstenite::accept(stream).unwrap();
+                assert!(matches!(socket.read().unwrap(), Message::Text(_)));
+                write_json(
+                    &mut socket,
+                    &ServerMessage::Hello {
+                        protocol_version: PROTOCOL_VERSION,
+                        daemon_version: "test".into(),
+                        daemon_commit: None,
+                        agent_cli_available: false,
+                        task_views_available: true,
+                        transcript_windows_available: true,
+                        landing_queue_available: false,
+                        landing_receipts_available: false,
+                    },
+                )
+                .unwrap();
+                ready.recv_timeout(Duration::from_secs(15)).unwrap();
+                for sequence in 1..=5 {
+                    let event = serde_json::json!({"type":"event","sessionId":buffered.0,"runtimeId":buffered.1,"epoch":epoch,"sequence":sequence,"event":{"kind":"connected","payload":null}});
+                    socket
+                        .send(Message::Text(event.to_string().into()))
+                        .unwrap();
+                }
+                for (key, extra) in [(first, 2), (second, 1)] {
+                    for sequence in 1..=(MAX_BUFFERED_EVENTS_PER_RUNTIME + extra) {
+                        let event = serde_json::json!({"type":"event","sessionId":key.0,"runtimeId":key.1,"epoch":epoch,"sequence":sequence,"event":{"kind":"connected","payload":null}});
+                        socket
+                            .send(Message::Text(event.to_string().into()))
+                            .unwrap();
+                    }
+                }
+                socket
+                    .send(Message::Text(
+                        r#"{"type":"taskStateChanged","revision":1}"#.into(),
+                    ))
+                    .unwrap();
+                let _ = socket.read();
+            });
+            let cursors = [first, second, buffered]
+                .into_iter()
+                .map(|key| ReplayCursor {
+                    session_id: key.0,
+                    runtime_id: key.1,
+                    epoch,
+                    sequence: 0,
+                })
+                .collect();
+            let client = DaemonClient::connect_before(
+                &address,
+                "token".into(),
+                cursors,
+                Instant::now() + Duration::from_secs(15),
+            )
+            .unwrap();
+            for key in [first, second, buffered] {
+                assert!(client.note_event_applied(
+                    key.0,
+                    waku_protocol::model::RuntimeEventCursor {
+                        runtime_id: key.1,
+                        epoch,
+                        sequence: 0,
+                    }
+                ));
+            }
+            let task_state = client.subscribe_task_state();
+            let early_gaps = early.then(|| client.subscribe_replay_gaps());
+            release.send(()).unwrap();
+            assert_eq!(task_state.recv_timeout(Duration::from_secs(15)).unwrap(), 1);
+            if !early {
+                assert!(
+                    !client.has_unresolved_replay_gap(),
+                    "legacy client should not opt into recovery"
+                );
+            }
+            let gaps = early_gaps.unwrap_or_else(|| client.subscribe_replay_gaps());
+            assert_eq!(gaps.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+            if early {
+                assert_eq!(gaps.recv_timeout(Duration::from_secs(5)).unwrap(), 3);
+                assert_eq!(client.replay_gap_generation(), Some(3));
+            }
+            let fenced = client.last_sequences();
+            assert_eq!(fenced.len(), 3);
+            assert!(
+                fenced
+                    .iter()
+                    .all(|cursor| cursor.epoch == epoch && cursor.sequence == 0),
+                "unsafe fence: {fenced:?}"
+            );
+            assert_eq!(
+                client
+                    .subscribe(first.0, first.1)
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .sequence,
+                3
+            );
+            assert_eq!(
+                client
+                    .subscribe(second.0, second.1)
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .sequence,
+                2
+            );
+            assert_eq!(
+                client
+                    .subscribe(buffered.0, buffered.1)
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .sequence,
+                1
+            );
+            client.force_disconnect();
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn dropped_runtime_receiver_buffers_events_and_gap_fences_them() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let (session_id, runtime_id, epoch) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let (release, ready) = bounded(1);
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            assert!(matches!(socket.read().unwrap(), Message::Text(_)));
+            write_json(
+                &mut socket,
+                &ServerMessage::Hello {
+                    protocol_version: PROTOCOL_VERSION,
+                    daemon_version: "test".into(),
+                    daemon_commit: None,
+                    agent_cli_available: false,
+                    task_views_available: true,
+                    transcript_windows_available: true,
+                    landing_queue_available: false,
+                    landing_receipts_available: false,
+                },
+            )
+            .unwrap();
+            for sequence in 1..=3 {
+                if sequence == 1 || sequence == 3 {
+                    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+                let event = serde_json::json!({"type":"event","sessionId":session_id,"runtimeId":runtime_id,"epoch":epoch,"sequence":sequence,"event":{"kind":"connected","payload":null}});
+                socket
+                    .send(Message::Text(event.to_string().into()))
+                    .unwrap();
+                if sequence == 2 {
+                    socket
+                        .send(Message::Text(r#"{"type":"replayGap"}"#.into()))
+                        .unwrap();
+                    socket
+                        .send(Message::Text(
+                            r#"{"type":"taskStateChanged","revision":1}"#.into(),
+                        ))
+                        .unwrap();
+                }
+            }
+            let _ = socket.read();
+        });
+        let client = DaemonClient::connect(&address, "token".into()).unwrap();
+        let task_state = client.subscribe_task_state();
+        drop(client.subscribe(session_id, runtime_id));
+        release.send(()).unwrap();
+        assert_eq!(task_state.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+        let cursors = client.last_sequences();
+        assert_eq!(cursors.len(), 1);
+        assert_eq!(cursors[0].sequence, 0, "gap must fence undelivered events");
+        let events = client.subscribe(session_id, runtime_id);
+        assert_eq!(
+            events
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .sequence,
+            1
+        );
+        assert_eq!(
+            events
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .sequence,
+            2
+        );
+        release.send(()).unwrap();
+        assert_eq!(
+            events
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .sequence,
+            3
+        );
+        client.force_disconnect();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn local_buffer_loss_across_epochs_discards_the_resume_cursor() {
+        let (session_id, runtime_id, first_epoch, second_epoch) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        let key = (session_id, runtime_id);
+        let mut progress = ReplayProgress::default();
+        progress.received.insert(
+            key,
+            LastSequence {
+                epoch: first_epoch,
+                sequence: 12,
+            },
+        );
+        progress.applied = progress.received.clone();
+        let event = |epoch, sequence| {
+            serde_json::from_value::<SequencedEvent>(serde_json::json!({
+                "sessionId": session_id, "runtimeId": runtime_id, "epoch": epoch,
+                "sequence": sequence, "event": {"kind": "connected", "payload": null}
+            }))
+            .unwrap()
+        };
+        progress.record_local_loss(&event(first_epoch, 10));
+        assert_eq!(progress.mark_local_gap(), 1);
+        assert_eq!(progress.resume_fence.as_ref().unwrap()[&key].sequence, 9);
+        progress.record_local_loss(&event(second_epoch, 1));
+        assert_eq!(progress.mark_local_gap(), 2);
+        assert!(!progress.resume_fence.as_ref().unwrap().contains_key(&key));
+    }
+
+    #[test]
+    fn reconnect_cursor_tracks_ui_application_and_freezes_on_gap() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let (session_id, runtime_id, epoch) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let (release, ready) = bounded(1);
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            assert!(matches!(socket.read().unwrap(), Message::Text(_)));
+            write_json(
+                &mut socket,
+                &ServerMessage::Hello {
+                    protocol_version: PROTOCOL_VERSION,
+                    daemon_version: "test".into(),
+                    daemon_commit: None,
+                    agent_cli_available: false,
+                    task_views_available: true,
+                    transcript_windows_available: true,
+                    landing_queue_available: false,
+                    landing_receipts_available: false,
+                },
+            )
+            .unwrap();
+            for sequence in 1..=2 {
+                ready.recv_timeout(Duration::from_secs(5)).unwrap();
+                let event = serde_json::json!({"type":"event","sessionId":session_id,"runtimeId":runtime_id,"epoch":epoch,"sequence":sequence,"event":{"kind":"connected","payload":null}});
+                socket
+                    .send(Message::Text(event.to_string().into()))
+                    .unwrap();
+                let barrier = serde_json::json!({"type":"taskStateChanged","revision":sequence});
+                socket
+                    .send(Message::Text(barrier.to_string().into()))
+                    .unwrap();
+            }
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            socket
+                .send(Message::Text(r#"{"type":"replayGap"}"#.into()))
+                .unwrap();
+            let _ = socket.read();
+        });
+        let client = DaemonClient::connect_before(
+            &address,
+            "token".into(),
+            vec![ReplayCursor {
+                session_id,
+                runtime_id,
+                epoch,
+                sequence: 0,
+            }],
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap();
+        let cursor = |sequence| waku_protocol::model::RuntimeEventCursor {
+            runtime_id,
+            epoch,
+            sequence,
+        };
+        assert!(client.note_event_applied(session_id, cursor(0)));
+        let gaps = client.subscribe_replay_gaps();
+        let states = client.subscribe_task_state();
+        let events = client.subscribe(session_id, runtime_id);
+        release.send(()).unwrap();
+        assert_eq!(states.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+        assert_eq!(
+            events
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .sequence,
+            1
+        );
+        assert_eq!(client.last_sequences()[0].sequence, 0);
+        assert!(!client.note_event_applied(session_id, cursor(2)));
+        assert!(client.note_event_applied(session_id, cursor(1)));
+        assert!(!client.note_event_applied(session_id, cursor(0)));
+        assert!(!client.note_event_applied(
+            session_id,
+            waku_protocol::model::RuntimeEventCursor {
+                runtime_id,
+                epoch: Uuid::new_v4(),
+                sequence: 1,
+            }
+        ));
+        release.send(()).unwrap();
+        assert_eq!(states.recv_timeout(Duration::from_secs(5)).unwrap(), 2);
+        assert_eq!(
+            events
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .sequence,
+            2
+        );
+        assert_eq!(client.last_sequences()[0].sequence, 1);
+        release.send(()).unwrap();
+        assert_eq!(gaps.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+        assert!(!client.note_event_applied(session_id, cursor(2)));
+        assert_eq!(client.last_sequences()[0].sequence, 1);
+        client.force_disconnect();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn ordered_subscription_keeps_receipt_generation_across_later_gaps() {
+        for mode in ["buffered", "subscribed", "dropped"] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let (session_id, runtime_id, epoch) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            let (release, ready) = bounded(1);
+            let server = std::thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut socket = tungstenite::accept(stream).unwrap();
+                assert!(matches!(socket.read().unwrap(), Message::Text(_)));
+                write_json(
+                    &mut socket,
+                    &ServerMessage::Hello {
+                        protocol_version: PROTOCOL_VERSION,
+                        daemon_version: "test".into(),
+                        daemon_commit: None,
+                        agent_cli_available: false,
+                        task_views_available: true,
+                        transcript_windows_available: true,
+                        landing_queue_available: false,
+                        landing_receipts_available: false,
+                    },
+                )
+                .unwrap();
+                ready.recv_timeout(Duration::from_secs(5)).unwrap();
+                for sequence in 1..=2 {
+                    socket
+                        .send(Message::Text(r#"{"type":"replayGap"}"#.into()))
+                        .unwrap();
+                    let event = serde_json::json!({"type":"event","sessionId":session_id,"runtimeId":runtime_id,"epoch":epoch,"sequence":sequence,"event":{"kind":"taskViewWindow","payload":null}});
+                    socket
+                        .send(Message::Text(event.to_string().into()))
+                        .unwrap();
+                }
+                let marker = serde_json::json!({"type":"event","sessionId":session_id,"runtimeId":runtime_id,"epoch":epoch,"sequence":3,"event":{"kind":"taskViewRecoveryComplete","payload":{"viewGeneration":3}}});
+                socket
+                    .send(Message::Text(marker.to_string().into()))
+                    .unwrap();
+                let later = serde_json::json!({"type":"event","sessionId":session_id,"runtimeId":runtime_id,"epoch":epoch,"sequence":4,"event":{"kind":"connected","payload":null}});
+                socket
+                    .send(Message::Text(later.to_string().into()))
+                    .unwrap();
+                socket
+                    .send(Message::Text(
+                        r#"{"type":"taskStateChanged","revision":1}"#.into(),
+                    ))
+                    .unwrap();
+                let _ = socket.read();
+            });
+            let client = DaemonClient::connect(&address, "token".into()).unwrap();
+            let _gaps = client.subscribe_replay_gaps();
+            let states = client.subscribe_task_state();
+            let events = match mode {
+                "subscribed" => Some(client.subscribe_ordered(session_id, runtime_id)),
+                "dropped" => {
+                    drop(client.subscribe_ordered(session_id, runtime_id));
+                    None
+                }
+                _ => None,
+            };
+            release.send(()).unwrap();
+            assert_eq!(states.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+            client
+                .inner
+                .replay_progress
+                .lock()
+                .requested_recovery_views
+                .insert((session_id, runtime_id), (3, false));
+            let events = events.unwrap_or_else(|| client.subscribe_ordered(session_id, runtime_id));
+            for generation in 1..=2 {
+                let delivered = events.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert_eq!(delivered.event.sequence, generation);
+                assert_eq!(delivered.connection_id, client.connection_id());
+                assert_eq!(delivered.gap_generation, Some(generation));
+                let stamp = waku_protocol::model::RecoveryWindowStamp {
+                    connection_id: delivered.connection_id,
+                    gap_generation: generation,
+                    cursor: waku_protocol::model::RuntimeEventCursor {
+                        runtime_id,
+                        epoch,
+                        sequence: generation,
+                    },
+                };
+                assert_eq!(
+                    client.recovery_stamp_is_current(session_id, stamp),
+                    generation == 2
+                );
+                assert!(!client.note_recovery_controls_applied(session_id, stamp, 3));
+                let mut calls = 0;
+                assert!(
+                    !client.apply_recovery_window(session_id, stamp, 3, &mut || {
+                        calls += 1;
+                        false
+                    })
+                );
+                assert_eq!(calls, usize::from(generation == 2));
+                assert_eq!(
+                    client.apply_recovery_window(session_id, stamp, 3, &mut || {
+                        calls += 1;
+                        true
+                    }),
+                    generation == 2
+                );
+                assert_eq!(calls, 2 * usize::from(generation == 2));
+                assert!(!client.recovery_stamp_is_current(
+                    session_id,
+                    waku_protocol::model::RecoveryWindowStamp {
+                        connection_id: Uuid::new_v4(),
+                        ..stamp
+                    }
+                ));
+            }
+            let marker = events.recv_timeout(Duration::from_secs(5)).unwrap();
+            let marker_stamp = waku_protocol::model::RecoveryWindowStamp {
+                connection_id: marker.connection_id,
+                gap_generation: marker.gap_generation.unwrap(),
+                cursor: waku_protocol::model::RuntimeEventCursor {
+                    runtime_id,
+                    epoch,
+                    sequence: marker.event.sequence,
+                },
+            };
+            assert!(!client.note_recovery_controls_applied(session_id, marker_stamp, 4));
+            assert!(client.note_recovery_controls_applied(session_id, marker_stamp, 3));
+            let later = events.recv_timeout(Duration::from_secs(5)).unwrap();
+            let later_cursor = waku_protocol::model::RuntimeEventCursor {
+                runtime_id,
+                epoch,
+                sequence: later.event.sequence,
+            };
+            assert!(!client.note_event_applied(session_id, later_cursor));
+            assert_eq!(client.replay_gap_generation(), Some(2));
+            assert!(!client.complete_replay_gap_after_all_views(1, &[(session_id, runtime_id)]));
+            assert!(!client.complete_replay_gap_after_all_views(
+                2,
+                &[(session_id, runtime_id), (Uuid::new_v4(), runtime_id)]
+            ));
+            assert!(!client.complete_replay_gap_after_all_views(
+                2,
+                &[(session_id, runtime_id), (session_id, runtime_id)]
+            ));
+            {
+                let progress = client.inner.replay_progress.lock();
+                assert_eq!(progress.applied_recovery_barriers.len(), 1);
+                assert_eq!(
+                    progress.applied_recovery_barriers[&(session_id, runtime_id)].controls_cursor,
+                    Some(marker_stamp.cursor)
+                );
+                assert!(progress.resume_fence.is_some());
+            }
+            assert!(client.complete_replay_gap_after_all_views(2, &[(session_id, runtime_id)]));
+            assert!(!client.has_unresolved_replay_gap());
+            assert_eq!(client.last_sequences()[0].sequence, 4);
+            client.force_disconnect();
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn superseded_recovery_views_cannot_mutate_the_session() {
+        use waku_protocol::transcript::TaskViewPayloadInterest;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let (session_id, runtime_id, epoch) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            assert!(matches!(socket.read().unwrap(), Message::Text(_)));
+            write_json(
+                &mut socket,
+                &ServerMessage::Hello {
+                    protocol_version: PROTOCOL_VERSION,
+                    daemon_version: "test".into(),
+                    daemon_commit: None,
+                    agent_cli_available: false,
+                    task_views_available: true,
+                    transcript_windows_available: true,
+                    landing_queue_available: false,
+                    landing_receipts_available: false,
+                },
+            )
+            .unwrap();
+            socket
+                .send(Message::Text(r#"{"type":"replayGap"}"#.into()))
+                .unwrap();
+            for index in 0..3 {
+                let Message::Text(raw) = socket.read().unwrap() else {
+                    panic!("missing view request")
+                };
+                let ClientMessage::Request(request) = serde_json::from_str(&raw).unwrap() else {
+                    panic!("invalid view request")
+                };
+                assert!(matches!(request.command, Command::SetTaskView { .. }));
+                write_json(
+                    &mut socket,
+                    &ServerMessage::Response {
+                        request_id: request.request_id,
+                        outcome: ResponseOutcome::Ok {
+                            payload: ResponsePayload::Ack,
+                        },
+                    },
+                )
+                .unwrap();
+                if index < 2 {
+                    if index == 0 {
+                        socket
+                            .send(Message::Text(r#"{"type":"replayGap"}"#.into()))
+                            .unwrap();
+                    }
+                    let sequence = index + 1;
+                    let event = serde_json::json!({"type":"event","sessionId":session_id,"runtimeId":runtime_id,"epoch":epoch,"sequence":sequence,"event":{"kind":"taskViewWindow","payload":null}});
+                    socket
+                        .send(Message::Text(event.to_string().into()))
+                        .unwrap();
+                    let revision = if index == 0 { 9 } else { 1 };
+                    socket
+                        .send(Message::Text(
+                            serde_json::json!({"type":"taskStateChanged","revision":revision})
+                                .to_string()
+                                .into(),
+                        ))
+                        .unwrap();
+                }
+            }
+            let _ = socket.read();
+        });
+        let client = DaemonClient::connect(&address, "token".into()).unwrap();
+        let gaps = client.subscribe_replay_gaps();
+        let states = client.subscribe_task_state();
+        let events = client.subscribe_ordered(session_id, runtime_id);
+        assert_eq!(gaps.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+        client
+            .set_task_view_payloads(
+                session_id,
+                runtime_id,
+                true,
+                TaskViewPayloadInterest::RecoveryWindow,
+            )
+            .unwrap();
+        assert_eq!(gaps.recv_timeout(Duration::from_secs(5)).unwrap(), 2);
+        assert_eq!(states.recv_timeout(Duration::from_secs(5)).unwrap(), 9);
+        let first = events.recv_timeout(Duration::from_secs(5)).unwrap();
+        let stamp = |event: &DeliveredEvent| waku_protocol::model::RecoveryWindowStamp {
+            connection_id: event.connection_id,
+            gap_generation: event.gap_generation.unwrap(),
+            cursor: waku_protocol::model::RuntimeEventCursor {
+                runtime_id,
+                epoch,
+                sequence: event.event.sequence,
+            },
+        };
+        assert_eq!(first.gap_generation, Some(2));
+        let mut applied = 0;
+        assert!(
+            !client.apply_recovery_window(session_id, stamp(&first), 1, &mut || {
+                applied += 1;
+                true
+            })
+        );
+        assert_eq!(applied, 0);
+        client
+            .set_task_view_payloads(
+                session_id,
+                runtime_id,
+                true,
+                TaskViewPayloadInterest::RecoveryWindow,
+            )
+            .unwrap();
+        states.recv_timeout(Duration::from_secs(5)).unwrap();
+        let second = events.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            !client.apply_recovery_window(session_id, stamp(&first), 1, &mut || {
+                applied += 1;
+                true
+            })
+        );
+        assert_eq!(applied, 0);
+        assert!(
+            client.apply_recovery_window(session_id, stamp(&second), 2, &mut || {
+                applied += 1;
+                true
+            })
+        );
+        assert_eq!(applied, 1);
+        assert!(
+            !client.apply_recovery_window(session_id, stamp(&second), 2, &mut || {
+                applied += 1;
+                true
+            })
+        );
+        assert_eq!(applied, 1);
+        client
+            .set_task_view_payloads(
+                session_id,
+                runtime_id,
+                true,
+                TaskViewPayloadInterest::Compact,
+            )
+            .unwrap();
+        assert!(
+            !client.apply_recovery_window(session_id, stamp(&second), 2, &mut || {
+                applied += 1;
+                true
+            })
+        );
+        assert_eq!(applied, 1);
+        assert!(!client.note_recovery_controls_applied(session_id, stamp(&second), 2));
+        client.force_disconnect();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn provider_reset_is_required_and_bound_to_the_applied_window() {
+        let (address, frames) = fake_daemon();
+        let client = DaemonClient::connect(&address, "token".into()).unwrap();
+        let (session_id, runtime_id, epoch) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        {
+            let mut progress = client.inner.replay_progress.lock();
+            progress.resume_fence = Some(Default::default());
+            progress.gap_generation = 1;
+            progress
+                .requested_recovery_views
+                .insert((session_id, runtime_id), (4, true));
+            progress.received.insert(
+                (session_id, runtime_id),
+                LastSequence { epoch, sequence: 3 },
+            );
+        }
+        let stamp = |sequence| waku_protocol::model::RecoveryWindowStamp {
+            connection_id: client.connection_id(),
+            gap_generation: 1,
+            cursor: waku_protocol::model::RuntimeEventCursor {
+                runtime_id,
+                epoch,
+                sequence,
+            },
+        };
+        let mut applied = 0;
+        assert!(
+            !client.apply_recovery_provider_reset(session_id, stamp(2), 4, &mut || {
+                applied += 1;
+                true
+            })
+        );
+        assert!(client.apply_recovery_window(session_id, stamp(1), 4, &mut || true));
+        assert!(!client.note_recovery_controls_applied(session_id, stamp(3), 4));
+        assert!(
+            !client.apply_recovery_provider_reset(session_id, stamp(2), 5, &mut || {
+                applied += 1;
+                true
+            })
+        );
+        assert!(
+            !client.apply_recovery_provider_reset(session_id, stamp(2), 4, &mut || {
+                applied += 1;
+                false
+            })
+        );
+        assert_eq!(applied, 1);
+        assert!(!client.note_recovery_controls_applied(session_id, stamp(3), 4));
+        assert!(
+            client.apply_recovery_provider_reset(session_id, stamp(2), 4, &mut || {
+                applied += 1;
+                true
+            })
+        );
+        assert!(
+            !client.apply_recovery_provider_reset(session_id, stamp(2), 4, &mut || {
+                applied += 1;
+                true
+            })
+        );
+        assert_eq!(applied, 2);
+        assert!(client.note_recovery_controls_applied(session_id, stamp(3), 4));
+        client.force_disconnect();
+        frames.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
+    #[test]
+    fn recovery_window_application_orders_new_gap_and_disconnect() {
+        for operation in ["gap", "disconnect"] {
+            let (address, frames) = fake_daemon();
+            let client = DaemonClient::connect(&address, "token".into()).unwrap();
+            let (session_id, runtime_id, epoch) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            {
+                let mut progress = client.inner.replay_progress.lock();
+                progress.resume_fence = Some(Default::default());
+                progress.gap_generation = 1;
+                progress
+                    .requested_recovery_views
+                    .insert((session_id, runtime_id), (3, false));
+                progress.received.insert(
+                    (session_id, runtime_id),
+                    LastSequence { epoch, sequence: 7 },
+                );
+            }
+            let stamp = waku_protocol::model::RecoveryWindowStamp {
+                connection_id: client.connection_id(),
+                gap_generation: 1,
+                cursor: waku_protocol::model::RuntimeEventCursor {
+                    runtime_id,
+                    epoch,
+                    sequence: 7,
+                },
+            };
+            let (entered, wait_entered) = bounded(1);
+            let (release, wait_release) = bounded(1);
+            let applying = client.clone();
+            let apply_thread = std::thread::spawn(move || {
+                applying.apply_recovery_window(session_id, stamp, 3, &mut || {
+                    entered.send(()).unwrap();
+                    wait_release.recv_timeout(Duration::from_secs(5)).unwrap();
+                    true
+                })
+            });
+            wait_entered.recv_timeout(Duration::from_secs(5)).unwrap();
+            let (attempted, wait_attempted) = bounded(1);
+            let (done, wait_done) = bounded(1);
+            let changing = client.clone();
+            let change_thread = std::thread::spawn(move || {
+                attempted.send(()).unwrap();
+                if operation == "gap" {
+                    changing.inner.replay_progress.lock().mark_gap();
+                } else {
+                    changing.force_disconnect();
+                }
+                done.send(()).unwrap();
+            });
+            wait_attempted.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(wait_done.recv_timeout(Duration::from_millis(30)).is_err());
+            release.send(()).unwrap();
+            assert!(apply_thread.join().unwrap());
+            wait_done.recv_timeout(Duration::from_secs(5)).unwrap();
+            change_thread.join().unwrap();
+            let mut called = false;
+            assert!(
+                !client.apply_recovery_window(session_id, stamp, 3, &mut || {
+                    called = true;
+                    true
+                })
+            );
+            assert!(!called);
+            client.force_disconnect();
+            frames.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+    }
+
+    #[test]
+    fn excess_local_gap_streams_force_a_bounded_full_resync() {
+        let epoch = Uuid::new_v4();
+        let runtime = Uuid::new_v4();
+        let mut event: SequencedEvent = serde_json::from_value(serde_json::json!({
+            "sessionId": Uuid::nil(), "runtimeId": runtime, "epoch": epoch,
+            "sequence": 2, "event": {"kind": "connected", "payload": null}
+        }))
+        .unwrap();
+        let mut progress = ReplayProgress::default();
+        progress
+            .received
+            .insert((Uuid::nil(), runtime), LastSequence { epoch, sequence: 1 });
+        progress.applied = progress.received.clone();
+        for i in 0..=MAX_TRACKED_LOCAL_GAP_STREAMS {
+            event.session_id = Uuid::from_u128(i as u128);
+            progress.record_local_loss(&event);
+        }
+        assert_eq!(progress.local_losses.len(), MAX_TRACKED_LOCAL_GAP_STREAMS);
+        assert!(progress.untracked_local_loss);
+        progress.mark_local_gap();
+        assert!(progress.resume_fence.as_ref().unwrap().is_empty());
     }
 
     /// The regression this guards: `force_disconnect` used to write a

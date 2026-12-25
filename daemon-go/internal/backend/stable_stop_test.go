@@ -22,7 +22,11 @@ type stopFixture struct {
 	persistErr, errorBefore error
 }
 
-func (s *stopFixture) TaskID() string { return s.task }
+func (s *stopFixture) TaskID() string              { return s.task }
+func (s *stopFixture) RecoveryControlsReady() bool { return true }
+func (s *stopFixture) RecoveryProviderRequests(context.Context) ([]storage.StableRequestEvent, error) {
+	return nil, nil
+}
 func (s *stopFixture) StopCurrentAndNotify(_ context.Context, _ string, _ uint64, _ storage.StopLabels, _ func() (string, error), notify func(error)) (runtimeipc.CommandReceipt, error) {
 	s.calls.Add(1)
 	if s.errorBefore != nil {

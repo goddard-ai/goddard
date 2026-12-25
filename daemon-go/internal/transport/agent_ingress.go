@@ -15,6 +15,16 @@ import (
 // an acceptance receipt before calling. This deliberately bypasses the socket
 // response cache: the runtime's durable receipt owns ingress deduplication.
 func ExecuteAgentIngress(ctx context.Context, backend RequestBackend, taskID, runtimeID, requestID string, subject json.RawMessage) json.RawMessage {
+	return executeAgentIngress(ctx, backend, taskID, runtimeID, requestID, subject, false)
+}
+
+// ExecuteDeferredAgentIngress is used only after a bounded service worker has
+// durably reserved the forwarded effect outside the serial ingress gate.
+func ExecuteDeferredAgentIngress(ctx context.Context, backend RequestBackend, taskID, runtimeID, requestID string, subject json.RawMessage) json.RawMessage {
+	return executeAgentIngress(ctx, backend, taskID, runtimeID, requestID, subject, true)
+}
+
+func executeAgentIngress(ctx context.Context, backend RequestBackend, taskID, runtimeID, requestID string, subject json.RawMessage, deferred bool) json.RawMessage {
 	outcome := func(kind string, value any) json.RawMessage {
 		field := "detail"
 		if kind == "completed" {
@@ -43,7 +53,16 @@ func ExecuteAgentIngress(ctx context.Context, backend RequestBackend, taskID, ru
 	if !isAgentCommand(kind) {
 		return outcome("failed", "an agent credential may only run agent commands")
 	}
-	raw, err := backend.Handle(ctx, Request{RequestID: request, SessionID: task, RuntimeID: runtime, Command: append(json.RawMessage(nil), subject...)}, task)
+	if deferred && ctx.Err() != nil {
+		return outcome("uncertain", "the agent command was interrupted before its outcome was confirmed")
+	}
+	raw, err := backend.Handle(ctx, Request{RequestID: request, SessionID: task, RuntimeID: runtime, Command: append(json.RawMessage(nil), subject...), StableIngress: true, DeferredIngress: deferred}, task)
+	// A deferred question reports cancellation to its local waiter when its
+	// attachment is retired. That is not evidence of a human dismissal: the
+	// shared service may still be alive and able to persist this outcome.
+	if deferred && ctx.Err() != nil {
+		return outcome("uncertain", "the agent command was interrupted before its outcome was confirmed")
+	}
 	if err != nil {
 		return outcome("failed", err.Error())
 	}

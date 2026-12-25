@@ -1,9 +1,11 @@
 package transport
 
 import (
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 )
 
 // Request contains a decoded wire request. Command must be validated by the
@@ -13,6 +15,10 @@ type Request struct {
 	SessionID string
 	RuntimeID string
 	Command   json.RawMessage
+	// StableIngress is set only by the host-owned ingress adapter, never by
+	// decoding a client request. Long-lived commands may need special routing.
+	StableIngress   bool
+	DeferredIngress bool
 }
 
 // RequestBackend validates and executes commands and returns a serialized
@@ -24,9 +30,14 @@ type RequestBackend interface {
 // Dispatcher implements shared execution policy; worker admission, ordering,
 // cancellation and socket queues are not implemented here.
 type Dispatcher struct {
-	Hub     *Hub
-	Cache   *ResponseCache
-	Backend RequestBackend
+	Hub                     *Hub
+	Cache                   *ResponseCache
+	Backend                 RequestBackend
+	agentAskMu              sync.Mutex
+	agentAskPending         map[string]*pendingAgentAskDispatch
+	agentAskCompleted       map[string]*list.Element
+	agentAskCompletionOrder list.List
+	agentAskCompletionBytes int
 }
 type DispatchResult struct {
 	Outcome  json.RawMessage
@@ -43,8 +54,6 @@ func isAgentCommand(kind string) bool {
 	}
 }
 
-// Dispatch checks the agent scope before consulting the shared response cache.
-// Only completed results are cached; concurrent duplicates can both execute.
 // taskCatalogChanged mirrors the Rust server's changed-command list.
 func taskCatalogChanged(kind string, command map[string]json.RawMessage) bool {
 	switch kind {
@@ -65,7 +74,9 @@ func taskCatalogChanged(kind string, command map[string]json.RawMessage) bool {
 	return false
 }
 
-func (d *Dispatcher) Dispatch(ctx context.Context, request Request, admission Admission) (DispatchResult, error) {
+// Dispatch checks agent scope before the response cache. In-flight agent
+// questions share their result; other concurrent duplicates may both execute.
+func (d *Dispatcher) Dispatch(ctx context.Context, request Request, admission Admission) (result DispatchResult, dispatchErr error) {
 	if d.Hub == nil || d.Cache == nil || d.Backend == nil {
 		return DispatchResult{}, errors.New("dispatcher is not initialized")
 	}
@@ -87,7 +98,27 @@ func (d *Dispatcher) Dispatch(ctx context.Context, request Request, admission Ad
 		raw := json.RawMessage(`{"status":"error","error":{"message":"daemon exposure requires the primary authentication token"}}`)
 		return DispatchResult{Outcome: raw, Respond: !notification}, nil
 	}
-	if !notification && !exposure {
+	if kind == "agentAsk" && !notification {
+		pending, leader, cached, err := d.beginAgentAskDispatch(request, admission)
+		if err != nil {
+			return DispatchResult{}, err
+		}
+		if cached != nil {
+			return DispatchResult{Outcome: cached, Respond: true}, nil
+		}
+		if !leader {
+			select {
+			case <-pending.done:
+				result := pending.result
+				result.Outcome = append(json.RawMessage(nil), result.Outcome...)
+				result.Executed = false
+				return result, pending.err
+			case <-ctx.Done():
+				return DispatchResult{}, ctx.Err()
+			}
+		}
+		defer func() { d.finishAgentAskDispatch(request.RequestID, pending, result, dispatchErr) }()
+	} else if !notification && !exposure {
 		if cached, ok := d.Cache.Lookup(request.RequestID); ok {
 			return DispatchResult{Outcome: cached, Respond: true}, nil
 		}
@@ -100,6 +131,14 @@ func (d *Dispatcher) Dispatch(ctx context.Context, request Request, admission Ad
 	}
 	if starts {
 		d.Hub.BeginRuntime(request.SessionID, request.RuntimeID)
+	}
+	var attention *attentionSnapshot
+	switch kind {
+	case "respond", "respondUserInput", "clarifyUserInput", "cancelUserInput":
+		if id, err := stringField(command, "requestId"); err == nil {
+			snapshot := d.Hub.captureAttention(request.SessionID, request.RuntimeID, id)
+			attention = &snapshot
+		}
 	}
 	outcome, err := d.Backend.Handle(ctx, request, admission.AgentTask)
 	if err != nil {
@@ -114,7 +153,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, request Request, admission Ad
 		}
 		return DispatchResult{}, errors.New("backend returned an invalid response outcome")
 	}
-	if !notification && !exposure {
+	if !notification && !exposure && kind != "agentAsk" {
 		if err := d.Cache.Store(request.RequestID, outcome); err != nil {
 			if starts {
 				d.Hub.EndRuntime(request.SessionID, &request.RuntimeID)
@@ -127,11 +166,8 @@ func (d *Dispatcher) Dispatch(ctx context.Context, request Request, admission Ad
 		if taskCatalogChanged(kind, command) {
 			d.Hub.BroadcastTaskStateChanged(SubscriptionFromContext(ctx))
 		}
-		switch kind {
-		case "respond", "respondUserInput", "clarifyUserInput", "cancelUserInput":
-			if id, err := stringField(command, "requestId"); err == nil {
-				d.Hub.ResolveAttention(request.SessionID, id)
-			}
+		if attention != nil {
+			d.Hub.resolveCapturedAttention(*attention)
 		}
 	} else if starts {
 		d.Hub.EndRuntime(request.SessionID, &request.RuntimeID)

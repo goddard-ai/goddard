@@ -13635,7 +13635,7 @@ mod live_employee_approvals {
     /// settle nothing twice.
     #[gpui::test]
     fn stale_and_duplicate_card_answers_settle_nothing(cx: &mut gpui::TestAppContext) {
-        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let (_env, daemon, view, vcx, supervisor, ids) = two_employee_app(cx);
         update_app(vcx, &view, |waku, _, cx| {
             let runtime = waku.runtimes.get_mut(&ids.first).unwrap();
             runtime.pending_permission = Some(pending_permission("req-stale"));
@@ -13701,6 +13701,8 @@ mod live_employee_approvals {
             assert!(runtime.pending_daemon_request.is_some());
             assert!(runtime.pending_user_input.is_some());
             assert!(runtime.pending_permission.is_some());
+            assert!(!waku.recovery_answer_fences.conflicts(ids.first, Some("req-current")));
+            assert!(!waku.recovery_answer_fences.conflicts(ids.first, Some("ask-live")));
         });
         // A real answer lands once; a duplicate resolves nothing twice.
         update_app(vcx, &view, |waku, _, cx| {
@@ -13716,6 +13718,16 @@ mod live_employee_approvals {
             .filter(|command| matches!(command, Command::Respond { .. }))
             .count();
         assert_eq!(responds, 1);
+        read_app(vcx, &view, |waku| {
+            assert!(waku.recovery_answer_fences.conflicts(ids.first, Some("req-current")));
+            assert!(!waku.recovery_answer_fences.conflicts(ids.second, Some("req-current")));
+        });
+        update_app(vcx, &view, |waku, _, _| {
+            let replacement = attach_runtime(waku, &supervisor, ids.first, Uuid::new_v4());
+            waku.runtimes.insert(ids.first, replacement);
+            assert!(waku.recovery_answer_fences.conflicts(ids.first, Some("req-current")));
+            assert!(!waku.recovery_answer_fences.conflicts(ids.second, Some("req-current")));
+        });
     }
 
     /// Employee question cards keep selections and typed custom answers on
@@ -13818,6 +13830,8 @@ mod live_employee_approvals {
         );
         read_app(vcx, &view, |waku| {
             assert!(waku.runtimes[&ids.first].pending_user_input.is_none());
+            assert!(waku.recovery_answer_fences.conflicts(ids.first, Some("ask-first")));
+            assert!(!waku.recovery_answer_fences.conflicts(ids.second, Some("ask-first")));
             let second = waku.runtimes[&ids.second]
                 .pending_user_input
                 .as_ref()
@@ -13826,6 +13840,100 @@ mod live_employee_approvals {
             assert!(second.custom_answers.is_empty());
             assert_eq!(second.question_index, 0);
             assert!(daemon.wire_responses(ids.second).is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn replayed_question_preserves_in_progress_answers(cx: &mut gpui::TestAppContext) {
+        let (_env, _daemon, view, vcx, supervisor, ids) = two_employee_app(cx);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.state.selected_session = Some(ids.first);
+            let session = waku.state.session_mut(ids.first).unwrap();
+            if session.active_turn_id().is_none() {
+                session.begin_turn("Answer questions");
+            }
+            session.status = SessionStatus::Working;
+            let mut runtime = attach_runtime(waku, &supervisor, ids.first, ids.first_runtime);
+            let questions = vec![
+                UserInputQuestion {
+                    id: "first".into(),
+                    header: "First".into(),
+                    question: "Pick".into(),
+                    options: vec![],
+                    multi_select: false,
+                },
+                UserInputQuestion {
+                    id: "second".into(),
+                    header: "Second".into(),
+                    question: "Explain".into(),
+                    options: vec![],
+                    multi_select: false,
+                },
+            ];
+            let event = |request_id: &str, questions: Vec<UserInputQuestion>| {
+                crate::model::DriverEvent::UserInputRequested {
+                    request_id: request_id.into(),
+                    questions,
+                }
+            };
+            waku.handle_driver_event(
+                ids.first,
+                &mut runtime,
+                event("ask", questions.clone()),
+                true,
+                cx,
+            );
+            let pending = runtime.pending_user_input.as_mut().unwrap();
+            pending.question_index = 1;
+            pending
+                .selections
+                .insert("first".into(), vec!["chosen".into()]);
+            pending
+                .custom_answers
+                .insert("second".into(), "draft".into());
+            waku.user_input_answer
+                .update(cx, |input, cx| input.set_content("draft", cx));
+
+            waku.handle_driver_event(
+                ids.first,
+                &mut runtime,
+                event("ask", questions.clone()),
+                true,
+                cx,
+            );
+            let pending = runtime.pending_user_input.as_ref().unwrap();
+            assert_eq!(pending.question_index, 1);
+            assert_eq!(pending.selections["first"], ["chosen"]);
+            assert_eq!(pending.custom_answers["second"], "draft");
+            assert_eq!(waku.user_input_answer.read(cx).content(), "draft");
+
+            let mut changed_questions = questions.clone();
+            changed_questions[1].question = "A different question".into();
+            waku.handle_driver_event(
+                ids.first,
+                &mut runtime,
+                event("ask", changed_questions),
+                true,
+                cx,
+            );
+            let pending = runtime.pending_user_input.as_ref().unwrap();
+            assert_eq!(pending.question_index, 0);
+            assert!(pending.selections.is_empty() && pending.custom_answers.is_empty());
+            assert!(waku.user_input_answer.read(cx).content().is_empty());
+
+            waku.user_input_answer
+                .update(cx, |input, cx| input.set_content("another draft", cx));
+            waku.handle_driver_event(
+                ids.first,
+                &mut runtime,
+                event("new-ask", questions),
+                true,
+                cx,
+            );
+            let pending = runtime.pending_user_input.as_ref().unwrap();
+            assert_eq!(pending.question_index, 0);
+            assert!(pending.selections.is_empty() && pending.custom_answers.is_empty());
+            assert!(waku.user_input_answer.read(cx).content().is_empty());
         });
     }
 

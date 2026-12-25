@@ -177,6 +177,47 @@ fn opened(events: &[EventEnvelope], class: RequestClass) -> Option<String> {
 const FIXTURE: &str = include_str!("../tests/app_server_fixture.py");
 
 #[test]
+fn steer_targets_the_native_open_turn_and_deduplicates_after_reconnect() {
+    let mut rig = Rig::new(false);
+    let (_, turn, _) = rig.submit("cancel");
+    rig.until(|events| events.iter().any(|event| matches!(event.event, ProviderEvent::TurnStarted { turn_id, .. } if turn_id == turn)));
+    let action = CanonicalAction::Steer {
+        delivery_id: Uuid::new_v4(),
+        turn_id: turn,
+        input: json!("continue"),
+    };
+    let command = Uuid::new_v4();
+    assert_eq!(
+        rig.execute(command, action.clone(), true),
+        CommandDisposition::ProviderAccepted
+    );
+    rig.reconnect();
+    assert_eq!(
+        rig.execute(command, action, true),
+        CommandDisposition::ProviderAccepted
+    );
+    let refused = CanonicalAction::Steer {
+        delivery_id: Uuid::new_v4(),
+        turn_id: turn,
+        input: json!("refuse-steer"),
+    };
+    assert!(matches!(
+        rig.execute(Uuid::new_v4(), refused, true),
+        CommandDisposition::Rejected { .. }
+    ));
+    let lines = fs::read_to_string(rig.root.join("received.jsonl")).unwrap();
+    let requests: Vec<Value> = lines
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|value: &Value| value["method"] == "turn/steer")
+        .collect();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0]["params"]["threadId"], "fixture-thread");
+    assert_eq!(requests[0]["params"]["expectedTurnId"], "native-turn");
+    assert_eq!(requests[0]["params"]["input"][0]["text"], "continue");
+}
+
+#[test]
 fn original_pipe_callbacks_survive_25_controller_transfers_and_deduplicate() {
     let mut rig = Rig::new(false);
     let (command, turn, submit) = rig.submit("callbacks");

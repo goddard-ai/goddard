@@ -10,11 +10,21 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
+
+type cancelledQuestionBackend struct{ started chan struct{} }
+
+func (b cancelledQuestionBackend) Handle(ctx context.Context, _ transport.Request, _ string) (json.RawMessage, error) {
+	close(b.started)
+	<-ctx.Done()
+	return json.RawMessage(`{"status":"ok","payload":{"type":"agentAskResult","outcome":{"type":"cancelled"}}}`), nil
+}
 
 func TestSharedIngressKeepsOtherTasksAlive(t *testing.T) {
 	binary := os.Getenv("GODDARD_RUNTIME_FIXTURE_BINARY")
@@ -90,6 +100,7 @@ func TestSharedIngressKeepsOtherTasksAlive(t *testing.T) {
 	var cancels [2]context.CancelFunc
 	var results [2]<-chan error
 	started := make(chan struct{})
+	askStarted := make(chan struct{})
 	for i := range handles {
 		task := fmt.Sprintf("10000000-0000-4000-8000-%012d", i+1)
 		refs[i] = runtimeipc.SessionRef{SessionID: fmt.Sprintf("20000000-0000-4000-8000-%012d", i+1), Generation: 1}
@@ -106,6 +117,9 @@ func TestSharedIngressKeepsOtherTasksAlive(t *testing.T) {
 				close(started)
 				<-ctx.Done()
 				return json.RawMessage(`"canceled"`)
+			}
+			if string(request.Subject) == `{"type":"agentAsk"}` {
+				return transport.ExecuteDeferredAgentIngress(ctx, cancelledQuestionBackend{started: askStarted}, task, runtime, request.RequestID, request.Subject)
 			}
 			return json.RawMessage(fmt.Sprintf("%q", task))
 		})
@@ -154,7 +168,33 @@ func TestSharedIngressKeepsOtherTasksAlive(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+	question := runtimeipc.ForwardedRequest{RequestID: "30000000-0000-4000-8000-000000000001", Session: refs[0], Class: "cli", Subject: json.RawMessage(`{"type":"agentAsk"}`)}
+	task, session, runQuestion, releaseQuestion := route(ctx, question, false)
+	if runQuestion == nil || releaseQuestion == nil {
+		t.Fatal("question was not routed")
+	}
+	questionResult := make(chan json.RawMessage, 1)
+	go func() {
+		defer releaseQuestion()
+		questionResult <- ServeStableIngress(ctx, fixture.writer.db, task, session, question, 1, runQuestion)
+	}()
+	select {
+	case <-askStarted:
+	case <-ctx.Done():
+		t.Fatal("question did not start")
+	}
 	cancels[0]()
+	select {
+	case outcome := <-questionResult:
+		if !strings.Contains(string(outcome), `"outcome":"uncertain"`) {
+			t.Fatalf("retired attachment reported a completed question: %s", outcome)
+		}
+	case <-ctx.Done():
+		t.Fatal("retired question did not finish")
+	}
+	if outcome := ServeStableIngress(ctx, fixture.writer.db, task, session, question, 2, runQuestion); !strings.Contains(string(outcome), `"outcome":"uncertain"`) {
+		t.Fatalf("interrupted question receipt changed on retry: %s", outcome)
+	}
 	select {
 	case got := <-finished:
 		if string(got) != `"canceled"` {

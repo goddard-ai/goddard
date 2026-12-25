@@ -14,6 +14,10 @@ import (
 // WithProviderSwitch fences admission, event application and route replacement
 // through planning, confirmed host termination, durable commit and retirement.
 func (b *StableRuntimeBackend) WithProviderSwitch(ctx context.Context, taskID, commandID string, run func(func() error) error) error {
+	return b.withProviderSwitch(ctx, taskID, commandID, run, nil)
+}
+
+func (b *StableRuntimeBackend) withProviderSwitch(ctx context.Context, taskID, commandID string, run func(func() error) error, interrupt func(any) error) error {
 	task, err := wireuuid.Normalize(taskID)
 	if err != nil {
 		return err
@@ -89,6 +93,11 @@ func (b *StableRuntimeBackend) WithProviderSwitch(ctx context.Context, taskID, c
 					if _, err = owner.StopProviderSessionForSwitch(ctx, commandID); err == nil {
 						stopped = true
 						return nil
+					} else if interrupt != nil && errors.Is(err, storage.ErrRuntimeWorkUnsettled) {
+						if interruptErr := interrupt(owner); interruptErr != nil {
+							return interruptErr
+						}
+						return err
 					} else if !errors.Is(err, storage.ErrSwitchReplayPending) {
 						return err
 					}
@@ -118,7 +127,7 @@ func (b *StableRuntimeBackend) WithProviderSwitch(ctx context.Context, taskID, c
 			return nil
 		}
 		if err := run(stop); err != nil {
-			if errors.Is(err, storage.ErrSwitchReplayChanged) {
+			if errors.Is(err, storage.ErrSwitchReplayChanged) || (interrupt != nil && errors.Is(err, storage.ErrProviderTerminationPending)) {
 				changed = err
 				return nil
 			}

@@ -165,6 +165,32 @@ fn spawned_host_end_to_end_and_crash_recovery() {
     .0;
     let forwarded = service.service_drain(grant1.epoch, 0).unwrap();
     assert_eq!(forwarded.len(), 1);
+    let inspected = service
+        .service_ingress_inspect(grant1.epoch, sref, request_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(inspected.grant_id, agent_grant.grant_id);
+    assert_eq!(inspected.subject, json!({ "op": "ping" }));
+    assert_eq!(inspected.disposition, IngressDisposition::Forwarded);
+    assert!(
+        service
+            .service_ingress_inspect(
+                grant1.epoch,
+                SessionRef {
+                    session_id: Uuid::new_v4(),
+                    generation: 1
+                },
+                request_id
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        agent.service_ingress_inspect(grant1.epoch, sref, request_id),
+        Err(waku_runtime::client::ClientError::Host(
+            HostError::Unauthorized
+        ))
+    ));
     service
         .service_result(
             grant1.epoch,

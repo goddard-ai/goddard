@@ -1818,6 +1818,63 @@ struct DaemonRecoveryEpisode {
     flush_at: Instant,
 }
 
+// A response is fire-and-forget, so neither a local send nor an older queued
+// settlement proves that the host consumed it. Keep bounded conservative
+// fences across runtime attachments until ordered acknowledgment is available.
+#[derive(Default)]
+struct RecoveryAnswerFence {
+    ids: HashSet<String>,
+    saturated: bool,
+}
+
+impl RecoveryAnswerFence {
+    fn record(&mut self, request_id: &str) {
+        if self.saturated || self.ids.contains(request_id) {
+            return;
+        }
+        if request_id.len() > 1024 || self.ids.len() >= 256 {
+            self.ids.clear();
+            self.saturated = true;
+        } else {
+            self.ids.insert(request_id.to_owned());
+        }
+    }
+
+    fn conflicts(&self, request_id: Option<&str>) -> bool {
+        request_id.is_some_and(|id| self.saturated || self.ids.contains(id))
+    }
+}
+
+#[derive(Default)]
+struct RecoveryAnswerFences {
+    tasks: HashMap<Uuid, RecoveryAnswerFence>,
+    saturated: bool,
+}
+
+impl RecoveryAnswerFences {
+    fn record(&mut self, session_id: Uuid, request_id: &str) {
+        if self.saturated {
+            return;
+        }
+        if !self.tasks.contains_key(&session_id) && self.tasks.len() >= 64 {
+            self.tasks.clear();
+            self.saturated = true;
+            return;
+        }
+        self.tasks.entry(session_id).or_default().record(request_id);
+    }
+
+    fn conflicts(&self, session_id: Uuid, request_id: Option<&str>) -> bool {
+        request_id.is_some_and(|id| {
+            self.saturated
+                || self
+                    .tasks
+                    .get(&session_id)
+                    .is_some_and(|fence| fence.conflicts(Some(id)))
+        })
+    }
+}
+
 #[derive(Clone)]
 struct PendingUserInput {
     request_id: String,
@@ -3442,6 +3499,8 @@ pub struct Waku {
         Result<waku_protocol::eval::Evaluation, String>,
     )>,
     runtimes: HashMap<Uuid, SessionRuntime>,
+    /// Local answer identities retained across attachment replacement.
+    recovery_answer_fences: RecoveryAnswerFences,
     /// Cached detail missed output while only lifecycle events were observed.
     stale_task_details: HashSet<Uuid>,
     runtime_attach_pending: HashSet<Uuid>,
@@ -7981,6 +8040,7 @@ impl Waku {
                 inbox_suggestion_tx,
                 inbox_suggestion_events,
                 runtimes: HashMap::new(),
+                recovery_answer_fences: RecoveryAnswerFences::default(),
                 stale_task_details: HashSet::new(),
                 runtime_attach_pending: HashSet::new(),
                 runtime_submission_checks: HashMap::new(),

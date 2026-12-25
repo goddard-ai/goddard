@@ -95,3 +95,49 @@ func TestTaskOutputCapacityAndStop(t *testing.T) {
 		t.Fatalf("stop failed: %+v", item)
 	}
 }
+
+func TestTaskOutputRejectsMalformedRetainedItems(t *testing.T) {
+	base := `{"type":"upsert","key":{"kind":"process","providerId":"p"},"title":"shell","status":"running","startedAtMs":1,"updatedAtMs":2,"output":"original","outputTruncated":false,"background":true,"canStop":true}`
+	for name, value := range map[string]any{
+		"detail": 42, "command": false, "cwd": []any{}, "output": 3,
+		"controlId": 3, "originActivityId": 3, "role": 3, "model": 3, "parentId": 3,
+		"durationMs": -1, "exitCode": 2147483648,
+		"titleI18n": map[string]any{"key": "background.process", "args": map[string]any{"name": nil}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			output := taskOutput{}
+			output.apply(DriverEvent{Kind: "backgroundWork", Payload: json.RawMessage(base)})
+			var item map[string]any
+			if err := json.Unmarshal([]byte(base), &item); err != nil {
+				t.Fatal(err)
+			}
+			item[name] = value
+			invalid, _ := json.Marshal(item)
+			output.apply(DriverEvent{Kind: "backgroundWork", Payload: invalid})
+			delete(item, "type")
+			reconcile, _ := json.Marshal(map[string]any{"type": "reconcileProcesses", "items": []any{item}})
+			output.apply(DriverEvent{Kind: "backgroundWork", Payload: reconcile})
+			retained := output.items[backgroundKey{Kind: "process", ProviderID: "p"}]
+			if retained == nil || retained.status != "running" || string(retained.fields["output"]) != `"original"` {
+				t.Fatalf("malformed event changed retained output: %+v", retained)
+			}
+		})
+	}
+}
+
+func TestTaskOutputRejectsMalformedStopTranslation(t *testing.T) {
+	output := taskOutput{}
+	output.apply(DriverEvent{Kind: "backgroundWork", Payload: json.RawMessage(`{"type":"upsert","key":{"kind":"process","providerId":"p"},"title":"shell","titleI18n":{"key":"background.process","args":{"name":"shell"}},"status":"stopping","startedAtMs":1,"updatedAtMs":2,"output":null,"outputTruncated":false,"background":true,"canStop":true}`)})
+	item := output.items[backgroundKey{Kind: "process", ProviderID: "p"}]
+	if item == nil {
+		t.Fatal("valid item was rejected")
+	}
+	output.apply(DriverEvent{Kind: "backgroundWork", Payload: json.RawMessage(`{"type":"stopFailed","key":{"kind":"process","providerId":"p"},"message":"failed","message_i18n":{"key":"error","args":null}}`)})
+	if item.status != "stopping" {
+		t.Fatal("malformed translation changed the retained status")
+	}
+	output.apply(DriverEvent{Kind: "backgroundWork", Payload: json.RawMessage(`{"type":"stopFailed","key":{"kind":"process","providerId":"p"},"message":"fallback","message_i18n":{"key":"background.stop_not_running"}}`)})
+	if item.status != "running" || string(item.fields["detail"]) != `"The process is no longer running."` {
+		t.Fatal("valid stop failure was not retained")
+	}
+}

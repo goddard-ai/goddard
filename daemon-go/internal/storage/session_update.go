@@ -19,11 +19,13 @@ import (
 var ErrSessionWriteConflict = errors.New("session changed since snapshot")
 
 type SessionWriteBaseline struct {
-	id         string
-	generation uint64
-	digest     [32]byte
-	detail     string
-	hasDetail  bool
+	id                    string
+	generation            uint64
+	digest                [32]byte
+	detail                string
+	hasDetail             bool
+	transcriptRevision    uint64
+	hasTranscriptRevision bool
 }
 
 func hashBytes(h hash.Hash, tag byte, data []byte) {

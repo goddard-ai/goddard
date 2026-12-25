@@ -221,6 +221,12 @@ pub enum Command {
         /// full delivery for older clients.
         #[serde(default)]
         payloads: crate::transcript::TaskViewPayloadInterest,
+        /// Exact daemon-owned question retained by a reconnecting client.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pending_agent_ask: Option<String>,
+        /// Exact daemon-owned rename permission retained by a reconnecting client.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pending_agent_rename: Option<String>,
     },
     Start {
         options: WireDriverStartOptions,
@@ -1383,6 +1389,10 @@ pub enum ServerMessage {
         outcome: ResponseOutcome,
     },
     Event(SequencedEvent),
+    /// Replay could not cover every relevant event. Clients opting into
+    /// historical transcript recovery must reconcile their resident views
+    /// before advancing reconnect cursors past this control.
+    ReplayGap,
     /// The daemon-owned project/task catalog changed through another client.
     /// Clients should invalidate their lightweight task-state snapshot; live
     /// runtime events continue through [`Self::Event`].
@@ -2226,6 +2236,35 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn task_view_retained_agent_question_is_optional() {
+        let legacy = serde_json::json!({"type":"setTaskView", "detail":true, "generation":1});
+        let command: Command = serde_json::from_value(legacy).unwrap();
+        assert!(matches!(
+            command,
+            Command::SetTaskView {
+                pending_agent_ask: None,
+                ..
+            }
+        ));
+        let card = "agent-ask-00000000-0000-4000-8000-000000000005";
+        let rename = "agent-rename-00000000-0000-4000-8000-000000000006";
+        let command = Command::SetTaskView {
+            detail: true,
+            generation: 2,
+            payloads: Default::default(),
+            pending_agent_ask: Some(card.into()),
+            pending_agent_rename: Some(rename.into()),
+        };
+        let encoded = serde_json::to_value(&command).unwrap();
+        assert_eq!(encoded["pendingAgentAsk"], card);
+        assert_eq!(encoded["pendingAgentRename"], rename);
+        let decoded: Command = serde_json::from_value(encoded).unwrap();
+        assert!(
+            matches!(decoded, Command::SetTaskView { pending_agent_ask: Some(id), pending_agent_rename: Some(rename_id), .. } if id == card && rename_id == rename)
+        );
+    }
 
     #[test]
     fn rpc_error_codes_preserve_old_and_future_wire_errors() {

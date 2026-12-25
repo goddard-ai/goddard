@@ -56,6 +56,16 @@ fn activity(input: ActivityCase) -> ActivityItem {
 }
 
 fn main() -> anyhow::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("agent-transcript") {
+        #[derive(Deserialize)]
+        struct Input {
+            session: AgentSession,
+            turn: Option<usize>,
+        }
+        let input: Input = serde_json::from_reader(io::stdin().lock())?;
+        serde_json::to_writer(io::stdout().lock(), &input.session.agent_transcript(input.turn))?;
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("activity") {
         let inputs: Vec<ActivityCase> = serde_json::from_reader(io::stdin().lock())?;
         let items: Vec<_> = inputs.into_iter().map(activity).collect();

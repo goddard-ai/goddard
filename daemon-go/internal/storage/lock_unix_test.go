@@ -5,6 +5,7 @@ package storage
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -45,11 +46,19 @@ func TestRustDaemonSharesDataDirectoryLock(t *testing.T) {
 		t.Skip("set GODDARD_COMPAT_DAEMON to the Rust daemon executable")
 	}
 	root := t.TempDir()
-	lock, err := lockDataDirectory(root, nil, time.Second, time.Millisecond)
+	owner, err := OpenDataDirectoryOwner(root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer lock.Close()
+	defer owner.Close()
+	release, err := owner.TryBossAuthority()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Close(); !errors.Is(err, ErrDirectoryOwnerBusy) {
+		release()
+		t.Fatalf("directory lock closed while Boss authority was leased: %v", err)
+	}
 	cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
 	cmd.Env = []string{"HOME=" + root, "GODDARD_DATA_DIR=" + root, "GODDARD_DEV_DATA_DIR=" + root, "GODDARD_DAEMON_TOKEN=lock-test-token", "PATH=" + os.Getenv("PATH")}
 	stdout, err := cmd.StdoutPipe()
@@ -83,7 +92,8 @@ func TestRustDaemonSharesDataDirectoryLock(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Rust daemon did not report lock contention")
 	}
-	if err := lock.Close(); err != nil {
+	release()
+	if err := owner.Close(); err != nil {
 		t.Fatal(err)
 	}
 	ready := make(chan error, 1)

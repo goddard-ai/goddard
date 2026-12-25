@@ -134,6 +134,281 @@ fn disposition(receipt: &CommandReceipt) -> &CommandDisposition {
     &receipt.disposition
 }
 
+#[test]
+fn compatibility_fence_survives_restart_compaction_and_failed_writes() {
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "rec", rename_all = "camelCase", rename_all_fields = "camelCase")]
+    enum LegacyRecord {
+        ControllerAcquired {
+            epoch: u64,
+            retry_window_id: Uuid,
+            expires_at_ms: u64,
+        },
+    }
+    let legacy_window = Uuid::new_v4();
+    let fence_owner = Uuid::new_v4();
+    let encoded = serde_json::to_value(crate::journal::JournalRecord::ControllerAcquired {
+        epoch: 5,
+        retry_window_id: legacy_window,
+        expires_at_ms: 12,
+        compatibility_fence: Some(true),
+        compatibility_owner: Some(fence_owner),
+        compatibility_revision: Some(1),
+    })
+    .unwrap();
+    let LegacyRecord::ControllerAcquired {
+        epoch,
+        retry_window_id,
+        expires_at_ms,
+    } = serde_json::from_value(encoded).unwrap();
+    assert_eq!(
+        (epoch, retry_window_id, expires_at_ms),
+        (5, legacy_window, 12)
+    );
+    let root = TestRoot::new();
+    let budgets = Budgets {
+        compact_at_fraction: 0.0,
+        ..Default::default()
+    };
+    let mut rig = open(&root, budgets);
+    let credential = rig.creds().0;
+    let legacy = ClientHello::current();
+    let mut compatible = ClientHello::current();
+    compatible
+        .capabilities
+        .push(AGENT_STEER_FENCE_CAPABILITY.into());
+    let old = rig.host.acquire_control(&credential, &legacy).unwrap();
+    assert!(matches!(
+        rig.host
+            .set_compatibility_fence(&credential, old.epoch, true, fence_owner, 0),
+        Err(HostError::Incompatible(_))
+    ));
+    let grant = rig.host.acquire_control(&credential, &compatible).unwrap();
+    rig.fault.store(true, Ordering::SeqCst);
+    assert_eq!(
+        rig.host
+            .set_compatibility_fence(&credential, grant.epoch, true, fence_owner, 0),
+        Err(HostError::PersistenceUnavailable)
+    );
+    rig.fault.store(false, Ordering::SeqCst);
+    assert!(rig.host.acquire_control(&credential, &legacy).is_ok());
+    let grant = rig.host.acquire_control(&credential, &compatible).unwrap();
+    rig.host
+        .set_compatibility_fence(&credential, grant.epoch, true, fence_owner, 0)
+        .unwrap();
+    rig.fault.store(true, Ordering::SeqCst);
+    assert_eq!(rig.host.advance_compatibility_fence(&credential, grant.epoch, fence_owner, 0), Err(HostError::PersistenceUnavailable));
+    rig.fault.store(false, Ordering::SeqCst);
+    assert_eq!(
+        rig.host
+            .advance_compatibility_fence(&credential, grant.epoch, fence_owner, 0)
+            .unwrap(),
+        1
+    );
+    assert!(matches!(
+        rig.host
+            .set_compatibility_fence(&credential, grant.epoch, false, fence_owner, 0),
+        Err(HostError::Incompatible(_))
+    ));
+    assert!(matches!(
+        rig.host
+            .set_compatibility_fence(&credential, grant.epoch, true, Uuid::new_v4(), 0),
+        Err(HostError::Incompatible(_))
+    ));
+    assert!(matches!(
+        rig.host.acquire_control(&credential, &legacy),
+        Err(HostError::Incompatible(_))
+    ));
+    assert_eq!(rig.host.epoch(), grant.epoch);
+    assert!(matches!(
+        rig.host
+            .set_compatibility_fence(&credential, old.epoch, false, fence_owner, 0),
+        Err(HostError::StaleEpoch { .. })
+    ));
+    let (session, _) = rig.admit(&grant);
+    rig.factory.for_session(session).unwrap().emit_live();
+    let applied = rig.events(&grant, session, 0).high_water;
+    assert!(applied > 0);
+    rig.host
+        .acknowledge(&credential, grant.epoch, rig.cursor(session, applied))
+        .unwrap();
+    drop(rig.host);
+    let mut restored = open(&root, Budgets::default());
+    assert!(matches!(
+        restored.host.acquire_control(&credential, &legacy),
+        Err(HostError::Incompatible(_))
+    ));
+    let owner = restored
+        .host
+        .acquire_control(&credential, &compatible)
+        .unwrap();
+    assert!(matches!(
+        restored
+            .host
+            .set_compatibility_fence(&credential, owner.epoch, false, Uuid::new_v4(), 0),
+        Err(HostError::Incompatible(_))
+    ));
+    restored.fault.store(true, Ordering::SeqCst);
+    assert_eq!(
+        restored
+            .host
+            .set_compatibility_fence(&credential, owner.epoch, false, fence_owner, 1),
+        Err(HostError::PersistenceUnavailable)
+    );
+    restored.fault.store(false, Ordering::SeqCst);
+    assert!(matches!(
+        restored.host.acquire_control(&credential, &legacy),
+        Err(HostError::Incompatible(_))
+    ));
+    restored
+        .host
+        .set_compatibility_fence(&credential, owner.epoch, false, fence_owner, 1)
+        .unwrap();
+    drop(restored.host);
+    let mut released = open(&root, Budgets::default());
+    assert!(released.host.acquire_control(&credential, &legacy).is_ok());
+}
+
+#[test]
+fn compatibility_fence_without_owner_fails_closed_after_restart() {
+    let root = TestRoot::new();
+    let mut rig = open(&root, Budgets::default());
+    let credential = rig.creds().0;
+    let grant = rig.control();
+    drop(rig.host);
+    let (mut journal, _) =
+        crate::journal::Journal::open(&root.path().join("journal.log"), None).unwrap();
+    journal
+        .append(
+            1_000_000,
+            crate::journal::JournalRecord::ControllerAcquired {
+                epoch: grant.epoch,
+                retry_window_id: grant.retry_window_id,
+                expires_at_ms: grant.retry_window_expires_at_ms,
+                compatibility_fence: Some(true),
+                compatibility_owner: None,
+                compatibility_revision: None,
+            },
+        )
+        .unwrap();
+    drop(journal);
+    let mut restored = open(&root, Budgets::default());
+    let mut compatible = ClientHello::current();
+    compatible
+        .capabilities
+        .push(AGENT_STEER_FENCE_CAPABILITY.into());
+    let owner = restored
+        .host
+        .acquire_control(&credential, &compatible)
+        .unwrap();
+    assert!(matches!(
+        restored
+            .host
+            .set_compatibility_fence(&credential, owner.epoch, false, Uuid::new_v4(), 0),
+        Err(HostError::Incompatible(_))
+    ));
+    assert!(matches!(
+        restored
+            .host
+            .acquire_control(&credential, &ClientHello::current()),
+        Err(HostError::Incompatible(_))
+    ));
+}
+
+#[test]
+fn steer_requires_an_open_turn_and_never_dispatches_a_retry_twice() {
+    let root = TestRoot::new();
+    let mut rig = open(&root, Budgets::default());
+    let grant = rig.control();
+    let (session, _) = rig.admit(&grant);
+    let fake = rig.factory.for_session(session).unwrap();
+    let turn = Uuid::new_v4();
+    let steer = CanonicalAction::Steer {
+        delivery_id: Uuid::new_v4(),
+        turn_id: turn,
+        input: serde_json::json!("continue"),
+    };
+    let before = rig.session_env(&grant, Uuid::new_v4(), session, steer.clone());
+    let rejected = rig.host.execute(&rig.creds().0, before).unwrap();
+    assert!(matches!(
+        rejected.disposition,
+        CommandDisposition::Rejected {
+            code: RejectCode::InvalidAction,
+            ..
+        }
+    ));
+    assert_eq!(fake.dispatch_count(), 0);
+
+    fake.emit(ProviderEvent::TurnStarted {
+        turn_id: turn,
+        delivery_id: Uuid::new_v4(),
+    });
+    rig.host.pump();
+    let command = rig.session_env(&grant, Uuid::new_v4(), session, steer.clone());
+    let accepted = rig.host.execute(&rig.creds().0, command.clone()).unwrap();
+    assert_eq!(accepted.disposition, CommandDisposition::ProviderAccepted);
+    assert_eq!(
+        rig.host.execute(&rig.creds().0, command.clone()).unwrap(),
+        accepted
+    );
+    assert_eq!(fake.dispatch_count(), 1);
+    let mut mismatch = command;
+    mismatch.action = CanonicalAction::Steer {
+        delivery_id: Uuid::new_v4(),
+        turn_id: turn,
+        input: serde_json::json!("different"),
+    };
+    assert!(matches!(
+        rig.host.execute(&rig.creds().0, mismatch),
+        Err(HostError::PayloadMismatch)
+    ));
+
+    fake.script_dispatch(DispatchOutcome::Unknown {
+        detail: "acceptance lost".into(),
+    });
+    let uncertain = rig.session_env(
+        &grant,
+        Uuid::new_v4(),
+        session,
+        CanonicalAction::Steer {
+            delivery_id: Uuid::new_v4(),
+            turn_id: turn,
+            input: serde_json::json!("uncertain"),
+        },
+    );
+    let first = rig.host.execute(&rig.creds().0, uncertain.clone()).unwrap();
+    assert!(matches!(
+        first.disposition,
+        CommandDisposition::Uncertain { .. }
+    ));
+    let replacement = rig.control();
+    let uncertain_id = uncertain.command_id;
+    let mut retry = uncertain;
+    retry.epoch = replacement.epoch;
+    retry.retry_window_id = replacement.retry_window_id;
+    assert_eq!(rig.host.execute(&rig.creds().0, retry).unwrap(), first);
+    assert_eq!(fake.dispatch_count(), 2);
+
+    fake.emit_completed(turn);
+    rig.host.pump();
+    assert!(matches!(
+        rig.host
+            .command(&rig.creds().0, uncertain_id)
+            .unwrap()
+            .disposition,
+        CommandDisposition::Uncertain { .. }
+    ));
+    let later = rig.session_env(&replacement, Uuid::new_v4(), session, steer);
+    assert!(matches!(
+        rig.host.execute(&rig.creds().0, later).unwrap().disposition,
+        CommandDisposition::Rejected {
+            code: RejectCode::InvalidAction,
+            ..
+        }
+    ));
+    assert_eq!(fake.dispatch_count(), 2);
+}
+
 // -- attach / detach -----------------------------------------------------
 
 #[test]
@@ -497,6 +772,20 @@ fn cancel_holds_dispatch_until_controller_permits() {
             ),
         )
         .unwrap();
+
+    let snapshot = rig
+        .host
+        .pending_request_set(
+            &rig.creds().0,
+            grant.epoch,
+            SessionRef {
+                session_id: session,
+                generation: 1,
+            },
+        )
+        .unwrap();
+    assert_eq!(snapshot.open_turns, vec![turn]);
+    assert_eq!(snapshot.working_turns, Some(Vec::new()));
 
     // A queued delivery is preserved but held — not dispatched while the
     // cancellation settles.
@@ -1243,6 +1532,142 @@ fn request_resolves_once_under_current_authority() {
 }
 
 #[test]
+fn pending_request_set_captures_a_single_event_boundary() {
+    let root = TestRoot::new();
+    let mut rig = open(&root, Budgets::default());
+    let grant = rig.control();
+    let (session, _) = rig.admit(&grant);
+    let fake = rig.factory.for_session(session).unwrap();
+    let turn = Uuid::new_v4();
+    fake.emit(ProviderEvent::TurnStarted {
+        turn_id: turn,
+        delivery_id: Uuid::new_v4(),
+    });
+    fake.emit(ProviderEvent::RequestOpened {
+        request_id: "request".into(),
+        class: RequestClass::Approval,
+        subject: json!({"title": "Approve?"}),
+        deadline_ms: None,
+    });
+    let target = SessionRef {
+        session_id: session,
+        generation: 1,
+    };
+    let credential = rig.creds().0;
+    let before = rig
+        .host
+        .pending_request_set(&credential, grant.epoch, target)
+        .unwrap();
+    assert_eq!(before.session, target);
+    assert_eq!(before.status, SessionStatus::Live);
+    assert_eq!(before.open_turns, vec![turn]);
+    assert_eq!(before.working_turns.as_deref(), Some([turn].as_slice()));
+    let mut legacy = serde_json::to_value(&before).unwrap();
+    legacy.as_object_mut().unwrap().remove("workingTurns");
+    let legacy: PendingRequestSet = serde_json::from_value(legacy).unwrap();
+    assert!(legacy.working_turns.is_none());
+    assert_eq!(before.requests.len(), 1);
+    assert_eq!(before.requests[0].request_id, "request");
+    assert!(before.requests[0].opened.as_ref().unwrap().sequence <= before.high_water);
+
+    fake.script_dispatch(DispatchOutcome::Unknown {
+        detail: "ack lost".into(),
+    });
+    rig.host
+        .execute(
+            &credential,
+            rig.session_env(
+                &grant,
+                Uuid::new_v4(),
+                session,
+                CanonicalAction::ResolveRequest {
+                    request_id: "request".into(),
+                    resolution: json!({"outcome": "ok"}),
+                },
+            ),
+        )
+        .unwrap();
+    let uncertain = rig
+        .host
+        .pending_request_set(&credential, grant.epoch, target)
+        .unwrap();
+    assert!(matches!(
+        uncertain.requests[0].answer,
+        AnswerDisposition::Uncertain { .. }
+    ));
+
+    fake.emit(ProviderEvent::RequestAnswered {
+        request_id: "request".into(),
+    });
+    let after = rig
+        .host
+        .pending_request_set(&credential, grant.epoch, target)
+        .unwrap();
+    assert!(after.high_water > before.high_water);
+    assert!(after.requests.is_empty());
+    assert_eq!(before.requests.len(), 1);
+    assert!(matches!(
+        rig.host
+            .pending_request_set(&credential, grant.epoch + 1, target),
+        Err(HostError::StaleEpoch { .. })
+    ));
+    assert!(matches!(
+        rig.host.pending_request_set("invalid", grant.epoch, target),
+        Err(HostError::Unauthorized)
+    ));
+}
+
+#[test]
+fn pending_request_size_preflight_counts_encoded_bytes_and_stops_at_limit() {
+    let value = json!({"id": "unicode-🦀", "text": "quotes \" and newline\n", "items": [1, 2]});
+    let encoded = serde_json::to_vec(&value).unwrap();
+    assert_eq!(
+        crate::host::bounded_serialized_size(&value, encoded.len()).unwrap(),
+        encoded.len()
+    );
+    assert!(matches!(
+        crate::host::bounded_serialized_size(&value, encoded.len() - 1),
+        Err(HostError::Capacity(_))
+    ));
+}
+
+#[test]
+fn pending_request_set_refuses_oversized_view_without_truncating() {
+    let root = TestRoot::new();
+    let mut rig = open(&root, Budgets::default());
+    let grant = rig.control();
+    let (session, _) = rig.admit(&grant);
+    let fake = rig.factory.for_session(session).unwrap();
+    let target = SessionRef {
+        session_id: session,
+        generation: 1,
+    };
+    let credential = rig.creds().0;
+    for id in ["first", "second"] {
+        fake.emit(ProviderEvent::RequestOpened {
+            request_id: id.into(),
+            class: RequestClass::Approval,
+            subject: json!({"content": "x".repeat(2_200_000)}),
+            deadline_ms: None,
+        });
+    }
+    assert!(matches!(
+        rig.host
+            .pending_request_set(&credential, grant.epoch, target),
+        Err(HostError::Capacity(_))
+    ));
+    // Refusal is read-only: individual requests remain recoverable.
+    for id in ["first", "second"] {
+        assert!(
+            rig.host
+                .pending_request(&credential, grant.epoch, target, id)
+                .unwrap()
+                .is_some()
+        );
+    }
+}
+
+#[test]
 fn consumed_answer_with_lost_ack_reconciles_by_evidence() {
     let root = TestRoot::new();
     let mut rig = open(&root, Budgets::default());
@@ -1844,7 +2269,7 @@ fn intact_unknown_journal_record_does_not_truncate_later_evidence() {
         .unwrap();
     // A future action inside an otherwise valid command is the relevant
     // downgrade case: an older host must not discard it as a torn write.
-    let payload = br#"{"atMs":1000000,"rec":"command","commandId":"00000000-0000-4000-8000-000000000001","session":null,"action":{"op":"steer","turnId":"00000000-0000-4000-8000-000000000002","deliveryId":"00000000-0000-4000-8000-000000000003","input":"continue"},"retryWindowId":"00000000-0000-4000-8000-000000000004","expiresAtMs":2000000}"#;
+    let payload = br#"{"atMs":1000000,"rec":"command","commandId":"00000000-0000-4000-8000-000000000001","session":null,"action":{"op":"futureSteer","turnId":"00000000-0000-4000-8000-000000000002","deliveryId":"00000000-0000-4000-8000-000000000003","input":"continue"},"retryWindowId":"00000000-0000-4000-8000-000000000004","expiresAtMs":2000000}"#;
     file.write_all(&(payload.len() as u32).to_be_bytes())
         .unwrap();
     file.write_all(&crc32fast::hash(payload).to_be_bytes())

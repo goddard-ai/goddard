@@ -14470,6 +14470,227 @@ mod memory_op_tests {
         }
     }
 
+    #[test]
+    fn admission_blockers_match_go_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../daemon-go/testdata/boss_queue_blocked.json"
+        ))
+        .unwrap();
+        let root = std::env::temp_dir().join(format!("boss-blockers-parity-{}", Uuid::new_v4()));
+        let service = BossService::open(root.clone()).unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let mut value = fixture["template"].clone();
+            if let Some(patch) = case["employee"].as_object() {
+                for (key, field) in patch {
+                    if key == "ticketPatch" {
+                        for (ticket_key, ticket_value) in field.as_object().unwrap() {
+                            value["ticket"][ticket_key] = ticket_value.clone();
+                        }
+                    } else {
+                        value[key] = field.clone();
+                    }
+                }
+            }
+            let employee: BossEmployee = serde_json::from_value(value).unwrap();
+            let session = employee.session_id;
+            let roster = if case["employee"].is_null() {
+                vec![]
+            } else {
+                vec![employee]
+            };
+            service
+                .update(|state| {
+                    state.employees = roster;
+                    Ok(())
+                })
+                .unwrap();
+            let before = service.document().revision;
+            let blockers = serde_json::from_value(case["blockers"].clone()).unwrap();
+            service.record_blocked(session, blockers).unwrap();
+            let state = service.document();
+            assert_eq!(
+                state.revision != before,
+                case["changed"].as_bool().unwrap(),
+                "{}",
+                case["name"]
+            );
+            let actual = state
+                .employees
+                .first()
+                .and_then(|entry| entry.ticket.as_ref())
+                .map(|ticket| serde_json::to_value(&ticket.blocked_by).unwrap());
+            let expected = (!case["expected"].is_null()).then(|| case["expected"].clone());
+            assert_eq!(actual, expected, "{}", case["name"]);
+        }
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn assignment_readiness_matches_go_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../daemon-go/testdata/boss_assignment_ready.json"
+        ))
+        .unwrap();
+        let root = std::env::temp_dir().join(format!("boss-readiness-parity-{}", Uuid::new_v4()));
+        let service = BossService::open(root.clone()).unwrap();
+        let merge = |patch: &serde_json::Value| -> BossEmployee {
+            let mut value = fixture["template"].clone();
+            for (key, field) in patch.as_object().unwrap() {
+                value[key] = field.clone();
+            }
+            serde_json::from_value(value).unwrap()
+        };
+        for case in fixture["cases"].as_array().unwrap() {
+            let employee = merge(&case["employee"]);
+            let employees: Vec<BossEmployee> = case["employees"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(&merge)
+                .collect();
+            let retired: Vec<BossEmployee> = case["retiredEmployees"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(&merge)
+                .collect();
+            let outcomes = serde_json::from_value(case["outcomes"].clone()).unwrap();
+            service
+                .update(|state| {
+                    state.employees = employees;
+                    state.retired_employees = std::sync::Arc::new(retired);
+                    state.outcomes = outcomes;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(
+                service.assignment_ready(&employee),
+                case["expected"].as_bool().unwrap(),
+                "{}",
+                case["name"]
+            );
+        }
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn queued_heads_match_go_order_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../daemon-go/testdata/boss_queue_order.json"
+        ))
+        .unwrap();
+        let employees: Vec<BossEmployee> =
+            serde_json::from_value(fixture["employees"].clone()).unwrap();
+        let expected: Vec<String> = serde_json::from_value(fixture["expected"].clone()).unwrap();
+        let root = std::env::temp_dir().join(format!("boss-queue-parity-{}", Uuid::new_v4()));
+        let service = BossService::open(root.clone()).unwrap();
+        service
+            .update(|state| {
+                state.employees = employees;
+                Ok(())
+            })
+            .unwrap();
+        let actual: Vec<String> = service
+            .queued_heads()
+            .iter()
+            .map(|employee| employee.session_id.to_string())
+            .collect();
+        assert_eq!(actual, expected);
+        let positions: std::collections::BTreeMap<String, Option<u64>> =
+            serde_json::from_value(fixture["positions"].clone()).unwrap();
+        for (session, expected) in positions {
+            assert_eq!(
+                service.queue_position(Uuid::parse_str(&session).unwrap()),
+                expected
+            );
+        }
+        let dispatch = &fixture["dispatch"];
+        let session = Uuid::parse_str(dispatch["session"].as_str().unwrap()).unwrap();
+        let generation = dispatch["generation"].as_u64().unwrap();
+        let reservation = Uuid::parse_str(dispatch["reservation"].as_str().unwrap()).unwrap();
+        let revision = service.document().revision;
+        assert!(
+            !service
+                .mark_dispatching(session, generation + 1, Some(reservation), false)
+                .unwrap()
+        );
+        assert_eq!(service.document().revision, revision);
+        assert!(
+            service
+                .mark_dispatching(session, generation, Some(reservation), false)
+                .unwrap()
+        );
+        let state = service.document();
+        let employee = state
+            .employees
+            .iter()
+            .find(|entry| entry.session_id == session)
+            .unwrap();
+        assert_eq!(employee.lifecycle(), EmployeeLifecycle::Dispatching);
+        assert!(!employee.workspace_transition);
+        assert!(employee.queued_at.is_none());
+        assert_eq!(
+            employee.ticket.as_ref().unwrap().reservation,
+            Some(reservation)
+        );
+        assert!(employee.ticket.as_ref().unwrap().blocked_by.is_empty());
+        assert_eq!(state.revision, revision.saturating_add(1));
+        // A working transition preserves workspace transitions already in flight.
+        service
+            .update(|state| {
+                state
+                    .employees
+                    .iter_mut()
+                    .find(|entry| entry.session_id == session)
+                    .unwrap()
+                    .workspace_transition = true;
+                Ok(())
+            })
+            .unwrap();
+        let revision = service.document().revision;
+        assert!(!service.mark_working(session, generation + 1).unwrap());
+        assert_eq!(service.document().revision, revision);
+        assert!(service.mark_working(session, generation).unwrap());
+        let state = service.document();
+        let employee = state
+            .employees
+            .iter()
+            .find(|entry| entry.session_id == session)
+            .unwrap();
+        assert_eq!(employee.lifecycle(), EmployeeLifecycle::Working);
+        assert!(employee.workspace_transition);
+        assert_eq!(
+            employee.ticket.as_ref().unwrap().reservation,
+            Some(reservation)
+        );
+        assert_eq!(state.revision, revision.saturating_add(1));
+        assert!(!service.mark_working(session, generation).unwrap());
+        assert_eq!(service.document().revision, revision.saturating_add(1));
+        let retained = &fixture["retainedReservation"];
+        let retained_session = Uuid::parse_str(retained["session"].as_str().unwrap()).unwrap();
+        let retained_reservation =
+            Uuid::parse_str(retained["reservation"].as_str().unwrap()).unwrap();
+        assert!(
+            service
+                .mark_dispatching(retained_session, 1, None, false)
+                .unwrap()
+        );
+        let state = service.document();
+        let retained_employee = state
+            .employees
+            .iter()
+            .find(|entry| entry.session_id == retained_session)
+            .unwrap();
+        assert_eq!(
+            retained_employee.ticket.as_ref().unwrap().reservation,
+            Some(retained_reservation)
+        );
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// The daemon's summon path in miniature — the employee carries its
     /// assignment and a ticket stamped for the outcome into the one
     /// durable admission write.

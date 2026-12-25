@@ -20,7 +20,9 @@ type StableAdmissionOptions struct {
 	ValidateConfiguration                                                         bool
 	ProviderCursor, Sandbox, ComputerUse, MCPServers, Subagents, Agent, Ephemeral bool
 	AgentLaunch                                                                   *StableAgentLaunch
-	agentPrepared                                                                 *runtimeipc.AgentProvisioning
+	// BossAuthorize verifies the admitted generation in the launch fence transaction.
+	BossAuthorize func(context.Context, *sql.Conn) error
+	agentPrepared *runtimeipc.AgentProvisioning
 }
 
 // StableAgentLaunch contains the caller-owned, non-secret provisioning inputs.
@@ -39,8 +41,11 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	if opts.Provider != columns.Provider || opts.Mode != jsonString(session["runtime_mode"]) || (opts.ValidateConfiguration && (!sameOptionalString(opts.Model, columns.Model) || !sameOptionalString(opts.ReasoningEffort, columns.ReasoningEffort))) {
 		return nil, errors.New("stable runtime launch does not match the task")
 	}
-	if opts.ProviderCursor || opts.Sandbox || opts.ComputerUse || opts.MCPServers || opts.Subagents || (opts.Agent && opts.agentPrepared == nil) || opts.Ephemeral || metadataBool(session, "sandboxed") || metadataBool(session, "incognito") || metadataBool(session, "boss_managed") {
+	if opts.ProviderCursor || opts.Sandbox || opts.ComputerUse || opts.MCPServers || opts.Subagents || (opts.Agent && opts.agentPrepared == nil) || opts.Ephemeral || metadataBool(session, "sandboxed") || metadataBool(session, "incognito") {
 		return nil, errors.New("stable runtime launch feature is not yet supported")
+	}
+	if columns.BossManaged != (opts.BossAuthorize != nil) || metadataBool(session, "boss_managed") != columns.BossManaged {
+		return nil, errors.New("runtime launch does not match the task's Boss authority")
 	}
 	for _, name := range []string{"provider_cursor", "agent_preset", "service_tier", "context_window"} {
 		if raw := bytes.TrimSpace(session[name]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
@@ -115,7 +120,7 @@ func sameOptionalString(a, b *string) bool {
 // Before contacting the host it writes an existing-schema applying fence; any
 // ambiguous failure leaves that fence for explicit reconciliation. The manager
 // supports explicitly provisioned agent ingress and confirmed-stop retirement.
-// Boss tasks and other runtime owners are unsupported.
+// Boss tasks require transaction-bound authorization.
 func (m *StableRuntimeManager) Admit(ctx context.Context, taskID, attemptID, root, credential string, hello runtimeipc.ClientHello, opts StableAdmissionOptions, now uint64) (*ManagedStableAttachment, error) {
 	if m == nil || m.live == nil || m.live.db == nil || m.controllers == nil {
 		return nil, errors.New("stable runtime manager is not initialized")
@@ -130,6 +135,7 @@ func (m *StableRuntimeManager) Admit(ctx context.Context, taskID, attemptID, roo
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.routeLineageClosed = true
 	return m.admitLocked(ctx, id, attempt, root, credential, hello, opts, now)
 }
 
@@ -166,7 +172,7 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 		}
 	}
 	defer release()
-	if !sessionDetailLoaded(snapshot) || !sessionStarted(snapshot) || columns.ArchivedAt != nil {
+	if !sessionDetailLoaded(snapshot) || (!sessionStarted(snapshot) && opts.BossAuthorize == nil) || columns.ArchivedAt != nil {
 		return nil, errors.New("stable runtime requires a saved active task")
 	}
 	if opts.AgentLaunch != nil {
@@ -230,7 +236,7 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 	if err != nil {
 		return nil, err
 	}
-	if err = insertStableAdmissionFence(ctx, conn, row, &baseline); err != nil {
+	if err = insertStableAdmissionFenceAuthorized(ctx, conn, row, &baseline, opts.BossAuthorize); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
@@ -331,6 +337,10 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 }
 
 func insertStableAdmissionFence(ctx context.Context, conn *sql.Conn, row StableLink, baseline *SessionWriteBaseline) error {
+	return insertStableAdmissionFenceAuthorized(ctx, conn, row, baseline, nil)
+}
+
+func insertStableAdmissionFenceAuthorized(ctx context.Context, conn *sql.Conn, row StableLink, baseline *SessionWriteBaseline, authorize func(context.Context, *sql.Conn) error) error {
 	row, err := row.normalized()
 	if err != nil {
 		return err
@@ -348,6 +358,11 @@ func insertStableAdmissionFence(ctx context.Context, conn *sql.Conn, row StableL
 	}
 	if current.digest != baseline.digest {
 		return ErrSessionWriteConflict
+	}
+	if authorize != nil {
+		if err = validateBossRuntimeWrite(ctx, conn, authorize); err != nil {
+			return err
+		}
 	}
 	var owners int
 	err = conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM stable_runtime_links WHERE namespace=? AND runtime_instance=? AND runtime_session_id=?`, row.Namespace, row.RuntimeInstance, row.RuntimeSessionID).Scan(&owners)

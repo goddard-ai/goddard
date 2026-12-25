@@ -19,6 +19,12 @@ type stableDispatchGate struct {
 
 func (g stableDispatchGate) afterPage(events []json.RawMessage, ignored ...map[string]bool) (stableDispatchGate, error) {
 	next := stableDispatchGate{inherited: make(map[string]struct{}, len(g.inherited)), cancelling: make(map[string]struct{}, len(g.cancelling)), active: g.active, releasePending: g.releasePending, terminated: g.terminated}
+	settled := make(map[string]bool)
+	if len(ignored) > 0 {
+		for id := range ignored[0] {
+			settled[id] = true
+		}
+	}
 	for id := range g.inherited {
 		next.inherited[id] = struct{}{}
 	}
@@ -40,7 +46,7 @@ func (g stableDispatchGate) afterPage(events []json.RawMessage, ignored ...map[s
 			if err != nil {
 				return g, errors.New("invalid runtime started turn identity")
 			}
-			if len(ignored) == 0 || !ignored[0][id] {
+			if !settled[id] {
 				next.active = id
 			}
 		case "turnCompleted", "turnCancelled":
@@ -48,6 +54,7 @@ func (g stableDispatchGate) afterPage(events []json.RawMessage, ignored ...map[s
 			if err != nil {
 				return g, errors.New("invalid runtime terminal turn identity")
 			}
+			settled[id] = true
 			delete(next.inherited, id)
 			delete(next.cancelling, id)
 			if next.active == id {

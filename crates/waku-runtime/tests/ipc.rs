@@ -187,6 +187,52 @@ fn malformed_frames_close_without_harming_the_server() {
 // -- epochs and attach --------------------------------------------------------
 
 #[test]
+fn compatibility_fence_is_controller_only_over_ipc() {
+    let rig = serve();
+    let mut compatible = ClientHello::current();
+    compatible
+        .capabilities
+        .push(AGENT_STEER_FENCE_CAPABILITY.into());
+    let mut owner = rig.controller();
+    let grant = owner.acquire_control(&compatible).unwrap();
+    let fence_owner = Uuid::new_v4();
+    let (mut service, _) =
+        RuntimeClient::service(rig.root.path(), &rig.controller, grant.epoch, &compatible).unwrap();
+    assert!(matches!(
+        service.set_compatibility_fence(grant.epoch, true, fence_owner, 0),
+        Err(ClientError::Host(HostError::Unauthorized))
+    ));
+    owner
+        .set_compatibility_fence(grant.epoch, true, fence_owner, 0)
+        .unwrap();
+    assert_eq!(
+        owner
+            .advance_compatibility_fence(grant.epoch, fence_owner, 0)
+            .unwrap(),
+        1
+    );
+    let mut old = rig.controller();
+    assert!(matches!(
+        old.acquire_control(&ClientHello::current()),
+        Err(ClientError::Host(HostError::Incompatible(_)))
+    ));
+    let mut replacement = rig.controller();
+    let grant2 = replacement.acquire_control(&compatible).unwrap();
+    assert!(matches!(
+        replacement.set_compatibility_fence(grant2.epoch, false, fence_owner, 0),
+        Err(ClientError::Host(HostError::Incompatible(_)))
+    ));
+    assert!(matches!(
+        owner.set_compatibility_fence(grant.epoch, false, fence_owner, 0),
+        Err(ClientError::Host(HostError::StaleEpoch { .. }))
+    ));
+    replacement
+        .set_compatibility_fence(grant2.epoch, false, fence_owner, 1)
+        .unwrap();
+    assert!(old.acquire_control(&ClientHello::current()).is_ok());
+}
+
+#[test]
 fn stale_epoch_is_fenced_over_ipc() {
     let rig = serve();
     let mut daemon1 = rig.controller();

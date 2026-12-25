@@ -105,6 +105,11 @@ func updateStableLink(ctx context.Context, conn *sql.Conn, expected StableLink, 
 // BeginStableCheckpoint fences the page before applying it in memory. This is
 // its own commit, so a crash leaves an applying row for reconciliation.
 func BeginStableCheckpoint(ctx context.Context, conn *sql.Conn, row StableLink) (StableLink, error) {
+	return beginStableCheckpointForEpoch(ctx, conn, row, 0)
+}
+
+// Only an epoch-qualified replay may recertify a daemon route.
+func beginStableCheckpointForEpoch(ctx context.Context, conn *sql.Conn, row StableLink, epoch uint64) (StableLink, error) {
 	row, err := row.normalized()
 	if err != nil {
 		return row, err
@@ -116,8 +121,17 @@ func BeginStableCheckpoint(ctx context.Context, conn *sql.Conn, row StableLink) 
 		return row, err
 	}
 	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	cleanRoute, err := daemonRouteCleanAtWriteStart(ctx, conn, row, epoch, false)
+	if err != nil {
+		return row, err
+	}
 	if err = updateStableLink(ctx, conn, row, "applying", row.AppliedSeq); err != nil {
 		return row, err
+	}
+	if cleanRoute {
+		if err = finishDaemonRouteWrite(ctx, conn, row, epoch, true); err != nil {
+			return row, err
+		}
 	}
 	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return row, err
@@ -133,11 +147,11 @@ func BeginStableCheckpoint(ctx context.Context, conn *sql.Conn, row StableLink) 
 // On any error, including an uncertain COMMIT result, stop and reconcile the
 // stored link and transcript before attempting further application or ack.
 func CommitStableCheckpoint(ctx context.Context, conn *sql.Conn, applying StableLink, sequence uint64, write *ExistingSessionWrite) error {
-	_, err := commitStableCheckpoint(ctx, conn, applying, sequence, write)
+	_, err := commitStableCheckpoint(ctx, conn, applying, sequence, write, 0, nil, nil, nil, nil, nil, nil, false)
 	return err
 }
 
-func commitStableCheckpoint(ctx context.Context, conn *sql.Conn, applying StableLink, sequence uint64, write *ExistingSessionWrite, lifecycle ...[]StableResourceLifecycleEvent) (*SessionWriteBaseline, error) {
+func commitStableCheckpoint(ctx context.Context, conn *sql.Conn, applying StableLink, sequence uint64, write *ExistingSessionWrite, epoch uint64, products map[string]string, pending map[string]uint8, cursors map[string]stableCodexReasoningCursor, textCursors map[string]*stableCodexTextCursor, textObserved map[string]bool, acpState *stableACPState, needsRevision bool, lifecycle ...[]StableResourceLifecycleEvent) (*SessionWriteBaseline, error) {
 	row, err := applying.normalized()
 	if err != nil {
 		return nil, err
@@ -145,13 +159,23 @@ func commitStableCheckpoint(ctx context.Context, conn *sql.Conn, applying Stable
 	if row.Status != "applying" || sequence <= row.AppliedSeq || sequence > math.MaxInt64 || write == nil || write.baseline.id != row.SessionID {
 		return nil, errors.New("invalid stable runtime checkpoint")
 	}
-	if !sessionDetailLoaded(write.session) || !sessionStarted(write.session) {
+	// An admitted Boss shell can receive startup events before its first
+	// prompt is recorded. Its runtime checkpoint still requires the
+	// controller epoch and the persisted session detail.
+	bossStartup := epoch != 0 && write.baseline.hasDetail &&
+		metadataBool(write.session, "boss_managed") && !metadataBool(write.session, "incognito") &&
+		!saveNonNull(write.session["archived_at"])
+	if !sessionDetailLoaded(write.session) || (!sessionStarted(write.session) && !bossStartup) {
 		return nil, errors.New("stable runtime checkpoint requires a loaded, persistent session")
 	}
 	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return nil, err
 	}
 	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	cleanRoute, err := daemonRouteCleanAtWriteStart(ctx, conn, row, epoch, true)
+	if err != nil {
+		return nil, err
+	}
 	if err = write.Write(ctx, conn); err != nil {
 		return nil, err
 	}
@@ -168,12 +192,49 @@ func commitStableCheckpoint(ctx context.Context, conn *sql.Conn, applying Stable
 	if err = recordUntrackedCancelTerminal(ctx, conn, row, len(lifecycle) == 1, events); err != nil {
 		return nil, err
 	}
+	if err = recordStableSettledTurns(ctx, conn, row, events); err != nil {
+		return nil, err
+	}
+	if err = recordStableRuntimeTurnProducts(ctx, conn, row, products); err != nil {
+		return nil, err
+	}
+	if err = recordStableCodexReasoningCursors(ctx, conn, row, cursors); err != nil {
+		return nil, err
+	}
+	if err = recordStableCodexTextCursors(ctx, conn, row, textCursors, textObserved); err != nil {
+		return nil, err
+	}
+	if err = recordStableACPState(ctx, conn, row, acpState); err != nil {
+		return nil, err
+	}
+	if err = recordStableReasoningPending(ctx, conn, row, pending); err != nil {
+		return nil, err
+	}
 	if err = updateStableLink(ctx, conn, row, "live", sequence); err != nil {
 		return nil, err
+	}
+	if cleanRoute {
+		if err = finishDaemonRouteWrite(ctx, conn, row, epoch, false); err != nil {
+			return nil, err
+		}
 	}
 	baseline, err := sessionBaselineInTransaction(ctx, conn, row.SessionID)
 	if err != nil {
 		return nil, err
+	}
+	if needsRevision {
+		var revision int64
+		err = conn.QueryRowContext(ctx, `SELECT revision FROM transcript_heads WHERE session_id=?`, row.SessionID).Scan(&revision)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if err == nil {
+			if revision < 0 {
+				return nil, errors.New("invalid transcript revision")
+			}
+			baseline.transcriptRevision = uint64(revision)
+			baseline.hasTranscriptRevision = true
+		}
 	}
 	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return nil, err

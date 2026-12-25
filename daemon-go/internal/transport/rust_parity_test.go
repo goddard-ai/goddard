@@ -105,7 +105,7 @@ func TestRustHandshakeParity(t *testing.T) {
 						t.Fatal(err)
 					}
 					_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-					if err := conn.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": tc.token, "clientId": "00000000-0000-4000-8000-000000000001"}); err != nil {
+					if err := conn.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": tc.token, "clientId": "00000000-0000-4000-8000-000000000001", "historicalTranscriptInvalidation": true}); err != nil {
 						t.Fatal(err)
 					}
 					var reply struct{ Type string }

@@ -1,0 +1,119 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
+)
+
+// AgentQueuedMessages returns the daemon-owned portion of the current queue.
+func (s *LiveSessions) AgentQueuedMessages(task string) ([]json.RawMessage, error) {
+	if s == nil {
+		return nil, errors.New("agent prompt queue is unavailable")
+	}
+	snapshot, err := s.Get(task)
+	if err != nil {
+		return nil, err
+	}
+	if snapshot == nil || !sessionDetailLoaded(snapshot) {
+		return nil, errors.New("agent prompt queue is unavailable")
+	}
+	items, err := savedQueue(snapshot)
+	if err != nil {
+		return nil, err
+	}
+	queue := make([]json.RawMessage, 0, len(items))
+	for _, item := range items {
+		value, ok := decodeQueuedMessage(item.raw)
+		if !ok {
+			return nil, errors.New("invalid queued agent prompt")
+		}
+		if value["source"] != nil {
+			queue = append(queue, item.raw)
+		}
+	}
+	return queue, nil
+}
+
+// EnqueueAgentPrompt persists a daemon-owned queue entry. The caller must own
+// the target delivery gate and supply an authorization check that revalidates
+// the sender and ingress identity inside the same transaction as the write.
+// This alone does not start a runtime, drain the queue, or report acceptance.
+func (s *LiveSessions) EnqueueAgentPrompt(ctx context.Context, task, id, sender, content string, now uint64, authorize func(context.Context, *sql.Conn) error) ([]json.RawMessage, error) {
+	return s.enqueueAgentPrompt(ctx, task, id, sender, content, now, authorize, nil)
+}
+
+func (s *LiveSessions) enqueueAgentPrompt(ctx context.Context, task, id, sender, content string, now uint64, authorize func(context.Context, *sql.Conn) error, cert *agentPromptRouteCertification) ([]json.RawMessage, error) {
+	if s == nil || authorize == nil {
+		return nil, errors.New("agent prompt authority is unavailable")
+	}
+	var err error
+	if task, err = wireuuid.Normalize(task); err != nil || task == "00000000-0000-0000-0000-000000000000" {
+		return nil, errors.New("invalid prompt target")
+	}
+	if id, err = wireuuid.Normalize(id); err != nil || id == "00000000-0000-0000-0000-000000000000" {
+		return nil, errors.New("invalid queued prompt identity")
+	}
+	if sender, err = wireuuid.Normalize(sender); err != nil || sender == "00000000-0000-0000-0000-000000000000" {
+		return nil, errors.New("invalid prompt sender")
+	}
+	if strings.TrimSpace(content) == "" {
+		return nil, errors.New("agent prompts require a prompt")
+	}
+	snapshot, columns, err := s.BeginSessionUpdate(ctx, task)
+	if err != nil {
+		return nil, err
+	}
+	if !sessionDetailLoaded(snapshot) || columns.ArchivedAt != nil || metadataBool(snapshot, "boss_managed") || metadataBool(snapshot, "incognito") || metadataBool(snapshot, "quarantined") {
+		return nil, errors.New("agent prompt target requires reconciliation")
+	}
+	queue, err := savedQueue(snapshot)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]json.RawMessage, 0, len(queue)+1)
+	agent := make([]json.RawMessage, 0, len(queue)+1)
+	for _, item := range queue {
+		if item.id == id {
+			return nil, errors.New("queued prompt identity already exists")
+		}
+		value, ok := decodeQueuedMessage(item.raw)
+		if !ok {
+			return nil, errors.New("invalid queued message")
+		}
+		items = append(items, item.raw)
+		if _, ok := value["source"]; ok {
+			agent = append(agent, item.raw)
+		}
+	}
+	var messages []map[string]json.RawMessage
+	if raw := snapshot["messages"]; len(raw) != 0 && (json.Unmarshal(raw, &messages) != nil || messages == nil) {
+		return nil, errors.New("invalid messages")
+	}
+	for _, message := range messages {
+		if jsonString(message["id"]) == id {
+			return nil, errors.New("queued prompt identity was already delivered")
+		}
+	}
+	entry, err := json.Marshal(map[string]any{"id": id, "content": content, "created_at": now, "source": map[string]any{"agent": map[string]string{"sentBy": sender}}})
+	if err != nil {
+		return nil, err
+	}
+	items = append(items, entry)
+	agent = append(agent, entry)
+	candidate := cloneSession(snapshot)
+	candidate["queued_messages"], err = json.Marshal(items)
+	if err != nil {
+		return nil, err
+	}
+	candidate["updated_at"], _ = json.Marshal(now)
+	columns.UpdatedAt = now
+	if err = s.applySessionChanges(ctx, []LiveSessionChange{{Expected: snapshot, Candidate: candidate, Columns: columns, agentQueueOnly: true, agentQueueCert: cert}}, nil, authorize); err != nil {
+		return nil, err
+	}
+	return agent, nil
+}

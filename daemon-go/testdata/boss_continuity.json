@@ -1,0 +1,20 @@
+{
+  "frozenCoordinator": {
+    "predecessor": "10000000-0000-4000-8000-000000000001",
+    "successor": "10000000-0000-4000-8000-000000000002",
+    "generation": 4,
+    "package": {
+      "binding": {"provider":"openCode2","session":"10000000-0000-4000-8000-000000000002","generation":5,"identity_revision":"id","grants_revision":"grants","model":"m","scope":"coordinator"},
+      "content": {"identityRevision":"id","scope":"coordinator","instructions":"instructions","context":"context"},
+      "event_ids": ["10000000-0000-4000-8000-000000000003"],
+      "effect_ids": ["effect"],
+      "work_ids": []
+    }
+  },
+  "coordinatorEffects": [
+    {"id":"effect","binding":{"provider":"codex","session":"10000000-0000-4000-8000-000000000002","generation":5,"identity_revision":"id","grants_revision":"grants","model":"m","scope":"planning"},"resolution":null}
+  ],
+  "replacementLeases": [
+    {"id":"10000000-0000-4000-8000-000000000004","broker":"10000000-0000-4000-8000-000000000005","predecessor":"10000000-0000-4000-8000-000000000001","successor":"10000000-0000-4000-8000-000000000002","startup":{"provider":"deepSeek","runtime_version":"v","model":"m","configuration_revision":"c","instruction_revision":"i","runtime_id":"10000000-0000-4000-8000-000000000006","generation":5,"package_digest":"digest","operation_id":"10000000-0000-4000-8000-000000000007"},"expires_at":20,"state":"Held"}
+  ]
+}

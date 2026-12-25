@@ -98,3 +98,21 @@ func TestStableStartChecksIntegrationBeforeHostAdmission(t *testing.T) {
 		t.Fatal("unsupported integration was not fenced before admission")
 	}
 }
+
+func TestStableStartRequiresIngressForAgentLaunch(t *testing.T) {
+	ctx := context.Background()
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	launchCalls := 0
+	b := &StableRuntimeBackend{Hub: hub, Start: &StableStartConfig{Manager: &storage.StableRuntimeManager{}, Root: "fixture", Credential: "fixture", Context: ctx, OnExit: func(string, string, RuntimePumpExit) {}, AgentLaunch: func(_ context.Context, task string) (*storage.StableAgentLaunch, error) {
+		launchCalls++
+		return &storage.StableAgentLaunch{HelperPath: "fixture"}, nil
+	}}}
+	command, _ := json.Marshal(map[string]any{"type": "start", "options": map[string]any{"provider": "codex", "binary": "fixture", "cwd": t.TempDir(), "mode": "ask", "computerUseEnabled": false}})
+	req := transport.Request{SessionID: "00000000-0000-4000-8000-000000000001", RuntimeID: "00000000-0000-4000-8000-000000000002", Command: command}
+	if _, err := b.handleStart(ctx, req, ""); err == nil || err.Error() != "agent launch requires supervised ingress" || launchCalls != 1 {
+		t.Fatalf("agent start without ingress: %v, calls=%d", err, launchCalls)
+	}
+}

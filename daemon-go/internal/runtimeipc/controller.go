@@ -7,6 +7,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sync"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
@@ -24,6 +25,8 @@ type controllerEntry struct {
 	uncertain bool
 }
 
+var ErrCommandBusy = errors.New("runtime command channel is busy")
+
 // SharedController owns one host-issued epoch and retry window. It opens a
 // separate stream for each command so long-poll readers cannot block commands.
 // It does not create provider sessions or enforce task-level lifecycle policy.
@@ -31,11 +34,15 @@ type SharedController struct {
 	mu                                    sync.Mutex
 	commandMu                             sync.Mutex
 	serviceMu                             sync.Mutex
+	deferredMu                            sync.Mutex
+	deferredIngress                       map[string]struct{}
 	eventMu                               sync.Mutex
 	root, credential, namespace, instance string
 	hello                                 ClientHello
+	hostCapabilities                      []string
 	grant                                 ControlGrant
 	stopped                               bool
+	compatibilityFenceClear               bool // guarded by mu; false also means unknown
 	taskStreams                           chan struct{}
 	eventHub                              *eventWaitHub
 }
@@ -101,7 +108,7 @@ func (r *ControllerRegistry) Get(ctx context.Context, root, credential string, h
 		}
 		return nil, err
 	}
-	owner := &SharedController{root: canonical, credential: credential, namespace: hostHello.Namespace, instance: hostHello.RuntimeInstance, hello: hello, grant: grant}
+	owner := &SharedController{root: canonical, credential: credential, namespace: hostHello.Namespace, instance: hostHello.RuntimeInstance, hello: hello, hostCapabilities: append([]string(nil), hostHello.Capabilities...), grant: grant}
 	r.entries[canonical] = &controllerEntry{owner: owner}
 	return owner, nil
 }
@@ -109,6 +116,69 @@ func (r *ControllerRegistry) Get(ctx context.Context, root, credential string, h
 // Identity and Grant are immutable for the life of this owner.
 func (c *SharedController) Identity() (string, string) { return c.namespace, c.instance }
 func (c *SharedController) Grant() ControlGrant        { return c.grant }
+
+// RequiresCapability reports what this controller requested at acquisition.
+// A host advertising a capability does not mean the controller negotiated it.
+func (c *SharedController) RequiresCapability(capability string) bool {
+	return c != nil && slices.Contains(c.hello.Capabilities, capability)
+}
+
+// CompatibilityFenceMayBeArmed is a conservative local hint. A new
+// controller starts unknown, so recovery checks the host at least once.
+func (c *SharedController) CompatibilityFenceMayBeArmed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.compatibilityFenceClear
+}
+
+// SetCompatibilityFenceUnderControl requires the caller to hold the
+// ingress gate. Mark an attempted arm as unknown before contacting the host:
+// a lost reply may still have durably armed it.
+func (c *SharedController) SetCompatibilityFenceUnderControl(ctx context.Context, armed bool, owner string, revision uint64) error {
+	if !c.RequiresCapability(AgentSteerFenceCapability) {
+		return errors.New("runtime controller did not negotiate the compatibility fence")
+	}
+	if armed {
+		c.mu.Lock()
+		c.compatibilityFenceClear = false
+		c.mu.Unlock()
+	}
+	stream, err := c.OpenStream(ctx)
+	if err != nil {
+		return err
+	}
+	defer stream.Close()
+	if err = stream.SetCompatibilityFence(ctx, c.grant.Epoch, armed, owner, revision); err != nil {
+		return err
+	}
+	return nil
+}
+
+// AdvanceCompatibilityFenceUnderControl is a single host call. A caller
+// holding the ingress gate and SQLite writer reservation must commit the
+// returned revision atomically with its guarded intent.
+func (c *SharedController) AdvanceCompatibilityFenceUnderControl(ctx context.Context, owner string, expected uint64) (uint64, error) {
+	if !c.RequiresCapability(AgentSteerFenceCapability) {
+		return 0, errors.New("runtime controller did not negotiate the compatibility fence")
+	}
+	c.mu.Lock()
+	c.compatibilityFenceClear = false
+	c.mu.Unlock()
+	stream, err := c.OpenStream(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer stream.Close()
+	return stream.AdvanceCompatibilityFence(ctx, c.grant.Epoch, owner, expected)
+}
+
+// MarkCompatibilityFenceClearUnderControl follows the caller's durable
+// release bookkeeping; the ingress gate must still be held.
+func (c *SharedController) MarkCompatibilityFenceClearUnderControl() {
+	c.mu.Lock()
+	c.compatibilityFenceClear = true
+	c.mu.Unlock()
+}
 
 // OpenStream authenticates a separate read/poll stream without acquiring
 // control again. The caller owns the returned stream and must close it.
@@ -178,6 +248,15 @@ func (c *SharedController) OpenServiceStream(ctx context.Context) (*Client, erro
 // for this owner and confirms its epoch immediately before invoking work.
 // Work must route to a live session and retain its own durable receipt.
 func (c *SharedController) WithIngressControl(ctx context.Context, work func() error) error {
+	if work == nil {
+		return errors.New("runtime ingress work is missing")
+	}
+	return c.WithIngressInventory(ctx, func(json.RawMessage) error { return work() })
+}
+
+// WithIngressInventory holds the service gate while inspecting the current
+// epoch's inventory and applying a receipt-backed reconciliation.
+func (c *SharedController) WithIngressInventory(ctx context.Context, work func(json.RawMessage) error) error {
 	c.serviceMu.Lock()
 	defer c.serviceMu.Unlock()
 	if work == nil {
@@ -187,13 +266,43 @@ func (c *SharedController) WithIngressControl(ctx context.Context, work func() e
 	if err != nil {
 		return err
 	}
-	_, err = stream.Reconcile(ctx, c.grant.Epoch)
+	inventory, err := stream.Reconcile(ctx, c.grant.Epoch)
 	_ = stream.Close()
 	if err != nil {
 		return err
 	}
-	return work()
+	return work(inventory)
 }
+
+// TryTrackDeferredIngress prevents another service stream from replaying the
+// uncertain reservation while its original effect is still in flight. The
+// bounded registry is shared by every service attached to this controller.
+func (c *SharedController) TryTrackDeferredIngress(requestID string) bool {
+	c.deferredMu.Lock()
+	defer c.deferredMu.Unlock()
+	if c.deferredIngress == nil {
+		c.deferredIngress = make(map[string]struct{})
+	}
+	if _, exists := c.deferredIngress[requestID]; exists || len(c.deferredIngress) >= 64 {
+		return false
+	}
+	c.deferredIngress[requestID] = struct{}{}
+	return true
+}
+
+func (c *SharedController) DeferredIngressActive(requestID string) bool {
+	c.deferredMu.Lock()
+	defer c.deferredMu.Unlock()
+	_, exists := c.deferredIngress[requestID]
+	return exists
+}
+
+func (c *SharedController) FinishDeferredIngress(requestID string) {
+	c.deferredMu.Lock()
+	delete(c.deferredIngress, requestID)
+	c.deferredMu.Unlock()
+}
+
 func (c *SharedController) open(ctx context.Context) (*Client, error) {
 	client, hello, err := DialController(ctx, c.root, c.credential, c.hello)
 	if err != nil {
@@ -211,6 +320,66 @@ func (c *SharedController) open(ctx context.Context) (*Client, error) {
 // exact command ID. The caller must coordinate task ownership and durable
 // intent before sending and reconcile unknown outcomes before another action.
 func (c *SharedController) Execute(ctx context.Context, commandID string, session *SessionRef, action json.RawMessage) (CommandReceipt, error) {
+	if isSteerAction(action) {
+		return CommandReceipt{}, errors.New("steer requires single-attempt execution")
+	}
+	return c.execute(ctx, commandID, session, action, true)
+}
+
+// ExecuteOnce sends at most one envelope and does not reconnect or resend on
+// a lost response. A caller that durably recorded the attempt must query the
+// original command and retain uncertainty if no receipt is available.
+func (c *SharedController) ExecuteOnce(ctx context.Context, commandID string, session *SessionRef, action json.RawMessage) (CommandReceipt, error) {
+	return c.execute(ctx, commandID, session, action, false)
+}
+
+// WithTrySingleCommand reserves the command channel and an authenticated
+// stream before work commits a one-way attempt. It never waits for another
+// command and the supplied sender can be used at most once. Work must invoke
+// the sender synchronously and must not retain it after returning.
+func (c *SharedController) WithTrySingleCommand(ctx context.Context, work func(func(string, *SessionRef, json.RawMessage) (CommandReceipt, error)) error) error {
+	if ctx == nil || work == nil {
+		return errors.New("runtime command reservation is unavailable")
+	}
+	if !c.commandMu.TryLock() {
+		return ErrCommandBusy
+	}
+	defer c.commandMu.Unlock()
+	c.mu.Lock()
+	if c.stopped {
+		c.mu.Unlock()
+		return errors.New("runtime controller is stopped")
+	}
+	client, err := c.open(ctx)
+	c.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	used := false
+	send := func(commandID string, session *SessionRef, action json.RawMessage) (CommandReceipt, error) {
+		if used {
+			return CommandReceipt{}, errors.New("runtime command reservation was already used")
+		}
+		used = true
+		command, err := wireuuid.Normalize(commandID)
+		if err != nil || !json.Valid(action) {
+			return CommandReceipt{}, errors.New("invalid runtime command")
+		}
+		envelope := ActionEnvelope{Namespace: c.namespace, RuntimeInstance: c.instance, Epoch: c.grant.Epoch, RetryWindowID: c.grant.RetryWindowID, CommandID: command, Session: session, Action: action}
+		receipt, err := executeOnce(ctx, client, envelope)
+		var host *HostError
+		if errors.As(err, &host) && (host.Code == "staleEpoch" || host.Code == "noControl" || host.Code == "unknownWindow" || host.Code == "expiredWindow") {
+			c.mu.Lock()
+			c.stopped = true
+			c.mu.Unlock()
+		}
+		return receipt, err
+	}
+	return work(send)
+}
+
+func (c *SharedController) execute(ctx context.Context, commandID string, session *SessionRef, action json.RawMessage, retry bool) (CommandReceipt, error) {
 	c.commandMu.Lock()
 	defer c.commandMu.Unlock()
 	c.mu.Lock()
@@ -234,10 +403,15 @@ func (c *SharedController) Execute(ctx context.Context, commandID string, sessio
 	}
 	defer client.Close()
 	envelope := ActionEnvelope{Namespace: c.namespace, RuntimeInstance: c.instance, Epoch: c.grant.Epoch, RetryWindowID: c.grant.RetryWindowID, CommandID: command, Session: session, Action: action}
-	receipt, err := ExecuteWithRecovery(ctx, client, func(ctx context.Context) (CommandConnection, Hello, error) {
-		fresh, hello, err := DialController(ctx, c.root, c.credential, c.hello)
-		return fresh, hello, err
-	}, envelope)
+	var receipt CommandReceipt
+	if retry {
+		receipt, err = ExecuteWithRecovery(ctx, client, func(ctx context.Context) (CommandConnection, Hello, error) {
+			fresh, hello, err := DialController(ctx, c.root, c.credential, c.hello)
+			return fresh, hello, err
+		}, envelope)
+	} else {
+		receipt, err = executeOnce(ctx, client, envelope)
+	}
 	var host *HostError
 	if errors.As(err, &host) && (host.Code == "staleEpoch" || host.Code == "noControl" || host.Code == "unknownWindow" || host.Code == "expiredWindow") {
 		c.mu.Lock()

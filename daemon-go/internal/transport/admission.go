@@ -17,6 +17,9 @@ type Hello struct {
 	Token           string
 	ClientID        string
 	ResumeFrom      []ReplayCursor
+	// Opts into transcript invalidations and replayGap controls. A replayGap
+	// requires ordered resynchronization of every resident task view.
+	HistoricalTranscriptInvalidation bool
 }
 
 // CredentialLookup resolves credentials owned by other daemon services.
@@ -30,9 +33,10 @@ type CredentialLookup interface {
 // AgentTask is empty for primary and paired clients. Agent credentials may
 // request command responses but must never receive replay or broadcast events.
 type Admission struct {
-	Primary    bool
-	AgentTask  string
-	ResumeFrom []ReplayCursor
+	Primary                          bool
+	AgentTask                        string
+	ResumeFrom                       []ReplayCursor
+	HistoricalTranscriptInvalidation bool
 }
 
 // ReceivesEvents reports whether this admitted connection joins the event hub.
@@ -49,10 +53,10 @@ func AdmitHello(hello Hello, protocolVersion uint32, primaryToken string, lookup
 		return Admission{}, &HelloRejection{fmt.Sprintf("client protocol %d does not match daemon protocol %d; press b + enter in the dev watcher, or quit the foreign daemon and relaunch Goddard", hello.ProtocolVersion, protocolVersion)}
 	}
 	if TokenMatches(primaryToken, hello.Token) {
-		return Admission{Primary: true, ResumeFrom: hello.ResumeFrom}, nil
+		return Admission{Primary: true, ResumeFrom: hello.ResumeFrom, HistoricalTranscriptInvalidation: hello.HistoricalTranscriptInvalidation}, nil
 	}
 	if lookup != nil && lookup.Paired(hello.Token) {
-		return Admission{ResumeFrom: hello.ResumeFrom}, nil
+		return Admission{ResumeFrom: hello.ResumeFrom, HistoricalTranscriptInvalidation: hello.HistoricalTranscriptInvalidation}, nil
 	}
 	if lookup != nil {
 		if task, ok := lookup.AgentTask(hello.Token); ok && task != "" {

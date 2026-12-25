@@ -34,6 +34,9 @@ type StablePageResult struct {
 	caughtUp   bool
 }
 
+// CaughtUp reports that the observed host high-water mark was fully applied.
+func (r StablePageResult) CaughtUp() bool { return r.caughtUp }
+
 // ApplyStablePage connects a validated replay page to the checkpoint and host
 // acknowledgement. The caller must hold the task's lifecycle/write gate from
 // before reading expected until this call returns, including publication. The
@@ -47,7 +50,7 @@ func ApplyStablePage(ctx context.Context, conn *sql.Conn, host StableAcknowledge
 	return applyStablePage(ctx, conn, host, epoch, expected, page, project, func(*SessionWriteBaseline) { publish() })
 }
 
-func applyStablePage(ctx context.Context, conn *sql.Conn, host StableAcknowledger, epoch uint64, expected StableLink, page runtimeipc.EventPage, project func([]json.RawMessage) (*ExistingSessionWrite, error), publish func(*SessionWriteBaseline)) (StablePageResult, error) {
+func applyStablePage(ctx context.Context, conn *sql.Conn, host StableAcknowledger, epoch uint64, expected StableLink, page runtimeipc.EventPage, project func([]json.RawMessage) (*ExistingSessionWrite, error), publish func(*SessionWriteBaseline), projected ...*StableProjectionState) (StablePageResult, error) {
 	var result StablePageResult
 	if host == nil || project == nil || publish == nil {
 		return result, errors.New("stable runtime page handler is not initialized")
@@ -70,7 +73,7 @@ func applyStablePage(ctx context.Context, conn *sql.Conn, host StableAcknowledge
 	if err != nil {
 		return result, err
 	}
-	applying, err := BeginStableCheckpoint(ctx, conn, row)
+	applying, err := beginStableCheckpointForEpoch(ctx, conn, row, epoch)
 	if err != nil {
 		return result, err
 	}
@@ -78,7 +81,25 @@ func applyStablePage(ctx context.Context, conn *sql.Conn, host StableAcknowledge
 	if err != nil {
 		return result, err
 	}
-	baseline, err := commitStableCheckpoint(ctx, conn, applying, last, write, lifecycle)
+	var products map[string]string
+	var pending map[string]uint8
+	var cursors map[string]stableCodexReasoningCursor
+	var textCursors map[string]*stableCodexTextCursor
+	var textObserved map[string]bool
+	var acpState *stableACPState
+	needsRevision := false
+	if len(projected) > 0 && projected[0] != nil {
+		products = projected[0].NewRuntimeTurnProducts
+		pending = projected[0].ReasoningPendingChanges
+		cursors = projected[0].CodexReasoningCursorChanges
+		textCursors = projected[0].CodexTextCursorChanges
+		textObserved = projected[0].CodexTextCursorObserved
+		if projected[0].ACPStateChanged {
+			acpState = projected[0].ACPState
+		}
+		needsRevision = projected[0].HistoricalChanged
+	}
+	baseline, err := commitStableCheckpoint(ctx, conn, applying, last, write, epoch, products, pending, cursors, textCursors, textObserved, acpState, needsRevision, lifecycle)
 	if err != nil {
 		return result, err
 	}

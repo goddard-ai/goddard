@@ -1,9 +1,13 @@
+//go:build darwin || linux
+
 package backend
 
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -13,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
+	"github.com/goddard-ai/goddard/daemon-go/internal/resourcebroker"
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
@@ -21,11 +27,33 @@ import (
 
 func TestStableStartWebSocketAdmitsAndSupervisesRustRuntime(t *testing.T) {
 	for _, provider := range []string{"devin", "codex"} {
-		t.Run(provider, func(t *testing.T) { testStableStartWebSocket(t, provider) })
+		t.Run(provider, func(t *testing.T) { testStableStartWebSocket(t, provider, false, false, "") })
 	}
+	t.Run("activation failure", func(t *testing.T) { testStableStartWebSocket(t, "codex", true, false, "") })
+	t.Run("agent admission", func(t *testing.T) { testStableStartWebSocket(t, "codex", false, true, "") })
 }
 
-func testStableStartWebSocket(t *testing.T, provider string) {
+func TestStableBossDispatchThroughRustRuntime(t *testing.T) {
+	testStableStartWebSocket(t, "codex", false, false, "dispatch")
+}
+
+func TestBossSchedulerDispatchThroughRustRuntime(t *testing.T) {
+	testStableStartWebSocket(t, "codex", false, false, "scheduler")
+}
+
+func TestBossSchedulerRecoversAcceptedDispatch(t *testing.T) {
+	testStableStartWebSocket(t, "codex", false, false, "scheduler-recovery")
+}
+
+func TestBossSchedulerRecoversUnrecordedHostReceipt(t *testing.T) {
+	testStableStartWebSocket(t, "codex", false, false, "scheduler-host-receipt")
+}
+
+func TestBossSchedulerReattachesAfterDaemonRestart(t *testing.T) {
+	testStableStartWebSocket(t, "codex", false, false, "scheduler-restart")
+}
+
+func testStableStartWebSocket(t *testing.T, provider string, failActivation, agentAdmission bool, bossPath string) {
 	binary := os.Getenv("GODDARD_RUNTIME_FIXTURE_BINARY")
 	if binary == "" {
 		t.Skip("set GODDARD_RUNTIME_FIXTURE_BINARY to Rust runtime fixture")
@@ -105,11 +133,43 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 	if json.Unmarshal(raw, &identity) != nil || identity.Controller == "" {
 		t.Fatal("invalid fixture identity")
 	}
-	db := seedHydrationDB(t, t.TempDir(), true, false, false, false)
+	dataRoot := t.TempDir()
+	db := seedHydrationDB(t, dataRoot, true, false, false, false)
+	if bossPath != "" {
+		if err = db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		db, err = sql.Open("sqlite3", filepath.Join(dataRoot, "app.db")+"?_journal_mode=WAL&_busy_timeout=5000&_synchronous=FULL")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	defer db.Close()
 	configuration := `{"type":"configuration","configuration":{"provider":"` + provider + `","options":{"mode":"ask"}},"auto_route":false}`
 	if _, err = db.Exec(`UPDATE sessions SET provider=?,task_configuration=? WHERE id=?`, provider, configuration, fixtureID); err != nil {
 		t.Fatal(err)
+	}
+	if bossPath != "" {
+		if _, err = db.Exec(`UPDATE sessions SET boss_managed=1 WHERE id=?`, fixtureID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if failActivation {
+		if _, err = db.Exec(`CREATE TABLE go_stable_daemon_routes (task_id TEXT PRIMARY KEY, namespace TEXT NOT NULL, runtime_instance TEXT NOT NULL, host_session_id TEXT NOT NULL, generation INTEGER NOT NULL, daemon_runtime_id TEXT NOT NULL, state TEXT NOT NULL)`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec(`CREATE TRIGGER reject_activation BEFORE UPDATE ON go_stable_daemon_routes WHEN NEW.state='active' BEGIN SELECT RAISE(ABORT,'injected'); END`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	projectPath := t.TempDir()
+	if strings.HasPrefix(bossPath, "scheduler") {
+		if _, err = db.Exec(`UPDATE projects SET path=? WHERE id=?`, projectPath, fixtureProject); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec(`UPDATE sessions SET model='fixture',task_configuration=json_set(task_configuration,'$.configuration.options.model','fixture') WHERE id=?`, fixtureID); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -124,9 +184,74 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 	}
 	exits := make(chan RuntimePumpExit, 1)
 	backend := &StableRuntimeBackend{Hub: hub, Sessions: live, Start: &StableStartConfig{Manager: manager, Root: root, Credential: identity.Controller, Hello: runtimeipc.CurrentHello(), Context: ctx, OnExit: func(_, _ string, exit RuntimePumpExit) { exits <- exit }}}
+	var descriptorDir, helper string
+	if agentAdmission {
+		helper = os.Getenv("GODDARD_AGENT_CLI_BINARY")
+		if helper == "" {
+			t.Skip("set GODDARD_AGENT_CLI_BINARY to the real agent helper")
+		}
+		descriptorDir = filepath.Join(t.TempDir(), "agent")
+		backend.Fallback = &AgentReadBackend{Sessions: live}
+		backend.Start.CertifyAgentRead = true
+		backend.Start.AgentLaunch = func(_ context.Context, task string) (*storage.StableAgentLaunch, error) {
+			if task != fixtureID {
+				t.Fatalf("wrong agent task: %s", task)
+			}
+			return &storage.StableAgentLaunch{HelperPath: helper, DescriptorDir: descriptorDir, DeveloperInstructions: "Use the scoped agent helper."}, nil
+		}
+	}
 	ingressErrors := make(chan error, 2)
 	backend.Start.IngressBackend = backend
 	backend.Start.OnIngressExit = func(_, _ string, err error) { ingressErrors <- err }
+	if strings.HasPrefix(bossPath, "scheduler") {
+		testBossSchedulerRuntime(t, ctx, db, dataRoot, projectPath, backend, bossPath != "scheduler", bossPath == "scheduler-host-receipt", bossPath == "scheduler-restart")
+		return
+	}
+	if bossPath != "" {
+		const runtime = "00000000-0000-4000-8000-000000000042"
+		const supervisor = "00000000-0000-4000-8000-000000000012"
+		rejected := errors.New("fixture denied Boss authority")
+		opts := storage.StableAdmissionOptions{Provider: provider, Binary: "/fixture/provider", CWD: t.TempDir(), Mode: "ask"}
+		opts.BossAuthorize = func(context.Context, *sql.Conn) error { return rejected }
+		if err = backend.StartBossRuntime(ctx, fixtureID, runtime, opts); !errors.Is(err, rejected) {
+			t.Fatalf("launch fence bypassed authorization: %v", err)
+		}
+		authorize := func(context.Context, *sql.Conn) error { return nil }
+		opts.BossAuthorize = authorize
+		if err = backend.StartBossRuntime(ctx, fixtureID, runtime, opts); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = backend.SubmitBossDispatchPrompt(ctx, fixtureID, runtime, "rejected dispatch", supervisor, storage.BossDispatchIdentity{Generation: 1}, func(context.Context, *sql.Conn) error { return rejected }); !errors.Is(err, rejected) {
+			t.Fatalf("prompt fence bypassed authorization: %v", err)
+		}
+		accepted, err := backend.SubmitBossDispatchPrompt(ctx, fixtureID, runtime, "accepted dispatch", supervisor, storage.BossDispatchIdentity{Generation: 1}, authorize)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err = conn.ExecContext(ctx, `BEGIN`); err != nil {
+			t.Fatal(err)
+		}
+		defer conn.ExecContext(context.Background(), `ROLLBACK`)
+		if err = accepted.VerifyInTransaction(ctx, conn); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := storage.FindBossDispatchSubmission(ctx, conn, fixtureID, accepted.Dispatch)
+		if err != nil || saved == nil || saved.Submission.SubmitCommandID != accepted.Command {
+			t.Fatalf("dispatch receipt was not correlated: %v", err)
+		}
+		changed := accepted.Dispatch
+		changed.TicketDigest[0] ^= 1
+		if _, err = storage.FindBossDispatchSubmission(ctx, conn, fixtureID, changed); err == nil {
+			t.Fatal("reticketed generation reused an earlier submission")
+		}
+
+		return
+	}
 	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: &HydrationBackend{Fallback: backend}}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatcher, Runtime: transport.NewRuntimeQueues(dispatcher)}
 	server := httptest.NewServer(&transport.Server{ProtocolVersion: 21, PrimaryToken: "fixture-token", Capabilities: transport.HelloCapabilities{DaemonVersion: "test"}, Pair: func(context.Context, string) transport.PairDecision { return transport.PairDecision{} }, Handle: connection.Handle})
@@ -167,8 +292,56 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 	}
 	started := send("00000000-0000-4000-8000-000000000043", runtime, map[string]any{"type": "start", "options": opts})
 	outcome := started["outcome"].(map[string]any)
+	if failActivation {
+		if outcome["status"] != "error" {
+			t.Fatalf("activation failure accepted: %+v", started)
+		}
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		storedRuntime, err := storage.LoadActiveDaemonRoute(ctx, conn, fixtureID)
+		_ = conn.Close()
+		if err != nil || storedRuntime != "" {
+			t.Fatalf("failed activation exposed route: %q %v", storedRuntime, err)
+		}
+		backend.mu.Lock()
+		current := backend.routes[fixtureID]
+		backend.mu.Unlock()
+		if current != nil {
+			t.Fatal("failed startup left a live route")
+		}
+		return
+	}
 	if outcome["status"] != "ok" || outcome["payload"].(map[string]any)["type"] != "started" {
 		t.Fatalf("start: %+v", started)
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storedRuntime, err := storage.LoadActiveDaemonRoute(ctx, conn, fixtureID)
+	_ = conn.Close()
+	if err != nil || storedRuntime != runtime {
+		t.Fatalf("durable daemon route = %q, want %q: %v", storedRuntime, runtime, err)
+	}
+	if agentAdmission {
+		cli := exec.CommandContext(ctx, helper, "read")
+		cli.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), "GODDARD_RUNTIME_INGRESS=" + filepath.Join(descriptorDir, "ingress.json"), "GODDARD_TASK_ID=" + fixtureID, "GODDARD_RUNTIME_REQUEST_ID=10000000-0000-4000-8000-000000000033"}
+		output, err := cli.Output()
+		if err != nil || !strings.Contains(string(output), "visible prompt") {
+			t.Fatalf("agent CLI after start: %s %v", output, err)
+		}
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		retained, err := storage.LoadActiveDaemonRoute(ctx, conn, fixtureID)
+		_ = conn.Close()
+		if err != nil || retained != runtime {
+			t.Fatalf("agent read lost clean route: %q %v", retained, err)
+		}
+		return
 	}
 	backend.mu.Lock()
 	startedOwner := backend.routes[fixtureID].owner.(*storage.ManagedStableAttachment)
@@ -193,6 +366,15 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 			}
 			break
 		}
+	}
+	conn, err = db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storedRuntime, err = storage.LoadActiveDaemonRoute(ctx, conn, fixtureID)
+	_ = conn.Close()
+	if err != nil || storedRuntime != runtime {
+		t.Fatalf("committed host event lost daemon route: %q %v", storedRuntime, err)
 	}
 	confirmed := send("00000000-0000-4000-8000-000000000092", runtime, map[string]any{"type": "applyOptions", "options": map[string]any{"mode": "ask"}})
 	if payload, ok := confirmed["outcome"].(map[string]any)["payload"].(map[string]any); !ok || payload["type"] != "optionsApplied" || payload["applied"] != true {
@@ -469,6 +651,20 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		}
 	}
 	assertAccepted("auto-1")
+	backend.mu.Lock()
+	activeOwner := backend.routes[fixtureID].owner.(*storage.ManagedStableAttachment)
+	backend.mu.Unlock()
+	if activeOwner.RecoveryControlsReady() {
+		t.Fatal("unconsumed automatic answer allowed recovery")
+	}
+	inject(map[string]any{"kind": "requestAnswered", "requestId": "auto-1"})
+	for !activeOwner.RecoveryControlsReady() {
+		select {
+		case <-ctx.Done():
+			t.Fatal("committed answer did not release recovery fence")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 	if provider == "codex" {
 		// A read in the explanation must never let an archive bypass the user.
 		open := func(id string, params map[string]any) {
@@ -495,6 +691,7 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 			break
 		}
 		assertAccepted("read-1")
+		inject(map[string]any{"kind": "requestAnswered", "requestId": "read-1"})
 		decline := send("00000000-0000-4000-8000-000000000123", nextRuntime, map[string]any{"type": "respond", "requestId": "write-1", "optionId": "decline"})
 		if decline["outcome"].(map[string]any)["status"] != "ok" {
 			t.Fatalf("archive decline: %+v", decline)
@@ -505,7 +702,17 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 	if input["outcome"].(map[string]any)["status"] != "ok" {
 		t.Fatalf("input answer: %+v", input)
 	}
+	if activeOwner.RecoveryControlsReady() {
+		t.Fatal("unconsumed user answer allowed recovery")
+	}
 	inject(map[string]any{"kind": "requestAnswered", "requestId": "input-1"})
+	for !activeOwner.RecoveryControlsReady() {
+		select {
+		case <-ctx.Done():
+			t.Fatal("committed user answer did not release recovery fence")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 	if provider == "devin" {
 		inject(map[string]any{"kind": "requestOpened", "requestId": "empty-input", "class": "input", "subject": map[string]any{"requestedSchema": map[string]any{"type": "object", "properties": map[string]any{}}}, "deadlineMs": nil})
 		for {
@@ -539,7 +746,59 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 			params["threadId"] = "thread-1"
 			inject(map[string]any{"kind": "turnDelta", "turnId": hostTurn, "delta": map[string]any{"method": method, "params": params}})
 		}
+		reopenReasoningOwner := func() {
+			t.Helper()
+			backend.Unbind(fixtureID, nextRuntime)
+			select {
+			case exit := <-exits:
+				if exit.Err != nil || exit.Terminated {
+					t.Fatalf("reasoning owner pump exit: %+v", exit)
+				}
+			case <-ctx.Done():
+				t.Fatal("reasoning owner pump did not stop")
+			}
+			if err := activeOwner.Close(); err != nil {
+				t.Fatal(err)
+			}
+			freshLive, err := storage.LoadLiveSessions(ctx, db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			freshManager := storage.NewStableRuntimeManager(freshLive, registry2)
+			activeOwner, err = freshManager.Reattach(ctx, fixtureID, root, identity.Controller, runtimeipc.CurrentHello())
+			if err != nil {
+				t.Fatalf("reasoning owner reattach: %v", err)
+			}
+			t.Cleanup(func() { _ = activeOwner.Close() })
+			backend.Sessions = freshLive
+			backend.Start.Manager = freshManager
+			if err = backend.Bind(fixtureID, nextRuntime, activeOwner); err != nil {
+				t.Fatal(err)
+			}
+			freshPump, err := backend.StartRuntimeEvents(ctx, fixtureID, nextRuntime)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() { exits <- <-freshPump }()
+		}
 		native("turn/started", map[string]any{"turn": map[string]any{"id": "native-turn"}})
+		// The native notification can precede the canonical association.
+		// Replace the controller in that window and require its cursor to survive.
+		for {
+			var nativeTurn string
+			err := db.QueryRowContext(ctx, `SELECT json_extract(cursor_json,'$.nativeTurn') FROM go_stable_codex_text_cursors WHERE task_id=? AND turn_id=?`, fixtureID, hostTurn).Scan(&nativeTurn)
+			if err == nil && nativeTurn == "native-turn" {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("unassociated native turn not checkpointed: %q %v", nativeTurn, err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		reopenReasoningOwner()
+		// A foreign native turn would be accepted if replacement forgot the
+		// previously observed native identity.
+		native("item/agentMessage/delta", map[string]any{"turnId": "foreign-native", "itemId": "foreign", "delta": "must-not-appear"})
 		inject(map[string]any{"kind": "turnStarted", "turnId": hostTurn, "deliveryId": "00000000-0000-4000-8000-000000000057"})
 		native("turn/plan/updated", map[string]any{"turnId": "native-turn", "plan": []any{}})
 		native("item/reasoning/summaryPartAdded", map[string]any{"turnId": "native-turn", "itemId": "reason"})
@@ -576,8 +835,51 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		native("item/completed", map[string]any{"turnId": "native-turn", "item": search})
 		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "a", "delta": "alpha"})
 		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "b", "delta": "beta \ue200ci"})
+		for {
+			var buffer string
+			err := db.QueryRowContext(ctx, `SELECT json_extract(cursor_json,'$.buffer') FROM go_stable_codex_text_cursors WHERE task_id=? AND turn_id=?`, fixtureID, hostTurn).Scan(&buffer)
+			if err == nil && buffer == "\ue200ci" {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("partial citation not checkpointed: %q %v", buffer, err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		reopenReasoningOwner()
 		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "b", "delta": "te\ue202r1\ue201"})
 		native("item/reasoning/textDelta", map[string]any{"turnId": "native-turn", "itemId": "r", "contentIndex": 0, "delta": "first"})
+		for {
+			var index string
+			err := db.QueryRowContext(ctx, `SELECT section_index FROM go_stable_codex_reasoning_cursors WHERE task_id=? AND turn_id=?`, fixtureID, hostTurn).Scan(&index)
+			if err == nil && index == "0" {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("active reasoning cursor not checkpointed: %q %v", index, err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		for i := 0; i < 2; i++ {
+			native("item/reasoning/textDelta", map[string]any{"turnId": "native-turn", "itemId": "r", "contentIndex": 0, "delta": "\n"})
+		}
+		for {
+			var count int
+			err := db.QueryRowContext(ctx, `SELECT newlines FROM go_stable_historical_reasoning_pending WHERE task_id=? AND turn_id=?`, fixtureID, hostTurn).Scan(&count)
+			if err == nil && count == 2 {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("active reasoning boundary not checkpointed: %d %v", count, err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		var preGoal string
+		if err := db.QueryRowContext(ctx, `SELECT coalesce(json_extract(data,'$.thread_goal.objective'),'MISSING') FROM session_details WHERE session_id=?`, fixtureID).Scan(&preGoal); err != nil || preGoal != "Finish task" {
+			t.Fatalf("goal before reattach: %q %v", preGoal, err)
+		}
+		reopenReasoningOwner()
+		native("item/reasoning/textDelta", map[string]any{"turnId": "native-turn", "itemId": "r", "contentIndex": 0, "delta": "continued"})
 		native("item/reasoning/textDelta", map[string]any{"turnId": "native-turn", "itemId": "r", "contentIndex": 1, "delta": "second"})
 		native("error", map[string]any{"message": "stream closed", "willRetry": false})
 		inject(map[string]any{"kind": "turnCompleted", "turnId": hostTurn, "result": map[string]any{"status": "done"}})
@@ -693,7 +995,7 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 			case "reasoningDelta":
 				reasoningParts = append(reasoningParts, wire["payload"].(string))
 			case "turnFinished":
-				if starts != 1 || usages != 2 || activities != 2 || commands != 2 || changes != 2 || patches != 2 || patchBackground != 2 || background != 3 || searches != 2 || titles != 1 || planUsage != 1 || goals != 1 || retries != 2 || warnings != 1 || errorsSeen != 1 || strings.Join(textParts, "") != "alpha\n\nbeta [1](https://example.test/cats)" || strings.Join(reasoningParts, "") != "first\n\nsecond" {
+				if starts != 1 || usages != 2 || activities != 2 || commands != 2 || changes != 2 || patches != 2 || patchBackground != 2 || background != 3 || searches != 2 || titles != 1 || planUsage != 1 || goals != 1 || retries != 2 || warnings != 1 || errorsSeen != 1 || strings.Join(textParts, "") != "alpha\n\nbeta [1](https://example.test/cats)" || strings.Join(reasoningParts, "") != "first\n\ncontinued\n\nsecond" {
 					t.Fatalf("native stream: starts=%d usages=%d activities=%d commands=%d changes=%d patches=%d patchBackground=%d background=%d searches=%d text=%q reasoning=%q", starts, usages, activities, commands, changes, patches, patchBackground, background, searches, textParts, reasoningParts)
 				}
 				var count int
@@ -738,6 +1040,216 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 			}
 		}
 	codexFinished:
+		var savedThread, savedNative, savedItem, savedIndex string
+		if err := db.QueryRowContext(ctx, `SELECT thread_id,native_turn_id,item_id,section_index FROM go_stable_codex_reasoning_cursors WHERE task_id=? AND turn_id=?`, fixtureID, hostTurn).Scan(&savedThread, &savedNative, &savedItem, &savedIndex); err != nil || savedThread != "thread-1" || savedNative != "native-turn" || savedItem != "r" || savedIndex != "1" {
+			t.Fatalf("saved Codex reasoning cursor: %q %q %q %q %v", savedThread, savedNative, savedItem, savedIndex, err)
+		}
+		// Late search references and a split citation must remain bound to the
+		// settled turn across another owner replacement.
+		reopenReasoningOwner()
+		search["results"] = []any{map[string]any{"ref_id": "r2", "url": "https://example.test/late"}}
+		native("item/completed", map[string]any{"turnId": "native-turn", "item": search})
+		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "b", "delta": " late \ue200ci"})
+		for {
+			var buffer string
+			err := db.QueryRowContext(ctx, `SELECT json_extract(cursor_json,'$.buffer') FROM go_stable_codex_text_cursors WHERE task_id=? AND turn_id=?`, fixtureID, hostTurn).Scan(&buffer)
+			if err == nil && buffer == "\ue200ci" {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("late citation boundary not checkpointed: %q %v", buffer, err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		reopenReasoningOwner()
+		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "b", "delta": "te\ue202r2\ue201"})
+		for {
+			var count int
+			err := db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND instr(content,'[2](https://example.test/late)')>0`, fixtureID).Scan(&count)
+			if err == nil && count == 1 {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("late citation not restored: %d %v", count, err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		// The late reasoning cursor also comes from the checkpoint.
+		native("item/reasoning/textDelta", map[string]any{"turnId": "native-turn", "itemId": "r", "contentIndex": 1, "delta": "late reasoning"})
+		native("item/reasoning/textDelta", map[string]any{"turnId": "native-turn", "itemId": "r", "contentIndex": 2, "delta": "later section"})
+		for {
+			var detail, index string
+			err := db.QueryRowContext(ctx, `SELECT d.data,c.section_index FROM session_details d JOIN go_stable_codex_reasoning_cursors c ON c.task_id=d.session_id WHERE d.session_id=? AND c.turn_id=?`, fixtureID, hostTurn).Scan(&detail, &index)
+			if err == nil && index == "2" && strings.Contains(detail, `late reasoning\n\nlater section`) {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("late Codex reasoning not checkpointed: index=%q err=%v", index, err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		var priorCursor int64
+		if err := db.QueryRowContext(ctx, `SELECT applied_seq FROM stable_runtime_links WHERE session_id=?`, fixtureID).Scan(&priorCursor); err != nil {
+			t.Fatal(err)
+		}
+		historicalSub, err := hub.Subscribe(transport.Admission{HistoricalTranscriptInvalidation: true}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hub.Unsubscribe(historicalSub)
+		tool["result"] = map[string]any{"content": []any{map[string]any{"type": "text", "text": "late app result"}}}
+		native("item/completed", map[string]any{"turnId": "native-turn", "item": tool})
+		for {
+			var detail string
+			var cursor int64
+			err := db.QueryRowContext(ctx, `SELECT d.data,l.applied_seq FROM session_details d JOIN stable_runtime_links l ON l.session_id=d.session_id WHERE d.session_id=?`, fixtureID).Scan(&detail, &cursor)
+			if err == nil && cursor > priorCursor && strings.Contains(detail, `"output":"late app result"`) && strings.Count(detail, `"source_id":"mcp-1"`) == 1 {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("late MCP completion not checkpointed: cursor=%d detail=%s err=%v", cursor, detail, err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		for {
+			select {
+			case event := <-historicalSub.Messages:
+				if event.Event.Kind == "transcriptInvalidated" {
+					if string(event.Event.Payload) != "null" {
+						t.Fatalf("late MCP invalidation: %+v", event)
+					}
+					goto observedLateMCP
+				}
+			case <-ctx.Done():
+				t.Fatal("late MCP invalidation was not published")
+			}
+		}
+	observedLateMCP:
+		var payloadCount int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM transcript_payloads WHERE session_id=? AND field='output' AND content=?`, fixtureID, []byte("late app result")).Scan(&payloadCount); err != nil || payloadCount != 1 {
+			t.Fatalf("late MCP indexed payload: %d %v", payloadCount, err)
+		}
+		if err := db.QueryRowContext(ctx, `SELECT applied_seq FROM stable_runtime_links WHERE session_id=?`, fixtureID).Scan(&priorCursor); err != nil {
+			t.Fatal(err)
+		}
+		fileChange["changes"] = []any{map[string]any{"path": "src/app.rs", "kind": map[string]any{"type": "update"}, "diff": "@@ -1 +1 @@\n-old\n+late-file-result\n"}}
+		native("item/completed", map[string]any{"turnId": "native-turn", "item": fileChange})
+		for {
+			var detail string
+			var cursor int64
+			err := db.QueryRowContext(ctx, `SELECT d.data,l.applied_seq FROM session_details d JOIN stable_runtime_links l ON l.session_id=d.session_id WHERE d.session_id=?`, fixtureID).Scan(&detail, &cursor)
+			if err == nil && cursor > priorCursor && strings.Contains(detail, "+late-file-result") && strings.Count(detail, `"source_id":"patch-1"`) == 1 {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("late file completion not checkpointed: cursor=%d err=%v", cursor, err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		for {
+			select {
+			case event := <-historicalSub.Messages:
+				if event.Event.Kind == "transcriptInvalidated" {
+					if string(event.Event.Payload) != "null" {
+						t.Fatalf("late file invalidation: %+v", event)
+					}
+					goto observedLateFile
+				}
+			case <-ctx.Done():
+				t.Fatal("late file invalidation was not published")
+			}
+		}
+	observedLateFile:
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM transcript_payloads WHERE session_id=? AND field='file_changes' AND CAST(content AS TEXT) LIKE '%+late-file-result%'`, fixtureID).Scan(&payloadCount); err != nil || payloadCount != 1 {
+			t.Fatalf("late file indexed payload: %d %v", payloadCount, err)
+		}
+		commandSub, err := hub.Subscribe(transport.Admission{}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hub.Unsubscribe(commandSub)
+		for _, tc := range []struct {
+			source string
+			item   map[string]any
+			marker string
+		}{
+			{"command-1", map[string]any{"id": "command-1", "type": "commandExecution", "command": "pwd", "cwd": "/tmp", "status": "completed", "aggregatedOutput": "late command result\n", "exitCode": 0}, "late command result"},
+			{"command-late", map[string]any{"id": "command-late", "type": "commandExecution", "command": "printf late", "status": "completed", "aggregatedOutput": "new late command\n", "exitCode": 0}, "new late command"},
+		} {
+			if err := db.QueryRowContext(ctx, `SELECT applied_seq FROM stable_runtime_links WHERE session_id=?`, fixtureID).Scan(&priorCursor); err != nil {
+				t.Fatal(err)
+			}
+			native("item/completed", map[string]any{"turnId": "native-turn", "item": tc.item})
+			for {
+				var detail string
+				var cursor int64
+				err := db.QueryRowContext(ctx, `SELECT d.data,l.applied_seq FROM session_details d JOIN stable_runtime_links l ON l.session_id=d.session_id WHERE d.session_id=?`, fixtureID).Scan(&detail, &cursor)
+				if err == nil && cursor > priorCursor && strings.Contains(detail, tc.marker) && strings.Count(detail, `"source_id":"`+tc.source+`"`) == 1 {
+					break
+				}
+				if ctx.Err() != nil {
+					t.Fatalf("late command %s not checkpointed: %v", tc.source, err)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			for {
+				select {
+				case event := <-commandSub.Messages:
+					if event.Event.Kind == "backgroundWork" && strings.Contains(string(event.Event.Payload), `"providerId":"`+tc.source+`"`) && strings.Contains(string(event.Event.Payload), tc.marker) {
+						if !strings.Contains(string(event.Event.Payload), `"status":"completed"`) {
+							t.Fatalf("late command background: %s", event.Event.Payload)
+						}
+						goto observedLateCommand
+					}
+				case <-ctx.Done():
+					t.Fatal("late command background was not published")
+				}
+			}
+		observedLateCommand:
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM transcript_payloads WHERE session_id=? AND field='output' AND CAST(content AS TEXT) LIKE ?`, fixtureID, "%"+tc.marker+"%").Scan(&payloadCount); err != nil || payloadCount != 1 {
+				t.Fatalf("late command indexed output: %d %v", payloadCount, err)
+			}
+		}
+		for _, tc := range []struct {
+			source, field string
+			first, second map[string]any
+			expected      string
+		}{
+			{"new-mcp", "output", map[string]any{"id": "new-mcp", "type": "mcpToolCall", "tool": "search", "result": map[string]any{"content": []any{map[string]any{"type": "text", "text": "first late search"}}}}, map[string]any{"id": "new-mcp", "type": "mcpToolCall", "tool": "search", "result": map[string]any{"content": []any{map[string]any{"type": "text", "text": "second late search"}}}}, "second late search"},
+			{"new-file", "file_changes", map[string]any{"id": "new-file", "type": "fileChange", "changes": []any{map[string]any{"path": "late.go", "kind": "update", "diff": "@@ -1 +1 @@\n-old\n+first\n"}}}, map[string]any{"id": "new-file", "type": "fileChange", "changes": []any{map[string]any{"path": "late.go", "kind": "update", "diff": "@@ -1 +1 @@\n-old\n+second-late-file\n"}}}, "second-late-file"},
+		} {
+			var firstID string
+			for i, value := range []map[string]any{tc.first, tc.second} {
+				if err := db.QueryRowContext(ctx, `SELECT applied_seq FROM stable_runtime_links WHERE session_id=?`, fixtureID).Scan(&priorCursor); err != nil {
+					t.Fatal(err)
+				}
+				native("item/completed", map[string]any{"turnId": "native-turn", "item": value})
+				for {
+					var id string
+					var cursor int64
+					err := db.QueryRowContext(ctx, `SELECT json_extract(a.value,'$.id'), l.applied_seq FROM session_details d JOIN stable_runtime_links l ON l.session_id=d.session_id, json_each(d.data,'$.transcript_blocks') b, json_each(b.value,'$.content.data') a WHERE d.session_id=? AND json_extract(a.value,'$.source_id')=?`, fixtureID, tc.source).Scan(&id, &cursor)
+					if err == nil && cursor > priorCursor {
+						if i == 0 {
+							firstID = id
+						} else if id != firstID {
+							t.Fatalf("late %s identity changed: %q to %q", tc.source, firstID, id)
+						}
+						break
+					}
+					if ctx.Err() != nil {
+						t.Fatalf("late %s not checkpointed: %v", tc.source, err)
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			var count int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM session_details d, json_each(d.data,'$.transcript_blocks') b, json_each(b.value,'$.content.data') a WHERE d.session_id=? AND json_extract(a.value,'$.source_id')=?`, fixtureID, tc.source).Scan(&count); err != nil || count != 1 {
+				t.Fatalf("late %s duplicated: %d %v", tc.source, count, err)
+			}
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM transcript_payloads WHERE session_id=? AND entry_id=? AND field=? AND CAST(content AS TEXT) LIKE ?`, fixtureID, firstID, tc.field, "%"+tc.expected+"%").Scan(&count); err != nil || count != 1 {
+				t.Fatalf("late %s indexed payload: %d %v", tc.source, count, err)
+			}
+		}
 	}
 
 	if err = db.QueryRowContext(ctx, `SELECT runtime_session_id FROM stable_runtime_links WHERE session_id=?`, fixtureID).Scan(&hostSession); err != nil || hostSession != runtime {
@@ -777,5 +1289,159 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 	case err := <-ingressErrors:
 		t.Fatalf("unexpected ingress supervisor failure: %v", err)
 	default:
+	}
+}
+
+func testBossSchedulerRuntime(t *testing.T, ctx context.Context, db *sql.DB, dataRoot, project string, backend *StableRuntimeBackend, interrupt, missingReceipt, restart bool) {
+	t.Helper()
+	const supervisor = "20000000-0000-4000-8000-000000000010"
+	projectJSON, err := json.Marshal(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := json.RawMessage(`{"revision":1,"identity":{"id":"` + supervisor + `"},"employees":[{"sessionId":"` + fixtureID + `","supervisorId":"` + supervisor + `","state":"queued","jobTitle":"Fixture dispatch","ticket":{"generation":1,"sequence":1,"provider":"codex","model":"fixture","project":` + string(projectJSON) + `,"prompt":"scheduler launch"}}]}`)
+	if _, err = boss.SaveSnapshot(ctx, db, nil, raw); err != nil {
+		t.Fatal(err)
+	}
+	if interrupt {
+		if _, err = db.Exec(`CREATE TRIGGER interrupt_boss_confirmation BEFORE UPDATE ON boss_coordinator WHEN NEW.revision=3 BEGIN SELECT RAISE(ABORT,'interrupted Boss confirmation'); END`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owner, err := storage.OpenDataDirectoryOwner(dataRoot, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	gate, err := boss.NewPromptAuthorityGate(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker, err := resourcebroker.New(filepath.Join(dataRoot, "broker"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type outcome struct {
+		result     boss.QueuedDispatchResult
+		acceptance BossPromptAcceptance
+		err        error
+	}
+	settled, failures := make(chan outcome, 1), make(chan error, 4)
+	workerCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	cfg := BossSchedulerConfig{
+		DB: db, Gate: gate, Broker: broker,
+		Select: func(context.Context, boss.QueuedEmployeeCandidate) (string, bool, error) {
+			return "/fixture/provider", false, nil
+		},
+		Validate: func(context.Context, *sql.Conn, json.RawMessage, json.RawMessage) error { return nil },
+		Settle: func(_ context.Context, _ *boss.PromptAuthorityLease, result boss.QueuedDispatchResult, acceptance BossPromptAcceptance, err error) error {
+			settled <- outcome{result, acceptance, err}
+			return nil
+		},
+		Reconcile: func(context.Context) error { return nil },
+		Finish:    func(context.Context) error { return nil },
+		NextCheck: func(context.Context) time.Duration { return time.Hour },
+		Report:    func(err error) { failures <- err },
+	}
+	worker, err := backend.StartBossDispatchScheduler(workerCtx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { stop(); <-worker.Done() }()
+	var completed outcome
+	select {
+	case completed = <-settled:
+		if !completed.result.Admission.Dispatching || completed.acceptance.Command == "" {
+			t.Fatalf("queued dispatch result=%+v err=%v", completed.result, completed.err)
+		}
+		if interrupt {
+			if completed.err == nil || !strings.Contains(completed.err.Error(), "interrupted Boss confirmation") || !completed.result.Launch.NeedsReconciliation {
+				t.Fatalf("confirmation interruption result=%+v err=%v", completed.result, completed.err)
+			}
+		} else if completed.err != nil || !completed.result.Launch.Working {
+			t.Fatalf("queued dispatch result=%+v err=%v", completed.result, completed.err)
+		}
+	case err := <-failures:
+		t.Fatal(err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if interrupt {
+		stop()
+		<-worker.Done()
+		if _, err = db.Exec(`DROP TRIGGER interrupt_boss_confirmation`); err != nil {
+			t.Fatal(err)
+		}
+		if missingReceipt {
+			if _, err = db.Exec(`UPDATE go_stable_submission_intents SET receipt_json=NULL,state='attempting' WHERE task_id=? AND submit_command_id=?`, fixtureID, completed.acceptance.Command); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var opts *storage.StableAdmissionOptions
+		if restart {
+			backend.mu.Lock()
+			route := backend.routes[fixtureID]
+			backend.mu.Unlock()
+			if route == nil {
+				t.Fatal("fixture has no runtime to reconnect")
+			}
+			backend.Unbind(fixtureID, completed.acceptance.Runtime)
+			owner := route.owner.(*storage.ManagedStableAttachment)
+			if err = owner.Close(); err != nil {
+				t.Fatal(err)
+			}
+			live, err := storage.LoadLiveSessions(ctx, db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hub, err := transport.NewHub()
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := *backend.Start
+			start.Manager = storage.NewStableRuntimeManager(live, &runtimeipc.ControllerRegistry{})
+			backend = &StableRuntimeBackend{Hub: hub, Sessions: live, Start: &start}
+			start.IngressBackend = backend
+			model := "fixture"
+			opts = &storage.StableAdmissionOptions{Provider: "codex", Mode: "ask", CWD: project, Binary: "/fixture/provider", Model: &model,
+				BossAuthorize: func(context.Context, *sql.Conn) error { return nil }}
+		}
+		recoveryCtx, stopRecovery := context.WithCancel(ctx)
+		defer stopRecovery()
+		cycleDone, recoveryErrors := make(chan struct{}, 1), make(chan error, 1)
+		cfg.Recovery = func(_ context.Context, candidate boss.QueuedEmployeeCandidate) (*storage.StableAdmissionOptions, *boss.ChainWorkspaceEvidence, error) {
+			if candidate.SessionID != fixtureID || candidate.Generation != 1 {
+				return nil, nil, fmt.Errorf("unexpected recovery candidate %s generation %d", candidate.SessionID, candidate.Generation)
+			}
+			return opts, nil, nil
+		}
+		cfg.Finish = func(context.Context) error { cycleDone <- struct{}{}; return nil }
+		cfg.Report = func(err error) { recoveryErrors <- err }
+		recoveryWorker, err := backend.StartBossDispatchScheduler(recoveryCtx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { stopRecovery(); <-recoveryWorker.Done() }()
+		select {
+		case err = <-recoveryErrors:
+			t.Fatal(err)
+		case <-cycleDone:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		list, err := storage.ListStableSubmissionIntents(ctx, conn, fixtureID)
+		if err != nil || len(list) != 1 || list[0].Submission.SubmitCommandID != completed.acceptance.Command {
+			t.Fatalf("recovery changed the submitted command: count=%d err=%v", len(list), err)
+		}
+	}
+	stored, _, err := boss.ReadSnapshot(ctx, db)
+	if err != nil || !strings.Contains(string(stored), `"state":"working"`) {
+		t.Fatalf("Boss dispatch was not confirmed: %s %v", stored, err)
 	}
 }

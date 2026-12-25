@@ -134,6 +134,20 @@ func (b *TranscriptWindowBackend) Handle(ctx context.Context, request transport.
 	if err != nil {
 		return nil, err
 	}
+	window, err := b.ReadWindow(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "transcriptWindow", "window": window}})
+}
+
+// ReadWindow flushes and reads a consistent indexed page. A caller that
+// needs ordering against runtime events must also hold the task route gate.
+func (b *TranscriptWindowBackend) ReadWindow(ctx context.Context, req storage.TranscriptWindowRequest) (*storage.TranscriptWindow, error) {
+	if b.DB == nil {
+		return nil, errors.New("transcript database is unavailable")
+	}
+	var err error
 	if req.Target.Kind != "before" && req.Target.Kind != "navigation" {
 		if b.Flush == nil {
 			return nil, errors.New("transcript flush is unavailable")
@@ -169,5 +183,5 @@ func (b *TranscriptWindowBackend) Handle(ctx context.Context, request transport.
 	if window == nil {
 		window = storage.EmptyTranscriptWindow(req.SessionID)
 	}
-	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "transcriptWindow", "window": window}})
+	return window, nil
 }

@@ -3,16 +3,21 @@ package transport
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math"
 	"sync"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
 const maxReplayEvents = 2048
 const maxSubscriberMessages = 16384
+const maxHistoricalInvalidationBytes = 64 * 1024
+const maxAgentSteerPublications = 8192
 
 // DriverEvent is the protocol's provider event envelope.
 type DriverEvent struct {
@@ -48,6 +53,10 @@ func (m HubMessage) MarshalJSON() ([]byte, error) {
 			Type     string `json:"type"`
 			Revision uint64 `json:"revision"`
 		}{m.Type, m.Revision})
+	case "replayGap":
+		return json.Marshal(struct {
+			Type string `json:"type"`
+		}{m.Type})
 	case "settingsChanged":
 		return json.Marshal(struct {
 			Type     string          `json:"type"`
@@ -65,11 +74,18 @@ func (m HubMessage) MarshalJSON() ([]byte, error) {
 }
 
 type replayJournal struct {
-	events []SequencedEvent
-	start  int
+	events                    []SequencedEvent
+	start                     int
+	evictedSequence           uint64
+	evictedHistoricalSequence uint64
+	unreplayedSequence        uint64
 }
 
 type eventKey struct{ session, runtime string }
+type agentSteerPublication struct {
+	kind   string
+	digest [sha256.Size]byte
+}
 type Subscription struct {
 	Messages <-chan HubMessage
 	Kicked   <-chan struct{}
@@ -77,14 +93,14 @@ type Subscription struct {
 	owner    *Hub
 }
 type hubSubscriber struct {
-	messages chan HubMessage
-	kicked   chan struct{}
-	filter   string
-	views    map[string]TaskViewInterest
+	messages                         chan HubMessage
+	kicked                           chan struct{}
+	filter                           string
+	views                            map[string]TaskViewInterest
+	historicalTranscriptInvalidation bool
 }
 
 // Hub owns replay journals and bounded live-event subscriptions.
-// Localized output errors remain unimplemented.
 type Hub struct {
 	mu                sync.Mutex
 	epoch             string
@@ -93,13 +109,20 @@ type Hub struct {
 	catalogProjects   map[string]catalogProject
 	catalogSessions   map[string]catalogSession
 	active            map[string]string
+	working           map[string]bool
+	workingEpoch      map[string]*agentTurnEpoch
+	agentAsks         map[string]*parkedAgentAsk
+	agentPermissions  map[string]*parkedAgentPermission
 	sequences         map[eventKey]uint64
 	journals          map[eventKey]*replayJournal
+	agentSteers       map[eventKey]map[string]agentSteerPublication
 	subscribers       map[uint64]*hubSubscriber
 	terminalOwners    map[string]uint64
 	attention         map[string]*taskAttention
 	taskOutput        map[string]*taskOutput
 	external          map[string]bool
+	externalEpoch     map[string]string
+	externalUncertain map[string]bool
 }
 
 func NewHub() (*Hub, error) {
@@ -111,21 +134,26 @@ func NewHub() (*Hub, error) {
 	b[8] = (b[8] & 0x3f) | 0x80
 	v := hex.EncodeToString(b[:])
 	epoch := v[:8] + "-" + v[8:12] + "-" + v[12:16] + "-" + v[16:20] + "-" + v[20:]
-	return &Hub{epoch: epoch, catalogProjects: make(map[string]catalogProject), catalogSessions: make(map[string]catalogSession), active: make(map[string]string), sequences: make(map[eventKey]uint64), journals: make(map[eventKey]*replayJournal), subscribers: make(map[uint64]*hubSubscriber), terminalOwners: make(map[string]uint64), attention: make(map[string]*taskAttention), taskOutput: make(map[string]*taskOutput), external: make(map[string]bool)}, nil
+	return &Hub{epoch: epoch, catalogProjects: make(map[string]catalogProject), catalogSessions: make(map[string]catalogSession), active: make(map[string]string), working: make(map[string]bool), workingEpoch: make(map[string]*agentTurnEpoch), agentAsks: make(map[string]*parkedAgentAsk), sequences: make(map[eventKey]uint64), journals: make(map[eventKey]*replayJournal), agentSteers: make(map[eventKey]map[string]agentSteerPublication), subscribers: make(map[uint64]*hubSubscriber), terminalOwners: make(map[string]uint64), attention: make(map[string]*taskAttention), taskOutput: make(map[string]*taskOutput), external: make(map[string]bool), externalEpoch: make(map[string]string), externalUncertain: make(map[string]bool)}, nil
 }
 
 func (h *Hub) BeginRuntime(session, runtime string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if previous, ok := h.active[session]; ok {
-		if previous == runtime {
+		if previous == runtime && !h.external[session] {
 			return
 		}
-		h.emitLocked(session, previous, DriverEvent{Kind: "processExited", Payload: json.RawMessage("null")}, false)
+		if previous != runtime {
+			h.emitLocked(session, previous, DriverEvent{Kind: "processExited", Payload: json.RawMessage("null")}, false)
+		}
 	}
 	h.active[session] = runtime
 	delete(h.external, session)
+	delete(h.externalEpoch, session)
+	delete(h.externalUncertain, session)
 	h.clearSession(session)
+	h.workingEpoch[session] = &agentTurnEpoch{}
 }
 
 // BroadcastTaskStateChanged advances the process-local catalog revision and
@@ -182,9 +210,9 @@ func (h *Hub) BroadcastSettingsChanged(settings json.RawMessage, source *Subscri
 // on the same ordered queue as events. Session-filtered friend feeds receive
 // only events, matching Rust's subscription filter.
 func (h *Hub) FriendSessionClosed(session string, revoked bool) {
-	h.EndRuntime(session, nil)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.endRuntimeLocked(session, nil)
 	for id, sub := range h.subscribers {
 		if sub.filter != "" {
 			continue
@@ -200,6 +228,12 @@ func (h *Hub) FriendSessionClosed(session string, revoked bool) {
 func (h *Hub) EndRuntime(session string, runtime *string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.endRuntimeLocked(session, runtime)
+}
+
+// The caller holds h.mu so retirement and its associated control can share
+// the same order as newly arriving external events.
+func (h *Hub) endRuntimeLocked(session string, runtime *string) {
 	if runtime != nil {
 		active, ok := h.active[session]
 		if !ok || active != *runtime {
@@ -208,17 +242,28 @@ func (h *Hub) EndRuntime(session string, runtime *string) {
 	}
 	delete(h.active, session)
 	delete(h.external, session)
+	delete(h.externalEpoch, session)
+	delete(h.externalUncertain, session)
 	for _, sub := range h.subscribers {
 		delete(sub.views, session)
 	}
 	h.clearSession(session)
 }
 func (h *Hub) clearSession(session string) {
+	h.cancelAgentAskLocked(session)
+	h.cancelAgentPermissionLocked(session)
+	delete(h.working, session)
+	delete(h.workingEpoch, session)
 	delete(h.attention, session)
 	delete(h.taskOutput, session)
 	h.clearJournals(session)
 }
 func (h *Hub) clearJournals(session string) {
+	for key := range h.agentSteers {
+		if key.session == session {
+			delete(h.agentSteers, key)
+		}
+	}
 	for key := range h.sequences {
 		if key.session == session {
 			delete(h.sequences, key)
@@ -227,6 +272,53 @@ func (h *Hub) clearJournals(session string) {
 	for key := range h.journals {
 		if key.session == session {
 			delete(h.journals, key)
+		}
+	}
+}
+
+// EmitAgentSteerOnce deduplicates a replayable result within the current
+// runtime. Reuse with a changed payload or a retired runtime is refused.
+func (h *Hub) EmitAgentSteerOnce(session, runtime, delivery, kind string, payload json.RawMessage) bool {
+	id, err := wireuuid.Normalize(delivery)
+	if err != nil || id != delivery || id == "00000000-0000-0000-0000-000000000000" || (kind != "steerAccepted" && kind != "steerRejected") || !json.Valid(payload) {
+		return false
+	}
+	publication := agentSteerPublication{kind: kind, digest: sha256.Sum256(payload)}
+	if !h.mu.TryLock() {
+		return false
+	}
+	defer h.mu.Unlock()
+	if h.active[session] != runtime || runtime == "" || h.external[session] {
+		return false
+	}
+	key := eventKey{session, runtime}
+	publications := h.agentSteers[key]
+	if prior, ok := publications[delivery]; ok {
+		return prior == publication
+	}
+	if len(publications) >= maxAgentSteerPublications {
+		return false
+	}
+	if publications == nil {
+		publications = make(map[string]agentSteerPublication)
+		h.agentSteers[key] = publications
+	}
+	publications[delivery] = publication
+	h.emitLocked(session, runtime, DriverEvent{Kind: kind, Payload: payload}, true)
+	return true
+}
+
+// ForgetAgentSteer releases process-local deduplication only after the caller
+// durably records the host acknowledgment. Future retries must consult that
+// durable record before publishing again.
+func (h *Hub) ForgetAgentSteer(session, runtime, delivery string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	key := eventKey{session, runtime}
+	if h.active[session] == runtime {
+		delete(h.agentSteers[key], delivery)
+		if len(h.agentSteers[key]) == 0 {
+			delete(h.agentSteers, key)
 		}
 	}
 }
@@ -241,6 +333,18 @@ func (h *Hub) Emit(session, runtime string, event DriverEvent, replayable bool) 
 func (h *Hub) emitLocked(session, runtime string, event DriverEvent, replayable bool) {
 	if active, ok := h.active[session]; !ok || active != runtime {
 		return
+	}
+	switch event.Kind {
+	case "turnStarted":
+		h.working[session] = true
+	case "turnParked":
+		h.working[session] = false
+	case "turnFinished", "processExited":
+		delete(h.working, session)
+		h.cancelAgentAskLocked(session)
+		if event.Kind == "processExited" {
+			h.cancelAgentPermissionLocked(session)
+		}
 	}
 	attention := h.attention[session]
 	if attention == nil {
@@ -258,10 +362,21 @@ func (h *Hub) emitLocked(session, runtime string, event DriverEvent, replayable 
 	}
 	key := eventKey{session, runtime}
 	item := h.sequenceEvent(key, event)
-	if replayable {
+	if event.Kind == "historicalTranscriptSnapshot" {
+		// Retain only a bounded marker. A capable reconnecting client must
+		// invalidate its window; an old client gets its normal view handoff.
+		marker := item
+		marker.Event.Payload = json.RawMessage("null")
+		h.appendJournal(key, marker)
+	} else if replayable {
 		stored := item
 		stored.Event.Payload = withoutSnapshot(item.Event.Payload)
+		if !bytes.Equal(stored.Event.Payload, item.Event.Payload) {
+			h.recordUnreplayed(key, item.Sequence)
+		}
 		h.appendJournal(key, stored)
+	} else {
+		h.recordUnreplayed(key, item.Sequence)
 	}
 	if owner, ok := h.terminalOwners[session]; ok {
 		h.deliver(owner, item)
@@ -271,16 +386,38 @@ func (h *Hub) emitLocked(session, runtime string, event DriverEvent, replayable 
 }
 
 func (h *Hub) appendJournal(key eventKey, event SequencedEvent) {
+	journal := h.journalFor(key)
+	if len(journal.events) < maxReplayEvents {
+		journal.events = append(journal.events, event)
+	} else {
+		evicted := journal.events[journal.start]
+		if evicted.Sequence > journal.evictedSequence {
+			journal.evictedSequence = evicted.Sequence
+		}
+		if evicted.Event.Kind == "historicalTranscriptSnapshot" && evicted.Sequence > journal.evictedHistoricalSequence {
+			journal.evictedHistoricalSequence = evicted.Sequence
+		}
+		journal.events[journal.start] = event
+		journal.start = (journal.start + 1) % maxReplayEvents
+	}
+}
+
+func (h *Hub) journalFor(key eventKey) *replayJournal {
 	journal := h.journals[key]
 	if journal == nil {
 		journal = &replayJournal{}
 		h.journals[key] = journal
 	}
-	if len(journal.events) < maxReplayEvents {
-		journal.events = append(journal.events, event)
-	} else {
-		journal.events[journal.start] = event
-		journal.start = (journal.start + 1) % maxReplayEvents
+	return journal
+}
+
+// Targeted events also advance the runtime sequence. Recording them globally
+// may require other subscribers to resynchronize, but a reconnect cannot
+// otherwise establish whether its own one-shot state was delivered.
+func (h *Hub) recordUnreplayed(key eventKey, sequence uint64) {
+	journal := h.journalFor(key)
+	if sequence > journal.unreplayedSequence {
+		journal.unreplayedSequence = sequence
 	}
 }
 
@@ -289,14 +426,52 @@ func (h *Hub) appendJournal(key eventKey, event SequencedEvent) {
 func (h *Hub) EmitExternal(item SequencedEvent) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.external[item.SessionID] = true
-	if active, ok := h.active[item.SessionID]; !ok || active != item.RuntimeID {
+	changed := h.external[item.SessionID] && (h.active[item.SessionID] != item.RuntimeID || h.externalEpoch[item.SessionID] != item.Epoch)
+	if active, ok := h.active[item.SessionID]; !ok || active != item.RuntimeID || !h.external[item.SessionID] || h.externalEpoch[item.SessionID] != item.Epoch {
 		h.active[item.SessionID] = item.RuntimeID
 		h.clearJournals(item.SessionID)
+		delete(h.externalUncertain, item.SessionID)
+	}
+	h.external[item.SessionID] = true
+	h.externalEpoch[item.SessionID] = item.Epoch
+	key := eventKey{item.SessionID, item.RuntimeID}
+	previous := h.sequences[key]
+	if item.Sequence < previous {
+		// A regressing peer sequence cannot establish a trustworthy replay
+		// boundary, even if the cursor happens to match the old high water.
+		h.externalUncertain[item.SessionID] = true
+		changed = true
+	} else if item.Sequence > previous {
+		if item.Sequence-previous > 1 {
+			h.recordUnreplayed(key, item.Sequence-1)
+			changed = true
+		}
+		h.sequences[key] = item.Sequence
+	}
+	if changed {
+		// A relay can itself miss upstream events. Fence current capable
+		// clients before the later event can advance their applied cursors.
+		for id, sub := range h.subscribers {
+			if !sub.historicalTranscriptInvalidation || (sub.filter != "" && sub.filter != item.SessionID) {
+				continue
+			}
+			select {
+			case sub.messages <- HubMessage{Type: "replayGap"}:
+			default:
+				h.removeSubscriber(id)
+				close(sub.kicked)
+			}
+		}
 	}
 	item.Event.Payload = append(json.RawMessage(nil), item.Event.Payload...)
-	if externalReplayable(item.Event) {
-		h.appendJournal(eventKey{item.SessionID, item.RuntimeID}, item)
+	if item.Event.Kind == "historicalTranscriptSnapshot" {
+		marker := item
+		marker.Event.Payload = json.RawMessage("null")
+		h.appendJournal(key, marker)
+	} else if externalReplayable(item.Event) {
+		h.appendJournal(key, item)
+	} else {
+		h.recordUnreplayed(key, item.Sequence)
 	}
 	h.broadcast(item, true)
 }
@@ -304,6 +479,11 @@ func (h *Hub) broadcast(item SequencedEvent, external bool) {
 	for id, sub := range h.subscribers {
 		if !sub.accepts(item) && !(external && sub.filter == "") {
 			continue
+		}
+		if item.Event.Kind == "historicalTranscriptSnapshot" && sub.views != nil {
+			if view, ok := sub.views[item.SessionID]; !ok || !view.Detail {
+				continue
+			}
 		}
 		if !external {
 			h.deliver(id, sub.projectBroadcast(item))
@@ -319,7 +499,7 @@ func (h *Hub) broadcast(item SequencedEvent, external bool) {
 }
 func externalReplayable(event DriverEvent) bool {
 	switch event.Kind {
-	case "textDelta", "reasoningDelta", "terminalOutput", "terminalExited", "terminalError", "sandboxSetup":
+	case "textDelta", "reasoningDelta", "terminalOutput", "terminalExited", "terminalError", "sandboxSetup", "historicalTranscriptSnapshot":
 		return false
 	case "backgroundWork":
 		var payload struct {
@@ -364,6 +544,48 @@ func (h *Hub) deliverUnchecked(id uint64, item SequencedEvent) {
 	if !ok {
 		return
 	}
+	if item.Event.Kind == "historicalTranscriptSnapshot" {
+		if sub.historicalTranscriptInvalidation {
+			type update struct {
+				MessageID string `json:"messageId"`
+				TurnID    string `json:"turnId"`
+				Inserted  bool   `json:"inserted"`
+			}
+			var payload struct {
+				Updates []struct {
+					MessageID string `json:"messageId"`
+					TurnID    string `json:"turnId"`
+					Inserted  *bool  `json:"inserted"`
+				} `json:"historicalUpdates"`
+				Revision *uint64 `json:"transcriptRevision"`
+			}
+			updates := json.RawMessage("null")
+			if json.Unmarshal(item.Event.Payload, &payload) == nil && payload.Revision != nil && len(payload.Updates) > 0 {
+				normalized := make([]update, 0, len(payload.Updates))
+				for _, entry := range payload.Updates {
+					message, messageErr := wireuuid.Normalize(entry.MessageID)
+					turn, turnErr := wireuuid.Normalize(entry.TurnID)
+					if messageErr != nil || turnErr != nil || entry.Inserted == nil {
+						normalized = nil
+						break
+					}
+					normalized = append(normalized, update{message, turn, *entry.Inserted})
+				}
+				if len(normalized) > 0 {
+					encoded, _ := json.Marshal(struct {
+						Revision uint64   `json:"revision"`
+						Updates  []update `json:"updates"`
+					}{*payload.Revision, normalized})
+					if len(encoded) <= maxHistoricalInvalidationBytes {
+						updates = encoded
+					}
+				}
+			}
+			item.Event = DriverEvent{Kind: "transcriptInvalidated", Payload: updates}
+		} else {
+			item.Event.Kind = "taskViewSnapshot"
+		}
+	}
 	select {
 	case sub.messages <- HubMessage{Type: "event", SequencedEvent: item}:
 	default:
@@ -380,14 +602,27 @@ func (h *Hub) EmitTo(session, runtime string, event DriverEvent, target *Subscri
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.emitToLocked(session, runtime, event, target)
+}
+
+// emitToLocked sends one targeted live-only event while holding h.mu.
+func (h *Hub) emitToLocked(session, runtime string, event DriverEvent, target *Subscription) bool {
+	if target == nil || target.owner != h {
+		return false
+	}
 	if active, ok := h.active[session]; !ok || active != runtime {
 		return false
 	}
-	if _, ok := h.subscribers[target.id]; !ok {
+	sub, ok := h.subscribers[target.id]
+	if !ok || !sub.accepts(SequencedEvent{SessionID: session, Event: event}) {
 		return false
 	}
-	h.deliver(target.id, h.sequenceEvent(eventKey{session, runtime}, event))
-	return true
+	key := eventKey{session, runtime}
+	item := h.sequenceEvent(key, event)
+	h.recordUnreplayed(key, item.Sequence)
+	h.deliver(target.id, item)
+	_, delivered := h.subscribers[target.id]
+	return delivered
 }
 
 // ClaimTerminal routes the session's live events to the claiming subscriber.
@@ -406,7 +641,10 @@ func (h *Hub) ClaimTerminal(session, runtime string, target *Subscription, tail 
 		payload, _ := json.Marshal(struct {
 			Data string `json:"data"`
 		}{base64.StdEncoding.EncodeToString(tail)})
-		h.deliver(target.id, h.sequenceEvent(eventKey{session, runtime}, DriverEvent{Kind: "terminalOutput", Payload: payload}))
+		key := eventKey{session, runtime}
+		item := h.sequenceEvent(key, DriverEvent{Kind: "terminalOutput", Payload: payload})
+		h.recordUnreplayed(key, item.Sequence)
+		h.deliver(target.id, item)
 	}
 	return true
 }
@@ -433,6 +671,72 @@ func withoutSnapshot(raw json.RawMessage) json.RawMessage {
 	return out
 }
 
+func replaySequence(cursors []ReplayCursor, key eventKey, epoch string) uint64 {
+	for _, cursor := range cursors {
+		if cursor.SessionID == key.session && cursor.RuntimeID == key.runtime && cursor.Epoch == epoch {
+			return cursor.Sequence
+		}
+	}
+	return 0
+}
+
+func (h *Hub) streamEpoch(session string) string {
+	if h.external[session] {
+		return h.externalEpoch[session]
+	}
+	return h.epoch
+}
+
+// Called under h.mu before replay. Capable subscribers must resynchronize all
+// resident task views if a cursor is missing or lost authority, a journal
+// rolled over, or replay exceeds their queue.
+func (h *Hub) replayNeedsResync(cursors []ReplayCursor, filter string) bool {
+	known := make(map[eventKey]struct{}, len(cursors))
+	for _, cursor := range cursors {
+		if filter != "" && filter != cursor.SessionID {
+			continue
+		}
+		if active, ok := h.active[cursor.SessionID]; cursor.Epoch != h.streamEpoch(cursor.SessionID) || !ok || active != cursor.RuntimeID || h.externalUncertain[cursor.SessionID] {
+			return true
+		}
+		key := eventKey{cursor.SessionID, cursor.RuntimeID}
+		if cursor.Sequence > h.sequences[key] {
+			return true
+		}
+		known[key] = struct{}{}
+	}
+	if len(known) == 0 {
+		return true
+	}
+	for session, runtime := range h.active {
+		if filter != "" && filter != session {
+			continue
+		}
+		if _, ok := known[eventKey{session, runtime}]; !ok {
+			return true
+		}
+	}
+	count := 0
+	for key, journal := range h.journals {
+		if filter != "" && filter != key.session {
+			continue
+		}
+		sequence := replaySequence(cursors, key, h.streamEpoch(key.session))
+		if journal.evictedSequence > sequence || journal.unreplayedSequence > sequence {
+			return true
+		}
+		for i := 0; i < len(journal.events); i++ {
+			if journal.events[(journal.start+i)%len(journal.events)].Sequence > sequence {
+				count++
+			}
+			if count > maxSubscriberMessages {
+				return true
+			}
+		}
+	}
+	return count > maxSubscriberMessages
+}
+
 // Subscribe registers and queues replay atomically with respect to live emits.
 // Agent admissions are refused so their scoped tokens cannot access the hub.
 func (h *Hub) Subscribe(admission Admission, filter string) (*Subscription, error) {
@@ -445,23 +749,39 @@ func (h *Hub) Subscribe(admission Admission, filter string) (*Subscription, erro
 	if h.nextID < math.MaxUint64 {
 		h.nextID++
 	}
-	sub := &hubSubscriber{messages: make(chan HubMessage, maxSubscriberMessages), kicked: make(chan struct{}), filter: filter}
+	sub := &hubSubscriber{messages: make(chan HubMessage, maxSubscriberMessages), kicked: make(chan struct{}), filter: filter, historicalTranscriptInvalidation: admission.HistoricalTranscriptInvalidation}
 	h.subscribers[id] = sub
+	if sub.historicalTranscriptInvalidation && h.replayNeedsResync(admission.ResumeFrom, filter) {
+		// This unsequenced control comes before every replayed event. The
+		// subscriber must obtain ordered task-view snapshots, including
+		// attention and control state, before trusting its resident views.
+		sub.messages <- HubMessage{Type: "replayGap"}
+	}
 	for key, journal := range h.journals {
 		if filter != "" && filter != key.session {
 			continue
 		}
-		var sequence uint64
-		for _, cursor := range admission.ResumeFrom {
-			if cursor.SessionID == key.session && cursor.RuntimeID == key.runtime && cursor.Epoch == h.epoch {
-				sequence = cursor.Sequence
-				break
+		sequence := replaySequence(admission.ResumeFrom, key, h.streamEpoch(key.session))
+		if sub.historicalTranscriptInvalidation && journal.evictedHistoricalSequence > sequence {
+			// An evicted historical change must still precede all retained
+			// replay events. Its payload is intentionally never retained.
+			marker := SequencedEvent{SessionID: key.session, RuntimeID: key.runtime, Epoch: h.streamEpoch(key.session), Sequence: journal.evictedHistoricalSequence, Event: DriverEvent{Kind: "transcriptInvalidated", Payload: json.RawMessage("null")}}
+			select {
+			case sub.messages <- HubMessage{Type: "event", SequencedEvent: marker}:
+			default:
+				return &Subscription{Messages: sub.messages, Kicked: sub.kicked, id: id, owner: h}, nil
 			}
 		}
 		for i := 0; i < len(journal.events); i++ {
 			event := journal.events[(journal.start+i)%len(journal.events)]
 			if event.Sequence <= sequence {
 				continue
+			}
+			if event.Event.Kind == "historicalTranscriptSnapshot" {
+				if !sub.historicalTranscriptInvalidation {
+					continue
+				}
+				event.Event = DriverEvent{Kind: "transcriptInvalidated", Payload: json.RawMessage("null")}
 			}
 			select {
 			case sub.messages <- HubMessage{Type: "event", SequencedEvent: event}:

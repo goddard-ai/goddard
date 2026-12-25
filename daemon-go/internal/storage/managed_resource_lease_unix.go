@@ -41,6 +41,9 @@ func (a *ManagedStableAttachment) EnableFreshResourceOwner(ctx context.Context, 
 	if stopped || row.AppliedSeq != 0 || gate.active != "" || gate.terminated || gate.releasePending || len(gate.inherited) != 0 || len(gate.cancelling) != 0 {
 		return errors.New("fresh resource admission requires reconciliation")
 	}
+	if err = a.bindVerifiedResourceAnchor(ctx, owner, row, anchor); err != nil {
+		return err
+	}
 	conn, err := a.attachment.live.db.Conn(ctx)
 	if err != nil {
 		return err
@@ -65,7 +68,7 @@ func (a *ManagedStableAttachment) EnableFreshResourceOwner(ctx context.Context, 
 // runtime host PID for best-effort unscoped lease anchoring, and must use the
 // same broker that supplies both enabled cleanup callbacks. Binding must happen
 // before ingress starts so its routing policy cannot change under a request.
-func (a *ManagedStableAttachment) BindResourceOwner(broker *resourcebroker.Broker, anchor uint32) error {
+func (a *ManagedStableAttachment) BindResourceOwner(ctx context.Context, broker *resourcebroker.Broker, anchor uint32) error {
 	owner, err := resourcebroker.NewTurnOwner(a.taskID, broker)
 	if err != nil {
 		return err
@@ -81,8 +84,35 @@ func (a *ManagedStableAttachment) BindResourceOwner(broker *resourcebroker.Broke
 	if !current || a.resourceOwner != nil {
 		return errors.New("resource owner is unavailable")
 	}
+	a.attachment.mu.Lock()
+	row, stopped := a.attachment.row, a.attachment.stopped || a.attachment.gate.terminated
+	a.attachment.mu.Unlock()
+	if stopped {
+		return errors.New("stable runtime attachment is stopped")
+	}
+	if err = a.bindVerifiedResourceAnchor(ctx, owner, row, anchor); err != nil {
+		return err
+	}
 	a.resourceOwner, a.resourceAnchor = owner, anchor
 	return nil
+}
+
+// Caller holds the task gate. A zero anchor disables best-effort anchoring;
+// nonzero anchors must be bound to this attachment's live host session.
+func (a *ManagedStableAttachment) bindVerifiedResourceAnchor(ctx context.Context, owner *resourcebroker.TurnOwner, row StableLink, pid uint32) error {
+	if pid == 0 {
+		return nil
+	}
+	controller, ok := a.owner.(*runtimeipc.SharedController)
+	if !ok || controller == nil || a.stream == nil {
+		return errors.New("resource anchor runtime is unavailable")
+	}
+	session := runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}
+	identity, err := runtimeipc.VerifyResourceAnchor(ctx, a.stream, controller.Grant().Epoch, row.RuntimeInstance, session, pid)
+	if err != nil {
+		return err
+	}
+	return owner.BindAnchorIdentity(identity)
 }
 
 // LeaseResourceOwner returns an owner and candidate-preparation function while
@@ -217,4 +247,50 @@ func (m *StableRuntimeManager) leaseResourceOwner(ctx context.Context, taskID, r
 		return PrepareStableResourceCandidate(ctx, conn, row, id)
 	}
 	return owner, a.resourceAnchor, prepare, release, nil
+}
+
+// AnchorBossDispatchReservation transfers an admitted claim to the verified
+// runtime host process before provider submission. The caller owns both the
+// employee lifecycle gate and the exact admitted ticket reservation.
+func (a *ManagedStableAttachment) AnchorBossDispatchReservation(ctx context.Context, broker *resourcebroker.Broker, root, reservation string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.manager == nil || a.attachment == nil || a.stream == nil || broker == nil {
+		return errors.New("Boss runtime reservation owner is unavailable")
+	}
+	a.manager.mu.Lock()
+	current := a.manager.attachments[a.taskID] == a
+	a.manager.mu.Unlock()
+	controller, ok := a.owner.(*runtimeipc.SharedController)
+	if !current || !ok {
+		return errors.New("Boss runtime reservation owner changed")
+	}
+	a.attachment.mu.Lock()
+	row, stopped := a.attachment.row, a.attachment.stopped
+	a.attachment.mu.Unlock()
+	if stopped || row.Status != "live" {
+		return errors.New("Boss runtime is no longer live")
+	}
+	conn, err := a.attachment.live.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	stored, err := LoadStableLink(ctx, conn, a.taskID)
+	_ = conn.Close()
+	if err != nil {
+		return err
+	}
+	if stored == nil || *stored != row {
+		return errors.New("Boss runtime reservation link changed")
+	}
+	endpoint, err := runtimeipc.ReadEndpoint(root)
+	if err != nil {
+		return err
+	}
+	session := runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}
+	anchor, err := runtimeipc.VerifyResourceAnchor(ctx, a.stream, controller.Grant().Epoch, row.RuntimeInstance, session, endpoint.PID)
+	if err != nil {
+		return err
+	}
+	return broker.ReanchorClaimVerified(a.taskID, reservation, anchor)
 }

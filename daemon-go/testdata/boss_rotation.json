@@ -1,0 +1,35 @@
+{
+  "generation": 5,
+  "activeSessionId": "10000000-0000-4000-8000-000000000002",
+  "intent": null,
+  "rotations": [{
+    "mode": "bestEffort",
+    "bossId": "10000000-0000-4000-8000-000000000010",
+    "oldSessionId": "10000000-0000-4000-8000-000000000001",
+    "oldGeneration": 4,
+    "newSessionId": "10000000-0000-4000-8000-000000000002",
+    "createdAt": 1,
+    "committedAt": 2,
+    "providerQualification": {"status":"unqualified","detail":{"reason":"no contract"}},
+    "diagnostics": {
+      "cause": "contextThreshold",
+      "provider": "codex",
+      "model": "m",
+      "contextThreshold": 0.75,
+      "instruction": {"personaId":"10000000-0000-4000-8000-000000000003","baseRevision":1,"digest":"d"},
+      "usage": {"contextTokens":10,"contextWindow":20,"source":"providerReport"},
+      "guard": {"admitted":{"bounds":{"compactionFloor":100,"currentContext":10,"maxGrowth":20,"safetyMargin":5}}},
+      "headroom": 65,
+      "eventBoundary": {"sessionId":"10000000-0000-4000-8000-000000000001","messageCount":3,"lastMessageId":"10000000-0000-4000-8000-000000000004"},
+      "stages": [{"stage":"intentPersisted","at":1},{"stage":"successorActivated","at":2}],
+      "validation": {"type":"passed","at":2},
+      "failedAttempts": 0,
+      "terminal": {"type":"activated","at":2}
+    }
+  }],
+  "signals": [
+    {"type":"compaction","at":1,"sessionId":"10000000-0000-4000-8000-000000000001","runtimeId":null,"generation":4,"stage":"completed","origin":"providerAutonomous","rotationId":"10000000-0000-4000-8000-000000000002"},
+    {"type":"compactionTelemetryGap","at":2,"sessionId":"10000000-0000-4000-8000-000000000001","generation":4,"rotationId":null}
+  ],
+  "incident": {"at":2,"sessionId":"10000000-0000-4000-8000-000000000002","generation":5,"stage":"started"}
+}

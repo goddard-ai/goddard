@@ -4915,6 +4915,15 @@ pub enum SandboxSetupStatus {
     Ready,
 }
 
+/// Local delivery identity for an ordered recovery window. This is attached
+/// by the client socket reader and is never taken from the wire payload.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecoveryWindowStamp {
+    pub connection_id: Uuid,
+    pub gap_generation: u64,
+    pub cursor: RuntimeEventCursor,
+}
+
 #[derive(Clone, Debug)]
 pub enum DriverEvent {
     /// A daemon-authored transcript message independent of any running turn.
@@ -4927,6 +4936,24 @@ pub enum DriverEvent {
         session: Box<AgentSession>,
         detail: bool,
         settle: bool,
+    },
+    /// Ordered recovery barrier carrying an indexed transcript window.
+    TaskViewWindow {
+        window: Box<crate::transcript::TranscriptWindow>,
+        view_generation: u64,
+        stamp: Option<RecoveryWindowStamp>,
+    },
+    /// All targeted attention and output for this recovery view were queued.
+    TaskViewRecoveryComplete {
+        view_generation: u64,
+        stamp: Option<RecoveryWindowStamp>,
+    },
+    /// Authoritative provider cards at the recovery barrier; null means no request.
+    TaskViewProviderReset {
+        view_generation: u64,
+        permission: Option<PendingPermission>,
+        question: Option<RecoveryProviderQuestion>,
+        stamp: Option<RecoveryWindowStamp>,
     },
     /// A boss request for the receiving desktop app to create a pinned
     /// standalone terminal. The daemon cannot own this app-local entity.
@@ -7038,16 +7065,26 @@ impl PrefixSignature {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PendingPermission {
     pub request_id: String,
     pub title: String,
     /// The i18n semantic behind `title`/`detail`, when the daemon composed
     /// them from a known key rather than provider text.
+    #[serde(default)]
     pub title_i18n: Option<crate::protocol::WireTranslation>,
     pub detail: String,
+    #[serde(default)]
     pub detail_i18n: Option<crate::protocol::WireTranslation>,
     pub options: Vec<PermissionOption>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryProviderQuestion {
+    pub request_id: String,
+    pub questions: Vec<UserInputQuestion>,
 }
 
 pub fn unix_time() -> u64 {

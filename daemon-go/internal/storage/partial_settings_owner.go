@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 )
@@ -15,6 +16,8 @@ type PartialSettingsOwner struct {
 	secrets InferenceCredentialStore
 	failed  func(string)
 }
+
+var errAgentPromptToolsDisabled = errors.New("agent tools are disabled")
 
 // OpenPartialSettingsOwner validates a selected document before touching any
 // credentials, absorbs staged keys, and publishes only a sanitized snapshot.
@@ -34,6 +37,30 @@ func OpenPartialSettingsOwner(ctx context.Context, path string, legacy []string,
 }
 
 func (s *PartialSettingsOwner) Get() []byte { return s.store.Get() }
+
+// withAgentPromptTools fences a prompt admission against settings updates.
+// It is nonblocking because the caller already owns a host ingress gate;
+// waiting here could deadlock a settings update that needs that host.
+// work must not call back into this settings owner.
+func (s *PartialSettingsOwner) withAgentPromptTools(work func() error) error {
+	if s == nil || s.store == nil || work == nil {
+		return errors.New("agent prompt settings are unavailable")
+	}
+	if !s.mu.TryLock() {
+		return errAgentPromptGateBusy
+	}
+	defer s.mu.Unlock()
+	var settings struct {
+		Enabled *bool `json:"agent_tools_enabled"`
+	}
+	if json.Unmarshal(s.store.Get(), &settings) != nil || settings.Enabled == nil {
+		return errors.New("agent prompt settings require reconciliation")
+	}
+	if !*settings.Enabled {
+		return errAgentPromptToolsDisabled
+	}
+	return work()
+}
 
 // Replace holds one owner gate through secret absorption, persistence and
 // ordered notification. notify may read settings but must not call Replace.

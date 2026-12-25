@@ -23,6 +23,12 @@ type StableStartConfig struct {
 	Context          context.Context
 	OnExit           func(taskID, runtimeID string, exit RuntimePumpExit)
 	ValidateLaunch   func(provider string) error
+	// AgentLaunch supplies daemon-owned provisioning, never client-controlled data.
+	// A nil result starts without an agent surface.
+	AgentLaunch func(context.Context, string) (*storage.StableAgentLaunch, error)
+	// CertifyAgentRead asserts that agentReadSession has no durable effects.
+	// The ingress owner must leave this false for unverified handlers.
+	CertifyAgentRead bool
 	IngressBackend   transport.RequestBackend
 	OnIngressExit    func(taskID, runtimeID string, err error)
 }
@@ -99,11 +105,35 @@ func (b *StableRuntimeBackend) bindFresh(task, runtime string, owner stableStopp
 }
 
 func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
-	b.lifecycle.RLock()
-	defer b.lifecycle.RUnlock()
 	if agent != "" {
 		return nil, errors.New("an agent credential may only run agent commands")
 	}
+	opts, err := parseStableStart(request.Command)
+	if err != nil {
+		return nil, err
+	}
+	release, err := b.LockBossTaskLifecycles(ctx, request.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return b.startRuntime(ctx, request.SessionID, request.RuntimeID, opts, false)
+}
+
+// StartBossRuntime launches an employee admitted by the daemon's scheduler.
+// opts must originate from the admitted ticket and resolved workspace.
+func (b *StableRuntimeBackend) StartBossRuntime(ctx context.Context, task, runtime string, opts storage.StableAdmissionOptions) error {
+	if opts.BossAuthorize == nil {
+		return errors.New("Boss runtime launch authority is unavailable")
+	}
+	opts.ValidateConfiguration = true
+	_, err := b.startRuntime(ctx, task, runtime, opts, false)
+	return err
+}
+
+func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtimeID string, opts storage.StableAdmissionOptions, reattachOnly bool) (json.RawMessage, error) {
+	b.lifecycle.RLock()
+	defer b.lifecycle.RUnlock()
 	cfg := b.Start
 	if b.Hub == nil || cfg == nil || cfg.Manager == nil || cfg.Context == nil || cfg.OnExit == nil || cfg.Root == "" || cfg.Credential == "" {
 		return nil, errors.New("stable runtime start is not initialized")
@@ -114,11 +144,11 @@ func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transpor
 	if err := cfg.Context.Err(); err != nil {
 		return nil, err
 	}
-	task, err := wireuuid.Normalize(request.SessionID)
+	task, err := wireuuid.Normalize(taskID)
 	if err != nil {
 		return nil, err
 	}
-	runtime, err := wireuuid.Normalize(request.RuntimeID)
+	runtime, err := wireuuid.Normalize(runtimeID)
 	if err != nil {
 		return nil, err
 	}
@@ -127,10 +157,6 @@ func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transpor
 	}
 	if task == nilTask || runtime == nilTask {
 		return nil, errors.New("runtime start requires task and runtime identities")
-	}
-	opts, err := parseStableStart(request.Command)
-	if err != nil {
-		return nil, err
 	}
 	if cfg.ValidateLaunch != nil {
 		if err := cfg.ValidateLaunch(opts.Provider); err != nil {
@@ -148,16 +174,37 @@ func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transpor
 	if busy {
 		return nil, errors.New("daemon session already has a runtime")
 	}
+	if cfg.AgentLaunch != nil {
+		launch, err := cfg.AgentLaunch(ctx, task)
+		if err != nil {
+			return nil, err
+		}
+		if launch != nil {
+			if cfg.IngressBackend == nil || cfg.OnIngressExit == nil {
+				return nil, errors.New("agent launch requires supervised ingress")
+			}
+			opts.Agent, opts.AgentLaunch = true, launch
+		}
+	}
 	now := uint64(time.Now().Unix())
 	if b.Now != nil {
 		now = b.Now()
 	}
-	owner, _, err := cfg.Manager.StartOrReattach(ctx, task, runtime, cfg.Root, cfg.Credential, cfg.Hello, opts, now)
+	var owner *storage.ManagedStableAttachment
+	if reattachOnly {
+		owner, err = cfg.Manager.ReattachBossDispatchRuntime(ctx, task, cfg.Root, cfg.Credential, cfg.Hello, opts)
+	} else {
+		owner, _, err = cfg.Manager.StartOrReattach(ctx, task, runtime, cfg.Root, cfg.Credential, cfg.Hello, opts, now)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if owner.SwitchRecoveryPending() {
 		return nil, b.recoverStoppedStart(ctx, task, runtime, owner)
+	}
+	if err := owner.PrepareDaemonRoute(ctx, runtime); err != nil {
+		_ = owner.Close()
+		return nil, errors.New("runtime is live but daemon route requires reconciliation: " + err.Error())
 	}
 	route, err := b.bindFresh(task, runtime, owner)
 	if err != nil {
@@ -185,8 +232,11 @@ func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transpor
 	}
 	if cfg.IngressBackend != nil {
 		ingress, err := owner.StartIngressService(cfg.Context, runtime, func(ctx context.Context, task, runtime string, forwarded runtimeipc.ForwardedRequest) json.RawMessage {
+			if forwarded.DeferredExecution {
+				return transport.ExecuteDeferredAgentIngress(ctx, cfg.IngressBackend, task, runtime, forwarded.RequestID, forwarded.Subject)
+			}
 			return transport.ExecuteAgentIngress(ctx, cfg.IngressBackend, task, runtime, forwarded.RequestID, forwarded.Subject)
-		})
+		}, cfg.CertifyAgentRead)
 		if err != nil {
 			retireStartup()
 			return nil, errors.New("runtime is live but ingress supervision requires reconciliation: " + err.Error())
@@ -197,6 +247,21 @@ func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transpor
 				cfg.OnIngressExit(task, runtime, err)
 			}
 		}()
+	}
+	if cfg.Context.Err() != nil || route.pump == nil || route.pump.stopped.Load() {
+		retireStartup()
+		return nil, errors.New("runtime supervision stopped during startup")
+	}
+	if err := owner.ActivateDaemonRoute(ctx, runtime); err != nil {
+		retireStartup()
+		return nil, errors.New("runtime is live but daemon route requires reconciliation: " + err.Error())
+	}
+	if route.pump.wake != nil {
+		route.queueReady = true
+		select {
+		case route.pump.wake <- struct{}{}:
+		default:
+		}
 	}
 	route.mu.Unlock()
 	go func() { exit := <-pump; cfg.OnExit(task, runtime, exit) }()

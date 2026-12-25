@@ -30,9 +30,25 @@ func (h *Hub) TaskViewsEnabled(sub *Subscription) bool {
 
 // TaskViewInterest controls a connection's live task detail and payload size.
 type TaskViewInterest struct {
-	Generation uint64
-	Detail     bool
-	Compact    bool
+	Generation         uint64
+	Detail             bool
+	Compact            bool
+	Recovery           bool
+	ProviderReset      bool
+	PendingAgentAsk    string
+	PendingAgentRename string
+}
+
+// SupportsHistoricalRecovery verifies that this connection negotiated the
+// experimental invalidation and replay-gap contract.
+func (h *Hub) SupportsHistoricalRecovery(target *Subscription) bool {
+	if target == nil || target.owner != h {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	sub := h.subscribers[target.id]
+	return sub != nil && sub.historicalTranscriptInvalidation
 }
 
 // SetTaskView updates only the target connection. Older or repeated generations
@@ -54,11 +70,22 @@ func (h *Hub) SetTaskViewAndSend(target *Subscription, session, runtime string, 
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	sub := h.subscribers[target.id]
+	if sub == nil || (sub.filter != "" && sub.filter != session) {
+		return false
+	}
 	if h.active[session] != runtime || !h.setTaskViewLocked(target, session, interest) {
 		return false
 	}
-	h.deliver(target.id, h.sequenceEvent(eventKey{session, runtime}, event))
-	return true
+	if !sub.accepts(SequencedEvent{SessionID: session, Event: event}) {
+		return false
+	}
+	key := eventKey{session, runtime}
+	item := h.sequenceEvent(key, event)
+	h.recordUnreplayed(key, item.Sequence)
+	h.deliver(target.id, item)
+	_, delivered := h.subscribers[target.id]
+	return delivered
 }
 
 func (h *Hub) setTaskViewLocked(target *Subscription, session string, interest TaskViewInterest) bool {
@@ -78,6 +105,24 @@ func (h *Hub) setTaskViewLocked(target *Subscription, session string, interest T
 	return true
 }
 
+// EmitTaskViewControl targets only the still-current view that requested it.
+func (h *Hub) EmitTaskViewControl(target *Subscription, session, runtime string, generation uint64, event DriverEvent) bool {
+	if target == nil || target.owner != h {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	sub := h.subscribers[target.id]
+	if sub == nil || h.active[session] != runtime {
+		return false
+	}
+	view, ok := sub.views[session]
+	if !ok || view.Generation != generation {
+		return false
+	}
+	return h.emitToLocked(session, runtime, event, target)
+}
+
 // NeedsSettlementSnapshot reports whether a connection has explicitly hidden
 // this task's detail and therefore needs a one-shot settlement projection.
 func (h *Hub) NeedsSettlementSnapshot(session string) bool {
@@ -93,7 +138,7 @@ func (h *Hub) NeedsSettlementSnapshot(session string) bool {
 
 func isTaskDetail(event DriverEvent) bool {
 	switch event.Kind {
-	case "textDelta", "reasoningDelta", "activity", "usageUpdated":
+	case "textDelta", "reasoningDelta", "activity", "usageUpdated", "historicalTranscriptSnapshot":
 		return true
 	case "richActivity":
 		var obj map[string]json.RawMessage

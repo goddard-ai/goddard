@@ -1,0 +1,1 @@
+- Fixed saved task goals disappearing when a task reconnects or reloads.

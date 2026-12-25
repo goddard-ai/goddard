@@ -8065,6 +8065,9 @@ impl Waku {
                     "other",
                     |option| if option.allow { "allow" } else { "deny" },
                 );
+            if computer_approval.is_none() {
+                self.recovery_answer_fences.record(session_id, &request_id);
+            }
             runtime.driver.respond(request_id, option_id.clone());
             runtime.pending_permission = None;
             Some(decision)
@@ -8353,6 +8356,9 @@ impl Waku {
                 return;
             };
             let answers = pending.answers();
+            if !pending.request_id.starts_with(waku_protocol::AGENT_ASK_REQUEST_PREFIX) {
+                self.recovery_answer_fences.record(session_id, &pending.request_id);
+            }
             runtime
                 .driver
                 .respond_user_input(pending.request_id, answers);
@@ -8396,6 +8402,9 @@ impl Waku {
         let Some(pending) = runtime.pending_user_input.take() else {
             return;
         };
+        if !pending.request_id.starts_with(waku_protocol::AGENT_ASK_REQUEST_PREFIX) {
+            self.recovery_answer_fences.record(session_id, &pending.request_id);
+        }
         runtime
             .driver
             .clarify_user_input(pending.request_id, content);
@@ -8424,6 +8433,9 @@ impl Waku {
         let Some(pending) = pending else {
             return;
         };
+        if !pending.request_id.starts_with(waku_protocol::AGENT_ASK_REQUEST_PREFIX) {
+            self.recovery_answer_fences.record(session_id, &pending.request_id);
+        }
         runtime.driver.cancel_user_input(pending.request_id);
         if let Some(session) = self.state.session_mut(session_id) {
             session.status = SessionStatus::Working;

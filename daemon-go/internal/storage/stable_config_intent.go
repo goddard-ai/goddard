@@ -70,6 +70,11 @@ func insertStableConfigIntent(ctx context.Context, conn *sql.Conn, row StableLin
 	if err = ensureStableConfigIntentSchema(ctx, conn); err != nil {
 		return err
 	}
+	if collision, err := agentSteerCommandExists(ctx, conn, commandID, commandID); err != nil {
+		return err
+	} else if collision {
+		return errors.New("runtime command identity was already used")
+	}
 	if collision, err := deferredCancelCommandExists(ctx, conn, commandID, commandID); err != nil {
 		return err
 	} else if collision {

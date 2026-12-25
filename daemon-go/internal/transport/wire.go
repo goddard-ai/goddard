@@ -46,6 +46,7 @@ func DecodeFirstMessage(data []byte) (FirstMessage, error) {
 		known["token"] = true
 		known["clientId"] = true
 		known["resumeFrom"] = true
+		known["historicalTranscriptInvalidation"] = true
 	case "pairRequest":
 		known["deviceName"] = true
 	default:
@@ -86,7 +87,13 @@ func DecodeFirstMessage(data []byte) (FirstMessage, error) {
 				cursors = append(cursors, cursor)
 			}
 		}
-		return FirstMessage{Hello: &Hello{ProtocolVersion: version, Token: token, ClientID: client, ResumeFrom: cursors}}, nil
+		var historical bool
+		if raw, ok := fields["historicalTranscriptInvalidation"]; ok {
+			if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &historical) != nil {
+				return FirstMessage{}, errors.New("invalid historical transcript capability")
+			}
+		}
+		return FirstMessage{Hello: &Hello{ProtocolVersion: version, Token: token, ClientID: client, ResumeFrom: cursors, HistoricalTranscriptInvalidation: historical}}, nil
 	case "pairRequest":
 		name, err := stringField(fields, "deviceName")
 		if err != nil {

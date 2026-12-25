@@ -11,11 +11,11 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
 
-// FixtureProviderProbeBackend exposes the cached probe in a marked fixture.
-// Live discovery, version probing and shell-environment capture need their
-// own owners before this service can be used by a production daemon.
+// FixtureProviderProbeBackend exposes cached and version probes and the live
+// model discovery paths implemented by the experimental daemon.
 type FixtureProviderProbeBackend struct {
 	Config   providers.FastProbeConfig
+	Shell    *ProviderShellOwner
 	Fallback transport.RequestBackend
 }
 
@@ -53,19 +53,55 @@ func (b *FixtureProviderProbeBackend) Handle(ctx context.Context, request transp
 	if json.Unmarshal(fields["discoverModels"], &discover) != nil || discover == nil || json.Unmarshal(fields["probeVersion"], &version) != nil || version == nil {
 		return nil, errors.New("invalid provider probe options")
 	}
-	if *discover || *version {
-		return nil, errors.New("fixture does not support live provider discovery or version probing")
+	if (*discover && ((*provider != "antigravity" && *provider != "fx" && *provider != "kimi" && *provider != "grok" && *provider != "claude" && *provider != "codex" && *provider != "pi" && *provider != "ohMyPi" && *provider != "devin" && *provider != "cursor" && *provider != "droid" && *provider != "deepSeek" && *provider != "openCode" && *provider != "openCode2" && *provider != "copilot") || !providerVersionSupported())) || (*version && !providerVersionSupported()) {
+		return nil, errors.New("fixture does not support requested live provider probing")
 	}
-	// Restrict relative paths and bare command overrides until shell PATH
-	// refresh is wired. Absolute overrides do not depend on the shell snapshot.
-	if override == nil || !fixtureAbsoluteOverride(*override) {
+	config := b.Config
+	var shellEnv []string
+	if b.Shell != nil {
+		snapshot, err := b.Shell.snapshot(ctx)
+		if err != nil {
+			return nil, err
+		}
+		shellEnv = snapshot.values
+		config.ShellLookup = func(_, name string) (string, bool, error) {
+			return b.Shell.lookupCommand(ctx, snapshot.generation, name)
+		}
+		for _, entry := range shellEnv {
+			if strings.HasPrefix(entry, "PATH=") {
+				path := strings.TrimPrefix(entry, "PATH=")
+				config.Environment.ShellPath = &path
+				break
+			}
+		}
+	} else if override == nil || !fixtureAbsoluteOverride(*override) {
+		// Without a shell snapshot, a higher-priority shell installation
+		// could be missed by relative and default-provider discovery.
 		return nil, errors.New("fixture provider probe requires an absolute binary override")
 	}
-	probe, err := b.Config.FastProbe(*provider, override)
+	var probe providers.Probe
+	if *version || *discover {
+		probe, err = config.UncachedProbe(*provider, override)
+	} else {
+		probe, err = config.FastProbe(*provider, override)
+	}
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "providerProbe", "probe": probe, "version": nil}})
+	var cliVersion *string
+	if probe.Path != nil && (*version || *discover) {
+		var childPath *string
+		if path, ok := config.Environment.ChildSearchPath(*probe.Path); ok {
+			childPath = &path
+		}
+		if *version {
+			cliVersion = probeProviderVersion(ctx, *probe.Path, childPath, shellEnv)
+		}
+		if *discover {
+			applyLiveCatalog(ctx, config, &probe, childPath, shellEnv)
+		}
+	}
+	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "providerProbe", "probe": probe, "version": cliVersion}})
 }
 
 func fixtureAbsoluteOverride(value string) bool {

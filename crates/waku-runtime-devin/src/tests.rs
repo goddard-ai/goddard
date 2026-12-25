@@ -82,6 +82,48 @@ fn permission(rx: &Receiver<ProviderEvent>) -> String {
 }
 
 #[test]
+fn turn_scoped_plan_and_echo_confirm_acceptance_but_usage_does_not() {
+    for (prompt, kind) in [("plan-first", "plan"), ("echo-first", "user_message_chunk")] {
+        let fixture = Fixture::new();
+        let (mut handle, rx) = fixture.spawn(16);
+        let action = submit(prompt);
+        let CanonicalAction::Submit {
+            turn_id,
+            delivery_id,
+            ..
+        } = action
+        else {
+            unreachable!()
+        };
+        assert!(matches!(
+            handle.dispatch(&action),
+            DispatchOutcome::Unknown { .. }
+        ));
+        assert!(
+            matches!(recv(&rx), ProviderEvent::TurnDelta { turn_id: id, delta } if id == turn_id && delta["sessionUpdate"] == "usage_update")
+        );
+        assert_eq!(
+            recv(&rx),
+            ProviderEvent::TurnStarted {
+                turn_id,
+                delivery_id
+            }
+        );
+        assert!(
+            matches!(recv(&rx), ProviderEvent::TurnDelta { turn_id: id, delta } if id == turn_id && delta["sessionUpdate"] == kind)
+        );
+        assert!(rx.try_recv().is_err());
+        assert!(matches!(
+            handle.cancel(turn_id),
+            CancelOutcome::Unknown { .. }
+        ));
+        assert_eq!(recv(&rx), ProviderEvent::TurnCancelled { turn_id });
+        handle.terminate();
+        recv(&rx);
+    }
+}
+
+#[test]
 fn original_free_form_responder_validates_and_preserves_wire_answer() {
     let fixture = Fixture::new();
     let (mut handle, rx) = fixture.spawn(16);

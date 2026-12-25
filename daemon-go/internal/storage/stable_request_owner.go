@@ -8,6 +8,41 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 )
 
+// noteUnsettledAnswers is called under the attachment gate. Reconciliation
+// evidence is conservative: a later host event must clear each fence.
+func (s *StableProjectionState) noteUnsettledAnswers(pending StablePendingRequests) {
+	for id := range pending.Unsettled {
+		s.noteUnsettledAnswer(id, pending.Through)
+	}
+}
+func (s *StableProjectionState) noteUnsettledAnswer(id string, through uint64) {
+	if s.UnsettledAnswers == nil {
+		s.UnsettledAnswers = make(map[string]uint64)
+	}
+	if old, ok := s.UnsettledAnswers[id]; !ok || through > old {
+		s.UnsettledAnswers[id] = through
+	}
+}
+
+// RecoveryControlsReady rejects a recovery completion while a host answer may
+// still be in flight. It does not claim other cached controls are authoritative.
+func (a *ManagedStableAttachment) RecoveryControlsReady() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.manager == nil || a.attachment == nil {
+		return false
+	}
+	a.manager.mu.Lock()
+	current := a.manager.attachments[a.taskID] == a
+	a.manager.mu.Unlock()
+	if !current {
+		return false
+	}
+	a.attachment.mu.Lock()
+	defer a.attachment.mu.Unlock()
+	return !a.attachment.stopped && len(a.attachment.state.UnsettledAnswers) == 0
+}
+
 // TakeRestoredRequests returns already-applied openings exactly once for this
 // attachment. They must be published before replay starts.
 func (a *ManagedStableAttachment) TakeRestoredRequests(ctx context.Context, nowSeconds, nowMillis uint64, newID func() (string, error)) ([]StableRequestEvent, error) {
@@ -40,7 +75,7 @@ func (a *ManagedStableAttachment) TakeRestoredRequests(ctx context.Context, nowS
 	filtered := make([]StableRequestEvent, 0, len(events))
 	var projectedOpenings []json.RawMessage
 	for i, event := range events {
-		ignored, err := ignoredStableRequest(openings[i], a.localHoldTurns)
+		ignored, err := a.ignoredManagedRequest(openings[i])
 		if err != nil {
 			a.attachment.stopped = true
 			return nil, err
@@ -191,11 +226,12 @@ func (a *ManagedStableAttachment) ResolvePendingRequest(ctx context.Context, req
 	if err != nil {
 		return err
 	}
+	attachment.state.noteUnsettledAnswers(pending)
 	opening, ok := pending.Openings[requestID]
 	if !ok {
 		return errors.New("runtime request is no longer pending")
 	}
-	ignored, err := ignoredStableRequest(opening, a.localHoldTurns)
+	ignored, err := a.ignoredManagedRequest(opening)
 	if err != nil {
 		return err
 	}
@@ -249,5 +285,6 @@ func (a *ManagedStableAttachment) ResolvePendingRequest(ctx context.Context, req
 		attachment.stopped = true
 		return errors.New("runtime answer outcome requires reconciliation")
 	}
+	attachment.state.noteUnsettledAnswer(requestID, details.HighWater)
 	return nil
 }

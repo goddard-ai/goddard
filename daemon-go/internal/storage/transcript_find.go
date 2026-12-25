@@ -244,9 +244,9 @@ func readFindChunk(ctx context.Context, conn *sql.Conn, id string, row windowRow
 	var total int64
 	var err error
 	if row.kind == "message" {
-		err = conn.QueryRowContext(ctx, `SELECT CAST(substr(CAST(content AS BLOB),?,?) AS BLOB),octet_length(content) FROM messages WHERE session_id=? AND id=?`, int64(offset)+1, 65536, id, row.id).Scan(&blob, &total)
+		err = conn.QueryRowContext(ctx, `SELECT `+transcriptMessageRangeSQL("content")+`,octet_length(content) FROM messages WHERE session_id=? AND id=?`, int64(offset), 65536, id, row.id).Scan(&blob, &total)
 	} else {
-		err = conn.QueryRowContext(ctx, `SELECT CAST(substr(content,?,?) AS BLOB),bytes FROM transcript_payloads WHERE session_id=? AND entry_id=? AND field=?`, int64(offset)+1, 65536, id, row.id, transcriptPayloadFields[field]).Scan(&blob, &total)
+		err = conn.QueryRowContext(ctx, `SELECT `+transcriptPayloadRangeSQL+`,bytes FROM transcript_payloads WHERE session_id=? AND entry_id=? AND field=?`, int64(offset), 65536, id, row.id, transcriptPayloadFields[field]).Scan(&blob, &total)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", 0, false, nil

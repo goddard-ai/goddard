@@ -212,6 +212,42 @@ impl RuntimeClient {
         })
     }
 
+    pub fn set_compatibility_fence(
+        &mut self,
+        epoch: u64,
+        armed: bool,
+        owner: uuid::Uuid,
+        revision: u64,
+    ) -> Result<(), ClientError> {
+        let response = self.call(&WireRequest::SetCompatibilityFence {
+            epoch,
+            armed,
+            owner,
+            revision,
+        })?;
+        payload(response, |r| match r {
+            WireResponse::Ok => Some(()),
+            _ => None,
+        })
+    }
+
+    pub fn advance_compatibility_fence(
+        &mut self,
+        epoch: u64,
+        owner: uuid::Uuid,
+        expected_revision: u64,
+    ) -> Result<u64, ClientError> {
+        let response = self.call(&WireRequest::AdvanceCompatibilityFence {
+            epoch,
+            owner,
+            expected_revision,
+        })?;
+        payload(response, |r| match r {
+            WireResponse::CompatibilityFence { revision } => Some(revision),
+            _ => None,
+        })
+    }
+
     pub fn reconcile(&mut self, epoch: u64) -> Result<Inventory, ClientError> {
         let response = self.call(&WireRequest::Reconcile { epoch })?;
         payload(response, |r| match r {
@@ -234,6 +270,19 @@ impl RuntimeClient {
         })?;
         payload(response, |r| match r {
             WireResponse::PendingRequest { request } => Some(request.map(|request| *request)),
+            _ => None,
+        })
+    }
+
+    /// Capture all pending requests and their event watermark atomically.
+    pub fn pending_request_set(
+        &mut self,
+        epoch: u64,
+        session: SessionRef,
+    ) -> Result<PendingRequestSet, ClientError> {
+        let response = self.call(&WireRequest::PendingRequestSet { epoch, session })?;
+        payload(response, |r| match r {
+            WireResponse::PendingRequestSet { snapshot } => Some(*snapshot),
             _ => None,
         })
     }
@@ -359,6 +408,23 @@ impl RuntimeClient {
         })?;
         payload(response, |r| match r {
             WireResponse::Ingress { record } => Some(*record),
+            _ => None,
+        })
+    }
+
+    pub fn service_ingress_inspect(
+        &mut self,
+        epoch: u64,
+        session: SessionRef,
+        request_id: Uuid,
+    ) -> Result<Option<IngressRecord>, ClientError> {
+        let response = self.call(&WireRequest::ServiceIngressInspect {
+            epoch,
+            session,
+            request_id,
+        })?;
+        payload(response, |r| match r {
+            WireResponse::ServiceIngress { record, .. } => Some(record.map(|record| *record)),
             _ => None,
         })
     }

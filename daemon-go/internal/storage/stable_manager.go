@@ -19,8 +19,11 @@ type StableRuntimeManager struct {
 	live                 *LiveSessions
 	controllers          *runtimeipc.ControllerRegistry
 	attachments          map[string]*ManagedStableAttachment
+	agentUserStops       map[string]bool // user holds survive local runtime replacement
+	routeLineageClosed   bool            // set before any task attachment attempt
 	ingressRoutes        map[runtimeipc.SessionRef]map[*ManagedStableAttachment]struct{}
 	ingressServices      map[*runtimeipc.SharedController]*sharedIngressService
+	agentPromptIngress   *ExperimentalAgentPromptIngressConfig // configured before service startup
 	resourceBroker       any
 	removalCleanup       func(string, string) error
 	removalCleanupReport func(error)
@@ -88,6 +91,7 @@ func (m *StableRuntimeManager) Reattach(ctx context.Context, taskID, root, crede
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.routeLineageClosed = true
 	return m.reattachLocked(ctx, id, root, credential, hello, nil)
 }
 
@@ -144,9 +148,16 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 			return nil, e
 		}
 		stopCompleted = switchStopCompleted(receipt, stopIntent.Command)
+		if !stopCompleted && switchStopUncertain(receipt, stopIntent.Command) {
+			stopCompleted, e = confirmRequestedStopEvent(ctx, stream, owner.Grant().Epoch, *row)
+			if e != nil {
+				_ = stream.Close()
+				return nil, e
+			}
+		}
 		if !stopCompleted && !switchStopDefinitivelyRefused(receipt, stopIntent.Command) {
 			_ = stream.Close()
-			return nil, errors.New("provider stop requires reconciliation")
+			return nil, ErrProviderStopReconciliation
 		}
 	}
 	if agentStop != nil {
@@ -324,6 +335,7 @@ func (m *StableRuntimeManager) StartOrReattach(ctx context.Context, taskID, atte
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.routeLineageClosed = true
 	if m.attachments[id] != nil {
 		return nil, false, errors.New("stable runtime task is already attached")
 	}
@@ -339,6 +351,9 @@ func (m *StableRuntimeManager) StartOrReattach(ctx context.Context, taskID, atte
 	if row == nil {
 		owner, err := m.admitLocked(ctx, id, attempt, root, credential, hello, opts, now)
 		return owner, false, err
+	}
+	if opts.BossAuthorize != nil {
+		return nil, false, errors.New("existing Boss runtime requires launch reconciliation")
 	}
 	owner, err := m.reattachLocked(ctx, id, root, credential, hello, &opts)
 	return owner, true, err
@@ -783,4 +798,43 @@ func (a *ManagedStableAttachment) cancelTurnLocked(ctx context.Context, turnID, 
 		delete(attachment.gate.cancelling, turn)
 	}
 	return receipt, true, nil
+}
+
+// ReattachBossDispatchRuntime restores an admitted provider attachment. The
+// supplied authority is checked under a SQLite transaction before contacting
+// the runtime host. An absent link cannot result in a new provider launch.
+func (m *StableRuntimeManager) ReattachBossDispatchRuntime(ctx context.Context, task, root, credential string, hello runtimeipc.ClientHello, opts StableAdmissionOptions) (*ManagedStableAttachment, error) {
+	if m == nil || m.live == nil || m.live.db == nil || m.controllers == nil || opts.BossAuthorize == nil {
+		return nil, errors.New("Boss runtime recovery authority is unavailable")
+	}
+	id, err := wireuuid.Normalize(task)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.routeLineageClosed = true
+	conn, err := m.live.db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	err = func() error {
+		defer conn.Close()
+		if _, err := conn.ExecContext(ctx, `BEGIN`); err != nil {
+			return err
+		}
+		defer conn.ExecContext(context.Background(), `ROLLBACK`)
+		link, err := LoadStableLink(ctx, conn, id)
+		if err != nil {
+			return err
+		}
+		if link == nil || link.Status != "live" {
+			return errors.New("Boss runtime link is unavailable for reattachment")
+		}
+		return validateBossRuntimeWrite(ctx, conn, opts.BossAuthorize)
+	}()
+	if err != nil {
+		return nil, err
+	}
+	return m.reattachLocked(ctx, id, root, credential, hello, &opts)
 }

@@ -82,6 +82,11 @@ func insertStableSubmissionIntentPhase(ctx context.Context, conn *sql.Conn, row 
 	if err := ensureStableIntentSchema(ctx, conn); err != nil {
 		return err
 	}
+	if collision, err := agentSteerCommandExists(ctx, conn, submission.SubmitCommandID, submission.PermitCommandID); err != nil {
+		return err
+	} else if collision {
+		return errors.New("runtime command identity was already used")
+	}
 	if collision, err := deferredCancelCommandExists(ctx, conn, submission.SubmitCommandID, submission.PermitCommandID); err != nil {
 		return err
 	} else if collision {
@@ -419,4 +424,28 @@ func (m *StableRuntimeManager) reconcileStableIntents(ctx context.Context, strea
 		}
 	}
 	return nil
+}
+
+// FindBossDispatchSubmission reads the durable submission correlated to a
+// ticket. Receipts must still be validated against the current runtime owner.
+func FindBossDispatchSubmission(ctx context.Context, conn *sql.Conn, task string, identity BossDispatchIdentity) (*StableSubmissionIntent, error) {
+	items, err := ListStableSubmissionIntents(ctx, conn, task)
+	if err != nil {
+		return nil, err
+	}
+	var result *StableSubmissionIntent
+	for _, item := range items {
+		if item.Submission.BossDispatch == nil || item.Submission.BossDispatch.Generation != identity.Generation {
+			continue
+		}
+		if *item.Submission.BossDispatch != identity {
+			return nil, errors.New("Boss ticket changed after a submission was recorded")
+		}
+		if result != nil {
+			return nil, errors.New("multiple provider submissions match the Boss dispatch")
+		}
+		copy := item
+		result = &copy
+	}
+	return result, nil
 }

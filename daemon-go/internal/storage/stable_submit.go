@@ -17,6 +17,24 @@ type StableSubmission struct {
 	DeliveryID, RuntimeTurnID        string
 	PermitCommandID, SubmitCommandID string
 	Input, RuntimeMode               string
+	BossDispatch                     *BossDispatchIdentity `json:"bossDispatch,omitempty"`
+}
+
+// BossDispatchIdentity binds a provider submission to one durable ticket.
+type BossDispatchIdentity struct {
+	Generation   uint64   `json:"generation"`
+	TicketDigest [32]byte `json:"ticketDigest"`
+	Reservation  string   `json:"reservation,omitempty"`
+}
+
+func sameStableSubmission(left, right StableSubmission) bool {
+	if left.BossDispatch != nil && right.BossDispatch != nil {
+		if *left.BossDispatch != *right.BossDispatch {
+			return false
+		}
+		left.BossDispatch, right.BossDispatch = nil, nil
+	}
+	return left == right
 }
 
 // SubmitSavedPrompt sends a prompt already committed to the task transcript.
@@ -29,10 +47,10 @@ type StableSubmission struct {
 func (a *ManagedStableAttachment) SubmitSavedPrompt(ctx context.Context, submission StableSubmission) (runtimeipc.CommandReceipt, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.submitSavedPromptLocked(ctx, submission, false, false)
+	return a.submitSavedPromptLocked(ctx, submission, false, false, false)
 }
 
-func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, submission StableSubmission, precommitted, requireActive bool) (runtimeipc.CommandReceipt, error) {
+func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, submission StableSubmission, precommitted, requireActive, bossAuthorized bool) (runtimeipc.CommandReceipt, error) {
 	var empty runtimeipc.CommandReceipt
 	ids := []*string{&submission.MessageID, &submission.ProductTurnID, &submission.DeliveryID, &submission.RuntimeTurnID, &submission.PermitCommandID, &submission.SubmitCommandID}
 	for _, value := range ids {
@@ -44,6 +62,9 @@ func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, s
 	}
 	if submission.PermitCommandID == submission.SubmitCommandID {
 		return empty, errors.New("runtime command identities must differ")
+	}
+	if (submission.BossDispatch != nil) != bossAuthorized {
+		return empty, errors.New("Boss dispatch submission authority changed")
 	}
 	if a.closed || a.manager == nil || a.attachment == nil || a.owner == nil {
 		return empty, errors.New("stable runtime attachment is closed")
@@ -85,7 +106,7 @@ func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, s
 	}
 	if precommitted {
 		snapshot := live.sessions[a.taskID]
-		if track.columns.ArchivedAt != nil || metadataBool(snapshot, "boss_managed") {
+		if track.columns.ArchivedAt != nil || metadataBool(snapshot, "boss_managed") != bossAuthorized {
 			live.mu.Unlock()
 			return empty, errors.New("prepared prompt is no longer eligible for dispatch")
 		}
@@ -159,7 +180,7 @@ func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, s
 		if err != nil {
 			return empty, err
 		}
-		if intent == nil || intent.State != "attempting" || intent.Phase != "prepared" || intent.Receipt != nil || intent.Submission != submission || intent.RuntimeInstance != attachment.row.RuntimeInstance || intent.RuntimeSessionID != attachment.row.RuntimeSessionID || intent.Generation != attachment.row.Generation {
+		if intent == nil || intent.State != "attempting" || intent.Phase != "prepared" || intent.Receipt != nil || !sameStableSubmission(intent.Submission, submission) || intent.RuntimeInstance != attachment.row.RuntimeInstance || intent.RuntimeSessionID != attachment.row.RuntimeSessionID || intent.Generation != attachment.row.Generation {
 			return empty, errors.New("prepared runtime submission changed")
 		}
 		if err = ensureNoAmbiguousStableIntentsExcept(ctx, conn, a.taskID, &attachment.row, submission.SubmitCommandID); err != nil {
