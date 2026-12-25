@@ -327,6 +327,7 @@ export function RemoteTerminalDock({
                   client={git.client}
                   id={id}
                   owner={git.task.id}
+                  command={pane.command}
                   cwd={item.cwd}
                   restoreRoot={git.target.cwd}
                   historyScope={closeState?.scope ?? null}

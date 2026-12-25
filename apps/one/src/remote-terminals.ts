@@ -1,7 +1,7 @@
 import { readTerminalLayout, writeTerminalLayout } from './terminal-layout'
 import { terminalRows } from './terminal-sidebar'
 import { insideWorkspace } from './archive-cleanup'
-import type { AgentSession, Project } from '@waku/client'
+import type { AgentSession, CustomCommand, Project } from '@waku/client'
 import { relaunchTerminal, replacePaneId } from './terminal-relaunch'
 import { proxy } from 'onyxia/valtio'
 import {
@@ -19,6 +19,7 @@ type Pane = {
   id: string
   cwd: string
   scrollbackId?: string
+  command?: CustomCommand
   title: string
   closing: boolean
   started: boolean
@@ -94,14 +95,19 @@ function createDock(owner: string, cwd: string) {
     state.visible = !!id
     state.focus++
   }
-  function spawn(directory: string, split?: { source: string; down: boolean; limit: number }) {
+  function spawn(
+    directory: string,
+    split?: { source: string; down: boolean; limit: number },
+    command?: CustomCommand,
+  ) {
     const id = crypto.randomUUID()
     const groups = split ? splitPane(state.groups, split.source, id, split.down, split.limit) : null
     if (split && groups === state.groups) return
     state.panes.push({
       id,
       cwd: directory,
-      title: 'Terminal',
+      command,
+      title: command?.name || 'Terminal',
       closing: false,
       started: false,
       exited: false,
@@ -145,7 +151,7 @@ function createDock(owner: string, cwd: string) {
   ) {
     const index = state.panes.findIndex((item) => item.id === id)
     const pane = state.panes[index]
-    if (!pane || pane.closing || task.id !== owner || task.boss_managed) return false
+    if (!pane || pane.command || pane.closing || task.id !== owner || task.boss_managed) return false
     const replacement = relaunchTerminal(
       {
         ...pane,
@@ -211,6 +217,7 @@ function createDock(owner: string, cwd: string) {
     saveLayout,
     open,
     newTerminal,
+    runCommand: (command: CustomCommand) => spawn(cwd, undefined, command),
     select,
     close,
     restore,

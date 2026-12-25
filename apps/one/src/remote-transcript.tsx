@@ -434,6 +434,9 @@ export function RemoteTranscript({
             }}
             client={client}
             task={task as AgentSession}
+            onRunCodeBlock={dock && git ? (command) => {
+              if (current() && git.current() && git.client.connected) dock.runCommand(command)
+            } : undefined}
             onLinkPress={(target, resolvedReference) => {
               if (!current()) return
               const link = transcriptTaskLink(target)

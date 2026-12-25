@@ -242,3 +242,33 @@ test('remote task pane limits fence only splits, not new tabs or maximized panes
   expect(paneIds(paneGroup(dock.state.groups, first))).toHaveLength(4)
   expect(dock.state.zoom).toBe('')
 })
+
+test('a remote code block runs in a new task-root pane and its script is never persisted', () => {
+  const host = {}
+  const dock = remoteDock(host, 'task', '/repo')
+  dock.open()
+  dock.state.panes[0]!.shell.workingDirectory = '/repo/sub'
+  const command = {
+    id: crypto.randomUUID(), icon: 'terminal', name: 'bash',
+    script: 'printf command-fixture', shell: '/bin/bash', close_on_success: false,
+  } as const
+  dock.runCommand(command)
+  const pane = dock.state.panes[1]!
+  expect(pane).toMatchObject({ cwd: '/repo', command, started: false })
+  expect(dock.state.selected).toBe(pane.id)
+  pane.started = true
+  expect(remoteDock(host, 'task', '/repo').state.panes[1]?.started).toBe(true)
+  const owner = {
+    id: 'task', workspace: { kind: 'worktree', path: '/repo' },
+  } as import('@waku/client').AgentSession
+  expect(dock.restore(pane.id, '/repo', owner, [])).toBe(false)
+
+  let saved = ''
+  const storage = { getItem: () => saved || null, setItem: (_: string, value: string) => { saved = value } } as Storage
+  dock.saveLayout(storage, 'scope')
+  expect(saved).not.toContain(command.script)
+  const restored = remoteDock({}, 'task', '/repo')
+  restored.restoreLayout(storage, 'scope')
+  expect(restored.state.panes[0]).toMatchObject({ id: pane.id, started: true })
+  expect(restored.state.panes[0]?.command).toBeUndefined()
+})
