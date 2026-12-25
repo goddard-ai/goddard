@@ -3142,19 +3142,19 @@ function DesktopWorkspace() {
     } else createTerminal(gitCwd, selectedTask.id)
   }
 
-  function createAnotherTerminal() {
+  function createAnotherTerminal(dock = false) {
     const selected = terminals.find((terminal) => terminal.id === selectedTerminalId)
     const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
     const cwd =
       selected?.shell.workingDirectory ?? gitCwd ?? (daemonConfig.kind !== 'external' ? home : null)
     if (!cwd) {
-      if (connectedClient) void createHomeTerminal(connectedClient)
+      if (connectedClient) void createHomeTerminal(connectedClient, dock)
       return
     }
-    createTerminal(cwd)
+    createTerminal(cwd, undefined, dock)
   }
 
-  async function createHomeTerminal(client: WakuClient) {
+  async function createHomeTerminal(client: WakuClient, dock = false) {
     if (terminalHomePending.current === terminalHomeGeneration.current) return
     const generation = ++terminalHomeGeneration.current
     terminalHomePending.current = generation
@@ -3167,7 +3167,7 @@ function DesktopWorkspace() {
         !client.connected
       )
         return
-      createTerminal(cwd)
+      createTerminal(cwd, undefined, dock)
     } catch (cause) {
       if (terminalHomeMounted.current && generation === terminalHomeGeneration.current)
         setWorkspaceError(
@@ -3551,9 +3551,12 @@ function DesktopWorkspace() {
         event.preventDefault()
         if (event.repeat) return
         const zoom = terminals.find((item) => item.id === zoomed)
+        const focused = terminals.find((item) => item.id === focusedTerminalId && frames.has(item.id))
         if (zoom) splitTerminal(zoom, false)
-        else if (gitCwd && selectedTaskId && !selectedTerminalId) createTerminal(gitCwd, selectedTaskId)
-        else createAnotherTerminal()
+        else if (standaloneDock && focused) splitTerminal(focused, false)
+        else if (!selectedTerminalId && !standaloneDock && surface?.owner && frames.has(surface.id))
+          createTaskTerminalTab(focused ?? surface)
+        else createAnotherTerminal(true)
       } else if (event.shiftKey && event.key.toLowerCase() === 't') {
         event.preventDefault()
         openTerminals()
@@ -3664,7 +3667,7 @@ function DesktopWorkspace() {
                   type="button"
                   className={styles.terminalCompose}
                   aria-label="New terminal"
-                  onClick={createAnotherTerminal}
+                  onClick={() => createAnotherTerminal()}
                 >
                   <svg
                     width="14"
