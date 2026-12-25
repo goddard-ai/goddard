@@ -16,6 +16,7 @@ import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
 import { newTask, prepareNewTask } from '../src/new-task'
 import { createRemoteDaemons } from '../src/remote-daemons'
 import { inspectMessageRewind } from '../src/rewind-preflight'
+import { checkSshRemote } from './smoke-macos-ssh'
 import { TerminalSession } from '../src/terminal-session'
 import { readSelectedFileReview, reviewTarget } from '../src/workspace-review-data'
 
@@ -482,7 +483,12 @@ try {
     removed.session.queued_messages?.some((message) => message.id === queuedId))
     throw new Error('The bundled daemon did not remove the queued follow-up.')
   restoredQueue.setClient(null)
-  await checkDirectRemote((await restarted.start()).address, task, project)
+  const { address } = await restarted.start()
+  await checkDirectRemote(address, task, project)
+  if (process.env.GODDARD_ONE_SMOKE_SSH === '1') {
+    await checkSshRemote(address, token, task.id)
+    console.log('Bundled daemon passed the OpenSSH forward and cleanup checks.')
+  }
   await checkWorktreeCommit(second, repository)
   await checkRewind(second, task, repository)
   await checkTerminal(second)
