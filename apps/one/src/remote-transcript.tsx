@@ -17,7 +17,6 @@ import { GitPanelToggle } from './git-panel-toggle'
 import { useRemoteGit } from './remote-git-panel'
 import type {
   AgentSession,
-  MessageAttachment,
   PendingPermission,
   PendingUserInput,
   QueuedMessage,
@@ -47,6 +46,7 @@ import { useRemoteTreeScope } from './workspace-tree-persistence'
 import { remoteGitPushAllowed, useRemoteGitOwner } from './remote-git-owner'
 import { useForkRecovery } from './use-fork-recovery'
 import styles from './desktop-home.style'
+import type { OpenPastedTextPanel } from './pasted-text-attachment'
 
 export function useRemoteSelection(workspace: RemoteWorkspace | null) {
   const state = workspace?.catalogs.selection.state
@@ -87,9 +87,7 @@ export function RemoteTranscript({
   closeFind: () => void
   onFinderDraft: (draft: RemoteDraftFinder | null) => void
   capturePasteAdvance?: () => () => void
-  openPastedTextPanel?: (
-    client: WakuClient, attachment: MessageAttachment, current: () => boolean, restoreFocus: () => void,
-  ) => void
+  openPastedTextPanel?: OpenPastedTextPanel
 }) {
   const body = useRef<HTMLDivElement>(null)
   const [focus, setFocus] = useState<number>()
@@ -258,6 +256,7 @@ export function RemoteTranscript({
   if (draftProjectId && project)
     return (
       <RemoteDraftComposer
+        openPastedTextPanel={openPastedTextPanel}
         key={JSON.stringify([remoteFinderEditorOwner(identity), projectId])}
         workspace={workspace}
         hostId={hostId}

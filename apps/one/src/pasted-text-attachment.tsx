@@ -6,6 +6,10 @@ import { readPastedText } from './attachments'
 import styles from './pasted-text-attachment.style'
 import panelStyles from './git-panel.style'
 
+export type OpenPastedTextPanel = (
+  client: WakuClient, attachment: MessageAttachment, current: () => boolean, restoreFocus: () => void,
+) => void
+
 export function PastedTextPanel({ client, attachment, close }: {
   client: WakuClient
   attachment: MessageAttachment

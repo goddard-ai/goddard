@@ -21,6 +21,7 @@ import { captureRemoteDraftFinder, type RemoteDraftFinder } from './remote-file-
 import type { RemoteWorkspace } from './remote-workspace-mount'
 import type { DraftDirectory } from './saved-drafts'
 import styles from './desktop-home.style'
+import type { OpenPastedTextPanel } from './pasted-text-attachment'
 
 export function RemoteDraftComposer({
   workspace,
@@ -33,6 +34,7 @@ export function RemoteDraftComposer({
   focus,
   onLand,
   onFinderDraft,
+  openPastedTextPanel,
 }: {
   workspace: RemoteWorkspace
   hostId: string
@@ -44,6 +46,7 @@ export function RemoteDraftComposer({
   focus?: number
   onLand: (task: AgentSession, client: WakuClient) => void
   onFinderDraft: (draft: RemoteDraftFinder | null) => void
+  openPastedTextPanel?: OpenPastedTextPanel
 }) {
   const { selection } = workspace.catalogs
   const owner = JSON.stringify(['remote', hostId])
@@ -158,6 +161,9 @@ export function RemoteDraftComposer({
         )}
         <Composer
           task={draft}
+          openPastedText={client && openPastedTextPanel
+            ? (attachment, restoreFocus) => openPastedTextPanel(client, attachment, current, restoreFocus)
+            : undefined}
           onSetIncognito={(id, previous, next) => {
             if (
               !current() ||

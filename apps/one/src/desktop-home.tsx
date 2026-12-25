@@ -4767,7 +4767,9 @@ function DesktopWorkspace() {
               connectedClient,
               attachment,
               () => connectedClientRef.current === connectedClient &&
-                selectedTaskRef.current?.id === selectedTask.id,
+                selectedTaskRef.current?.id === selectedTask.id &&
+                selectedTaskRef.current?.project_id === selectedTask.project_id &&
+                !!selectedTaskRef.current?.incognito === !!selectedTask.incognito,
               restoreFocus,
             ) : undefined}
             capturePasteAdvance={draftTask?.id === selectedTask.id ? undefined : capturePasteAdvance}
