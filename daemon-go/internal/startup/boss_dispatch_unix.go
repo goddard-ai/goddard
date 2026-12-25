@@ -391,11 +391,11 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				return nil, nil, err
 			}
 			cwd := ticket.Project
+			var workspace struct {
+				Kind, Path string
+				AdoptedBy  *string
+			}
 			if raw := row["workspace"]; len(raw) != 0 {
-				var workspace struct {
-					Kind, Path string
-					AdoptedBy  *string
-				}
 				if err := json.Unmarshal(raw, &workspace); err != nil {
 					return nil, nil, err
 				}
@@ -404,6 +404,9 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				} else if workspace.Kind != "" && workspace.Kind != "local" {
 					return nil, nil, errors.New("Boss workspace is unavailable")
 				}
+			}
+			if err := boss.ValidateAssistantLaunch(candidate.Record, mode, workspace.Kind); err != nil {
+				return nil, nil, err
 			}
 			cwd, err = cfg.ValidatePath(cwd)
 			if err != nil {

@@ -73,6 +73,11 @@ func (b *StableRuntimeBackend) BindSavedBossDispatchRuntime(session *boss.Queued
 	if employee.Ticket == nil {
 		return nil, errors.New("Boss dispatch ticket is unavailable")
 	}
+	// Check the ticket before setting up worktree adoption. The persisted
+	// session mode and workspace are checked again before provider launch.
+	if err := boss.ValidateAssistantLaunch(candidate.Record, "ask", "local"); err != nil {
+		return nil, err
+	}
 	ticket := employee.Ticket
 	var adopt boss.PrepareDispatchAdoption
 	if ticket.Workspace == "adopt" && !session.Revival {
@@ -116,6 +121,13 @@ func (b *StableRuntimeBackend) BindSavedBossDispatchRuntime(session *boss.Queued
 				return "", nil, err
 			}
 		}
+		var mode string
+		if json.Unmarshal(snapshot["runtime_mode"], &mode) != nil {
+			return "", nil, errors.New("Boss runtime permission mode is unavailable")
+		}
+		if err := boss.ValidateAssistantLaunch(candidate.Record, mode, saved.Kind); err != nil {
+			return "", nil, err
+		}
 		if !session.Revival && ticket.Workspace == "worktree" && saved.Kind != "worktree" {
 			project, err := savedBossWorkspace(ctx, nil, projectPath, ticket.Project)
 			if err != nil {
@@ -140,10 +152,6 @@ func (b *StableRuntimeBackend) BindSavedBossDispatchRuntime(session *boss.Queued
 		cwd, err := savedBossWorkspace(ctx, workspace, projectPath, ticket.Project)
 		if err != nil {
 			return "", nil, err
-		}
-		var mode string
-		if json.Unmarshal(snapshot["runtime_mode"], &mode) != nil {
-			return "", nil, errors.New("Boss runtime permission mode is unavailable")
 		}
 		runtime, err := runtimeUUID()
 		if err != nil {
