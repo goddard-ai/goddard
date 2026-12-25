@@ -1,3 +1,4 @@
+import { transcriptWorkspaceFile } from './file-finder-links'
 import { composerDraftTarget } from './composer-drafts'
 import { useAppEvent } from 'one/desktop'
 import { appendDeepLinkPrompt, desktopDeepLink } from './desktop-deep-link'
@@ -4709,11 +4710,28 @@ function DesktopWorkspace() {
             revealLocalAttachments={daemonConfig.kind === 'unconfigured'}
             onLinkPress={(target) => {
               const link = transcriptTaskLink(target)
-              if (!link) {
-                void One.Linking.open(target).catch(console.error)
+              if (link) {
+                openLocalTranscriptTaskLink(link)
                 return
               }
-              openLocalTranscriptTaskLink(link)
+              const file = gitCwd && transcriptWorkspaceFile(gitCwd, target)
+              if (gitCwd && file) {
+                setFileToOpen({
+                  id: crypto.randomUUID(),
+                  taskId: selectedTask.id,
+                  cwd: gitCwd,
+                  daemon: daemonIdentity,
+                  target: {
+                    path: file.path,
+                    root: gitCwd,
+                    source: 'worktree',
+                    position: file.position && { ...file.position, id: crypto.randomUUID() },
+                  },
+                })
+                setGitPanelOpen(true)
+                return
+              }
+              void One.Linking.open(target).catch(console.error)
             }}
             onRunCodeBlock={daemonConfig.kind === 'unconfigured' && gitCwd && !selectedTask.boss_managed
               ? (command) => {

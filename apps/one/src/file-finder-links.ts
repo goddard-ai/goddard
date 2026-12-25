@@ -66,6 +66,24 @@ function markdownTarget(target: string): string | null {
   return value.startsWith('/') || /^[a-z]:[\\/]/i.test(value) ? value : null
 }
 
+/** Resolve the file and caret location against the workspace that owns the transcript. */
+export function transcriptWorkspaceFile(root: string, target: string) {
+  const raw = target.trim()
+  const path = markdownTarget(raw)
+  const relative = path && relativePath(root, path)
+  if (!relative) return null
+  const position = /#L([1-9]\d*)(?:C([1-9]\d*))?$/.exec(raw) ??
+    /:([1-9]\d*)(?::([1-9]\d*))?$/.exec(raw)
+  const line = Number(position?.[1])
+  const column = Number(position?.[2] ?? 1)
+  return {
+    path: relative,
+    position: Number.isSafeInteger(line) && Number.isSafeInteger(column)
+      ? { line, column }
+      : undefined,
+  }
+}
+
 function collectMarkdown(source: string, root: string, paths: Set<string>): void {
   const tree = fromMarkdown(source, {
     extensions: [gfm()],

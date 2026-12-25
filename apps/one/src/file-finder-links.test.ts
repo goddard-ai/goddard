@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession } from '@waku/client'
-import { transcriptFinderLinks } from './file-finder-links'
+import { transcriptFinderLinks, transcriptWorkspaceFile } from './file-finder-links'
 
 test('collects only visible in-workspace transcript links and file activities', async () => {
   const task = {
@@ -56,4 +56,21 @@ test('normalizes Windows roots and rejects obsolete scans', async () => {
     'src/two.ts',
   ])
   expect(await transcriptFinderLinks(task, 'C:\\repo', () => false)).toBeNull()
+})
+
+test('resolves transcript file links to their workspace and caret position', () => {
+  expect(transcriptWorkspaceFile('/repo', 'file:///repo/notes%20one.md#L9C3')).toEqual({
+    path: 'notes one.md',
+    position: { line: 9, column: 3 },
+  })
+  expect(transcriptWorkspaceFile('/repo', '/repo/src/app.ts:4:2')).toEqual({
+    path: 'src/app.ts',
+    position: { line: 4, column: 2 },
+  })
+  expect(transcriptWorkspaceFile('/repo', '/repo/src/app.ts')).toEqual({
+    path: 'src/app.ts',
+    position: undefined,
+  })
+  expect(transcriptWorkspaceFile('/repo', '/repo/../other/app.ts')).toBeNull()
+  expect(transcriptWorkspaceFile('/repo', 'https://example.com/repo/src/app.ts')).toBeNull()
 })
