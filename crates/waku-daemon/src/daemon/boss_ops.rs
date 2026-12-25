@@ -395,6 +395,11 @@ impl WakuBackend {
                     routing: self.submit_chat_prompt(prompt, presentation, attachments, events)?,
                 })
             }
+            BossOperation::StopChatRequest { request_id, expected_version } => {
+                anyhow::ensure!(caller.is_none(), "only a human client can stop a Boss Chat request");
+                self.stop_chat_request(request_id, expected_version)?;
+                Ok(BossResult::State { state: self.boss.document() })
+            }
             BossOperation::RouteChatPrompt { prompt } => {
                 anyhow::ensure!(caller.is_none(), "only a human client can route Boss Chat prompts");
                 Ok(BossResult::ChatRouting { routing: self.classify_chat_prompt(prompt)? })

@@ -4626,6 +4626,25 @@ impl Waku {
         self.send_side_chat_prompt(session_id, prompt, false, cx);
     }
 
+    fn stop_composer_session(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
+        use waku_protocol::boss_chat::RequestStatus;
+
+        // Stopping only the provider would leave an admitted request pending
+        // and eligible for recovery. Use the same control as its transcript row.
+        let key = self.daemons.session_owner(session_id);
+        if self.boss_ui.request_sessions.contains(&session_id)
+            && let Some(state) = self.boss_ui.states.get(&key)
+            && let Some(request) = state.chat_requests.iter().find(|request| {
+                request.coordinator_session == Some(session_id)
+                    && matches!(request.status, RequestStatus::Active | RequestStatus::Blocked)
+            })
+        {
+            self.stop_boss_request(key, request.id, request.version, cx);
+        } else {
+            self.cancel_session_turn(session_id, cx);
+        }
+    }
+
     pub(super) fn send_side_chat_prompt(
         &mut self,
         session_id: Uuid,
@@ -4641,7 +4660,10 @@ impl Waku {
         else {
             return;
         };
-        let is_side_chat = session.is_side_chat();
+        // A request opens its existing coordinator in a regular side panel.
+        // It accepts direct messages, but closing the tab must not delete it.
+        let is_side_chat = session.is_side_chat()
+            || self.boss_ui.request_sessions.contains(&session_id);
         let ready = self.session_detail_is_ready(session);
         let employee_command = (!is_side_chat && ready)
             .then(|| self.employee_panel_command(session_id))
@@ -7492,7 +7514,7 @@ impl Waku {
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(session_id) = session_id {
-                                            this.cancel_session_turn(session_id, cx);
+                                            this.stop_composer_session(session_id, cx);
                                         }
                                     })),
                             )

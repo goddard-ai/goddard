@@ -14845,6 +14845,7 @@ mod live_employee_approvals {
                 boss_sessions: vec![coordinator],
                 coordinator_session: Some(coordinator),
                 coordinator_turns: Default::default(),
+                resumed_prompts: Default::default(),
                 delegated_prompts: Default::default(),
                 planning_sessions: Vec::new(),
                 unconfirmed_turns: Default::default(),
@@ -15347,6 +15348,103 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_chat_follow_up_opens_the_original_request_and_targets_its_own_prompt(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use waku_client::DaemonKey;
+        use waku_protocol::boss_chat::{Appearance, Prompt, Request, RequestStatus, Routing};
+
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let mut chat = AgentSession::new(ids.project.id, ProviderKind::Codex);
+        chat.id = ids.boss;
+        chat.boss_managed = true;
+        chat.detail_loaded = true;
+        chat.push_message(MessageRole::User, "Summarize the release.");
+        chat.push_message(MessageRole::User, "Only include user-facing changes.");
+        let request = chat.messages[0].id;
+        let follow_up = chat.messages[1].id;
+        {
+            let mut state = daemon.boss.lock();
+            state.employees.retain(|employee| employee.session_id != ids.first);
+            for message in &chat.messages {
+                state.chat_prompts.push(Prompt {
+                    id: message.id,
+                    text: message.visible_content().to_owned(),
+                    submitted_at: message.created_at * 1000,
+                    project_id: Some(ids.project.id),
+                    reply_to: None,
+                    reply_appearance: None,
+                    routing: Routing::Routed { request_id: request },
+                });
+                state.chat_appearances.push(Appearance {
+                    id: message.id,
+                    event_id: message.id,
+                    group_id: message.id,
+                    repeated_context: false,
+                    priority_after: None,
+                    priority_before: None,
+                });
+            }
+            state.chat_requests.push(Request {
+                id: request,
+                project_id: Some(ids.project.id),
+                version: 2,
+                status: RequestStatus::Active,
+                boss_sessions: vec![ids.first],
+                coordinator_session: Some(ids.first),
+                coordinator_turns: [(request, Some(true)), (follow_up, None)].into(),
+                resumed_prompts: [follow_up].into(),
+                delegated_prompts: Default::default(),
+                planning_sessions: Vec::new(),
+                unconfirmed_turns: Default::default(),
+                current_employees_from: 0,
+                employees: Vec::new(),
+            });
+            state.revision += 1;
+        }
+        *daemon.sessions.lock().iter_mut().find(|s| s.id == ids.boss).unwrap() = chat.clone();
+        update_app(vcx, &view, |waku, _, cx| {
+            *waku.state.session_mut(ids.boss).unwrap() = chat;
+            waku.refresh_boss_states(cx);
+        });
+        wait_for(vcx, &view, |waku| waku.boss_ui.chat_reading.request_turns.contains_key(&follow_up));
+        update_app(vcx, &view, |waku, window, cx| {
+            let focus = waku.transcript_control_focus(format!("boss-request-reply-{follow_up}"), cx);
+            window.focus(&focus, cx);
+        });
+        vcx.simulate_keystrokes("enter");
+        wait_for(vcx, &view, |waku| {
+            waku.boss_ui.reply_drafts.get(&DaemonKey::Local)
+                .is_some_and(|(target, _)| target.event_id == follow_up)
+        });
+        click(vcx, selector(format!("boss-request-{follow_up}")));
+        wait_for(vcx, &view, |waku| {
+            waku.state.selected_session == Some(ids.boss)
+                && waku.active_right_panel_surface() == Some(&crate::app::RightPanelSurface::SideChat(ids.first))
+                && waku.side_chat_composers.contains_key(&ids.first)
+                && waku.employee_panel_command(ids.first).is_none()
+        });
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.send_side_chat_prompt(ids.first, "Focus on shortcuts.".into(), false, cx);
+            let target = waku.state.session_mut(ids.first).unwrap();
+            assert!(target.queued_messages.iter().any(|message| message.content == "Focus on shortcuts."));
+            let focus = waku.transcript_control_focus(format!("boss-request-stop-{follow_up}"), cx);
+            window.focus(&focus, cx);
+        });
+        vcx.simulate_keystrokes("enter");
+        wait_for(vcx, &view, |_| {
+            daemon.commands_for(Uuid::nil()).iter().any(|command| matches!(
+                command,
+                Command::Boss {
+                    operation: waku_client::boss::BossOperation::StopChatRequest {
+                        request_id, expected_version: 2,
+                    },
+                } if *request_id == request
+            ))
+        });
+    }
+
+    #[gpui::test]
     fn boss_chat_groups_running_outcomes_under_the_originating_request(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -15387,6 +15485,7 @@ mod live_employee_approvals {
                 boss_sessions: Vec::new(),
                 coordinator_session: None,
                 coordinator_turns: Default::default(),
+                resumed_prompts: Default::default(),
                 delegated_prompts: Default::default(),
                 planning_sessions: Vec::new(),
                 unconfirmed_turns: Default::default(),
@@ -15395,7 +15494,7 @@ mod live_employee_approvals {
             });
             state.revision += 1;
             waku.index_boss_chat_rows();
-            assert!(waku.boss_ui.chat_reading.active_outcomes.is_empty());
+            assert!(waku.boss_ui.chat_reading.started_outcomes.is_empty());
 
             let key = waku.boss_chat_key().unwrap();
             let state = waku.boss_ui.states.get_mut(&key).unwrap();
@@ -15404,14 +15503,14 @@ mod live_employee_approvals {
             }
             state.revision += 1;
             waku.index_boss_chat_rows();
-            assert_eq!(waku.boss_ui.chat_reading.active_outcomes.len(), 1);
-            assert_eq!(waku.boss_ui.chat_reading.active_outcomes[&request], [0]);
+            assert_eq!(waku.boss_ui.chat_reading.started_outcomes.len(), 1);
+            assert_eq!(waku.boss_ui.chat_reading.started_outcomes[&request], [0]);
 
             let state = waku.boss_ui.states.get_mut(&key).unwrap();
             state.outcomes[0].state = OutcomeState::Completed;
             state.revision += 1;
             waku.index_boss_chat_rows();
-            assert!(waku.boss_ui.chat_reading.active_outcomes.is_empty());
+            assert_eq!(waku.boss_ui.chat_reading.started_outcomes[&request], [0]);
         });
     }
 
@@ -15432,6 +15531,7 @@ mod live_employee_approvals {
                 boss_sessions: vec![ids.first],
                 coordinator_session: Some(ids.first),
                 coordinator_turns: Default::default(),
+                resumed_prompts: Default::default(),
                 delegated_prompts: Default::default(),
                 planning_sessions: Vec::new(),
                 unconfirmed_turns: Default::default(),

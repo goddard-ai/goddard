@@ -209,46 +209,42 @@ pub(super) fn working_indicator_label(
     )
 }
 
-fn active_boss_chat_outcomes(
+fn started_boss_chat_outcomes(
     state: &waku_protocol::boss::BossState,
 ) -> HashMap<Uuid, Vec<usize>> {
-    use waku_protocol::{boss::EmployeeLifecycle, boss_chat::RequestStatus};
+    use waku_protocol::boss::EmployeeLifecycle;
 
-    let open_outcomes: HashMap<_, _> = state
-        .outcomes
-        .iter()
-        .enumerate()
-        .filter(|(_, outcome)| !outcome.terminal() && !outcome.outcome.trim().is_empty())
-        .map(|(index, outcome)| (outcome.id, index))
+    // A start is historical. Keep it through blockers, completion and roster
+    // retirement, and show it just once even when several workers contribute.
+    let owners: HashMap<_, _> = state.chat_requests.iter()
+        .flat_map(|request| request.employees.iter().map(move |&id| (id, request.id)))
         .collect();
-    let working_outcomes: HashMap<_, _> = state
-        .employees
-        .iter()
-        .filter(|employee| {
-            !employee.cancelled
-                && employee.lifecycle() == EmployeeLifecycle::Working
-                && employee.blocker.is_none()
-        })
-        .filter_map(|employee| {
-            let outcome = employee.assignment.as_ref()?.outcome_id;
-            Some((employee.session_id, *open_outcomes.get(&outcome)?))
-        })
-        .collect();
-    state
-        .chat_requests
-        .iter()
-        .filter(|request| matches!(request.status, RequestStatus::Active | RequestStatus::Blocked))
-        .filter_map(|request| {
-            let employees = request.employees.get(request.current_employees_from..)?;
-            let mut seen = HashSet::new();
-            let outcomes: Vec<_> = employees
-                .iter()
-                .filter_map(|employee| working_outcomes.get(employee).copied())
-                .filter(|index| seen.insert(*index))
-                .collect();
-            (!outcomes.is_empty()).then_some((request.id, outcomes))
-        })
-        .collect()
+    let mut started = HashMap::new();
+    for employee in state.employees.iter().chain(state.retired_employees.iter()) {
+        if matches!(employee.lifecycle(), EmployeeLifecycle::Queued | EmployeeLifecycle::Dispatching) {
+            continue;
+        }
+        if let Some(link) = &employee.assignment
+            && let Some(&request) = owners.get(&employee.session_id)
+        {
+            started.entry(link.outcome_id).or_insert(request);
+        }
+    }
+    let mut grouped = HashMap::<Uuid, Vec<usize>>::new();
+    for (index, outcome) in state.outcomes.iter().enumerate() {
+        if outcome.outcome.trim().is_empty() {
+            continue;
+        }
+        // Settled assignments survive reassignment of the same employee.
+        let owner = outcome.assignments.iter()
+            .filter(|attempt| attempt.settled.is_some())
+            .find_map(|attempt| owners.get(&attempt.session))
+            .or_else(|| started.get(&outcome.id));
+        if let Some(&request) = owner {
+            grouped.entry(request).or_default().push(index);
+        }
+    }
+    grouped
 }
 
 impl Waku {
@@ -687,7 +683,13 @@ impl Waku {
         reader.replied = state.chat_prompts.iter().filter_map(|prompt| prompt.reply_to).collect();
         reader.prompts = state.chat_prompts
             .iter().enumerate().map(|(index, prompt)| (prompt.id, index)).collect();
-        reader.active_outcomes = active_boss_chat_outcomes(state);
+        // Only admitted coordinator turns get a request link. Status checks,
+        // cancellations and replies delivered directly to an employee do not.
+        reader.request_turns = state.chat_requests.iter().enumerate()
+            .filter(|(_, request)| request.coordinator_session.is_some())
+            .flat_map(|(index, request)| request.coordinator_turns.keys().map(move |&id| (id, index)))
+            .collect();
+        reader.started_outcomes = started_boss_chat_outcomes(state);
         reader.incoming = Self::boss_incoming_events(state);
         // Keep unread originals in service order. Scrolling removes the
         // crossed events locally until the next state revision reindexes.

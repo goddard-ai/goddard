@@ -2391,6 +2391,7 @@ impl BossService {
                 self.set_chat_viewport(caller, viewport, None)
             }
             BossOperation::Duo { .. }
+            | BossOperation::StopChatRequest { .. }
             | BossOperation::RouteChatPrompt { .. }
             | BossOperation::SubmitChatPrompt { .. }
             | BossOperation::ResourceStatus

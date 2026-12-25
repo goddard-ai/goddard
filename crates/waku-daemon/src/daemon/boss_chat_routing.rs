@@ -138,6 +138,45 @@ impl WakuBackend {
         }
     }
 
+    pub(super) fn stop_chat_request(
+        &self,
+        request_id: Uuid,
+        expected_version: u64,
+    ) -> anyhow::Result<()> {
+        let request = {
+            let _delivery = self.boss.chat_delivery_guard();
+            let _operation = self.boss.operation_guard();
+            self.boss.transition_chat_request(request_id, expected_version, RequestStatus::Cancelled)?;
+            self.boss.document().chat_requests.into_iter()
+                .find(|request| request.id == request_id)
+                .context("unknown Boss Chat request")?
+        };
+        self.stop_chat_workers(request)
+    }
+
+    fn stop_chat_workers(&self, request: Request) -> anyhow::Result<()> {
+        if let Some(id) = request.coordinator_session {
+            let driver = self
+                .sessions
+                .lock()
+                .get(&id)
+                .map(|runtime| runtime.driver.clone());
+            if let Some(driver) = driver {
+                driver.cancel();
+            }
+        }
+        let running = request
+            .employees
+            .into_iter()
+            .filter(|id| {
+                self.boss
+                    .employee(*id)
+                    .is_some_and(|employee| !employee.expired())
+            })
+            .collect();
+        self.stop_outcome_assignments(running, "Boss Chat request cancelled")
+    }
+
     pub(super) fn submit_chat_prompt(
         &self,
         mut prompt: Prompt,
@@ -165,26 +204,7 @@ impl WakuBackend {
                 (result, request)
             };
             if intent == Intent::Cancel && request.status == RequestStatus::Cancelled {
-                if let Some(id) = request.coordinator_session {
-                    let driver = self
-                        .sessions
-                        .lock()
-                        .get(&id)
-                        .map(|runtime| runtime.driver.clone());
-                    if let Some(driver) = driver {
-                        driver.cancel();
-                    }
-                }
-                let running = request
-                    .employees
-                    .into_iter()
-                    .filter(|id| {
-                        self.boss
-                            .employee(*id)
-                            .is_some_and(|employee| !employee.expired())
-                    })
-                    .collect();
-                self.stop_outcome_assignments(running, "Boss Chat request cancelled")?;
+                self.stop_chat_workers(request)?;
             }
             let _operation = self.boss.operation_guard();
             self.publish_chat_intake_outcome(&result)?;
@@ -479,7 +499,19 @@ impl WakuBackend {
                 candidates = json!(candidates),
             ));
         }
-        let mut queued = QueuedMessage::agent(format!("{briefing}{reply}{}", prompt.text), None);
+        // Keep the coordinator briefing out of the human side chat, including
+        // while the prompt is still queued. The driver gets the full context.
+        let content = if coordinator {
+            briefing.push_str(&reply);
+            let context = super::prompt_delivery::provider_context_block(briefing.trim_end());
+            format!("{context}\n\n{}", prompt.text)
+        } else {
+            format!("{reply}{}", prompt.text)
+        };
+        let mut queued = QueuedMessage::agent(content, None);
+        if coordinator {
+            queued.display_content = Some(prompt.text.clone());
+        }
         queued.id = prompt.id;
         queued.attachments = attachments;
         if !coordinator {
@@ -2017,6 +2049,26 @@ mod tests {
             Some(RequestStatus::Active)
         );
         drop(delivered);
+
+        let state = backend.boss.document();
+        let request = state.chat_requests.iter().find(|row| row.id == ambiguous.id).unwrap();
+        let stop = |caller, expected_version| {
+            backend.handle_boss_operation(
+                caller,
+                waku_protocol::boss::BossOperation::StopChatRequest {
+                    request_id: request.id,
+                    expected_version,
+                },
+                &EventSink::detached(),
+            )
+        };
+        assert!(stop(Some(second_id), request.version).is_err());
+        assert!(stop(None, request.version - 1).is_err());
+        assert_eq!(backend.boss.chat_coordinator_status(coordinator), Some(RequestStatus::Active));
+        stop(None, request.version).unwrap();
+        assert_eq!(backend.boss.chat_coordinator_status(coordinator), Some(RequestStatus::Cancelled));
+        assert_eq!(backend.boss.chat_coordinator_status(second_id), Some(RequestStatus::Active));
+        assert_eq!(backend.boss.document().chat_prompts.len(), state.chat_prompts.len());
         drop(backend);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -2148,7 +2200,12 @@ mod tests {
         backend.boss.record_chat_event(decision.clone()).unwrap();
         backend.boss.record_chat_event(result(&unrelated, "Unrelated project result")).unwrap();
 
-        let prompt = backend.chat_delivery_message(&current, current.id, true, Vec::new()).unwrap().content;
+        let queued = backend.chat_delivery_message(&current, current.id, true, Vec::new()).unwrap();
+        assert_eq!(queued.display_content.as_ref(), Some(&current.text));
+        let prompt = queued.content;
+        let mut session = crate::model::AgentSession::new(project.id, crate::model::ProviderKind::Codex);
+        session.adopt_submitted_prompt(&prompt, Uuid::new_v4(), current.id, None, false, None);
+        assert_eq!(session.messages.last().unwrap().visible_content(), current.text);
         assert!(prompt.contains(project.path.to_string_lossy().as_ref()));
         assert!(prompt.contains(r#""status":"active""#));
         assert!(prompt.contains("First assignment"));
