@@ -324,6 +324,7 @@ function ReadyGitPanel({
 
   async function push() {
     if (
+      !activeCheckout() ||
       busy.current ||
       landingBusy ||
       loading ||
@@ -333,6 +334,8 @@ function ReadyGitPanel({
       confirmAll
     )
       return
+    const finish = beginGitOperation(checkout)
+    if (!finish) return
     busy.current = true
     setPending(true)
     setActionError(null)
@@ -347,6 +350,7 @@ function ReadyGitPanel({
           : 'Could not confirm the push. Check the remote before retrying.',
       )
     } finally {
+      finish()
       busy.current = false
       setPending(false)
       setRevision((value) => value + 1)
@@ -356,6 +360,8 @@ function ReadyGitPanel({
   async function fetchUpstream() {
     if (!activeCheckout()) return
     if (busy.current || landingBusy || loading || !snapshot?.upstream) return
+    const finish = beginGitOperation(checkout)
+    if (!finish) return
     busy.current = true
     setPending(true)
     setActionError(null)
@@ -371,6 +377,7 @@ function ReadyGitPanel({
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : 'Could not fetch upstream.')
     } finally {
+      finish()
       busy.current = false
       setPending(false)
       setRevision((value) => value + 1)
