@@ -1,5 +1,5 @@
 import { FileAttributeKey, FileManager, NSURL } from 'one/macos/Foundation'
-export function writePrivateFile(directory: string, path: string, data: ArrayBuffer) {
+export function writePrivateFile(directory: string, path: string, data: ArrayBuffer, mode: 'replace' | 'create' = 'replace') {
   const files = FileManager.default
   files.createDirectoryAtPathWithIntermediateDirectoriesAttributes(
     directory,
@@ -10,7 +10,7 @@ export function writePrivateFile(directory: string, path: string, data: ArrayBuf
   if (!files.createFile(temp, data, new Map([[FileAttributeKey.posixPermissions, 0o600]])))
     throw new Error('Could not write private desktop data.')
   try {
-    if (files.fileExistsAtPath(path))
+    if (mode === 'replace' && files.fileExistsAtPath(path))
       files.replaceItemAtURL(NSURL.initFileURLWithPath(path), NSURL.initFileURLWithPath(temp))
     else files.moveItemAtPathToPath(temp, path)
   } finally {

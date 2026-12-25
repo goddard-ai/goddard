@@ -119,6 +119,8 @@ import {
 import type { RemoteWorkspace } from './remote-workspace-mount'
 import { mountMacRemoteWorkspace } from './remote-workspace.macos'
 import { createMacManagedListener } from './managed-listener.macos'
+import { PromptTemplateDialog } from './prompt-template-dialog'
+import { revealPromptTemplates } from './prompt-template-files.macos'
 import { CustomCommandsPage } from './custom-commands-page'
 import { DaemonSettingsPage } from './daemon-settings-page'
 import type { WorkspaceCatalogs } from './remote-host-settings'
@@ -1684,6 +1686,23 @@ function DesktopWorkspace() {
       rememberComposerSession(readComposerPreferences(storage, desktopPreferencesOwner), next),
     )
   }
+  const [promptTemplateBody, setPromptTemplateBody] = useState<string | null>(null)
+  const lastSubmittedPrompt = useRef<{ client: WakuClient; text: string } | null>(null)
+  function openSavePromptTemplate() {
+    const selected = selectedTaskRef.current
+    const composer = localPrompt.current
+    if (!selected || !composer || composer.taskId !== selected.id ||
+        composer.client !== connectedClientRef.current || remoteSelected) return
+    const last = lastSubmittedPrompt.current
+    const text = composer.read().trim() ||
+      (!selected.incognito && last?.client === composer.client ? last?.text : '')
+    if (!text) {
+      setWorkspaceError('There is no prompt to save.')
+      return
+    }
+    setPromptTemplateBody(text)
+  }
+
   const localPrompt = useRef<ComposerPromptHandle | null>(null)
   const remotePrompt = useRef<ComposerPromptHandle | null>(null)
   function insertPalettePrompt(target: CompactTarget, text: string) {
@@ -3594,12 +3613,19 @@ function DesktopWorkspace() {
         commandPaletteOpen ||
         projectPickerOpen ||
         customCommandsPage ||
+        promptTemplateBody !== null ||
         finderProjectPickerOpen ||
         imageViewerOpen ||
         terminalToClose
       )
         return
       if (event.altKey) {
+        if (!event.shiftKey && event.code === 'KeyT' && !focusedTerminalId &&
+            !selectedTerminalId && !remoteSelected && daemonConfig.kind === 'unconfigured' && selectedTask) {
+          event.preventDefault()
+          if (!event.repeat) openSavePromptTemplate()
+          return
+        }
         if (event.shiftKey || event.code !== 'KeyD') return
         if (remoteSelected && !selectedTerminalId && remoteTerminal.current) {
           event.preventDefault()
@@ -4909,6 +4935,10 @@ function DesktopWorkspace() {
         {selectedTask && (
           <Composer
             promptHandle={localPrompt}
+            onSubmittedPrompt={(text) => {
+              if (connectedClient && connectedClientRef.current === connectedClient)
+                lastSubmittedPrompt.current = { client: connectedClient, text }
+            }}
             draftOwner={daemonIdentity}
             revealLocalAttachments={daemonConfig.kind === 'unconfigured'}
             openPastedText={connectedClient ? (attachment, restoreFocus) => openPastedTextPanel(
@@ -5525,6 +5555,18 @@ function DesktopWorkspace() {
           onDismiss={() => setTaskToast({ message: '', version: taskToast.version, archive: false })}
         />
       )}
+      {promptTemplateBody !== null && (
+        <PromptTemplateDialog
+          body={promptTemplateBody}
+          close={() => setPromptTemplateBody(null)}
+          saved={(name) => {
+            setPromptTemplateBody(null)
+            setTaskToast(({ version }) => ({
+              version: version + 1, message: `Saved /${name}`, archive: false,
+            }))
+          }}
+        />
+      )}
       {customCommandsPage && connectedClient && (
         <CustomCommandsPage
           key={daemonIdentity}
@@ -5593,6 +5635,15 @@ function DesktopWorkspace() {
           onNewTask={newTaskFromSelection}
           onNewTerminalIn={connectedClient?.connected ? openTerminalProjectPicker : undefined}
           onInsertPrompt={insertPalettePrompt}
+          onSavePrompt={daemonConfig.kind === 'unconfigured' && !remoteSelected && selectedTask
+            ? openSavePromptTemplate : undefined}
+          onRevealPrompts={daemonConfig.kind === 'unconfigured' ? () => {
+            try {
+              revealPromptTemplates()
+            } catch (cause) {
+              setWorkspaceError(cause instanceof Error ? cause.message : 'Could not open the prompts folder.')
+            }
+          } : undefined}
           onNewCustomCommand={connectedClient?.connected ? () => setCustomCommandsPage('create') : undefined}
           onRunCustomCommand={selectedTask && gitCwd && !remoteSelected
             ? (command) => void runSavedTerminalCommand(command)

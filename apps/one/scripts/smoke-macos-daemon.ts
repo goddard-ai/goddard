@@ -1,3 +1,4 @@
+import { discoverTaskCommands } from '../src/command-submission'
 import { rejects } from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -894,6 +895,14 @@ try {
   await checkWorktreeCommit(second, repository)
   await checkBaseChange(second, repository, project, task)
   await checkRewind(second, task, repository)
+  const templateDirectory = join(data, '.config/goddard/commands')
+  await mkdir(templateDirectory, { recursive: true })
+  await writeFile(join(templateDirectory, 'smoke-user-prompt.md'), 'Inspect $ARGUMENTS')
+  const templates = await discoverTaskCommands(second, task, repository)
+  if (!templates.some((template) =>
+    template.name === 'smoke-user-prompt' && template.scope === 'User' &&
+    template.template === 'Inspect $ARGUMENTS',
+  )) throw new Error('The bundled daemon did not discover the desktop prompt template format.')
   await checkTerminal(second)
   await checkCommandTerminal(second, task.id)
   second.disconnect()

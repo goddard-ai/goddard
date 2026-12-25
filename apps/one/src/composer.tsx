@@ -44,6 +44,7 @@ const SendButton = createButton(styles.sendButton)
 export type ComposerPromptHandle = {
   taskId: string
   client: WakuClient | null
+  read(): string
   insert(text: string): boolean
 }
 
@@ -66,6 +67,7 @@ export function Composer({
   client,
   focusRequest,
   promptHandle,
+  onSubmittedPrompt,
   onFocusHandled,
   enterSteers = false,
   escapeBlocked = false,
@@ -102,6 +104,7 @@ export function Composer({
   draftProjectId?: string
   focusRequest?: number
   promptHandle?: RefObject<ComposerPromptHandle | null>
+  onSubmittedPrompt?: (text: string) => void
   onFocusHandled?: (sequence: number) => void
   enterSteers?: boolean
   escapeBlocked?: boolean
@@ -187,6 +190,7 @@ export function Composer({
     const handle: ComposerPromptHandle = {
       taskId: task.id,
       client,
+      read: () => store.drafts[draftTarget.id]?.draft.text ?? '',
       insert(text) {
         const field = input.current as HTMLTextAreaElement | null
         if (!editable || !field) return false
@@ -523,6 +527,7 @@ export function Composer({
       const queuedId = await send(task, text, attachments, steer, annotations)
       store.clearSubmitted(draftTarget, version)
       if (queuedId) await store.finishQueueSave(draftTarget, queuedId)
+      if (!task.incognito && text.trim()) onSubmittedPrompt?.(text.trim())
       return true
     } catch (cause) {
       if (cause instanceof PromptDeliveryUncertainError && !draftProjectId)

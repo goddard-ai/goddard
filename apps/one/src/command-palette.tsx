@@ -60,6 +60,8 @@ export function CommandPalette({
   onRunCustomCommand,
   onNewCustomCommand,
   onInsertPrompt,
+  onSavePrompt,
+  onRevealPrompts,
   onAddRemoteHost,
   onDaemonSettings,
   onGoToInbox,
@@ -88,6 +90,8 @@ export function CommandPalette({
   onRunCustomCommand?: (command: CustomCommand) => void
   onNewCustomCommand?: () => void
   onInsertPrompt?: (target: CompactTarget, text: string) => void
+  onSavePrompt?: () => void
+  onRevealPrompts?: () => void
   onAddRemoteHost?: () => void
   onDaemonSettings?: () => void
   onGoToInbox?: () => void
@@ -435,6 +439,16 @@ export function CommandPalette({
           },
           'new terminal in project directory shell console floating',
         )
+      if (onSavePrompt)
+        add('save-prompt-template', 'Save as prompt template…', undefined, 0, () => {
+          onClose()
+          onSavePrompt()
+        }, 'save create reusable prompt template draft')
+      if (onRevealPrompts)
+        add('open-prompts-folder', 'Open prompts folder', undefined, 0, () => {
+          onClose()
+          onRevealPrompts()
+        }, 'open reveal prompts templates folder')
       if (compact && onInsertPrompt && taskCommands)
         for (const command of taskCommands) {
           if (command.template == null) continue
@@ -722,6 +736,8 @@ export function CommandPalette({
     onRunCustomCommand,
     onNewCustomCommand,
     onInsertPrompt,
+    onSavePrompt,
+    onRevealPrompts,
     commands,
     onAddRemoteHost,
     onDaemonSettings,
