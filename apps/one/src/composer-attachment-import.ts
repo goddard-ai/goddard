@@ -29,7 +29,9 @@ export async function importComposerAttachments(
   target: Target,
   current: () => boolean,
   load: (client: WakuClient, current: () => boolean) => Promise<MessageAttachment[]>,
+  onUnchangedDraft?: () => void,
 ) {
+  const version = store.drafts[target.id]?.version
   let disconnected = false
   const unsubscribe = client.subscribeConnectionState((status) => {
     if (status !== 'connected') disconnected = true
@@ -39,9 +41,12 @@ export async function importComposerAttachments(
     if (!current()) return false
     if (disconnected || !client.connected) throw new Error('The daemon connection changed.')
     if (!attachments.length) return true
-    const existing = store.drafts[target.id]?.draft.attachments ?? []
+    const slot = store.drafts[target.id]
+    const existing = slot?.draft.attachments ?? []
+    const unchanged = slot?.version === version
     store.setAttachments(target, [...existing, ...attachments])
     void store.save(target).catch(() => {})
+    if (unchanged) onUnchangedDraft?.()
     return true
   } finally {
     unsubscribe()

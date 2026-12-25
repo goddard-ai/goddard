@@ -389,7 +389,7 @@ export function Composer({
     temporarySend, transitioning, sendBlocked, task.id, task.incognito,
     task.workspace, client, store, slot?.version,
   ])
-  async function submit(steer = false) {
+  async function submit(steer = false, attachmentReady = false) {
     const slot = store.drafts[draftTarget.id]
     if (
       transitioningRef.current ||
@@ -402,7 +402,7 @@ export function Composer({
       uncertain ||
       sending ||
       checkingDelivery ||
-      picking
+      (picking && !attachmentReady)
     )
       return
     const version = slot.version
@@ -500,13 +500,23 @@ export function Composer({
       store.endSend(task.id)
     }
   }
-  function attachPasted(load: (client: WakuClient, current: () => boolean) => Promise<MessageAttachment[]>) {
+  const submitRef = useRef(submit)
+  submitRef.current = submit
+  function submitMarkedPaste(advance: (() => void) | undefined, attachmentReady = false) {
+    void submitRef.current(false, attachmentReady).then((sent) => {
+      if (sent && mounted.current && currentClient.current === client) advance?.()
+    })
+  }
+  function attachPasted(
+    load: (client: WakuClient, current: () => boolean) => Promise<MessageAttachment[]>,
+    onUnchangedDraft?: () => void,
+  ) {
     if (!editable || !client?.connected || picking) return
     const visit = attachmentVisit.capture()
     const current = () => mounted.current && visit() && !transitioningRef.current
     setPicking(true)
     setSendError(null)
-    void importComposerAttachments(client, store, draftTarget, current, load)
+    void importComposerAttachments(client, store, draftTarget, current, load, onUnchangedDraft)
       .catch((cause) => {
         if (current()) setSendError(cause instanceof Error ? cause.message : 'Could not attach files.')
       })
@@ -666,8 +676,17 @@ export function Composer({
             ) {
               const marked = markedPaste(text, pasteSubmitWords)
               const field = input.current as HTMLTextAreaElement | null
-              if (marked !== null && field && !largePastedText(marked)) {
+              if (marked !== null && field) {
                 event.preventDefault()
+                const advance = capturePasteAdvance?.()
+                const large = largePastedText(marked)
+                if (large) {
+                  attachPasted(
+                    async (client, current) => [await importPastedText(client, large.text, large.bytes, current)],
+                    () => submitMarkedPaste(advance, true),
+                  )
+                  return
+                }
                 if (marked) {
                   const replacement = marked.replace(/\r\n?/g, '\n')
                   const value = store.drafts[draftTarget.id]?.draft.text ?? ''
@@ -675,10 +694,7 @@ export function Composer({
                   const end = field.selectionEnd ?? start
                   store.edit(draftTarget, value.slice(0, start) + replacement + value.slice(end))
                 }
-                const advance = capturePasteAdvance?.()
-                void submit(false).then((sent) => {
-                  if (sent && mounted.current && currentClient.current === client) advance?.()
-                })
+                submitMarkedPaste(advance)
                 return
               }
             }
