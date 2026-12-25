@@ -32,6 +32,7 @@ export function createTaskNotifications(
   let focusedProject: string | null = null
   const seenRequests = new Set<string>()
   const pendingRequests = new Set<string>()
+  const latestRequest = new Map<string, string>()
   let permissionRequest: Promise<boolean> | undefined
   function ensurePermission(): Promise<boolean> {
     if (permissionRequest) return permissionRequest
@@ -60,6 +61,7 @@ export function createTaskNotifications(
     selected = null
     focusedProject = null
     pendingRequests.clear()
+    latestRequest.clear()
     generation++
   }
   function observe(
@@ -72,6 +74,7 @@ export function createTaskNotifications(
     const before = previous
     currentTasks = new Map(tasks.map((task) => [task.id, task]))
     for (const id of transitions.keys()) if (!currentTasks.has(id)) transitions.delete(id)
+    for (const id of latestRequest.keys()) if (!currentTasks.has(id)) latestRequest.delete(id)
     currentProjects = projects
     selected = selectedTaskId
     focusedProject = focusedProjectId
@@ -80,7 +83,7 @@ export function createTaskNotifications(
     for (const task of tasks) {
       const old = before.get(task.id)
       if (!old || old === task.status) continue
-      const waiting = task.status === 'waiting' && preferences().notifyWaitingInput
+      const waiting = !client.taskViewsAvailable && task.status === 'waiting' && preferences().notifyWaitingInput
       const settled =
         ['connecting', 'working', 'waiting', 'background'].includes(old) &&
         (task.status === 'idle' || task.status === 'failed')
@@ -123,49 +126,41 @@ export function createTaskNotifications(
           await playCompletionSound(sound, prefs.completionSoundVolume)
         })().catch(() => {})
       }
-      if ((!daemonIdentity && !remote) || (!waiting && !finished)) continue
+      if (!waiting && !finished) continue
       const request = generation
-      void (async () => {
-        const app = await NSApplication.shared
-        if (
-          (await app.isActive) ||
-          request !== generation ||
-          transitions.get(task.id) !== version
-        )
-          return
-        const remoteScope = await remote?.scope()
-        if ((remote && !remoteScope) || request !== generation || transitions.get(task.id) !== version) return
-        const granted = await ensurePermission()
-        if (
-          !granted ||
-          (await app.isActive) ||
-          request !== generation ||
-          transitions.get(task.id) !== version ||
-          (waiting && focusedProject !== null && task.project_id !== focusedProject) ||
-          (waiting ? !preferences().notifyWaitingInput : !preferences().notifyTurnFinished)
-        )
-          return
-        await One.Notifications.schedule({
-          identifier: remoteScope ? remoteTaskNotificationId(remoteScope, task.id) : `task-${task.id}`,
-          content: {
-            title: task.title.trim() || task.auto_title?.trim() || 'New task',
-            body: waiting
-              ? 'Waiting for input'
-              : task.status === 'idle'
-                ? 'Turn completed'
-                : 'Stopped',
-            data: remote && remoteScope
-              ? { taskId: task.id, remoteHostId: remote.hostId, remoteScope }
-              : { taskId: task.id, daemonIdentity },
-            sound: true,
-          },
-          trigger: null,
-        })
-      })().catch(() => {})
+      postBanner(task, waiting ? 'Waiting for input' : (task.status === 'idle' ? 'Turn completed' : 'Stopped'),
+        waiting, () => request === generation && transitions.get(task.id) === version)
     }
   }
+  function postBanner(task: TaskSummary, body: string, waiting: boolean, current: () => boolean) {
+    if (!daemonIdentity && !remote) return
+    function eligible() {
+      return current() && (waiting
+        ? preferences().notifyWaitingInput && (focusedProject === null || task.project_id === focusedProject)
+        : preferences().notifyTurnFinished)
+    }
+    void (async () => {
+      const app = await NSApplication.shared
+      if ((await app.isActive) || !eligible()) return
+      const remoteScope = await remote?.scope()
+      if ((remote && !remoteScope) || !eligible()) return
+      if (!(await ensurePermission()) || (await app.isActive) || !eligible()) return
+      await One.Notifications.schedule({
+        identifier: remoteScope ? remoteTaskNotificationId(remoteScope, task.id) : `task-${task.id}`,
+        content: {
+          title: task.title.trim() || task.auto_title?.trim() || 'New task',
+          body,
+          data: remote && remoteScope
+            ? { taskId: task.id, remoteHostId: remote.hostId, remoteScope }
+            : { taskId: task.id, daemonIdentity },
+          sound: true,
+        },
+        trigger: null,
+      })
+    })().catch(() => {})
+  }
   function observeControl(event: SequencedEvent, client: WakuClient) {
-    const prefix = `${event.epoch}:${event.runtimeId}:`
+    const prefix = `${event.sessionId}:${event.epoch}:${event.runtimeId}:`
     if (event.event.kind === 'processExited') {
       for (const key of pendingRequests) if (key.startsWith(prefix)) pendingRequests.delete(key)
       return
@@ -183,7 +178,10 @@ export function createTaskNotifications(
       pendingRequests.delete(key)
       return
     }
-    if (event.event.kind !== 'permission' || seenRequests.has(key)) return
+    const permission = event.event.kind === 'permission'
+    const question = event.event.kind === 'userInputRequested' &&
+      Array.isArray(payload.questions) && payload.questions.length > 0
+    if ((!permission && !question) || seenRequests.has(key)) return
     seenRequests.add(key)
     pendingRequests.add(key)
     if (seenRequests.size > 1000) {
@@ -192,8 +190,15 @@ export function createTaskNotifications(
       pendingRequests.delete(oldest)
     }
     const task = currentTasks.get(event.sessionId)
-    if (!task || task.id === selected || task.boss_managed) return
+    if (!task) return
+    latestRequest.set(task.id, key)
     const request = generation
+    if (client.taskViewsAvailable) postBanner(
+      task, permission ? 'Waiting for approval' : 'Waiting for an answer', true,
+      () => request === generation && client.connected &&
+        latestRequest.get(task.id) === key && pendingRequests.has(key),
+    )
+    if (!permission || task.id === selected || task.boss_managed) return
     void (async () => {
       // Catalog projections omit queued messages. Re-read detail before deciding
       // whether the desktop's attention sound is eligible.
@@ -201,6 +206,7 @@ export function createTaskNotifications(
       if (
         request !== generation ||
         !pendingRequests.has(key) ||
+        latestRequest.get(task.id) !== key ||
         response.type !== 'session' ||
         !response.session
       )

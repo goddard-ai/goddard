@@ -653,3 +653,20 @@ describe("WakuClient connection failures", () => {
     expect(client.lastMessageAt).toBe(43);
   });
 });
+
+test("delivers question requests to attention listeners without a transcript subscription", async () => {
+  const { client, sockets } = fixture({ bufferUnsubscribedRuntimeEvents: false });
+  const socket = await connect(client, sockets);
+  const controls: string[] = [];
+  const unsubscribe = client.subscribeRuntimeControls((event) => controls.push(event.event.kind));
+  const envelope = { type: "event", sessionId: "task", runtimeId: "runtime", epoch: "epoch" };
+  socket.receive({ ...envelope, sequence: 1, event: { kind: "textDelta", payload: "ignored" } });
+  socket.receive({ ...envelope, sequence: 2,
+    event: { kind: "userInputRequested", payload: { requestId: "question", questions: [{}] } } });
+  socket.receive({ ...envelope, sequence: 3,
+    event: { kind: "requestSettled", payload: { requestId: "question" } } });
+  expect(controls).toEqual(["userInputRequested", "requestSettled"]);
+  expect(client.replayCursors()).toHaveLength(0);
+  unsubscribe();
+  client.disconnect();
+});

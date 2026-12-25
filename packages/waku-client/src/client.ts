@@ -588,7 +588,7 @@ export class WakuClient {
         !this.bufferUnsubscribedRuntimeEvents
       )
         this.unfilteredAttention.observe(key, message, wireLength);
-      if (["permission", "requestSettled", "processExited"].includes(message.event.kind)) {
+      if (["permission", "userInputRequested", "requestSettled", "processExited"].includes(message.event.kind)) {
         for (const listener of this.runtimeControlListeners) listener(message);
       }
       const listeners = this.subscriptions.get(key);
