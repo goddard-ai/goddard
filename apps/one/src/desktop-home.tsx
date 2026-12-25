@@ -1,3 +1,4 @@
+import { rememberTranscriptPosition, readTranscriptPositions, writeTranscriptPositions } from './transcript-position-storage'
 import { createDesktopNavigationHistory, readDesktopTaskHistory, writeDesktopTaskHistory, type DesktopLocation } from './desktop-navigation-history'
 import { DesktopSidePanelLayout, DesktopSidePanel } from './desktop-side-panel'
 import { filesWidthLimit, readDesktopPanelWidth, writeDesktopPanelWidth } from './desktop-files-layout'
@@ -508,7 +509,13 @@ function DesktopWorkspace() {
     messageId: string
     key: string
   } | null>(null)
-  const activeLanding = searchLanding?.taskId === selectedTaskId ? searchLanding : null
+  const explicitLanding = searchLanding?.taskId === selectedTaskId ? searchLanding : null
+  const [parkedLanding, setParkedLanding] = useState<{
+    taskId: string; messageId: string; key: string; viewOffset: number
+  } | null>(null)
+  const activeLanding = explicitLanding ?? (parkedLanding?.taskId === selectedTaskId ? parkedLanding : null)
+  const positionEpoch = useRef(0)
+  const [reopenLatest, setReopenLatest] = useState(0)
   const [liveFindLanding, setLiveFindLanding] = useState<{
     taskId: string; key: string; rowKey: string; activityId?: string
   } | null>(null)
@@ -544,6 +551,7 @@ function DesktopWorkspace() {
   const [primaryTreeScope, setPrimaryTreeScope] = useState<string | null>(
     daemonConfig.kind === 'unconfigured' ? 'local' : null,
   )
+  const selectionScope = daemonConfig.kind === 'unconfigured' ? desktopPreferencesOwner : primaryTreeScope
   const finderTreeScope = useRemoteTreeScope(
     remoteWorkspace?.remotes ?? null,
     finderProject?.owner.kind === 'remote' ? finderProject.owner.hostId : null,
@@ -705,6 +713,7 @@ function DesktopWorkspace() {
   )
   const [workspaceError, setWorkspaceError] = useState<string | null>(null)
   const positions = useRef(new Map<string, TranscriptPosition>())
+  const positionScope = useRef<string | null>(null)
   const refreshWorkspace = useRef<(() => void) | null>(null)
   const continuity = useRef(createIncognitoContinuity()).current
   const lostRuntimeRecovery = useRef(createLostRuntimeRecovery()).current
@@ -1015,7 +1024,6 @@ function DesktopWorkspace() {
       daemonConfig.kind === 'unconfigured'
         ? createManagedDaemon(createMacDaemonHost(readMacDaemonSettings), 15_000, scheduleRecovery)
         : undefined
-    positions.current.clear()
     setTaskState(null)
     setWorkspaceError(null)
     setPhase('connecting')
@@ -1182,9 +1190,45 @@ function DesktopWorkspace() {
       transcript$.clear()
       return
     }
-    void transcript$.open(connectedClient, selectedTaskId, activeLanding?.messageId)
+    if (selectionScope && positionScope.current !== selectionScope) {
+      positionScope.current = selectionScope
+      try {
+        positions.current = readTranscriptPositions(
+          localStorage, selectionScope,
+          daemonConfig.kind === 'unconfigured' ? readMacDesktopState : undefined,
+        )
+      } catch {
+        positions.current = new Map()
+      }
+    }
+    const parked = positions.current.get(selectedTaskId)
+    const task = terminalHistoryOwners.current.taskState?.sessions.find((row) => row.id === selectedTaskId)
+    const tail = parked?.kind === 'row' && parked.tailWhileBusy &&
+      ['working', 'connecting', 'waiting', 'background'].includes(task?.status ?? '')
+    const restore = !explicitLanding && !tail && parked?.kind === 'row' && parked.entryId
+      ? { taskId: selectedTaskId, messageId: parked.entryId, key: crypto.randomUUID(), viewOffset: parked.viewOffset }
+      : null
+    setParkedLanding(restore)
+    void transcript$.open(connectedClient, selectedTaskId, explicitLanding?.messageId ?? restore?.messageId,
+      restore ? () => {
+        rememberTranscriptPosition(positions.current, selectedTaskId, { kind: 'tail' })
+        setParkedLanding(null)
+        void transcript$.open(connectedClient, selectedTaskId)
+      } : undefined,
+    )
     return () => transcript$.clear()
-  }, [connectedClient, selectedTaskId, phase, transcript$, draftTask?.id, activeLanding?.key])
+  }, [connectedClient, selectedTaskId, phase, transcript$, draftTask?.id, explicitLanding?.key, selectionScope, reopenLatest])
+
+  function saveDesktopTranscriptPosition(taskId: string, position: TranscriptPosition) {
+    rememberTranscriptPosition(positions.current, taskId, position)
+    if (!selectionScope || positionScope.current !== selectionScope) return
+    const tasks = terminalHistoryOwners.current.taskState?.sessions
+    if (!tasks) return
+    try {
+      writeTranscriptPositions(localStorage, selectionScope, positions.current,
+        (id) => !!restorableDesktopTask(tasks, id))
+    } catch {}
+  }
 
   useEffect(() => {
     if (terminalStorage !== undefined || !taskState || !connectedClient) return
@@ -1246,7 +1290,6 @@ function DesktopWorkspace() {
     }
   }, [terminalStorage, taskState, connectedClient, terminals, paneGroups, selectedTerminalId, terminalsExpanded, terminalDragRevision])
 
-  const selectionScope = daemonConfig.kind === 'unconfigured' ? desktopPreferencesOwner : primaryTreeScope
   const workspaceElement = useRef<HTMLElement | null>(null)
   const [workspaceWidth, setWorkspaceWidth] = useState(0)
   const [desktopFilesWidth, setDesktopFilesWidth] = useState<number | null>(null)
@@ -4881,8 +4924,11 @@ function DesktopWorkspace() {
               type="button"
               className="retry-button"
               onClick={() => {
-                positions.current.set(selectedTaskId!, { kind: 'tail' })
+                positionEpoch.current++
+                saveDesktopTranscriptPosition(selectedTaskId!, { kind: 'tail' })
+                setParkedLanding(null)
                 setSearchLanding(null)
+                setReopenLatest(positionEpoch.current)
               }}
             >
               Return to latest
@@ -5369,7 +5415,8 @@ function DesktopWorkspace() {
                 ? {
                     kind: 'row',
                     key: landingRowKey!,
-                    viewOffset: 0,
+                    viewOffset: 'viewOffset' in activeLanding && typeof activeLanding.viewOffset === 'number' ? activeLanding.viewOffset : 0,
+                    entryId: activeLanding.messageId,
                     revision:
                       savedTranscript?.kind === 'window'
                         ? savedTranscript.window.revision
@@ -5378,10 +5425,8 @@ function DesktopWorkspace() {
                 : positions.current.get(selectedTaskId!)
             }
             onSavePosition={(position) => {
-              if (activeLanding) return
-              positions.current.set(selectedTask.id, position)
-              if (positions.current.size > 8)
-                positions.current.delete(positions.current.keys().next().value!)
+              if (explicitLanding || positionEpoch.current !== reopenLatest) return
+              saveDesktopTranscriptPosition(selectedTask.id, position)
             }}
             refreshing={transcript.loading}
             loadingEarlier={visibleLive ? live.loadingEarlier : transcript.loadingEarlier}

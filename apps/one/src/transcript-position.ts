@@ -1,5 +1,5 @@
 export type TranscriptPosition =
-  { kind: 'tail' } | { kind: 'row'; key: string; viewOffset: number; revision?: number }
+  { kind: 'tail' } | { kind: 'row'; key: string; viewOffset: number; revision?: number; entryId?: string; tailWhileBusy?: boolean }
 
 export function capturePosition(
   keys: readonly string[],

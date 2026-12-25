@@ -246,7 +246,11 @@ export function TranscriptView({
   const frames = useRef(new Map<string, number>())
   const scroll = useRef({ first: 0, y: 0, followingEnd: true })
   const previousRevision = useRef(revision)
-  useEffect(() => () => savePosition.current(position.current), [])
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => () => {
+    if (saveTimer.current !== null) clearTimeout(saveTimer.current)
+    savePosition.current(position.current)
+  }, [])
   useEffect(() => {
     if (previousRevision.current !== revision) {
       previousRevision.current = revision
@@ -286,8 +290,17 @@ export function TranscriptView({
       followingEnd,
       revision,
     )
-    if (next) position.current = next
-  }, [keys, revision])
+    if (!next) return
+    const row = rows[first]
+    const entryId = row?.kind === 'message' ? row.message.id
+      : row?.kind === 'activity-group' ? row.items[0]?.activity.id : undefined
+    position.current = next.kind === 'row' ? { ...next, entryId } : next
+    if (saveTimer.current !== null) clearTimeout(saveTimer.current)
+    saveTimer.current = setTimeout(() => {
+      saveTimer.current = null
+      savePosition.current(position.current)
+    }, 250)
+  }, [keys, revision, rows])
   const responseCopies = useMemo(
     () => (live ? liveAssistantCopies(live) : assistantCopies(data)),
     [data, live],
