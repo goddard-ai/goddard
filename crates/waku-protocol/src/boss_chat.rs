@@ -83,6 +83,50 @@ pub struct Request {
     pub employees: Vec<Uuid>,
 }
 
+/// Service interpretation of the existing coordinator turn receipts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoordinatorTurn {
+    Pending,
+    Unconfirmed,
+    Settled(bool),
+}
+
+impl Request {
+    pub fn coordinator_turn(&self, prompt_id: Uuid) -> Option<CoordinatorTurn> {
+        self.coordinator_turns
+            .get(&prompt_id)
+            .map(|result| self.decode_coordinator_turn(prompt_id, *result))
+    }
+
+    pub fn coordinator_turn_states(&self) -> impl Iterator<Item = CoordinatorTurn> + '_ {
+        self.coordinator_turns
+            .iter()
+            .map(|(id, result)| self.decode_coordinator_turn(*id, *result))
+    }
+
+    fn decode_coordinator_turn(&self, prompt_id: Uuid, result: Option<bool>) -> CoordinatorTurn {
+        match result {
+            Some(success) => CoordinatorTurn::Settled(success),
+            None if self.unconfirmed_turns.contains(&prompt_id) => CoordinatorTurn::Unconfirmed,
+            None => CoordinatorTurn::Pending,
+        }
+    }
+
+    /// Write the receipt in its existing wire and storage format.
+    pub fn set_coordinator_turn(&mut self, prompt_id: Uuid, turn: CoordinatorTurn) {
+        let result = match turn {
+            CoordinatorTurn::Pending | CoordinatorTurn::Unconfirmed => None,
+            CoordinatorTurn::Settled(success) => Some(success),
+        };
+        self.coordinator_turns.insert(prompt_id, result);
+        if turn == CoordinatorTurn::Unconfirmed {
+            self.unconfirmed_turns.insert(prompt_id);
+        } else {
+            self.unconfirmed_turns.remove(&prompt_id);
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(rename = "BossChatRequestStatus")]
@@ -165,4 +209,53 @@ pub struct ChatViewport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub read_position: Option<ChatReadPosition>,
+}
+
+#[cfg(test)]
+mod logic_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_coordinator_receipts_round_trip_through_typed_states() {
+        let pending = Uuid::from_u128(1);
+        let unconfirmed = Uuid::from_u128(2);
+        let settled = Uuid::from_u128(3);
+        let legacy = serde_json::json!({
+            "id": pending,
+            "projectId": null,
+            "version": 1,
+            "status": "active",
+            "bossSessions": [],
+            "coordinatorTurns": {
+                pending.to_string(): null,
+                unconfirmed.to_string(): null,
+                settled.to_string(): false,
+            },
+            "delegatedPrompts": [pending],
+            "unconfirmedTurns": [unconfirmed],
+            "planningSessions": [],
+            "currentEmployeesFrom": 0,
+            "employees": [],
+        });
+        let mut request: Request = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(
+            request.coordinator_turn(pending),
+            Some(CoordinatorTurn::Pending)
+        );
+        assert_eq!(
+            request.coordinator_turn(unconfirmed),
+            Some(CoordinatorTurn::Unconfirmed)
+        );
+        assert_eq!(
+            request.coordinator_turn(settled),
+            Some(CoordinatorTurn::Settled(false))
+        );
+        assert_eq!(serde_json::to_value(&request).unwrap(), legacy);
+
+        request.set_coordinator_turn(unconfirmed, CoordinatorTurn::Settled(true));
+        let saved = serde_json::to_value(request).unwrap();
+        assert_eq!(saved["coordinatorTurns"][unconfirmed.to_string()], true);
+        assert_eq!(saved["unconfirmedTurns"], serde_json::json!([]));
+        assert_eq!(saved["delegatedPrompts"], legacy["delegatedPrompts"]);
+    }
 }
