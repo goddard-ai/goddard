@@ -1,9 +1,10 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadComposerDrafts, WakuClient, type Project } from '@waku/client'
 import { saveTaskDraft } from '../src/composer-drafts'
+import { loadCommitReview, runCommitAction } from '../src/git-dialog-actions'
 import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
 import { newTask, prepareNewTask } from '../src/new-task'
@@ -14,6 +15,7 @@ const executable = fileURLToPath(
   new URL('../.one/native/macos/Goddard.app/Contents/MacOS/One', import.meta.url),
 )
 const token = crypto.randomUUID()
+const fixtureEnvironment = { PATH: '/usr/bin:/bin', HOME: data, GIT_CONFIG_NOSYSTEM: '1' }
 let client: WakuClient | undefined
 let child: ReturnType<typeof spawnDaemon> | undefined
 
@@ -24,8 +26,7 @@ function spawnDaemon() {
     '--parent-pid', String(process.pid),
   ], {
     env: managedDaemonEnvironment({
-      PATH: process.env.PATH ?? '/usr/bin:/bin',
-      HOME: data,
+      ...fixtureEnvironment,
       GODDARD_DEV_DATA_DIR: data,
     }, token, executable),
     stdin: 'ignore',
@@ -66,6 +67,53 @@ async function connect(daemon: ReturnType<typeof makeDaemon>) {
   client = new WakuClient({ address: endpoint.address, token })
   await client.connect()
   return client
+}
+
+async function checkWorktreeCommit(client: WakuClient) {
+  const repository = join(data, 'repository')
+  const worktree = join(data, 'worktree')
+  await mkdir(repository)
+  function git(cwd: string, ...args: string[]) {
+    const result = Bun.spawnSync(['git', ...args], { cwd, env: fixtureEnvironment })
+    if (result.exitCode !== 0) throw new Error(`Git fixture failed: ${args[0]}`)
+    return result.stdout.toString()
+  }
+  git(repository, 'init', '-b', 'main')
+  git(repository, 'config', 'user.name', 'Goddard Smoke Test')
+  git(repository, 'config', 'user.email', 'smoke@example.invalid')
+  await writeFile(join(repository, 'staged.txt'), 'original\n')
+  await writeFile(join(repository, 'unstaged.txt'), 'original\n')
+  git(repository, 'add', '--', 'staged.txt', 'unstaged.txt')
+  git(repository, 'commit', '-m', 'Initial fixture')
+  const base = git(repository, 'rev-parse', 'HEAD')
+  git(repository, 'worktree', 'add', '-b', 'smoke-worktree', worktree)
+  await writeFile(join(worktree, 'staged.txt'), 'reviewed change\n')
+  await writeFile(join(worktree, 'unstaged.txt'), 'unreviewed change\n')
+  git(worktree, 'add', '--', 'staged.txt')
+
+  const context = {
+    client, cwd: worktree, base: 'main', task: null, checkout: worktree,
+    current: () => client.connected,
+  }
+  const { reviewed, counts } = await loadCommitReview(context)
+  if (!counts.has_staged || !counts.has_unstaged || reviewed.branch !== 'smoke-worktree')
+    throw new Error('One did not identify the intended worktree and commit scope.')
+  const entries = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => entries.set(key, value),
+    removeItem: (key: string) => entries.delete(key),
+    clear: () => entries.clear(),
+    key: (index: number) => [...entries.keys()][index] ?? null,
+    get length() { return entries.size },
+  }
+  await runCommitAction(context, reviewed, 'commit', 'Review fixture change', false, storage)
+  if (
+    git(worktree, 'show', 'HEAD:staged.txt') !== 'reviewed change\n' ||
+    git(worktree, 'show', 'HEAD:unstaged.txt') !== 'original\n' ||
+    !git(worktree, 'diff', '--name-only').includes('unstaged.txt') ||
+    git(repository, 'rev-parse', 'HEAD') !== base
+  ) throw new Error('One did not commit only the reviewed staged change on the intended worktree.')
 }
 
 try {
@@ -115,9 +163,10 @@ try {
     ) ||
     drafts.sessions?.[task.id]?.text !== 'Smoke test draft'
   ) throw new Error('The bundled daemon did not restore the project, task, transcript, and draft.')
+  await checkWorktreeCommit(second)
   second.disconnect()
   await restarted.stop()
-  console.log('Bundled daemon started, authenticated, and restored the workspace after restart.')
+  console.log('Bundled daemon restored the workspace after restart and committed the staged worktree change.')
 } finally {
   client?.disconnect()
   if (child && child.exitCode === null && child.signalCode === null) {

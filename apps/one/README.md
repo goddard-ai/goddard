@@ -43,7 +43,8 @@ This is a development build, not a release distribution or notarization flow.
 After building, run `bun apps/one/scripts/smoke-macos-daemon.ts` from the
 repository root. It starts the bundled daemon with temporary data, writes
 a test project, task, transcript, and draft, then verifies that they survive
-a daemon restart. The check runs without opening the app.
+a daemon restart. It also verifies that One commits only the staged changes
+in a disposable worktree. The check runs without opening the app.
 
 To build the bundle with a release-profile daemon, run:
 
