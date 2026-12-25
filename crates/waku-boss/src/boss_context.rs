@@ -697,6 +697,7 @@ mod tests {
         BossState {
             counsel: Default::default(),
             chat_prompts: Vec::new(),
+            chat_submissions: Vec::new(),
             chat_requests: Vec::new(),
             chat_events: Vec::new(),
             chat_appearances: Vec::new(),

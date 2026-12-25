@@ -316,30 +316,19 @@ impl BossService {
         &self,
         target: waku_protocol::boss_chat::ReplyTarget,
     ) -> anyhow::Result<String> {
-        use waku_protocol::boss_chat::EventContent;
-        let state = self.state.lock();
-        anyhow::ensure!(
-            state.chat_appearances.iter().any(|row| {
-                row.id == target.appearance_id && row.event_id == target.event_id
-            }),
-            "Boss Chat reply target is unavailable"
-        );
-        let text = if let Some(prompt) = state.chat_prompts.iter().find(|p| p.id == target.event_id) {
-            &prompt.text
-        } else {
-            let event = state.chat_events.iter().find(|event| event.id == target.event_id)
-                .context("Boss Chat reply event is unavailable")?;
-            match &event.content {
-                EventContent::Answer { text }
-                | EventContent::Blocker { text, .. }
-                | EventContent::Decision { text }
-                | EventContent::Outcome { text } => text,
-                EventContent::Deliverable { deliverable_id } => &state.deliverables.iter()
-                    .find(|item| item.id == *deliverable_id)
-                    .context("Boss Chat deliverable is unavailable")?.name,
-            }
-        };
-        Ok(waku_protocol::model::truncate_chars(text, 4_000))
+        chat_reply_context(&self.state.lock(), target)
+    }
+
+    pub fn accepted_chat_submission(
+        &self,
+        id: Uuid,
+    ) -> Option<waku_protocol::boss_chat::AcceptedSubmission> {
+        self.state
+            .lock()
+            .chat_submissions
+            .iter()
+            .find(|submission| submission.id == id)
+            .cloned()
     }
 
     pub fn chat_event_has_no_appearance(&self, id: Uuid) -> bool {
@@ -350,6 +339,7 @@ impl BossService {
 
     pub fn document(&self) -> BossState {
         let mut state = self.state.lock().clone();
+        state.chat_submissions.clear();
         state.refresh_employee_prompt_controls();
         state
     }
@@ -4743,6 +4733,44 @@ fn seeded_persona(id: Uuid, role: PersonaDefaultRole) -> BossPersona {
     }
 }
 
+pub(crate) fn chat_reply_context(
+    state: &BossState,
+    target: waku_protocol::boss_chat::ReplyTarget,
+) -> anyhow::Result<String> {
+    use waku_protocol::boss_chat::EventContent;
+    anyhow::ensure!(
+        state
+            .chat_appearances
+            .iter()
+            .any(|row| { row.id == target.appearance_id && row.event_id == target.event_id }),
+        "Boss Chat reply target is unavailable"
+    );
+    let text = if let Some(prompt) = state.chat_prompts.iter().find(|p| p.id == target.event_id) {
+        &prompt.text
+    } else {
+        let event = state
+            .chat_events
+            .iter()
+            .find(|event| event.id == target.event_id)
+            .context("Boss Chat reply event is unavailable")?;
+        match &event.content {
+            EventContent::Answer { text }
+            | EventContent::Blocker { text, .. }
+            | EventContent::Decision { text }
+            | EventContent::Outcome { text } => text,
+            EventContent::Deliverable { deliverable_id } => {
+                &state
+                    .deliverables
+                    .iter()
+                    .find(|item| item.id == *deliverable_id)
+                    .context("Boss Chat deliverable is unavailable")?
+                    .name
+            }
+        }
+    };
+    Ok(waku_protocol::model::truncate_chars(text, 4_000))
+}
+
 fn fresh_state() -> BossState {
     let id = Uuid::new_v4();
     let persona_id = Uuid::new_v4();
@@ -4783,6 +4811,7 @@ fn fresh_state() -> BossState {
     BossState {
         counsel: Default::default(),
         chat_prompts: Vec::new(),
+        chat_submissions: Vec::new(),
         chat_requests: Vec::new(),
         chat_events: Vec::new(),
         chat_appearances: Vec::new(),
@@ -4827,6 +4856,7 @@ fn disabled_state() -> BossState {
     BossState {
         counsel: Default::default(),
         chat_prompts: Vec::new(),
+        chat_submissions: Vec::new(),
         chat_requests: Vec::new(),
         chat_events: Vec::new(),
         chat_appearances: Vec::new(),

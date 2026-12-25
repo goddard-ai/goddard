@@ -4,8 +4,8 @@ use anyhow::{Context, ensure};
 use uuid::Uuid;
 use waku_protocol::boss::{BossEmployee, BossState};
 use waku_protocol::boss_chat::{
-    Appearance, ChatViewport, CoordinatorTurn, Event, EventContent, Intent, Prompt, Request,
-    RequestStatus, Routing,
+    AcceptedSubmission, Appearance, ChatViewport, CoordinatorTurn, Event, EventContent, Intent,
+    Prompt, Request, RequestStatus, Routing,
 };
 
 use crate::BossService;
@@ -13,21 +13,36 @@ use crate::BossService;
 impl BossService {
     /// Record the prompt and reserve a request identity before evaluating it.
     pub fn register_chat_prompt(&self, prompt: Prompt) -> anyhow::Result<()> {
-        self.register_chat_prompt_with_session(prompt, None)
+        self.register_chat_prompt_inner(prompt, None, None)
     }
 
     /// Record an accepted prompt handled by the existing single Boss session.
     pub fn record_live_chat_prompt(&self, prompt: Prompt, session: Uuid) -> anyhow::Result<()> {
-        self.register_chat_prompt_with_session(prompt, Some(session))
+        self.register_chat_prompt_inner(prompt, Some(session), None)
     }
 
-    fn register_chat_prompt_with_session(
+    pub fn accept_chat_submission(
+        &self,
+        prompt: Prompt,
+        source: Uuid,
+        message: waku_protocol::model::Message,
+    ) -> anyhow::Result<()> {
+        ensure!(
+            message.id == prompt.id && message.content == prompt.text,
+            "Boss Chat submission payload does not match its prompt"
+        );
+        self.register_chat_prompt_inner(prompt, None, Some((source, message)))
+    }
+
+    fn register_chat_prompt_inner(
         &self,
         mut prompt: Prompt,
         session: Option<Uuid>,
+        submission: Option<(Uuid, waku_protocol::model::Message)>,
     ) -> anyhow::Result<()> {
         self.update(|state| {
-            if let Some(existing) = state.chat_prompts.iter().find(|row| row.id == prompt.id) {
+            let existing = state.chat_prompts.iter().find(|row| row.id == prompt.id);
+            if let Some(existing) = existing {
                 ensure!(
                     existing.text == prompt.text
                         && existing.project_id == prompt.project_id
@@ -35,6 +50,44 @@ impl BossService {
                         && existing.reply_appearance == prompt.reply_appearance,
                     "Boss Chat submission ID already belongs to a different prompt"
                 );
+            }
+            if let Some((source, message)) = submission {
+                if let Some(saved) = state
+                    .chat_submissions
+                    .iter()
+                    .find(|row| row.id == prompt.id)
+                {
+                    ensure!(
+                        saved.message.content == message.content
+                            && saved.message.display_content == message.display_content
+                            && saved.message.attachments == message.attachments
+                            && saved.message.atoms == message.atoms,
+                        "Boss Chat submission ID already belongs to a different payload"
+                    );
+                    return Ok(());
+                }
+                ensure!(
+                    state.session_id == Some(source),
+                    "Boss Chat session changed"
+                );
+                let quote = match (prompt.reply_to, prompt.reply_appearance) {
+                    (Some(event_id), Some(appearance_id)) => Some(crate::boss::chat_reply_context(
+                        state,
+                        waku_protocol::boss_chat::ReplyTarget {
+                            event_id,
+                            appearance_id,
+                        },
+                    )?),
+                    (None, None) => None,
+                    _ => anyhow::bail!("reply requires both event and appearance"),
+                };
+                state.chat_submissions.push(AcceptedSubmission {
+                    id: prompt.id,
+                    message,
+                    quote,
+                });
+            }
+            if existing.is_some() {
                 return Ok(());
             }
             ensure!(
