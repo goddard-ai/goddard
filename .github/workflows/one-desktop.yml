@@ -48,15 +48,7 @@ jobs:
         run: bun apps/one/scripts/smoke-macos-daemon.ts
       - name: Package and verify preview
         if: github.event_name == 'workflow_dispatch'
-        run: |
-          preview="$RUNNER_TEMP/Goddard-One-macOS.zip"
-          unpacked="$(mktemp -d "$RUNNER_TEMP/goddard-one-preview.XXXXXX")"
-          ditto -c -k --keepParent apps/one/.one/native/macos/Goddard.app "$preview"
-          ditto -x -k "$preview" "$unpacked"
-          test "$(cat "$unpacked/Goddard.app/Contents/Resources/goddard-daemon-profile")" = debug
-          codesign --verify --deep --strict "$unpacked/Goddard.app"
-          codesign --verify --strict "$unpacked/Goddard.app/Contents/Resources/goddard-agent"
-          bun apps/one/scripts/smoke-macos-daemon.ts "$unpacked/Goddard.app"
+        run: bun apps/one/scripts/smoke-macos-preview.ts "$RUNNER_TEMP/Goddard-One-macOS.zip"
       - name: Upload preview
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7
