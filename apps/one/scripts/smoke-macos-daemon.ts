@@ -175,17 +175,26 @@ async function checkRewind(client: WakuClient, task: AgentSession, cwd: string) 
   const reviewed = await inspectMessageRewind(client, target)
   if (await readFile(file, 'utf8') !== 'unwanted edit\n')
     throw new Error('Rewind inspection changed the workspace.')
-  const result = await client.request({
-    type: 'rewindSessionToMessageChecked',
+  const commitRewind = (review: typeof reviewed) => client.request({
+    type: 'rewindSessionToMessageChecked' as const,
     turnCount: target.turnCount,
     turnId: target.turnId,
     tipTurnId: turn.id,
     historyGeneration: target.historyGeneration,
-    metadataRevision: reviewed.task.metadata_revision ?? 0,
-    provider: reviewed.task.provider,
-    cwd: reviewed.cwd,
-    message: reviewed.message,
+    metadataRevision: review.task.metadata_revision ?? 0,
+    provider: review.task.provider,
+    cwd: review.cwd,
+    message: review.message,
   }, task.id)
+  const renamed = await client.request({
+    type: 'updateTaskMetadata',
+    updates: [{ session_id: task.id, edit: { type: 'rename', title: 'Renamed during rewind review' } }],
+  })
+  if (renamed.type !== 'taskStateSaved') throw new Error('Could not advance the fixture task revision.')
+  await rejects(commitRewind(reviewed), /history or workspace changed/)
+  if (await readFile(file, 'utf8') !== 'unwanted edit\n')
+    throw new Error('The rejected rewind changed the workspace.')
+  const result = await commitRewind(await inspectMessageRewind(client, target))
   if (
     result.type !== 'sessionRewound' || result.session?.id !== task.id ||
     result.session.history_generation !== target.historyGeneration + 1 ||
@@ -301,6 +310,16 @@ try {
   await checkTerminal(second)
   second.disconnect()
   await restarted.stop()
+  const afterRewind = makeDaemon()
+  const third = await connect(afterRewind)
+  const rewound = await third.request({ type: 'hydrateSession', sessionId: task.id })
+  if (
+    rewound.type !== 'session' || rewound.session?.id !== task.id ||
+    rewound.session.history_generation !== (task.history_generation ?? 0) + 1 ||
+    rewound.session.turns.length || rewound.session.messages.some((message) => message.id === messageId)
+  ) throw new Error('The rewind did not survive daemon restart.')
+  third.disconnect()
+  await afterRewind.stop()
   console.log('Bundled daemon passed restart, worktree commit, rewind, and terminal checks.')
 } finally {
   client?.disconnect()
