@@ -1,3 +1,4 @@
+import { readDesktopTaskSelection, restorableDesktopTask, writeDesktopTaskSelection } from './desktop-task-selection'
 import { taskNotificationTarget } from './task-notification-target'
 import { transcriptFilePath, transcriptStandaloneFile, transcriptWorkspaceFile } from './file-finder-links'
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
@@ -1232,6 +1233,35 @@ function DesktopWorkspace() {
       setWorkspaceError('Could not save the terminal layout.')
     }
   }, [terminalStorage, taskState, connectedClient, terminals, paneGroups, selectedTerminalId, terminalsExpanded, terminalDragRevision])
+
+  const selectionScope = daemonConfig.kind === 'unconfigured' ? desktopPreferencesOwner : primaryTreeScope
+  const [desktopSelectionReady, setDesktopSelectionReady] = useState(false)
+  useEffect(() => {
+    if (desktopSelectionReady || !selectionScope || !connectedClient || !taskState) return
+    setDesktopSelectionReady(true)
+    if (navigationVersion.current || selectedTaskId || remoteSelected) return
+    try {
+      const task = readDesktopTaskSelection(
+        localStorage, selectionScope, taskState.sessions,
+        daemonConfig.kind === 'unconfigured' ? readMacDesktopState : undefined,
+      )
+      if (task) setSelectedTask(task)
+    } catch {
+      setWorkspaceError('Could not restore the last selected task.')
+    }
+  }, [desktopSelectionReady, selectionScope, connectedClient, taskState, selectedTaskId, remoteSelected])
+
+  useEffect(() => {
+    if (!desktopSelectionReady || !selectionScope || !connectedClient || !taskState || remoteSelected ||
+        (!selectedTaskId && !navigationVersion.current)) return
+    try {
+      writeDesktopTaskSelection(
+        localStorage, selectionScope, restorableDesktopTask(taskState.sessions, selectedTaskId),
+      )
+    } catch {
+      setWorkspaceError('Could not save the selected task.')
+    }
+  }, [desktopSelectionReady, selectionScope, connectedClient, taskState, selectedTaskId, remoteSelected])
 
   const projects = taskState?.projects ?? []
   const projectsRef = useRef(projects)
