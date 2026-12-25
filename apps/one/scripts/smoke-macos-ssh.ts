@@ -6,6 +6,8 @@ import { createServer } from 'node:net'
 import { userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { AgentSession, Project } from '@waku/client'
+import { RemoteAuthCancelled } from '../src/remote-daemons'
+import { askpassRelay, createAskpassReader } from '../src/ssh-askpass'
 import { createBatchSshPlatform, type SshSystem } from '../src/ssh-batch-platform'
 import { createSshRemoteFactory } from '../src/ssh-transport'
 
@@ -39,6 +41,9 @@ export async function checkSshRemote(
   const remote = join(directory, '.goddard')
   const pidFile = join(remote, 'daemon.pid')
   const requestedArtifacts: string[] = []
+  // The valid-release scenario also exercises a real encrypted-key prompt.
+  const passphrase = release === 'valid' ? crypto.randomUUID() : ''
+  let promptCount = 0
   let archive: Blob | undefined
   let checksum = ''
   let artifact = ''
@@ -89,7 +94,10 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
     const clientKey = join(directory, 'client')
     for (const key of [hostKey, clientKey]) {
       const result = Bun.spawnSync(
-        ['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', key],
+        [
+          '/usr/bin/ssh-keygen', '-q', '-t', 'ed25519',
+          '-N', key === clientKey ? passphrase : '', '-f', key,
+        ],
         { env },
       )
       if (result.exitCode !== 0) throw new Error('Could not generate the SSH fixture keys.')
@@ -158,21 +166,49 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
         uploadAttempts++
         return daemon
       },
-      async run(executable, args, input, signal) {
+      async run(executable, args, input, signal, auth) {
         const argv = executable === '/usr/bin/ssh' ? [...fixtureOptions, ...args] : args
         const stdin = input ? ('text' in input ? new Blob([input.text]) : Bun.file(input.file)) : 'ignore'
-        const child = Bun.spawn([executable, ...argv], {
+        const command = auth
+          ? ['/bin/bash', '-c', askpassRelay, 'goddard-ssh', auth.directory, executable, ...argv]
+          : [executable, ...argv]
+        const commandSignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)])
+        const child = Bun.spawn(command, {
           env,
-          signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-          stdin,
+          signal: commandSignal,
+          stdin: auth ? 'pipe' : stdin,
           stdout: 'pipe',
           stderr: 'ignore',
         })
+        if (auth && child.stdin && typeof child.stdin !== 'number') {
+          const reply = child.stdin
+          const decoder = new TextDecoder()
+          const readPrompt = createAskpassReader(auth.ask, commandSignal, (line) => {
+            reply.write(line)
+            reply.flush()
+          })
+          try {
+            for await (const chunk of child.stdout)
+              await readPrompt(decoder.decode(chunk, { stream: true }))
+            return { status: await child.exited, stdout: '' }
+          } finally {
+            reply.end()
+            child.kill()
+            await child.exited
+          }
+        }
         const [status, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()])
         return { status, stdout }
       },
     }
-    const open = createSshRemoteFactory(createBatchSshPlatform(system), async () => resource)
+    let cancelPrompt = Boolean(passphrase)
+    const platform = createBatchSshPlatform(system, async (prompt) => {
+      if (!passphrase || !prompt.includes('passphrase'))
+        throw new Error('OpenSSH issued an unexpected authentication prompt.')
+      promptCount++
+      return cancelPrompt ? null : passphrase
+    })
+    const open = createSshRemoteFactory(platform, async () => resource)
     const host = {
       id: 'ssh-fixture',
       name: 'SSH smoke fixture',
@@ -193,7 +229,14 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
         throw new Error('A rejected release archive left an installation, daemon, or SSH connection.')
       return
     }
-    const link = await open(host, false, controller)
+    const interactive = Boolean(passphrase)
+    if (interactive) {
+      await rejects(() => open(host, true, controller), RemoteAuthCancelled)
+      if (promptCount !== 1 || requestedArtifacts.length || existsSync(control))
+        throw new Error('Cancelling SSH authentication left provisioning or a control connection.')
+      cancelPrompt = false
+    }
+    const link = await open(host, interactive, controller)
     let pid: string
     try {
       checkReleaseRequests()
@@ -216,7 +259,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
     } finally {
       await link.close()
     }
-    const reconnected = await open(host, false, controller)
+    const reconnected = await open(host, interactive, controller)
     try {
       const result = await reconnected.client.request({ type: 'hydrateSession', sessionId: task.id })
       if (
@@ -229,6 +272,8 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
       await reconnected.close()
     }
     checkReleaseRequests()
+    if (promptCount !== (interactive ? 3 : 0))
+      throw new Error('OpenSSH issued the wrong number of key passphrase prompts.')
     if (existsSync(control)) throw new Error('One left behind the SSH control directory.')
     await rejects(() => Bun.connect({
       hostname: '127.0.0.1',

@@ -488,7 +488,7 @@ try {
   if (process.env.GODDARD_ONE_SMOKE_SSH === '1') {
     for (const release of ['missing', 'valid', 'bad-checksum'] as const)
       await checkSshRemote(resolve(bundle), task, project, release)
-    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, reconnect, and cleanup checks.')
+    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, reconnect, and cleanup checks.')
   }
   await checkWorktreeCommit(second, repository)
   await checkRewind(second, task, repository)
