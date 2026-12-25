@@ -29,10 +29,10 @@ const token = crypto.randomUUID()
 const fixtureEnvironment = {
   PATH: '/usr/bin:/bin', HOME: data, SHELL: '/bin/sh', GIT_CONFIG_NOSYSTEM: '1',
 }
-let client: WakuClient | undefined
-let child: ReturnType<typeof spawnDaemon> | undefined
+const clients = new Set<WakuClient>()
+const children = new Set<ReturnType<typeof spawnDaemon>>()
 
-function spawnDaemon() {
+function spawnDaemon(directory: string) {
   return Bun.spawn([
     join(dirname(executable), 'goddard-daemon'),
     '--bind', '127.0.0.1:0',
@@ -40,7 +40,8 @@ function spawnDaemon() {
   ], {
     env: managedDaemonEnvironment({
       ...fixtureEnvironment,
-      GODDARD_DEV_DATA_DIR: data,
+      HOME: directory,
+      GODDARD_DEV_DATA_DIR: directory,
     }, token, executable),
     stdin: 'ignore',
     stdout: 'pipe',
@@ -48,14 +49,17 @@ function spawnDaemon() {
   })
 }
 
-const makeDaemon = () => createManagedDaemon({
+const makeDaemon = (directory = data) => createManagedDaemon({
   async loadSettings() {
     return { token, allowedOrigins: [] }
   },
   async spawn({ onStdout, onExit }) {
-    const process = spawnDaemon()
-    child = process
-    void process.exited.then(onExit)
+    const process = spawnDaemon(directory)
+    children.add(process)
+    void process.exited.then(() => {
+      children.delete(process)
+      onExit()
+    })
     void (async () => {
       const decoder = new TextDecoder()
       for await (const chunk of process.stdout) onStdout(decoder.decode(chunk, { stream: true }))
@@ -77,7 +81,8 @@ const makeDaemon = () => createManagedDaemon({
 
 async function connect(daemon: ReturnType<typeof makeDaemon>) {
   const endpoint = await daemon.start()
-  client = new WakuClient({ address: endpoint.address, token })
+  const client = new WakuClient({ address: endpoint.address, token })
+  clients.add(client)
   await client.connect()
   return client
 }
@@ -257,37 +262,76 @@ async function checkRewind(client: WakuClient, task: AgentSession, cwd: string) 
   ) throw new Error('The rewind did not restore both the workspace and conversation.')
 }
 
-async function checkDirectRemote(address: string, task: AgentSession) {
+async function checkDirectRemote(address: string, task: AgentSession, project: Project) {
+  const peerData = join(data, 'peer')
+  await mkdir(peerData)
+  const peerDaemon = makeDaemon(peerData)
+  const peer = await connect(peerDaemon)
+  const peerProject = { ...project, name: 'Separate remote project', path: peerData }
+  const peerTask = {
+    ...task,
+    title: 'Separate remote task',
+    messages: task.messages.map((message) => ({ ...message, content: 'Separate remote transcript' })),
+  }
+  const seeded = await peer.request({
+    type: 'saveTaskState',
+    projects: [peerProject],
+    liveSessionIds: [peerTask.id],
+    sessions: [peerTask],
+    sessionTails: [],
+  })
+  if (seeded.type !== 'taskStateSaved') throw new Error('Could not seed the separate daemon.')
   const remotes = createRemoteDaemons()
   const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
-  const hostId = crypto.randomUUID()
+  const primaryHost = { id: 'primary', name: 'Smoke remote', transport: { kind: 'direct' as const, address, token } }
+  const peerHost = {
+    id: 'peer', name: 'Separate remote',
+    transport: { kind: 'direct' as const, address: (await peerDaemon.start()).address, token },
+  }
   try {
-    remotes.setHosts([{ id: hostId, name: 'Smoke remote', transport: { kind: 'direct', address, token } }])
-    await remotes.connect(hostId)
-    const identity = remotes.identityFor(hostId)
-    const remote = remotes.clientFor(hostId)
-    if (!identity || !remote?.taskViewsAvailable || !remote.transcriptWindowsAvailable)
-      throw new Error('The direct remote daemon did not negotiate the expected desktop capabilities.')
-    const target = { hostId, identity, projectId: task.project_id, sessionId: task.id }
-    if (!await catalogs.selection.select(target))
-      throw new Error('One could not select the fixture through its remote catalog.')
-    const transcript = catalogs.selection.transcript
-    const deadline = Date.now() + 5000
-    while (transcript.loading && Date.now() < deadline) await Bun.sleep(25)
-    const saved = transcript.data
+    remotes.setHosts([primaryHost, peerHost])
+    await Promise.all([remotes.connect(primaryHost.id), remotes.connect(peerHost.id)])
+    async function select(hostId: string, expected: AgentSession) {
+      const identity = remotes.identityFor(hostId)
+      const remote = remotes.clientFor(hostId)
+      if (!identity || !remote?.taskViewsAvailable || !remote.transcriptWindowsAvailable)
+        throw new Error('The direct remote daemon did not negotiate the expected desktop capabilities.')
+      const target = { hostId, identity, projectId: expected.project_id, sessionId: expected.id }
+      if (!await catalogs.selection.select(target))
+        throw new Error('One could not select the fixture through its remote catalog.')
+      const transcript = catalogs.selection.transcript
+      const deadline = Date.now() + 5000
+      while (transcript.loading && Date.now() < deadline) await Bun.sleep(25)
+      const saved = transcript.data
+      if (
+        saved?.kind !== 'window' || saved.window.sessionId !== expected.id ||
+        !saved.window.entries.some((entry) =>
+          entry.data.kind === 'message' &&
+          entry.data.message.id === expected.messages[0]?.id &&
+          entry.data.message.content === expected.messages[0]?.content,
+        )
+      ) throw new Error('One loaded the wrong transcript for a matching remote task ID.')
+      return target
+    }
+    const primary = await select(primaryHost.id, task)
+    const secondary = await select(peerHost.id, peerTask)
+    await catalogs.renameRemoteTask(secondary, 'Renamed on the separate remote')
+    const observed = await peer.request({ type: 'hydrateSession', sessionId: task.id })
+    const unchanged = await remotes.clientFor(primaryHost.id)?.request({ type: 'hydrateSession', sessionId: task.id })
     if (
-      saved?.kind !== 'window' || saved.window.sessionId !== task.id ||
-      !saved.window.entries.some((entry) =>
-        entry.data.kind === 'message' && entry.data.message.id === task.messages[0]?.id,
-      )
-    ) throw new Error('One did not load the fixture transcript through its remote connection.')
-    remotes.setHosts([])
+      observed.type !== 'session' || observed.session?.title !== 'Renamed on the separate remote' ||
+      unchanged?.type !== 'session' || unchanged.session?.title !== task.title
+    ) throw new Error('The remote rename did not stay on the selected daemon.')
+    remotes.setHosts([primaryHost])
     if (catalogs.selection.state.sessionId !== null)
       throw new Error('One kept a task selected after removing its remote host.')
-    await rejects(catalogs.connectRemoteTask(target), /remote host has changed/)
+    await rejects(catalogs.connectRemoteTask(secondary), /remote host has changed/)
+    await catalogs.connectRemoteTask(primary)
   } finally {
     catalogs.dispose()
     await remotes.stop()
+    peer.disconnect()
+    await peerDaemon.stop()
   }
 }
 
@@ -438,7 +482,7 @@ try {
     removed.session.queued_messages?.some((message) => message.id === queuedId))
     throw new Error('The bundled daemon did not remove the queued follow-up.')
   restoredQueue.setClient(null)
-  await checkDirectRemote((await restarted.start()).address, task)
+  await checkDirectRemote((await restarted.start()).address, task, project)
   await checkWorktreeCommit(second, repository)
   await checkRewind(second, task, repository)
   await checkTerminal(second)
@@ -456,10 +500,10 @@ try {
   await afterRewind.stop()
   console.log('Bundled daemon passed restart, follow-up queue, direct remote, commit, rewind, and terminal checks.')
 } finally {
-  client?.disconnect()
-  if (child && child.exitCode === null && child.signalCode === null) {
-    child.kill('SIGKILL')
+  for (const client of clients) client.disconnect()
+  await Promise.all([...children].map(async (child) => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
     await child.exited
-  }
+  }))
   await rm(data, { recursive: true, force: true })
 }
