@@ -8,6 +8,11 @@ if [ "$#" -gt 2 ] || { [ -n "$debug_icon_override" ] && [ "$debug_icon_override"
   exit 2
 fi
 cargo_target_dir="${CARGO_TARGET_DIR:-target}"
+go_daemon_candidate="${GODDARD_BUNDLE_GO_DAEMON:-0}"
+if [ "$go_daemon_candidate" = "1" ] && [ "$profile" = "debug" ]; then
+  echo "bundle: the Go daemon candidate requires a release or nightly bundle" >&2
+  exit 2
+fi
 # Shared build cache (see scripts/cache-dir.ts): worktrees share the codesign
 # identity, downloaded SDKs, and compiled helpers instead of resolving them
 # per checkout.
@@ -76,7 +81,12 @@ if [ "${GODDARD_SKIP_CARGO_BUILD:-0}" != "1" ]; then
   if command -v mbx >/dev/null 2>&1; then
     cargo_runner=mbx
   fi
-  if [ "$profile" != "debug" ]; then
+  if [ "$go_daemon_candidate" = "1" ]; then
+    "$cargo_runner" build --profile "$profile" --package waku --bin goddard --bin goddard_js_repl --package waku-agent --bin goddard-agent
+    if [ -z "${WAKU_RUNTIME_HOST_BIN:-}" ]; then
+      "$cargo_runner" build --profile "$profile" --package waku-runtime-host --bin waku-runtime-host
+    fi
+  elif [ "$profile" != "debug" ]; then
     "$cargo_runner" build --profile "$profile" --package waku --bin goddard --bin goddard_js_repl --package waku-daemon --bin goddard-daemon --package waku-agent --bin goddard-agent
   else
     "$cargo_runner" build --package waku --bin goddard --bin goddard_js_repl --package waku-daemon --features dev-binary --bin goddard-debug-daemon --package waku-agent --bin goddard-agent
@@ -89,6 +99,9 @@ bundle_default="$cargo_target_dir/$profile/$app_name.app"
 if [ "$profile" = "debug" ]; then
   bundle_default="${GODDARD_DATA_DIR:-temp}/debug/$app_name.app"
 fi
+if [ "$go_daemon_candidate" = "1" ]; then
+  bundle_default="$cargo_target_dir/$profile/Goddard Go Candidate.app"
+fi
 bundle="${GODDARD_BUNDLE_DIR:-$bundle_default}"
 contents="$bundle/Contents"
 helper_bundle="$contents/Helpers/$helper_name.app"
@@ -97,6 +110,7 @@ agent_executable="$contents/Resources/goddard-agent"
 daemon_name="goddard-daemon"
 if [ "$profile" = "debug" ]; then daemon_name="goddard-debug-daemon"; fi
 daemon_executable="$contents/MacOS/$daemon_name"
+runtime_host_executable="$contents/MacOS/waku-runtime-host"
 shuru_executable="$contents/Resources/shuru"
 swift_module_cache="$cargo_target_dir/$profile/swift-module-cache"
 helper_source="resources/computer-use/WakuComputerUse.swift"
@@ -242,7 +256,17 @@ mkdir -p "$contents/Resources/licenses"
 cp src/app/boss_moods/agent-LICENSE src/app/boss_moods/avvvatars-LICENSE \
   "$contents/Resources/licenses/"
 sparkle_framework="$contents/Frameworks/Sparkle.framework"
-cp "$cargo_target_dir/$profile/$daemon_name" "$daemon_executable"
+if [ "$go_daemon_candidate" = "1" ]; then
+  bundle_daemon_directory="$(cd "$contents/MacOS" && pwd)"
+  (
+    cd daemon-go
+    CGO_ENABLED=1 GOOS=darwin GOARCH="$(go env GOHOSTARCH)" \
+      go build -trimpath -o "$bundle_daemon_directory/$daemon_name" ./cmd/goddard-daemon
+  )
+  install -m 0755 "${WAKU_RUNTIME_HOST_BIN:-$cargo_target_dir/$profile/waku-runtime-host}" "$runtime_host_executable"
+else
+  cp "$cargo_target_dir/$profile/$daemon_name" "$daemon_executable"
+fi
 chmod 755 "$daemon_executable"
 # Refresh the CLI alongside a daemon-only rebuild as well.
 cp "$cargo_target_dir/$profile/goddard-agent" "$agent_executable"
@@ -264,6 +288,9 @@ if [ "$codesign_identity" = "-" ]; then
   codesign --force --identifier "$bundle_identifier.js-repl" --sign - "$repl_executable"
   codesign --force --identifier "$bundle_identifier.agent" --sign - "$agent_executable"
   codesign --force --identifier "$bundle_identifier.daemon" --sign - "$daemon_executable"
+  if [ "$go_daemon_candidate" = "1" ]; then
+    codesign --force --identifier "$bundle_identifier.runtime-host" --sign - "$runtime_host_executable"
+  fi
   if [ "$profile" = "debug" ]; then
     # An ordinary ad-hoc signature's designated requirement contains its
     # changing code hash, so macOS TCC treats every rebuild as a different app
@@ -280,6 +307,9 @@ elif [ "$profile" != "debug" ]; then
   codesign --force --options runtime --timestamp --sign "$codesign_identity" "$sparkle_framework"
   codesign --force --options runtime --timestamp --identifier "$bundle_identifier.js-repl" --sign "$codesign_identity" "$repl_executable"
   codesign --force --options runtime --timestamp --identifier "$bundle_identifier.daemon" --sign "$codesign_identity" "$daemon_executable"
+  if [ "$go_daemon_candidate" = "1" ]; then
+    codesign --force --options runtime --timestamp --identifier "$bundle_identifier.runtime-host" --sign "$codesign_identity" "$runtime_host_executable"
+  fi
   codesign --force --options runtime --timestamp --identifier "$bundle_identifier.agent" --sign "$codesign_identity" "$agent_executable"
   if [ -f "$shuru_executable" ]; then
     codesign --force --options runtime --timestamp --entitlements scripts/shuru.entitlements --identifier "$bundle_identifier.shuru" --sign "$codesign_identity" "$shuru_executable"
@@ -297,6 +327,9 @@ fi
 if [ "$profile" != "debug" ]; then
   codesign --verify --strict --verbose=2 "$repl_executable"
   codesign --verify --strict --verbose=2 "$daemon_executable"
+  if [ "$go_daemon_candidate" = "1" ]; then
+    codesign --verify --strict --verbose=2 "$runtime_host_executable"
+  fi
   codesign --verify --strict --verbose=2 "$agent_executable"
   if [ -f "$shuru_executable" ]; then
     codesign --verify --strict --verbose=2 "$shuru_executable"
