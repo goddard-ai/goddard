@@ -12715,6 +12715,8 @@ mod live_employee_approvals {
             );
             waku.set_right_panel_visible(true, cx);
             waku.right_panel_slide = None;
+            waku.right_panel_width = 600.0;
+            waku.right_panel_rendered_width = 600.0;
         });
 
         click(vcx, "boss-commits-tab");
