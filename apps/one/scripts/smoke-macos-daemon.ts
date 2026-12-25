@@ -10,6 +10,7 @@ import { saveTaskDraft } from '../src/composer-drafts'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
 import { createFollowUpStore } from '../src/follow-up-store'
 import { loadCommitReview, runCommitAction } from '../src/git-dialog-actions'
+import { discardGitFile, prepareDiscard } from '../src/git-discard'
 import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
 import { newTask, prepareNewTask } from '../src/new-task'
@@ -154,6 +155,26 @@ async function checkWorktreeCommit(client: WakuClient, repository: string) {
     !git(worktree, 'diff', '--name-only').includes('unstaged.txt') ||
     git(repository, 'rev-parse', 'HEAD') !== base
   ) throw new Error('One did not commit only the reviewed staged change on the intended worktree.')
+
+  const beforeDiscard = await loadCommitReview(context)
+  const originalDiscard = await prepareDiscard(client, worktree, beforeDiscard.reviewed, 'staged.txt')
+  const file = join(worktree, 'staged.txt')
+  await writeFile(file, 'new working copy change\n')
+  const afterEdit = await loadCommitReview(context)
+  const freshDiscard = await prepareDiscard(client, worktree, afterEdit.reviewed, 'staged.txt')
+  if (JSON.stringify(originalDiscard.scope) !== JSON.stringify(freshDiscard.scope))
+    throw new Error('The discard fixture did not preserve the reviewed file counts.')
+  await rejects(
+    discardGitFile(client, worktree, 'main', originalDiscard, context.current),
+    /file or checkout changed/,
+  )
+  if (await readFile(file, 'utf8') !== 'new working copy change\n')
+    throw new Error('Rejecting stale discard changed the worktree.')
+  await discardGitFile(client, worktree, 'main', freshDiscard, context.current)
+  if (
+    await readFile(file, 'utf8') !== 'reviewed change\n' ||
+    await readFile(join(worktree, 'unstaged.txt'), 'utf8') !== 'unreviewed change\n'
+  ) throw new Error('Discard did not restore only the reviewed file.')
 }
 
 async function checkRewind(client: WakuClient, task: AgentSession, cwd: string) {
