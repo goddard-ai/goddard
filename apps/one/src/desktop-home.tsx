@@ -90,7 +90,7 @@ import { appendPassageToDraft, type AnnotationPassage } from './transcript-annot
 import { GitPanel } from './git-panel'
 import { GitFilePreview } from './git-file-preview'
 import gitPanelStyles from './git-panel.style'
-import { PastedTextPanel } from './pasted-text-attachment'
+import { PastedTextPanel, type PastedTextTab } from './pasted-text-attachment'
 import type { GitFileTarget } from './git-file-content'
 import { NewTaskOptions } from './new-task-options'
 import { addProject } from './projects'
@@ -219,13 +219,9 @@ function DesktopWorkspace() {
   const transcriptBody = useRef<HTMLDivElement>(null)
   const [annotationError, setAnnotationError] = useState<{ taskId: string; message: string } | null>(null)
   const [gitPanelOpen, setGitPanelOpen] = useState(false)
-  const [pastedTextPanel, setPastedTextPanel] = useState<{
-    id: string
-    client: WakuClient
-    attachment: MessageAttachment
-    current: () => boolean
-    restoreFocus: () => void
-  } | null>(null)
+  const [pastedTextPanel, setPastedTextPanel] = useState<{ tabs: PastedTextTab[]; active: string }>({
+    tabs: [], active: '',
+  })
   const [fileFinderOpen, setFileFinderOpen] = useState(false)
   const [remoteFinderOpen, setRemoteFinderOpen] = useState(false)
   const [remoteFileRequest, setRemoteFileRequest] = useState<RemoteFileRequest | null>(null)
@@ -2556,11 +2552,23 @@ function DesktopWorkspace() {
     const version = navigationVersion.current
     setGitPanelOpen(false)
     setProjectFile(null)
-    setPastedTextPanel({
+    const tab = {
       id: crypto.randomUUID(), client, attachment, restoreFocus,
       current: () => client.connected && navigationVersion.current === version && current(),
+    }
+    setPastedTextPanel((previous) => {
+      const tabs = previous.tabs.filter((item) => item.current())
+      const match = tabs.find((item) => item.client === client && item.attachment.path === attachment.path &&
+        item.attachment.blob_reference === attachment.blob_reference)
+      if (match) return {
+        tabs: tabs.map((item) => item === match ? { ...item, restoreFocus } : item),
+        active: match.id,
+      }
+      return { tabs: [...tabs, tab], active: tab.id }
     })
   }
+  const pastedTextTabs = pastedTextPanel.tabs.filter((tab) => tab.current())
+  const activePastedText = pastedTextTabs.find((tab) => tab.id === pastedTextPanel.active) ?? pastedTextTabs[0]
 
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
@@ -4986,14 +4994,19 @@ function DesktopWorkspace() {
         )}
         </div>
       </TaskOrCommit>
-      {!inboxOpen && !gitPanelOpen && !projectFile && !selectedTerminalId && pastedTextPanel?.current() && (
+      {!inboxOpen && !gitPanelOpen && !projectFile && !selectedTerminalId && activePastedText && (
         <PastedTextPanel
-          key={pastedTextPanel.id}
-          client={pastedTextPanel.client}
-          attachment={pastedTextPanel.attachment}
-          close={() => {
-            setPastedTextPanel(null)
-            pastedTextPanel.restoreFocus()
+          tabs={pastedTextTabs}
+          active={activePastedText.id}
+          select={(id) => setPastedTextPanel((previous) => ({ ...previous, active: id }))}
+          close={(id) => {
+            const index = pastedTextTabs.findIndex((tab) => tab.id === id)
+            const remaining = pastedTextTabs.filter((tab) => tab.id !== id)
+            const active = id === activePastedText.id
+              ? (remaining[index] ?? remaining.at(-1))?.id ?? ''
+              : activePastedText.id
+            setPastedTextPanel({ tabs: remaining, active })
+            if (!remaining.length) pastedTextTabs[index]?.restoreFocus()
           }}
         />
       )}

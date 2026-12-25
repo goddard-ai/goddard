@@ -1,5 +1,5 @@
 import type { MessageAttachment, WakuClient } from '@waku/client'
-import { TextArea, Tooltip } from 'one/ui'
+import { Tabs, TextArea, Tooltip } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import { AttachmentPreview } from './attachment-preview'
 import { readPastedText } from './attachments'
@@ -11,16 +11,18 @@ export type OpenPastedTextPanel = (
   client: WakuClient, attachment: MessageAttachment, current: () => boolean, restoreFocus: () => void,
 ) => void
 
-export function PastedTextPanel({ client, attachment, close }: {
+export type PastedTextTab = {
+  id: string
   client: WakuClient
   attachment: MessageAttachment
-  close: () => void
-}) {
+  current: () => boolean
+  restoreFocus: () => void
+}
+
+function PastedTextDocument({ client, attachment }: PastedTextTab) {
   const [text, setText] = useState<string>()
   const [failed, setFailed] = useState(false)
-  const closeButton = useRef<HTMLButtonElement>(null)
   useEffect(() => {
-    closeButton.current?.focus()
     let current = true
     void readPastedText(client, attachment).then(
       (value) => { if (current) setText(value) },
@@ -28,29 +30,52 @@ export function PastedTextPanel({ client, attachment, close }: {
     )
     return () => { current = false }
   }, [client, attachment])
+  return text !== undefined
+    ? <TextArea aria-label="Pasted text content" value={text} readOnly className={styles.panelText} />
+    : <div role="status">{failed ? 'Could not load pasted text.' : 'Loading pasted text…'}</div>
+}
+
+export function PastedTextPanel({ tabs, active, select, close }: {
+  tabs: PastedTextTab[]
+  active: string
+  select: (id: string) => void
+  close: (id: string) => void
+}) {
+  const activeTab = useRef<HTMLElement | null>(null)
+  useEffect(() => { activeTab.current?.focus() }, [active])
   return (
     <aside
       aria-label="Pasted text"
-      className={`${panelStyles.panel} ${styles.panel}`}
+      className={panelStyles.panel + ' ' + styles.panel}
       onKeyDown={(event) => {
         if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
         event.preventDefault()
         event.stopPropagation()
-        close()
+        close(active)
       }}
     >
-      <div className={styles.panelHeader}>
-        <span>Pasted text</span>
-        <button ref={closeButton} type="button" className="retry-button" onClick={close}
-          aria-label="Close pasted text">
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
-            <path d="M4 4l8 8M12 4l-8 8" />
-          </svg>
-        </button>
-      </div>
-      {text !== undefined
-        ? <TextArea aria-label="Pasted text content" value={text} readOnly className={styles.panelText} />
-        : <div role="status">{failed ? 'Could not load pasted text.' : 'Loading pasted text…'}</div>}
+      <Tabs.Root className={styles.tabs} value={active} onValueChange={select}>
+        <Tabs.List aria-label="Pasted text tabs" className={styles.tabList}>
+          {tabs.map((tab, index) => (
+            <Tabs.Tab
+              key={tab.id}
+              value={tab.id}
+              ref={tab.id === active ? activeTab : undefined}
+              className={styles.tab}
+              aria-label={'Pasted text ' + (index + 1)}
+              closeLabel={'Close pasted text ' + (index + 1)}
+              onClose={() => close(tab.id)}
+            >
+              Pasted text
+            </Tabs.Tab>
+          ))}
+        </Tabs.List>
+        {tabs.map((tab) => (
+          <Tabs.Panel key={tab.id} value={tab.id} keepMounted className={styles.tabPanel}>
+            <PastedTextDocument {...tab} />
+          </Tabs.Panel>
+        ))}
+      </Tabs.Root>
     </aside>
   )
 }

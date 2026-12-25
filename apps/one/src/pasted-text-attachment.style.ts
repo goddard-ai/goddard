@@ -2,7 +2,15 @@ import { css } from '../styled-system/css/index.mjs'
 
 export default {
   panel: css({ display: 'flex', flexDirection: 'column', gap: '8px', minHeight: 0 }),
-  panelHeader: css({ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }),
+  tabs: css({ flex: 1, display: 'flex', flexDirection: 'column', gap: '8px', minHeight: 0 }),
+  tabList: css({ display: 'flex', gap: '4px', overflowX: 'auto', flexShrink: 0 }),
+  tab: css({
+    padding: '4px 6px', background: 'transparent', border: 0, borderRadius: '5px',
+    color: 'var(--text-secondary)', whiteSpace: 'nowrap',
+    '&[aria-selected="true"]': { background: 'var(--selected)', color: 'var(--text)' },
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
+  tabPanel: css({ flex: 1, minHeight: 0, '&:not([hidden])': { display: 'flex', flexDirection: 'column' } }),
   panelText: css({
     flex: 1, minHeight: 0, padding: '8px',
     background: 'var(--inset)', color: 'var(--text)', border: '1px solid var(--hairline)',
