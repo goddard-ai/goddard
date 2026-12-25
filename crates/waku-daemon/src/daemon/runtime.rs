@@ -856,6 +856,15 @@ impl WakuBackend {
         session_id: Uuid,
         events: &EventSink,
     ) -> anyhow::Result<(Uuid, DriverHandle)> {
+        self.ensure_queued_runtime(session_id, events, None)
+    }
+
+    pub(super) fn ensure_queued_runtime(
+        &self,
+        session_id: Uuid,
+        events: &EventSink,
+        queued_id: Option<Uuid>,
+    ) -> anyhow::Result<(Uuid, DriverHandle)> {
         self.memory_guard.check_admission(session_id)?;
         let lifecycle = self.runtime_lifecycles.session(session_id);
         let _owner = lifecycle.lock();
@@ -870,6 +879,42 @@ impl WakuBackend {
             entry.last_active = std::time::Instant::now();
             return Ok((entry.runtime_id, entry.driver.clone()));
         }
+        // Before the daemon binds, a coordinator cannot get its scoped
+        // agent surface yet. Keep those prompts parked for the next drain.
+        let can_dispatch = queued_id.is_some() && self.daemon_address.lock().is_some();
+        match self.launch_agent_runtime(session_id, events) {
+            Ok(runtime) => Ok(runtime),
+            Err(error) => {
+                // Under the launch lock, remove only this undispatched prompt.
+                // A restart can restore the durable queue before the agent queue.
+                if can_dispatch
+                    && let Some(id) = queued_id
+                    && self.boss.is_chat_coordinator(session_id)
+                    && self.boss.chat_prompt_status(id).is_some()
+                    && super::prompt_delivery::unmirror_agent_queued_prompt(
+                        &self.task_state,
+                        &self.task_store,
+                        session_id,
+                        id,
+                    )?
+                {
+                    self.agent.remove_queued(session_id, id);
+                    self.boss.record_chat_launch_failure(
+                        session_id,
+                        id,
+                        crate::model::unix_time(),
+                    )?;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn launch_agent_runtime(
+        &self,
+        session_id: Uuid,
+        events: &EventSink,
+    ) -> anyhow::Result<(Uuid, DriverHandle)> {
         let (provider, options) = {
             let mut state = self.task_state.lock();
             let index = state

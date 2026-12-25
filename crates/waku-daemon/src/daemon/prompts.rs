@@ -462,7 +462,7 @@ impl WakuBackend {
             self.wake_summon_queue();
             return Ok(());
         }
-        let (runtime_id, driver) = self.ensure_agent_runtime(target, events)?;
+        let (runtime_id, driver) = self.ensure_queued_runtime(target, events, Some(queued_id))?;
         let sink = events.for_session(target, runtime_id);
         self.drain_agent_queue(target, &driver, &sink)
     }

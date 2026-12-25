@@ -508,6 +508,13 @@ impl CodexDriver {
             ]);
         }
         if investigation {
+            let home = std::env::var_os("CODEX_HOME")
+                .filter(|path| !path.is_empty())
+                .map(std::path::PathBuf::from)
+                .or_else(|| dirs::home_dir().map(|home| home.join(".codex")));
+            if let Some(home) = home {
+                disable_investigation_servers(command.command_mut(), &home.join("config.toml"))?;
+            }
             for feature in INVESTIGATION_DISABLED_FEATURES {
                 command.arg("-c").arg(format!("features.{feature}=false"));
             }
@@ -1294,11 +1301,12 @@ impl CodexDriver {
                             match serde_json::from_str::<Value>(&line) {
                                 Ok(value) => {
                                     if investigation && value["id"] == 2 && value.get("method").is_none() {
-                                        let safe = investigation_config_is_read_only(&value["result"]["config"]);
+                                        let check_config = verify_investigation_config(&value["result"]["config"]);
+                                        let safe = check_config.is_ok();
                                         let _ = config_checked.try_send(safe);
-                                        if !safe {
+                                        if let Err(error) = check_config {
                                             if let Some((tx, ..)) = check.take() {
-                                                let _ = tx.send(Err(anyhow!("Codex could not confirm that MCP servers, plugins, hooks and delegated tools are disabled. The investigation prompt was not sent")));
+                                                let _ = tx.send(Err(error));
                                             }
                                             let _ = reader_process_shutdown.try_send(());
                                             break;
@@ -1552,14 +1560,55 @@ const INVESTIGATION_DISABLED_FEATURES: &[&str] = &[
     "network_proxy",
 ];
 
-fn investigation_config_is_read_only(config: &Value) -> bool {
-    INVESTIGATION_DISABLED_FEATURES
-        .iter()
-        .all(|feature| config["features"][*feature] == false)
-        && config["web_search"] == "disabled"
-        && config["mcp_servers"]
+// Codex merges table overrides, so an empty mcp_servers table does not
+// clear inherited servers. Still verify the effective config before thread/start.
+fn disable_investigation_servers(
+    command: &mut std::process::Command,
+    path: &Path,
+) -> anyhow::Result<()> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let config = raw
+        .parse::<toml::Table>()
+        .map_err(|_| anyhow!("Could not parse Codex configuration for investigation"))?;
+    if let Some(servers) = config.get("mcp_servers").and_then(toml::Value::as_table) {
+        for name in servers.keys() {
+            anyhow::ensure!(
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
+                "Cannot safely override a Codex MCP server name for investigation"
+            );
+            command
+                .arg("-c")
+                .arg(format!("mcp_servers.{name}.enabled=false"));
+        }
+    }
+    Ok(())
+}
+
+fn verify_investigation_config(config: &Value) -> anyhow::Result<()> {
+    for feature in INVESTIGATION_DISABLED_FEATURES {
+        anyhow::ensure!(
+            config["features"][*feature] == false,
+            "Codex did not confirm that {feature} is disabled. The investigation prompt was not sent"
+        );
+    }
+    anyhow::ensure!(
+        config["web_search"] == "disabled",
+        "Codex did not confirm that web search is disabled. The investigation prompt was not sent"
+    );
+    anyhow::ensure!(
+        config["mcp_servers"]
             .as_object()
-            .is_some_and(|servers| servers.values().all(|server| server["enabled"] == false))
+            .is_some_and(|servers| servers.values().all(|server| server["enabled"] == false)),
+        "Codex did not confirm that all MCP servers are disabled. The investigation prompt was not sent"
+    );
+    Ok(())
 }
 
 fn verify_investigation_thread(result: &Value, cwd: &Path) -> anyhow::Result<()> {
@@ -3826,6 +3875,19 @@ fn is_visible_stderr_notice(line: &str) -> bool {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn investigation_disables_inherited_servers_without_forwarding_their_configuration() {
+        let file = std::env::temp_dir().join(format!("codex-{}.toml", uuid::Uuid::new_v4()));
+        fs::write(&file, "[mcp_servers.my-tool]\ncommand = 'private'\n").unwrap();
+        let mut command = Command::new("codex");
+        disable_investigation_servers(&mut command, &file).unwrap();
+        fs::remove_file(file).unwrap();
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["-c", "mcp_servers.my-tool.enabled=false"]
+        );
+    }
 
     #[test]
     fn employee_admission_requires_effective_auto_and_independent_read_only_limits() {

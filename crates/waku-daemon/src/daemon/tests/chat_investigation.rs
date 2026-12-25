@@ -146,7 +146,7 @@ fn boss_chat_investigation_requires_provider_confirmation_before_dispatch() {
                 let target = state.session_mut(coordinator).unwrap();
                 backend.task_store.hydrate(target).unwrap();
                 assert!(
-                    target
+                    !target
                         .queued_messages
                         .iter()
                         .any(|message| message.id == prompt.id)
@@ -158,6 +158,19 @@ fn boss_chat_investigation_requires_provider_confirmation_before_dispatch() {
                         .any(|message| message.id == prompt.id)
                 );
             }
+        }
+        assert_eq!(backend.boss.can_manage_instruction_pins(coordinator), case == "normal");
+        assert!(!backend.boss.can_manage_instruction_pins(Uuid::new_v4()));
+        if expected_error.is_some() {
+            assert_eq!(
+                backend.boss.chat_prompt_status(prompt.id),
+                Some(waku_protocol::boss_chat::RequestStatus::Failed)
+            );
+            assert!(!backend.agent.has_queued(coordinator));
+            assert!(backend.boss.document().chat_events.iter().any(|event| {
+                event.parent_id == Some(prompt.id)
+                    && matches!(&event.content, waku_protocol::boss_chat::EventContent::Outcome { text } if text.contains("retry"))
+            }));
         }
         drop(backend.remove_runtime(coordinator, None, true));
         drop(backend);

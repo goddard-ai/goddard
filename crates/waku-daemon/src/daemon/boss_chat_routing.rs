@@ -601,6 +601,7 @@ impl WakuBackend {
         format!(
             "Boss Chat briefing (latest entries first, use boss context or project tools for more detail): {}\n\n",
             json!({
+                "sourceSession": state.session_id, "sourceMessage": prompt.id,
                 "requestId": request_id, "attachedProject": project, "activeRequests": active,
                 "previousPrompts": recent, "recentResults": results,
             }),
