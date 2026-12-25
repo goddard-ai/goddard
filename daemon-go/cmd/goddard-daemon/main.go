@@ -13,11 +13,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
+	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/startup"
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
 
@@ -99,9 +102,44 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return backend.ReadBossCatalog(ctx, state.DB)
 	}
 	source := &backend.LiveCatalogSource{Sessions: state.Live, DefaultCWD: cwd, Boss: bossCatalog}
-	reads, _ := backend.SessionReads(state.DB, state.Live, bossCatalog)
+	reads, windows := backend.SessionReads(state.DB, state.Live, bossCatalog)
 	catalog := &backend.CatalogBackend{Snapshot: source.Snapshot, Fallback: reads}
-	dispatch := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: catalog}
+	runtimeCtx, stopRuntime := context.WithCancel(ctx)
+	defer stopRuntime()
+	runtime := &backend.StableRuntimeBackend{
+		Hub: hub, Sessions: state.Live, RecoveryWindow: windows.ReadWindow, Fallback: catalog,
+	}
+	if root, binary := os.Getenv("WAKU_STABLE_RUNTIME_ROOT"), os.Getenv("WAKU_RUNTIME_HOST_BIN"); root != "" || binary != "" {
+		if root == "" {
+			root = filepath.Join(state.Owner.Root(), "runtime", "goddard")
+		}
+		if binary == "" {
+			executable, err := os.Executable()
+			if err != nil {
+				return err
+			}
+			binary = filepath.Join(filepath.Dir(executable), "waku-runtime-host")
+		}
+		host, err := runtimeipc.EnsureHost(runtimeCtx, root, "goddard", binary)
+		if err != nil {
+			return fmt.Errorf("runtime host startup: %w", err)
+		}
+		hello := runtimeipc.CurrentHello()
+		manager := storage.NewStableRuntimeManager(state.Live, &runtimeipc.ControllerRegistry{})
+		if _, err := manager.ClaimDaemonRouteEpoch(runtimeCtx, host.Root, host.Controller, hello); err != nil {
+			return fmt.Errorf("runtime route claim: %w", err)
+		}
+		runtime.Start = &backend.StableStartConfig{
+			Manager: manager, Root: host.Root, Credential: host.Controller, Hello: hello,
+			Context: runtimeCtx, IngressBackend: runtime,
+			OnExit: func(_, _ string, exit backend.RuntimePumpExit) {
+				if exit.Err != nil && runtimeCtx.Err() == nil {
+					fmt.Fprintf(stderr, "runtime event pump: %v\n", exit.Err)
+				}
+			},
+		}
+	}
+	dispatch := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: runtime}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatch, Runtime: transport.NewRuntimeQueues(dispatch)}
 	handler := &transport.Server{
 		ProtocolVersion: transport.CurrentProtocolVersion, PrimaryToken: token,
