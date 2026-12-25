@@ -133,12 +133,28 @@ async function checkWorktreeCommit(client: WakuClient, repository: string) {
     key: (index: number) => [...entries.keys()][index] ?? null,
     get length() { return entries.size },
   }
+  const stagedFile = join(worktree, 'staged.txt')
+  await writeFile(stagedFile, 'different staged bytes\n')
+  git(worktree, 'add', '--', 'staged.txt')
+  await writeFile(stagedFile, 'working copy change\n')
+  const changedIndex = await loadCommitReview(context)
+  if (!reviewed.staged_revision || !changedIndex.reviewed.staged_revision ||
+    reviewed.staged_revision === changedIndex.reviewed.staged_revision ||
+    JSON.stringify(reviewed.staged) !== JSON.stringify(changedIndex.reviewed.staged))
+    throw new Error('The staged revision did not distinguish a same-count index edit.')
+  await rejects(
+    runCommitAction(context, reviewed, 'commit', 'Stale staged bytes', false, storage),
+    /The checkout changed after review/,
+  )
+  await writeFile(stagedFile, 'reviewed change\n')
+  git(worktree, 'add', '--', 'staged.txt')
+  await writeFile(stagedFile, 'working copy change\n')
   // Move HEAD without changing the staged and unstaged file lists.
   git(worktree, 'commit', '--allow-empty', '--only', '-m', 'Concurrent empty commit')
   const movedHead = git(worktree, 'rev-parse', 'HEAD')
   await rejects(
     runCommitAction(context, reviewed, 'commit', 'Stale fixture review', false, storage),
-    /The branch, commit, or file list changed/,
+    /The checkout changed after review/,
   )
   if (
     git(worktree, 'rev-parse', 'HEAD') !== movedHead ||

@@ -35,3 +35,11 @@ test('commit requires review again if HEAD moves, including the first commit', (
   expect(matchesCommitScope({ ...reviewed, head: undefined }, reviewed, false)).toBe(false)
   expect(matchesCommitScope(reviewed, reviewed, false)).toBe(true)
 })
+
+test('a different staged revision requires review even with identical diff counts', () => {
+  const file = { path: 'a', status: 'M', additions: 1, deletions: 1, untracked: false }
+  const reviewed = { branch: 'dev', staged: [file], unstaged: [], staged_revision: 'index-one' }
+  expect(matchesCommitScope(reviewed, { ...reviewed, staged_revision: 'index-two' }, false)).toBe(false)
+  expect(matchesCommitScope(reviewed, { ...reviewed, staged_revision: undefined }, false)).toBe(false)
+  expect(matchesCommitScope(reviewed, reviewed, false)).toBe(true)
+})

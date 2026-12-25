@@ -1058,7 +1058,7 @@ pub fn git_capture(cwd: &Path, args: &[&str]) -> anyhow::Result<CapturedOutput> 
     )
 }
 
-fn git_capture_exact(cwd: &Path, args: &[&str]) -> anyhow::Result<CapturedOutput> {
+pub(crate) fn git_capture_exact(cwd: &Path, args: &[&str]) -> anyhow::Result<CapturedOutput> {
     capture_git(
         cwd,
         args,

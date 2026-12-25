@@ -117,7 +117,7 @@ export async function runCommitAction(
   const head = action === 'generate' ? undefined : await readCommitHead(client, cwd)
   const next = await panel(context)
   if (!current() || !matchesCommitScope(reviewed, next, include))
-    throw new Error('The branch, commit, or file list changed. Reopen the dialog to review them.')
+    throw new Error('The checkout changed after review. Reopen the dialog before committing.')
   if (action === 'generate') {
     const subject = await generateSubject(client, cwd, task, include, current)
     return { subject }

@@ -4,6 +4,7 @@
 //! panel's render path only ever sees the returned snapshots.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -19,8 +20,8 @@ use waku_protocol::workspace::CommitSearchScope;
 
 use crate::git_branch::remote_url;
 use crate::git_commit::{
-    CapturedOutput, command_error, ensure_repository, git_capture, git_optional_stdout, git_stdout,
-    git_success, push_target, remote_for_branch, upstream,
+    CapturedOutput, command_error, ensure_repository, git_capture, git_capture_exact,
+    git_optional_stdout, git_stdout, git_success, push_target, remote_for_branch, upstream,
 };
 
 /// The panel's one-shot state read. `Ok(None)` outside a work tree. `base`
@@ -127,6 +128,7 @@ pub fn inspect(cwd: &Path, base: Option<&str>) -> anyhow::Result<Option<GitPanel
     Ok(Some(GitPanelSnapshot {
         branch,
         head: git_optional_stdout(cwd, &["rev-parse", "--verify", "HEAD"])?,
+        staged_revision: Some(staged_revision(cwd)?),
         origin_url: remote_url(cwd, "origin")?,
         upstream: upstream_status,
         can_push,
@@ -135,6 +137,24 @@ pub fn inspect(cwd: &Path, base: Option<&str>) -> anyhow::Result<Option<GitPanel
         staged,
         unstaged,
     }))
+}
+
+fn staged_revision(cwd: &Path) -> anyhow::Result<String> {
+    // Raw cached diff records include modes, full object IDs, and paths.
+    // Hash the complete byte stream without reading file contents or changing the index.
+    let output = git_capture_exact(
+        cwd,
+        &["diff", "--cached", "--raw", "--no-abbrev", "-z", "--"],
+    )?;
+    if !output.status.success() {
+        bail!(
+            "could not inspect staged changes: {}",
+            command_error(&output)
+        );
+    }
+    let mut revision = DefaultHasher::new();
+    output.stdout.hash(&mut revision);
+    Ok(format!("{:016x}", revision.finish()))
 }
 
 /// `git add` the whole file. A tracked path beneath an ignored directory goes

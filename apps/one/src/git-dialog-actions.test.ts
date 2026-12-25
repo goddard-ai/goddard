@@ -123,7 +123,7 @@ test('blank confirm generates a reviewable subject without committing or pushing
 test('a moved HEAD stops a reviewed commit before a request is sent', async () => {
   const f = fixture()
   f.state.next = { ...f.state.next, head: 'new-head' }
-  await expect(f.run('commit')).rejects.toThrow('branch, commit, or file list changed')
+  await expect(f.run('commit')).rejects.toThrow('checkout changed after review')
   expect(f.calls.some((operation) => operation.type === 'commit')).toBe(false)
   expect(f.values.size).toBe(0)
 })

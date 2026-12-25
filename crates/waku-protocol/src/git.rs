@@ -168,6 +168,10 @@ pub struct GitPanelSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub head: Option<String>,
+    /// Opaque revision of the staged changes, including object identities and modes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub staged_revision: Option<String>,
     /// The fetch URL of the `origin` remote, if one is configured.
     pub origin_url: Option<String>,
     /// `None` for a detached HEAD or a branch with no upstream configured.

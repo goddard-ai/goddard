@@ -17,6 +17,10 @@ branch: string,
  */
 head?: string,
 /**
+ * Opaque revision of the staged changes, including object identities and modes.
+ */
+staged_revision?: string,
+/**
  * The fetch URL of the `origin` remote, if one is configured.
  */
 origin_url: string | null,
