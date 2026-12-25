@@ -30,3 +30,29 @@ export function writeDesktopTaskSelection(storage: StorageAccess, scope: string,
   const stored = taskId ?? ''
   if (storage.getItem(key(scope)) !== stored) storage.setItem(key(scope), stored)
 }
+
+export type RemoteDesktopSelection = { hostId: string; scope: string; taskId: string }
+
+export function readRemoteDesktopSelection(storage: StorageAccess, scope: string): RemoteDesktopSelection | null {
+  const raw = storage.getItem(key(scope))
+  if (!raw?.startsWith('{')) return null
+  try {
+    const saved: Partial<RemoteDesktopSelection> = JSON.parse(raw)
+    return typeof saved.hostId === 'string' && saved.hostId &&
+      typeof saved.scope === 'string' && /^remote-terminal-v1:[a-f0-9]{64}$/.test(saved.scope) &&
+      typeof saved.taskId === 'string' && saved.taskId
+      ? { hostId: saved.hostId, scope: saved.scope, taskId: saved.taskId }
+      : null
+  } catch {
+    return null
+  }
+}
+
+export function writeRemoteDesktopSelection(
+  storage: StorageAccess,
+  scope: string,
+  selection: RemoteDesktopSelection,
+) {
+  const value = JSON.stringify(selection)
+  if (storage.getItem(key(scope)) !== value) storage.setItem(key(scope), value)
+}

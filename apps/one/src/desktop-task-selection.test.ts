@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test'
 import {
   readDesktopTaskSelection,
+  readRemoteDesktopSelection,
+  writeRemoteDesktopSelection,
   restorableDesktopTask,
   writeDesktopTaskSelection,
 } from './desktop-task-selection'
@@ -35,4 +37,16 @@ test('missing, archived, private and unstarted tasks are ineligible for restorat
   expect(readDesktopTaskSelection(storageFixture(), 'preview', [task], () => ({
     app_state_version: 99, selected_session: task.id,
   }))).toBeNull()
+})
+
+test('remote task selections persist only in their desktop scope and cannot become local task IDs', () => {
+  const storage = storageFixture()
+  const remote = { hostId: 'remote', scope: 'remote-terminal-v1:' + 'a'.repeat(64), taskId: task.id }
+  writeRemoteDesktopSelection(storage, 'preview-a', remote)
+  expect(readRemoteDesktopSelection(storage, 'preview-a')).toEqual(remote)
+  expect(readRemoteDesktopSelection(storage, 'preview-b')).toBeNull()
+  expect(readDesktopTaskSelection(storage, 'preview-a', [task])).toBeNull()
+  writeDesktopTaskSelection(storage, 'preview-a', task.id)
+  expect(readRemoteDesktopSelection(storage, 'preview-a')).toBeNull()
+  expect(readDesktopTaskSelection(storage, 'preview-a', [task])).toBe(task.id)
 })

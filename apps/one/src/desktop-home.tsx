@@ -1,4 +1,7 @@
-import { readDesktopTaskSelection, restorableDesktopTask, writeDesktopTaskSelection } from './desktop-task-selection'
+import {
+  readDesktopTaskSelection, restorableDesktopTask, writeDesktopTaskSelection,
+  readRemoteDesktopSelection, writeRemoteDesktopSelection, type RemoteDesktopSelection,
+} from './desktop-task-selection'
 import { taskNotificationTarget } from './task-notification-target'
 import { transcriptFilePath, transcriptStandaloneFile, transcriptWorkspaceFile } from './file-finder-links'
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
@@ -1236,11 +1239,17 @@ function DesktopWorkspace() {
 
   const selectionScope = daemonConfig.kind === 'unconfigured' ? desktopPreferencesOwner : primaryTreeScope
   const [desktopSelectionReady, setDesktopSelectionReady] = useState(false)
+  const [remoteSelectionToRestore, setRemoteSelectionToRestore] = useState<RemoteDesktopSelection | null>(null)
   useEffect(() => {
     if (desktopSelectionReady || !selectionScope || !connectedClient || !taskState) return
     setDesktopSelectionReady(true)
     if (navigationVersion.current || selectedTaskId || remoteSelected) return
     try {
+      const remote = readRemoteDesktopSelection(localStorage, selectionScope)
+      if (remote) {
+        setRemoteSelectionToRestore(remote)
+        return
+      }
       const task = readDesktopTaskSelection(
         localStorage, selectionScope, taskState.sessions,
         daemonConfig.kind === 'unconfigured' ? readMacDesktopState : undefined,
@@ -1252,7 +1261,71 @@ function DesktopWorkspace() {
   }, [desktopSelectionReady, selectionScope, connectedClient, taskState, selectedTaskId, remoteSelected])
 
   useEffect(() => {
-    if (!desktopSelectionReady || !selectionScope || !connectedClient || !taskState || remoteSelected ||
+    if (!remoteSelectionToRestore || !remoteWorkspace) return
+    const { hostId, scope, taskId } = remoteSelectionToRestore
+    const { remotes, catalogs } = remoteWorkspace
+    const identity = remotes.identityFor(hostId)
+    if (!identity || navigationVersion.current || remoteSelected) {
+      setRemoteSelectionToRestore(null)
+      return
+    }
+    let active = true
+    let checking = false
+    const restorable = () => active && !navigationVersion.current &&
+      !catalogs.selection.state.hostId && remotes.identityFor(hostId) === identity
+    const restore = async () => {
+      if (!restorable()) {
+        if (active) setRemoteSelectionToRestore(null)
+        return
+      }
+      const host = remotes.state.hosts[hostId]
+      if (checking || host?.phase !== 'connected') return
+      checking = true
+      try {
+        const currentScope = await remotes.terminalScopeFor(hostId, identity)
+        if (!restorable() || currentScope !== scope) return
+        const catalog = catalogs.hosts[hostId]?.catalog
+        if (catalog && 'type' in catalog && restorableDesktopTask(catalog.sessions, taskId)) {
+          const task = catalog.sessions.find((item) => item.id === taskId)!
+          await catalogs.selection.select({ hostId, identity, projectId: task.project_id, sessionId: task.id })
+        }
+      } catch {
+        if (restorable()) setWorkspaceError('Could not restore the last remote task.')
+      } finally {
+        if (active) setRemoteSelectionToRestore(null)
+      }
+    }
+    const unsubscribe = subscribe(remotes.state, () => void restore(), true)
+    void restore()
+    return () => {
+      active = false
+      unsubscribe()
+    }
+  }, [remoteSelectionToRestore, remoteWorkspace, remoteSelected, selectedTaskId])
+
+  useEffect(() => {
+    if (!selectionScope || !remoteWorkspace || !remoteSelected) return
+    const { remotes, catalogs } = remoteWorkspace
+    const { hostId, sessionId } = catalogs.selection.state
+    const identity = hostId && remotes.identityFor(hostId)
+    if (!hostId || !sessionId || !identity) return
+    const catalog = catalogs.hosts[hostId]?.catalog
+    if (!catalog || !('type' in catalog) || !restorableDesktopTask(catalog.sessions, sessionId)) return
+    let active = true
+    void remotes.terminalScopeFor(hostId, identity).then((scope) => {
+      const selection = catalogs.selection.state
+      if (active && scope && selection.hostId === hostId && selection.sessionId === sessionId &&
+          remotes.identityFor(hostId) === identity) {
+        writeRemoteDesktopSelection(localStorage, selectionScope, { hostId, scope, taskId: sessionId })
+      }
+    }).catch(() => {
+      if (active) setWorkspaceError('Could not save the selected remote task.')
+    })
+    return () => { active = false }
+  }, [selectionScope, remoteWorkspace, remoteSelected])
+
+  useEffect(() => {
+    if (!desktopSelectionReady || !selectionScope || !connectedClient || !taskState || remoteSelected || remoteSelectionToRestore ||
         (!selectedTaskId && !navigationVersion.current)) return
     try {
       writeDesktopTaskSelection(
@@ -1261,7 +1334,7 @@ function DesktopWorkspace() {
     } catch {
       setWorkspaceError('Could not save the selected task.')
     }
-  }, [desktopSelectionReady, selectionScope, connectedClient, taskState, selectedTaskId, remoteSelected])
+  }, [desktopSelectionReady, selectionScope, connectedClient, taskState, selectedTaskId, remoteSelected, remoteSelectionToRestore])
 
   const projects = taskState?.projects ?? []
   const projectsRef = useRef(projects)
