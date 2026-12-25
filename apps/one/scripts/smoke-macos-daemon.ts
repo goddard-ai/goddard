@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadComposerDrafts, WakuClient, type AgentSession, type Project } from '@waku/client'
-import { importPastedText, largePastedText } from '../src/attachments'
+import { importPastedText, largePastedText, readPastedText } from '../src/attachments'
 import { saveTaskDraft } from '../src/composer-drafts'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
 import { createFollowUpStore } from '../src/follow-up-store'
@@ -360,11 +360,10 @@ try {
   const hydrated = await second.request({ type: 'hydrateSession', sessionId: task.id })
   const drafts = await loadComposerDrafts(second)
   const restoredAttachment = drafts.sessions?.[task.id]?.attachments?.[0]
-  const blob = await second.request({ type: 'readBlob', reference: attachment.blob_reference! })
   if (
-    restoredAttachment?.blob_reference !== attachment.blob_reference ||
+    !restoredAttachment || restoredAttachment.blob_reference !== attachment.blob_reference ||
     restoredAttachment?.pasted_text_preview !== '🧪'.repeat(200) + '…' ||
-    blob.type !== 'blobData' || Buffer.from(blob.bytes, 'base64').toString('utf8') !== pasted
+    await readPastedText(second, restoredAttachment) !== pasted
   ) throw new Error('The pasted text attachment did not survive restart intact.')
   if (
     restored.type !== 'taskState' ||

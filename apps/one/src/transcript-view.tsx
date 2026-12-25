@@ -23,6 +23,7 @@ import {
 import { createButton } from 'onyxia/pandacss'
 import { capturePosition, positionIndex, type TranscriptPosition } from './transcript-position'
 import { AttachmentPreview } from './attachment-preview'
+import { PastedTextAttachment } from './pasted-text-attachment'
 import { ActivityDiff } from './activity-diff'
 import { landingProgress } from './landing-command'
 import { useSnapshot } from 'onyxia/valtio'
@@ -611,7 +612,9 @@ export function TranscriptView({
           {!!row.message.attachments?.length && (
             <div className={styles.attachments}>
               {row.message.attachments.map((attachment, index) => (
-                <span
+                attachment.pasted_text_preview != null ? (
+                  <PastedTextAttachment key={`${attachment.path}-${index}`} client={client} attachment={attachment} />
+                ) : <span
                   className={`${styles.attachment} ${attachment.is_image ? styles.imageAttachment : ''}`}
                   key={`${attachment.path}-${index}`}
                 >

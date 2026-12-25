@@ -21,6 +21,21 @@ export function largePastedText(text: string): Uint8Array | null {
   return bytes.length > pastedTextFileBytes ? bytes : null
 }
 
+export async function readPastedText(client: WakuClient, attachment: MessageAttachment) {
+  const reference = attachment.blob_reference
+  if (!reference) throw new Error('Pasted text is unavailable.')
+  const result = await client.request(
+    reference.startsWith('waku-blob:')
+      ? { type: 'readBlob', reference }
+      : { type: 'readAttachment', reference, path: attachment.path },
+  )
+  if (result.type !== 'blobData') throw new Error('Pasted text is unavailable.')
+  const binary = atob(result.bytes)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
+  return new TextDecoder().decode(bytes)
+}
+
 export async function importPastedText(
   client: WakuClient, text: string, bytes: Uint8Array, current: AttachmentImportCurrent,
 ): Promise<MessageAttachment> {
