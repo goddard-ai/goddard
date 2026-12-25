@@ -1,0 +1,1 @@
+- Boss Chat loads older messages as you scroll. Find searches prompts and replies even when the underlying task transcript is empty.

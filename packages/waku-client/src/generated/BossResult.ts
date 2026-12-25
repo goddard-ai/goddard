@@ -3,6 +3,7 @@ import type { AgentHistorySearchResult } from "./AgentHistorySearchResult";
 import type { AgentSession } from "./AgentSession";
 import type { AgentSessionTranscript } from "./AgentSessionTranscript";
 import type { AutomationsState } from "./AutomationsState";
+import type { BossChatCursor } from "./BossChatCursor";
 import type { BossChatRouting } from "./BossChatRouting";
 import type { BossDeliverable } from "./BossDeliverable";
 import type { BossFile } from "./BossFile";
@@ -23,7 +24,7 @@ import type { ResourceStatus } from "./ResourceStatus";
 import type { SummonAdmission } from "./SummonAdmission";
 import type { JsonValue } from "./serde_json/JsonValue";
 
-export type BossResult = { "type": "chatRouting", routing: BossChatRouting, } | { "type": "duoDelegated", requestId: string, bossSessionId: string, } | { "type": "resources", status: ResourceStatus, } | { "type": "counsel", state: CounselState, } | { "type": "instructionPins", pins: Array<InstructionPin>, } | { "type": "planRejected", error: PlanContractError, } | { "type": "planPreview", reviewed: PlanReview, content: string, } | { "type": "state", state: BossState, } | { "type": "taskHandoffs", rows: Array<BossTaskHandoff>, } | { "type": "roster", roster: string, } | { "type": "context", context: string, } | { "type": "projects", projects: Array<CanonicalProject>, } | { "type": "project", project: CanonicalProject, } | { "type": "projectRejected", error: ProjectSelectionError, } | { "type": "automations", state: AutomationsState, } | { "type": "files", files: Array<BossFile>, } | { "type": "file", path: string, content: string, } | { "type": "saved" } | { "type": "deliverablePublished", deliverable: BossDeliverable,
+export type BossResult = { "type": "chatPage", state: BossState, cursor: BossChatCursor, reset: boolean, positions: Array<number>, } | { "type": "chatRouting", routing: BossChatRouting, } | { "type": "duoDelegated", requestId: string, bossSessionId: string, } | { "type": "resources", status: ResourceStatus, } | { "type": "counsel", state: CounselState, } | { "type": "instructionPins", pins: Array<InstructionPin>, } | { "type": "planRejected", error: PlanContractError, } | { "type": "planPreview", reviewed: PlanReview, content: string, } | { "type": "state", state: BossState, } | { "type": "taskHandoffs", rows: Array<BossTaskHandoff>, } | { "type": "roster", roster: string, } | { "type": "context", context: string, } | { "type": "projects", projects: Array<CanonicalProject>, } | { "type": "project", project: CanonicalProject, } | { "type": "projectRejected", error: ProjectSelectionError, } | { "type": "automations", state: AutomationsState, } | { "type": "files", files: Array<BossFile>, } | { "type": "file", path: string, content: string, } | { "type": "saved" } | { "type": "deliverablePublished", deliverable: BossDeliverable,
 /**
  * The `deliverable:<id>` reference form chain artifacts accept.
  */

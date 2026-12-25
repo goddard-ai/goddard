@@ -51,7 +51,7 @@ pub(super) struct TranscriptSearch {
     open: bool,
     query: Entity<TextInput>,
     matches: Vec<TranscriptSearchMatch>,
-    matches_by_message: HashMap<usize, Rc<Vec<TextSearchMatch>>>,
+    matches_by_message: HashMap<Uuid, Rc<Vec<TextSearchMatch>>>,
     current: Option<usize>,
     limited: bool,
     previous_focus: Option<FocusHandle>,
@@ -70,7 +70,6 @@ pub(super) struct TranscriptSearch {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct TranscriptSearchMatch {
-    message_index: usize,
     row_index: usize,
     message_id: Uuid,
     text: TextSearchMatch,
@@ -160,7 +159,7 @@ impl Waku {
     pub(super) fn open_transcript_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .transcript_session()
-            .is_none_or(|session| session.messages.is_empty())
+            .is_none_or(|session| session.messages.is_empty() && !self.has_boss_chat_rows(session))
         {
             cx.propagate();
             return;
@@ -250,7 +249,11 @@ impl Waku {
         search.generation = search.generation.wrapping_add(1);
     }
 
-    fn refresh_transcript_search(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn searching_boss_history(&self, cx: &Context<Self>) -> bool {
+        self.transcript_search.as_ref().is_some_and(|s| s.open && !s.query.read(cx).content().is_empty())
+    }
+
+    pub(super) fn refresh_transcript_search(&mut self, cx: &mut Context<Self>) {
         let Some(search) = self.transcript_search.as_ref().filter(|search| search.open) else {
             return;
         };
@@ -266,12 +269,16 @@ impl Waku {
             let regex = literal_find_regex(&query);
             if let Some(session) = self.transcript_session() {
                 for (row_index, kind) in row_kinds.iter().copied().enumerate() {
-                    let TranscriptRowKind::Message(message_index) = kind else {
-                        continue;
+                    let context;
+                    let message = match kind {
+                        TranscriptRowKind::Message(_) => self.transcript_prompt_message(session, kind),
+                        TranscriptRowKind::BossChatContext(id) => {
+                            context = self.boss_context_message(id);
+                            context.as_ref()
+                        }
+                        _ => None,
                     };
-                    let Some(message) = session.messages.get(message_index) else {
-                        continue;
-                    };
+                    let Some(message) = message else { continue };
                     let remaining = MAX_TRANSCRIPT_SEARCH_MATCHES.saturating_sub(matches.len());
                     let (message_matches, message_limited) =
                         if matches!(message.role, MessageRole::User | MessageRole::Assistant) {
@@ -291,13 +298,12 @@ impl Waku {
                     if !message_matches.is_empty() {
                         for text in &message_matches {
                             matches.push(TranscriptSearchMatch {
-                                message_index,
                                 row_index,
                                 message_id: message.id,
                                 text: text.clone(),
                             });
                         }
-                        matches_by_message.insert(message_index, Rc::new(message_matches));
+                        matches_by_message.insert(message.id, Rc::new(message_matches));
                     }
                     if message_limited {
                         limited = true;
@@ -338,6 +344,11 @@ impl Waku {
         let Some(session_id) = self.transcript_session_id() else {
             return;
         };
+        if let Some(key) = self.transcript_boss_chat_key()
+            && self.load_older_boss_page(key, cx)
+        {
+            return;
+        }
         if !self.transcript_views.contains_key(&session_id) {
             return;
         }
@@ -629,19 +640,21 @@ impl Waku {
 
     pub(super) fn transcript_search_highlights(
         &self,
-        message_index: usize,
+        message_id: Uuid,
+        message_index: Option<usize>,
     ) -> Option<SearchHighlights> {
         if let Some(search) = self.transcript_search.as_ref().filter(|search| search.open) {
-            let matches = search.matches_by_message.get(&message_index)?.clone();
+            let matches = search.matches_by_message.get(&message_id)?.clone();
             let active = search
                 .current
                 .and_then(|current| search.matches.get(current))
-                .filter(|found| found.message_index == message_index)
+                .filter(|found| found.message_id == message_id)
                 .map(|found| found.text.clone());
             return Some(SearchHighlights { matches, active });
         }
         // A landed deep link paints the matched message's washes without the
         // find bar — while the flash lives, on the message it names.
+        let message_index = message_index?;
         let flash = self.transcript_match_flash.as_ref()?;
         if flash.message_index != message_index
             || self.transcript_session_id() != Some(flash.session_id)

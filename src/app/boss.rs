@@ -379,7 +379,7 @@ pub(super) struct BossChatReading {
     pub top: usize,
     pub wheel: Option<Instant>,
     pub scrollbar_input_revision: u64,
-    pub indexed_state: Option<(DaemonKey, u64)>,
+    pub indexed_state: Option<(DaemonKey, u64, usize)>,
     pub appearances: HashMap<Uuid, usize>,
     pub replied: HashSet<Uuid>,
     pub expanded_quotes: HashSet<Uuid>,
@@ -424,6 +424,8 @@ pub(super) struct BossUi {
     pin_scope_labels: HashMap<(DaemonKey, Uuid), String>,
     pin_history: HashSet<DaemonKey>,
     pin_editor: Option<instruction_pins::InstructionPinEditor>,
+    pub chat_page_loading: HashSet<DaemonKey>,
+    pub chat_page_failed: HashSet<DaemonKey>,
     pub chat_history: HashMap<DaemonKey, super::boss_history::BossChatHistory>,
     /// Scoped to building one archived row; composer and callbacks keep the live owner.
     pub history_render_session: Cell<Option<Uuid>>,
@@ -678,6 +680,8 @@ impl Default for BossUi {
             pin_scope_labels: HashMap::new(),
             pin_history: HashSet::new(),
             pin_editor: None,
+            chat_page_loading: HashSet::new(),
+            chat_page_failed: HashSet::new(),
             chat_history: HashMap::new(),
             history_render_session: Cell::new(None),
             outcome_rows: HashMap::new(),
@@ -1319,8 +1323,7 @@ fn viewed_plan_just_finalized(
 }
 
 impl Waku {
-    // Coordinators publish into the idle Boss session. Its catalog row does
-    // not carry the transcript and it may have no runtime to stream deltas.
+    // Only pre-stream rows can require a separate session detail refresh.
     pub(super) fn refresh_boss_chat_transcript(&mut self, cx: &mut Context<Self>) {
         self.boss_ui.deferred_chat_refresh = None;
         self.index_boss_chat_rows();
@@ -1344,13 +1347,14 @@ impl Waku {
             .filter(|row| !row.repeated_context)
             .map(|row| row.event_id)
             .collect();
-        let prompt = state.chat_prompts.iter().rev().find(|p| visible.contains(&p.id));
+        let prompt = state.chat_prompts.iter().rev().find(|p| visible.contains(&p.id) && !state.chat_timeline.messages.contains_key(&p.id));
         // Coordinator responses are rendered directly from BossState.
         let coordinators: HashSet<_> = state.chat_requests.iter()
             .filter_map(|request| request.coordinator_session)
             .collect();
         let event = state.chat_events.iter().rev().find(|event| {
             visible.contains(&event.id)
+                && !state.chat_timeline.events.contains(&event.id)
                 && !event.task_id.is_some_and(|task| coordinators.contains(&task))
                 && !matches!(event.content, waku_protocol::boss_chat::EventContent::Deliverable { .. })
         });
@@ -1385,7 +1389,8 @@ impl Waku {
         let mut finalized_plan_host = None;
         while let Ok((key, mut state)) = self.boss_events.try_recv() {
             if self.boss_ui.states.get(&key).is_some_and(|previous| {
-                previous.identity.id == state.identity.id && previous.revision > state.revision
+                previous.identity.id == state.identity.id && (previous.revision > state.revision
+                    || (previous.revision == state.revision && previous.chat_appearances.len() > state.chat_appearances.len()))
             }) {
                 continue;
             }
@@ -1476,7 +1481,11 @@ impl Waku {
                     self.boss_ui.pin_scope_labels.insert((key, pin.id), label);
                 }
             }
-            if self.boss_ui.reply_drafts.get(&key).is_some_and(|(target, _)| {
+            // A page reset on reconnect can omit the target of an open draft.
+            let partial = state.chat_timeline.has_older && self.boss_ui.states.get(&key)
+                .is_some_and(|old| old.identity.id == state.identity.id
+                    && old.chat_timeline.generation == state.chat_timeline.generation);
+            if !partial && self.boss_ui.reply_drafts.get(&key).is_some_and(|(target, _)| {
                 !state.chat_appearances.iter().any(|row| {
                     row.id == target.appearance_id && row.event_id == target.event_id
                 })
@@ -2778,7 +2787,7 @@ impl Waku {
                                 this.boss_ui.personas_selected.insert(key, persona);
                             }
                             this.show_toast(tr!("boss.saved"));
-                            this.boss_request(key, BossOperation::View, BossReply::List, cx);
+                            this.refresh_boss_state_on(key, cx);
                         }
                         if matches!(
                             reply,

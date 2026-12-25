@@ -62,6 +62,76 @@ function expectResult<T extends BossResult['type']>(
   return result as Extract<BossResult, { type: T }>
 }
 
+type ChatPage = Extract<BossResult, { type: 'chatPage' }>
+type Reader = { state: BossState; cursor: ChatPage['cursor'] }
+const readers = new WeakMap<BossClient, Reader>()
+const pending = new WeakMap<BossClient, Promise<BossState>>()
+
+function upsert<T extends { id: string }>(previous: T[], incoming: T[]): T[] {
+  const records = new Map(previous.map(row => [row.id, row]))
+  for (const row of incoming) records.set(row.id, row)
+  return [...records.values()]
+}
+
+function mergePage(previous: BossState, { state, positions }: ChatPage): BossState {
+  const chatAppearances = previous.chatAppearances.slice()
+  if (positions.length !== state.chatAppearances.length) throw new Error('Invalid chat positions')
+  positions.forEach((index, i) => {
+    if (index < 0 || index > chatAppearances.length) throw new Error('Invalid chat insertion')
+    chatAppearances.splice(index, 0, state.chatAppearances[i]!)
+  })
+  const before = previous.chatTimeline
+  const next = state.chatTimeline
+  return {
+    ...state,
+    chatAppearances,
+    chatRequests: upsert(previous.chatRequests, state.chatRequests),
+    chatPrompts: upsert(previous.chatPrompts, state.chatPrompts).sort((a, b) => a.submittedAt - b.submittedAt),
+    chatEvents: upsert(previous.chatEvents, state.chatEvents).sort((a, b) => a.createdAt - b.createdAt),
+    chatTimeline: {
+      ...next,
+      messages: { ...before.messages, ...next.messages },
+      notices: { ...before.notices, ...next.notices },
+      events: [...new Set([...before.events, ...next.events])],
+      cleared: next.cleared ?? before.cleared,
+    },
+  }
+}
+
+async function readChat(client: BossClient, older: boolean, options?: RequestOptions): Promise<BossState> {
+  for (;;) {
+    const previous = readers.get(client)
+    const cursor = previous?.cursor ?? null
+    const page = expectResult(await bossRequest(client, cursor && !older
+      ? { type: 'getChatChanges', cursor }
+      : { type: 'getChatPage', cursor }, options), 'chatPage')
+    if (!page.reset && !previous) throw new Error('Missing initial Boss Chat page')
+    const state = page.reset ? page.state : mergePage(previous!.state, page)
+    readers.set(client, { state, cursor: page.cursor })
+    const unread = state.chatReadPosition?.firstUnread
+    if (!page.cursor.hasMore || !unread || state.chatAppearances.some(row => row.id === unread)) return state
+    older = true
+  }
+}
+
+function syncChat(client: BossClient, older: boolean, options?: RequestOptions): Promise<BossState> {
+  const run = () => readChat(client, older, options)
+  const next = (pending.get(client) ?? Promise.resolve()).then(run, run)
+  pending.set(client, next)
+  const release = () => { if (pending.get(client) === next) pending.delete(client) }
+  void next.then(release, release)
+  return next
+}
+
+export function hasOlderBossChat(client: BossClient): boolean {
+  return readers.get(client)?.cursor.hasMore ?? false
+}
+
+/** Extend the cached conversation backward by one group-aligned page. */
+export function loadOlderBossChat(client: BossClient, options?: RequestOptions): Promise<BossState> {
+  return syncChat(client, true, options)
+}
+
 /** The daemon's Boss document — employees, personas, deliverables, plans,
  * and the admission policy — or `null` when the daemon's boss experiment
  * is off. Mirrors the desktop's `load_remote_boss_state`: the settings
@@ -75,8 +145,7 @@ export async function loadBossState(
 ): Promise<BossState | null> {
   const settings = await client.request({ type: 'getSettings' }, undefined, undefined, options)
   if (!expectPayload(settings, 'settings').settings.boss_experiment_enabled) return null
-  const result = await bossRequest(client, { type: 'view' }, options)
-  return expectResult(result, 'state').state
+  return syncChat(client, false, options)
 }
 
 /** The boss surface a client can open: the boss chat's managed session id

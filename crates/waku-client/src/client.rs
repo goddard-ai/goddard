@@ -74,6 +74,7 @@ enum Outgoing {
 }
 
 struct ClientInner {
+    boss_chat: Mutex<Option<(waku_protocol::boss_chat::ChatCursor, waku_protocol::boss::BossState)>>,
     outgoing: Sender<Outgoing>,
     /// Fire-and-forget traffic — saves and removals — queued behind
     /// interactive frames rather than ahead of them.
@@ -536,6 +537,7 @@ impl DaemonClient {
             landing_queue_available,
             landing_receipts_available,
             task_view_generation: std::sync::atomic::AtomicU64::new(0),
+            boss_chat: Mutex::new(None),
             pending: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
             session_watchers: Mutex::new(HashMap::new()),
@@ -799,6 +801,40 @@ impl DaemonClient {
         let (events, receiver) = unbounded();
         self.inner.boss_browse_subscribers.lock().push(events);
         receiver
+    }
+
+    /// Serialized per connection so a slower page cannot overwrite a delta.
+    /// Called only from background workers.
+    pub fn boss_chat_state(&self, older: bool) -> anyhow::Result<waku_protocol::boss::BossState> {
+        use waku_protocol::boss::{BossOperation, BossResult};
+        let mut cache = self.inner.boss_chat.lock();
+        let mut extend = older;
+        loop {
+            let cursor = cache.as_ref().map(|(cursor, _)| *cursor);
+            let operation = match cursor {
+                Some(cursor) if !extend => BossOperation::GetChatChanges { cursor },
+                _ => BossOperation::GetChatPage { cursor },
+            };
+            let ResponsePayload::Boss { result } = self.request(
+                Uuid::nil(), Uuid::nil(), Command::Boss { operation },
+            )? else { anyhow::bail!("unexpected Boss Chat response") };
+            let BossResult::ChatPage { mut state, cursor, reset, positions } = result else {
+                anyhow::bail!("expected Boss Chat page")
+            };
+            if !reset {
+                let (_, previous) = cache.take().ok_or_else(|| anyhow::anyhow!("missing Boss Chat page"))?;
+                merge_chat_page(&mut state, previous, positions)?;
+            }
+            state.chat_timeline.has_older = cursor.has_more;
+            let unread_outside = cursor.has_more && state.chat_read_position
+                .and_then(|p| p.first_unread)
+                .is_some_and(|id| !state.chat_appearances.iter().any(|row| row.id == id));
+            *cache = Some((cursor, state));
+            if !unread_outside {
+                return Ok(cache.as_ref().unwrap().1.clone());
+            }
+            extend = true;
+        }
     }
 
     pub fn request(
@@ -1464,6 +1500,7 @@ mod tests {
                 landing_queue_available: false,
                 landing_receipts_available: false,
                 task_view_generation: std::sync::atomic::AtomicU64::new(0),
+                boss_chat: Mutex::new(None),
                 pending: Mutex::new(HashMap::new()),
                 sessions: Mutex::new(HashMap::new()),
                 session_watchers: Mutex::new(HashMap::new()),
@@ -1904,4 +1941,42 @@ mod tests {
         assert!(next_outgoing(&outgoing_rx, &bulk_rx).is_some());
         assert!(next_outgoing(&outgoing_rx, &bulk_rx).is_none());
     }
+}
+
+fn merge_chat_page(
+    state: &mut waku_protocol::boss::BossState,
+    mut previous: waku_protocol::boss::BossState,
+    positions: Vec<usize>,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(positions.len() == state.chat_appearances.len(), "invalid chat positions");
+    for (position, row) in positions.into_iter().zip(state.chat_appearances.drain(..)) {
+        anyhow::ensure!(position <= previous.chat_appearances.len(), "invalid chat insertion");
+        previous.chat_appearances.insert(position, row);
+    }
+    state.chat_appearances = previous.chat_appearances;
+    macro_rules! upsert {
+        ($field:ident) => {{
+            let indices: HashMap<_, _> = previous.$field.iter().enumerate().map(|(i,r)|(r.id,i)).collect();
+            for row in state.$field.drain(..) {
+                if let Some(&i) = indices.get(&row.id) {
+                    previous.$field[i] = row;
+                } else {
+                    previous.$field.push(row);
+                }
+            }
+            state.$field = previous.$field;
+        }}
+    }
+    upsert!(chat_events);
+    upsert!(chat_prompts);
+    upsert!(chat_requests);
+    state.chat_prompts.sort_by_key(|p| p.submitted_at);
+    state.chat_events.sort_by_key(|e| e.created_at);
+    let mut timeline = previous.chat_timeline;
+    timeline.messages.append(&mut state.chat_timeline.messages);
+    timeline.notices.append(&mut state.chat_timeline.notices);
+    timeline.events.append(&mut state.chat_timeline.events);
+    timeline.cleared = state.chat_timeline.cleared.take().or(timeline.cleared);
+    state.chat_timeline = timeline;
+    Ok(())
 }

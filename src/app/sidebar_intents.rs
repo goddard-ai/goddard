@@ -895,10 +895,9 @@ fn coordinate(
                                             .map(|s| SidebarIntentResult::Task { session: Box::new(s) }).unwrap_or(SidebarIntentResult::Removed)),
                                         _ => anyhow::bail!("invalid catalog"),
                                     },
-                                    _ => match host.client().request(Uuid::nil(), Uuid::nil(), waku_client::Command::Boss { operation: waku_protocol::boss::BossOperation::View })? {
-                                        waku_client::ResponsePayload::Boss { result: waku_protocol::boss::BossResult::State { state } } => Ok(SidebarIntentResult::Deliverables { state: Box::new(state) }),
-                                        _ => anyhow::bail!("invalid deliverable catalog"),
-                                    }
+                                    _ => Ok(SidebarIntentResult::Deliverables {
+                                        state: Box::new(host.client().boss_chat_state(false)?),
+                                    }),
                                 };
                             }
                             match host.client().request(Uuid::nil(), Uuid::nil(), waku_client::Command::ApplySidebarIntent { intent: entry.intent.clone() })? {

@@ -936,7 +936,7 @@ impl Waku {
         let reader = &self.boss_ui.chat_reading;
         for (key, state) in &self.boss_ui.states {
             let coordinator_rows = if state.session_id == Some(selected)
-                && reader.indexed_state == Some((*key, state.revision))
+                && reader.indexed_state == Some((*key, state.revision, state.chat_appearances.len()))
             {
                 reader.coordinators.as_slice()
             } else {
@@ -2616,21 +2616,7 @@ impl Waku {
                 .transcript_display_session()
                 .and_then(|session| {
                     if let TranscriptRowKind::BossChatContext(id) = kind {
-                        if let Some(message) = self.boss_timeline_message(id) {
-                            return Some((message.clone(), None, session.provider));
-                        }
-                        let event = self.boss_context_event(id)?;
-                        let text = match &event.content {
-                            waku_protocol::boss_chat::EventContent::Answer { text, .. }
-                            | waku_protocol::boss_chat::EventContent::Decision { text }
-                            | waku_protocol::boss_chat::EventContent::Outcome { text }
-                            | waku_protocol::boss_chat::EventContent::Blocker { text, .. } => text,
-                            _ => return None,
-                        };
-                        let mut message = Message::new(MessageRole::Assistant, text);
-                        message.id = id;
-                        message.created_at = event.created_at / 1000;
-                        return Some((message, None, session.provider));
+                        return Some((self.boss_context_message(id)?, None, session.provider));
                     }
                     let message_index = match kind {
                         TranscriptRowKind::Message(index) => Some(index),
@@ -2814,9 +2800,8 @@ impl Waku {
                         .history_render_session
                         .get()
                         .is_none()
-                        .then_some(message_index)
+                        .then(|| self.transcript_search_highlights(message.id, message_index))
                         .flatten()
-                        .and_then(|index| self.transcript_search_highlights(index))
                     {
                         ctx = ctx.with_search_highlights(highlights);
                     }
@@ -6141,6 +6126,24 @@ impl Waku {
             .and_then(|key| self.boss_ui.states.get(&key))
             .and_then(|state| state.chat_appearances.get(*reader.appearances.get(&id)?))
             .is_some_and(|row| row.repeated_context)
+    }
+
+    pub(super) fn boss_context_message(&self, id: Uuid) -> Option<Message> {
+        if let Some(message) = self.boss_timeline_message(id) {
+            return Some(message.clone());
+        }
+        let event = self.boss_context_event(id)?;
+        let text = match &event.content {
+            waku_protocol::boss_chat::EventContent::Answer { text, .. }
+            | waku_protocol::boss_chat::EventContent::Decision { text }
+            | waku_protocol::boss_chat::EventContent::Outcome { text }
+            | waku_protocol::boss_chat::EventContent::Blocker { text, .. } => text,
+            _ => return None,
+        };
+        let mut message = Message::new(MessageRole::Assistant, text);
+        message.id = id;
+        message.created_at = event.created_at / 1000;
+        Some(message)
     }
 
     fn boss_context_event(&self, id: Uuid) -> Option<&waku_protocol::boss_chat::Event> {

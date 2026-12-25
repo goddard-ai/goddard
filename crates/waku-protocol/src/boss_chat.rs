@@ -23,6 +23,10 @@ pub struct Prompt {
 #[serde(rename_all = "camelCase")]
 #[ts(rename = "BossChatTimeline")]
 pub struct Timeline {
+    /// Desktop projection only. The wire cursor carries this flag.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub has_older: bool,
     pub generation: u64,
     pub messages: std::collections::BTreeMap<Uuid, crate::model::Message>,
     pub notices: std::collections::BTreeMap<Uuid, RequestNotice>,
@@ -308,4 +312,17 @@ mod logic_tests {
         assert_eq!(saved["unconfirmedTurns"], serde_json::json!([]));
         assert_eq!(saved["delegatedPrompts"], legacy["delegatedPrompts"]);
     }
+}
+
+/// A reader owns the suffix starting at first. The epoch invalidates
+/// cursors when a daemon reload loses its in-memory change index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "BossChatCursor")]
+pub struct ChatCursor {
+    pub epoch: Uuid,
+    pub generation: u64,
+    pub revision: u64,
+    pub first: Option<Uuid>,
+    pub has_more: bool,
 }

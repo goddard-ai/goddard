@@ -10672,7 +10672,8 @@ fn assert_queued_summon_launch_failure(routed: bool) {
         let mut tasks = backend.task_state.lock();
         let transcript = tasks.session_mut(boss).unwrap();
         backend.task_store.hydrate(transcript).unwrap();
-        assert_eq!(transcript.messages.iter().filter(|message| message.id == event.id).count(), 1);
+        assert!(transcript.messages.iter().all(|message| message.id != event.id));
+        assert!(state.chat_timeline.events.contains(&event.id));
     } else {
         assert_eq!(reports.len(), 1);
         assert!(reports[0].contains("Employee launch failed"));
@@ -21935,7 +21936,11 @@ fn assistant_answers_the_originating_prompt_without_opening_a_boss_turn() {
         let mut state = backend.task_state.lock();
         let session = state.session_mut(boss).unwrap();
         backend.task_store.hydrate(session).unwrap();
-        let reply = session.messages.last().unwrap();
+        let document = backend.boss.document();
+        let reply = document.chat_timeline.messages.values().find(|message| {
+            matches!(message.notice, Some(TranscriptNotice::BossAnswer { .. }))
+        }).unwrap();
+        assert!(session.messages.iter().all(|message| message.id != reply.id));
         assert_eq!(reply.role, MessageRole::Assistant);
         assert_eq!(reply.content, "Yes. Select **All projects**.");
         assert!(
@@ -22103,9 +22108,8 @@ fn chains_execute_in_order_sealing_handoffs_quietly() {
         let mut state = backend.task_state.lock();
         let session = state.session_mut(session_id).unwrap();
         backend.task_store.hydrate(session).unwrap();
-        session
-            .messages
-            .iter()
+        assert!(session.messages.iter().all(|message| message.id != chain_id));
+        backend.boss.document().chat_timeline.messages.values()
             .filter(|message| {
                 message.id == chain_id
                     && matches!(

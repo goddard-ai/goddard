@@ -47,6 +47,7 @@ export type { AvatarStyle } from "./AvatarStyle";
 export type { BasePushState } from "./BasePushState";
 export type { BossChatAnswerIntent } from "./BossChatAnswerIntent";
 export type { BossChatAppearance } from "./BossChatAppearance";
+export type { BossChatCursor } from "./BossChatCursor";
 export type { BossChatEvent } from "./BossChatEvent";
 export type { BossChatEventContent } from "./BossChatEventContent";
 export type { BossChatIntent } from "./BossChatIntent";
