@@ -17,17 +17,18 @@ import (
 // fixture. It has no terminals, Boss state, or automatic prompts. A production
 // host must implement those effects and coordinate all state owners.
 type FixtureMetadataBackend struct {
-	Sessions       *storage.LiveSessions
-	Fallback       transport.RequestBackend
-	Retire         func([]string, func() error) error
-	Now            func() uint64
-	Hub            *transport.Hub
-	Projectless    *storage.ProjectlessStore
-	Blobs          *storage.BlobStore
-	SaveGate       func(func(map[string]string, func([]string, func() error) error) error) error
-	SwitchGate     func(context.Context, string, string, func(func() error) error) error
-	RenameApproval func(context.Context, transport.Request, string, string, string) (bool, error)
-	mu             sync.Mutex
+	Sessions           *storage.LiveSessions
+	AllowBossResidents bool
+	Fallback           transport.RequestBackend
+	Retire             func([]string, func() error) error
+	Now                func() uint64
+	Hub                *transport.Hub
+	Projectless        *storage.ProjectlessStore
+	Blobs              *storage.BlobStore
+	SaveGate           func(func(map[string]string, func([]string, func() error) error) error) error
+	SwitchGate         func(context.Context, string, string, func(func() error) error) error
+	RenameApproval     func(context.Context, transport.Request, string, string, string) (bool, error)
+	mu                 sync.Mutex
 }
 
 func (b *FixtureMetadataBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
@@ -258,7 +259,11 @@ func (b *FixtureMetadataBackend) saveTaskState(ctx context.Context, request tran
 	views := b.Hub.TaskViewsEnabled(transport.SubscriptionFromContext(ctx))
 	var sessions []map[string]json.RawMessage
 	err = b.SaveGate(func(active map[string]string, commit func([]string, func() error) error) error {
-		plan, err := b.Sessions.PrepareFixtureTaskStateSave(ctx, input, views, active, b.Projectless, b.Blobs, now)
+		prepare := b.Sessions.PrepareFixtureTaskStateSave
+		if b.AllowBossResidents {
+			prepare = b.Sessions.PrepareDesktopTaskStateSave
+		}
+		plan, err := prepare(ctx, input, views, active, b.Projectless, b.Blobs, now)
 		if err != nil {
 			return err
 		}

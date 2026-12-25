@@ -113,7 +113,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	projectless := storage.NewProjectlessStore(filepath.Join(home, ".goddard", "projects"))
 	metadata := &backend.FixtureMetadataBackend{
-		Sessions: state.Live, Fallback: reads, Hub: hub, Projectless: projectless,
+		Sessions: state.Live, Fallback: reads, Hub: hub, Projectless: projectless, AllowBossResidents: true,
 		Blobs: storage.NewBlobStore(state.Owner.Root()),
 	}
 	root := state.Owner.Root()

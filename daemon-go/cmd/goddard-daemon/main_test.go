@@ -34,6 +34,7 @@ func TestCandidateRecoversActiveProviderAfterCrash(t *testing.T) {
 }
 
 func testCandidate(t *testing.T, host string) {
+	const supervisor = "20000000-0000-4000-8000-000000000030"
 	t.Helper()
 	root, projectDir := t.TempDir(), t.TempDir()
 	t.Setenv("GODDARD_DEV_DATA_DIR", root)
@@ -78,9 +79,16 @@ func testCandidate(t *testing.T, host string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		const supervisor = "20000000-0000-4000-8000-000000000030"
 		const persona = "20000000-0000-4000-8000-000000000031"
 		raw := json.RawMessage(`{"revision":1,"identity":{"id":"` + supervisor + `","name":"Boss"},"sessionId":"` + supervisor + `","employeePersonaId":"` + persona + `","personas":[{"id":"` + persona + `","defaultPurpose":"building","permissions":{}}],"employees":[]}`)
+		if _, err := state.DB.Exec(`INSERT INTO projects(id,name,path,position,created_at) VALUES(?,?,?,?,?)`, supervisor, "Boss", root, 0, 1); err != nil {
+			_ = state.Close()
+			t.Fatal(err)
+		}
+		if _, err := state.DB.Exec(`INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at,boss_managed) VALUES(?,?,?,?,?,?,?,1)`, supervisor, supervisor, "Boss", "codex", "idle", 1, 1); err != nil {
+			_ = state.Close()
+			t.Fatal(err)
+		}
 		if _, err := boss.SaveSnapshot(context.Background(), state.DB, nil, raw); err != nil {
 			_ = state.Close()
 			t.Fatal(err)
@@ -278,13 +286,6 @@ func testCandidate(t *testing.T, host string) {
 		}
 		waitOutput(task, "waiting")
 		shutdown()
-		const supervisor = "20000000-0000-4000-8000-000000000030"
-		if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,name,path,position,created_at) VALUES(?,?,?,?,?)`, supervisor, "Boss", root, 0, 1); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.ExecContext(ctx, `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at,boss_managed) VALUES(?,?,?,?,?,?,?,1)`, supervisor, supervisor, "Boss", "codex", "idle", 1, 1); err != nil {
-			t.Fatal(err)
-		}
 		ws, shutdown = connect()
 		runtime = "20000000-0000-4000-8000-000000000022"
 		send("20000000-0000-4000-8000-000000000023", startCommand)

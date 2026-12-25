@@ -11,6 +11,17 @@ import (
 type FixtureTaskStateSave struct{ plan *preparedTaskStateSave }
 
 func (s *LiveSessions) PrepareFixtureTaskStateSave(ctx context.Context, input *SessionSaveInput, taskViews bool, active map[string]string, store *ProjectlessStore, blobs *BlobStore, now uint64) (*FixtureTaskStateSave, error) {
+	return s.prepareDesktopTaskStateSave(ctx, input, taskViews, active, store, blobs, now, false)
+}
+
+// PrepareDesktopTaskStateSave admits ordinary desktop writes alongside an
+// existing Boss roster. Managed task and project writes still require their
+// Boss lifecycle owner.
+func (s *LiveSessions) PrepareDesktopTaskStateSave(ctx context.Context, input *SessionSaveInput, taskViews bool, active map[string]string, store *ProjectlessStore, blobs *BlobStore, now uint64) (*FixtureTaskStateSave, error) {
+	return s.prepareDesktopTaskStateSave(ctx, input, taskViews, active, store, blobs, now, true)
+}
+
+func (s *LiveSessions) prepareDesktopTaskStateSave(ctx context.Context, input *SessionSaveInput, taskViews bool, active map[string]string, store *ProjectlessStore, blobs *BlobStore, now uint64, allowBossResidents bool) (*FixtureTaskStateSave, error) {
 	if input == nil || s.db == nil {
 		return nil, errors.New("fixture save is unavailable")
 	}
@@ -35,9 +46,25 @@ func (s *LiveSessions) PrepareFixtureTaskStateSave(ctx context.Context, input *S
 		return nil, err
 	}
 	_, residents := s.MetadataSnapshot()
-	for _, row := range append(residents, input.Sessions...) {
-		if metadataBool(row, "boss_managed") {
+	managedSessions := make(map[string]bool)
+	managedProjects := make(map[string]bool)
+	for _, row := range residents {
+		if !metadataBool(row, "boss_managed") {
+			continue
+		}
+		if !allowBossResidents {
 			return nil, errors.New("fixture save does not support Boss-managed tasks")
+		}
+		id, err := sessionID(row)
+		if err != nil {
+			return nil, err
+		}
+		managedSessions[id] = true
+		managedProjects[metadataString(row, "project_id")] = true
+	}
+	for _, project := range input.Projects {
+		if managedProjects[project.ID] {
+			return nil, errors.New("Boss-managed project requires its lifecycle owner")
 		}
 	}
 	contexts := make(map[string]sessionSaveContext, len(input.Sessions))
@@ -45,6 +72,9 @@ func (s *LiveSessions) PrepareFixtureTaskStateSave(ctx context.Context, input *S
 		id, err := sessionID(row)
 		if err != nil {
 			return nil, err
+		}
+		if managedSessions[id] || metadataBool(row, "boss_managed") {
+			return nil, errors.New("Boss-managed task requires its lifecycle owner")
 		}
 		context := sessionSaveContext{taskViews: taskViews}
 		_, context.stable = stable[id]
@@ -57,6 +87,16 @@ func (s *LiveSessions) PrepareFixtureTaskStateSave(ctx context.Context, input *S
 	plan, err := s.prepareTaskStateSave(ctx, input, contexts, store, now)
 	if err != nil {
 		return nil, err
+	}
+	for _, change := range plan.cascade.changes {
+		if metadataBool(change.Expected, "boss_managed") || metadataBool(change.Candidate, "boss_managed") {
+			return nil, errors.New("Boss-managed task requires its lifecycle owner")
+		}
+	}
+	for _, id := range plan.cascade.ids {
+		if managedSessions[id] {
+			return nil, errors.New("task save would remove a Boss-managed task")
+		}
 	}
 	plan.stableIDs = stable
 	if err := externalizePreparedTaskStateSave(plan, blobs); err != nil {
