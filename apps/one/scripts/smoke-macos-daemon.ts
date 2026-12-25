@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { loadComposerDrafts, WakuClient, type AgentSession, type Project } from '@waku/client'
 import { saveTaskDraft } from '../src/composer-drafts'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
+import { createFollowUpStore } from '../src/follow-up-store'
 import { loadCommitReview, runCommitAction } from '../src/git-dialog-actions'
 import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
@@ -310,20 +311,41 @@ try {
     submissions_enabled: false,
   }
   const { task, messageId } = prepareNewTask(newTask(project.id), 'Smoke test message')
-  task.status = 'idle'
+  // A failed task can hold a follow-up without trying to start a provider.
+  task.status = 'failed'
   task.turns = task.turns.map((turn) => ({
+    ...turn, status: 'completed', completed_at: project.created_at,
+  }))
+  const temporary = prepareNewTask(
+    { ...newTask(project.id), incognito: true },
+    'Temporary smoke test message',
+  ).task
+  temporary.status = 'failed'
+  temporary.turns = temporary.turns.map((turn) => ({
     ...turn, status: 'completed', completed_at: project.created_at,
   }))
   const saved = await first.request({
     type: 'saveTaskState',
     projects: [...catalog.projects, project],
-    liveSessionIds: [task.id],
-    sessions: [task],
+    liveSessionIds: [task.id, temporary.id],
+    sessions: [task, temporary],
     sessionTails: [],
   })
   if (saved.type !== 'taskStateSaved' || !saved.sessions.some((entry) => entry.id === task.id))
     throw new Error('The bundled daemon did not save the test task.')
   await saveTaskDraft(first, task, { text: 'Smoke test draft' })
+  const queue = createFollowUpStore(() => {}, async () => {}, async () => {})
+  queue.setClient(first)
+  const queuedId = await queue.enqueue(task, 'Unsent smoke test follow-up')
+  const privateId = await queue.enqueue(temporary, 'Unsent temporary smoke test follow-up')
+  const privateView = await first.request({ type: 'hydrateSession', sessionId: temporary.id })
+  if (
+    !queue.queues[temporary.id]?.some((message) => message.id === privateId && !message.durable) ||
+    privateView.type !== 'session' || !privateView.session ||
+    privateView.session.queued_messages?.some((message) => message.id === privateId)
+  ) throw new Error('One did not keep the temporary follow-up in its own memory.')
+  await queue.refresh(task.id)
+  queue.setClient(null)
   first.disconnect()
   await daemon.stop()
   const restarted = makeDaemon()
@@ -333,6 +355,7 @@ try {
   const drafts = await loadComposerDrafts(second)
   if (
     restored.type !== 'taskState' ||
+    restored.sessions.some((entry) => entry.id === temporary.id) ||
     !restored.projects.some((entry) => entry.id === project.id && entry.path === project.path) ||
     !restored.sessions.some((entry) => entry.id === task.id && entry.project_id === project.id) ||
     hydrated.type !== 'session' ||
@@ -341,6 +364,18 @@ try {
     ) ||
     drafts.sessions?.[task.id]?.text !== 'Smoke test draft'
   ) throw new Error('The bundled daemon did not restore the project, task, transcript, and draft.')
+  const restoredQueue = createFollowUpStore(() => {}, async () => {}, async () => {})
+  restoredQueue.setClient(second)
+  await restoredQueue.refresh(task.id)
+  if (!restoredQueue.queues[task.id]?.some(
+    (message) => message.id === queuedId && message.durable && message.content === 'Unsent smoke test follow-up',
+  )) throw new Error('The saved follow-up did not survive daemon restart.')
+  await restoredQueue.remove(task.id, queuedId)
+  const removed = await second.request({ type: 'hydrateSession', sessionId: task.id })
+  if (removed.type !== 'session' || !removed.session ||
+    removed.session.queued_messages?.some((message) => message.id === queuedId))
+    throw new Error('The bundled daemon did not remove the queued follow-up.')
+  restoredQueue.setClient(null)
   await checkDirectRemote((await restarted.start()).address, task)
   await checkWorktreeCommit(second, repository)
   await checkRewind(second, task, repository)
@@ -357,7 +392,7 @@ try {
   ) throw new Error('The rewind did not survive daemon restart.')
   third.disconnect()
   await afterRewind.stop()
-  console.log('Bundled daemon passed restart, direct remote, worktree commit, rewind, and terminal checks.')
+  console.log('Bundled daemon passed restart, follow-up queue, direct remote, commit, rewind, and terminal checks.')
 } finally {
   client?.disconnect()
   if (child && child.exitCode === null && child.signalCode === null) {
