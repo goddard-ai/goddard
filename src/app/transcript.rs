@@ -1,5 +1,128 @@
 use super::*;
 use waku_client::persistence::ToolCallVisibility;
+use waku_protocol::boss_chat::{Appearance, EventContent};
+
+#[derive(Default)]
+pub(super) struct BossChatRowPositions {
+    groups: HashMap<Uuid, usize>,
+    divider: Option<usize>,
+}
+
+// Keep ordinary transcript rows in their original slots. Conversation slots
+// consume the stored order, including synthetic rows before the next loaded
+// appearance. Missing messages in a partial page never become phantom prompts.
+fn project_boss_chat_rows(
+    appearances: &[Appearance],
+    represented: &HashMap<Uuid, TranscriptRowKind>,
+    rows: Vec<TranscriptRowKind>,
+    row_id: impl Fn(TranscriptRowKind) -> Option<Uuid>,
+) -> Vec<TranscriptRowKind> {
+    let mut slots = HashSet::new();
+    let mut ordered = appearances
+        .iter()
+        .filter_map(|appearance| {
+            if appearance.repeated_context {
+                return represented
+                    .contains_key(&appearance.group_id)
+                    .then_some((TranscriptRowKind::BossChatContext(appearance.id), false));
+            }
+            let &row = represented.get(&appearance.id)?;
+            let loaded = !matches!(
+                row,
+                TranscriptRowKind::BossChatDeliverable(_) | TranscriptRowKind::BossChatContext(_)
+            );
+            if loaded {
+                slots.insert(appearance.id);
+            }
+            Some((row, loaded))
+        })
+        .collect::<Vec<_>>()
+        .into_iter();
+    let mut projected = Vec::with_capacity(rows.len());
+    for row in rows {
+        if row_id(row).is_some_and(|id| slots.remove(&id)) {
+            for (replacement, loaded) in ordered.by_ref() {
+                projected.push(replacement);
+                if loaded {
+                    break;
+                }
+            }
+        } else {
+            projected.push(row);
+        }
+    }
+    projected.extend(ordered.map(|(row, _)| row));
+    projected
+}
+
+#[cfg(test)]
+#[test]
+fn boss_chat_projection_keeps_partial_pages_and_repeated_context_in_stored_order() {
+    let id = Uuid::from_u128;
+    let original = |n| Appearance {
+        id: id(n),
+        event_id: id(n),
+        group_id: id(n),
+        repeated_context: false,
+        priority_after: None,
+        priority_before: None,
+    };
+    let quote = Appearance {
+        event_id: id(1),
+        group_id: id(3),
+        repeated_context: true,
+        priority_after: Some(id(2)),
+        ..original(4)
+    };
+    let unloaded_quote = Appearance {
+        id: id(8),
+        group_id: id(6),
+        ..quote.clone()
+    };
+    let appearances = [
+        original(1),
+        original(2),
+        quote,
+        original(5),
+        original(3),
+        unloaded_quote,
+        original(6),
+        original(7),
+    ];
+    let row = TranscriptRowKind::Message;
+    let quote_row = TranscriptRowKind::BossChatContext(id(4));
+    let answer = TranscriptRowKind::BossChatContext(id(3));
+    let file = TranscriptRowKind::BossChatDeliverable(0);
+    let boundary = TranscriptRowKind::HistoryBoundary;
+    let working = TranscriptRowKind::WorkingIndicator;
+    let full = HashMap::from([
+        (id(1), row(1)),
+        (id(2), row(2)),
+        (id(3), answer),
+        (id(5), row(5)),
+        (id(7), file),
+    ]);
+    let row_id = |row| match row {
+        TranscriptRowKind::Message(index) => Some(id(index as u128)),
+        _ => None,
+    };
+    assert_eq!(
+        project_boss_chat_rows(
+            &appearances,
+            &full,
+            vec![row(1), row(5), working, row(2)],
+            row_id
+        ),
+        [row(1), row(2), working, quote_row, row(5), answer, file],
+    );
+    let mut partial = full;
+    partial.remove(&id(1));
+    partial.remove(&id(2));
+    assert_eq!(
+        project_boss_chat_rows(&appearances, &partial, vec![boundary, row(5)], row_id),
+        [boundary, quote_row, row(5), answer, file],
+    );
+}
 
 const BOSS_DIVIDER_BUFFER: f32 = 24.0;
 pub(super) const BOSS_DIVIDER_HEIGHT: f32 = 24.0;
@@ -351,6 +474,11 @@ impl Waku {
                     .map(|session| session.id)
                     .filter(|_| next_kinds.contains(&TranscriptRowKind::QueuedEmployee)),
             );
+            *self.boss_chat_row_positions.borrow_mut() = self.transcript_boss_chat_key()
+                .and_then(|key| Some((session?, self.boss_ui.states.get(&key)?)))
+                .map_or_else(BossChatRowPositions::default, |(session, state)| {
+                    self.boss_chat_row_positions(&next_kinds, session, state)
+                });
             *self.transcript_row_kinds.borrow_mut() = next_kinds;
             self.transcript_row_kinds_fingerprint.set(Some(fingerprint));
         }
@@ -403,11 +531,12 @@ impl Waku {
             if !view.is_some_and(|view| view.has_more_after)
                 && let Some(state) = self.boss_ui.states.get(&key)
             {
-                self.splice_boss_chat_deliverables(&mut rows, session, state);
-                self.place_boss_chat_replies(&mut rows, session, state);
+                rows = self.project_boss_chat(rows, session, state);
                 if self.boss_ui.chat_reading.session == Some(session.id)
                     && let Some(marker) = self.boss_ui.chat_reading.marker
-                    && let Some(index) = self.boss_unread_group_start(session, &rows, state, marker)
+                    && let Some(index) = self.boss_unread_group_start(
+                        &self.boss_chat_row_positions(&rows, session, state), state, marker,
+                    )
                 {
                     rows.insert(index, TranscriptRowKind::BossUnreadDivider(marker));
                 }
@@ -457,63 +586,6 @@ impl Waku {
         rows
     }
 
-    fn splice_boss_chat_deliverables(
-        &self,
-        rows: &mut Vec<TranscriptRowKind>,
-        session: &AgentSession,
-        state: &waku_protocol::boss::BossState,
-    ) {
-        use waku_protocol::boss_chat::EventContent;
-        let available: HashSet<_> = state.deliverables.iter().map(|item| item.id).collect();
-        let deliverables: HashMap<_, _> = state.chat_events.iter().enumerate().filter_map(|(index, event)| {
-            match event.content {
-                EventContent::Deliverable { deliverable_id } if available.contains(&deliverable_id) => {
-                    Some((event.id, TranscriptRowKind::BossChatDeliverable(index)))
-                }
-                _ => None,
-            }
-        }).collect();
-        if deliverables.is_empty() {
-            return;
-        }
-        let mut prompts = HashMap::new();
-        for (position, row) in rows.iter().enumerate() {
-            let message = match *row {
-                TranscriptRowKind::Message(index) => session.messages.get(index),
-                TranscriptRowKind::BossHistory(id, BossHistoryRow::Message(index)) => {
-                    self.boss_history_session(id).and_then(|history| history.session.messages.get(index))
-                }
-                _ => None,
-            };
-            if let Some(message) = message.filter(|message| message.role == MessageRole::User) {
-                prompts.insert(message.id, position);
-            }
-        }
-        let mut positions = Vec::new();
-        let mut boundary = rows.len();
-        for appearance in state.chat_appearances.iter().rev().filter(|row| !row.repeated_context) {
-            if let Some(position) = prompts.get(&appearance.event_id) {
-                boundary = *position;
-            } else if let Some(row) = deliverables.get(&appearance.event_id) {
-                positions.push((boundary, *row));
-            }
-        }
-        positions.reverse();
-        positions.sort_by_key(|(index, _)| *index);
-        let mut additions = positions.into_iter().peekable();
-        let original = std::mem::take(rows);
-        rows.reserve(original.len() + additions.len());
-        for (index, row) in original.into_iter().enumerate() {
-            while additions.peek().is_some_and(|(position, _)| *position == index) {
-                if let Some((_, row)) = additions.next() {
-                    rows.push(row);
-                }
-            }
-            rows.push(row);
-        }
-        rows.extend(additions.map(|(_, row)| row));
-    }
-
     fn boss_transcript_event_id(
         &self,
         session: &AgentSession,
@@ -532,24 +604,41 @@ impl Waku {
         }
     }
 
+    fn boss_chat_row_positions(
+        &self,
+        rows: &[TranscriptRowKind],
+        session: &AgentSession,
+        state: &waku_protocol::boss::BossState,
+    ) -> BossChatRowPositions {
+        let mut positions = BossChatRowPositions::default();
+        let appearances = &self.boss_ui.chat_reading.appearances;
+        for (index, &row) in rows.iter().enumerate() {
+            if matches!(row, TranscriptRowKind::BossUnreadDivider(_)) {
+                positions.divider = Some(index);
+            }
+            if let Some(appearance) = self
+                .boss_transcript_event_id(session, row, state)
+                .and_then(|id| {
+                    let &index = appearances.get(&id)?;
+                    state.chat_appearances.get(index).filter(|row| row.id == id)
+                })
+            {
+                positions.groups.entry(appearance.group_id).or_insert(index);
+            }
+        }
+        positions
+    }
+
     fn boss_unread_group_start(
         &self,
-        session: &AgentSession,
-        rows: &[TranscriptRowKind],
+        positions: &BossChatRowPositions,
         state: &waku_protocol::boss::BossState,
         event_id: Uuid,
     ) -> Option<usize> {
-        let reader = &self.boss_ui.chat_reading;
-        let group_id = reader.appearances.get(&event_id)
-            .and_then(|&index| state.chat_appearances.get(index))
-            .filter(|appearance| !appearance.repeated_context && appearance.event_id == event_id)
-            .map_or(event_id, |appearance| appearance.group_id);
-        let repeated = reader.repeated_groups.get(&group_id);
-        rows.iter().position(|row| {
-            self.boss_transcript_event_id(session, *row, state).is_some_and(|id| {
-                id == group_id || id == event_id || repeated.is_some_and(|group| group.contains(&id))
-            })
-        })
+        let &index = self.boss_ui.chat_reading.appearances.get(&event_id)?;
+        let appearance = state.chat_appearances.get(index)
+            .filter(|row| !row.repeated_context && row.event_id == event_id)?;
+        positions.groups.get(&appearance.group_id).copied()
     }
 
     pub(super) fn index_boss_chat_rows(&mut self) {
@@ -567,10 +656,6 @@ impl Waku {
         reader.indexed_state = indexed_state;
         reader.appearances = state.chat_appearances
             .iter().enumerate().map(|(index, row)| (row.id, index)).collect();
-        reader.repeated_groups.clear();
-        for row in state.chat_appearances.iter().filter(|row| row.repeated_context) {
-            reader.repeated_groups.entry(row.group_id).or_default().push(row.id);
-        }
         use waku_protocol::boss_chat::RequestStatus;
         reader.coordinators = state.chat_requests.iter().enumerate()
             .filter(|(_, request)| matches!(request.status, RequestStatus::Active | RequestStatus::Blocked))
@@ -602,34 +687,31 @@ impl Waku {
         reader.prompts = state.chat_prompts
             .iter().enumerate().map(|(index, prompt)| (prompt.id, index)).collect();
         reader.active_outcomes = active_boss_chat_outcomes(state);
+        reader.incoming = Self::boss_incoming_events(state);
+        // Keep unread originals in service order. Scrolling removes the
+        // crossed events locally until the next state revision reindexes.
+        reader.unread = state
+            .chat_appearances
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                !row.repeated_context
+                    && !self.state.boss_chat_seen_events.contains(&row.event_id)
+                    && !reader.replied.contains(&row.event_id)
+                    && reader.incoming.contains(&row.event_id)
+            })
+            .map(|(index, row)| (index, row.event_id))
+            .collect();
     }
 
     fn boss_incoming_events(state: &waku_protocol::boss::BossState) -> HashSet<Uuid> {
         let artifacts: HashSet<_> = state.deliverables.iter().map(|artifact| artifact.id).collect();
         state.chat_events.iter().filter_map(|event| {
-            use waku_protocol::boss_chat::EventContent;
             match event.content {
                 EventContent::Deliverable { deliverable_id } if !artifacts.contains(&deliverable_id) => None,
                 _ => Some(event.id),
             }
         }).collect()
-    }
-
-    fn first_unseen_boss_event(
-        &self,
-        state: &waku_protocol::boss::BossState,
-        incoming: &HashSet<Uuid>,
-        crossed: &[Uuid],
-    ) -> Option<Uuid> {
-        let replied: HashSet<_> = state.chat_prompts.iter().filter_map(|prompt| prompt.reply_to).collect();
-        let crossed: HashSet<_> = crossed.iter().copied().collect();
-        state.chat_appearances.iter()
-            .find(|row| !row.repeated_context
-                && !self.state.boss_chat_seen_events.contains(&row.event_id)
-                && !crossed.contains(&row.event_id)
-                && !replied.contains(&row.event_id)
-                && incoming.contains(&row.event_id))
-            .map(|row| row.event_id)
     }
 
     /// Seed the divider and its landing before mounting the transcript list.
@@ -638,13 +720,14 @@ impl Waku {
         let key = self.transcript_boss_chat_key()?;
         let session = self.transcript_session()?;
         let session_id = session.id;
-        let state = self.boss_ui.states.get(&key)?;
+        self.boss_ui.states.get(&key)?;
         let opening = self.boss_ui.chat_reading.session != Some(session_id);
         if !opening && self.boss_ui.chat_reading.opening_landing.is_none() {
             return None;
         }
         if opening {
-            let first = self.first_unseen_boss_event(state, &Self::boss_incoming_events(state), &[]);
+            self.index_boss_chat_rows();
+            let first = self.boss_ui.chat_reading.unread.first().map(|&(_, id)| id);
             let search_landing = self.transcript_landing.as_ref().is_some_and(|(_, landing)| {
                 matches!(landing, TranscriptLanding::MatchReveal(_))
             });
@@ -658,8 +741,9 @@ impl Waku {
         }
         self.sync_transcript_rows();
         let target = self.boss_ui.chat_reading.opening_landing?;
-        let divider = self.transcript_row_kinds.borrow().iter().position(|row| {
-            *row == TranscriptRowKind::BossUnreadDivider(target)
+        let divider = self.boss_chat_row_positions.borrow().divider.filter(|&index| {
+            self.transcript_row_kinds.borrow().get(index)
+                == Some(&TranscriptRowKind::BossUnreadDivider(target))
         });
         if let Some(index) = divider {
             self.boss_ui.chat_reading.opening_landing = None;
@@ -683,6 +767,7 @@ impl Waku {
             self.send_boss_chat_viewport(None, cx);
             return;
         };
+        self.index_boss_chat_rows();
         let Some(session) = self.transcript_session() else { return; };
         let Some(state) = self.boss_ui.states.get(&key) else { return; };
         let session_id = session.id;
@@ -743,28 +828,19 @@ impl Waku {
             return;
         }
         let rows = self.transcript_row_kinds.borrow();
-        let incoming: HashSet<_> = if reading_changed {
-            Self::boss_incoming_events(state)
+        let crossed: HashSet<_> = if moved && top > reader.top {
+            (reader.top.min(rows.len())..top.min(rows.len()))
+                .filter_map(|index| self.boss_transcript_event_id(session, rows[index], state))
+                .filter(|id| reader.incoming.contains(id))
+                .collect()
         } else {
             HashSet::new()
         };
-        let crossed: Vec<_> = if moved && top > reader.top {
-            (reader.top.min(rows.len())..top.min(rows.len()))
-                .filter_map(|index| self.boss_transcript_event_id(session, rows[index], state))
-                .filter(|id| incoming.contains(id))
-                .collect()
-        } else {
-            Vec::new()
-        };
         let desired = if reading_changed {
-            self.first_unseen_boss_event(state, &incoming, &crossed)
+            reader.unread.iter().find(|(_, id)| !crossed.contains(id)).map(|&(_, id)| id)
         } else {
             reader.desired
         };
-        let locate = |id| self.boss_unread_group_start(session, &rows, state, id);
-        let marker_index = old_marker.and_then(|id| {
-            rows.iter().position(|row| *row == TranscriptRowKind::BossUnreadDivider(id))
-        });
         let offscreen = |index: Option<usize>, proposed: bool| {
             let Some(index) = index else { return true; };
             if let Some(bounds) = list.bounds_for_item(index) {
@@ -782,10 +858,11 @@ impl Waku {
                 && logical.item_ix < list.item_count()
                 && logical.offset_in_item >= px(BOSS_DIVIDER_BUFFER)
         };
-        let update_marker = opening
-            || (desired != old_marker
-                && offscreen(marker_index, false)
-                && offscreen(desired.and_then(locate), true));
+        let update_marker = opening || (desired != old_marker && {
+            let positions = self.boss_chat_row_positions.borrow();
+            offscreen(positions.divider, false)
+                && offscreen(desired.and_then(|id| self.boss_unread_group_start(&positions, state, id)), true)
+        });
         let previous_rows = (update_marker && old_marker != desired).then(|| rows.clone());
         let anchor = rows.get(logical.item_ix).copied();
         drop(rows);
@@ -805,6 +882,10 @@ impl Waku {
         let mut changed = false;
         for event in crossed {
             changed |= self.state.boss_chat_seen_events.insert(event);
+            let reader = &mut self.boss_ui.chat_reading;
+            if let Some(&index) = reader.appearances.get(&event) {
+                reader.unread.remove(&(index, event));
+            }
         }
         if changed {
             let _ = self.store.defer_app_state(&self.state);
@@ -858,105 +939,50 @@ impl Waku {
         }
     }
 
-    fn place_boss_chat_replies(
+    fn project_boss_chat(
         &self,
-        rows: &mut Vec<TranscriptRowKind>,
+        rows: Vec<TranscriptRowKind>,
         session: &AgentSession,
         state: &waku_protocol::boss::BossState,
-    ) {
-        use waku_protocol::boss_chat::EventContent;
-        let row_id = |row| self.boss_transcript_event_id(session, row, state);
-        let mut positions: HashMap<_, _> = rows.iter().copied().enumerate()
-            .filter_map(|(index, row)| Some((row_id(row)?, index)))
+    ) -> Vec<TranscriptRowKind> {
+        let coordinators: HashSet<_> = state
+            .chat_requests
+            .iter()
+            .filter_map(|request| request.coordinator_session)
             .collect();
-        let coordinators: HashSet<_> = state.chat_requests.iter().filter_map(|request| request.coordinator_session).collect();
-        let coordinator_results: HashSet<_> = state.chat_events.iter()
-            .filter(|event| event.task_id.is_some_and(|task| coordinators.contains(&task)))
-            .map(|event| event.id).collect();
-        for appearance in &state.chat_appearances {
-            if !appearance.repeated_context && coordinator_results.contains(&appearance.event_id)
-                && !positions.contains_key(&appearance.id)
-            {
-                positions.insert(appearance.id, rows.len());
-                rows.push(TranscriptRowKind::BossChatContext(appearance.id));
-            }
-        }
-        let repeated_anchors: HashSet<_> = state.chat_appearances.iter()
-            .filter(|row| row.repeated_context && positions.contains_key(&row.group_id))
-            .map(|row| row.id)
+        let available: HashSet<_> = state.deliverables.iter().map(|item| item.id).collect();
+        let mut represented: HashMap<_, _> = state
+            .chat_events
+            .iter()
+            .enumerate()
+            .filter_map(|(index, event)| {
+                let row = match event.content {
+                    EventContent::Deliverable { deliverable_id }
+                        if available.contains(&deliverable_id) =>
+                    {
+                        TranscriptRowKind::BossChatDeliverable(index)
+                    }
+                    EventContent::Deliverable { .. } => return None,
+                    _ if event
+                        .task_id
+                        .is_some_and(|task| coordinators.contains(&task)) =>
+                    {
+                        TranscriptRowKind::BossChatContext(event.id)
+                    }
+                    _ => return None,
+                };
+                Some((event.id, row))
+            })
             .collect();
-        for appearance in &state.chat_appearances {
-            if appearance.repeated_context
-                && positions.contains_key(&appearance.group_id)
-                && appearance.priority_after.or(appearance.priority_before).is_some_and(|anchor| {
-                    positions.contains_key(&anchor) || repeated_anchors.contains(&anchor)
-                })
-            {
-                positions.insert(appearance.id, rows.len());
-                rows.push(TranscriptRowKind::BossChatContext(appearance.id));
-            }
-        }
-        let mut parents: HashMap<_, _> = state.chat_prompts.iter().filter_map(|prompt| {
-            Some((prompt.id, prompt.reply_appearance?))
-        }).collect();
-        let replies: HashSet<_> = parents.keys().copied().collect();
-        let mut answers = HashSet::new();
-        for event in &state.chat_events {
-            if matches!(event.content, EventContent::Answer { .. })
-                && let Some(parent) = event.parent_id
-            {
-                parents.insert(event.id, parent);
-                answers.insert(event.id);
-            }
-        }
-        for row in &state.chat_appearances {
-            if let Some(anchor) = row.priority_after
-                && !replies.contains(&row.id)
-                && (!answers.contains(&row.id) || row.group_id == row.id)
-            {
-                parents.insert(row.id, anchor);
-            }
-        }
-        let mut after = HashMap::<Uuid, Vec<TranscriptRowKind>>::new();
-        let mut before = HashMap::<Uuid, Vec<TranscriptRowKind>>::new();
-        let mut moved = HashSet::new();
-        for appearance in &state.chat_appearances {
-            let edge = appearance.priority_before
-                .filter(|_| !replies.contains(&appearance.id))
-                .map(|parent| (parent, &mut before))
-                .or_else(|| parents.get(&appearance.id).copied().map(|parent| (parent, &mut after)));
-            let Some((parent, children)) = edge.filter(|(parent, _)| positions.contains_key(parent)) else {
-                continue;
-            };
-            if let Some(index) = positions.get(&appearance.id) {
-                moved.insert(appearance.id);
-                children.entry(parent).or_default().push(rows[*index]);
-            }
-        }
-        if moved.is_empty() {
-            return;
-        }
-        let original = std::mem::take(rows);
-        rows.reserve(original.len());
-        let mut pending = Vec::new();
-        for row in original {
-            if row_id(row).is_some_and(|id| moved.contains(&id)) {
-                continue;
-            }
-            pending.push(row);
-            while let Some(row) = pending.pop() {
-                let id = row_id(row);
-                if let Some(priorities) = id.and_then(|id| before.remove(&id)) {
-                    pending.push(row);
-                    pending.extend(priorities.into_iter().rev());
-                    continue;
-                }
-                rows.push(row);
-                if let Some(replies) = id.and_then(|id| after.remove(&id)) {
-                    pending.extend(replies.into_iter().rev());
-                }
-            }
-        }
+        represented.extend(
+            rows.iter()
+                .copied()
+                .filter_map(|row| Some((self.boss_transcript_event_id(session, row, state)?, row))),
+        );
+
+        project_boss_chat_rows(&state.chat_appearances, &represented, rows, |row| {
+            self.boss_transcript_event_id(session, row, state)
+        })
     }
 
     pub(super) fn boss_chat_task_count(&self) -> usize {
