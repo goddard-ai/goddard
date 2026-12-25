@@ -1809,7 +1809,7 @@ impl crate::driver::DriverControl for CaptureDriver {
     }
 }
 
-fn confirm_memory_proposal(
+pub(super) fn confirm_memory_proposal(
     backend: &WakuBackend,
     session: Uuid,
     result: waku_protocol::boss::BossResult,
