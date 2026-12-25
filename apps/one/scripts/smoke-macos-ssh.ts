@@ -1,9 +1,10 @@
 import { rejects } from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { userInfo } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { AgentSession, Project } from '@waku/client'
 import { createBatchSshPlatform, type SshSystem } from '../src/ssh-batch-platform'
 import { createSshRemoteFactory } from '../src/ssh-transport'
@@ -28,6 +29,7 @@ export async function checkSshRemote(
   bundle: string,
   task: AgentSession,
   project: Project,
+  release: 'missing' | 'valid' | 'bad-checksum',
 ) {
   // Use a short path for OpenSSH control sockets.
   const directory = await mkdtemp('/tmp/goddard-one-ssh-')
@@ -37,11 +39,18 @@ export async function checkSshRemote(
   const remote = join(directory, '.goddard')
   const pidFile = join(remote, 'daemon.pid')
   const requestedArtifacts: string[] = []
+  let archive: Blob | undefined
+  let checksum = ''
+  let artifact = ''
+  let uploadAttempts = 0
   const releases = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
     fetch(request) {
-      requestedArtifacts.push(new URL(request.url).pathname)
+      const path = new URL(request.url).pathname
+      requestedArtifacts.push(path)
+      if (archive && path === artifact) return new Response(archive)
+      if (archive && path === `${artifact}.sha256`) return new Response(checksum)
       return new Response('Fixture artifact unavailable', { status: 404 })
     },
   })
@@ -54,6 +63,22 @@ export async function checkSshRemote(
       throw new Error('The bundle does not have a valid SSH bootstrap version.')
     const bin = join(remote, 'bin')
     const daemon = join(bundle, 'Contents/MacOS/goddard-daemon')
+    const target = process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin'
+    artifact = `/goddard-daemon-${version}-${target}.tar.gz`
+    const expectedRequests = [artifact]
+    if (release !== 'missing') {
+      const archivePath = join(directory, 'release.tar.gz')
+      const packed = Bun.spawnSync(
+        ['/usr/bin/tar', '-czf', archivePath, '-C', dirname(daemon), 'goddard-daemon'],
+        { env },
+      )
+      if (packed.exitCode !== 0) throw new Error('Could not create the release fixture archive.')
+      archive = Bun.file(archivePath)
+      checksum = release === 'valid'
+        ? createHash('sha256').update(new Uint8Array(await archive.arrayBuffer())).digest('hex')
+        : '0'.repeat(64)
+      expectedRequests.push(`${artifact}.sha256`)
+    }
     const runner = join(directory, 'remote-command')
     // Only the disposable fixture key can access this command runner.
     await writeFile(runner, `#!/bin/sh
@@ -129,7 +154,10 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
         forwardPort = await allocatePort(signal)
         return forwardPort
       },
-      daemonPath: () => daemon,
+      daemonPath() {
+        uploadAttempts++
+        return daemon
+      },
       async run(executable, args, input, signal) {
         const argv = executable === '/usr/bin/ssh' ? [...fixtureOptions, ...args] : args
         const stdin = input ? ('text' in input ? new Blob([input.text]) : Bun.file(input.file)) : 'ignore'
@@ -150,17 +178,29 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
       name: 'SSH smoke fixture',
       transport: { kind: 'ssh' as const, destination: `${userInfo().username}@127.0.0.1` },
     }
+    function checkReleaseRequests() {
+      if (
+        requestedArtifacts.length !== expectedRequests.length ||
+        expectedRequests.some((path, index) => requestedArtifacts[index] !== path)
+      ) throw new Error('Bootstrap did not request the expected release files.')
+      if (uploadAttempts !== (release === 'missing' ? 1 : 0))
+        throw new Error('Bootstrap took the wrong upload fallback path.')
+    }
+    if (release === 'bad-checksum') {
+      await rejects(() => open(host, false, controller), /Could not connect to the remote host over SSH/)
+      checkReleaseRequests()
+      if (existsSync(bin) || existsSync(pidFile) || existsSync(control) || forwardPort)
+        throw new Error('A rejected release archive left an installation, daemon, or SSH connection.')
+      return
+    }
     const link = await open(host, false, controller)
     let pid: string
     try {
-      const target = process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin'
-      const artifact = `/goddard-daemon-${version}-${target}.tar.gz`
-      if (requestedArtifacts.length !== 1 || requestedArtifacts[0] !== artifact)
-        throw new Error('Bootstrap did not try the expected release artifact before uploading.')
+      checkReleaseRequests()
       if (
         await readFile(join(bin, '.version'), 'utf8') !== version ||
         !(await readFile(join(bin, 'goddard-daemon'))).equals(await readFile(daemon))
-      ) throw new Error('The upload did not install the exact bundled daemon and version.')
+      ) throw new Error('Bootstrap did not install the expected daemon and version.')
       const catalog = await link.load()
       if (catalog.projects.length || catalog.sessions.length)
         throw new Error('The SSH fixture daemon did not start with an empty catalog.')
@@ -188,8 +228,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
     } finally {
       await reconnected.close()
     }
-    if (requestedArtifacts.length !== 1)
-      throw new Error('Reconnecting unexpectedly requested the release artifact again.')
+    checkReleaseRequests()
     if (existsSync(control)) throw new Error('One left behind the SSH control directory.')
     await rejects(() => Bun.connect({
       hostname: '127.0.0.1',
