@@ -53,6 +53,7 @@ jobs:
           unpacked="$(mktemp -d "$RUNNER_TEMP/goddard-one-preview.XXXXXX")"
           ditto -c -k --keepParent apps/one/.one/native/macos/Goddard.app "$preview"
           ditto -x -k "$preview" "$unpacked"
+          test "$(cat "$unpacked/Goddard.app/Contents/Resources/goddard-daemon-profile")" = debug
           codesign --verify --deep --strict "$unpacked/Goddard.app"
           codesign --verify --strict "$unpacked/Goddard.app/Contents/Resources/goddard-agent"
           bun apps/one/scripts/smoke-macos-daemon.ts "$unpacked/Goddard.app"

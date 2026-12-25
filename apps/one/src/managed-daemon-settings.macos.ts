@@ -1,13 +1,18 @@
-import { FileManager, NSUUID, NSURL, ProcessInfo } from 'one/macos/Foundation'
+import { Bundle, FileManager, NSUUID, NSURL, ProcessInfo } from 'one/macos/Foundation'
 import { ManagedDaemonHostError, type ManagedDaemonSettings } from './managed-daemon'
 
 /** Read the desktop's daemon settings, initializing a fresh installation. */
 export async function readMacDaemonSettings(): Promise<ManagedDaemonSettings> {
   const env = ProcessInfo.processInfo.environment
-  const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
-  const directory = env.GODDARD_DEV_DATA_DIR?.trim() || (home ? `${home}/.goddard` : null)
-  if (!directory) throw new ManagedDaemonHostError('The daemon settings directory is unavailable.')
   const files = FileManager.default
+  const resources = Bundle.main.resourcePath
+  const profile = resources && files.contents(`${resources}/goddard-daemon-profile`)
+  const override = env.GODDARD_DEV_DATA_DIR?.trim()
+  if (profile && new TextDecoder().decode(profile).trim() === 'debug' && !override)
+    throw new ManagedDaemonHostError('Set GODDARD_DEV_DATA_DIR to start the One preview with isolated data.')
+  const home = NSURL.initString(files.homeDirectoryForCurrentUser)?.path
+  const directory = override || (home ? `${home}/.goddard` : null)
+  if (!directory) throw new ManagedDaemonHostError('The daemon settings directory is unavailable.')
   const primary = `${directory}/app.json`
   const legacy = `${directory}/settings.json`
   let path = files.fileExistsAtPath(primary)

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync } from 'node:fs'
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -55,6 +55,9 @@ run(
   appDirectory,
 )
 const bundle = join(appDirectory, '.one/native/macos/Goddard.app')
+// A relocated debug daemon would otherwise default to the checkout path
+// embedded at compile time. Give the app the profile before signing.
+writeFileSync(join(bundle, 'Contents/Resources/goddard-daemon-profile'), profile.directory)
 writeSshResource(repository, join(bundle, 'Contents/Resources/ssh'))
 const terminalResources = join(bundle, 'Contents/Resources/terminal')
 mkdirSync(terminalResources, { recursive: true })

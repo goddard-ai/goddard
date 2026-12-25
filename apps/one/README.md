@@ -49,9 +49,10 @@ The check runs without opening the app or starting a provider session.
 
 To obtain a CI preview, run the **One desktop** workflow manually and
 download its macOS artifact. The workflow verifies and smoke tests the app
-after unpacking the zip. The preview is ad hoc signed. When starting it for
-manual testing, set `GODDARD_DEV_DATA_DIR` to an isolated directory and
-clear inherited external-daemon settings.
+after unpacking the zip. The preview is ad hoc signed. Its managed daemon
+requires an explicit `GODDARD_DEV_DATA_DIR`. When running the preview,
+point that variable at an isolated directory and clear inherited
+external-daemon settings.
 
 To build the bundle with a release-profile daemon, run:
 
