@@ -58,7 +58,7 @@ func TestFixtureBossSummonEnqueuesAndDeduplicatesActor(t *testing.T) {
 	wakes := 0
 	runtime := &backend.StableRuntimeBackend{Sessions: live}
 	wake := func() { wakes++ }
-	service := fixtureBossSummon(db, root, runtime, gate, wake)
+	service := startup.BossSummon(db, runtime, gate, wake, func(path string) (string, error) { return fixtureBossPath(root, path) })
 	path, _ := json.Marshal(project)
 	command := `{"type":"boss","operation":{"type":"summon","jobTitle":"Work","prompt":"Proceed","project":` + string(path) + `,"workGoal":"actor","provider":"codex","model":"fixture","outcomeId":"` + outcome + `","requestId":"` + requestID + `"}}`
 	req := transport.Request{Command: json.RawMessage(command)}

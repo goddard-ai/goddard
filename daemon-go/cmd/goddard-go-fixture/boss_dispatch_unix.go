@@ -27,7 +27,7 @@ func startFixtureBossDispatch(ctx context.Context, db *sql.DB, owner *storage.Da
 		ValidatePath:  func(path string) (string, error) { return fixtureBossPath(owner.Root(), path) },
 		ResolveBinary: func(context.Context, string) (string, error) { return binary, nil },
 		Summon: func(gate *boss.PromptAuthorityGate, wake func()) *backend.BossSummonBackend {
-			return fixtureBossSummon(db, owner.Root(), runtime, gate, wake)
+			return startup.BossSummon(db, runtime, gate, wake, func(path string) (string, error) { return fixtureBossPath(owner.Root(), path) })
 		},
 	}, stderr)
 }

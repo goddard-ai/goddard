@@ -1,6 +1,6 @@
 //go:build darwin || linux
 
-package main
+package startup
 
 import (
 	"bytes"
@@ -16,11 +16,10 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
 	"github.com/goddard-ai/goddard/daemon-go/internal/resourcebroker"
-	"github.com/goddard-ai/goddard/daemon-go/internal/startup"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 )
 
-type fixtureBossSummonState struct {
+type bossSummonState struct {
 	SessionID, PersonaID, EmployeePersonaID string
 	Personas                                []struct {
 		ID             string
@@ -37,18 +36,20 @@ type fixtureBossSummonState struct {
 	}
 }
 
-func fixtureBossSummon(db *sql.DB, root string, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, wake func()) *backend.BossSummonBackend {
+// BossSummon admits explicitly configured local Actor assignments through
+// the shared transaction and verifies their project using daemon policy.
+func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, wake func(), validatePath func(string) (string, error)) *backend.BossSummonBackend {
 	var mu sync.Mutex
 	return &backend.BossSummonBackend{Enabled: func(context.Context) bool { return true }, Submit: func(ctx context.Context, caller string, input backend.BossSummonRequest) (backend.BossSummonResult, error) {
 		var result backend.BossSummonResult
 		if caller != "" {
-			return result, errors.New("fixture Boss summon requires a human client")
+			return result, errors.New("Boss summon requires a human client")
 		}
-		if input.WorkGoal != "actor" || ((input.OutcomeID == nil) == fixtureSummonNull(input.NewOutcome)) || input.Provider == nil || input.Model == nil || strings.TrimSpace(*input.Model) == "" ||
+		if input.WorkGoal != "actor" || ((input.OutcomeID == nil) == summonNull(input.NewOutcome)) || input.Provider == nil || input.Model == nil || strings.TrimSpace(*input.Model) == "" ||
 			(*input.Provider != "codex" && *input.Provider != "devin") || input.GroupID != nil || input.BaseBranch != nil || input.AdoptWorktree != nil ||
 			(input.Workspace != nil && *input.Workspace != "local") || input.ServiceTier != nil || input.Plan != nil || input.Item != nil ||
-			!fixtureSummonNull(input.Permissions) || !fixtureSummonNull(input.Resources) {
-			return result, errors.New("fixture summon requires a local Actor, explicit model, and an unplanned outcome")
+			!summonNull(input.Permissions) || !summonNull(input.Resources) {
+			return result, errors.New("Boss summon requires a local Actor, explicit model, and an unplanned outcome")
 		}
 		mu.Lock()
 		defer mu.Unlock()
@@ -56,7 +57,7 @@ func fixtureBossSummon(db *sql.DB, root string, runtime *backend.StableRuntimeBa
 		if err != nil {
 			return result, err
 		}
-		var state fixtureBossSummonState
+		var state bossSummonState
 		if len(raw) == 0 || json.Unmarshal(raw, &state) != nil || state.SessionID == "" {
 			return result, errors.New("open the boss before summoning employees")
 		}
@@ -77,11 +78,11 @@ func fixtureBossSummon(db *sql.DB, root string, runtime *backend.StableRuntimeBa
 					if !backend.MatchBossSummonFingerprint(old.RequestFingerprint, fingerprint, legacyFingerprint, string(previousGo)) {
 						return result, errors.New("requestId was already used for a different summon")
 					}
-					return startup.BossSummonView(raw, old.SessionID)
+					return BossSummonView(raw, old.SessionID)
 				}
 			}
 		}
-		projectPath, err := fixtureBossPath(root, input.Project)
+		projectPath, err := validatePath(input.Project)
 		if err != nil {
 			return result, err
 		}
@@ -91,14 +92,14 @@ func fixtureBossSummon(db *sql.DB, root string, runtime *backend.StableRuntimeBa
 			if !filepath.IsAbs(project.Path) || project.FriendPeerID != nil {
 				continue
 			}
-			path, err := fixtureBossPath(root, project.Path)
+			path, err := validatePath(project.Path)
 			if err == nil && path == projectPath {
 				projectID = project.ID
 				break
 			}
 		}
 		if projectID == "" {
-			return result, errors.New("fixture summon project is not registered")
+			return result, errors.New("Boss summon project is not registered")
 		}
 		var newOutcome *boss.NewSummonOutcome
 		var validOutcome bool
@@ -124,7 +125,7 @@ func fixtureBossSummon(db *sql.DB, root string, runtime *backend.StableRuntimeBa
 		}
 
 		if !validOutcome || (input.FinishesOutcome && input.AfterSuccess != nil) {
-			return result, errors.New("fixture summon outcome is unavailable for this assignment")
+			return result, errors.New("Boss summon outcome is unavailable for this assignment")
 		}
 		personaID := state.EmployeePersonaID
 		if input.PersonaID != nil {
@@ -143,8 +144,8 @@ func fixtureBossSummon(db *sql.DB, root string, runtime *backend.StableRuntimeBa
 			}
 			break
 		}
-		if fixtureSummonNull(permissions) {
-			return result, errors.New("fixture summon persona is unavailable")
+		if summonNull(permissions) {
+			return result, errors.New("Boss summon persona is unavailable")
 		}
 		if purpose == nil && input.AssignmentKind != nil {
 			if *input.AssignmentKind == "implementation" {
@@ -156,7 +157,7 @@ func fixtureBossSummon(db *sql.DB, root string, runtime *backend.StableRuntimeBa
 			}
 		}
 		if purpose == nil || (*purpose != "building" && *purpose != "helping") {
-			return result, errors.New("fixture summon requires a resolved employee purpose")
+			return result, errors.New("Boss summon requires a resolved employee purpose")
 		}
 		id, err := resourcebroker.NewReservationID()
 		if err != nil {
@@ -183,7 +184,7 @@ func fixtureBossSummon(db *sql.DB, root string, runtime *backend.StableRuntimeBa
 		if input.AssignmentKind != nil {
 			employee["assignmentKind"] = *input.AssignmentKind
 		}
-		if !fixtureSummonNull(input.Icon) {
+		if !summonNull(input.Icon) {
 			employee["icon"] = input.Icon
 		}
 		if input.RequestID != nil {
@@ -236,9 +237,9 @@ func fixtureBossSummon(db *sql.DB, root string, runtime *backend.StableRuntimeBa
 			if err := conn.QueryRowContext(ctx, `SELECT path FROM projects WHERE id=? AND friend_peer_id IS NULL`, projectID).Scan(&path); err != nil {
 				return err
 			}
-			path, err := fixtureBossPath(root, path)
+			path, err := validatePath(path)
 			if err != nil || path != projectPath {
-				return errors.New("fixture summon project changed")
+				return errors.New("Boss summon project changed")
 			}
 			return nil
 		})
@@ -249,10 +250,10 @@ func fixtureBossSummon(db *sql.DB, root string, runtime *backend.StableRuntimeBa
 		if err != nil {
 			return result, err
 		}
-		return startup.BossSummonView(observed, id)
+		return BossSummonView(observed, id)
 	}}
 }
 
-func fixtureSummonNull(raw json.RawMessage) bool {
+func summonNull(raw json.RawMessage) bool {
 	return len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }
