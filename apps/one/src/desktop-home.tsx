@@ -2532,6 +2532,15 @@ function DesktopWorkspace() {
     navigationVersion.current++
     setSelectedTaskId(target)
   }
+  const nextUnreadRef = useRef(goToNextUnread)
+  nextUnreadRef.current = goToNextUnread
+  function capturePasteAdvance() {
+    const version = navigationVersion.current
+    return () => {
+      if (navigationVersion.current === version && !selectedTerminalRef.current)
+        nextUnreadRef.current()
+    }
+  }
 
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
@@ -4059,6 +4068,7 @@ function DesktopWorkspace() {
       <TaskOrCommit hidden={inboxOpen && desktopPreferences.githubInbox}>
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
+            capturePasteAdvance={capturePasteAdvance}
             onFinderDraft={setRemoteDraftFinder}
             compact={compactTarget()}
             onLand={landFromComposer}
@@ -4732,6 +4742,7 @@ function DesktopWorkspace() {
         {selectedTask && (
           <Composer
             draftOwner={daemonIdentity}
+            capturePasteAdvance={draftTask?.id === selectedTask.id ? undefined : capturePasteAdvance}
             onSetIncognito={draftTask?.id === selectedTask.id ? (id, previous, next) => {
               const current = selectedTaskRef.current
               if (!connectedClient || connectedClientRef.current !== connectedClient || current?.id !== id ||

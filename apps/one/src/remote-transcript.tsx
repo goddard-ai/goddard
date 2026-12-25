@@ -71,6 +71,7 @@ export function RemoteTranscript({
   findOpen,
   closeFind,
   onFinderDraft,
+  capturePasteAdvance,
   ...terminal
 }: RemoteTerminalProps & {
   workspace: RemoteWorkspace
@@ -83,6 +84,7 @@ export function RemoteTranscript({
   findOpen: boolean
   closeFind: () => void
   onFinderDraft: (draft: RemoteDraftFinder | null) => void
+  capturePasteAdvance?: () => () => void
 }) {
   const body = useRef<HTMLDivElement>(null)
   const [focus, setFocus] = useState<number>()
@@ -556,6 +558,7 @@ export function RemoteTranscript({
         />
         {annotationError && <div role="alert">{annotationError}</div>}
         <TaskComposer
+          capturePasteAdvance={capturePasteAdvance}
           current={current}
           path={project?.path ?? ''}
           draftOwner={JSON.stringify(['remote', hostId])}

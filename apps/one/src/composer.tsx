@@ -61,6 +61,7 @@ export function Composer({
   enterSteers = false,
   escapeBlocked = false,
   onSetIncognito,
+  capturePasteAdvance,
 }: {
   task: AgentSession
   sendBlocked?: boolean
@@ -93,6 +94,7 @@ export function Composer({
   enterSteers?: boolean
   escapeBlocked?: boolean
   onSetIncognito?: (taskId: string, previous: boolean, next: boolean) => boolean
+  capturePasteAdvance?: () => () => void
 }) {
   const state = useSnapshot(store)
   const sending = Boolean(state.sending[task.id])
@@ -480,6 +482,7 @@ export function Composer({
       const queuedId = await send(task, text, attachments, steer, annotations)
       store.clearSubmitted(draftTarget, version)
       if (queuedId) await store.finishQueueSave(draftTarget, queuedId)
+      return true
     } catch (cause) {
       if (cause instanceof PromptDeliveryUncertainError && !draftProjectId)
         store.markUncertain(task.id, cause.messageId, version)
@@ -672,7 +675,10 @@ export function Composer({
                   const end = field.selectionEnd ?? start
                   store.edit(draftTarget, value.slice(0, start) + replacement + value.slice(end))
                 }
-                void submit(false)
+                const advance = capturePasteAdvance?.()
+                void submit(false).then((sent) => {
+                  if (sent && mounted.current && currentClient.current === client) advance?.()
+                })
                 return
               }
             }
