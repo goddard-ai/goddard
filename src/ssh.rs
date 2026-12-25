@@ -144,10 +144,18 @@ install_daemon() {
       return 1
     fi
   fi
+  tar -xzf "$tmp/pkg.tar.gz" -C "$tmp" || { rm -rf "$tmp"; return 1; }
+  if [ ! -f "$tmp/bin/goddard-daemon" ]; then
+    rm -rf "$tmp"
+    echo "daemon missing from $name" >&2
+    return 1
+  fi
   mkdir -p "$bin_dir" || { rm -rf "$tmp"; return 1; }
-  tar -xzf "$tmp/pkg.tar.gz" -C "$bin_dir" || { rm -rf "$tmp"; return 1; }
-  chmod 755 "$bin_file" 2>/dev/null || true
-  printf '%s' "$app_version" >"$version_file"
+  if [ -f "$tmp/bin/waku-runtime-host" ]; then
+    install -m 755 "$tmp/bin/waku-runtime-host" "$bin_dir/waku-runtime-host" || { rm -rf "$tmp"; return 1; }
+  fi
+  install -m 755 "$tmp/bin/goddard-daemon" "$bin_file" || { rm -rf "$tmp"; return 1; }
+  printf '%s' "$app_version" >"$version_file" || { rm -rf "$tmp"; return 1; }
   rm -rf "$tmp"
 }
 
