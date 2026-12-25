@@ -16,6 +16,7 @@ import { newTask, prepareNewTask } from '../src/new-task'
 import { createRemoteDaemons } from '../src/remote-daemons'
 import { inspectMessageRewind } from '../src/rewind-preflight'
 import { TerminalSession } from '../src/terminal-session'
+import { readSelectedFileReview, reviewTarget } from '../src/workspace-review-data'
 
 if (process.platform !== 'darwin') throw new Error('The bundle smoke test requires macOS.')
 const data = await mkdtemp(join(tmpdir(), 'goddard-one-smoke-'))
@@ -104,6 +105,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string) {
   await writeFile(join(worktree, 'staged.txt'), 'reviewed change\n')
   await writeFile(join(worktree, 'unstaged.txt'), 'unreviewed change\n')
   git(worktree, 'add', '--', 'staged.txt')
+  await writeFile(join(worktree, 'staged.txt'), 'working copy change\n')
 
   const context = {
     client, cwd: worktree, base: 'main', task: null, checkout: worktree,
@@ -112,6 +114,15 @@ async function checkWorktreeCommit(client: WakuClient, repository: string) {
   const { reviewed, counts } = await loadCommitReview(context)
   if (!counts.has_staged || !counts.has_unstaged || reviewed.branch !== 'smoke-worktree')
     throw new Error('One did not identify the intended worktree and commit scope.')
+  const [staged, unstaged] = await Promise.all([
+    readSelectedFileReview(client, worktree, reviewTarget('staged.txt', true)),
+    readSelectedFileReview(client, worktree, reviewTarget('staged.txt', false)),
+  ])
+  if (
+    !staged?.patch.includes('-original\n+reviewed change\n') ||
+    staged.patch.includes('working copy change') ||
+    !unstaged?.patch.includes('-reviewed change\n+working copy change\n')
+  ) throw new Error('One did not keep the index and working-copy diffs separate.')
   const entries = new Map<string, string>()
   const storage = {
     getItem: (key: string) => entries.get(key) ?? null,
@@ -138,6 +149,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string) {
   await runCommitAction(context, fresh.reviewed, 'commit', 'Review fixture change', false, storage)
   if (
     git(worktree, 'show', 'HEAD:staged.txt') !== 'reviewed change\n' ||
+    await readFile(join(worktree, 'staged.txt'), 'utf8') !== 'working copy change\n' ||
     git(worktree, 'show', 'HEAD:unstaged.txt') !== 'original\n' ||
     !git(worktree, 'diff', '--name-only').includes('unstaged.txt') ||
     git(repository, 'rev-parse', 'HEAD') !== base
