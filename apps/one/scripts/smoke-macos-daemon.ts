@@ -1,3 +1,4 @@
+import { rejects } from 'node:assert/strict'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -107,7 +108,21 @@ async function checkWorktreeCommit(client: WakuClient) {
     key: (index: number) => [...entries.keys()][index] ?? null,
     get length() { return entries.size },
   }
-  await runCommitAction(context, reviewed, 'commit', 'Review fixture change', false, storage)
+  // Move HEAD without changing the staged and unstaged file lists.
+  git(worktree, 'commit', '--allow-empty', '--only', '-m', 'Concurrent empty commit')
+  const movedHead = git(worktree, 'rev-parse', 'HEAD')
+  await rejects(
+    runCommitAction(context, reviewed, 'commit', 'Stale fixture review', false, storage),
+    /The branch, commit, or file list changed/,
+  )
+  if (
+    git(worktree, 'rev-parse', 'HEAD') !== movedHead ||
+    git(worktree, 'show', ':staged.txt') !== 'reviewed change\n' ||
+    storage.length !== 0
+  ) throw new Error('Rejecting a stale review changed the index, HEAD, or commit recovery state.')
+
+  const fresh = await loadCommitReview(context)
+  await runCommitAction(context, fresh.reviewed, 'commit', 'Review fixture change', false, storage)
   if (
     git(worktree, 'show', 'HEAD:staged.txt') !== 'reviewed change\n' ||
     git(worktree, 'show', 'HEAD:unstaged.txt') !== 'original\n' ||
