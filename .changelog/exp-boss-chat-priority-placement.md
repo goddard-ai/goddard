@@ -1,1 +1,1 @@
-- Boss Chat places late answers and urgent blockers below the conversation you are reading.
+- Boss Chat places late answers and urgent blockers below the conversation you are reading, or before the first unread conversation when you return.
