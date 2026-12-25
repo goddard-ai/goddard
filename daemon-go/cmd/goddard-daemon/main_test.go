@@ -328,6 +328,27 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatalf("Boss chat provider relaunched on reattach: starts=%q, err=%v", bossStarts, err)
 		}
 
+		summoned := send("20000000-0000-4000-8000-000000000032", map[string]any{
+			"type": "boss", "operation": map[string]any{
+				"type": "summon", "jobTitle": "Candidate Boss Actor", "project": projectDir,
+				"provider": "codex", "model": "fixture", "workGoal": "actor", "purpose": "building", "prompt": "cancel",
+				"newOutcome": map[string]string{"outcome": "Verify candidate dispatch"},
+			},
+		})
+		var bossReply struct{ Result struct{ SessionID string } }
+		if err := json.Unmarshal(summoned, &bossReply); err != nil || bossReply.Result.SessionID == "" {
+			t.Fatalf("Boss summon produced no task: %s, %v", summoned, err)
+		}
+		waitOutput(bossReply.Result.SessionID, "waiting")
+		send("20000000-0000-4000-8000-000000000033", map[string]any{
+			"type": "boss", "operation": map[string]any{
+				"type": "control", "sessionId": bossReply.Result.SessionID, "action": map[string]string{"type": "stop"},
+			},
+		})
+		snapshot, _, err := boss.ReadSnapshot(ctx, db)
+		if err != nil || !strings.Contains(string(snapshot), `"state":"expired"`) {
+			t.Fatalf("Boss employee was not settled: %s, %v", snapshot, err)
+		}
 		send("20000000-0000-4000-8000-000000000041", map[string]any{
 			"type": "promptWithConfiguration", "prompt": "abandon",
 			"configuration": map[string]any{"provider": "codex", "options": map[string]any{"mode": "ask", "model": "fixture-updated"}},
@@ -357,36 +378,19 @@ func testCandidate(t *testing.T, host string) {
 			}
 			if call.Method == "turn/start" && call.Params.Model == "fixture-updated" {
 				configuredTurns++
-				if len(call.Params.Input) != 1 || !strings.HasPrefix(call.Params.Input[0].Text, "<boss-persona>\n") ||
+				if len(call.Params.Input) != 1 || !strings.Contains(call.Params.Input[0].Text, "<boss-persona>\n") ||
 					!strings.HasSuffix(call.Params.Input[0].Text, "</boss-persona>\n\nabandon") {
 					t.Fatal("provider input is missing the Boss persona or the human prompt")
+				}
+				input := call.Params.Input[0].Text
+				if !strings.HasPrefix(input, "<goddard-boss-context>\nWork overview") ||
+					!strings.Contains(input, "tasks: 1 open (0 handoffs awaiting a decision)") {
+					t.Fatal("provider input is missing the current Boss work overview")
 				}
 			}
 		}
 		if configuredTurns != 1 {
 			t.Fatalf("provider received %d turns with the updated Boss chat model, want 1", configuredTurns)
-		}
-
-		summoned := send("20000000-0000-4000-8000-000000000032", map[string]any{
-			"type": "boss", "operation": map[string]any{
-				"type": "summon", "jobTitle": "Candidate Boss Actor", "project": projectDir,
-				"provider": "codex", "model": "fixture", "workGoal": "actor", "purpose": "building", "prompt": "cancel",
-				"newOutcome": map[string]string{"outcome": "Verify candidate dispatch"},
-			},
-		})
-		var bossReply struct{ Result struct{ SessionID string } }
-		if err := json.Unmarshal(summoned, &bossReply); err != nil || bossReply.Result.SessionID == "" {
-			t.Fatalf("Boss summon produced no task: %s, %v", summoned, err)
-		}
-		waitOutput(bossReply.Result.SessionID, "waiting")
-		send("20000000-0000-4000-8000-000000000033", map[string]any{
-			"type": "boss", "operation": map[string]any{
-				"type": "control", "sessionId": bossReply.Result.SessionID, "action": map[string]string{"type": "stop"},
-			},
-		})
-		snapshot, _, err := boss.ReadSnapshot(ctx, db)
-		if err != nil || !strings.Contains(string(snapshot), `"state":"expired"`) {
-			t.Fatalf("Boss employee was not settled: %s, %v", snapshot, err)
 		}
 
 	}
