@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadComposerDrafts, WakuClient, type AgentSession, type Project } from '@waku/client'
-import { importPastedText, largePastedText, readPastedText } from '../src/attachments'
+import { importPastedText, readPastedText } from '../src/attachments'
+import { classifyComposerPaste } from '../src/composer-paste'
 import { saveTaskDraft } from '../src/composer-drafts'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
 import { createFollowUpStore } from '../src/follow-up-store'
@@ -430,8 +431,8 @@ try {
   if (saved.type !== 'taskStateSaved' || !saved.sessions.some((entry) => entry.id === task.id))
     throw new Error('The bundled daemon did not save the test task.')
   const pasted = '🧪'.repeat(16_385) + '\n'
-  const large = largePastedText('🧪'.repeat(16_385) + '\r\n')
-  if (!large || largePastedText('a'.repeat(65_535) + '\r\n'))
+  const large = classifyComposerPaste('🧪'.repeat(16_385) + '\r\n')
+  if (large.kind !== 'attachment' || classifyComposerPaste('a'.repeat(65_535) + '\r\n').kind !== 'collapsed')
     throw new Error('Pasted text did not use the expected UTF-8 size boundary.')
   const attachment = await importPastedText(first, large.text, large.bytes, () => first.connected)
   await saveTaskDraft(first, task, { text: 'Smoke test draft', attachments: [attachment] })

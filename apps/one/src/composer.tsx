@@ -20,8 +20,9 @@ import { createButton } from 'onyxia/pandacss'
 import type { createComposerDraftStore } from './composer-draft-store'
 import { AttachmentPreview } from './attachment-preview'
 import { PromptDeliveryUncertainError } from './send-prompt'
-import { importPastedFiles, importPastedText, largePastedText } from './attachments'
+import { importPastedFiles, importPastedText } from './attachments'
 import { createAttachmentVisit, importComposerAttachments } from './composer-attachment-import'
+import { classifyComposerPaste } from './composer-paste'
 import { markedPaste } from './composer-paste-submit'
 import { PastedTextContextMenu } from './pasted-text-context-menu.macos'
 import { clipboardFilePaths, importClipboardFiles } from './clipboard.macos'
@@ -708,30 +709,29 @@ export function Composer({
               if (marked !== null && field) {
                 event.preventDefault()
                 const advance = capturePasteAdvance?.()
-                const large = largePastedText(marked)
-                if (large) {
+                const paste = classifyComposerPaste(marked)
+                if (paste.kind === 'attachment') {
                   attachPasted(
-                    async (client, current) => [await importPastedText(client, large.text, large.bytes, current)],
+                    async (client, current) => [await importPastedText(client, paste.text, paste.bytes, current)],
                     () => submitMarkedPaste(advance, true),
                   )
                   return
                 }
-                if (marked) {
-                  const replacement = marked.replace(/\r\n?/g, '\n')
+                if (paste.text) {
                   const value = store.drafts[draftTarget.id]?.draft.text ?? ''
                   const start = field.selectionStart ?? value.length
                   const end = field.selectionEnd ?? start
-                  store.edit(draftTarget, value.slice(0, start) + replacement + value.slice(end))
+                  store.edit(draftTarget, value.slice(0, start) + paste.text + value.slice(end))
                 }
                 submitMarkedPaste(advance)
                 return
               }
             }
-            const large = largePastedText(text)
-            if (large) {
+            const paste = classifyComposerPaste(text)
+            if (paste.kind === 'attachment') {
               event.preventDefault()
               attachPasted(async (client, current) => [
-                await importPastedText(client, large.text, large.bytes, current),
+                await importPastedText(client, paste.text, paste.bytes, current),
               ])
             }
           }}

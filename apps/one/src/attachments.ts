@@ -6,20 +6,12 @@ const maxBytes = Math.min(
   32 * 1024 * 1024,
   Math.floor((MAX_WIRE_MESSAGE_BYTES * 3) / 4) - 1024 * 1024,
 )
-const pastedTextFileBytes = 64 * 1024
 
 function encodeBytes(bytes: Uint8Array): string {
   let binary = ''
   for (let index = 0; index < bytes.length; index += 32768)
     binary += String.fromCharCode(...bytes.subarray(index, index + 32768))
   return btoa(binary)
-}
-
-export function largePastedText(raw: string): { text: string; bytes: Uint8Array } | null {
-  const text = raw.replace(/\r\n?/g, '\n')
-  if (text.length <= Math.floor(pastedTextFileBytes / 3)) return null
-  const bytes = new TextEncoder().encode(text)
-  return bytes.length > pastedTextFileBytes ? { text, bytes } : null
 }
 
 export async function readPastedText(client: WakuClient, attachment: MessageAttachment) {
