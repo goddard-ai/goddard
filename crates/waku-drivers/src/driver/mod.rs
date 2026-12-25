@@ -721,6 +721,15 @@ pub fn start_employee(
     Ok((DriverHandle::from_control(Arc::new(driver)), effort))
 }
 
+/// Only a verified Codex runtime can dispatch a Boss Chat investigation.
+pub fn start_chat_investigation(
+    options: DriverStartOptions,
+    events: DriverEventSender,
+) -> anyhow::Result<DriverHandle> {
+    let driver = codex::CodexDriver::start_investigation(options, events)?;
+    Ok(DriverHandle::from_control(Arc::new(driver)))
+}
+
 pub fn start_local(
     provider: ProviderKind,
     options: DriverStartOptions,

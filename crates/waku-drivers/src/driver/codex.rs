@@ -344,10 +344,11 @@ fn configure_computer_use_command(
     }
 }
 
-struct EmployeeAdmission {
+struct ThreadAdmission {
     read_only: bool,
+    investigation: bool,
     reply: Sender<anyhow::Result<String>>,
-    still_authorized: Box<dyn Fn() -> bool + Send>,
+    still_authorized: Option<Box<dyn Fn() -> bool + Send>>,
 }
 
 impl CodexDriver {
@@ -372,10 +373,11 @@ impl CodexDriver {
         let driver = Self::open(
             options,
             events,
-            Some(EmployeeAdmission {
+            Some(ThreadAdmission {
                 read_only,
                 reply: tx,
-                still_authorized,
+                investigation: false,
+                still_authorized: Some(still_authorized),
             }),
         )?;
         let effort = rx
@@ -384,12 +386,45 @@ impl CodexDriver {
         Ok((driver, effort))
     }
 
+    pub(super) fn start_investigation(
+        mut options: DriverStartOptions,
+        events: DriverEventSender,
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            options.sandbox.is_none(),
+            "Investigation requires local Codex"
+        );
+        options.mode = RuntimeMode::Ask;
+        // Saved cursors can come from an older, less restricted launch.
+        options.provider_cursor = None;
+        options.computer_use_enabled = false;
+        options.computer_use_runtime = None;
+        options.subagents = None;
+        options.mcp_servers.clear();
+        let (reply, confirmed) = bounded(1);
+        let driver = Self::open(
+            options,
+            events,
+            Some(ThreadAdmission {
+                read_only: true,
+                investigation: true,
+                reply,
+                still_authorized: None,
+            }),
+        )?;
+        confirmed.recv_timeout(Duration::from_secs(15)).context(
+            "Codex did not confirm read-only access. The investigation prompt was not sent",
+        )??;
+        Ok(driver)
+    }
+
     fn open(
         options: DriverStartOptions,
         events: DriverEventSender,
-        admission: Option<EmployeeAdmission>,
+        admission: Option<ThreadAdmission>,
     ) -> anyhow::Result<Self> {
-        let employee = admission.is_some();
+        let investigation = admission.as_ref().is_some_and(|check| check.investigation);
+        let employee = admission.is_some() && !investigation;
         let read_only = admission
             .as_ref()
             .is_some_and(|admission| admission.read_only);
@@ -401,7 +436,7 @@ impl CodexDriver {
                     options.model.clone(),
                     options.reasoning_effort.clone(),
                 )),
-                Some(admission.still_authorized),
+                admission.still_authorized,
             ),
             None => (None, None),
         };
@@ -472,15 +507,28 @@ impl CodexDriver {
                 "sandbox_workspace_write.writable_roots=[]",
             ]);
         }
-        configure_computer_use_command(command.command_mut(), announce_computer_use, &mcp_servers);
+        if investigation {
+            for feature in INVESTIGATION_DISABLED_FEATURES {
+                command.arg("-c").arg(format!("features.{feature}=false"));
+            }
+            command.args(["-c", "web_search=\"disabled\""]);
+        } else {
+            configure_computer_use_command(
+                command.command_mut(),
+                announce_computer_use,
+                &mcp_servers,
+            );
+        }
         if let Some(agent) = &agent {
             crate::command_env::apply_agent_environment(command.command_mut(), agent);
-            if mcp_servers.iter().any(|server| matches!(
-                server,
-                super::McpServerSpec::Stdio { name, command, args, .. }
-                    if name == "goddard_workspace" && *command == agent.cli_path
-                        && args.as_slice() == ["__workspace-mcp"]
-            )) {
+            if mcp_servers.iter().any(|server| {
+                matches!(
+                    server,
+                    super::McpServerSpec::Stdio { name, command, args, .. }
+                        if name == "goddard_workspace" && *command == agent.cli_path
+                            && args.as_slice() == ["__workspace-mcp"]
+                )
+            }) {
                 // Replace the whole entry so inherited MCP settings cannot redirect
                 // the credential. Pass only environment names on the command line.
                 let cli = toml::Value::String(agent.cli_path.display().to_string());
@@ -542,7 +590,7 @@ impl CodexDriver {
         let title_generation = Arc::new(Mutex::new(CodexTitleGeneration {
             // An ephemeral thread has no transcript row a title could label,
             // and naming one is a persisted-thread operation anyway.
-            enabled: provider_session_id.is_none() && !ephemeral && !employee,
+            enabled: provider_session_id.is_none() && !ephemeral && !employee && !investigation,
             launched: false,
             pending: None,
         }));
@@ -562,6 +610,7 @@ impl CodexDriver {
         let writer_events = events.clone();
         let writer_shutdown = process_shutdown.clone();
         let cwd_string = cwd.display().to_string();
+        let (config_checked, config_ready) = bounded(1);
         thread::Builder::new()
             .name("waku-codex-writer".into())
             .spawn(move || {
@@ -593,6 +642,15 @@ impl CodexDriver {
                     let _ = writer_events.send(DriverEvent::localized_error(localized!(
                         "errors.initialize_codex_app_server"
                     )));
+                    return;
+                }
+
+                if investigation
+                    && (write_json_line(&mut stdin, &json!({
+                        "method": "config/read", "id": 2, "params": {"cwd": cwd_string}
+                    })).is_err()
+                        || config_ready.recv_timeout(Duration::from_secs(15)) != Ok(true))
+                {
                     return;
                 }
 
@@ -727,7 +785,7 @@ impl CodexDriver {
                             }
                             next_request_id += 1;
                             // Codex applies a pending MCP reload at the next turn boundary.
-                            if writer_mcp.lock().should_reload(&text) {
+                            if !investigation && writer_mcp.lock().should_reload(&text) {
                                 let _ = write_json_line(
                                     &mut stdin,
                                     &json!({
@@ -843,7 +901,7 @@ impl CodexDriver {
                             let id = parse_rpc_id(&request_id);
                             json!({
                                 "id": id,
-                                "result": {"decision": option_id}
+                                "result": {"decision": if investigation { "decline" } else { option_id.as_str() }}
                             })
                         }
                         CommandMessage::RespondUserInput {
@@ -1235,6 +1293,18 @@ impl CodexDriver {
                         Ok(line) if !line.trim().is_empty() => {
                             match serde_json::from_str::<Value>(&line) {
                                 Ok(value) => {
+                                    if investigation && value["id"] == 2 && value.get("method").is_none() {
+                                        let safe = investigation_config_is_read_only(&value["result"]["config"]);
+                                        let _ = config_checked.try_send(safe);
+                                        if !safe {
+                                            if let Some((tx, ..)) = check.take() {
+                                                let _ = tx.send(Err(anyhow!("Codex could not confirm that MCP servers, plugins, hooks and delegated tools are disabled. The investigation prompt was not sent")));
+                                            }
+                                            let _ = reader_process_shutdown.try_send(());
+                                            break;
+                                        }
+                                        continue;
+                                    }
                                     if value.get("id").and_then(Value::as_u64) == Some(1)
                                         && let Some(mode) = value
                                             .pointer("/result/thread/historyMode")
@@ -1258,7 +1328,11 @@ impl CodexDriver {
                                         && value.get("id").and_then(Value::as_u64) == Some(1)
                                         && let Some((tx, cwd, model, effort)) = check.take()
                                     {
-                                        let result = verify_employee_thread(&value["result"], &cwd, model.as_deref(), effort.as_deref(), read_only);
+                                        let result = if investigation {
+                                            verify_investigation_thread(&value["result"], &cwd).map(|()| String::new())
+                                        } else {
+                                            verify_employee_thread(&value["result"], &cwd, model.as_deref(), effort.as_deref(), read_only)
+                                        };
                                         let failed = result.is_err();
                                         if tx.send(result).is_err() || failed {
                                             let _ = reader_process_shutdown.try_send(());
@@ -1464,6 +1538,47 @@ impl CodexDriver {
             ephemeral,
         })
     }
+}
+
+const INVESTIGATION_DISABLED_FEATURES: &[&str] = &[
+    "multi_agent",
+    "multi_agent_v2",
+    "plugins",
+    "hooks",
+    "apps",
+    "skill_mcp_dependency_install",
+    "memories",
+    "code_mode",
+    "network_proxy",
+];
+
+fn investigation_config_is_read_only(config: &Value) -> bool {
+    INVESTIGATION_DISABLED_FEATURES
+        .iter()
+        .all(|feature| config["features"][*feature] == false)
+        && config["web_search"] == "disabled"
+        && config["mcp_servers"]
+            .as_object()
+            .is_some_and(|servers| servers.values().all(|server| server["enabled"] == false))
+}
+
+fn verify_investigation_thread(result: &Value, cwd: &Path) -> anyhow::Result<()> {
+    let sandbox = &result["sandbox"];
+    anyhow::ensure!(
+        result
+            .pointer("/thread/id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.is_empty())
+            && result["cwd"].as_str().map(Path::new) == Some(cwd)
+            && result["approvalPolicy"] == "never"
+            && sandbox["type"] == "readOnly"
+            && sandbox
+                .get("writableRoots")
+                .is_none_or(|roots| roots.as_array().is_some_and(Vec::is_empty))
+            && sandbox.get("networkAccess").is_none_or(|v| v == false),
+        "Codex did not confirm a read-only sandbox with approvals disabled. The investigation prompt was not sent"
+    );
+    Ok(())
 }
 
 fn verify_employee_thread(
