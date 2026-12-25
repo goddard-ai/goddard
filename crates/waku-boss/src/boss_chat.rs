@@ -5,12 +5,42 @@ use uuid::Uuid;
 use waku_protocol::boss::{BossEmployee, BossState};
 use waku_protocol::boss_chat::{
     AcceptedSubmission, AnswerIntent, Appearance, ChatViewport, CoordinatorTurn, Event, EventContent, Intent,
-    Prompt, Request, RequestStatus, Routing,
+    Prompt, Request, RequestNotice, RequestStatus, Routing,
 };
 
 use crate::BossService;
 
 impl BossService {
+    /// Keep the presentation of quiet Boss cards even if the session mirror
+    /// goes away. Some handoff and chain cards have no associated request.
+    pub fn record_chat_card(
+        &self,
+        target: Uuid,
+        message: &waku_protocol::model::Message,
+    ) -> anyhow::Result<()> {
+        use waku_protocol::model::TranscriptNotice;
+        ensure!(!message.hidden && matches!(message.notice,
+            Some(TranscriptNotice::BossAnswer { .. }
+                | TranscriptNotice::BossDecision { .. }
+                | TranscriptNotice::BossNeedsHandoff { .. }
+                | TranscriptNotice::BossOutcomeCompleted { .. })),
+            "expected a visible Boss Chat card");
+        self.update(|state| {
+            ensure!(state.session_id == Some(target), "Boss Chat session changed");
+            if state.chat_timeline.messages.contains_key(&message.id) {
+                return Ok(());
+            }
+            if !state.chat_appearances.iter().any(|row| row.id == message.id) {
+                if state.chat_events.iter().any(|event| event.id == message.id) {
+                    return Ok(());
+                }
+                state.chat_appearances.push(original_appearance(message.id));
+            }
+            state.chat_timeline.messages.insert(message.id, message.clone());
+            Ok(())
+        })
+    }
+
     /// Record the prompt and reserve a request identity before evaluating it.
     pub fn register_chat_prompt(&self, prompt: Prompt) -> anyhow::Result<()> {
         self.register_chat_prompt_inner(prompt, None, None)
@@ -18,7 +48,23 @@ impl BossService {
 
     /// Record an accepted prompt handled by the existing single Boss session.
     pub fn record_live_chat_prompt(&self, prompt: Prompt, session: Uuid) -> anyhow::Result<()> {
-        self.register_chat_prompt_inner(prompt, Some(session), None)
+        self.record_live_chat_message(prompt, session, None)
+    }
+
+    pub fn record_live_chat_message(
+        &self,
+        prompt: Prompt,
+        session: Uuid,
+        presentation: Option<waku_protocol::model::Message>,
+    ) -> anyhow::Result<()> {
+        let mut message = presentation.unwrap_or_else(|| {
+            use waku_protocol::model::{Message, MessageRole};
+            Message::new(MessageRole::User, prompt.text.clone())
+        });
+        ensure!(!message.hidden && message.role == waku_protocol::model::MessageRole::User
+            && message.content == prompt.text, "invalid live Boss Chat presentation");
+        message.id = prompt.id;
+        self.register_chat_prompt_inner(prompt, Some((session, message)), None)
     }
 
     pub fn accept_chat_submission(
@@ -28,7 +74,8 @@ impl BossService {
         message: waku_protocol::model::Message,
     ) -> anyhow::Result<()> {
         ensure!(
-            message.id == prompt.id && message.content == prompt.text,
+            message.id == prompt.id && message.content == prompt.text
+                && !message.hidden && message.role == waku_protocol::model::MessageRole::User,
             "Boss Chat submission payload does not match its prompt"
         );
         self.register_chat_prompt_inner(prompt, None, Some((source, message)))
@@ -37,7 +84,7 @@ impl BossService {
     fn register_chat_prompt_inner(
         &self,
         mut prompt: Prompt,
-        session: Option<Uuid>,
+        live: Option<(Uuid, waku_protocol::model::Message)>,
         submission: Option<(Uuid, waku_protocol::model::Message)>,
     ) -> anyhow::Result<()> {
         self.update(|state| {
@@ -81,6 +128,10 @@ impl BossService {
                     (None, None) => None,
                     _ => anyhow::bail!("reply requires both event and appearance"),
                 };
+                // A retry after Clear can finish intake but cannot recreate the row.
+                if existing.is_none() || state.chat_appearances.iter().any(|row| row.id == prompt.id) {
+                    state.chat_timeline.messages.insert(prompt.id, message.clone());
+                }
                 state.chat_submissions.push(AcceptedSubmission {
                     id: prompt.id,
                     message,
@@ -115,6 +166,10 @@ impl BossService {
             };
             state.chat_appearances.insert(position, row);
             let mut existing_request = None;
+            let session = live.map(|(session, message)| {
+                state.chat_timeline.messages.insert(prompt.id, message);
+                session
+            });
             if let Some(session) = session {
                 ensure!(
                     state.session_id == Some(session),
@@ -289,6 +344,13 @@ impl BossService {
             request.boss_sessions.push(session);
             if let Some(id) = prompt_id {
                 request.set_coordinator_turn(id, CoordinatorTurn::Pending);
+                if state.chat_timeline.messages.contains_key(&id) {
+                    state.chat_timeline.notices.insert(id, if id == request_id {
+                        RequestNotice::Started
+                    } else {
+                        RequestNotice::Updated
+                    });
+                }
             }
             Ok(())
         };
@@ -666,6 +728,16 @@ impl BossService {
                 set_request_status(request, RequestStatus::Active)?;
             }
             request.set_coordinator_turn(prompt_id, CoordinatorTurn::Pending);
+            if state.chat_timeline.messages.contains_key(&prompt_id) {
+                let notice = if request.resumed_prompts.contains(&prompt_id) {
+                    RequestNotice::Resumed
+                } else if prompt_id == request.id {
+                    RequestNotice::Started
+                } else {
+                    RequestNotice::Updated
+                };
+                state.chat_timeline.notices.insert(prompt_id, notice);
+            }
             dispatch = true;
             Ok(())
         })?;
@@ -1210,6 +1282,7 @@ fn insert_event(
             .any(|prompt| prompt.id == event.id),
         "Boss Chat event ID already used"
     );
+    state.chat_timeline.events.insert(event.id);
     let priority = place_event(state, &event, viewport);
     if !priority
         && viewport.is_none()

@@ -495,6 +495,16 @@ impl BossService {
             // Keep the requests and event IDs for in-flight work and replay
             // deduplication. Only appearances belong to the cleared timeline.
             state.chat_appearances.clear();
+            let mut cleared = waku_protocol::model::Message::new(
+                waku_protocol::model::MessageRole::System, "Boss session cleared.",
+            );
+            cleared.id = next;
+            state.chat_timeline = waku_protocol::boss_chat::Timeline {
+                generation: state.chat_timeline.generation.checked_add(1)
+                    .context("Boss Chat generation exhausted")?,
+                cleared: Some(cleared),
+                ..Default::default()
+            };
             state.chat_read_position = None;
             Ok(())
         })?;
@@ -4815,6 +4825,7 @@ fn fresh_state() -> BossState {
     BossState {
         counsel: Default::default(),
         chat_prompts: Vec::new(),
+        chat_timeline: Default::default(),
         chat_submissions: Vec::new(),
         chat_requests: Vec::new(),
         chat_events: Vec::new(),
@@ -4860,6 +4871,7 @@ fn disabled_state() -> BossState {
     BossState {
         counsel: Default::default(),
         chat_prompts: Vec::new(),
+        chat_timeline: Default::default(),
         chat_submissions: Vec::new(),
         chat_requests: Vec::new(),
         chat_events: Vec::new(),

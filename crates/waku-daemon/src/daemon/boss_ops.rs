@@ -309,6 +309,7 @@ impl WakuBackend {
                         state.instruction_pins.clear();
                     }
                     if caller.is_some() {
+                        state.chat_timeline = Default::default();
                         state.chat_prompts.clear();
                         state.chat_requests.clear();
                         state.chat_events.clear();

@@ -2616,6 +2616,7 @@ fn boss_state(
 ) -> waku_client::boss::BossState {
     waku_client::boss::BossState {
         chat_prompts: Vec::new(),
+        chat_timeline: Default::default(),
         chat_submissions: Vec::new(),
         chat_requests: Vec::new(),
         chat_events: Vec::new(),
@@ -15439,6 +15440,15 @@ mod live_employee_approvals {
                     priority_before: None,
                 });
             }
+            use waku_protocol::boss_chat::RequestNotice;
+            state.chat_timeline.messages = chat.messages.iter().map(|m| (m.id, m.clone())).collect();
+            state.chat_timeline.notices = [
+                (request, RequestNotice::Started),
+                (follow_up, RequestNotice::Resumed),
+            ].into();
+            // The original has a loaded mirror. The follow-up exists only
+            // in the Boss timeline and must support all the same controls.
+            chat.messages.pop();
             state.chat_requests.push(Request {
                 id: request,
                 project_id: Some(ids.project.id),
@@ -15463,6 +15473,10 @@ mod live_employee_approvals {
         });
         wait_for(vcx, &view, |waku| waku.boss_ui.chat_reading.request_turns.contains_key(&follow_up));
         update_app(vcx, &view, |waku, window, cx| {
+            let rows = waku.selected_transcript_row_kinds();
+            assert!(rows.contains(&TranscriptRowKind::Message(0)));
+            assert!(!rows.contains(&TranscriptRowKind::BossChatContext(request)));
+            assert!(rows.contains(&TranscriptRowKind::BossChatContext(follow_up)));
             let focus = waku.transcript_control_focus(format!("boss-request-reply-{follow_up}"), cx);
             window.focus(&focus, cx);
         });

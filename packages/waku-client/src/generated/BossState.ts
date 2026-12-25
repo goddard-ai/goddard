@@ -4,6 +4,7 @@ import type { BossChatEvent } from "./BossChatEvent";
 import type { BossChatPrompt } from "./BossChatPrompt";
 import type { BossChatReadPosition } from "./BossChatReadPosition";
 import type { BossChatRequest } from "./BossChatRequest";
+import type { BossChatTimeline } from "./BossChatTimeline";
 import type { BossDeliverable } from "./BossDeliverable";
 import type { BossEmployee } from "./BossEmployee";
 import type { BossIdentity } from "./BossIdentity";
@@ -24,7 +25,7 @@ import type { PersonaDefaultRole } from "./PersonaDefaultRole";
 import type { PersonaDefaultsState } from "./PersonaDefaultsState";
 import type { WaveNotification } from "./WaveNotification";
 
-export type BossState = { chatPrompts: Array<BossChatPrompt>, chatRequests: Array<BossChatRequest>, chatEvents: Array<BossChatEvent>, chatAppearances: Array<BossChatAppearance>, chatReadPosition?: BossChatReadPosition,
+export type BossState = { chatPrompts: Array<BossChatPrompt>, chatTimeline: BossChatTimeline, chatRequests: Array<BossChatRequest>, chatEvents: Array<BossChatEvent>, chatAppearances: Array<BossChatAppearance>, chatReadPosition?: BossChatReadPosition,
 /**
  * Only a human can change the minimum for future employee admissions.
  */

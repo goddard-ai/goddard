@@ -316,6 +316,13 @@
       "when": 1798184655833,
       "tag": "0044_session_message_ids",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "6",
+      "when": 1798185245907,
+      "tag": "0045_boss_chat_stream",
+      "breakpoints": true
     }
   ]
 }

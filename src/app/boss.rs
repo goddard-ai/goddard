@@ -2654,6 +2654,7 @@ impl Waku {
                                         // updated Boss document. Drop the old timeline
                                         // before activating the fresh transcript.
                                         if let Some(state) = this.boss_ui.states.get_mut(&key) {
+                                            state.chat_timeline = Default::default();
                                             state.chat_appearances.clear();
                                             state.chat_read_position = None;
                                         }
