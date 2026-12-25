@@ -1,3 +1,4 @@
+import { discoverTaskCommands, expandCommandTemplate } from './command-submission'
 import { loadCustomCommands } from './custom-commands'
 import { draftCommands } from './palette-save'
 import { SyncPicker, type SyncPickerContext } from './palette-sync-picker'
@@ -5,7 +6,7 @@ import { paletteKey } from './palette-navigation'
 import {
   compactContext,
   reservedCompact,
-  supportsCompact,
+  hasCompactPath,
   type CompactTarget,
 } from './compact-context'
 import { GitCommitDialog } from './git-commit-dialog'
@@ -13,7 +14,7 @@ import type { PaletteGit } from './palette-git'
 import { unarchiveResults } from './palette-unarchive'
 import { paletteSearchJobs, searchPaletteMessages } from './palette-message-search'
 import type { RemotePaletteTask } from './remote-palette'
-import type { AgentSession, CustomCommand, Project, SessionMessageMatch, WakuClient } from '@waku/client'
+import type { AgentSession, CustomCommand, Project, SlashCommand, SessionMessageMatch, WakuClient } from '@waku/client'
 import { fuzzyScore } from '@waku/client/fuzzy-search'
 import { parseSessionMessageSearch, resolveNamedSearchProject } from '@waku/client/session-search'
 import { Input } from 'one/ui'
@@ -58,6 +59,7 @@ export function CommandPalette({
   onNewTerminalIn,
   onRunCustomCommand,
   onNewCustomCommand,
+  onInsertPrompt,
   onAddRemoteHost,
   onDaemonSettings,
   onGoToInbox,
@@ -85,6 +87,7 @@ export function CommandPalette({
   onNewTerminalIn?: () => void
   onRunCustomCommand?: (command: CustomCommand) => void
   onNewCustomCommand?: () => void
+  onInsertPrompt?: (target: CompactTarget, text: string) => void
   onAddRemoteHost?: () => void
   onDaemonSettings?: () => void
   onGoToInbox?: () => void
@@ -95,20 +98,24 @@ export function CommandPalette({
   const compactScope = compact
     ? JSON.stringify([compact.task.id, compact.task.provider, compact.cwd])
     : null
-  const [advertised, setAdvertised] = useState<{ scope: string; client: WakuClient } | null>(null)
+  const [paletteCommands, setPaletteCommands] = useState<{
+    scope: string
+    client: WakuClient
+    commands: SlashCommand[]
+  } | null>(null)
   useEffect(() => {
-    if (!compact || !compactScope || reservedCompact(compact.task)) return
+    if (!compact || !compactScope) return
     let active = true
-    void supportsCompact(compact)
-      .then((supported) => {
-        if (active && supported && compact.current())
-          setAdvertised({ scope: compactScope, client: compact.client })
+    void discoverTaskCommands(compact.client, compact.task, compact.cwd)
+      .then((commands) => {
+        if (active && compact.current())
+          setPaletteCommands({ scope: compactScope, client: compact.client, commands })
       })
       .catch(() => {})
-    return () => {
-      active = false
-    }
+    return () => { active = false }
   }, [compactScope, compact?.client])
+  const taskCommands = paletteCommands?.scope === compactScope &&
+    paletteCommands?.client === compact?.client ? paletteCommands?.commands : undefined
   const [commit, setCommit] = useState<PaletteGit['commit']>(null)
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState<'main' | 'focus' | 'unarchive' | 'base'>('main')
@@ -295,7 +302,7 @@ export function CommandPalette({
       if (
         compact &&
         (reservedCompact(compact.task) ||
-          (advertised?.scope === compactScope && advertised.client === compact.client))
+          hasCompactPath(taskCommands ?? []))
       )
         add(
           'compact-context',
@@ -428,6 +435,25 @@ export function CommandPalette({
           },
           'new terminal in project directory shell console floating',
         )
+      if (compact && onInsertPrompt && taskCommands)
+        for (const command of taskCommands) {
+          if (command.template == null) continue
+          const detail = [command.scope, command.description, command.argument_hint].filter(Boolean).join(' · ')
+          const text = command.argument_hint != null
+            ? '/' + command.name + ' '
+            : expandCommandTemplate(command.template, '')
+          add(
+            'prompt-template-' + command.scope + ':' + command.name,
+            '/' + command.name,
+            detail,
+            0,
+            () => {
+              onClose()
+              onInsertPrompt(compact, text)
+            },
+            command.description + ' saved prompt template',
+          )
+        }
       if (onNewCustomCommand)
         add(
           'new-custom-command',
@@ -666,7 +692,7 @@ export function CommandPalette({
     query,
     compact,
     compactScope,
-    advertised,
+    taskCommands,
     git,
     sync,
     picker,
@@ -695,6 +721,7 @@ export function CommandPalette({
     onNewTerminalIn,
     onRunCustomCommand,
     onNewCustomCommand,
+    onInsertPrompt,
     commands,
     onAddRemoteHost,
     onDaemonSettings,

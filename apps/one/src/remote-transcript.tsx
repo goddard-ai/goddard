@@ -33,7 +33,7 @@ import { FollowUpList } from './follow-up-list'
 import { restoreQueuedFollowUp } from './queued-follow-up-edit'
 import { AnnotationOffer } from './annotation-offer'
 import { pinPassage } from './transcript-annotation'
-import { Composer } from './composer'
+import { Composer, type ComposerPromptHandle } from './composer'
 import { pickMacAttachments } from './attachment-picker.macos'
 import { remoteComposerActions, remoteDraftStore } from './remote-composer'
 import { remoteQueueJournal } from './remote-queue-journal'
@@ -67,6 +67,7 @@ export function RemoteTranscript({
   gitOpen,
   toggleGit,
   focusComposer,
+  promptHandle,
   compact,
   onLand,
   findOpen,
@@ -83,6 +84,7 @@ export function RemoteTranscript({
   compact: CompactTarget | null
   onLand: (task: AgentSession, client: WakuClient) => void
   focusComposer: React.RefObject<(() => void) | null>
+  promptHandle?: React.RefObject<ComposerPromptHandle | null>
   findOpen: boolean
   closeFind: () => void
   onFinderDraft: (draft: RemoteDraftFinder | null) => void
@@ -562,6 +564,7 @@ export function RemoteTranscript({
         />
         {annotationError && <div role="alert">{annotationError}</div>}
         <TaskComposer
+          promptHandle={promptHandle}
           capturePasteAdvance={capturePasteAdvance}
           openPastedText={client && openPastedTextPanel
             ? (attachment, restoreFocus) => openPastedTextPanel(client, attachment, current, restoreFocus)

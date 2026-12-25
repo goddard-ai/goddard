@@ -37,6 +37,10 @@ export function resolveCommandSubmission(
   }
   const template = commands.find((command) => command.name === name)?.template
   if (template == null) return resolved
+  return expandCommandTemplate(template, args)
+}
+
+export function expandCommandTemplate(template: string, args: string) {
   const positional = args ? args.split(/\s+/u) : []
   let consumed = false
   const expanded = template.replace(/\$(ARGUMENTS|@|[1-9])/gu, (_, key: string) => {

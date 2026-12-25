@@ -68,7 +68,7 @@ import { useImageViewerOpen } from './image-viewer'
 import { createDaemonServiceRegistry } from './daemon-services'
 import { bindRemoteDaemonServices } from './remote-service-bindings'
 import type { LiveTranscript } from './live-transcript'
-import { Composer } from './composer'
+import { Composer, type ComposerPromptHandle } from './composer'
 import { PermissionCard, UserInputCard } from './attention-card'
 import { PromptDeliveryUncertainError, sendPrompt } from './send-prompt'
 import { restoreRewindDraft } from './restore-rewind-draft'
@@ -1684,6 +1684,15 @@ function DesktopWorkspace() {
       rememberComposerSession(readComposerPreferences(storage, desktopPreferencesOwner), next),
     )
   }
+  const localPrompt = useRef<ComposerPromptHandle | null>(null)
+  const remotePrompt = useRef<ComposerPromptHandle | null>(null)
+  function insertPalettePrompt(target: CompactTarget, text: string) {
+    const composer = (remoteSelected ? remotePrompt : localPrompt).current
+    if (!target.current() || composer?.taskId !== target.task.id || composer.client !== target.client)
+      return
+    if (!composer.insert(text)) setWorkspaceError('The selected draft is not editable.')
+  }
+
   function compactTarget(): CompactTarget | null {
     if (selectedTerminalId) return null
     const notify = (message: string) =>
@@ -4191,6 +4200,7 @@ function DesktopWorkspace() {
       <TaskOrCommit hidden={inboxOpen && desktopPreferences.githubInbox}>
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
+            promptHandle={remotePrompt}
             openPastedTextPanel={openPastedTextPanel}
             capturePasteAdvance={capturePasteAdvance}
             onFinderDraft={setRemoteDraftFinder}
@@ -4898,6 +4908,7 @@ function DesktopWorkspace() {
         )}
         {selectedTask && (
           <Composer
+            promptHandle={localPrompt}
             draftOwner={daemonIdentity}
             revealLocalAttachments={daemonConfig.kind === 'unconfigured'}
             openPastedText={connectedClient ? (attachment, restoreFocus) => openPastedTextPanel(
@@ -5581,6 +5592,7 @@ function DesktopWorkspace() {
           }
           onNewTask={newTaskFromSelection}
           onNewTerminalIn={connectedClient?.connected ? openTerminalProjectPicker : undefined}
+          onInsertPrompt={insertPalettePrompt}
           onNewCustomCommand={connectedClient?.connected ? () => setCustomCommandsPage('create') : undefined}
           onRunCustomCommand={selectedTask && gitCwd && !remoteSelected
             ? (command) => void runSavedTerminalCommand(command)

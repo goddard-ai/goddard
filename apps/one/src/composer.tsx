@@ -15,7 +15,7 @@ import { compactContext, consumeCompact, hasCompactPath, type CompactTarget } fr
 import { consumeLandSubmission } from './landing-submission'
 import { TextArea, Tooltip } from 'one/ui'
 import { useSnapshot } from 'onyxia/valtio'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { createButton } from 'onyxia/pandacss'
 import type { createComposerDraftStore } from './composer-draft-store'
 import { AttachmentPreview } from './attachment-preview'
@@ -41,6 +41,12 @@ type Store = ReturnType<typeof createComposerDraftStore>
 
 const SendButton = createButton(styles.sendButton)
 
+export type ComposerPromptHandle = {
+  taskId: string
+  client: WakuClient | null
+  insert(text: string): boolean
+}
+
 export function Composer({
   sendBlocked = false,
   draftOwner,
@@ -59,6 +65,7 @@ export function Composer({
   pick,
   client,
   focusRequest,
+  promptHandle,
   onFocusHandled,
   enterSteers = false,
   escapeBlocked = false,
@@ -94,6 +101,7 @@ export function Composer({
   client: WakuClient | null
   draftProjectId?: string
   focusRequest?: number
+  promptHandle?: RefObject<ComposerPromptHandle | null>
   onFocusHandled?: (sequence: number) => void
   enterSteers?: boolean
   escapeBlocked?: boolean
@@ -174,6 +182,33 @@ export function Composer({
   const editable =
     !transitioning &&
     (state.status === 'ready' || state.status === 'disabled' || state.status === 'offline')
+  useEffect(() => {
+    if (!promptHandle) return
+    const handle: ComposerPromptHandle = {
+      taskId: task.id,
+      client,
+      insert(text) {
+        const field = input.current as HTMLTextAreaElement | null
+        if (!editable || !field) return false
+        const value = store.drafts[draftTarget.id]?.draft.text ?? ''
+        const start = field.value === value ? (field.selectionStart ?? value.length) : value.length
+        const end = field.value === value ? (field.selectionEnd ?? start) : start
+        const next = value.slice(0, start) + text + value.slice(end)
+        store.edit(draftTarget, next)
+        void store.save(draftTarget).catch(() => {})
+        field.focus()
+        setTimeout(() => {
+          if (input.current === field && field.value === next)
+            field.setSelectionRange(start + text.length, start + text.length)
+        }, 0)
+        return true
+      },
+    }
+    promptHandle.current = handle
+    return () => {
+      if (promptHandle.current === handle) promptHandle.current = null
+    }
+  })
   const busy =
     task.status === 'connecting' ||
     task.status === 'working' ||
