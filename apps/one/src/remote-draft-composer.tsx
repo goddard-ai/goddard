@@ -34,6 +34,8 @@ export function RemoteDraftComposer({
   focus,
   onLand,
   onFinderDraft,
+  promptHandle,
+  onSubmittedPrompt,
   openPastedTextPanel,
 }: {
   workspace: RemoteWorkspace
@@ -43,6 +45,8 @@ export function RemoteDraftComposer({
   path: string
   directory: DraftDirectory
   client: WakuClient | null
+  promptHandle?: React.ComponentProps<typeof Composer>['promptHandle']
+  onSubmittedPrompt?: React.ComponentProps<typeof Composer>['onSubmittedPrompt']
   focus?: number
   onLand: (task: AgentSession, client: WakuClient) => void
   onFinderDraft: (draft: RemoteDraftFinder | null) => void
@@ -160,6 +164,8 @@ export function RemoteDraftComposer({
           />
         )}
         <Composer
+          promptHandle={promptHandle}
+          onSubmittedPrompt={onSubmittedPrompt}
           task={draft}
           openPastedText={client && openPastedTextPanel
             ? (attachment, restoreFocus) => openPastedTextPanel(client, attachment, current, restoreFocus)

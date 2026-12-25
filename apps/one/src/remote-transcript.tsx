@@ -260,6 +260,8 @@ export function RemoteTranscript({
   if (draftProjectId && project)
     return (
       <RemoteDraftComposer
+        promptHandle={promptHandle}
+        onSubmittedPrompt={onSubmittedPrompt}
         openPastedTextPanel={openPastedTextPanel}
         key={JSON.stringify([remoteFinderEditorOwner(identity), projectId])}
         workspace={workspace}

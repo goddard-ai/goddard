@@ -1714,8 +1714,10 @@ function DesktopWorkspace() {
   const localPrompt = useRef<ComposerPromptHandle | null>(null)
   const remotePrompt = useRef<ComposerPromptHandle | null>(null)
   const remoteHistoryTarget = remoteRow?.target
-  const historyHost = remoteHistoryTarget?.hostId
-  const historyIdentity = remoteHistoryTarget?.identity
+  const historyDraft = remoteSelected && remoteDraftFinder?.current() ? remoteDraftFinder : null
+  const historyHost = remoteHistoryTarget?.hostId ?? historyDraft?.hostId
+  const historyIdentity = remoteHistoryTarget?.identity ?? historyDraft?.identity
+  const remoteHistoryPrivate = remoteRow?.task.incognito ?? historyDraft?.task.incognito
   const historyClient = historyHost ? remoteWorkspace?.catalogs.clientFor(historyHost) : null
   const [remoteHistory, setRemoteHistory] = useState<{
     identity: object
@@ -1752,11 +1754,17 @@ function DesktopWorkspace() {
   function restoreRemotePrompt(draft: ComposerDraft) {
     const target = remoteHistoryTarget
     const composer = remotePrompt.current
-    if (!target || !currentRemoteHistory || !remoteWorkspace || !composer ||
+    if (!currentRemoteHistory || !composer || composer.client !== currentRemoteHistory.client) return
+    if (!target) {
+      if (historyDraft?.current() && composer.taskId === historyDraft.task.id)
+        composer.restore(draft)
+      return
+    }
+    if (!remoteWorkspace ||
         remoteWorkspace.catalogs.identityFor(target.hostId) !== target.identity ||
         remoteWorkspace.catalogs.selection.state.sessionId !== target.sessionId ||
         remoteWorkspace.catalogs.selection.state.hostId !== target.hostId ||
-        composer.taskId !== target.sessionId || composer.client !== currentRemoteHistory.client ||
+        composer.taskId !== target.sessionId ||
         remoteWorkspace.catalogs.clientFor(target.hostId) !== composer.client) return
     composer.restore(draft)
   }
@@ -5699,10 +5707,10 @@ function DesktopWorkspace() {
           onNewTerminalIn={connectedClient?.connected ? openTerminalProjectPicker : undefined}
           onInsertPrompt={insertPalettePrompt}
           recentPrompts={remoteSelected
-            ? (remoteRow?.task.incognito ? undefined : currentRemoteHistory?.rows)
+            ? (remoteHistoryPrivate ? undefined : currentRemoteHistory?.rows)
             : (!selectedTask?.incognito ? recentPrompts : undefined)}
           onRestoreRecentPrompt={remoteSelected
-            ? (remoteRow?.task.incognito ? undefined : restoreRemotePrompt)
+            ? (remoteHistoryPrivate ? undefined : restoreRemotePrompt)
             : selectedTask && !selectedTask.incognito ? (draft) => {
             const composer = localPrompt.current
             if (selectedTaskRef.current?.id === selectedTask.id && composer?.taskId === selectedTask.id &&
