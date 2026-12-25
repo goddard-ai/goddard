@@ -291,21 +291,37 @@ async function checkWorktreeCommit(client: WakuClient, repository: string) {
   if (conflictFetch.type !== 'workspace' || conflictFetch.result.type !== 'bool' || !conflictFetch.result.value)
     throw new Error('Could not fetch the conflicting upstream fixture commit.')
   const beforeConflict = await loadCommitReview(context)
-  const conflict = await sync({ kind: 'sync', reviewed: beforeConflict.reviewed })
-  const stopped = storage.getItem(syncKey)
-  const details = syncDetails(stopped)
+  async function stopRebase() {
+    const result = await sync({ kind: 'sync', reviewed: beforeConflict.reviewed })
+    const record = storage.getItem(syncKey)
+    const details = syncDetails(record)
+    if (
+      result !== null || !record ||
+      !details?.canMerge || details.detail !== 'Conflict during rebase: staged.txt'
+    ) throw new Error('One did not record the actual stopped rebase and conflicted file.')
+    return record
+  }
+  async function abortConflict(record: string) {
+    if (
+      await sync({ kind: 'abort', record }) !== 'Sync aborted.' ||
+      storage.getItem(syncKey) !== null ||
+      git(worktree, 'rev-parse', 'HEAD') !== localHead ||
+      git(worktree, 'branch', '--show-current').trim() !== 'smoke-worktree' ||
+      await readFile(stagedPath, 'utf8') !== 'local branch change\n'
+    ) throw new Error('Aborting the sync did not restore the original branch and file.')
+  }
+  await abortConflict(await stopRebase())
+  const stopped = await stopRebase()
+  const merge = await sync({ kind: 'merge', record: stopped })
+  const mergeRecord = storage.getItem(syncKey)
+  const mergeDetails = syncDetails(mergeRecord)
   if (
-    conflict !== null || !stopped ||
-    !details?.canMerge || details.detail !== 'Conflict during rebase: staged.txt'
-  ) throw new Error('One did not record the actual stopped rebase and conflicted file.')
-  if (
-    await sync({ kind: 'abort', record: stopped }) !== 'Sync aborted.' ||
-    storage.getItem(syncKey) !== null ||
-    git(worktree, 'rev-parse', 'HEAD') !== localHead ||
-    git(worktree, 'branch', '--show-current').trim() !== 'smoke-worktree' ||
-    await readFile(stagedPath, 'utf8') !== 'local branch change\n'
-  ) throw new Error('Aborting the stopped rebase did not restore the original branch and file.')
-
+    merge !== null || !mergeRecord || mergeRecord === stopped ||
+    !mergeDetails || mergeDetails.canMerge || mergeDetails.detail !== 'Conflict during merge: staged.txt' ||
+    git(worktree, 'branch', '--show-current').trim() !== 'smoke-worktree'
+  ) throw new Error('Retrying as a merge did not replace the stopped rebase with a merge conflict.')
+  await rejects(sync({ kind: 'abort', record: stopped }), /selected checkout or pending sync changed/)
+  await abortConflict(mergeRecord)
 
   const ignoredPath = 'local output.log'
   await writeFile(join(worktree, ignoredPath), 'generated fixture output\n')
