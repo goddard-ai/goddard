@@ -9,6 +9,7 @@ import { loadCommitReview, runCommitAction } from '../src/git-dialog-actions'
 import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
 import { newTask, prepareNewTask } from '../src/new-task'
+import { TerminalSession } from '../src/terminal-session'
 
 if (process.platform !== 'darwin') throw new Error('The bundle smoke test requires macOS.')
 const data = await mkdtemp(join(tmpdir(), 'goddard-one-smoke-'))
@@ -16,7 +17,9 @@ const executable = fileURLToPath(
   new URL('../.one/native/macos/Goddard.app/Contents/MacOS/One', import.meta.url),
 )
 const token = crypto.randomUUID()
-const fixtureEnvironment = { PATH: '/usr/bin:/bin', HOME: data, GIT_CONFIG_NOSYSTEM: '1' }
+const fixtureEnvironment = {
+  PATH: '/usr/bin:/bin', HOME: data, SHELL: '/bin/sh', GIT_CONFIG_NOSYSTEM: '1',
+}
 let client: WakuClient | undefined
 let child: ReturnType<typeof spawnDaemon> | undefined
 
@@ -131,6 +134,37 @@ async function checkWorktreeCommit(client: WakuClient) {
   ) throw new Error('One did not commit only the reviewed staged change on the intended worktree.')
 }
 
+async function checkTerminal(client: WakuClient) {
+  const id = crypto.randomUUID()
+  const decoder = new TextDecoder()
+  let output = ''
+  let failure: string | undefined
+  const terminal = new TerminalSession(client, id, undefined, data, {
+    output(bytes) { output += decoder.decode(bytes, { stream: true }) },
+    exit() { failure = 'The smoke test terminal exited early.' },
+    error(message) { failure = message },
+  })
+  try {
+    await terminal.open(80, 24)
+    await terminal.resize(91, 37)
+    // Keep the expected line out of the PTY's echo of the input command.
+    await terminal.write(
+      new TextEncoder().encode("printf '\\n%s%s\\n' 'goddard-' 'terminal-ready'; stty size\n"),
+    )
+    const deadline = Date.now() + 5000
+    const received = () => /(?:^|\n)goddard-terminal-ready\r?\n37 91\r?\n/.test(output)
+    while (!failure && !received() && Date.now() < deadline) await Bun.sleep(25)
+    if (!received() || failure)
+      throw new Error(failure ?? 'The terminal did not return the command result and new dimensions.')
+  } finally {
+    await terminal.close()
+  }
+  await rejects(
+    client.request({ type: 'resizeTerminal', cols: 91, rows: 37 }, id, id, { timeoutMs: 5000 }),
+    /is not running/,
+  )
+}
+
 try {
   const daemon = makeDaemon()
   const first = await connect(daemon)
@@ -179,9 +213,10 @@ try {
     drafts.sessions?.[task.id]?.text !== 'Smoke test draft'
   ) throw new Error('The bundled daemon did not restore the project, task, transcript, and draft.')
   await checkWorktreeCommit(second)
+  await checkTerminal(second)
   second.disconnect()
   await restarted.stop()
-  console.log('Bundled daemon restored the workspace after restart and committed the staged worktree change.')
+  console.log('Bundled daemon passed restart, reviewed worktree commit, and terminal checks.')
 } finally {
   client?.disconnect()
   if (child && child.exitCode === null && child.signalCode === null) {
