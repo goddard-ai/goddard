@@ -64,6 +64,12 @@ try {
   await run('/usr/bin/ditto', '-x', '-k', archive, unpacked)
   if (await readFile(join(app, 'Contents/Resources/goddard-daemon-profile'), 'utf8') !== 'debug')
     throw new Error('Expected a debug daemon in the preview.')
+  const bundleId = Bun.spawnSync([
+    '/usr/libexec/PlistBuddy', '-c', 'Print CFBundleIdentifier', join(app, 'Contents/Info.plist'),
+  ])
+  const identity = bundleId.stdout.toString().trim()
+  if (bundleId.exitCode !== 0 || !identity || ['org.goddardai.app', 'org.goddardai.app.debug'].includes(identity))
+    throw new Error('The preview must have a separate bundle identity from the Rust desktop.')
   await run('/usr/bin/codesign', '--verify', '--deep', '--strict', app)
   for (const executable of ['MacOS/goddard-daemon', 'MacOS/waku-runtime-host', 'Resources/goddard-agent'])
     await run('/usr/bin/codesign', '--verify', '--strict', join(app, 'Contents', executable))

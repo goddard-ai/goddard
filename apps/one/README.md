@@ -52,7 +52,15 @@ download its macOS artifact. The workflow verifies and smoke tests the app
 after unpacking the zip. The preview is ad hoc signed. Its managed daemon
 requires an explicit `GODDARD_DEV_DATA_DIR`. When running the preview,
 point that variable at an isolated directory and clear inherited
-external-daemon settings.
+external-daemon settings. Keep the unpacked preview in its own directory.
+Both applications are named `Goddard.app`, so copying the preview over an
+existing installation replaces that installation. The preview uses its own
+bundle identifier.
+
+To return to the Rust desktop after trying the isolated preview, quit the
+preview and open your existing installation. Keep the preview data directory
+separate from the Rust installation's data. Preview-created tasks stay in
+the preview data directory.
 
 To build the bundle with a release-profile daemon, run:
 
