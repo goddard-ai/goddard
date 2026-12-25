@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
-	"github.com/goddard-ai/goddard/daemon-go/internal/startup"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 	"github.com/gorilla/websocket"
 )
@@ -34,7 +33,6 @@ func TestCandidateRecoversActiveProviderAfterCrash(t *testing.T) {
 }
 
 func testCandidate(t *testing.T, host string) {
-	const supervisor = "20000000-0000-4000-8000-000000000030"
 	t.Helper()
 	root, projectDir := t.TempDir(), t.TempDir()
 	t.Setenv("GODDARD_DEV_DATA_DIR", root)
@@ -75,19 +73,7 @@ func testCandidate(t *testing.T, host string) {
 		if err := os.WriteFile(filepath.Join(home, ".goddard", "settings.json"), settings, 0600); err != nil {
 			t.Fatal(err)
 		}
-		state, err := startup.OpenState(context.Background(), root, nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		const persona = "20000000-0000-4000-8000-000000000031"
-		raw := json.RawMessage(`{"revision":1,"identity":{"id":"` + supervisor + `","name":"Boss"},"employeePersonaId":"` + persona + `","personas":[{"id":"` + persona + `","defaultPurpose":"building","permissions":{}}],"employees":[]}`)
-		if _, err := boss.SaveSnapshot(context.Background(), state.DB, nil, raw); err != nil {
-			_ = state.Close()
-			t.Fatal(err)
-		}
-		if err := state.Close(); err != nil {
-			t.Fatal(err)
-		}
+
 	}
 	t.Setenv("GODDARD_DAEMON_TOKEN", "isolated-test")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -311,7 +297,7 @@ func testCandidate(t *testing.T, host string) {
 				}
 			}
 			if err := json.Unmarshal(opened, &reply); err != nil || reply.Result.Type != "session" ||
-				reply.Result.Session.ID == "" || reply.Result.Project.ID != supervisor {
+				reply.Result.Session.ID == "" || reply.Result.Project.ID == "" {
 				t.Fatalf("Boss open did not return a chat: %s, %v", opened, err)
 			}
 			return reply.Result.Session.ID
@@ -324,7 +310,7 @@ func testCandidate(t *testing.T, host string) {
 		summoned := send("20000000-0000-4000-8000-000000000032", map[string]any{
 			"type": "boss", "operation": map[string]any{
 				"type": "summon", "jobTitle": "Candidate Boss Actor", "project": projectDir,
-				"provider": "codex", "model": "fixture", "workGoal": "actor", "prompt": "cancel",
+				"provider": "codex", "model": "fixture", "workGoal": "actor", "purpose": "building", "prompt": "cancel",
 				"newOutcome": map[string]string{"outcome": "Verify candidate dispatch"},
 			},
 		})

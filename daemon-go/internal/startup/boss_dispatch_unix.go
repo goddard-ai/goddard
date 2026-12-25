@@ -170,7 +170,10 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				SessionID string
 				Identity  struct{ ID string }
 			}
-			if len(raw) == 0 || json.Unmarshal(raw, &roster) != nil {
+			if len(raw) == 0 {
+				return createBossChat(ctx, db, owner, runtime, gate, provider, model, mode)
+			}
+			if json.Unmarshal(raw, &roster) != nil {
 				return nil, nil, errors.New("Boss chat has not been initialized")
 			}
 			if roster.SessionID == "" {

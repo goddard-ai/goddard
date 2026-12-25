@@ -36,6 +36,20 @@ func createBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirector
 		if err != nil {
 			return err
 		}
+		var initial json.RawMessage
+		if len(raw) == 0 {
+			legacy := filepath.Join(owner.Root(), "boss", "boss.json")
+			if _, err := os.Lstat(legacy); err == nil {
+				return errors.New("legacy Boss state requires migration")
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			initial, err = freshBossRoster()
+			if err != nil {
+				return err
+			}
+			raw = initial
+		}
 		var roster struct {
 			Identity struct{ ID, Name string }
 		}
@@ -81,7 +95,7 @@ func createBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirector
 				return err
 			}
 			defer conn.Close()
-			err = lease.CreateChat(ctx, conn, projectID, task, func(ctx context.Context, conn *sql.Conn) error {
+			err = lease.CreateChat(ctx, conn, projectID, task, initial, func(ctx context.Context, conn *sql.Conn) error {
 				_, err := conn.ExecContext(ctx, `INSERT OR IGNORE INTO projects(id,name,path,position,created_at)
 					SELECT ?,?,?,COALESCE(MAX(position)+1,0),? FROM projects`, project.ID, project.Name, project.Path, project.CreatedAt)
 				if err != nil {

@@ -11,9 +11,9 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 )
 
-// CreateChat links an existing coordinator to its first chat in the same
+// CreateChat links a coordinator to its first chat in the same
 // transaction that creates the project and session.
-func (l *PromptAuthorityLease) CreateChat(ctx context.Context, conn *sql.Conn, project, task string, shell SessionWrite) error {
+func (l *PromptAuthorityLease) CreateChat(ctx context.Context, conn *sql.Conn, project, task string, initial json.RawMessage, shell SessionWrite) error {
 	if l == nil || conn == nil || shell == nil {
 		return errors.New("Boss chat creation authority is unavailable")
 	}
@@ -31,6 +31,12 @@ func (l *PromptAuthorityLease) CreateChat(ctx context.Context, conn *sql.Conn, p
 		raw, revision, err := ReadSnapshotInTransaction(ctx, conn)
 		if err != nil {
 			return err
+		}
+		var expected *int64
+		if len(raw) == 0 {
+			raw = initial
+		} else {
+			expected = &revision
 		}
 		state, err := continuityObject(raw)
 		if err != nil {
@@ -59,7 +65,7 @@ func (l *PromptAuthorityLease) CreateChat(ctx context.Context, conn *sql.Conn, p
 		if err != nil {
 			return err
 		}
-		_, err = saveSnapshotUnderTransaction(ctx, conn, &revision, next, shell, true)
+		_, err = saveSnapshotUnderTransaction(ctx, conn, expected, next, shell, true)
 		return err
 	})
 }
