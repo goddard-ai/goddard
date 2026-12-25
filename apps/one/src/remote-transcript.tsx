@@ -17,6 +17,7 @@ import { GitPanelToggle } from './git-panel-toggle'
 import { useRemoteGit } from './remote-git-panel'
 import type {
   AgentSession,
+  MessageAttachment,
   PendingPermission,
   PendingUserInput,
   QueuedMessage,
@@ -72,6 +73,7 @@ export function RemoteTranscript({
   closeFind,
   onFinderDraft,
   capturePasteAdvance,
+  openPastedTextPanel,
   ...terminal
 }: RemoteTerminalProps & {
   workspace: RemoteWorkspace
@@ -85,6 +87,9 @@ export function RemoteTranscript({
   closeFind: () => void
   onFinderDraft: (draft: RemoteDraftFinder | null) => void
   capturePasteAdvance?: () => () => void
+  openPastedTextPanel?: (
+    client: WakuClient, attachment: MessageAttachment, current: () => boolean, restoreFocus: () => void,
+  ) => void
 }) {
   const body = useRef<HTMLDivElement>(null)
   const [focus, setFocus] = useState<number>()
@@ -559,6 +564,9 @@ export function RemoteTranscript({
         {annotationError && <div role="alert">{annotationError}</div>}
         <TaskComposer
           capturePasteAdvance={capturePasteAdvance}
+          openPastedText={client && openPastedTextPanel
+            ? (attachment, restoreFocus) => openPastedTextPanel(client, attachment, current, restoreFocus)
+            : undefined}
           current={current}
           path={project?.path ?? ''}
           draftOwner={JSON.stringify(['remote', hostId])}

@@ -1,9 +1,54 @@
 import type { MessageAttachment, WakuClient } from '@waku/client'
-import { Tooltip } from 'one/ui'
-import { useEffect, useState } from 'react'
+import { TextArea, Tooltip } from 'one/ui'
+import { useEffect, useRef, useState } from 'react'
 import { AttachmentPreview } from './attachment-preview'
 import { readPastedText } from './attachments'
 import styles from './pasted-text-attachment.style'
+import panelStyles from './git-panel.style'
+
+export function PastedTextPanel({ client, attachment, close }: {
+  client: WakuClient
+  attachment: MessageAttachment
+  close: () => void
+}) {
+  const [text, setText] = useState<string>()
+  const [failed, setFailed] = useState(false)
+  const closeButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    closeButton.current?.focus()
+    let current = true
+    void readPastedText(client, attachment).then(
+      (value) => { if (current) setText(value) },
+      () => { if (current) setFailed(true) },
+    )
+    return () => { current = false }
+  }, [client, attachment])
+  return (
+    <aside
+      aria-label="Pasted text"
+      className={`${panelStyles.panel} ${styles.panel}`}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+        event.preventDefault()
+        event.stopPropagation()
+        close()
+      }}
+    >
+      <div className={styles.panelHeader}>
+        <span>Pasted text</span>
+        <button ref={closeButton} type="button" className="retry-button" onClick={close}
+          aria-label="Close pasted text">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" />
+          </svg>
+        </button>
+      </div>
+      {text !== undefined
+        ? <TextArea aria-label="Pasted text content" value={text} readOnly className={styles.panelText} />
+        : <div role="status">{failed ? 'Could not load pasted text.' : 'Loading pasted text…'}</div>}
+    </aside>
+  )
+}
 
 export function PastedTextAttachment({
   client, attachment,

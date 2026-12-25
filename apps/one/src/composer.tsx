@@ -62,6 +62,7 @@ export function Composer({
   escapeBlocked = false,
   onSetIncognito,
   capturePasteAdvance,
+  openPastedText,
 }: {
   task: AgentSession
   sendBlocked?: boolean
@@ -95,6 +96,7 @@ export function Composer({
   escapeBlocked?: boolean
   onSetIncognito?: (taskId: string, previous: boolean, next: boolean) => boolean
   capturePasteAdvance?: () => () => void
+  openPastedText?: (attachment: MessageAttachment, restoreFocus: () => void) => void
 }) {
   const state = useSnapshot(store)
   const sending = Boolean(state.sending[task.id])
@@ -606,7 +608,17 @@ export function Composer({
                 {!attachment.is_image && (
                   attachment.pasted_text_preview != null ? (
                     <Tooltip.Root>
-                      <Tooltip.Trigger render={<span tabIndex={0} />} className={styles.pastedTextLabel}>
+                      <Tooltip.Trigger
+                        render={openPastedText && attachment.blob_reference ? undefined : <span tabIndex={0} />}
+                        className={styles.pastedTextLabel}
+                        onClick={(event) => {
+                          if (!openPastedText || !attachment.blob_reference) return
+                          const button = event.currentTarget
+                          openPastedText(attachment as MessageAttachment, () => {
+                            if (mounted.current) button.focus()
+                          })
+                        }}
+                      >
                         {attachment.name === 'paste.txt' ? 'Pasted text' : attachment.name}
                       </Tooltip.Trigger>
                       <Tooltip.Popup side="top" sideOffset={4} className={styles.pastedTextPreview}>

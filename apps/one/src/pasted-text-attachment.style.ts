@@ -1,6 +1,14 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
+  panel: css({ display: 'flex', flexDirection: 'column', gap: '8px', minHeight: 0 }),
+  panelHeader: css({ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }),
+  panelText: css({
+    flex: 1, minHeight: 0, padding: '8px',
+    background: 'var(--inset)', color: 'var(--text)', border: '1px solid var(--hairline)',
+    borderRadius: '8px', fontFamily: 'inherit', fontSize: '12.5px',
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
   root: css({ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '6px', minWidth: 0 }),
   chip: css({
     display: 'inline-flex', alignItems: 'center', gap: '5px', height: '24px',

@@ -90,6 +90,7 @@ import { appendPassageToDraft, type AnnotationPassage } from './transcript-annot
 import { GitPanel } from './git-panel'
 import { GitFilePreview } from './git-file-preview'
 import gitPanelStyles from './git-panel.style'
+import { PastedTextPanel } from './pasted-text-attachment'
 import type { GitFileTarget } from './git-file-content'
 import { NewTaskOptions } from './new-task-options'
 import { addProject } from './projects'
@@ -218,6 +219,13 @@ function DesktopWorkspace() {
   const transcriptBody = useRef<HTMLDivElement>(null)
   const [annotationError, setAnnotationError] = useState<{ taskId: string; message: string } | null>(null)
   const [gitPanelOpen, setGitPanelOpen] = useState(false)
+  const [pastedTextPanel, setPastedTextPanel] = useState<{
+    id: string
+    client: WakuClient
+    attachment: MessageAttachment
+    current: () => boolean
+    restoreFocus: () => void
+  } | null>(null)
   const [fileFinderOpen, setFileFinderOpen] = useState(false)
   const [remoteFinderOpen, setRemoteFinderOpen] = useState(false)
   const [remoteFileRequest, setRemoteFileRequest] = useState<RemoteFileRequest | null>(null)
@@ -2541,6 +2549,18 @@ function DesktopWorkspace() {
         nextUnreadRef.current()
     }
   }
+  function openPastedTextPanel(
+    client: WakuClient, attachment: MessageAttachment, current: () => boolean, restoreFocus: () => void,
+  ) {
+    if (!current()) return
+    const version = navigationVersion.current
+    setGitPanelOpen(false)
+    setProjectFile(null)
+    setPastedTextPanel({
+      id: crypto.randomUUID(), client, attachment, restoreFocus,
+      current: () => client.connected && navigationVersion.current === version && current(),
+    })
+  }
 
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
@@ -4068,6 +4088,7 @@ function DesktopWorkspace() {
       <TaskOrCommit hidden={inboxOpen && desktopPreferences.githubInbox}>
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
+            openPastedTextPanel={openPastedTextPanel}
             capturePasteAdvance={capturePasteAdvance}
             onFinderDraft={setRemoteDraftFinder}
             compact={compactTarget()}
@@ -4742,6 +4763,13 @@ function DesktopWorkspace() {
         {selectedTask && (
           <Composer
             draftOwner={daemonIdentity}
+            openPastedText={connectedClient ? (attachment, restoreFocus) => openPastedTextPanel(
+              connectedClient,
+              attachment,
+              () => connectedClientRef.current === connectedClient &&
+                selectedTaskRef.current?.id === selectedTask.id,
+              restoreFocus,
+            ) : undefined}
             capturePasteAdvance={draftTask?.id === selectedTask.id ? undefined : capturePasteAdvance}
             onSetIncognito={draftTask?.id === selectedTask.id ? (id, previous, next) => {
               const current = selectedTaskRef.current
@@ -4954,6 +4982,17 @@ function DesktopWorkspace() {
         )}
         </div>
       </TaskOrCommit>
+      {!inboxOpen && !gitPanelOpen && !projectFile && !selectedTerminalId && pastedTextPanel?.current() && (
+        <PastedTextPanel
+          key={pastedTextPanel.id}
+          client={pastedTextPanel.client}
+          attachment={pastedTextPanel.attachment}
+          close={() => {
+            setPastedTextPanel(null)
+            pastedTextPanel.restoreFocus()
+          }}
+        />
+      )}
       {!inboxOpen && remoteSelected && remoteWorkspace && !selectedTerminalId && gitPanelOpen && (
         <RemoteGitPanel
           workspace={remoteWorkspace}

@@ -28,6 +28,7 @@ export default {
   }),
   attachments: css({ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '8px' }),
   pastedTextLabel: css({
+    padding: 0, border: 0, background: 'transparent', color: 'inherit', font: 'inherit',
     borderRadius: '3px',
     _focusVisible: { outline: '2px solid var(--accent)' },
   }),
