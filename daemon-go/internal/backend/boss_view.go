@@ -16,7 +16,7 @@ type BossViewBackend struct {
 	Enabled  func(context.Context) bool
 	Activate func(context.Context) error
 	Snapshot func(context.Context) (json.RawMessage, error)
-	Open     func(context.Context) (any, any, error)
+	Open     func(context.Context, string, *string, string) (any, any, error)
 	// FenceCaller checks the scoped runtime against retired Boss generations.
 	FenceCaller func(context.Context, string) error
 	Fallback    transport.RequestBackend
@@ -66,11 +66,11 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		if b.Activate == nil {
 			return nil, errors.New("Boss service is unavailable")
 		}
-		if err := b.Activate(ctx); err != nil {
+		session, project, err := b.Open(ctx, provider, model, mode)
+		if err != nil {
 			return nil, err
 		}
-		session, project, err := b.Open(ctx)
-		if err != nil {
+		if err := b.Activate(ctx); err != nil {
 			return nil, err
 		}
 		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{

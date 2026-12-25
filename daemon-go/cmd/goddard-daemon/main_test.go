@@ -80,15 +80,7 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatal(err)
 		}
 		const persona = "20000000-0000-4000-8000-000000000031"
-		raw := json.RawMessage(`{"revision":1,"identity":{"id":"` + supervisor + `","name":"Boss"},"sessionId":"` + supervisor + `","employeePersonaId":"` + persona + `","personas":[{"id":"` + persona + `","defaultPurpose":"building","permissions":{}}],"employees":[]}`)
-		if _, err := state.DB.Exec(`INSERT INTO projects(id,name,path,position,created_at) VALUES(?,?,?,?,?)`, supervisor, "Boss", root, 0, 1); err != nil {
-			_ = state.Close()
-			t.Fatal(err)
-		}
-		if _, err := state.DB.Exec(`INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at,boss_managed) VALUES(?,?,?,?,?,?,?,1)`, supervisor, supervisor, "Boss", "codex", "idle", 1, 1); err != nil {
-			_ = state.Close()
-			t.Fatal(err)
-		}
+		raw := json.RawMessage(`{"revision":1,"identity":{"id":"` + supervisor + `","name":"Boss"},"employeePersonaId":"` + persona + `","personas":[{"id":"` + persona + `","defaultPurpose":"building","permissions":{}}],"employees":[]}`)
 		if _, err := boss.SaveSnapshot(context.Background(), state.DB, nil, raw); err != nil {
 			_ = state.Close()
 			t.Fatal(err)
@@ -303,22 +295,32 @@ func testCandidate(t *testing.T, host string) {
 		if err != nil || len(strings.Fields(string(starts))) != 1 {
 			t.Fatalf("provider relaunched across restart: starts=%q, err=%v", starts, err)
 		}
-		opened := send("20000000-0000-4000-8000-000000000034", map[string]any{
+		openCommand := map[string]any{
 			"type": "boss", "operation": map[string]any{
 				"type": "open", "provider": "codex", "model": "fixture", "mode": "ask",
 			},
-		})
-		var openedReply struct {
-			Result struct {
-				Type    string
-				Session struct{ ID string }
-				Project struct{ ID string }
+		}
+		openChat := func(requestID string) string {
+			t.Helper()
+			opened := send(requestID, openCommand)
+			var reply struct {
+				Result struct {
+					Type    string
+					Session struct{ ID string }
+					Project struct{ ID string }
+				}
 			}
+			if err := json.Unmarshal(opened, &reply); err != nil || reply.Result.Type != "session" ||
+				reply.Result.Session.ID == "" || reply.Result.Project.ID != supervisor {
+				t.Fatalf("Boss open did not return a chat: %s, %v", opened, err)
+			}
+			return reply.Result.Session.ID
 		}
-		if err := json.Unmarshal(opened, &openedReply); err != nil || openedReply.Result.Type != "session" ||
-			openedReply.Result.Session.ID != supervisor || openedReply.Result.Project.ID != supervisor {
-			t.Fatalf("Boss open did not return the existing chat: %s, %v", opened, err)
+		firstChat := openChat("20000000-0000-4000-8000-000000000034")
+		if reopened := openChat("20000000-0000-4000-8000-000000000035"); reopened != firstChat {
+			t.Fatalf("Boss reopen replaced %s with %s", firstChat, reopened)
 		}
+
 		summoned := send("20000000-0000-4000-8000-000000000032", map[string]any{
 			"type": "boss", "operation": map[string]any{
 				"type": "summon", "jobTitle": "Candidate Boss Actor", "project": projectDir,

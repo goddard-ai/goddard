@@ -161,7 +161,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	runtime.Fallback = &backend.BossViewBackend{
 		Enabled:  func(context.Context) bool { return true },
 		Activate: func(context.Context) error { wake(); return nil },
-		Open: func(ctx context.Context) (any, any, error) {
+		Open: func(ctx context.Context, provider string, model *string, mode string) (any, any, error) {
 			raw, err := readState(ctx)
 			if err != nil {
 				return nil, nil, err
@@ -170,8 +170,11 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				SessionID string
 				Identity  struct{ ID string }
 			}
-			if len(raw) == 0 || json.Unmarshal(raw, &roster) != nil || roster.SessionID == "" {
+			if len(raw) == 0 || json.Unmarshal(raw, &roster) != nil {
 				return nil, nil, errors.New("Boss chat has not been initialized")
+			}
+			if roster.SessionID == "" {
+				return createBossChat(ctx, db, owner, runtime, gate, provider, model, mode)
 			}
 			projects, sessions := runtime.Sessions.CatalogSnapshot()
 			for _, entry := range sessions {

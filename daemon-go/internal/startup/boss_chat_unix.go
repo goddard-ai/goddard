@@ -1,0 +1,115 @@
+//go:build darwin || linux
+
+package startup
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
+	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
+	"github.com/goddard-ai/goddard/daemon-go/internal/resourcebroker"
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
+)
+
+func createBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirectoryOwner, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, provider string, model *string, mode string) (any, any, error) {
+	switch mode {
+	case "ask", "autoAcceptEdits", "auto", "fullAccess":
+	default:
+		return nil, nil, errors.New("invalid Boss runtime mode")
+	}
+	var project storage.Project
+	var session map[string]json.RawMessage
+	err := runtime.WithTaskStateSave(func(_ map[string]string, commit func([]string, func() error) error) error {
+		lease, err := gate.TryObserve()
+		if err != nil {
+			return err
+		}
+		defer lease.Close()
+		raw, _, err := boss.ReadSnapshot(ctx, db)
+		if err != nil {
+			return err
+		}
+		var roster struct {
+			Identity struct{ ID, Name string }
+		}
+		if err := json.Unmarshal(raw, &roster); err != nil {
+			return err
+		}
+		projectID, err := wireuuid.Normalize(roster.Identity.ID)
+		if err != nil {
+			return err
+		}
+		task, err := resourcebroker.NewReservationID()
+		if err != nil {
+			return err
+		}
+		now := uint64(time.Now().Unix())
+		path := filepath.Join(owner.Root(), "boss", "workspace")
+		project = storage.Project{ID: projectID, Name: "Boss", Path: path, CreatedAt: now}
+		cols := storage.SessionColumns{ID: task, ProjectID: projectID, Title: roster.Identity.Name, Provider: provider, Model: model,
+			Status: "idle", BossManaged: true, CreatedAt: now, UpdatedAt: now}
+		fields, err := storage.ProjectSession(cols)
+		if err != nil {
+			return err
+		}
+		fields["runtime_mode"] = mode
+		delete(fields, "detail_loaded")
+		encoded, err := json.Marshal(fields)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(encoded, &session); err != nil {
+			return err
+		}
+		shell, err := storage.PrepareIndexedNewSessionWrite(cols, session)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(path, 0700); err != nil {
+			return err
+		}
+		return commit(nil, func() error {
+			conn, err := db.Conn(ctx)
+			if err != nil {
+				return err
+			}
+			defer conn.Close()
+			err = lease.CreateChat(ctx, conn, projectID, task, func(ctx context.Context, conn *sql.Conn) error {
+				_, err := conn.ExecContext(ctx, `INSERT OR IGNORE INTO projects(id,name,path,position,created_at)
+					SELECT ?,?,?,COALESCE(MAX(position)+1,0),? FROM projects`, project.ID, project.Name, project.Path, project.CreatedAt)
+				if err != nil {
+					return err
+				}
+				var existingPath string
+				if err := conn.QueryRowContext(ctx, `SELECT path FROM projects WHERE id=? AND friend_peer_id IS NULL`, projectID).Scan(&existingPath); err != nil {
+					return err
+				}
+				if existingPath != path {
+					return errors.New("Boss project workspace requires reconciliation")
+				}
+				return shell.Write(ctx, conn)
+			})
+			if err != nil {
+				return err
+			}
+			projects, err := storage.LoadProjects(ctx, conn)
+			if err != nil {
+				return err
+			}
+			runtime.Sessions.ReplaceProjects(projects)
+			return runtime.Sessions.PublishBossSession(ctx, task)
+		})
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	runtime.Hub.BroadcastTaskStateChanged(nil)
+	return session, project, nil
+}
