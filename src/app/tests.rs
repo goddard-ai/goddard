@@ -14503,6 +14503,8 @@ mod live_employee_approvals {
         chat.push_message(MessageRole::System, "Boss session cleared.");
         update_app(vcx, &view, |waku, _, _| {
             *waku.state.session_mut(ids.boss).unwrap() = chat.clone();
+            waku.refresh_transcript_row_kinds();
+            assert_eq!(waku.boss_ui.transcript_task_count.get(), 2);
         });
         chat.push_message(MessageRole::User, "Review the build.");
         let request_id = chat.messages.last().unwrap().id;
@@ -14522,6 +14524,17 @@ mod live_employee_approvals {
         install_boss_chat_backlog(&daemon, &view, vcx, ids.first, vec![blocker]);
         wait_for(vcx, &view, |waku| {
             waku.selected_session().is_some_and(|chat| chat.messages.iter().any(|message| message.id == id))
+        });
+
+        update_app(vcx, &view, |waku, _, _| {
+            // Only the employee counts, even while the coordinator is running.
+            assert_eq!(waku.boss_chat_task_count(), 1);
+            waku.refresh_transcript_row_kinds();
+            assert!(waku.transcript_row_kinds.borrow().contains(&TranscriptRowKind::WorkingIndicator));
+            waku.state.session_mut(ids.second).unwrap().status = SessionStatus::Idle;
+            waku.refresh_transcript_row_kinds();
+            assert_eq!(waku.boss_ui.transcript_task_count.get(), 0);
+            assert!(!waku.selected_transcript_row_kinds().contains(&TranscriptRowKind::WorkingIndicator));
         });
 
         // A coordinator can still be working after the send has returned.

@@ -1831,6 +1831,8 @@ transcript.worked: 完了
 transcript.rewind_completed: 巻き戻しが完了しました。
 transcript.worked_for: 作業時間 %{duration}
 transcript.you_stopped_after: "%{duration} 後にタスクを停止しました"
+transcript.task_in_progress: 1 件のタスクが進行中…
+transcript.tasks_in_progress: "%{count} 件のタスクが進行中…"
 transcript.working_for: 作業中 · %{duration}
 transcript.checking_changes: 変更を確認中…
 transcript.checking_changes_detail: キューに入ったメッセージは完了後に送信されます

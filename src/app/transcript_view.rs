@@ -4484,8 +4484,12 @@ impl Waku {
         // A parked turn is waiting on detached work, not working; a
         // submission still preparing reads as its live stage — workspace,
         // checkpoint, routing, or provider start — not connecting.
-        let label = if session.is_some_and(|session| self.transcript_prompt_is_sending(session.id))
-        {
+        let tasks = self.boss_ui.transcript_task_count.get();
+        let label = if tasks == 1 {
+            tr!("transcript.task_in_progress")
+        } else if tasks > 1 {
+            tr!("transcript.tasks_in_progress", count = tasks)
+        } else if session.is_some_and(|session| self.transcript_prompt_is_sending(session.id)) {
             tr!("transcript.sending_prompt")
         } else if let Some(started) = self.boss_chat_working_since() {
             tr!("transcript.working_for", duration = super::transcript::format_working_elapsed(unix_time().saturating_sub(started)))

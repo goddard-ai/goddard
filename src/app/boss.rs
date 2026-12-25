@@ -712,6 +712,8 @@ pub(super) struct BossChatReading {
 pub(super) struct BossUi {
     pub states: HashMap<DaemonKey, BossState>,
     pub(super) chat_reading: BossChatReading,
+    pub(super) transcript_task_count: Cell<usize>,
+    pub(super) chat_workers: HashMap<DaemonKey, HashSet<Uuid>>,
     pub(super) chat_working_since: HashMap<DaemonKey, u64>,
     deferred_chat_refresh: Option<Uuid>,
     pub(super) chat_viewport_sent: Option<(DaemonKey, waku_protocol::boss_chat::ChatViewport)>,
@@ -966,6 +968,8 @@ impl Default for BossUi {
         Self {
             states: HashMap::new(),
             chat_reading: BossChatReading::default(),
+            transcript_task_count: Cell::new(0),
+            chat_workers: HashMap::new(),
             chat_working_since: HashMap::new(),
             deferred_chat_refresh: None,
             chat_viewport_sent: None,
@@ -2064,6 +2068,17 @@ impl Waku {
             if let Some(started) = chat_working_since(&state) {
                 self.boss_ui.chat_working_since.insert(key, started);
             }
+            let coordinators: HashSet<_> = state.chat_requests.iter()
+                .filter_map(|request| request.coordinator_session)
+                .collect();
+            self.boss_ui.chat_workers.insert(key, state.employees.iter()
+                .filter(|employee| {
+                    employee.lifecycle() == waku_protocol::boss::EmployeeLifecycle::Working
+                        && employee.blocker.is_none()
+                        && !coordinators.contains(&employee.session_id)
+                })
+                .map(|employee| employee.session_id)
+                .collect());
             self.boss_ui.states.insert(key, state);
             if let Some((from, to)) = rotated_session {
                 self.migrate_boss_annotations(key, from, to, cx);

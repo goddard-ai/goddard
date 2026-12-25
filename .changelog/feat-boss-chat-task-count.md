@@ -1,0 +1,1 @@
+- See how many employee tasks are in progress in Boss Chat, even while the Boss is idle.
