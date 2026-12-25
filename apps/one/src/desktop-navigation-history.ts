@@ -8,40 +8,101 @@ export function sameDesktopLocation(first: DesktopLocation, second: DesktopLocat
       first.hostId === second.hostId && first.identity === second.identity))
 }
 
-export function createDesktopNavigationHistory(limit = 100) {
-  let entries: DesktopLocation[] = []
-  let index = -1
-  let pending: number | null = null
+type PersistedTaskHistory = { back: string[]; forward: string[] }
+type StorageAccess = Pick<Storage, 'getItem' | 'setItem'>
+const HISTORY_LIMIT = 100
+const historyKey = (scope: string) => 'goddard.one.task-history.v1:' + encodeURIComponent(scope)
+
+export function readDesktopTaskHistory(storage: StorageAccess, scope: string, legacy?: () => unknown) {
+  const raw = storage.getItem(historyKey(scope))
+  const empty: PersistedTaskHistory = { back: [], forward: [] }
+  let value: unknown
+  try {
+    value = raw === null ? legacy?.() : JSON.parse(raw)
+  } catch {
+    return empty
+  }
+  if (!value || typeof value !== 'object') return empty
+  const state = value as Record<string, unknown>
+  if (raw === null && state.app_state_version !== 1) return empty
+  function unpack(entries: unknown) {
+    if (!Array.isArray(entries)) return []
+    return entries.flatMap((entry: unknown) => {
+      const id = raw === null
+        ? (entry && typeof entry === 'object' && 'task' in entry ? entry.task : null)
+        : entry
+      return typeof id === 'string' && id.length > 0 ? [id] : []
+    }).slice(-HISTORY_LIMIT)
+  }
+  return {
+    back: unpack(raw === null ? state.navigation_back : state.back),
+    forward: unpack(raw === null ? state.navigation_forward : state.forward),
+  }
+}
+
+export function writeDesktopTaskHistory(storage: StorageAccess, scope: string, history: PersistedTaskHistory) {
+  const saved = JSON.stringify(history)
+  if (storage.getItem(historyKey(scope)) !== saved) storage.setItem(historyKey(scope), saved)
+}
+
+export function createDesktopNavigationHistory(limit = HISTORY_LIMIT) {
+  let back: DesktopLocation[] = []
+  let forward: DesktopLocation[] = []
+  let current: DesktopLocation | null = null
+  let pending: { direction: -1 | 1; index: number; entry: DesktopLocation } | null = null
 
   function target(direction: -1 | 1, exists: (entry: DesktopLocation) => boolean) {
-    for (let next = index + direction; next >= 0 && next < entries.length; next += direction) {
-      if (exists(entries[next]!)) return next
+    const stack = direction === -1 ? back : forward
+    for (let index = stack.length - 1; index >= 0; index--) {
+      const entry = stack[index]!
+      if ((!current || !sameDesktopLocation(entry, current)) && exists(entry))
+        return { direction, index, entry }
     }
     return null
   }
+  function push(stack: DesktopLocation[], entry: DesktopLocation) {
+    stack.push(entry)
+    if (stack.length > limit) stack.shift()
+  }
 
   return {
+    restore(history: PersistedTaskHistory, active: DesktopLocation | null) {
+      const fromTaskId = (id: string): DesktopLocation => ({ kind: 'task', id })
+      back = history.back.slice(-limit).map(fromTaskId)
+      forward = history.forward.slice(-limit).map(fromTaskId)
+      current = active
+      pending = null
+    },
+    snapshot(includeTask: (id: string) => boolean): PersistedTaskHistory {
+      const taskIds = (stack: DesktopLocation[]) =>
+        stack.flatMap((entry) => entry.kind === 'task' && includeTask(entry.id) ? [entry.id] : [])
+      return { back: taskIds(back), forward: taskIds(forward) }
+    },
     visit(entry: DesktopLocation) {
+      if (current && sameDesktopLocation(entry, current)) return
       const expected = pending
       pending = null
-      if (expected !== null && sameDesktopLocation(entry, entries[expected]!)) {
-        index = expected
-        return
+      if (expected && sameDesktopLocation(entry, expected.entry)) {
+        const from = expected.direction === -1 ? back : forward
+        const to = expected.direction === -1 ? forward : back
+        from.splice(expected.index)
+        if (current) push(to, current)
+      } else if (current) {
+        push(back, current)
+        forward = []
       }
-      if (index >= 0 && sameDesktopLocation(entry, entries[index]!)) return
-      entries = [...entries.slice(0, index + 1), entry].slice(-limit)
-      index = entries.length - 1
+      current = entry
     },
     canMove(direction: -1 | 1, exists: (entry: DesktopLocation) => boolean) {
       return pending === null && target(direction, exists) !== null
     },
     begin(direction: -1 | 1, exists: (entry: DesktopLocation) => boolean) {
-      if (pending !== null) return null
+      if (pending) return null
       pending = target(direction, exists)
-      return pending === null ? null : entries[pending]!
+      return pending?.entry ?? null
     },
     cancel(entry: DesktopLocation) {
-      if (pending !== null && entries[pending] === entry) pending = null
+      if (pending?.entry === entry) pending = null
     },
   }
 }

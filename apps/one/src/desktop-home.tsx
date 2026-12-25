@@ -1,4 +1,4 @@
-import { createDesktopNavigationHistory, type DesktopLocation } from './desktop-navigation-history'
+import { createDesktopNavigationHistory, readDesktopTaskHistory, writeDesktopTaskHistory, type DesktopLocation } from './desktop-navigation-history'
 import { DesktopSidePanelLayout, DesktopSidePanel } from './desktop-side-panel'
 import { filesWidthLimit, readDesktopPanelWidth, writeDesktopPanelWidth } from './desktop-files-layout'
 import { TreeResize } from './tree-resize'
@@ -7,7 +7,7 @@ import {
   SIDEBAR_MIN_WIDTH, SIDEBAR_DEFAULT_WIDTH, type DesktopSidebarLayout,
 } from './desktop-sidebar-layout'
 import {
-  readDesktopTaskSelection, restorableDesktopTask, writeDesktopTaskSelection,
+  readDesktopTaskSelection, desktopTaskCanRestore, restorableDesktopTask, writeDesktopTaskSelection,
   readDesktopTaskProject, writeDesktopTaskProject,
   readRemoteDesktopSelection, writeRemoteDesktopSelection, type RemoteDesktopSelection,
 } from './desktop-task-selection'
@@ -4185,15 +4185,35 @@ function DesktopWorkspace() {
   const navigationHistoryIdentity = navigationHistoryHost ? remoteWorkspace?.remotes.identityFor(navigationHistoryHost) : null
   const historyRemoteTask = navigationHistoryHost ? remoteHistorySelection?.sessionId : null
   const historyLocalTask = selectedTask && sidebarTaskVisible(selectedTask) ? selectedTask.id : null
+  const initializedHistoryScope = useRef<string | null>(null)
   useEffect(() => {
-    if (selectedTerminalId) taskHistory.visit({ kind: 'terminal', id: selectedTerminalId })
+    if (!desktopSelectionReady || !selectionScope) return
+    let entry: DesktopLocation | null = null
+    if (selectedTerminalId) entry = { kind: 'terminal', id: selectedTerminalId }
     else if (navigationHistoryHost && historyRemoteTask && navigationHistoryIdentity) {
-      taskHistory.visit({ kind: 'remote', id: historyRemoteTask, hostId: navigationHistoryHost, identity: navigationHistoryIdentity })
+      entry = { kind: 'remote', id: historyRemoteTask, hostId: navigationHistoryHost, identity: navigationHistoryIdentity }
     } else if (historyLocalTask) {
-      taskHistory.visit({ kind: 'task', id: historyLocalTask })
+      entry = { kind: 'task', id: historyLocalTask }
+    }
+    try {
+      if (initializedHistoryScope.current !== selectionScope) {
+        initializedHistoryScope.current = selectionScope
+        taskHistory.restore(readDesktopTaskHistory(
+          localStorage, selectionScope,
+          daemonConfig.kind === 'unconfigured' ? readMacDesktopState : undefined,
+        ), entry)
+      } else if (entry) taskHistory.visit(entry)
+      if (taskState) {
+        const eligible = new Set(taskState.sessions.filter(desktopTaskCanRestore).map((task) => task.id))
+        writeDesktopTaskHistory(localStorage, selectionScope, taskHistory.snapshot((id) => eligible.has(id)))
+      }
+    } catch {
+      if (entry) taskHistory.visit(entry)
+      setWorkspaceError('Could not load or save task navigation history.')
     }
     refreshHistory((revision) => revision + 1)
-  }, [taskHistory, selectedTerminalId, historyLocalTask, navigationHistoryHost, navigationHistoryIdentity, historyRemoteTask])
+  }, [taskHistory, desktopSelectionReady, selectionScope, selectedTerminalId, historyLocalTask,
+    navigationHistoryHost, navigationHistoryIdentity, historyRemoteTask, taskState])
 
   function historyTarget(entry: DesktopLocation) {
     if (entry.kind === 'remote') {

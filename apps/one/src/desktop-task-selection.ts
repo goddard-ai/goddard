@@ -5,9 +5,13 @@ type Task = Parameters<typeof sidebarTaskVisible>[0] & Pick<AgentSession, 'id' |
 type StorageAccess = Pick<Storage, 'getItem' | 'setItem'>
 const key = (scope: string) => 'goddard.one.selected-task.v1:' + encodeURIComponent(scope)
 
+export function desktopTaskCanRestore(task: Task) {
+  return !task.incognito && !task.friend_peer_id && sidebarTaskVisible(task)
+}
+
 export function restorableDesktopTask(tasks: readonly Task[], id: unknown): string | null {
   const task = typeof id === 'string' && tasks.find((item) => item.id === id)
-  return task && !task.incognito && !task.friend_peer_id && sidebarTaskVisible(task)
+  return task && desktopTaskCanRestore(task)
     ? task.id
     : null
 }
