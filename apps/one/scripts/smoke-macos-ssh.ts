@@ -1,9 +1,10 @@
 import { rejects } from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
+import type { AgentSession, Project } from '@waku/client'
 import { createBatchSshPlatform, type SshSystem } from '../src/ssh-batch-platform'
 import { createSshRemoteFactory } from '../src/ssh-transport'
 
@@ -24,19 +25,35 @@ async function allocatePort(signal: AbortSignal): Promise<number> {
 }
 
 export async function checkSshRemote(
-  address: string,
-  token: string,
-  sessionId: string,
+  bundle: string,
+  task: AgentSession,
+  project: Project,
 ) {
-  const endpoint = new URL(address.includes('://') ? address : `ws://${address}`)
-  const remotePort = Number(endpoint.port)
-  if (!remotePort) throw new Error('The SSH fixture requires an explicit daemon port.')
   // Use a short path for OpenSSH control sockets.
   const directory = await mkdtemp('/tmp/goddard-one-ssh-')
   const controller = AbortSignal.timeout(20_000)
   const env = { PATH: '/usr/bin:/bin', HOME: directory }
   let server: ReturnType<typeof Bun.spawn> | undefined
+  const remote = join(directory, '.goddard')
+  const pidFile = join(remote, 'daemon.pid')
   try {
+    const resource: unknown = JSON.parse(await readFile(
+      join(bundle, 'Contents/Resources/ssh/bootstrap.json'), 'utf8',
+    ))
+    const version = (resource as { version?: unknown })?.version
+    if (typeof version !== 'string' || !/^[0-9A-Za-z.+-]+$/.test(version))
+      throw new Error('The bundle does not have a valid SSH bootstrap version.')
+    const bin = join(remote, 'bin')
+    await mkdir(bin, { recursive: true })
+    await symlink(join(bundle, 'Contents/MacOS/goddard-daemon'), join(bin, 'bundled-daemon'))
+    await writeFile(join(bin, '.version'), version)
+    await writeFile(
+      join(bin, 'goddard-daemon'),
+      `#!/bin/sh
+exec "$HOME/.goddard/bin/bundled-daemon" --parent-pid ${process.pid} "$@"
+`,
+      { mode: 0o700 },
+    )
     const port = await allocatePort(controller)
     const hostKey = join(directory, 'host')
     const clientKey = join(directory, 'client')
@@ -53,7 +70,7 @@ export async function checkSshRemote(
     const publicKey = await readFile(`${clientKey}.pub`, 'utf8')
     await writeFile(
       authorized,
-      `from="127.0.0.1",restrict,port-forwarding,permitopen="127.0.0.1:${remotePort}" ${publicKey}`,
+      `from="127.0.0.1",restrict,port-forwarding,permitopen="127.0.0.1:*" ${publicKey}`,
       { mode: 0o600 },
     )
     await writeFile(known, `[127.0.0.1]:${port} ${await readFile(`${hostKey}.pub`, 'utf8')}`)
@@ -70,6 +87,8 @@ export async function checkSshRemote(
       // The private fixture directory lives under the shared /tmp directory.
       'StrictModes no',
       'AllowTcpForwarding local',
+      // Isolate paths even when sshd sets HOME to the login user's home.
+      `ForceCommand /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${remote} GODDARD_DEV_DATA_DIR=${remote} GODDARD_RELEASES_URL=http://127.0.0.1:0 /bin/sh -s`,
     ].join('\n') + '\n')
     server = Bun.spawn(['/usr/sbin/sshd', '-D', '-e', '-f', config], {
       env, signal: controller, stdout: 'ignore', stderr: 'pipe',
@@ -122,23 +141,41 @@ export async function checkSshRemote(
         return { status, stdout }
       },
     }
-    // Return the already-running daemon's coordinates to exercise SSH without
-    // running installation or modifying the login user's home directory.
-    const open = createSshRemoteFactory(createBatchSshPlatform(system), async () => ({
-      version: 'fixture',
-      script: `# %VERSION%\nprintf '%s\\n' '${token}' '${remotePort}' '%PROTOCOL%'\n`,
-    }))
-    const link = await open({
+    const open = createSshRemoteFactory(createBatchSshPlatform(system), async () => resource)
+    const host = {
       id: 'ssh-fixture',
       name: 'SSH smoke fixture',
-      transport: { kind: 'ssh', destination: `${userInfo().username}@127.0.0.1` },
-    }, false, controller)
+      transport: { kind: 'ssh' as const, destination: `${userInfo().username}@127.0.0.1` },
+    }
+    const link = await open(host, false, controller)
+    let pid: string
     try {
-      const result = await link.client.request({ type: 'hydrateSession', sessionId })
-      if (result.type !== 'session' || result.session?.id !== sessionId)
-        throw new Error('One could not hydrate the saved task through SSH.')
+      const catalog = await link.load()
+      if (catalog.projects.length || catalog.sessions.length)
+        throw new Error('The SSH fixture daemon did not start with an empty catalog.')
+      const saved = await link.client.request({
+        type: 'saveTaskState',
+        projects: [project],
+        sessions: [task],
+        liveSessionIds: [task.id],
+        sessionTails: [],
+      })
+      if (saved.type !== 'taskStateSaved') throw new Error('Could not save a task over SSH.')
+      pid = await readFile(pidFile, 'utf8')
     } finally {
       await link.close()
+    }
+    const reconnected = await open(host, false, controller)
+    try {
+      const result = await reconnected.client.request({ type: 'hydrateSession', sessionId: task.id })
+      if (
+        result.type !== 'session' || result.session?.id !== task.id ||
+        result.session.title !== task.title
+      ) throw new Error('One could not hydrate the saved task after reconnecting over SSH.')
+      if (await readFile(pidFile, 'utf8') !== pid)
+        throw new Error('The packaged bootstrap did not reuse the live daemon.')
+    } finally {
+      await reconnected.close()
     }
     if (existsSync(control)) throw new Error('One left behind the SSH control directory.')
     await rejects(() => Bun.connect({
@@ -150,6 +187,14 @@ export async function checkSshRemote(
     if (server) {
       server.kill()
       await server.exited
+    }
+    const pid = Number(await readFile(pidFile, 'utf8').catch(() => ''))
+    if (Number.isSafeInteger(pid) && pid > 1) {
+      try {
+        process.kill(pid, 'SIGTERM')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+      }
     }
     await rm(directory, { recursive: true, force: true })
   }

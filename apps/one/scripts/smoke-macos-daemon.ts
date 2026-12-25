@@ -2,7 +2,7 @@ import { rejects } from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadComposerDrafts, WakuClient, type AgentSession, type Project } from '@waku/client'
 import { importPastedText, largePastedText, readPastedText } from '../src/attachments'
@@ -486,8 +486,8 @@ try {
   const { address } = await restarted.start()
   await checkDirectRemote(address, task, project)
   if (process.env.GODDARD_ONE_SMOKE_SSH === '1') {
-    await checkSshRemote(address, token, task.id)
-    console.log('Bundled daemon passed the OpenSSH forward and cleanup checks.')
+    await checkSshRemote(resolve(bundle), task, project)
+    console.log('Bundled daemon passed packaged SSH bootstrap, reconnect, and cleanup checks.')
   }
   await checkWorktreeCommit(second, repository)
   await checkRewind(second, task, repository)
