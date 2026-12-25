@@ -23,7 +23,7 @@ func TestCandidatePublishesReadinessAndAcceptsHello(t *testing.T) {
 	testCandidate(t, "")
 }
 
-func TestCandidateReattachesProviderAfterRestart(t *testing.T) {
+func TestCandidateRecoversActiveProviderAfterCrash(t *testing.T) {
 	host := os.Getenv("GODDARD_RUNTIME_HOST_BINARY")
 	if host == "" {
 		t.Skip("set GODDARD_RUNTIME_HOST_BINARY to the Rust runtime host")
@@ -62,16 +62,45 @@ func testCandidate(t *testing.T, host string) {
 	connect := func() (*websocket.Conn, func()) {
 		t.Helper()
 		t.Setenv("GODDARD_DAEMON_TOKEN", "isolated-test")
-		daemonCtx, stopDaemon := context.WithCancel(ctx)
-		t.Cleanup(stopDaemon)
-		reader, writer := io.Pipe()
-		defer reader.Close()
-		done := make(chan error, 1)
-		go func() {
-			err := run(daemonCtx, nil, writer, io.Discard)
-			_ = writer.CloseWithError(err)
-			done <- err
-		}()
+		var reader io.ReadCloser
+		var stop func()
+		if host != "" {
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCandidateChild$")
+			cmd.Env = append(os.Environ(), "GODDARD_CANDIDATE_TEST_CHILD=1")
+			cmd.Stderr = os.Stderr
+			var err error
+			reader, err = cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			stop = func() {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+			}
+		} else {
+			daemonCtx, stopDaemon := context.WithCancel(ctx)
+			pipe, writer := io.Pipe()
+			reader = pipe
+			done := make(chan error, 1)
+			go func() {
+				err := run(daemonCtx, nil, writer, io.Discard)
+				_ = writer.CloseWithError(err)
+				done <- err
+			}()
+			stop = func() {
+				stopDaemon()
+				_ = reader.Close()
+				if err := <-done; err != nil {
+					t.Errorf("stop daemon: %v", err)
+				}
+			}
+		}
+		stopOnce := sync.OnceFunc(stop)
+		t.Cleanup(stopOnce)
+
 		var ready transport.DaemonReady
 		if err := json.NewDecoder(reader).Decode(&ready); err != nil {
 			t.Fatal(err)
@@ -89,15 +118,9 @@ func testCandidate(t *testing.T, host string) {
 		if err := ws.ReadJSON(&hello); err != nil || hello.Type != "hello" {
 			t.Fatalf("hello = %q, err = %v", hello.Type, err)
 		}
-		var once sync.Once
 		shutdown := func() {
-			once.Do(func() {
-				_ = ws.Close()
-				stopDaemon()
-				if err := <-done; err != nil {
-					t.Errorf("stop daemon: %v", err)
-				}
-			})
+			_ = ws.Close()
+			stopOnce()
 		}
 		t.Cleanup(shutdown)
 		return ws, shutdown
@@ -182,7 +205,7 @@ func testCandidate(t *testing.T, host string) {
 		}
 		send("20000000-0000-4000-8000-000000000018", startCommand)
 		send("20000000-0000-4000-8000-000000000019", map[string]any{
-			"type": "prompt", "prompt": "abandon", "runtimeMode": "ask",
+			"type": "prompt", "prompt": "cancel", "runtimeMode": "ask",
 			"turnId": "20000000-0000-4000-8000-000000000020", "messageId": "20000000-0000-4000-8000-000000000021",
 		})
 		db, err := sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_busy_timeout=500")
@@ -190,16 +213,16 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatal(err)
 		}
 		defer db.Close()
-		waitOutput := func(want int) {
+		waitOutput := func(content string) {
 			ticker := time.NewTicker(20 * time.Millisecond)
 			defer ticker.Stop()
 			for {
 				var count int
-				err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE session_id=? AND role='assistant' AND content='abandoned'`, task).Scan(&count)
+				err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE session_id=? AND role='assistant' AND content=?`, task, content).Scan(&count)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if count >= want {
+				if count > 0 {
 					break
 				}
 				select {
@@ -209,20 +232,35 @@ func testCandidate(t *testing.T, host string) {
 				}
 			}
 		}
-		waitOutput(1)
+		waitOutput("waiting")
 		shutdown()
 		ws, shutdown = connect()
 		runtime = "20000000-0000-4000-8000-000000000022"
 		send("20000000-0000-4000-8000-000000000023", startCommand)
+		send("20000000-0000-4000-8000-000000000027", map[string]any{"type": "cancel"})
 		send("20000000-0000-4000-8000-000000000024", map[string]any{
 			"type": "prompt", "prompt": "abandon", "runtimeMode": "ask",
 			"turnId": "20000000-0000-4000-8000-000000000025", "messageId": "20000000-0000-4000-8000-000000000026",
 		})
-		waitOutput(2)
+		waitOutput("abandoned")
+		received, err := os.ReadFile(filepath.Join(projectDir, "received.jsonl"))
+		if err != nil || strings.Count(string(received), `"method": "turn/interrupt"`) != 1 {
+			t.Fatalf("surviving provider did not receive exactly one interrupt: %v", err)
+		}
 		starts, err := os.ReadFile(filepath.Join(projectDir, "provider-starts.txt"))
 		if err != nil || len(strings.Fields(string(starts))) != 1 {
 			t.Fatalf("provider relaunched across restart: starts=%q, err=%v", starts, err)
 		}
 	}
 	shutdown()
+}
+
+// TestCandidateChild is the process entry point for the crash test.
+func TestCandidateChild(t *testing.T) {
+	if os.Getenv("GODDARD_CANDIDATE_TEST_CHILD") != "1" {
+		return
+	}
+	if err := run(context.Background(), nil, os.Stdout, os.Stderr); err != nil {
+		t.Fatal(err)
+	}
 }
