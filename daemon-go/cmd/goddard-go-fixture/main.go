@@ -435,7 +435,7 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 	for _, origin := range origins {
 		allowedOrigins[origin] = struct{}{}
 	}
-	handler := &transport.Server{ProtocolVersion: 21, PrimaryToken: token, AllowedOrigins: allowedOrigins, Capabilities: transport.HelloCapabilities{DaemonVersion: "go-fixture"}, Pair: func(context.Context, string) transport.PairDecision {
+	handler := &transport.Server{ProtocolVersion: transport.CurrentProtocolVersion, PrimaryToken: token, AllowedOrigins: allowedOrigins, Capabilities: transport.HelloCapabilities{DaemonVersion: "go-fixture"}, Pair: func(context.Context, string) transport.PairDecision {
 		return transport.PairDecision{DeclineMessage: "fixture pairing is unavailable"}
 	}, Handle: connection.Handle}
 	listener, err := net.Listen("tcp", *bind)
@@ -454,12 +454,20 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 		defer stop()
 	}
 	server := &http.Server{Handler: handler}
-	ready := map[string]any{"address": listener.Addr().String(), "protocolVersion": 21, "pid": os.Getpid(), "experimental": true}
-	if proxyAddress != "" {
-		ready["integrationProxyAddress"] = proxyAddress
-	}
-	if providerHome != "" {
-		ready["integrationProviderHome"] = providerHome
+	ready := struct {
+		transport.DaemonReady
+		Experimental            bool   `json:"experimental"`
+		IntegrationProxyAddress string `json:"integrationProxyAddress,omitempty"`
+		IntegrationProviderHome string `json:"integrationProviderHome,omitempty"`
+	}{
+		DaemonReady: transport.DaemonReady{
+			Address:         listener.Addr().String(),
+			ProtocolVersion: transport.CurrentProtocolVersion,
+			PID:             os.Getpid(),
+		},
+		Experimental:            true,
+		IntegrationProxyAddress: proxyAddress,
+		IntegrationProviderHome: providerHome,
 	}
 	if err := json.NewEncoder(stdout).Encode(ready); err != nil {
 		return err
