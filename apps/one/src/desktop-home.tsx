@@ -167,6 +167,7 @@ import {
   type PendingRewind,
 } from './rewind-workflow'
 import type { SavedTranscript } from './transcript-data'
+import { transcriptTaskLink } from './transcript-task-link'
 import { transcriptLanding } from './transcript-landing'
 import type { TranscriptPosition } from './transcript-position'
 import styles from './desktop-home.style'
@@ -4663,6 +4664,21 @@ function DesktopWorkspace() {
           <TranscriptView
             client={connectedClient}
             revealLocalAttachments={daemonConfig.kind === 'unconfigured'}
+            onLinkPress={(target) => {
+              const link = transcriptTaskLink(target)
+              if (!link) {
+                void One.Linking.open(target).catch(console.error)
+                return
+              }
+              const { taskId, messageId } = link
+              if (!taskId || !taskState?.sessions.some((task) => task.id === taskId)) {
+                setWorkspaceError('This task link points to an unknown task.')
+                return
+              }
+              navigationVersion.current++
+              setSearchLanding(messageId ? { taskId, messageId, key: crypto.randomUUID() } : null)
+              setSelectedTaskId(taskId)
+            }}
             onRunCodeBlock={daemonConfig.kind === 'unconfigured' && gitCwd && !selectedTask.boss_managed
               ? (command) => {
                   if (connectedClientRef.current !== connectedClient ||

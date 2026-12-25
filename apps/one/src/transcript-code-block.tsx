@@ -7,14 +7,15 @@ import { isRunnableCodeLanguage, codeBlockCommand } from './code-block-command'
 import { transcriptCodeBlocks } from './transcript-code-blocks'
 import styles from './transcript-code-block.style'
 
-export function TranscriptMarkdown({ source, run }: {
+export function TranscriptMarkdown({ source, run, onLinkPress }: {
   source: string
+  onLinkPress?: (target: string) => void
   run?: (command: CustomCommand) => void
 }) {
   const parts = useMemo(() => transcriptCodeBlocks(source), [source])
   return parts.map((part) => part.code
     ? <CodeBlock key={part.offset} source={part.source} {...part.code} run={run} />
-    : part.source.trim() && <Markdown key={part.offset} source={(part.referencePrefix ?? '') + part.source} />)
+    : part.source.trim() && <Markdown key={part.offset} onLinkPress={onLinkPress} source={(part.referencePrefix ?? '') + part.source} />)
 }
 
 function CodeBlock({ source, language, text, run }: {

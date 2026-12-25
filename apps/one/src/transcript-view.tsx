@@ -93,6 +93,7 @@ export function TranscriptView({
   client,
   revealLocalAttachments = false,
   onRunCodeBlock,
+  onLinkPress,
   data,
   live,
   disablePaging,
@@ -139,6 +140,7 @@ export function TranscriptView({
 }: {
   client: WakuClient | null
   revealLocalAttachments?: boolean
+  onLinkPress?: (target: string) => void
   onRunCodeBlock?: (command: CustomCommand) => void
   data: SavedTranscript
   live?: LiveTranscript
@@ -610,7 +612,7 @@ export function TranscriptView({
             />
           ) : (
             <div className="transcript-message">
-              <TranscriptMarkdown source={content} run={onRunCodeBlock} />
+              <TranscriptMarkdown source={content} run={onRunCodeBlock} onLinkPress={onLinkPress} />
             </div>
           )}
           {!!row.message.attachments?.length && (
