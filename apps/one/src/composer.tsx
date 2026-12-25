@@ -20,7 +20,7 @@ import { createButton } from 'onyxia/pandacss'
 import type { createComposerDraftStore } from './composer-draft-store'
 import { AttachmentPreview } from './attachment-preview'
 import { PromptDeliveryUncertainError } from './send-prompt'
-import { importPastedFiles } from './attachments'
+import { importPastedFiles, importPastedText, largePastedText } from './attachments'
 import { createAttachmentVisit, importComposerAttachments } from './composer-attachment-import'
 import { clipboardFilePaths, importClipboardFiles } from './clipboard.macos'
 import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
@@ -583,7 +583,12 @@ export function Composer({
                 key={`${attachment.path}-${index}`}
               >
                 <AttachmentPreview client={client} attachment={attachment} />
-                {!attachment.is_image && <span>{attachment.name}</span>}
+                {!attachment.is_image && (
+                  <span>
+                    {attachment.pasted_text_preview != null && attachment.name === 'paste.txt'
+                      ? 'Pasted text' : attachment.name}
+                  </span>
+                )}
                 <button
                   className={`retry-button ${attachment.is_image ? styles.removeImage : ''}`}
                   type="button"
@@ -632,9 +637,18 @@ export function Composer({
               return
             }
             const files = Array.from(event.clipboardData.files)
-            if (!files.length) return
-            if (!event.clipboardData.getData('text/plain')) event.preventDefault()
-            attachPasted((client, current) => importPastedFiles(client, files, current))
+            const text = event.clipboardData.getData('text/plain')
+            if (files.length) {
+              if (!text) event.preventDefault()
+              attachPasted((client, current) => importPastedFiles(client, files, current))
+              return
+            }
+            if (!editable || !client?.connected || picking) return
+            const bytes = largePastedText(text)
+            if (bytes) {
+              event.preventDefault()
+              attachPasted(async (client, current) => [await importPastedText(client, text, bytes, current)])
+            }
           }}
           onKeyDown={(event) => {
             if (workItemPicker.handleKey(event) || filePicker.handleKey(event) || picker.handleKey(event)) return

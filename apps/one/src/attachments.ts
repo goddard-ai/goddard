@@ -6,6 +6,43 @@ const maxBytes = Math.min(
   32 * 1024 * 1024,
   Math.floor((MAX_WIRE_MESSAGE_BYTES * 3) / 4) - 1024 * 1024,
 )
+const pastedTextFileBytes = 64 * 1024
+
+function encodeBytes(bytes: Uint8Array): string {
+  let binary = ''
+  for (let index = 0; index < bytes.length; index += 32768)
+    binary += String.fromCharCode(...bytes.subarray(index, index + 32768))
+  return btoa(binary)
+}
+
+export function largePastedText(text: string): Uint8Array | null {
+  if (text.length <= Math.floor(pastedTextFileBytes / 3)) return null
+  const bytes = new TextEncoder().encode(text)
+  return bytes.length > pastedTextFileBytes ? bytes : null
+}
+
+export async function importPastedText(
+  client: WakuClient, text: string, bytes: Uint8Array, current: AttachmentImportCurrent,
+): Promise<MessageAttachment> {
+  requireAttachmentImport(current)
+  if (bytes.length > maxBytes) throw new Error('Pasted text is too large to attach.')
+  const preview = Array.from(text.trim().slice(0, 402))
+  const stored = await client.request({
+    type: 'storeBlob',
+    mimeType: 'text/plain',
+    bytes: encodeBytes(bytes),
+  })
+  if (stored.type !== 'blobStored') throw new Error('Could not attach pasted text.')
+  return {
+    path: stored.path,
+    mention: stored.path,
+    name: 'paste.txt',
+    is_dir: false,
+    is_image: false,
+    blob_reference: stored.reference,
+    pasted_text_preview: preview.slice(0, 200).join('') + (preview.length > 200 ? '…' : ''),
+  }
+}
 
 export async function importAttachmentBytes(
   client: WakuClient,
@@ -16,11 +53,9 @@ export async function importAttachmentBytes(
 ): Promise<MessageAttachment> {
   requireAttachmentImport(current)
   if (bytes.length > maxBytes) throw new Error(`${name} is too large to attach.`)
-  let binary = ''
-  for (let index = 0; index < bytes.length; index += 32768)
-    binary += String.fromCharCode(...bytes.subarray(index, index + 32768))
+  const data = encodeBytes(bytes)
   requireAttachmentImport(current)
-  return importEncoded(client, name, mimeType, btoa(binary))
+  return importEncoded(client, name, mimeType, data)
 }
 
 async function importEncoded(

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadComposerDrafts, WakuClient, type AgentSession, type Project } from '@waku/client'
+import { importPastedText, largePastedText } from '../src/attachments'
 import { saveTaskDraft } from '../src/composer-drafts'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
 import { createFollowUpStore } from '../src/follow-up-store'
@@ -333,7 +334,12 @@ try {
   })
   if (saved.type !== 'taskStateSaved' || !saved.sessions.some((entry) => entry.id === task.id))
     throw new Error('The bundled daemon did not save the test task.')
-  await saveTaskDraft(first, task, { text: 'Smoke test draft' })
+  const pasted = '🧪'.repeat(16_385) + '\n'
+  const bytes = largePastedText(pasted)
+  if (!bytes || largePastedText('a'.repeat(65_536)))
+    throw new Error('Pasted text did not use the expected UTF-8 size boundary.')
+  const attachment = await importPastedText(first, pasted, bytes, () => first.connected)
+  await saveTaskDraft(first, task, { text: 'Smoke test draft', attachments: [attachment] })
   const queue = createFollowUpStore(() => {}, async () => {}, async () => {})
   queue.setClient(first)
   const queuedId = await queue.enqueue(task, 'Unsent smoke test follow-up')
@@ -353,6 +359,13 @@ try {
   const restored = await second.request({ type: 'loadTaskState' })
   const hydrated = await second.request({ type: 'hydrateSession', sessionId: task.id })
   const drafts = await loadComposerDrafts(second)
+  const restoredAttachment = drafts.sessions?.[task.id]?.attachments?.[0]
+  const blob = await second.request({ type: 'readBlob', reference: attachment.blob_reference! })
+  if (
+    restoredAttachment?.blob_reference !== attachment.blob_reference ||
+    restoredAttachment?.pasted_text_preview !== '🧪'.repeat(200) + '…' ||
+    blob.type !== 'blobData' || Buffer.from(blob.bytes, 'base64').toString('utf8') !== pasted
+  ) throw new Error('The pasted text attachment did not survive restart intact.')
   if (
     restored.type !== 'taskState' ||
     restored.sessions.some((entry) => entry.id === temporary.id) ||
