@@ -56,13 +56,14 @@ impl StateStorage {
     }
     pub fn save_with(
         &self,
-        state: &BossState,
+        state: &mut BossState,
         host: &mut dyn crate::SessionCommit,
     ) -> anyhow::Result<()> {
         self.database
             .as_ref()
             .context("shared commits require SQLite Boss storage")?
-            .save_with(state, Some(host))
+            .save_update(state, Some(host), |_| Ok(()))
+            .map(|_| ())
     }
     pub fn clear(&self) {
         *self.saved.lock() = None;
@@ -136,10 +137,25 @@ impl StateStorage {
         Ok(Some(stored.state))
     }
 
-    pub fn unchanged(&self, state: &BossState) -> anyhow::Result<bool> {
+    pub fn save_update(
+        &self,
+        root: &Path,
+        state: &mut BossState,
+        before_write: impl FnOnce(&BossState) -> anyhow::Result<()>,
+    ) -> anyhow::Result<bool> {
         if let Some(database) = &self.database {
-            return database.unchanged(state);
+            return database.save_update(state, None, before_write);
         }
+        if self.unchanged(state)? {
+            return Ok(false);
+        }
+        state.revision = state.revision.saturating_add(1);
+        before_write(state)?;
+        self.save(root, state)?;
+        Ok(true)
+    }
+
+    fn unchanged(&self, state: &BossState) -> anyhow::Result<bool> {
         let saved = self.saved.lock();
         let Some(saved) = saved.as_ref() else {
             return Ok(false);

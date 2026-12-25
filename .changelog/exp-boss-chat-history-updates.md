@@ -1,0 +1,1 @@
+- Boss Chat saves small updates faster when it has a long conversation history.
