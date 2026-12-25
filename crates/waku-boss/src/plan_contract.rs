@@ -90,6 +90,7 @@ impl BossService {
                     });
                 }
                 employee.blocker = Some(error.detail);
+                employee.blocker_event_id = None;
             } else if start
                 && employee
                     .plan_readiness
@@ -97,6 +98,7 @@ impl BossService {
                     .is_some_and(|r| r.phase == PlanReadinessPhase::Blocked)
             {
                 employee.blocker = None;
+                employee.blocker_event_id = None;
             }
             employee.plan_readiness = Some(readiness);
             Ok(())

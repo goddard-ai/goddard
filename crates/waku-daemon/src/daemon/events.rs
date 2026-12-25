@@ -1278,9 +1278,9 @@ pub(super) fn forward_driver_events(
                             })
                     };
                     if let Some(prompt) = prompt
-                        && boss.clear_chat_blocker_after_reply(prompt, session_id).is_err()
+                        && let Err(error) = boss.clear_chat_blocker_after_reply(prompt, session_id)
                     {
-                        eprintln!("could not clear the delivered Boss Chat blocker for {session_id}");
+                        eprintln!("could not clear the delivered Boss Chat blocker for {session_id}: {error:#}");
                     }
                 }
                 if let DriverEvent::TurnFinished { success, .. } = &event
@@ -1492,6 +1492,15 @@ pub(super) fn forward_driver_events(
                     eprintln!(
                         "could not settle Boss steer submission {submission_id} for {session_id}: {error:#}"
                     );
+                }
+                // A queued Boss Chat reply can reach an open turn as a steer.
+                if !stale
+                    && owns_runtime
+                    && let Some(reply) = steer.as_ref().and_then(|steer| steer.queued_id)
+                    && boss.is_employee(session_id)
+                    && let Err(error) = boss.clear_chat_blocker_after_reply(reply, session_id)
+                {
+                    eprintln!("could not clear the delivered Boss Chat blocker for {session_id}: {error:#}");
                 }
                 // A queue-drained prompt folded into the parked turn: its
                 // mirrored chip's wait is over even when the steer carried

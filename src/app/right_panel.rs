@@ -4502,6 +4502,7 @@ mod tests {
             needs_attention: false,
             attention_viewed_at: None,
             blocker: blocker.map(str::to_owned),
+            blocker_event_id: None,
             cancelled: false,
             expiry: None,
             state: lifecycle.into(),

@@ -981,6 +981,7 @@ impl BossService {
                 && employee.blocker.is_none()
             {
                 employee.blocker = Some(blocker);
+                employee.blocker_event_id = None;
             }
             Ok(())
         })
@@ -994,6 +995,7 @@ impl BossService {
                 .find(|employee| employee.session_id == session_id)
             {
                 employee.blocker = Some(blocker);
+                employee.blocker_event_id = None;
             }
             Ok(())
         })
@@ -1020,6 +1022,7 @@ impl BossService {
                 .find(|employee| employee.session_id == session_id)
             {
                 employee.blocker = None;
+                employee.blocker_event_id = None;
             }
             crate::boss_chat::reconcile_chat_employee(state, session_id)
         })
@@ -2604,6 +2607,7 @@ impl BossService {
             needs_attention: false,
             attention_viewed_at: None,
             blocker: None,
+            blocker_event_id: None,
             cancelled: false,
             expiry: None,
             state: EmployeeLifecycle::Queued.into(),
@@ -3185,6 +3189,7 @@ impl BossService {
                     entry.set_lifecycle(EmployeeLifecycle::Working, 0);
                     entry.expired_at = None;
                     entry.blocker = None;
+                    entry.blocker_event_id = None;
                     entry.cancelled = false;
                     entry.expiry = None;
                     record_assignment_reopened(state, &entry);
@@ -3202,6 +3207,7 @@ impl BossService {
                 entry.set_lifecycle(EmployeeLifecycle::Working, 0);
                 entry.expired_at = None;
                 entry.blocker = None;
+                entry.blocker_event_id = None;
                 entry.cancelled = false;
                 entry.expiry = None;
                 let snapshot = entry.clone();
@@ -3243,24 +3249,22 @@ impl BossService {
         let mut flagged = None;
         let mut chat_event = None;
         self.update(|state| {
-            let employee = state
+            let employee_index = state
                 .employees
-                .iter_mut()
-                .find(|entry| entry.session_id == caller)
-                .ok_or_else(|| anyhow!("only a Boss employee can report a blocker"))?;
-            let repeated = employee.blocker.as_deref() == Some(message.as_str());
+                .iter()
+                .position(|entry| entry.session_id == caller && !entry.expired())
+                .ok_or_else(|| anyhow!("only a live Boss employee can report a blocker"))?;
+            let employee = &mut state.employees[employee_index];
+            let repeated_event = employee
+                .blocker_event_id
+                .filter(|_| employee.blocker.as_deref() == Some(message.as_str()));
             employee.blocker = Some(message.clone());
-            flagged = Some(employee.clone());
             if publish_in_chat {
                 use waku_protocol::boss_chat::EventContent;
-                let content = EventContent::Blocker {
-                    text: message,
-                    urgent: true,
-                };
-                if let Some(previous) = state.chat_events.iter().rev().find(|event| {
-                    repeated && event.task_id == Some(caller) && event.content == content
-                }) {
-                    chat_event = Some(previous.id);
+                if let Some(previous) = repeated_event
+                    .filter(|id| state.chat_events.iter().any(|event| event.id == *id))
+                {
+                    chat_event = Some(previous);
                 } else {
                     let id = Uuid::now_v7();
                     if crate::boss_chat::record_employee_event(
@@ -3268,52 +3272,71 @@ impl BossService {
                         caller,
                         id,
                         waku_protocol::model::unix_time_millis(),
-                        content,
+                        EventContent::Blocker {
+                            text: message,
+                            urgent: true,
+                        },
                         viewport,
                     )? {
                         chat_event = Some(id);
                     }
                 }
             }
+            let employee = &mut state.employees[employee_index];
+            employee.blocker_event_id = chat_event;
+            flagged = Some(employee.clone());
             crate::boss_chat::reconcile_chat_employee(state, caller)
         })?;
         Ok((flagged.unwrap(), chat_event))
     }
 
-    pub fn clear_chat_blocker_after_reply(&self, reply_id: Uuid, employee: Uuid) -> anyhow::Result<()> {
-        use waku_protocol::boss_chat::EventContent;
-        let expected = {
-            let state = self.state.lock();
-            state.chat_prompts.iter().find(|prompt| prompt.id == reply_id)
-                .and_then(|prompt| prompt.reply_to)
-                .and_then(|target| state.chat_events.iter().find_map(|event| {
-                    if event.id == target && event.task_id == Some(employee)
-                        && let EventContent::Blocker { text, .. } = &event.content
-                    {
-                        return Some(text.clone());
-                    }
-                    None
-                }))
+    /// A delivered reply can resolve only the blocker it explicitly addresses.
+    pub fn clear_chat_blocker_after_reply(
+        &self,
+        reply_id: Uuid,
+        employee_id: Uuid,
+    ) -> anyhow::Result<()> {
+        let target = |state: &BossState| {
+            state
+                .chat_prompts
+                .iter()
+                .find(|prompt| prompt.id == reply_id)?
+                .reply_to
         };
-        let Some(expected) = expected else { return Ok(()); };
+        // Ordinary employee prompts have no reply target.
+        if target(&self.state.lock()).is_none() {
+            return Ok(());
+        }
         self.update(|state| {
-            if let Some(entry) = state.employees.iter_mut().find(|entry| {
-                entry.session_id == employee && entry.blocker.as_deref() == Some(expected.as_str())
+            let Some(blocker_id) = target(state) else {
+                return Ok(());
+            };
+            if let Some(employee) = state.employees.iter_mut().find(|employee| {
+                employee.session_id == employee_id
+                    && !employee.expired()
+                    && employee.blocker_event_id == Some(blocker_id)
             }) {
-                entry.blocker = None;
-                crate::boss_chat::reconcile_chat_employee(state, employee)?;
+                employee.blocker = None;
+                employee.blocker_event_id = None;
+                crate::boss_chat::reconcile_chat_employee(state, employee_id)?;
             }
             Ok(())
         })
     }
 
     pub fn direct_chat_blocker(&self, employee: Uuid, text: &str) -> Option<Uuid> {
-        use waku_protocol::boss_chat::EventContent;
-        self.state.lock().chat_events.iter().rev().find_map(|event| {
-            (event.task_id == Some(employee)
-                && matches!(&event.content, EventContent::Blocker { text: body, .. } if body == text))
-                .then_some(event.id)
-        })
+        let state = self.state.lock();
+        let id = state
+            .employees
+            .iter()
+            .chain(state.retired_employees.iter())
+            .find(|entry| entry.session_id == employee && entry.blocker.as_deref() == Some(text))?
+            .blocker_event_id?;
+        state
+            .chat_events
+            .iter()
+            .any(|event| event.id == id)
+            .then_some(id)
     }
 
     /// A durable execution snapshot for a plan completion wake. The ordered
@@ -3491,6 +3514,7 @@ impl BossService {
                     .as_ref()
                     .is_some_and(|r| r.phase == waku_protocol::boss::PlanReadinessPhase::Blocked);
                 if plan_blocked {
+                    entry.blocker_event_id = None;
                     entry.blocker = entry
                         .plan_readiness
                         .as_ref()
@@ -4306,6 +4330,7 @@ impl BossService {
             employee.set_lifecycle(EmployeeLifecycle::Queued, now);
             employee.expired_at = None;
             employee.blocker = None;
+            employee.blocker_event_id = None;
             employee.plan_readiness = None;
             employee.cancelled = false;
             employee.expiry = None;
@@ -9216,6 +9241,16 @@ mod tests {
         assert_eq!(first, duplicate);
         assert_eq!(service.direct_chat_blocker(session_id, "Need a decision"), first);
         assert_eq!(service.document().chat_events.len(), 1);
+
+        // A non-chat blocker with identical wording has no claim on the old event.
+        service.report_blocker(session_id, "Need a decision".into()).unwrap();
+        assert_eq!(service.direct_chat_blocker(session_id, "Need a decision"), None);
+        let (_, republished) = service
+            .report_blocker_with_chat(session_id, "Need a decision".into(), true)
+            .unwrap();
+        assert!(republished.is_some());
+        assert_ne!(republished, first);
+
         assert!(service.report_blocker(boss, "self".into()).is_err());
         assert!(service.report_blocker(session_id, "   ".into()).is_err());
         assert!(
@@ -9259,6 +9294,7 @@ mod tests {
                     needs_attention: false,
                     attention_viewed_at: None,
                     blocker: None,
+                    blocker_event_id: None,
                     cancelled: false,
                     expiry: None,
                     state: EmployeeLifecycle::Working.into(),
@@ -9339,6 +9375,7 @@ mod tests {
                     needs_attention: false,
                     attention_viewed_at: None,
                     blocker: None,
+                    blocker_event_id: None,
                     cancelled: false,
                     expiry: None,
                     state: EmployeeLifecycle::Working.into(),
@@ -9724,6 +9761,7 @@ mod tests {
                     needs_attention: false,
                     attention_viewed_at: None,
                     blocker: None,
+                    blocker_event_id: None,
                     cancelled: false,
                     expiry: None,
                     state: EmployeeLifecycle::Working.into(),
@@ -9872,6 +9910,7 @@ mod tests {
                         needs_attention: false,
                         attention_viewed_at: None,
                         blocker: None,
+                        blocker_event_id: None,
                         cancelled: false,
                         expiry: None,
                         state: EmployeeLifecycle::Working.into(),
@@ -10590,6 +10629,7 @@ mod tests {
                     needs_attention: false,
                     attention_viewed_at: None,
                     blocker: None,
+                    blocker_event_id: None,
                     cancelled: false,
                     expiry: None,
                     state: EmployeeLifecycle::Working.into(),
@@ -11496,6 +11536,7 @@ mod tests {
                     needs_attention: false,
                     attention_viewed_at: None,
                     blocker: None,
+                    blocker_event_id: None,
                     cancelled: false,
                     expiry: None,
                     state: EmployeeLifecycle::Working.into(),

@@ -268,11 +268,11 @@ impl BossService {
                 })
                 || !state.chat_events.iter().any(|event| {
                     event.id == blocker_id && event.request_id == request_id && event.task_id == Some(employee_id)
-                        && matches!(&event.content, EventContent::Blocker { text, .. }
-                            if state.employees.iter().any(|employee| {
-                                employee.session_id == employee_id && !employee.expired()
-                                    && employee.blocker.as_deref() == Some(text.as_str())
-                            }))
+                        && matches!(event.content, EventContent::Blocker { .. })
+                })
+                || !state.employees.iter().any(|employee| {
+                    employee.session_id == employee_id && !employee.expired()
+                        && employee.blocker_event_id == Some(blocker_id)
                 })
             {
                 return Ok(());
@@ -1104,7 +1104,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("boss-chat-lifecycle-{request}"));
         let database = root.join("boss.sqlite");
         let service = BossService::open_database(root.clone(), database.clone()).unwrap();
-        let submit = |id, text: &str, intent| {
+        let submit = |service: &BossService, id, text: &str, intent| {
             service
                 .register_chat_prompt(Prompt {
                     id,
@@ -1126,7 +1126,7 @@ mod tests {
                 )
                 .unwrap();
         };
-        submit(request, "Review the guide", Intent::Request);
+        submit(&service, request, "Review the guide", Intent::Request);
         let coordinator = Uuid::new_v4();
         service
             .bind_chat_coordinator(request, coordinator, None)
@@ -1177,18 +1177,21 @@ mod tests {
             Some(RequestStatus::Blocked)
         );
         let decision = Uuid::new_v4();
-        service.register_chat_prompt(Prompt {
-            id: decision,
-            text: "Use the current version".into(),
-            submitted_at: 3,
-            project_id: None,
-            reply_to: Some(blocker),
-            reply_appearance: Some(blocker),
-            routing: Routing::Pending,
-        }).unwrap();
-        service.route_chat_prompt(decision, Routing::Classified {
-            request_id: request, intent: Intent::Decision,
-        }).unwrap();
+        let reply = |service: &BossService, id, target| {
+            service.register_chat_prompt(Prompt {
+                id,
+                text: "Use the current version".into(),
+                submitted_at: 3,
+                project_id: None,
+                reply_to: Some(target),
+                reply_appearance: Some(target),
+                routing: Routing::Pending,
+            }).unwrap();
+            service.route_chat_prompt(id, Routing::Classified {
+                request_id: request, intent: Intent::Decision,
+            }).unwrap();
+        };
+        reply(&service, decision, blocker);
         assert!(!service.accept_chat_blocker_decision(decision, Uuid::new_v4(), id).unwrap());
         assert!(service.accept_chat_blocker_decision(decision, blocker, id).unwrap());
         assert!(!service.accept_chat_blocker_decision(decision, blocker, id).unwrap());
@@ -1201,6 +1204,28 @@ mod tests {
             service.chat_coordinator_status(coordinator),
             Some(RequestStatus::Active)
         );
+        let (_, newer) = service
+            .report_blocker_with_chat(id, "Choose a version".into(), true)
+            .unwrap();
+        let newer = newer.unwrap();
+        assert_ne!(blocker, newer);
+        drop(service);
+        let service = BossService::open_database(root.clone(), database.clone()).unwrap();
+
+        let stale_decision = Uuid::new_v4();
+        reply(&service, stale_decision, blocker);
+        assert!(!service.accept_chat_blocker_decision(stale_decision, blocker, id).unwrap());
+        service.clear_chat_blocker_after_reply(stale_decision, id).unwrap();
+        service.clear_chat_blocker_after_reply(decision, id).unwrap();
+        assert_eq!(service.chat_coordinator_status(coordinator), Some(RequestStatus::Blocked));
+        assert_eq!(service.direct_chat_blocker(id, "Choose a version"), Some(newer));
+
+        let current_decision = Uuid::new_v4();
+        reply(&service, current_decision, newer);
+        assert!(service.accept_chat_blocker_decision(current_decision, newer, id).unwrap());
+        service.clear_chat_blocker_after_reply(current_decision, id).unwrap();
+        assert_eq!(service.chat_coordinator_status(coordinator), Some(RequestStatus::Active));
+
         let answer = Uuid::new_v4();
         for _ in 0..2 {
             service.record_chat_answer(
@@ -1228,7 +1253,7 @@ mod tests {
         );
 
         let follow_up = Uuid::new_v4();
-        submit(follow_up, "Check the revised guide too", Intent::FollowUp);
+        submit(&service, follow_up, "Check the revised guide too", Intent::FollowUp);
         assert!(
             service
                 .prepare_chat_coordinator_turn(request, coordinator, follow_up, Intent::FollowUp)

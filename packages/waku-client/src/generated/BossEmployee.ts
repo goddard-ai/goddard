@@ -80,6 +80,10 @@ attentionViewedAt?: number,
  */
 blocker?: string | null,
 /**
+ * Boss Chat event for the current blocker, if it was published there.
+ */
+blockerEventId?: string,
+/**
  * A supervisor stop marked the record before it expired — wave
  * tallies count the member as cancelled rather than finished.
  * Re-admission clears it like `blocker`.
