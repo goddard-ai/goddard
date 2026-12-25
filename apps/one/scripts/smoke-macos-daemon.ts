@@ -6,12 +6,14 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadComposerDrafts, WakuClient, type AgentSession, type Project } from '@waku/client'
-import { importPastedText, readPastedText } from '../src/attachments'
+import { importPastedFiles, importPastedText, readPastedText } from '../src/attachments'
 import { codeBlockCommand } from '../src/code-block-command'
 import { remoteDock } from '../src/remote-terminals'
 import { changeCustomCommand, loadCustomCommands } from '../src/custom-commands'
 import { classifyComposerPaste } from '../src/composer-paste'
 import { saveTaskDraft } from '../src/composer-drafts'
+import { importComposerAttachments } from '../src/composer-attachment-import'
+import { createComposerDraftStore } from '../src/composer-draft-store'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
 import { createFollowUpStore } from '../src/follow-up-store'
 import { loadCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
@@ -610,6 +612,49 @@ async function checkRemoteTerminals(
   }
 }
 
+async function stageRemoteAttachments(
+  client: WakuClient,
+  primary: WakuClient,
+  task: AgentSession,
+  current: () => boolean,
+) {
+  const store = createComposerDraftStore(client)
+  await store.load()
+  if (store.status !== 'ready') throw new Error('The remote draft store is unavailable.')
+  const original = (await loadComposerDrafts(primary)).sessions?.[task.id]
+  store.edit(task, 'Remote attachment draft')
+  const text = 'remote attachment text\n'
+  const filename = 'remote-note.txt'
+  const bytes = Uint8Array.of(0, 0xff, 0x61, 0x0a)
+  const files = [
+    new File([text], filename, { type: 'text/plain' }),
+    new File([bytes], 'remote-binary.bin', { type: 'application/octet-stream' }),
+  ]
+  if (!(await importComposerAttachments(client, store, task, current, (owner, valid) =>
+    importPastedFiles(owner, files, valid),
+  ))) throw new Error('The remote attachment import lost its task visit.')
+  await store.save(task)
+
+  return async (reconnected: WakuClient) => {
+    const draft = (await loadComposerDrafts(reconnected)).sessions?.[task.id]
+    const attachments = draft?.attachments ?? []
+    if (draft?.text !== 'Remote attachment draft' ||
+        attachments.length !== files.length || attachments[0]?.name !== filename ||
+        attachments[1]?.name !== files[1]!.name ||
+        await readPastedText(reconnected, attachments[0]) !== text)
+      throw new Error('The remote draft did not restore its text and uploaded attachments.')
+    const binary = attachments[1]
+    if (!binary?.blob_reference) throw new Error('The remote binary attachment has no reference.')
+    const data = await reconnected.request({
+      type: 'readAttachment', reference: binary.blob_reference, path: binary.path,
+    })
+    if (data.type !== 'blobData' || atob(data.bytes) !== String.fromCharCode(...bytes))
+      throw new Error('The remote daemon returned different attachment bytes.')
+    if (JSON.stringify((await loadComposerDrafts(primary)).sessions?.[task.id]) !== JSON.stringify(original))
+      throw new Error('Remote attachment staging changed the draft on another daemon.')
+  }
+}
+
 async function checkRemoteCodeBlock(
   client: WakuClient,
   identity: object,
@@ -761,10 +806,14 @@ async function checkDirectRemote(address: string, task: AgentSession, project: P
       { client: left.client, cwd: project.path, owner: left.task.id },
       { client: right.client, cwd: peerWorktree, owner: right.task.id },
     )
+    const verifyAttachments = await stageRemoteAttachments(right.client, left.client, right.task, visit)
+    await verifyAttachments(right.client)
     await checkRemoteCodeBlock(right.client, secondary.identity, right.task.id, peerWorktree, async () => {
       right.client.disconnect()
       await catalogs.reconnectHost(peerHost.id)
-      return (await catalogs.connectRemoteTask(secondary)).client
+      const replacement = (await catalogs.connectRemoteTask(secondary)).client
+      await verifyAttachments(replacement)
+      return replacement
     })
     if (existsSync(join(project.path, 'remote-code-block')))
       throw new Error('The remote code block wrote to the other daemon workspace.')
@@ -1011,7 +1060,7 @@ try {
   ) throw new Error('The rewind did not survive daemon restart.')
   third.disconnect()
   await afterRewind.stop()
-  console.log('Bundled daemon passed restart, follow-up queue, direct remote, remote code-block reattachment, local and remote worktree Git, rewind, and terminal checks.')
+  console.log('Bundled daemon passed restart, follow-up queue, direct remote, remote attachments and code-block reattachment, local and remote worktree Git, rewind, and terminal checks.')
 } finally {
   for (const client of clients) client.disconnect()
   await Promise.all([...children].map(async (child) => {
