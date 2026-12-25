@@ -1,6 +1,6 @@
 import { test, expect } from 'bun:test'
 import type { WakuClient } from '@waku/client'
-import { baseChoices } from './git-base'
+import { baseChoices, hasTaskStarted } from './git-base'
 import { runGitSync, syncDetails } from './git-sync'
 
 function fixture(destination = 'dev') {
@@ -9,6 +9,9 @@ function fixture(destination = 'dev') {
     id: 'a',
     status: 'idle',
     metadata_revision: 7,
+    detail_loaded: false,
+    turns: [],
+    messages: [],
     workspace: { kind: 'worktree', path: '/wt', branch: 'topic', baseBranch: 'main' },
   }
   const sessions = [
@@ -192,4 +195,11 @@ test('retrying a worktree rebase as merge retains its base and leaves task metad
     strategy: 'merge',
   })
   expect(f.edits).toHaveLength(0)
+})
+
+test('only a genuinely unstarted task can pick a base by resetting its worktree', () => {
+  const draft = { turns: [], messages: [] } as import('@waku/client').AgentSession
+  expect(hasTaskStarted(draft)).toBe(false)
+  expect(hasTaskStarted({ ...draft, detail_loaded: false })).toBe(true)
+  expect(hasTaskStarted({ ...draft, messages: [{ id: 'm' } as typeof draft.messages[number]] })).toBe(true)
 })

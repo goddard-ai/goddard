@@ -844,6 +844,7 @@ function ReadyGitPanel({
         <GitBranchPicker
           client={client}
           cwd={cwd}
+          checkoutKey={checkout}
           task={task}
           disabled={pending || landingBusy || loading || uncertain || !!syncState}
           revision={revision}

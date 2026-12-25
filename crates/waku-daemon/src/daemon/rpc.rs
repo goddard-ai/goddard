@@ -2047,24 +2047,44 @@ impl Backend for WakuBackend {
                                 "task checkout changed before the move"
                             );
                         } else {
-                            // Rebase completion updates the base of an existing
-                            // checkout without moving or reassigning the task.
+                            // Branch checkout and rebase update metadata on
+                            // the existing checkout, without moving the task.
                             let mut expected = existing.workspace.clone();
-                            if let SessionWorkspace::Worktree { base_branch, .. } = &mut expected
-                                && let SessionWorkspace::Worktree {
-                                    base_branch: Some(base),
+                            let (
+                                SessionWorkspace::Worktree {
+                                    branch, base_branch, ..
+                                },
+                                SessionWorkspace::Worktree {
+                                    branch: next_branch,
+                                    base_branch: next_base,
                                     ..
-                                } = workspace
-                            {
-                                anyhow::ensure!(!base.is_empty(), "worktree base cannot be empty");
-                                base_branch.replace(base.clone());
-                            } else {
+                                },
+                            ) = (&mut expected, workspace)
+                            else {
                                 bail!("task is no longer in the local checkout");
+                            };
+                            if branch != next_branch {
+                                anyhow::ensure!(
+                                    match next_branch {
+                                        Some(name) => !name.is_empty() && base_branch == next_base,
+                                        None => !existing.has_started()
+                                            && next_base.as_ref().is_some_and(|base| !base.is_empty()),
+                                    },
+                                    "invalid worktree branch update"
+                                );
+                                branch.clone_from(next_branch);
+                            }
+                            if base_branch != next_base {
+                                anyhow::ensure!(
+                                    next_base.as_ref().is_some_and(|base| !base.is_empty()),
+                                    "worktree base cannot be empty"
+                                );
+                                base_branch.clone_from(next_base);
                             }
                             anyhow::ensure!(
                                 workspace == &expected
                                     && moved_from == &existing.workspace_moved_from,
-                                "worktree base update cannot change the checkout"
+                                "worktree branch update cannot change the checkout"
                             );
                         }
                     }

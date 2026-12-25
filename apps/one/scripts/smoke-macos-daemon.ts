@@ -429,28 +429,55 @@ async function checkBaseChange(
   const savedOwner = saved.sessions.find((task) => task.id === owner.id)
   if (savedOwner?.workspace?.kind !== 'worktree')
     throw new Error('The repaired owner is no longer a worktree task.')
-  const edit = {
-    type: 'workspace' as const,
-    workspace: savedOwner.workspace,
-    moved_from: savedOwner.workspace_moved_from ?? null,
-  }
-  const denied = await client.request({
-    type: 'applySidebarIntent',
-    intent: {
-      client_id: crypto.randomUUID(),
-      generation: 1,
-      operation_id: crypto.randomUUID(),
-      expected_revision: savedOwner.metadata_revision ?? 0,
-      expected: { type: 'task', id: owner.id, edit },
-      edit: {
-        type: 'task',
-        id: owner.id,
-        edit: { ...edit, workspace: { ...edit.workspace, path: baseCheckout, baseBranch: 'main' } },
+  function saveCheckoutMetadata(
+    session: AgentSession,
+    workspace: NonNullable<AgentSession['workspace']>,
+  ) {
+    const edit = {
+      type: 'workspace' as const,
+      workspace: session.workspace!,
+      moved_from: session.workspace_moved_from ?? null,
+    }
+    return client.request({
+      type: 'applySidebarIntent',
+      intent: {
+        client_id: crypto.randomUUID(),
+        generation: 1,
+        operation_id: crypto.randomUUID(),
+        expected_revision: session.metadata_revision ?? 0,
+        expected: { type: 'task', id: session.id, edit },
+        edit: { type: 'task', id: session.id, edit: { ...edit, workspace } },
       },
-    },
-  })
+    })
+  }
+  const denied = await saveCheckoutMetadata(
+    savedOwner, { ...savedOwner.workspace, path: baseCheckout, baseBranch: 'main' },
+  )
   if (denied.type !== 'sidebarIntent' || denied.result.type !== 'blocked')
     throw new Error('A worktree base edit was able to move the task to a different checkout.')
+
+  const newBranch = 'smoke-checkout-branch'
+  const switched = await client.request({
+    type: 'workspace',
+    operation: { type: 'checkoutBranch', cwd: worktree, branch: newBranch, create: true },
+  })
+  if (switched.type !== 'workspace' || switched.result.type !== 'branchChanged' ||
+      switched.result.snapshot.current !== newBranch)
+    throw new Error('The daemon did not create and check out the intended branch.')
+  const recorded = await saveCheckoutMetadata(savedOwner, { ...savedOwner.workspace, branch: newBranch })
+  if (
+    recorded.type !== 'sidebarIntent' || recorded.result.type !== 'task' ||
+    recorded.result.session.workspace?.kind !== 'worktree' ||
+    recorded.result.session.workspace.branch !== newBranch ||
+    recorded.result.session.workspace.baseBranch !== destination ||
+    git(worktree, 'rev-parse', 'HEAD') !== rebasedHead
+  ) throw new Error('The branch picker could not record the new branch on the existing worktree.')
+
+  const detach = await saveCheckoutMetadata(recorded.result.session, {
+    ...recorded.result.session.workspace, branch: null, baseBranch: 'main',
+  })
+  if (detach.type !== 'sidebarIntent' || detach.result.type !== 'blocked')
+    throw new Error('A started task accepted a draft-only branch and base reset.')
 }
 
 async function checkRewind(client: WakuClient, task: AgentSession, cwd: string) {

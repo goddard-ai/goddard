@@ -6,17 +6,21 @@ export type BaseTarget = {
   original: string | null
   taskId: string
 }
+/** A compact catalog row represents a persisted task with existing history. */
+export function hasTaskStarted(task: AgentSession) {
+  return task.detail_loaded === false ||
+    task.turns.length > 0 ||
+    task.messages.length > 0 ||
+    task.provider_cursor != null
+}
+
 export function eligibleWorktree(task: AgentSession, rebaseCurrent = false) {
   const workspace = task.workspace
   return workspace?.kind === 'worktree' &&
     !workspace.adoptedBy &&
     task.archived_at == null &&
     (rebaseCurrent ||
-      ((task.status === 'idle' || task.status === 'failed') &&
-        (!task.detail_loaded ||
-          task.turns.length ||
-          task.messages.length ||
-          task.provider_cursor != null)))
+      ((task.status === 'idle' || task.status === 'failed') && hasTaskStarted(task)))
     ? workspace
     : null
 }

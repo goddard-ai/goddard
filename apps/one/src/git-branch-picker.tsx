@@ -1,4 +1,6 @@
 import type { AgentSession, WakuClient } from '@waku/client'
+import { hasTaskStarted } from './git-base'
+import { beginGitOperation } from './git-operation'
 import { Input } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 
@@ -8,6 +10,7 @@ type Branches = Extract<Result, { type: 'branches' }>['snapshot']
 export function GitBranchPicker({
   client,
   cwd,
+  checkoutKey,
   task,
   disabled,
   revision,
@@ -16,6 +19,7 @@ export function GitBranchPicker({
 }: {
   client: WakuClient
   cwd: string
+  checkoutKey: string
   task: AgentSession
   disabled: boolean
   revision: number
@@ -56,7 +60,13 @@ export function GitBranchPicker({
 
   async function checkout(branch: string, create = false, reset = false) {
     branch = branch.trim()
-    if (pending || disabled || !snapshot || !branch || branch === snapshot.current) return
+    if (
+      pending || disabled || !snapshot || !branch || branch === snapshot.current ||
+      (reset && snapshot.current == null && task.workspace?.kind === 'worktree' &&
+        branch === task.workspace.baseBranch)
+    ) return
+    const finish = beginGitOperation(checkoutKey)
+    if (!finish) return
     onPendingChange(true)
     setPending(true)
     setError(null)
@@ -77,7 +87,7 @@ export function GitBranchPicker({
         workspace?.kind === 'worktree'
           ? workspace.path !== cwd ||
             !!workspace.adoptedBy ||
-            (reset ? !!current.turns.length : !create && !current.turns.length)
+            (reset ? hasTaskStarted(current) : !create && !hasTaskStarted(current))
           : (workspace != null && workspace.kind !== 'local') ||
             state.projects.find((project) => project.id === current.project_id)?.path !== cwd
       )
@@ -132,12 +142,13 @@ export function GitBranchPicker({
       )
       onChanged()
     } finally {
+      finish()
       setPending(false)
       onPendingChange(false)
     }
   }
 
-  const selectingBase = task.workspace?.kind === 'worktree' && !task.turns.length
+  const selectingBase = task.workspace?.kind === 'worktree' && !hasTaskStarted(task)
   const unavailable =
     disabled || pending || ['connecting', 'working', 'waiting', 'background'].includes(task.status)
   const creationUnavailable =
