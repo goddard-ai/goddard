@@ -67,7 +67,7 @@ test('missing remote shells get fresh IDs in the original split only while the t
   expect(dock.restore(old, '/repo/sub', owner, [])).toBe(false)
 })
 
-test('New Terminal uses the focused or maximized remote pane and restores the split', () => {
+test('New Terminal opens a tab from a focused remote pane and splits a maximized pane', () => {
   const dock = remoteDock({}, 'task', '/repo')
   dock.newTerminal('')
   const first = dock.state.selected
@@ -75,15 +75,19 @@ test('New Terminal uses the focused or maximized remote pane and restores the sp
   dock.newTerminal(first)
   const second = dock.state.selected
   expect(dock.state.panes[1]?.cwd).toBe('/repo/src')
+  expect(dock.state.groups).toEqual([])
+  expect(second).not.toBe(first)
   dock.state.panes[1]!.shell.workingDirectory = '/repo/src/nested'
   dock.state.zoom = second
   dock.newTerminal('')
   expect(dock.state.zoom).toBe('')
   expect(dock.state.panes[2]?.cwd).toBe('/repo/src/nested')
-  expect(paneIds(dock.state.groups[0]!)).toEqual([first, second, dock.state.selected])
+  expect(paneIds(dock.state.groups[0]!)).toEqual([second, dock.state.selected])
+  expect(dock.cycle()).toBe(false)
+  expect(dock.state.selected).toBe(first)
 })
 
-test('hidden, stale and closing remote panes cannot seed a new split', () => {
+test('hidden, stale and closing remote panes cannot seed a new terminal tab', () => {
   const dock = remoteDock({}, 'task', '/repo')
   dock.open()
   const old = dock.state.selected

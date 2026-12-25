@@ -93,14 +93,7 @@ function createDock(owner: string, cwd: string) {
     state.visible = !!id
     state.focus++
   }
-  function open(source?: string, down = false) {
-    const parent = state.panes.find((item) => item.id === source)
-    if (
-      source &&
-      (!parent || parent.closing || paneIds(paneGroup(state.groups, source)).length >= paneLimit)
-    )
-      return
-    const directory = parent?.shell.workingDirectory || cwd
+  function spawn(directory: string, split?: { source: string; down: boolean }) {
     const id = crypto.randomUUID()
     state.panes.push({
       id,
@@ -112,14 +105,24 @@ function createDock(owner: string, cwd: string) {
       error: null,
       shell: { workingDirectory: directory, running: false, lastExit: null },
     })
-    if (source) state.groups = splitPane(state.groups, source, id, down)
+    if (split) state.groups = splitPane(state.groups, split.source, id, split.down)
     select(id)
+  }
+  function open(source?: string, down = false) {
+    if (!source) return spawn(cwd)
+    const parent = state.panes.find((item) => item.id === source)
+    if (!parent || parent.closing || paneIds(paneGroup(state.groups, source)).length >= paneLimit)
+      return
+    spawn(parent.shell.workingDirectory || cwd, { source, down })
   }
   function newTerminal(focused: string) {
     const source = state.visible && (state.zoom || focused)
     if (!source) return open()
     if (!paneIds(paneGroup(state.groups, state.selected)).includes(source)) return
-    open(source)
+    if (state.zoom) return open(source)
+    const parent = state.panes.find((item) => item.id === source)
+    if (!parent || parent.closing) return
+    spawn(parent.shell.workingDirectory || cwd)
   }
   function close(id: string) {
     const available = (item: Pane) => item.id !== id && !item.closing
