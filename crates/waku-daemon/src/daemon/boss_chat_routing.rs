@@ -370,9 +370,14 @@ impl WakuBackend {
         }
         let recovery = {
             let mut state = self.task_state.lock();
-            let session = state
-                .session_mut(coordinator)
-                .context("missing Boss Chat coordinator")?;
+            let Some(session) = state.session_mut(coordinator) else {
+                drop(state);
+                return self.boss.record_unconfirmed_chat_turn(
+                    coordinator,
+                    prompt.id,
+                    waku_protocol::model::unix_time(),
+                );
+            };
             self.task_store.hydrate(session)?;
             if let Some(message) = session
                 .messages
@@ -482,6 +487,10 @@ impl WakuBackend {
             .find(|request| request.id == request_id)
             .context("unknown Boss Chat request")?;
         if let Some(session) = request.coordinator_session {
+            ensure!(
+                self.task_state.lock().sessions.iter().any(|row| row.id == session),
+                "The Boss Chat coordinator for this request is missing. Check any work it started before submitting a new request."
+            );
             return Ok(session);
         }
         ensure!(
