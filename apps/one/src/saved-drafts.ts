@@ -188,12 +188,12 @@ function check(store: Store, target: Target) {
 }
 type Undo = {
   key: string
-  saved: SavedDraft
-  index: number
-  kind: 'park' | 'use'
   version: number
   previousVersion?: number
-}
+} & (
+  | { kind: 'park' | 'use'; saved: SavedDraft; index: number }
+  | { kind: 'prompt'; previous: ComposerDraft }
+)
 const histories = new WeakMap<Store, Undo[]>()
 function remember(store: Store, entry: Undo) {
   const stack = histories.get(store) ?? []
@@ -207,7 +207,7 @@ export function forgetSavedDraft(store: Store, key: string, id: string) {
   if (stack)
     histories.set(
       store,
-      stack.filter((entry) => entry.key !== key || entry.saved.id !== id),
+      stack.filter((entry) => entry.key !== key || entry.kind === 'prompt' || entry.saved.id !== id),
     )
 }
 
@@ -268,6 +268,16 @@ export async function useDraft(
   return true
 }
 
+export function restoreRecentPrompt(store: Store, key: string, target: Target, draft: ComposerDraft) {
+  check(store, target)
+  const slot = store.drafts[target.id]
+  const previous: ComposerDraft = JSON.parse(JSON.stringify(slot?.draft ?? {}))
+  const previousVersion = slot?.version
+  replace(store, target, { text: draft.text, attachments: draft.attachments })
+  remember(store, { kind: 'prompt', key, previous, previousVersion, version: store.drafts[target.id]!.version })
+  return store.save(target)
+}
+
 // Return synchronously so a key handler can leave ordinary text undo alone.
 export function undoSavedDraft(
   storage: Storage,
@@ -291,6 +301,13 @@ export function undoSavedDraft(
   const slot = store.drafts[target.id]
   if (inField && slot?.version !== entry.version) return
   check(store, target)
+  if (entry.kind === 'prompt') {
+    if (slot?.version !== entry.version) return
+    stack.splice(index, 1)
+    replace(store, target, entry.previous)
+    reconnect()
+    return { kind: entry.kind, done: store.save(target).then(() => true) }
+  }
   const rows = readSaved(storage, key)
   const existing = rows.find((row) => row.id === entry.saved.id)
   if (entry.kind === 'park') {

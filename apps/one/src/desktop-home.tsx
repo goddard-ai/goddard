@@ -1,4 +1,4 @@
-import type { CustomCommand } from '@waku/client'
+import type { ComposerDraft, CustomCommand } from '@waku/client'
 import { routeSaveShortcut } from './palette-save'
 import { syncProjects } from './palette-sync'
 import { desktopFonts, installFontShortcuts } from './desktop-font-store'
@@ -119,6 +119,7 @@ import {
 import type { RemoteWorkspace } from './remote-workspace-mount'
 import { mountMacRemoteWorkspace } from './remote-workspace.macos'
 import { createMacManagedListener } from './managed-listener.macos'
+import { readRecentPrompts, recordRecentPrompt } from './recent-prompts'
 import { PromptTemplateDialog } from './prompt-template-dialog'
 import { revealPromptTemplates } from './prompt-template-files.macos'
 import { CustomCommandsPage } from './custom-commands-page'
@@ -1687,6 +1688,13 @@ function DesktopWorkspace() {
     )
   }
   const [promptTemplateBody, setPromptTemplateBody] = useState<string | null>(null)
+  const [recentPrompts, setRecentPrompts] = useState<ComposerDraft[]>([])
+  useEffect(() => {
+    if (daemonConfig.kind !== 'unconfigured') return
+    try {
+      setRecentPrompts(readRecentPrompts(localStorage, desktopPreferencesOwner))
+    } catch {}
+  }, [daemonConfig.kind])
   const lastSubmittedPrompt = useRef<{ client: WakuClient; text: string } | null>(null)
   function openSavePromptTemplate() {
     const selected = selectedTaskRef.current
@@ -4935,9 +4943,15 @@ function DesktopWorkspace() {
         {selectedTask && (
           <Composer
             promptHandle={localPrompt}
-            onSubmittedPrompt={(text) => {
-              if (connectedClient && connectedClientRef.current === connectedClient)
-                lastSubmittedPrompt.current = { client: connectedClient, text }
+            onSubmittedPrompt={(draft) => {
+              if (!connectedClient || connectedClientRef.current !== connectedClient) return
+              if (draft.text?.trim()) lastSubmittedPrompt.current = { client: connectedClient, text: draft.text.trim() }
+              if (daemonConfig.kind !== 'unconfigured') return
+              try {
+                setRecentPrompts(recordRecentPrompt(localStorage, desktopPreferencesOwner, draft))
+              } catch {
+                setWorkspaceError('The prompt was sent. Could not save it in recent prompts.')
+              }
             }}
             draftOwner={daemonIdentity}
             revealLocalAttachments={daemonConfig.kind === 'unconfigured'}
@@ -5635,6 +5649,12 @@ function DesktopWorkspace() {
           onNewTask={newTaskFromSelection}
           onNewTerminalIn={connectedClient?.connected ? openTerminalProjectPicker : undefined}
           onInsertPrompt={insertPalettePrompt}
+          recentPrompts={!remoteSelected && !selectedTask?.incognito ? recentPrompts : undefined}
+          onRestoreRecentPrompt={!remoteSelected && selectedTask && !selectedTask.incognito ? (draft) => {
+            const composer = localPrompt.current
+            if (selectedTaskRef.current?.id === selectedTask.id && composer?.taskId === selectedTask.id &&
+                composer.client === connectedClientRef.current) composer.restore(draft)
+          } : undefined}
           onSavePrompt={daemonConfig.kind === 'unconfigured' && !remoteSelected && selectedTask
             ? openSavePromptTemplate : undefined}
           onRevealPrompts={daemonConfig.kind === 'unconfigured' ? () => {

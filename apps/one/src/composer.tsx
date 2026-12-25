@@ -1,12 +1,12 @@
 import { SavedDraftControl } from './saved-draft-control'
-import { savedDraftKey, type DraftDirectory } from './saved-drafts'
+import { restoreRecentPrompt, savedDraftKey, type DraftDirectory } from './saved-drafts'
 import { GoalChip } from './goal-chip'
 import { GoalDialog } from './goal-dialog'
 import { submitGoal, type GoalEditor } from './goal-command'
 import { fastCommand, toggleFast } from './fast-mode'
 import { renameTitle } from './rename-submission'
 import styles from './composer.style'
-import type { AgentSession, MessageAttachment, QueuedMessage, WakuClient } from '@waku/client'
+import type { AgentSession, ComposerDraft, MessageAttachment, QueuedMessage, WakuClient } from '@waku/client'
 import { useCommandPicker } from './composer-command-picker'
 import { useFileMentionPicker, type FileMentionTarget } from './composer-file-picker'
 import { useWorkItemMentionPicker } from './composer-work-item-picker'
@@ -45,6 +45,7 @@ export type ComposerPromptHandle = {
   taskId: string
   client: WakuClient | null
   read(): string
+  restore(draft: ComposerDraft): boolean
   insert(text: string): boolean
 }
 
@@ -104,7 +105,7 @@ export function Composer({
   draftProjectId?: string
   focusRequest?: number
   promptHandle?: RefObject<ComposerPromptHandle | null>
-  onSubmittedPrompt?: (text: string) => void
+  onSubmittedPrompt?: (draft: ComposerDraft) => void
   onFocusHandled?: (sequence: number) => void
   enterSteers?: boolean
   escapeBlocked?: boolean
@@ -191,6 +192,19 @@ export function Composer({
       taskId: task.id,
       client,
       read: () => store.drafts[draftTarget.id]?.draft.text ?? '',
+      restore(draft) {
+        if (!editable || task.incognito) return false
+        try {
+          void restoreRecentPrompt(store, storageKey, draftTarget, draft).catch(() => {
+            if (mounted.current) setSendError('Could not sync the restored prompt.')
+          })
+          input.current?.focus()
+          return true
+        } catch (cause) {
+          setSendError(cause instanceof Error ? cause.message : 'Could not restore the prompt.')
+          return false
+        }
+      },
       insert(text) {
         const field = input.current as HTMLTextAreaElement | null
         if (!editable || !field) return false
@@ -527,7 +541,7 @@ export function Composer({
       const queuedId = await send(task, text, attachments, steer, annotations)
       store.clearSubmitted(draftTarget, version)
       if (queuedId) await store.finishQueueSave(draftTarget, queuedId)
-      if (!task.incognito && text.trim()) onSubmittedPrompt?.(text.trim())
+      if (!task.incognito) onSubmittedPrompt?.({ text, attachments })
       return true
     } catch (cause) {
       if (cause instanceof PromptDeliveryUncertainError && !draftProjectId)

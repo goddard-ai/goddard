@@ -1,3 +1,4 @@
+import { recentPromptLabel } from './recent-prompts'
 import { discoverTaskCommands, expandCommandTemplate } from './command-submission'
 import { loadCustomCommands } from './custom-commands'
 import { draftCommands } from './palette-save'
@@ -14,7 +15,7 @@ import type { PaletteGit } from './palette-git'
 import { unarchiveResults } from './palette-unarchive'
 import { paletteSearchJobs, searchPaletteMessages } from './palette-message-search'
 import type { RemotePaletteTask } from './remote-palette'
-import type { AgentSession, CustomCommand, Project, SlashCommand, SessionMessageMatch, WakuClient } from '@waku/client'
+import type { AgentSession, ComposerDraft, CustomCommand, Project, SlashCommand, SessionMessageMatch, WakuClient } from '@waku/client'
 import { fuzzyScore } from '@waku/client/fuzzy-search'
 import { parseSessionMessageSearch, resolveNamedSearchProject } from '@waku/client/session-search'
 import { Input } from 'one/ui'
@@ -62,6 +63,8 @@ export function CommandPalette({
   onInsertPrompt,
   onSavePrompt,
   onRevealPrompts,
+  recentPrompts,
+  onRestoreRecentPrompt,
   onAddRemoteHost,
   onDaemonSettings,
   onGoToInbox,
@@ -92,6 +95,8 @@ export function CommandPalette({
   onInsertPrompt?: (target: CompactTarget, text: string) => void
   onSavePrompt?: () => void
   onRevealPrompts?: () => void
+  recentPrompts?: readonly ComposerDraft[]
+  onRestoreRecentPrompt?: (draft: ComposerDraft) => void
   onAddRemoteHost?: () => void
   onDaemonSettings?: () => void
   onGoToInbox?: () => void
@@ -122,7 +127,7 @@ export function CommandPalette({
     paletteCommands?.client === compact?.client ? paletteCommands?.commands : undefined
   const [commit, setCommit] = useState<PaletteGit['commit']>(null)
   const [query, setQuery] = useState('')
-  const [mode, setMode] = useState<'main' | 'focus' | 'unarchive' | 'base'>('main')
+  const [mode, setMode] = useState<'main' | 'focus' | 'unarchive' | 'base' | 'recent-prompts'>('main')
   const [picker, setPicker] = useState<{
     command: PaletteGit
     choices?: Awaited<ReturnType<PaletteGit['load']>>
@@ -264,7 +269,7 @@ export function CommandPalette({
     }).catch(() => {})
     return () => { active = false }
   }, [client, enableCustomCommands])
-  const results = useMemo(() => {
+  const results = useMemo<Entry[]>(() => {
     const entries: Entry[] = []
     const add = (
       id: string,
@@ -276,6 +281,22 @@ export function CommandPalette({
     ) => {
       const rank = fuzzyScore(query, label) ?? (keywords ? fuzzyScore(query, keywords) : null)
       if (rank != null) entries.push({ id, label, detail, rank, recency, run })
+    }
+    if (mode === 'recent-prompts') {
+      const needle = query.trim().toLowerCase()
+      return (recentPrompts ?? []).flatMap((draft, index) => {
+        const label = recentPromptLabel(draft)
+        return label.toLowerCase().includes(needle) ? [{
+          id: 'recent-prompt-' + index,
+          label,
+          rank: 0,
+          recency: -index,
+          run: () => {
+            onClose()
+            onRestoreRecentPrompt?.(draft)
+          },
+        }] : []
+      })
     }
     if (mode === 'unarchive') {
       return unarchiveResults(query, titleTasks, allProjects, remoteTasks).map((row) => ({
@@ -444,6 +465,13 @@ export function CommandPalette({
           onClose()
           onSavePrompt()
         }, 'save create reusable prompt template draft')
+      if (recentPrompts?.length && onRestoreRecentPrompt)
+        add('recent-prompts', 'Restore recent prompt…', undefined, 0, () => {
+          setMode('recent-prompts')
+          setQuery('')
+          setSelected(0)
+          setSelectedId(null)
+        }, 'restore recently sent prompt history composer')
       if (onRevealPrompts)
         add('open-prompts-folder', 'Open prompts folder', undefined, 0, () => {
           onClose()
@@ -738,6 +766,8 @@ export function CommandPalette({
     onInsertPrompt,
     onSavePrompt,
     onRevealPrompts,
+    recentPrompts,
+    onRestoreRecentPrompt,
     commands,
     onAddRemoteHost,
     onDaemonSettings,
@@ -748,6 +778,8 @@ export function CommandPalette({
       ? git?.base
         ? 'Rebase off ' + git.base + ' onto'
         : 'Rebase onto'
+      : mode === 'recent-prompts'
+        ? 'Recently sent prompts'
       : mode === 'unarchive'
         ? 'Search archived chats to restore'
         : mode === 'focus'

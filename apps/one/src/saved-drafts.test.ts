@@ -4,6 +4,7 @@ import { createComposerDraftStore } from './composer-draft-store'
 import {
   projectDrafts,
   restoreProjectDraft,
+  restoreRecentPrompt,
   draftDestinations,
   type DraftDirectory,
   changeSaved,
@@ -307,4 +308,20 @@ test('unreadable sibling storage cannot hide healthy drafts or be overwritten by
   expect(projectDrafts(storage, key, () => failures++).map((row) => row.slot)).toEqual(['task'])
   expect(failures).toBe(1)
   expect(records.get(other)).toBe('broken')
+})
+
+test('restoring a recent prompt keeps its files and can undo to the previous draft', async () => {
+  const { storage, store } = await fixture()
+  const file = { name: 'file', path: '/file', mention: 'file', is_dir: false, is_image: false }
+  store.setAnnotations(target, [{ id: 1, message_id: 'msg', spans: [], comment: 'keep' }])
+  store.setAttachments(target, [{ ...file, name: 'original', path: '/original' }])
+  const original = JSON.parse(JSON.stringify(store.drafts.task!.draft))
+  await restoreRecentPrompt(store, key, target, { text: 'recent', attachments: [file] })
+  expect(store.drafts.task!.draft).toEqual({ text: 'recent', attachments: [file], annotations: [] })
+  expect(await undoSavedDraft(storage, key, store, target, true)?.done).toBe(true)
+  expect(store.drafts.task!.draft).toEqual(original)
+  await restoreRecentPrompt(store, key, target, { text: 'recent' })
+  store.edit(target, 'edited afterward')
+  expect(undoSavedDraft(storage, key, store, target, false)).toBeUndefined()
+  expect(store.drafts.task!.draft.text).toBe('edited afterward')
 })
