@@ -3513,7 +3513,6 @@ function DesktopWorkspace() {
       if (
         event.defaultPrevented ||
         !event.metaKey ||
-        event.altKey ||
         event.ctrlKey ||
         event.isComposing ||
         commandPaletteOpen ||
@@ -3522,6 +3521,21 @@ function DesktopWorkspace() {
         terminalToClose
       )
         return
+      if (event.altKey) {
+        if (event.shiftKey || event.code !== 'KeyD') return
+        if (remoteSelected && !selectedTerminalId && remoteTerminal.current) {
+          event.preventDefault()
+          if (!event.repeat) remoteTerminal.current('split')
+        } else {
+          const target = [focusedTerminalId, zoomed, surface?.id]
+            .map((id) => id && terminals.find((item) => item.id === id && frames.has(id)))
+            .find(Boolean)
+          if (!target) return
+          event.preventDefault()
+          if (!event.repeat) splitTerminal(target, false)
+        }
+        return
+      }
       if (!event.shiftKey && event.key.toLowerCase() === 's') {
         if (
           daemonSettings ||
@@ -4404,7 +4418,8 @@ function DesktopWorkspace() {
                       createTerminal(terminal.shell.workingDirectory || terminal.cwd, undefined, true)
                     else if (shortcut === 'new' && !selectedTerminalId && !standaloneDock && terminal.owner)
                       createTaskTerminalTab(terminal)
-                    else if (shortcut === 'split' || shortcut === 'new') splitTerminal(terminal, false)
+                    else if (shortcut === 'split' || shortcut === 'split-down' || shortcut === 'new')
+                      splitTerminal(terminal, shortcut === 'split-down')
                     else if (shortcut === 'maximize') toggleTerminalMaximize(terminal)
                     else if (shortcut === 'palette') {
                       setPaletteTerminalId(terminal.id)

@@ -19,7 +19,11 @@ export const checkoutCommands = [
   ],
 ] as const
 export type CheckoutTarget = (typeof checkoutCommands)[number][0]
-export type TerminalActions = { copyScrollback(): void; navigate(target: CheckoutTarget): void }
+export type TerminalActions = {
+  copyScrollback(): void
+  navigate(target: CheckoutTarget): void
+  split(down: boolean): void
+}
 
 async function resolveCheckout(
   client: WakuClient,

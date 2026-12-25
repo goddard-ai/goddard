@@ -472,6 +472,19 @@ export function CommandPalette({
           'mark all tasks sessions read seen clear unseen unread completions dots inbox zero dismiss',
         )
       if (terminalActions) {
+        for (const [direction, down] of [['right', false], ['down', true]] as const)
+          add(
+            'terminal-split-' + direction,
+            'Split terminal ' + direction,
+            undefined,
+            0,
+            () => {
+              onClose()
+              terminalActions.split(down)
+            },
+            'split terminal pane shell ' + direction + (down ? ' vertical' : ' horizontal'),
+          )
+
         add(
           'terminal-scrollback',
           'Terminal: Copy scrollback',

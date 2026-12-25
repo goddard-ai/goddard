@@ -190,7 +190,10 @@ export function RemoteTerminalDock({
   function command(action: RemoteTerminalCommand) {
     if (!git.current() || closing) return
     if (action === 'new') dock.newTerminal(focused.current)
-    else if (action === 'cycle') {
+    else if (action === 'split') {
+      const pane = [focused.current, zoom, selected].find((id) => id && frames.has(id))
+      if (visible && pane) dock.open(pane)
+    } else if (action === 'cycle') {
       if (dock.cycle()) hide()
     } else if (!state.selected) dock.open()
     else if (state.visible && focused.current) hide()
@@ -381,7 +384,8 @@ export function RemoteTerminalDock({
                     if (!active || !git.current() || closing) return
                     if (shortcut === 'close') requestClose()
                     else if (shortcut === 'new') dock.newTerminal(id)
-                    else if (shortcut === 'split') dock.open(id)
+                    else if (shortcut === 'split' || shortcut === 'split-down')
+                      dock.open(id, shortcut === 'split-down')
                     else if (shortcut === 'maximize') expand()
                     else if (shortcut === 'palette') openPalette(id)
                     else if (shortcut === 'cycle') {

@@ -76,7 +76,7 @@ export function TerminalView({
   onExit: () => void
   onError: (message: string) => void
   onShortcut: (
-    shortcut: 'close' | 'cycle' | 'focus' | 'palette' | 'maximize' | 'split' | 'new',
+    shortcut: 'close' | 'cycle' | 'focus' | 'palette' | 'maximize' | 'split' | 'split-down' | 'new',
   ) => void
   onFocusChange: (focused: boolean) => void
   onEscape: (action: 'arm' | 'clear' | 'hide', deadline?: number) => void
@@ -146,6 +146,7 @@ export function TerminalView({
   useEffect(() => {
     if (!view || !rendererReady || !active) return
     terminalActions.set(id, {
+      split: (down) => callbacks.current.onShortcut(down ? 'split-down' : 'split'),
       navigate: (target) =>
         currentBridge.current?.navigate(target, () =>
           view.evaluateJavaScript('window.terminalMode()'),
