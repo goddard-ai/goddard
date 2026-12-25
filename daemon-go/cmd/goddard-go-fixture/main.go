@@ -26,6 +26,7 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/localization"
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
+	"github.com/goddard-ai/goddard/daemon-go/internal/startup"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 	"github.com/goddard-ai/goddard/db/migrations"
@@ -146,14 +147,21 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 		_ = os.Unsetenv(key)
 	}
 	var bossOwner *storage.DataDirectoryOwner
+	var db *sql.DB
+	var live *storage.LiveSessions
 	var exclusiveLock bool
 	logLock := func(format string, args ...any) { fmt.Fprintf(stderr, format+"\n", args...) }
+	var migrationSource fs.FS
+	if *migrationDir != "" {
+		migrationSource = os.DirFS(*migrationDir)
+	}
 	if *bossBinary != "" {
-		bossOwner, err = storage.OpenDataDirectoryOwner(root, logLock)
+		state, err := startup.OpenState(ctx, root, migrationSource, logLock)
 		if err != nil {
 			return err
 		}
-		defer bossOwner.Close()
+		defer state.Close()
+		bossOwner, db, live = state.Owner, state.DB, state.Live
 		exclusiveLock = true
 	} else {
 		lock, err := storage.LockDataDirectory(root, logLock)
@@ -164,24 +172,18 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 			defer lock.Close()
 			exclusiveLock = true
 		}
-	}
-	var migrationSource fs.FS = migrations.Files
-	if *migrationDir != "" {
-		migrationSource = os.DirFS(*migrationDir)
-	}
-	var db *sql.DB
-	if bossOwner != nil {
-		db, err = bossOwner.OpenApplicationDatabase(ctx, migrationSource)
-	} else {
+		if migrationSource == nil {
+			migrationSource = migrations.Files
+		}
 		db, err = storage.OpenApplicationDatabase(ctx, root, migrationSource, ensureFixtureNoBoss)
-	}
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	live, err := storage.LoadLiveSessions(ctx, db)
-	if err != nil {
-		return err
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		live, err = storage.LoadLiveSessions(ctx, db)
+		if err != nil {
+			return err
+		}
 	}
 	cwd := *defaultCWD
 	if cwd == "" {
