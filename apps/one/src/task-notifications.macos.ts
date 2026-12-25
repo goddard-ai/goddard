@@ -1,7 +1,7 @@
 import { One } from 'one'
 import { NSApplication } from 'one/macos/AppKit'
 import { playCompletionSound } from './completion-sound.macos'
-import { createTaskNotificationObserver, type TaskNotificationPreferences } from './task-notifications'
+import { createTaskNotificationObserver, type TaskNotificationPreferences } from './task-notification-observer'
 
 export function createTaskNotifications(
   preferences: () => TaskNotificationPreferences,

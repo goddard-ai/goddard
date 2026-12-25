@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { SequencedEvent, WakuClient } from '@waku/client'
-import { createTaskNotificationObserver } from './task-notifications'
+import { createTaskNotificationObserver } from './task-notification-observer'
 
 function fixture(hasCatalog = true) {
   const permissionRequested = Promise.withResolvers<void>()
