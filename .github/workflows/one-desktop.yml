@@ -7,6 +7,11 @@ on:
     branches: [main]
     types: [opened, reopened, synchronize, ready_for_review]
   workflow_dispatch:
+    inputs:
+      smoke_ssh:
+        description: Exercise OpenSSH with the archived preview
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -48,6 +53,8 @@ jobs:
         run: bun apps/one/scripts/smoke-macos-daemon.ts
       - name: Package and verify preview
         if: github.event_name == 'workflow_dispatch'
+        env:
+          GODDARD_ONE_SMOKE_SSH: ${{ inputs.smoke_ssh && '1' || '0' }}
         run: bun apps/one/scripts/smoke-macos-preview.ts "$RUNNER_TEMP/Goddard-One-macOS.zip"
       - name: Upload preview
         if: github.event_name == 'workflow_dispatch'
