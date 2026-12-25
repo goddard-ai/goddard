@@ -1,0 +1,1 @@
+- Replies to cancelled Boss Chat work open a separate investigation with the original context. Ambiguous requests can investigate and ask for clarification before changing work.

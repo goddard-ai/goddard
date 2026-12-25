@@ -99,31 +99,15 @@ impl BossService {
                 };
             }
             if existing_request.is_none() {
-                state.chat_requests.push(Request {
-                    id: prompt.id,
-                    project_id: prompt.project_id,
-                    version: 0,
-                    status: if session.is_some() {
-                        RequestStatus::Active
-                    } else {
-                        RequestStatus::Received
-                    },
-                    boss_sessions: session.into_iter().collect(),
-                    coordinator_session: None,
-                    coordinator_turns: Default::default(),
-                    delegated_prompts: Default::default(),
-                    planning_sessions: Vec::new(),
-                    unconfirmed_turns: Default::default(),
-                    current_employees_from: 0,
-                    employees: Vec::new(),
-                });
+                state.chat_requests.push(new_chat_request(prompt.id, prompt.project_id, session));
             }
             state.chat_prompts.push(prompt);
             Ok(())
         })
     }
 
-    /// Apply a routing result once. A timeout can be replaced by a later result.
+    /// Record the routing result. An unadmitted follow-up whose target was
+    /// cancelled gets an independent question with the same prompt identity.
     pub fn route_chat_prompt(&self, id: Uuid, routing: Routing) -> anyhow::Result<Routing> {
         let mut recorded = routing.clone();
         self.update(|state| {
@@ -133,15 +117,41 @@ impl BossService {
                 .position(|row| row.id == id)
                 .context("unknown Boss Chat prompt")?;
             let prompt = &state.chat_prompts[index];
-            if prompt.routing.request_id().is_some() {
+            let routing = if let Routing::Classified {
+                request_id,
+                intent: Intent::FollowUp | Intent::Decision,
+            } = routing
+                && request_id != id
+                && (prompt.routing.request_id().is_none() || prompt.routing == routing)
+                && let Some(cancelled) = state.chat_requests.iter().find(|row| {
+                    row.id == request_id
+                        && row.status == RequestStatus::Cancelled
+                        && !row.coordinator_turns.contains_key(&id)
+                })
+            {
+                let project_id = prompt.project_id.or(cancelled.project_id);
+                // A distinct, unadmitted reply can still be answered using
+                // the cancelled work as context. An admitted turn keeps its
+                // original receipt, including on retry.
+                if prompt.routing == routing {
+                    state.chat_requests.push(new_chat_request(id, project_id, None));
+                } else if let Some(provisional) =
+                    state.chat_requests.iter_mut().find(|row| row.id == id)
+                {
+                    provisional.project_id = project_id;
+                }
+                Routing::Classified { request_id: id, intent: Intent::Question }
+            } else if prompt.routing.request_id().is_some() {
                 // Another submission or cancellation committed the route
                 // while this caller was waiting for its evaluation.
                 recorded = prompt.routing.clone();
                 return Ok(());
-            }
-            if prompt.routing == routing {
+            } else if prompt.routing == routing {
                 return Ok(());
-            }
+            } else {
+                routing
+            };
+            recorded = routing.clone();
             if let Some(request_id) = routing.request_id() {
                 ensure!(
                     state.chat_requests.iter().any(|row| row.id == request_id),
@@ -759,6 +769,27 @@ impl BossService {
             }
             Ok(())
         })
+    }
+}
+
+fn new_chat_request(id: Uuid, project_id: Option<Uuid>, session: Option<Uuid>) -> Request {
+    Request {
+        id,
+        project_id,
+        version: 0,
+        status: if session.is_some() {
+            RequestStatus::Active
+        } else {
+            RequestStatus::Received
+        },
+        boss_sessions: session.into_iter().collect(),
+        coordinator_session: None,
+        coordinator_turns: Default::default(),
+        delegated_prompts: Default::default(),
+        planning_sessions: Vec::new(),
+        unconfirmed_turns: Default::default(),
+        current_employees_from: 0,
+        employees: Vec::new(),
     }
 }
 

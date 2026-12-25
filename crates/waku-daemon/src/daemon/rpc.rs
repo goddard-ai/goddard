@@ -530,6 +530,23 @@ impl Backend for WakuBackend {
             command,
         };
         let _admission = self.idle_shutdown.enter()?;
+        if agent.is_some_and(|id| self.boss.is_chat_investigator(id)) {
+            // Boss operations have their own allowlist at the shared
+            // operation entry point, including scripted invocations.
+            anyhow::ensure!(
+                matches!(
+                    &request.command,
+                    Command::Boss { .. }
+                        | Command::AgentReadSession { .. }
+                        | Command::AgentSearchSessions { .. }
+                        | Command::AgentHistorySearch { .. }
+                        | Command::AgentProjectMap { .. }
+                        | Command::AgentWorkspaceInspect { .. }
+                        | Command::AgentListModels
+                ),
+                "This Boss Chat coordinator has investigation-only access. Clarify the request in Boss Chat before changing work."
+            );
+        }
         if agent.is_some_and(|id| self.boss.is_counsel(id)) {
             anyhow::ensure!(
                 self.counsel_enabled(),

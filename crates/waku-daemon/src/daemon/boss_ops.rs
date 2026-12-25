@@ -336,6 +336,21 @@ impl WakuBackend {
             self.settings.get().boss_experiment_enabled,
             "Boss is disabled by the experiment setting"
         );
+        if caller.is_some_and(|id| self.boss.is_chat_investigator(id)) {
+            anyhow::ensure!(
+                matches!(
+                    &operation,
+                    BossOperation::Context
+                        | BossOperation::View
+                        | BossOperation::Roster
+                        | BossOperation::Transcript { .. }
+                        | BossOperation::HistorySearch { .. }
+                        | BossOperation::Projects { .. }
+                        | BossOperation::ReadFile { .. }
+                ),
+                "This Boss Chat coordinator has investigation-only access. Clarify the request in Boss Chat before changing work."
+            );
+        }
         if matches!(
             operation,
             BossOperation::ResourceStatus | BossOperation::ClearResourceLock { .. }

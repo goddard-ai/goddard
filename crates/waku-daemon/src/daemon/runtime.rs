@@ -164,6 +164,10 @@ impl WakuBackend {
         if self.boss.is_boss_principal(session_id) {
             self.ensure_coordinator_available(session_id)?;
         }
+        if self.boss.is_chat_investigator(session_id) {
+            // Do not inherit an auto-approval mode from the main Boss chat.
+            options.mode = crate::model::RuntimeMode::Ask;
+        }
         let managed = self.boss.is_managed(session_id);
         let employee_snapshot = self.boss.employee(session_id);
         let environment = self
