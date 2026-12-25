@@ -1,4 +1,4 @@
-import { DesktopFilesPanel } from './desktop-files-panel'
+import { DesktopSidePanel } from './desktop-side-panel'
 import { reviewNavigation } from './review-navigation'
 import { useCommitOverview } from './git-commit-overview'
 import { ReviewFiles } from './review-files'
@@ -73,7 +73,7 @@ export function GitPanel(props: GitPanelProps) {
   }, [waiting, checkout])
   if (!waiting) return <ReadyGitPanel {...props} checkout={checkout} />
   return (
-    <aside aria-label="Git" className={styles.panel}>
+    <DesktopSidePanel surface="git" aria-label="Git" className={styles.panel}>
       <div className={styles.header}>
         <strong>Git</strong>
         <button type="button" disabled>
@@ -87,7 +87,7 @@ export function GitPanel(props: GitPanelProps) {
         </button>
       </div>
       <p role="status">Loading changes…</p>
-    </aside>
+    </DesktopSidePanel>
   )
 }
 
@@ -727,7 +727,7 @@ function ReadyGitPanel({
 
   if (fileTarget)
     return (
-      <DesktopFilesPanel aria-label="Git" className={styles.panel}>
+      <DesktopSidePanel aria-label="Git" className={styles.panel}>
         <GitFilePreview
           client={client}
           cwd={cwd}
@@ -750,12 +750,12 @@ function ReadyGitPanel({
             setRevision((value) => value + 1)
           }}
         />
-      </DesktopFilesPanel>
+      </DesktopSidePanel>
     )
 
   if (files)
     return (
-      <DesktopFilesPanel aria-label="Files" className={styles.filesPanel}>
+      <DesktopSidePanel aria-label="Files" className={styles.filesPanel}>
         <header className={styles.header}>
           <strong>Files</strong>
           <button type="button" onClick={() => setFiles(null)}>
@@ -779,11 +779,11 @@ function ReadyGitPanel({
             setFileTarget(target)
           }}
         />
-      </DesktopFilesPanel>
+      </DesktopSidePanel>
     )
 
   return (
-    <aside
+    <DesktopSidePanel surface="git"
       aria-label="Git"
       className={styles.panel}
       onKeyDown={(event) => {
@@ -1346,6 +1346,6 @@ function ReadyGitPanel({
             !task.provider_cursor)
         }
       />
-    </aside>
+    </DesktopSidePanel>
   )
 }

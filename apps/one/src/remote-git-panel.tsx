@@ -1,3 +1,4 @@
+import { DesktopSidePanel } from './desktop-side-panel'
 import type { AgentSession } from '@waku/client'
 import { useSnapshot } from 'onyxia/valtio'
 import { GitPanel } from './git-panel'
@@ -76,7 +77,7 @@ export function RemoteGitPanel({
   const { hostId, task, client, target } = git
   if (owner.state !== 'ready' || !owner.current())
     return (
-      <aside aria-label="Git" className={styles.panel}>
+      <DesktopSidePanel surface="git" aria-label="Git" className={styles.panel}>
         <div className={styles.header}>
           <strong>Git</strong>
           <button type="button" onClick={onClose}>
@@ -99,7 +100,7 @@ export function RemoteGitPanel({
             Use this remote for Git recovery
           </button>
         )}
-      </aside>
+      </DesktopSidePanel>
     )
   const current = () => git.current() && owner.current()
   return (

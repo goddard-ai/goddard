@@ -1,4 +1,4 @@
-import { DesktopFilesPanel } from './desktop-files-panel'
+import { DesktopSidePanel } from './desktop-side-panel'
 import type { MessageAttachment, WakuClient } from '@waku/client'
 import { Tabs, TextArea, Tooltip } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
@@ -45,7 +45,7 @@ export function PastedTextPanel({ tabs, active, select, close }: {
   const activeTab = useRef<HTMLElement | null>(null)
   useEffect(() => { activeTab.current?.focus() }, [active])
   return (
-    <DesktopFilesPanel
+    <DesktopSidePanel
       aria-label="Pasted text"
       className={panelStyles.panel + ' ' + styles.panel}
       onKeyDown={(event) => {
@@ -77,7 +77,7 @@ export function PastedTextPanel({ tabs, active, select, close }: {
           </Tabs.Panel>
         ))}
       </Tabs.Root>
-    </DesktopFilesPanel>
+    </DesktopSidePanel>
   )
 }
 
