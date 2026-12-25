@@ -4,7 +4,8 @@ use anyhow::{Context, ensure};
 use uuid::Uuid;
 use waku_protocol::boss::{BossEmployee, BossState};
 use waku_protocol::boss_chat::{
-    Appearance, ChatViewport, Event, EventContent, Intent, Prompt, Request, RequestStatus, Routing,
+    Appearance, ChatViewport, CoordinatorTurn, Event, EventContent, Intent, Prompt, Request,
+    RequestStatus, Routing,
 };
 
 use crate::BossService;
@@ -219,15 +220,12 @@ impl BossService {
                 ),
                 "Boss Chat request has already ended"
             );
-            request.version = request
-                .version
-                .checked_add(1)
-                .context("request version exhausted")?;
-            request.status = RequestStatus::Active;
+            // Binding changes ownership even when the status was already Active.
+            update_request_status(request, RequestStatus::Active, true)?;
             request.coordinator_session = Some(session);
             request.boss_sessions.push(session);
             if let Some(id) = prompt_id {
-                request.coordinator_turns.insert(id, None);
+                request.set_coordinator_turn(id, CoordinatorTurn::Pending);
             }
             Ok(())
         };
@@ -261,12 +259,7 @@ impl BossService {
                 ),
                 "invalid Boss Chat request transition"
             );
-            request.version = request
-                .version
-                .checked_add(1)
-                .context("request version exhausted")?;
-            request.status = status;
-            Ok(())
+            set_request_status(request, status)
         })
     }
 
@@ -355,8 +348,26 @@ impl BossService {
     ) -> anyhow::Result<Event> {
         let mut result = None;
         self.update(|state| {
-            let event_id = Uuid::from_u128(prompt_id.as_u128() ^ 1);
-            if let Some(event) = state.chat_events.iter().find(|event| event.id == event_id) {
+            ensure!(
+                matches!(intent, Intent::Status | Intent::Cancel),
+                "this intent is not a direct Boss Chat control"
+            );
+            ensure!(
+                state.chat_prompts.iter().any(|prompt| {
+                    prompt.id == prompt_id
+                        && prompt.routing == Routing::Classified { request_id, intent }
+                }),
+                "Boss Chat control has no matching classified prompt"
+            );
+            // The classified route supplies the control kind. Older results
+            // have the same parent and request, regardless of their event ID.
+            if let Some(event) = state.chat_events.iter().find(|event| {
+                event.parent_id == Some(prompt_id)
+                    && event.request_id == request_id
+                    && event.task_id.is_none()
+                    && event.outcome_id.is_none()
+                    && matches!(event.content, EventContent::Outcome { .. })
+            }) {
                 result = Some(event.clone());
                 return Ok(());
             }
@@ -379,18 +390,14 @@ impl BossService {
                     RequestStatus::Failed => "This request already failed.",
                     RequestStatus::Cancelled => "This request was already cancelled.",
                     _ => {
-                        request.version = request
-                            .version
-                            .checked_add(1)
-                            .context("request version exhausted")?;
-                        request.status = RequestStatus::Cancelled;
+                        set_request_status(request, RequestStatus::Cancelled)?;
                         "Cancelled this request."
                     }
                 },
                 _ => anyhow::bail!("this intent is not a direct Boss Chat control"),
             };
             let event = Event {
-                id: event_id,
+                id: Uuid::new_v4(),
                 request_id,
                 parent_id: Some(prompt_id),
                 created_at: waku_protocol::model::unix_time_millis(),
@@ -570,9 +577,8 @@ impl BossService {
                 request.coordinator_session == Some(coordinator),
                 "Boss Chat coordinator changed"
             );
-            if let Some(result) = request.coordinator_turns.get(&prompt_id) {
-                dispatch = result.is_none()
-                    && !request.unconfirmed_turns.contains(&prompt_id)
+            if let Some(turn) = request.coordinator_turn(prompt_id) {
+                dispatch = turn == CoordinatorTurn::Pending
                     && request.status != RequestStatus::Cancelled;
                 return Ok(());
             }
@@ -591,7 +597,7 @@ impl BossService {
                 request.current_employees_from = request.employees.len();
                 set_request_status(request, RequestStatus::Active)?;
             }
-            request.coordinator_turns.insert(prompt_id, None);
+            request.set_coordinator_turn(prompt_id, CoordinatorTurn::Pending);
             dispatch = true;
             Ok(())
         })?;
@@ -609,16 +615,17 @@ impl BossService {
         self.update(|state| {
             let Some(request) = state.chat_requests.iter_mut().find(|request| {
                 request.coordinator_session == Some(coordinator)
-                    && request.coordinator_turns.get(&prompt_id) == Some(&None)
+                    && request.coordinator_turn(prompt_id) == Some(CoordinatorTurn::Pending)
             }) else {
                 return Ok(());
             };
-            if request.status == RequestStatus::Cancelled || !request.unconfirmed_turns.insert(prompt_id) {
+            if request.status == RequestStatus::Cancelled {
                 return Ok(());
             }
+            request.set_coordinator_turn(prompt_id, CoordinatorTurn::Unconfirmed);
             let request_id = request.id;
             let event = Event {
-                id: Uuid::from_u128(prompt_id.as_u128() ^ 2),
+                id: Uuid::new_v4(),
                 request_id,
                 parent_id: Some(prompt_id),
                 task_id: Some(coordinator),
@@ -656,22 +663,18 @@ impl BossService {
             }) else {
                 return Ok(());
             };
-            if request
-                .coordinator_turns
-                .get(&prompt_id)
-                .is_some_and(Option::is_some)
-            {
+            let previous = request.coordinator_turn(prompt_id);
+            if matches!(previous, Some(CoordinatorTurn::Settled(_))) {
                 return Ok(());
             }
-            let was_unconfirmed = request.unconfirmed_turns.remove(&prompt_id);
-            request.coordinator_turns.insert(prompt_id, Some(success));
-            if was_unconfirmed
+            request.set_coordinator_turn(prompt_id, CoordinatorTurn::Settled(success));
+            if previous == Some(CoordinatorTurn::Unconfirmed)
                 && request.status == RequestStatus::Failed
                 && state
                     .chat_prompts
                     .iter()
                     .rev()
-                    .find(|prompt| request.coordinator_turns.contains_key(&prompt.id))
+                    .find(|prompt| request.coordinator_turn(prompt.id).is_some())
                     .is_some_and(|prompt| prompt.id == prompt_id)
             {
                 set_request_status(request, RequestStatus::Active)?;
@@ -760,7 +763,15 @@ impl BossService {
 }
 
 fn set_request_status(request: &mut Request, status: RequestStatus) -> anyhow::Result<()> {
-    if request.status != status {
+    update_request_status(request, status, false)
+}
+
+fn update_request_status(
+    request: &mut Request,
+    status: RequestStatus,
+    ownership_changed: bool,
+) -> anyhow::Result<()> {
+    if ownership_changed || request.status != status {
         request.version = request
             .version
             .checked_add(1)
@@ -873,21 +884,15 @@ fn reconcile_chat_request(state: &mut BossState, id: Uuid) -> anyhow::Result<()>
     }
     let coordinator_pending = request.coordinator_session.is_some()
         && (request.coordinator_turns.is_empty()
-            || request.coordinator_turns.iter().any(|(prompt, result)| {
-                result.is_none() && !request.unconfirmed_turns.contains(prompt)
-            }));
+            || request
+                .coordinator_turn_states()
+                .any(|turn| turn == CoordinatorTurn::Pending));
     let last_turn = state.chat_prompts.iter().rev().find_map(|prompt| {
-        request
-            .coordinator_turns
-            .get(&prompt.id)
-            .and_then(|result| {
-                result.or_else(|| {
-                    request
-                        .unconfirmed_turns
-                        .contains(&prompt.id)
-                        .then_some(false)
-                })
-            })
+        match request.coordinator_turn(prompt.id)? {
+            CoordinatorTurn::Pending => None,
+            CoordinatorTurn::Unconfirmed => Some(false),
+            CoordinatorTurn::Settled(success) => Some(success),
+        }
     });
     let status = if blocked {
         RequestStatus::Blocked
@@ -1575,27 +1580,51 @@ mod tests {
                 },
             )
             .unwrap();
-        service
-            .transition_chat_request(id, 0, RequestStatus::Cancelled)
-            .unwrap();
-        let event = Event {
-            id: Uuid::new_v4(),
-            request_id: id,
-            created_at: 43,
-            parent_id: Some(id),
-            project_id: None,
-            task_id: None,
-            outcome_id: None,
-            content: EventContent::Outcome {
-                text: "Cancelled".into(),
-            },
+        let cancel = Prompt {
+            id: Uuid::from_u128(id.as_u128() ^ 1),
+            text: "Cancel".into(),
+            ..prompt.clone()
         };
-        service.record_chat_event(event.clone()).unwrap();
+        service.register_chat_prompt(cancel.clone()).unwrap();
+        service
+            .route_chat_prompt(
+                cancel.id,
+                Routing::Classified {
+                    request_id: id,
+                    intent: Intent::Cancel,
+                },
+            )
+            .unwrap();
+        let event = service
+            .record_chat_control(cancel.id, id, Intent::Cancel)
+            .unwrap();
+        assert_eq!(event.parent_id, Some(cancel.id));
+        assert_eq!(
+            event.content,
+            EventContent::Outcome {
+                text: "Cancelled this request.".into()
+            }
+        );
         drop(service);
 
         let service = BossService::open_database(root.clone(), root.join("boss.sqlite")).unwrap();
         service.register_chat_prompt(prompt).unwrap();
-        service.record_chat_event(event.clone()).unwrap();
+        assert_eq!(
+            service
+                .record_chat_control(cancel.id, id, Intent::Cancel)
+                .unwrap(),
+            event
+        );
+        assert!(
+            service
+                .record_chat_control(cancel.id, id, Intent::Status)
+                .is_err()
+        );
+        assert!(
+            service
+                .record_chat_control(cancel.id, cancel.id, Intent::Cancel)
+                .is_err()
+        );
         assert!(
             service
                 .transition_chat_request(id, 0, RequestStatus::Active)
@@ -1608,16 +1637,133 @@ mod tests {
         );
         let state = service.document();
         assert_eq!(state.chat_requests.len(), 1);
-        assert_eq!(state.chat_prompts.len(), 1);
-        assert!(matches!(
+        assert_eq!(state.chat_prompts.len(), 2);
+        assert_eq!(
             state.chat_prompts[0].routing,
-            Routing::Retry { .. }
-        ));
+            Routing::Routed { request_id: id }
+        );
         assert_eq!(state.chat_requests[0].status, RequestStatus::Cancelled);
+        assert_eq!(state.chat_requests[0].version, 1);
         assert_eq!(state.chat_events, vec![event]);
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn boss_chat_replays_a_legacy_control_result() {
+        let id = Uuid::new_v4();
+        let root = std::env::temp_dir().join(format!("boss-chat-legacy-control-{id}"));
+        let database = root.join("boss.sqlite");
+        let service = BossService::open_database(root.clone(), database.clone()).unwrap();
+        service
+            .register_chat_prompt(Prompt {
+                id,
+                text: "Status".into(),
+                submitted_at: 42,
+                project_id: None,
+                reply_to: None,
+                reply_appearance: None,
+                routing: Routing::Pending,
+            })
+            .unwrap();
+        service
+            .route_chat_prompt(
+                id,
+                Routing::Classified {
+                    request_id: id,
+                    intent: Intent::Status,
+                },
+            )
+            .unwrap();
+        let event = Event {
+            id: Uuid::from_u128(id.as_u128() ^ 1),
+            request_id: id,
+            created_at: 43,
+            parent_id: Some(id),
+            project_id: None,
+            task_id: None,
+            outcome_id: None,
+            content: EventContent::Outcome {
+                text: "This request is waiting to start.".into(),
+            },
+        };
+        service.record_chat_event(event.clone()).unwrap();
+        drop(service);
+
+        let service = BossService::open_database(root.clone(), database).unwrap();
+        assert_eq!(
+            service.record_chat_control(id, id, Intent::Status).unwrap(),
+            event
+        );
+        assert_eq!(service.document().chat_events, vec![event]);
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn boss_chat_unconfirmed_turn_blocks_dispatch_after_reopen() {
+        let id = Uuid::new_v4();
+        let coordinator = Uuid::new_v4();
+        let root = std::env::temp_dir().join(format!("boss-chat-unconfirmed-{id}"));
+        let database = root.join("boss.sqlite");
+        let service = BossService::open_database(root.clone(), database.clone()).unwrap();
+        for prompt_id in [id, Uuid::from_u128(id.as_u128() ^ 2)] {
+            service
+                .register_chat_prompt(Prompt {
+                    id: prompt_id,
+                    text: "Check the test results".into(),
+                    submitted_at: 42,
+                    project_id: None,
+                    reply_to: None,
+                    reply_appearance: None,
+                    routing: Routing::Pending,
+                })
+                .unwrap();
+        }
+        service
+            .route_chat_prompt(
+                id,
+                Routing::Classified {
+                    request_id: id,
+                    intent: Intent::Question,
+                },
+            )
+            .unwrap();
+        service
+            .bind_chat_coordinator_with_turn(id, coordinator, Some(id), None)
+            .unwrap();
+        service
+            .record_unconfirmed_chat_turn(coordinator, id, 1)
+            .unwrap();
+        drop(service);
+
+        let service = BossService::open_database(root.clone(), database).unwrap();
+        assert!(
+            !service
+                .prepare_chat_coordinator_turn(id, coordinator, id, Intent::Question)
+                .unwrap()
+        );
+        service
+            .record_unconfirmed_chat_turn(coordinator, id, 2)
+            .unwrap();
+        let state = service.document();
+        assert_eq!(state.chat_requests[0].status, RequestStatus::Failed);
+        assert_eq!(state.chat_events.len(), 1);
+        assert_eq!(state.chat_events[0].parent_id, Some(id));
+
+        service
+            .settle_chat_coordinator_turn(coordinator, Uuid::new_v4(), id, 3, true, None)
+            .unwrap();
+        let state = service.document();
+        assert_eq!(state.chat_requests[0].status, RequestStatus::Completed);
+        assert_eq!(
+            state.chat_requests[0].coordinator_turn(id),
+            Some(CoordinatorTurn::Settled(true))
+        );
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn boss_chat_places_closed_priority_results_at_the_saved_unread_boundary() {
         let request_id = Uuid::new_v4();
