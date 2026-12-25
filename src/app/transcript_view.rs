@@ -4923,8 +4923,16 @@ impl Waku {
             })
         });
         let visibility = self.transcript_tool_call_visibility();
+        let boss_chat = self.transcript_boss_chat_key().is_some()
+            && self
+                .transcript_display_session()
+                .is_some_and(|session| session.id == session_id);
+        let allowed = |activity: &ActivityItem| {
+            !boss_chat || !super::boss_history::boss_chat_hides_activity(activity)
+        };
         let standalone = activities
             .iter()
+            .filter(|activity| allowed(activity))
             .filter_map(|activity| {
                 if crate::model::is_context_compaction(activity) {
                     Some(render_compaction_activity(activity, theme))
@@ -4941,7 +4949,8 @@ impl Waku {
         let activities: Vec<&ActivityItem> = original
             .iter()
             .filter(|item| {
-                activity_visible(item, visibility, running_turn)
+                allowed(item)
+                    && activity_visible(item, visibility, running_turn)
                     && !crate::model::is_context_compaction(item)
                     && boss_summon_session_id(item).is_none()
                     && memory_record_card(item).is_none()

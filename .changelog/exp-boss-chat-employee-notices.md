@@ -1,0 +1,1 @@
+- Boss Chat now keeps employee cards, handoff notices, and employee status announcements out of the conversation. Find pending handoffs in work details.
