@@ -47,10 +47,11 @@ func (l *PromptAuthorityLease) QueuedHeadsInTransaction(ctx context.Context, con
 		}
 		return nil, errors.New("Boss state is unavailable")
 	}
-	return queuedEmployeeCandidates(raw)
+	return QueuedEmployeeCandidates(raw)
 }
 
-func queuedEmployeeCandidates(raw json.RawMessage) ([]QueuedEmployeeCandidate, error) {
+// QueuedEmployeeCandidates returns the queued roster in admission order.
+func QueuedEmployeeCandidates(raw json.RawMessage) ([]QueuedEmployeeCandidate, error) {
 	return employeeCandidates(raw, "queued")
 }
 
@@ -187,7 +188,7 @@ func (l *PromptAuthorityLease) QueuePositionInTransaction(ctx context.Context, c
 }
 
 func employeeQueuePosition(raw json.RawMessage, session string) (*uint64, error) {
-	queued, err := queuedEmployeeCandidates(raw)
+	queued, err := QueuedEmployeeCandidates(raw)
 	if err != nil {
 		return nil, err
 	}

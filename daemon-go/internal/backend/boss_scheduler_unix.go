@@ -54,6 +54,10 @@ func (b *StableRuntimeBackend) StartBossDispatchScheduler(ctx context.Context, c
 		if err != nil || len(raw) == 0 {
 			return false, err
 		}
+		queued, err := boss.QueuedEmployeeCandidates(raw)
+		if err != nil || len(queued) == 0 {
+			return false, err
+		}
 		return cfg.Gate.RunQueuedDispatchPass(ctx, cfg.DB, b.Sessions, cfg.Broker, func(ctx context.Context, candidate boss.QueuedEmployeeCandidate) (*boss.QueuedDispatchSession, error) {
 			binary, chain, err := cfg.Select(ctx, candidate)
 			if err != nil {

@@ -18,7 +18,7 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
-func createBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirectoryOwner, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, provider string, model *string, mode string) (any, any, error) {
+func createBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirectoryOwner, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, provider string, model *string, mode, missingChat string) (any, any, error) {
 	switch mode {
 	case "ask", "autoAcceptEdits", "auto", "fullAccess":
 	default:
@@ -26,7 +26,10 @@ func createBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirector
 	}
 	var project storage.Project
 	var session map[string]json.RawMessage
-	err := runtime.WithTaskStateSave(func(_ map[string]string, commit func([]string, func() error) error) error {
+	err := runtime.WithTaskStateSave(func(active map[string]string, commit func([]string, func() error) error) error {
+		if _, exists := active[missingChat]; missingChat != "" && exists {
+			return errors.New("Boss chat still has an attached runtime")
+		}
 		lease, err := gate.TryObserve()
 		if err != nil {
 			return err
@@ -95,7 +98,7 @@ func createBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirector
 				return err
 			}
 			defer conn.Close()
-			err = lease.CreateChat(ctx, conn, projectID, task, initial, func(ctx context.Context, conn *sql.Conn) error {
+			err = lease.CreateChat(ctx, conn, projectID, task, missingChat, initial, func(ctx context.Context, conn *sql.Conn) error {
 				_, err := conn.ExecContext(ctx, `INSERT OR IGNORE INTO projects(id,name,path,position,created_at)
 					SELECT ?,?,?,COALESCE(MAX(position)+1,0),? FROM projects`, project.ID, project.Name, project.Path, project.CreatedAt)
 				if err != nil {

@@ -119,7 +119,7 @@ func TestQueuedHeadsRejectMalformedOrderingFields(t *testing.T) {
 		`"state":"queued","expired":null`,
 	} {
 		raw := json.RawMessage(`{"employees":[{"sessionId":` + id + `,"supervisorId":` + id + `,` + fields + `}]}`)
-		if _, err := queuedEmployeeCandidates(raw); err == nil {
+		if _, err := QueuedEmployeeCandidates(raw); err == nil {
 			t.Fatalf("accepted malformed ordering fields: %s", fields)
 		}
 	}
