@@ -19187,6 +19187,7 @@ fn clear_replaces_the_boss_chat_and_removes_retired_generations() {
         task_id: None,
         outcome_id: None,
         content: EventContent::Answer {
+            intent: None,
             text: "First result".into(),
         },
     };

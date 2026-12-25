@@ -163,6 +163,17 @@ pub struct Event {
     pub content: EventContent,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "BossChatAnswerIntent")]
+pub enum AnswerIntent {
+    Proposal,
+    Plan,
+    Findings,
+    Review,
+    Summary,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(
     tag = "kind",
@@ -171,7 +182,12 @@ pub struct Event {
 )]
 #[ts(rename = "BossChatEventContent")]
 pub enum EventContent {
-    Answer { text: String },
+    Answer {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        intent: Option<AnswerIntent>,
+    },
     Blocker { text: String, urgent: bool },
     Decision { text: String },
     Outcome { text: String },

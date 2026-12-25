@@ -2616,7 +2616,7 @@ impl Waku {
                     if let TranscriptRowKind::BossChatContext(id) = kind {
                         let event = self.boss_context_event(id)?;
                         let text = match &event.content {
-                            waku_protocol::boss_chat::EventContent::Answer { text }
+                            waku_protocol::boss_chat::EventContent::Answer { text, .. }
                             | waku_protocol::boss_chat::EventContent::Decision { text }
                             | waku_protocol::boss_chat::EventContent::Outcome { text }
                             | waku_protocol::boss_chat::EventContent::Blocker { text, .. } => text,
@@ -6054,11 +6054,18 @@ impl Waku {
         };
         let mut needs_decision = false;
         let (symbol, label, color) = match &event.content {
-            EventContent::Answer { .. } => (
-                "icons/message-square.svg",
-                tr!("boss.chat_answer"),
-                theme.text,
-            ),
+            EventContent::Answer { intent, .. } => {
+                use waku_protocol::boss_chat::AnswerIntent;
+                let (icon, label) = match intent {
+                    None => ("icons/message-square.svg", tr!("boss.chat_answer")),
+                    Some(AnswerIntent::Proposal) => ("icons/sparkle.svg", tr!("boss.chat_proposal")),
+                    Some(AnswerIntent::Plan) => ("icons/map.svg", tr!("boss.chat_plan")),
+                    Some(AnswerIntent::Findings) => ("icons/search.svg", tr!("boss.chat_findings")),
+                    Some(AnswerIntent::Review) => ("icons/git-pull-request.svg", tr!("boss.chat_answer_review")),
+                    Some(AnswerIntent::Summary) => ("icons/list.svg", tr!("boss.chat_summary")),
+                };
+                (icon, label, theme.text)
+            }
             EventContent::Decision { .. } => (
                 "icons/corner-down-right.svg",
                 tr!("boss.decision_card"),
@@ -6198,7 +6205,7 @@ impl Waku {
                 EventContent::Deliverable { deliverable_id } => {
                     Some(self.boss_deliverable(key, *deliverable_id)?.name.clone())
                 }
-                EventContent::Answer { text }
+                EventContent::Answer { text, .. }
                 | EventContent::Decision { text }
                 | EventContent::Outcome { text }
                 | EventContent::Blocker { text, .. } => Some(text.clone()),

@@ -115,6 +115,7 @@ pub struct BossService {
     chat_viewport: Mutex<Option<LiveChatViewport>>,
     chat_delivery_lock: Mutex<()>,
     storage: state_storage::StateStorage,
+    pub(crate) answer_queue: Mutex<Option<std::sync::mpsc::SyncSender<Uuid>>>,
     notifier: Mutex<Option<crate::TaskNotifier>>,
     operation_lock: Mutex<()>,
     finish_employee: Mutex<Option<crate::FinishEmployee>>,
@@ -155,6 +156,7 @@ impl BossService {
             storage,
             chat_viewport: Mutex::new(None),
             chat_delivery_lock: Mutex::new(()),
+            answer_queue: Mutex::new(None),
             notifier: Mutex::new(None),
             operation_lock: Mutex::new(()),
             finish_employee: Mutex::new(None),
@@ -287,6 +289,7 @@ impl BossService {
             storage,
             chat_viewport: Mutex::new(None),
             chat_delivery_lock: Mutex::new(()),
+            answer_queue: Mutex::new(None),
             notifier: Mutex::new(None),
             operation_lock: Mutex::new(()),
             finish_employee: Mutex::new(None),
@@ -4754,7 +4757,7 @@ pub(crate) fn chat_reply_context(
             .find(|event| event.id == target.event_id)
             .context("Boss Chat reply event is unavailable")?;
         match &event.content {
-            EventContent::Answer { text }
+            EventContent::Answer { text, .. }
             | EventContent::Blocker { text, .. }
             | EventContent::Decision { text }
             | EventContent::Outcome { text } => text,

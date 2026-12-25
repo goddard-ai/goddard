@@ -45,6 +45,7 @@ export type { AutomationWorkspace } from "./AutomationWorkspace";
 export type { AutomationsState } from "./AutomationsState";
 export type { AvatarStyle } from "./AvatarStyle";
 export type { BasePushState } from "./BasePushState";
+export type { BossChatAnswerIntent } from "./BossChatAnswerIntent";
 export type { BossChatAppearance } from "./BossChatAppearance";
 export type { BossChatEvent } from "./BossChatEvent";
 export type { BossChatEventContent } from "./BossChatEventContent";
