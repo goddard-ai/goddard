@@ -1,3 +1,4 @@
+import { createDesktopNavigationHistory, type DesktopLocation } from './desktop-navigation-history'
 import { DesktopSidePanelLayout, DesktopSidePanel } from './desktop-side-panel'
 import { filesWidthLimit, readDesktopPanelWidth, writeDesktopPanelWidth } from './desktop-files-layout'
 import { TreeResize } from './tree-resize'
@@ -1635,18 +1636,26 @@ function DesktopWorkspace() {
   }))
 
   function selectRemoteTask(target: Parameters<WorkspaceCatalogs['selection']['select']>[0], messageId?: string) {
-    if (!remoteWorkspace) return
+    void openRemoteTask(target, messageId)
+  }
+
+  function openRemoteTask(target: Parameters<WorkspaceCatalogs['selection']['select']>[0], messageId?: string) {
+    if (!remoteWorkspace) return Promise.resolve(false)
     const { selection } = remoteWorkspace.catalogs
-    navigationVersion.current++
-    void selection.select(target, messageId).then((opened) => {
+    const version = ++navigationVersion.current
+    return selection.select(target, messageId).then((opened) => {
       if (!opened || selection.state.hostId !== target.hostId ||
-        selection.state.sessionId !== target.sessionId) return
+        selection.state.sessionId !== target.sessionId) return false
       setInboxOpen(false)
       setBatch(emptySelection)
       setSelectedTerminalId(null)
       setSelectedTask(null)
       setWorkspaceError(null)
-    }).catch(() => setWorkspaceError('Could not connect to this remote task.'))
+      return true
+    }).catch(() => {
+      if (version === navigationVersion.current) setWorkspaceError('Could not connect to this remote task.')
+      return false
+    })
   }
 
   function renderDateRow(task: AgentSession, index: number, tasks: AgentSession[]) {
@@ -4169,6 +4178,81 @@ function DesktopWorkspace() {
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [desktopPreferences.githubInbox, inboxOpen])
 
+  const taskHistory = useMemo(() => createDesktopNavigationHistory(), [])
+  const [, refreshHistory] = useState(0)
+  const remoteHistorySelection = remoteWorkspace?.catalogs.selection.state
+  const navigationHistoryHost = remoteHistorySelection?.sessionId ? remoteHistorySelection.hostId : null
+  const navigationHistoryIdentity = navigationHistoryHost ? remoteWorkspace?.remotes.identityFor(navigationHistoryHost) : null
+  const historyRemoteTask = navigationHistoryHost ? remoteHistorySelection?.sessionId : null
+  const historyLocalTask = selectedTask && sidebarTaskVisible(selectedTask) ? selectedTask.id : null
+  useEffect(() => {
+    if (selectedTerminalId) taskHistory.visit({ kind: 'terminal', id: selectedTerminalId })
+    else if (navigationHistoryHost && historyRemoteTask && navigationHistoryIdentity) {
+      taskHistory.visit({ kind: 'remote', id: historyRemoteTask, hostId: navigationHistoryHost, identity: navigationHistoryIdentity })
+    } else if (historyLocalTask) {
+      taskHistory.visit({ kind: 'task', id: historyLocalTask })
+    }
+    refreshHistory((revision) => revision + 1)
+  }, [taskHistory, selectedTerminalId, historyLocalTask, navigationHistoryHost, navigationHistoryIdentity, historyRemoteTask])
+
+  function historyTarget(entry: DesktopLocation) {
+    if (entry.kind === 'remote') {
+      const catalogs = remoteWorkspace?.catalogs
+      if (!catalogs || catalogs.identityFor(entry.hostId) !== entry.identity) return
+      return catalogs.remoteSidebarTasks().find((row) =>
+        row.target.hostId === entry.hostId && row.target.sessionId === entry.id,
+      )
+    }
+    if (entry.kind === 'terminal')
+      return terminals.find((item) => item.id === entry.id && (!item.owner || item.detached))
+    return taskState?.sessions.find((task) => task.id === entry.id && sidebarTaskVisible(task))
+  }
+
+  function moveHistory(direction: -1 | 1) {
+    const entry = taskHistory.begin(direction, (target) => !!historyTarget(target))
+    if (!entry) return
+    if (entry.kind === 'remote') {
+      const row = remoteWorkspace?.catalogs.remoteSidebarTasks().find((item) =>
+        item.target.identity === entry.identity && item.target.sessionId === entry.id,
+      )
+      if (row) {
+        setFocusedProjectId(null)
+        void openRemoteTask(row.target).then((opened) => {
+          if (!opened) taskHistory.cancel(entry)
+          refreshHistory((revision) => revision + 1)
+        })
+        refreshHistory((revision) => revision + 1)
+        return
+      }
+    } else if (entry.kind === 'task') {
+      navigationVersion.current++
+      setSelectedTaskId(entry.id)
+      return
+    } else {
+      const terminal = terminals.find((item) => item.id === entry.id)
+      if (terminal) {
+        navigationVersion.current++
+        selectTerminal(terminal)
+        return
+      }
+    }
+    taskHistory.cancel(entry)
+  }
+
+  useEffect(() => {
+    const navigate = (raw: Event) => {
+      const event = raw as unknown as KeyboardEvent
+      if (event.defaultPrevented || event.isComposing || event.repeat || imageViewerOpen ||
+          commandPaletteOpen || fileFinderOpen || remoteFinderOpen || finderProjectPickerOpen ||
+          !event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+      if (event.key !== '[' && event.key !== ']') return
+      event.preventDefault()
+      moveHistory(event.key === '[' ? -1 : 1)
+    }
+    document.addEventListener('keydown', navigate)
+    return () => document.removeEventListener('keydown', navigate)
+  })
+
   return (
     <GithubInboxProvider
       client={connectedClient}
@@ -4194,7 +4278,23 @@ function DesktopWorkspace() {
           setWidth={(width) => setSidebarLayout({ visible: true, width })}
         />
         <header className="sidebar-heading">
-          <span>Goddard</span>
+          <div className={styles.historyControls}>
+            <span>Goddard</span>
+            <button type="button" className={styles.historyButton} aria-label="Back"
+              disabled={!taskHistory.canMove(-1, (entry) => !!historyTarget(entry))}
+              onClick={() => moveHistory(-1)}>
+              <svg width="14" height="14" viewBox="0 0 56 56" fill="currentColor" aria-hidden="true">
+                <path d="M6.238 28c0 .586.258 1.125.727 1.57l15.562 15.54c.492.445.985.656 1.524.656c1.172 0 2.062-.844 2.062-2.016c0-.562-.21-1.125-.586-1.477l-5.226-5.343l-7.922-7.196l5.695.352H47.7c1.219 0 2.063-.867 2.063-2.086s-.844-2.086-2.063-2.086H18.074l-5.672.352l7.899-7.196l5.226-5.343c.399-.376.586-.915.586-1.477c0-1.172-.89-2.016-2.062-2.016c-.54 0-1.055.188-1.57.704L6.964 26.43c-.469.445-.727.984-.727 1.57" />
+              </svg>
+            </button>
+            <button type="button" className={styles.historyButton} aria-label="Forward"
+              disabled={!taskHistory.canMove(1, (entry) => !!historyTarget(entry))}
+              onClick={() => moveHistory(1)}>
+              <svg width="14" height="14" viewBox="0 0 56 56" fill="currentColor" aria-hidden="true">
+                <path d="M49.762 28c0-.586-.234-1.125-.703-1.57L33.543 10.938c-.516-.516-1.031-.704-1.594-.704c-1.148 0-2.039.844-2.039 2.016c0 .563.188 1.101.563 1.477l5.25 5.343l7.898 7.196l-5.672-.352H8.301c-1.195 0-2.063.867-2.063 2.086s.867 2.086 2.063 2.086h29.648l5.696-.352l-7.922 7.196l-5.25 5.343c-.375.352-.563.914-.563 1.477c0 1.172.89 2.016 2.04 2.016c.562 0 1.054-.211 1.523-.657L49.059 29.57c.469-.445.703-.984.703-1.57" />
+              </svg>
+            </button>
+          </div>
           <span className="connection-state">{connectionLabel}</span>
         </header>
         <div className="sidebar-content" data-testid="sidebar-content">
