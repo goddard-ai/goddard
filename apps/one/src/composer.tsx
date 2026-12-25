@@ -23,6 +23,7 @@ import { PromptDeliveryUncertainError } from './send-prompt'
 import { importPastedFiles, importPastedText, largePastedText } from './attachments'
 import { createAttachmentVisit, importComposerAttachments } from './composer-attachment-import'
 import { markedPaste } from './composer-paste-submit'
+import { PastedTextContextMenu } from './pasted-text-context-menu.macos'
 import { clipboardFilePaths, importClipboardFiles } from './clipboard.macos'
 import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
 import { composerDraftTarget } from './composer-drafts'
@@ -63,6 +64,7 @@ export function Composer({
   onSetIncognito,
   capturePasteAdvance,
   openPastedText,
+  revealLocalAttachments = false,
 }: {
   task: AgentSession
   sendBlocked?: boolean
@@ -97,6 +99,7 @@ export function Composer({
   onSetIncognito?: (taskId: string, previous: boolean, next: boolean) => boolean
   capturePasteAdvance?: () => () => void
   openPastedText?: (attachment: MessageAttachment, restoreFocus: () => void) => void
+  revealLocalAttachments?: boolean
 }) {
   const state = useSnapshot(store)
   const sending = Boolean(state.sending[task.id])
@@ -616,31 +619,36 @@ export function Composer({
                 <AttachmentPreview client={client} attachment={attachment} />
                 {!attachment.is_image && (
                   attachment.pasted_text_preview != null ? (
-                    <Tooltip.Root>
-                      <Tooltip.Trigger
-                        render={openPastedText && attachment.blob_reference ? undefined : <span tabIndex={0} />}
-                        className={styles.pastedTextLabel}
-                        onKeyDown={(event) => {
-                          if (event.nativeEvent.isComposing || !editable ||
-                            (event.key !== 'Backspace' && event.key !== 'Delete')) return
-                          event.preventDefault()
-                          event.stopPropagation()
-                          removeAttachment(index, attachment as MessageAttachment)
-                        }}
-                        onClick={(event) => {
-                          if (!openPastedText || !attachment.blob_reference) return
-                          const button = event.currentTarget
-                          openPastedText(attachment as MessageAttachment, () => {
-                            if (mounted.current) button.focus()
-                          })
-                        }}
-                      >
-                        {attachment.name === 'paste.txt' ? 'Pasted text' : attachment.name}
-                      </Tooltip.Trigger>
-                      <Tooltip.Popup side="top" sideOffset={4} className={styles.pastedTextPreview}>
-                        {attachment.pasted_text_preview}
-                      </Tooltip.Popup>
-                    </Tooltip.Root>
+                    <PastedTextContextMenu
+                      path={attachment.path}
+                      canReveal={revealLocalAttachments && !!client?.connected}
+                    >
+                      <Tooltip.Root>
+                        <Tooltip.Trigger
+                          render={openPastedText && attachment.blob_reference ? undefined : <span tabIndex={0} />}
+                          className={styles.pastedTextLabel}
+                          onKeyDown={(event) => {
+                            if (event.nativeEvent.isComposing || !editable ||
+                              (event.key !== 'Backspace' && event.key !== 'Delete')) return
+                            event.preventDefault()
+                            event.stopPropagation()
+                            removeAttachment(index, attachment as MessageAttachment)
+                          }}
+                          onClick={(event) => {
+                            if (!openPastedText || !attachment.blob_reference) return
+                            const button = event.currentTarget
+                            openPastedText(attachment as MessageAttachment, () => {
+                              if (mounted.current) button.focus()
+                            })
+                          }}
+                        >
+                          {attachment.name === 'paste.txt' ? 'Pasted text' : attachment.name}
+                        </Tooltip.Trigger>
+                        <Tooltip.Popup side="top" sideOffset={4} className={styles.pastedTextPreview}>
+                          {attachment.pasted_text_preview}
+                        </Tooltip.Popup>
+                      </Tooltip.Root>
+                    </PastedTextContextMenu>
                   ) : <span>{attachment.name}</span>
                 )}
                 <button

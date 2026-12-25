@@ -91,6 +91,7 @@ function CopyMessage({ content }: { content: string }) {
 
 export function TranscriptView({
   client,
+  revealLocalAttachments = false,
   data,
   live,
   disablePaging,
@@ -136,6 +137,7 @@ export function TranscriptView({
   onRestoreRewind,
 }: {
   client: WakuClient | null
+  revealLocalAttachments?: boolean
   data: SavedTranscript
   live?: LiveTranscript
   disablePaging?: boolean
@@ -613,7 +615,12 @@ export function TranscriptView({
             <div className={styles.attachments}>
               {row.message.attachments.map((attachment, index) => (
                 attachment.pasted_text_preview != null ? (
-                  <PastedTextAttachment key={`${attachment.path}-${index}`} client={client} attachment={attachment} />
+                  <PastedTextAttachment
+                    key={`${attachment.path}-${index}`}
+                    client={client}
+                    attachment={attachment}
+                    canReveal={revealLocalAttachments}
+                  />
                 ) : <span
                   className={`${styles.attachment} ${attachment.is_image ? styles.imageAttachment : ''}`}
                   key={`${attachment.path}-${index}`}

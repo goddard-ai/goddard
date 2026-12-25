@@ -4428,6 +4428,7 @@ function DesktopWorkspace() {
         !error ? (
           <TranscriptView
             client={connectedClient}
+            revealLocalAttachments={daemonConfig.kind === 'unconfigured'}
             task={selectedTask}
             forking={forkingTaskIds.has(selectedTask.id) || !forkRecovery.ready || !!forkRecovery.pending}
             forkNotice={forkNotices[selectedTask.id]}
@@ -4763,6 +4764,7 @@ function DesktopWorkspace() {
         {selectedTask && (
           <Composer
             draftOwner={daemonIdentity}
+            revealLocalAttachments={daemonConfig.kind === 'unconfigured'}
             openPastedText={connectedClient ? (attachment, restoreFocus) => openPastedTextPanel(
               connectedClient,
               attachment,
