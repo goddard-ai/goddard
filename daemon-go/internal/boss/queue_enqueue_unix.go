@@ -82,6 +82,9 @@ func (l *PromptAuthorityLease) EnqueueEmployee(ctx context.Context, conn *sql.Co
 				return errors.New("a new task has no sibling assignments to wait on")
 			}
 		}
+		if err = validateAssistantOrigin(ctx, conn, raw, queued); err != nil {
+			return err
+		}
 		if err = queueAttemptValidate(ctx, conn, raw, queued, validate); err != nil {
 			return err
 		}
