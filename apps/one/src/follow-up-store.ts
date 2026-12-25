@@ -300,10 +300,13 @@ export function createFollowUpStore(
       const remaining = temporary?.filter((message) => !accepted.has(message.id)) ?? []
       for (const message of temporary ?? []) {
         if (accepted.has(message.id)) {
-          temporaryUncertain.delete(message.id)
+          if (temporaryUncertain.delete(message.id)) state$.errors[taskId] = undefined
+          paused.delete(message.id)
+          annotationDrafts.delete(message.id)
           temporarySteers.get(message.id)?.()
           temporarySteers.delete(message.id)
           delete state$.steering[message.id]
+          steeringTasks.delete(message.id)
         }
       }
       if (temporary) {

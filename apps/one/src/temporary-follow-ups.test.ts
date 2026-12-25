@@ -159,7 +159,7 @@ test('reconnecting during a temporary delivery does not send it a second time', 
   } as unknown as WakuClient
   const store = createFollowUpStore(() => {}, async () => {}, async () => {})
   store.setClient(client)
-  await store.enqueue(task, 'private follow-up')
+  const id = await store.enqueue(task, 'private follow-up')
   await new Promise((resolve) => setTimeout(resolve, 0))
   task = { ...task, status: 'idle', turns: [{ id: 'first', status: 'completed' }] } as AgentSession
   const sending = store.refresh(task.id)
@@ -173,6 +173,12 @@ test('reconnecting during a temporary delivery does not send it a second time', 
   await new Promise((resolve) => setTimeout(resolve, 0))
   expect(sent).toBe(1)
   expect(store.errors[task.id]).toContain('may have been sent')
+  // The next snapshot can reveal that the original request landed.
+  task = { ...task, messages: [{ id, role: 'user', turn_id: 'next' }] } as AgentSession
+  await store.refresh(task.id)
+  expect(store.queues[task.id]).toEqual([])
+  expect(store.errors[task.id]).toBeUndefined()
+  expect(sent).toBe(1)
   store.setClient(null)
 })
 
