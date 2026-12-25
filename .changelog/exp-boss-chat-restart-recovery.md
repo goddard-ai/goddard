@@ -1,1 +1,1 @@
-- Boss Chat keeps requests and queued attachments when you clear the conversation, so results can still arrive. After a daemon restart, it recovers queued requests and flags turns whose delivery could not be confirmed.
+- Clearing Boss Chat keeps requests and their queued attachments. After a daemon restart, Boss Chat recovers interrupted requests, preserves attachments on retry, flags unconfirmed deliveries, and labels failed turns with any partial response.

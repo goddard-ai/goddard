@@ -1295,16 +1295,14 @@ pub(super) fn forward_driver_events(
                                 let prompt = session.messages.iter().find(|message| {
                                     message.turn_id == Some(turn.id) && message.role == crate::model::MessageRole::User
                                 })?;
-                                let text = if *success {
-                                    session.messages.iter().rev().find(|message| {
-                                        message.turn_id == Some(turn.id)
-                                            && message.role == crate::model::MessageRole::Assistant
-                                            && !message.hidden && !message.content.trim().is_empty()
-                                    }).map(|message| message.visible_content().to_owned())
-                                } else {
-                                    Some("The Boss coordinator could not finish this turn.".to_owned())
-                                };
-                                Some((turn.id, prompt.id, turn.completed_at.unwrap_or(turn.started_at), text))
+                                let text =
+                                    super::boss_chat_routing::chat_turn_response(session, turn.id);
+                                Some((
+                                    turn.id,
+                                    prompt.id,
+                                    turn.completed_at.unwrap_or(turn.started_at),
+                                    text,
+                                ))
                             })
                     };
                     if let Some((turn, prompt, at, text)) = reply

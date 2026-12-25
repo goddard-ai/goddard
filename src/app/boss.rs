@@ -721,6 +721,34 @@ pub(super) struct BossChatViewportDelivery {
     pub(super) failures: u32,
 }
 
+#[derive(PartialEq, Eq)]
+struct ChatRetryPayload {
+    session: Uuid,
+    text: String,
+    reply: Option<waku_protocol::boss_chat::ReplyTarget>,
+    display: Option<String>,
+    atoms: Vec<waku_protocol::model::MessageAtom>,
+    attachments: Vec<crate::model::MessageAttachment>,
+}
+
+impl ChatRetryPayload {
+    fn new(session: Uuid, submission: &ComposerSubmission) -> Self {
+        Self {
+            session,
+            text: submission.prompt.clone(),
+            reply: submission.boss_reply,
+            display: submission.display_content.clone(),
+            atoms: submission.message_atoms.clone(),
+            attachments: submission.attachments.clone(),
+        }
+    }
+
+    fn take_retry_id(&self, retries: &mut Vec<(Uuid, Self)>) -> Option<Uuid> {
+        let index = retries.iter().position(|(_, payload)| payload == self)?;
+        Some(retries.remove(index).0)
+    }
+}
+
 pub(super) struct BossUi {
     pub states: HashMap<DaemonKey, BossState>,
     pub(super) chat_reading: BossChatReading,
@@ -730,7 +758,7 @@ pub(super) struct BossUi {
     deferred_chat_refresh: Option<Uuid>,
     pub(super) chat_viewport: BossChatViewportDelivery,
     pub(super) chat_retries_in_flight: HashSet<Uuid>,
-    pub(super) chat_retry: HashMap<DaemonKey, (Uuid, String, Option<waku_protocol::boss_chat::ReplyTarget>)>,
+    chat_retry: HashMap<DaemonKey, Vec<(Uuid, ChatRetryPayload)>>,
     pub(super) reply_drafts: HashMap<DaemonKey, (waku_protocol::boss_chat::ReplyTarget, String)>,
     /// Recommendation ids whose "Message to Boss" disclosure is expanded —
     /// view state only, the cards live inline in transcript rows.
@@ -4249,11 +4277,11 @@ impl Waku {
             self.show_toast(tr!("boss.unreachable"));
             return;
         };
-        let id = submission.queued_id.or_else(|| {
-            let (id, text, target) = self.boss_ui.chat_retry.get(&key)?;
-            (text == &submission.prompt && *target == submission.boss_reply).then_some(*id)
-        }).unwrap_or_else(Uuid::new_v4);
-        self.boss_ui.chat_retry.remove(&key);
+        let retry_payload = ChatRetryPayload::new(session, &submission);
+        let id = submission
+            .queued_id
+            .or_else(|| retry_payload.take_retry_id(self.boss_ui.chat_retry.get_mut(&key)?))
+            .unwrap_or_else(Uuid::new_v4);
         submission.queued_id = Some(id);
         if let Some(preview) = submission.transcript_preview() {
             self.show_employee_prompt_preview(session, preview, cx);
@@ -4312,7 +4340,9 @@ impl Waku {
                 this.refresh_runtime_submission_indicator(session, cx);
                 if let Some((message, retry)) = failure {
                     if retry && this.boss_ui.states.get(&key).is_some_and(|state| state.session_id == Some(session)) {
-                        this.boss_ui.chat_retry.insert(key, (id, submission.prompt.clone(), submission.boss_reply));
+                        let retries = this.boss_ui.chat_retry.entry(key).or_default();
+                        retries.retain(|(retry_id, _)| *retry_id != id);
+                        retries.push((id, retry_payload));
                         if let Some(chat) = this.state.sessions.iter().find(|chat| chat.id == session) {
                             this.recover_runtime_submissions(session, chat.project_id, VecDeque::from([submission]), cx);
                         }
@@ -14843,6 +14873,43 @@ mod tests {
         // token is what the scheduler's single dispatch path recognizes.
         let action = serde_json::to_value(waku_protocol::boss::EmployeeControl::StartNow).unwrap();
         assert_eq!(action, serde_json::json!({ "type": "startNow" }));
+    }
+
+    #[test]
+    fn boss_chat_retry_matches_two_failed_drafts_in_reverse_order() {
+        let session = Uuid::new_v4();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let mut draft = ComposerSubmission::plain("Review @guide.txt".into());
+        draft.attachments.push(crate::model::MessageAttachment {
+            path: "/first/guide.txt".into(),
+            mention: "@guide.txt".into(),
+            name: "guide.txt".into(),
+            is_dir: false,
+            is_image: false,
+            blob_reference: None,
+            pasted_text_preview: None,
+            session_id: None,
+        });
+        let mut retries = vec![(first, ChatRetryPayload::new(session, &draft))];
+        draft.attachments[0].path = "/second/guide.txt".into();
+        retries.push((second, ChatRetryPayload::new(session, &draft)));
+
+        draft.attachments[0].path = "/edited/guide.txt".into();
+        assert_eq!(
+            ChatRetryPayload::new(session, &draft).take_retry_id(&mut retries),
+            None
+        );
+        draft.attachments[0].path = "/second/guide.txt".into();
+        assert_eq!(
+            ChatRetryPayload::new(session, &draft).take_retry_id(&mut retries),
+            Some(second)
+        );
+        draft.attachments[0].path = "/first/guide.txt".into();
+        assert_eq!(
+            ChatRetryPayload::new(session, &draft).take_retry_id(&mut retries),
+            Some(first)
+        );
     }
 
     fn boss_chat_session(project: Uuid, id: Uuid, archived: bool) -> AgentSession {
