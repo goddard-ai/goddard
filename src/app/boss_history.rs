@@ -1,9 +1,45 @@
 //! Read-only, demand-loaded predecessors of the live Boss chat.
-use super::transcript::archived_response_footers;
+use super::transcript::{
+    activity_visible, archived_response_footers, folded_transcript_rows_with_visibility,
+};
 use super::*;
 use crate::ui::ActivationExt;
 use waku_client::DaemonKey;
 use waku_client::persistence::ToolCallVisibility;
+
+pub(super) fn boss_chat_hides_activity(activity: &ActivityItem) -> bool {
+    crate::model::is_context_compaction(activity)
+        || activity.tool_name.as_deref() == Some(crate::model::BOSS_SUMMON_TOOL_NAME)
+}
+
+// Apply the same visibility rules before indexing live and archived conversations.
+// Employee reports still drive coordination and remain in the session.
+fn boss_chat_rows(
+    session: &AgentSession,
+    expanded: &HashSet<Uuid>,
+    pending: Option<Uuid>,
+    visibility: ToolCallVisibility,
+) -> Vec<TranscriptRowKind> {
+    let mut rows = folded_transcript_rows_with_visibility(session, expanded, pending, visibility);
+    let active = session.active_turn_id();
+    rows.retain(|row| match *row {
+        TranscriptRowKind::BossTrigger(_) => false,
+        TranscriptRowKind::Message(index) => !matches!(
+            session.messages[index].notice,
+            Some(crate::model::TranscriptNotice::BossNeedsHandoff { .. })
+        ),
+        TranscriptRowKind::TurnBlock(index) => {
+            let block = &session.transcript_blocks[index];
+            let running = active.is_some() && active == block.turn_id;
+            block.activities.iter().any(|activity| {
+                !boss_chat_hides_activity(activity)
+                    && activity_visible(activity, visibility, running)
+            })
+        }
+        _ => true,
+    });
+    rows
+}
 
 #[derive(Default)]
 pub(super) struct BossChatHistory {
@@ -77,12 +113,7 @@ impl BossHistorySession {
             .as_ref()
             .is_none_or(|rows| rows.signature != signature)
         {
-            let kinds = Arc::new(super::transcript::folded_transcript_rows_with_visibility(
-                &self.session,
-                expanded,
-                None,
-                visibility,
-            ));
+            let kinds = Arc::new(boss_chat_rows(&self.session, expanded, None, visibility));
             let indexes = kinds
                 .iter()
                 .copied()
@@ -323,9 +354,7 @@ impl BossChatHistory {
         if live_windowed {
             rows.push(TranscriptRowKind::HistoryBoundary);
         }
-        rows.extend(super::transcript::folded_transcript_rows_with_visibility(
-            live, expanded, pending, visibility,
-        ));
+        rows.extend(boss_chat_rows(live, expanded, pending, visibility));
         rows
     }
 
@@ -673,6 +702,88 @@ mod tests {
         session.push_message(MessageRole::Assistant, format!("Answer to {prompt}"));
         session.finish_active_turn(TurnStatus::Completed);
         session
+    }
+
+    #[test]
+    fn boss_chat_keeps_decisions_and_tools_without_employee_notices() {
+        use crate::model::{ReportTriggerBoundary, ReportTriggerKind, TranscriptNotice};
+        use TranscriptRowKind::{Message, TurnBlock};
+        let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+        session.boss_managed = true;
+        session.status = SessionStatus::Idle;
+        let trigger = crate::model::ReportTrigger {
+            event_id: Uuid::new_v4(),
+            employee: Uuid::new_v4(),
+            employee_name: "Sam".into(),
+            job_title: "Check preview".into(),
+            kind: ReportTriggerKind::FinishedWithBlocker,
+            boundary: ReportTriggerBoundary::Opening,
+            reference_context: None,
+        };
+        let employee = trigger.employee;
+        assert!(session.adopt_submitted_prompt(
+            "report",
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Some(Uuid::new_v4()),
+            true,
+            Some(trigger),
+        ));
+        let summon = ActivityItem::new(None, ActivityKind::Tool, "Summoned", None, true)
+            .with_tool_name(Some(crate::model::BOSS_SUMMON_TOOL_NAME));
+        push_transcript_activity(&mut session, summon, false);
+        let mut handoff = crate::model::Message::new(MessageRole::System, "Unlanded work");
+        handoff.notice = Some(TranscriptNotice::BossNeedsHandoff {
+            employee,
+            project: "Atlas".into(),
+            outcome: None,
+        });
+        session.messages.push(handoff);
+        let mut decision = crate::model::Message::new(MessageRole::System, "Use preview");
+        decision.notice = Some(TranscriptNotice::BossDecision {
+            employee,
+            blocker: "Staging is unavailable".into(),
+        });
+        session.messages.push(decision);
+        session.finish_active_turn(TurnStatus::Completed);
+        // The daemon publishes an urgent blocker as its own assistant message.
+        session.messages.push(crate::model::Message::new(
+            MessageRole::Assistant,
+            "Check preview\n\nStaging is unavailable",
+        ));
+
+        let history = BossChatHistory::default();
+        let expanded = HashSet::new();
+        assert_eq!(
+            history.transcript_rows(&session, &expanded, None, false),
+            vec![Message(2), Message(3)]
+        );
+        assert_eq!(
+            *BossHistorySession::new(session.clone()).rows(&expanded, ToolCallVisibility::ShowAll),
+            vec![Message(2), Message(3)]
+        );
+        session.transcript_blocks[0]
+            .activities
+            .push(ActivityItem::new(
+                None,
+                ActivityKind::Tool,
+                "Check preview",
+                None,
+                true,
+            ));
+        assert_eq!(
+            history.transcript_rows(&session, &expanded, None, false),
+            vec![TurnBlock(0), Message(2), Message(3)]
+        );
+        let archived = BossHistorySession::new(session);
+        assert_eq!(
+            *archived.rows(&expanded, ToolCallVisibility::ShowAll),
+            vec![TurnBlock(0), Message(2), Message(3)]
+        );
+        assert_eq!(
+            *archived.rows(&expanded, ToolCallVisibility::HideSuccessful),
+            vec![Message(2), Message(3)]
+        );
     }
 
     #[test]
