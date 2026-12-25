@@ -699,8 +699,9 @@ export function createFollowUpStore(
       else temporaryQueues.delete(taskId)
       state$.queues[taskId] = (state$.queues[taskId] ?? []).filter((message) => message.id !== id)
       annotationDrafts.delete(id)
-      temporaryUncertain.delete(id)
+      if (temporaryUncertain.delete(id)) state$.errors[taskId] = undefined
       paused.delete(id)
+      if (remaining.length) pending.add(taskId)
       onChange()
       return
     }

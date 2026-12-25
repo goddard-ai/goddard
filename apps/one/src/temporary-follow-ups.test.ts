@@ -96,6 +96,7 @@ test.each(['connection lost', 'unexpected response'])(
         if (command.type === 'workspace') return { type: 'ack' }
         if (command.type === 'promptWithConfiguration') {
           sent++
+          if (command.prompt === 'second follow-up') return { type: 'ack' }
           if (failure === 'unexpected response') return { type: 'unexpected' }
           throw new Error('connection lost')
         }
@@ -105,6 +106,7 @@ test.each(['connection lost', 'unexpected response'])(
     const store = createFollowUpStore(() => {}, async () => {}, async () => {})
     store.setClient(client)
     const id = await store.enqueue(task, 'private follow-up')
+    await store.enqueue(task, 'second follow-up')
     await new Promise((resolve) => setTimeout(resolve, 0))
     task = { ...task, status: 'idle', turns: [{ id: 'first', status: 'completed' }] } as AgentSession
     await store.refresh(task.id)
@@ -117,6 +119,9 @@ test.each(['connection lost', 'unexpected response'])(
     expect(store.errors[task.id]).toContain('may have been sent')
     expect(writes).toEqual([])
     await store.remove(task.id, id)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(sent).toBe(2)
+    expect(store.errors[task.id]).toBeUndefined()
     expect(store.queues[task.id]).toEqual([])
     store.setClient(null)
   } finally {
