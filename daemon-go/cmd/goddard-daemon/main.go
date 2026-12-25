@@ -95,16 +95,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	source := &backend.LiveCatalogSource{
-		Sessions: state.Live, DefaultCWD: cwd,
-		Boss: func(ctx context.Context) (backend.BossCatalogView, error) {
-			return backend.ReadBossCatalog(ctx, state.DB)
-		},
+	bossCatalog := func(ctx context.Context) (backend.BossCatalogView, error) {
+		return backend.ReadBossCatalog(ctx, state.DB)
 	}
-	catalog := &backend.CatalogBackend{
-		Snapshot: source.Snapshot,
-		Fallback: &backend.HydrationBackend{Sessions: state.Live},
-	}
+	source := &backend.LiveCatalogSource{Sessions: state.Live, DefaultCWD: cwd, Boss: bossCatalog}
+	reads, _ := backend.SessionReads(state.DB, state.Live, bossCatalog)
+	catalog := &backend.CatalogBackend{Snapshot: source.Snapshot, Fallback: reads}
 	dispatch := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: catalog}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatch, Runtime: transport.NewRuntimeQueues(dispatch)}
 	handler := &transport.Server{

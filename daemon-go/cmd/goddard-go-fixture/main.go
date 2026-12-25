@@ -201,23 +201,9 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 	bossCatalog := func(ctx context.Context) (backend.BossCatalogView, error) {
 		return backend.ReadBossCatalog(ctx, db)
 	}
-	projection := backend.BossProjection(func(ctx context.Context, id string) (*backend.EmployeeSelection, error) {
-		view, err := bossCatalog(ctx)
-		if err != nil {
-			return nil, err
-		}
-		employee, ok := view.Employees[id]
-		if !ok {
-			return nil, nil
-		}
-		return &employee, nil
-	})
-	hydration := &backend.HydrationBackend{Sessions: live, Projection: projection}
 	source := &backend.LiveCatalogSource{Sessions: live, Boss: bossCatalog, DefaultCWD: cwd, ProjectlessRoot: projectless}
-	payloads := &backend.TranscriptPayloadBackend{DB: db, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, db, id) }, Fallback: hydration}
-	windows := &backend.TranscriptWindowBackend{DB: db, Flush: live.FlushSession, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, db, id) }, Fallback: payloads}
-	find := &backend.TranscriptFindBackend{DB: db, Flush: live.FlushSession, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, db, id) }, Fallback: windows}
-	metadata := &backend.FixtureMetadataBackend{Sessions: live, Fallback: find}
+	reads, windows := backend.SessionReads(db, live, bossCatalog)
+	metadata := &backend.FixtureMetadataBackend{Sessions: live, Fallback: reads}
 	scratchStore := storage.NewScratchStore(root, live)
 	scratchStore.StartSweep()
 	planStore := storage.NewPlanDeliveryStore(root, live)
