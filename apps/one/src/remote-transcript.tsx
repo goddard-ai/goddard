@@ -68,6 +68,7 @@ export function RemoteTranscript({
   toggleGit,
   focusComposer,
   promptHandle,
+  onSubmittedPrompt,
   compact,
   onLand,
   findOpen,
@@ -85,6 +86,7 @@ export function RemoteTranscript({
   onLand: (task: AgentSession, client: WakuClient) => void
   focusComposer: React.RefObject<(() => void) | null>
   promptHandle?: React.RefObject<ComposerPromptHandle | null>
+  onSubmittedPrompt?: React.ComponentProps<typeof Composer>['onSubmittedPrompt']
   findOpen: boolean
   closeFind: () => void
   onFinderDraft: (draft: RemoteDraftFinder | null) => void
@@ -565,6 +567,7 @@ export function RemoteTranscript({
         {annotationError && <div role="alert">{annotationError}</div>}
         <TaskComposer
           promptHandle={promptHandle}
+          onSubmittedPrompt={onSubmittedPrompt}
           capturePasteAdvance={capturePasteAdvance}
           openPastedText={client && openPastedTextPanel
             ? (attachment, restoreFocus) => openPastedTextPanel(client, attachment, current, restoreFocus)

@@ -1713,6 +1713,54 @@ function DesktopWorkspace() {
 
   const localPrompt = useRef<ComposerPromptHandle | null>(null)
   const remotePrompt = useRef<ComposerPromptHandle | null>(null)
+  const remoteHistoryTarget = remoteRow?.target
+  const historyHost = remoteHistoryTarget?.hostId
+  const historyIdentity = remoteHistoryTarget?.identity
+  const historyClient = historyHost ? remoteWorkspace?.catalogs.clientFor(historyHost) : null
+  const [remoteHistory, setRemoteHistory] = useState<{
+    identity: object
+    client: WakuClient
+    scope: string
+    rows: ComposerDraft[]
+  } | null>(null)
+  useEffect(() => {
+    if (!remoteWorkspace || !historyHost || !historyIdentity || !historyClient) return
+    let active = true
+    void remoteWorkspace.remotes.terminalScopeFor(historyHost, historyIdentity).then((transport) => {
+      if (!active || !transport) return
+      const scope = JSON.stringify(['remote', transport])
+      setRemoteHistory({
+        identity: historyIdentity, client: historyClient, scope,
+        rows: readRecentPrompts(localStorage, scope),
+      })
+    }).catch(() => {})
+    return () => { active = false }
+  }, [remoteWorkspace?.remotes, historyHost, historyIdentity, historyClient])
+  const currentRemoteHistory = remoteHistory &&
+    remoteHistory.identity === historyIdentity && remoteHistory.client === historyClient
+    ? remoteHistory : null
+  function recordRemotePrompt(draft: ComposerDraft) {
+    if (!currentRemoteHistory) return
+    try {
+      const rows = recordRecentPrompt(localStorage, currentRemoteHistory.scope, draft)
+      setRemoteHistory((current) => current?.scope === currentRemoteHistory.scope
+        ? { ...current, rows } : current)
+    } catch {
+      setWorkspaceError('The prompt was sent. Could not save it in recent prompts.')
+    }
+  }
+  function restoreRemotePrompt(draft: ComposerDraft) {
+    const target = remoteHistoryTarget
+    const composer = remotePrompt.current
+    if (!target || !currentRemoteHistory || !remoteWorkspace || !composer ||
+        remoteWorkspace.catalogs.identityFor(target.hostId) !== target.identity ||
+        remoteWorkspace.catalogs.selection.state.sessionId !== target.sessionId ||
+        remoteWorkspace.catalogs.selection.state.hostId !== target.hostId ||
+        composer.taskId !== target.sessionId || composer.client !== currentRemoteHistory.client ||
+        remoteWorkspace.catalogs.clientFor(target.hostId) !== composer.client) return
+    composer.restore(draft)
+  }
+
   function insertPalettePrompt(target: CompactTarget, text: string) {
     const composer = (remoteSelected ? remotePrompt : localPrompt).current
     if (!target.current() || composer?.taskId !== target.task.id || composer.client !== target.client)
@@ -4235,6 +4283,7 @@ function DesktopWorkspace() {
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
             promptHandle={remotePrompt}
+            onSubmittedPrompt={recordRemotePrompt}
             openPastedTextPanel={openPastedTextPanel}
             capturePasteAdvance={capturePasteAdvance}
             onFinderDraft={setRemoteDraftFinder}
@@ -5649,8 +5698,12 @@ function DesktopWorkspace() {
           onNewTask={newTaskFromSelection}
           onNewTerminalIn={connectedClient?.connected ? openTerminalProjectPicker : undefined}
           onInsertPrompt={insertPalettePrompt}
-          recentPrompts={!remoteSelected && !selectedTask?.incognito ? recentPrompts : undefined}
-          onRestoreRecentPrompt={!remoteSelected && selectedTask && !selectedTask.incognito ? (draft) => {
+          recentPrompts={remoteSelected
+            ? (remoteRow?.task.incognito ? undefined : currentRemoteHistory?.rows)
+            : (!selectedTask?.incognito ? recentPrompts : undefined)}
+          onRestoreRecentPrompt={remoteSelected
+            ? (remoteRow?.task.incognito ? undefined : restoreRemotePrompt)
+            : selectedTask && !selectedTask.incognito ? (draft) => {
             const composer = localPrompt.current
             if (selectedTaskRef.current?.id === selectedTask.id && composer?.taskId === selectedTask.id &&
                 composer.client === connectedClientRef.current) composer.restore(draft)
