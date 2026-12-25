@@ -19,6 +19,8 @@ import (
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
 	"github.com/goddard-ai/goddard/daemon-go/internal/integrations"
+	"github.com/goddard-ai/goddard/daemon-go/internal/localization"
+	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/startup"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
@@ -145,10 +147,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return storage.SaveCandidateSettings(filepath.Join(home, ".goddard", "settings.json"), current, proposed)
 		},
 	}
+	shell, err := backend.NewDefaultProviderShellOwner()
+	if err != nil {
+		return fmt.Errorf("provider discovery: %w", err)
+	}
+	probe := &backend.FixtureProviderProbeBackend{
+		Config: providers.FastProbeConfig{
+			Environment: providers.CurrentSearchEnvironment(),
+			CacheDir:    filepath.Join(root, "model-cache"), Translate: localization.Translate,
+		},
+		Shell: shell, Fallback: settings,
+	}
 	runtimeCtx, stopRuntime := context.WithCancel(ctx)
 	defer stopRuntime()
 	runtime := &backend.StableRuntimeBackend{
-		Hub: hub, Sessions: state.Live, Projectless: projectless, RecoveryWindow: windows.ReadWindow, Fallback: settings,
+		Hub: hub, Sessions: state.Live, Projectless: projectless, RecoveryWindow: windows.ReadWindow, Fallback: probe,
 		Scratch: scratch, Plans: plans,
 	}
 	metadata.Retire = runtime.RetireRuntimeSet

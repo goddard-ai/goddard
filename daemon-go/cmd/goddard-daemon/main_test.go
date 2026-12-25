@@ -37,6 +37,7 @@ func testCandidate(t *testing.T, host string) {
 	t.Setenv("GODDARD_DEV_DATA_DIR", root)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("SHELL", "/bin/sh")
 	if err := os.Mkdir(filepath.Join(home, ".goddard"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -180,8 +181,12 @@ func testCandidate(t *testing.T, host string) {
 		break
 	}
 	if probe := os.Getenv("GODDARD_RUST_QUEUE_CLIENT"); probe != "" {
-		if out, err := exec.CommandContext(ctx, probe, "ws://"+ws.RemoteAddr().String()+"/v1", "candidate", task).CombinedOutput(); err != nil {
-			t.Fatalf("Rust client catalog and hydration: %v\n%s", err, out)
+		binary := filepath.Join(root, "codex-probe")
+		if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf 'codex-cli 1.2.3\\n'\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.CommandContext(ctx, probe, "ws://"+ws.RemoteAddr().String()+"/v1", "candidate", task, binary).CombinedOutput(); err != nil {
+			t.Fatalf("Rust client candidate compatibility: %v\n%s", err, out)
 		}
 	}
 

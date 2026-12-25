@@ -6,7 +6,7 @@ use std::time::Duration;
 use uuid::Uuid;
 use waku_client::{
     Command, DaemonClient, ReplayCursor, ResponsePayload, event_from_wire,
-    model::{DriverEvent, QueuedMessageSource},
+    model::{DriverEvent, ProviderKind, QueuedMessageSource},
 };
 
 #[path = "queue_event_probe/runtime.rs"]
@@ -73,6 +73,32 @@ fn main() -> anyhow::Result<()> {
         anyhow::ensure!(
             session.id == task && session.title == "Candidate task",
             "task hydration changed"
+        );
+        let binary = args
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("missing provider binary"))?;
+        let ResponsePayload::ProviderProbe { probe, version } = client.request(
+            Uuid::nil(),
+            Uuid::nil(),
+            Command::ProbeProvider {
+                provider: ProviderKind::Codex,
+                binary_override: Some(binary.clone()),
+                discover_models: false,
+                probe_version: true,
+            },
+        )?
+        else {
+            anyhow::bail!("expected provider probe");
+        };
+        anyhow::ensure!(
+            probe.installed && probe.path.as_deref() == Some(std::path::Path::new(&binary)),
+            "provider executable was not resolved"
+        );
+        anyhow::ensure!(
+            version
+                .as_deref()
+                .is_some_and(|value| value.contains("1.2.3")),
+            "provider version was not returned"
         );
         client.shutdown();
         return Ok(());
