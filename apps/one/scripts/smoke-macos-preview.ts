@@ -29,6 +29,19 @@ try {
   await run('/usr/bin/codesign', '--verify', '--deep', '--strict', app)
   for (const executable of ['MacOS/goddard-daemon', 'MacOS/waku-runtime-host', 'Resources/goddard-agent'])
     await run('/usr/bin/codesign', '--verify', '--strict', join(app, 'Contents', executable))
+  const agent = Bun.spawnSync([join(app, 'Contents/Resources/goddard-agent'), '--help'], {
+    env: { HOME: fixture, PATH: '/usr/bin:/bin' },
+  })
+  if (agent.exitCode !== 0 || !agent.stdout.toString().includes('goddard-agent'))
+    throw new Error('The relocated agent did not return its CLI help.')
+  const terminal = await readFile(join(app, 'Contents/Resources/terminal/index.html'), 'utf8')
+  if (!terminal.includes('terminalWrite') || !terminal.includes('terminalRestore'))
+    throw new Error('The relocated preview is missing its terminal renderer.')
+  const bootstrapPath = join(app, 'Contents/Resources/ssh/bootstrap.json')
+  const bootstrap = JSON.parse(await readFile(bootstrapPath, 'utf8'))
+  if (!bootstrap.version || typeof bootstrap.script !== 'string' ||
+      !bootstrap.script.includes('%VERSION%') || !bootstrap.script.includes('%PROTOCOL%'))
+    throw new Error('The relocated preview is missing its SSH bootstrap.')
   await run(process.execPath, fileURLToPath(new URL('smoke-macos-daemon.ts', import.meta.url)), app)
 } finally {
   await rm(fixture, { recursive: true, force: true })
