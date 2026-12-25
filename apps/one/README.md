@@ -34,8 +34,9 @@ bun run --filter @waku/one build
 ```
 
 The macOS app is written to
-`apps/one/.one/native/macos/Goddard.app`. The build compiles the Rust daemon,
-copies it next to the app executable, and signs both. It uses ad hoc signing by
+`apps/one/.one/native/macos/Goddard.app`. The build bundles the Rust daemon,
+agent CLI, and runtime host, then signs and verifies the app and its helpers.
+It uses ad hoc signing by
 default; set `GODDARD_ONE_CODESIGN_IDENTITY` to use a local signing identity.
 This is a development build, not a release distribution or notarization flow.
 

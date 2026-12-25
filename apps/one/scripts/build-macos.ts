@@ -85,3 +85,10 @@ if (bundledSandbox && identity !== '-')
   ])
 // One supplies the app entitlements during its initial signature.
 run('codesign', [...signingFlags, '--preserve-metadata=entitlements,requirements,flags', bundle])
+// Helpers in Resources are sealed by the outer signature as resources.
+// Verify their executable signatures independently as well.
+for (const helper of [bundledDaemon, bundledAgent, bundledRuntimeHost]) {
+  run('codesign', ['--verify', '--strict', helper])
+}
+if (bundledSandbox && identity !== '-') run('codesign', ['--verify', '--strict', bundledSandbox])
+run('codesign', ['--verify', '--deep', '--strict', bundle])
