@@ -171,6 +171,12 @@ func testCandidate(t *testing.T, host string) {
 		}
 		break
 	}
+	if probe := os.Getenv("GODDARD_RUST_QUEUE_CLIENT"); probe != "" {
+		if out, err := exec.CommandContext(ctx, probe, "ws://"+ws.RemoteAddr().String()+"/v1", "candidate", task).CombinedOutput(); err != nil {
+			t.Fatalf("Rust client catalog and hydration: %v\n%s", err, out)
+		}
+	}
+
 	if host != "" {
 		runtime := "20000000-0000-4000-8000-000000000017"
 		send := func(id string, command map[string]any) {

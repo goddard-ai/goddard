@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use uuid::Uuid;
 use waku_client::{
-    DaemonClient, ReplayCursor, event_from_wire,
+    Command, DaemonClient, ReplayCursor, ResponsePayload, event_from_wire,
     model::{DriverEvent, QueuedMessageSource},
 };
 
@@ -19,6 +19,35 @@ fn main() -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("missing address"))?;
     let id = Uuid::parse_str("00000000-0000-4000-8000-000000000001")?;
     let mode = args.next();
+    if mode.as_deref() == Some("candidate") {
+        let task = Uuid::parse_str(&args.next().ok_or_else(|| anyhow::anyhow!("missing task"))?)?;
+        let client = DaemonClient::connect_with_resume(&address, "isolated-test".into(), vec![])?;
+        let ResponsePayload::TaskState { sessions, .. } =
+            client.request(Uuid::nil(), Uuid::nil(), Command::LoadTaskState)?
+        else {
+            anyhow::bail!("expected task catalog");
+        };
+        anyhow::ensure!(
+            sessions.iter().any(|session| session.id == task),
+            "task missing from catalog"
+        );
+        let ResponsePayload::Session {
+            session: Some(session),
+        } = client.request(
+            task,
+            Uuid::nil(),
+            Command::HydrateSession { session_id: task },
+        )?
+        else {
+            anyhow::bail!("expected hydrated session");
+        };
+        anyhow::ensure!(
+            session.id == task && session.title == "Candidate task",
+            "task hydration changed"
+        );
+        client.shutdown();
+        return Ok(());
+    }
     if let Some(scenario @ ("runtime" | "late" | "late-close" | "reconnect")) = mode.as_deref() {
         return runtime::run(&address, scenario);
     }
