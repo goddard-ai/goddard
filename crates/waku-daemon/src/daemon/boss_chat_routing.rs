@@ -2200,7 +2200,9 @@ mod tests {
             .chat_request_coordinator(legacy, source, None)
             .unwrap();
         let unbound = classify("Published before binding");
-        let pending = Uuid::new_v4();
+        let (sent, sent_coordinator) = prepare("Already submitted");
+        // Older unconfirmed notices derived their event ID from this prompt ID.
+        let pending = Uuid::from_u128(sent.as_u128() ^ 2);
         backend
             .boss
             .register_chat_prompt(Prompt {
@@ -2229,22 +2231,36 @@ mod tests {
         original.attachments.push(attachment.clone());
         backend.publish_boss_chat_message(source, original).unwrap();
         let (parked, parked_coordinator) = prepare("Already parked");
-        let (sent, sent_coordinator) = prepare("Already submitted");
         let (finished, finished_coordinator) = prepare("Already completed");
         let (failed, failed_coordinator) = prepare("Failed with partial response");
         let (empty_failure, empty_coordinator) = prepare("Failed without a response");
         let (cancelled, cancelled_coordinator) = prepare("Cancelled while parked");
-        let cancelled_version = backend
-            .boss
-            .document()
-            .chat_requests
-            .into_iter()
-            .find(|request| request.id == cancelled)
-            .unwrap()
-            .version;
+        let cancel = Uuid::new_v4();
         backend
             .boss
-            .transition_chat_request(cancelled, cancelled_version, RequestStatus::Cancelled)
+            .register_chat_prompt(Prompt {
+                id: cancel,
+                text: "Cancel this request".into(),
+                submitted_at: 2,
+                project_id: None,
+                reply_to: Some(cancelled),
+                reply_appearance: Some(cancelled),
+                routing: Routing::Pending,
+            })
+            .unwrap();
+        backend
+            .boss
+            .route_chat_prompt(
+                cancel,
+                Routing::Classified {
+                    request_id: cancelled,
+                    intent: Intent::Cancel,
+                },
+            )
+            .unwrap();
+        let cancellation = backend
+            .boss
+            .record_chat_control(cancel, cancelled, Intent::Cancel)
             .unwrap();
 
         let sent_turn = Uuid::new_v4();
@@ -2319,6 +2335,10 @@ mod tests {
                 .map(|message| message.id)
                 .collect::<Vec<_>>()
         };
+        reopened
+            .boss
+            .record_unconfirmed_chat_turn(sent_coordinator, sent, 3)
+            .unwrap();
         let document = reopened.boss.document();
         let request_for = |id| {
             document
@@ -2391,7 +2411,17 @@ mod tests {
                 matches!(&events[0].content, EventContent::Outcome { text } if text == expected)
             );
         }
-        assert_eq!(document.chat_events.len(), 4);
+        assert_eq!(request_for(cancelled).status, RequestStatus::Cancelled);
+        assert!(document.chat_events.contains(&cancellation));
+        assert_eq!(
+            document
+                .chat_events
+                .iter()
+                .filter(|event| event.parent_id == Some(sent))
+                .count(),
+            1
+        );
+        assert_eq!(document.chat_events.len(), 5);
         reopened
             .boss
             .settle_chat_coordinator_turn(
@@ -2407,7 +2437,17 @@ mod tests {
             reopened.boss.chat_coordinator_status(sent_coordinator),
             Some(RequestStatus::Completed)
         );
-        assert_eq!(reopened.boss.document().chat_events.len(), 5);
+        let settled = reopened.boss.document();
+        assert_eq!(
+            settled
+                .chat_requests
+                .iter()
+                .find(|request| request.id == sent)
+                .unwrap()
+                .coordinator_turn(sent),
+            Some(waku_protocol::boss_chat::CoordinatorTurn::Settled(true))
+        );
+        assert_eq!(settled.chat_events.len(), 6);
         drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
     }
