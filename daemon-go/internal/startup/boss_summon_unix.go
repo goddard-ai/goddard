@@ -36,7 +36,7 @@ type bossSummonState struct {
 	}
 }
 
-// BossSummon admits explicitly configured local Actor assignments through
+// BossSummon admits explicitly configured local Boss assignments through
 // the shared transaction and verifies their project using daemon policy.
 func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, wake func(), validatePath func(string) (string, error)) *backend.BossSummonBackend {
 	var mu sync.Mutex
@@ -45,11 +45,20 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		if caller != "" {
 			return result, errors.New("Boss summon requires a human client")
 		}
-		if input.WorkGoal != "actor" || ((input.OutcomeID == nil) == summonNull(input.NewOutcome)) || input.Provider == nil || input.Model == nil || strings.TrimSpace(*input.Model) == "" ||
+		assistant := input.WorkGoal == "assistant"
+		if (!assistant && input.WorkGoal != "actor") || input.Provider == nil || input.Model == nil || strings.TrimSpace(*input.Model) == "" ||
 			(*input.Provider != "codex" && *input.Provider != "devin") || input.GroupID != nil || input.BaseBranch != nil || input.AdoptWorktree != nil ||
 			(input.Workspace != nil && *input.Workspace != "local") || input.ServiceTier != nil || input.Plan != nil || input.Item != nil ||
 			!summonNull(input.Permissions) || !summonNull(input.Resources) {
-			return result, errors.New("Boss summon requires a local Actor, explicit model, and an unplanned outcome")
+			return result, errors.New("Boss summon requires a local assignment and an explicit model")
+		}
+		if assistant {
+			if *input.Provider != "codex" || input.OutcomeID != nil || !summonNull(input.NewOutcome) || input.BossAuthority ||
+				input.FinishesOutcome || input.AfterSuccess != nil || len(input.Prerequisites) > 0 {
+				return result, errors.New("Boss Assistant requires local read-only Codex without an outcome")
+			}
+		} else if (input.OutcomeID == nil) == summonNull(input.NewOutcome) {
+			return result, errors.New("Boss Actor requires exactly one outcome")
 		}
 		mu.Lock()
 		defer mu.Unlock()
@@ -102,8 +111,8 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 			return result, errors.New("Boss summon project is not registered")
 		}
 		var newOutcome *boss.NewSummonOutcome
-		var validOutcome bool
-		if input.OutcomeID == nil {
+		var validOutcome = assistant
+		if !assistant && input.OutcomeID == nil {
 			var requested struct{ Outcome, SuccessCriteria string }
 			if err := json.Unmarshal(input.NewOutcome, &requested); err != nil {
 				return result, err
@@ -115,7 +124,7 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 			newOutcome = &boss.NewSummonOutcome{ID: outcome, Outcome: requested.Outcome, SuccessCriteria: requested.SuccessCriteria}
 			input.OutcomeID = &outcome
 			validOutcome = strings.TrimSpace(requested.Outcome) != "" && (!input.FinishesOutcome || strings.TrimSpace(requested.SuccessCriteria) != "")
-		} else {
+		} else if !assistant {
 			for _, item := range state.Outcomes {
 				if item.ID == *input.OutcomeID {
 					validOutcome = item.State == "open" && item.PlanID == nil && (!input.FinishesOutcome || strings.TrimSpace(item.SuccessCriteria) != "")
@@ -134,6 +143,10 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		var permissions json.RawMessage
 		var pinned []string
 		purpose := input.Purpose
+		if assistant {
+			helping := "helping"
+			purpose = &helping
+		}
 		for _, persona := range state.Personas {
 			if persona.ID != personaID || personaID == state.PersonaID {
 				continue
@@ -164,20 +177,23 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 			return result, err
 		}
 		now := uint64(time.Now().Unix())
-		assignment := map[string]any{"outcomeId": *input.OutcomeID, "finishesOutcome": input.FinishesOutcome}
-		if len(input.Prerequisites) > 0 {
-			assignment["prerequisites"] = input.Prerequisites
-		}
-		if !input.FinishesOutcome {
-			intent := "Review the result and decide the next step."
-			if input.AfterSuccess != nil && strings.TrimSpace(*input.AfterSuccess) != "" {
-				intent = strings.TrimSpace(*input.AfterSuccess)
-			}
-			assignment["afterSuccess"] = intent
-		}
 		employee := map[string]any{"sessionId": id, "supervisorId": state.SessionID, "identity": map[string]string{"id": id, "name": "Worker " + id[:8], "avatarSeed": id}, "personaId": personaID,
 			"jobTitle": input.JobTitle, "createdAt": now, "workGoal": input.WorkGoal, "purpose": *purpose, "permissions": permissions, "bossAuthority": input.BossAuthority,
-			"needsAttention": input.NeedsAttention, "assignment": assignment}
+			"needsAttention": input.NeedsAttention}
+		if !assistant {
+			assignment := map[string]any{"outcomeId": *input.OutcomeID, "finishesOutcome": input.FinishesOutcome}
+			if len(input.Prerequisites) > 0 {
+				assignment["prerequisites"] = input.Prerequisites
+			}
+			if !input.FinishesOutcome {
+				intent := "Review the result and decide the next step."
+				if input.AfterSuccess != nil && strings.TrimSpace(*input.AfterSuccess) != "" {
+					intent = strings.TrimSpace(*input.AfterSuccess)
+				}
+				assignment["afterSuccess"] = intent
+			}
+			employee["assignment"] = assignment
+		}
 		if len(pinned) > 0 {
 			employee["pinnedFiles"] = pinned
 		}
@@ -190,7 +206,20 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		if input.RequestID != nil {
 			employee["requestId"], employee["requestFingerprint"] = *input.RequestID, fingerprint
 		}
-		ticket := map[string]any{"generation": 1, "provider": *input.Provider, "model": *input.Model, "project": projectPath, "prompt": input.Prompt, "outcomeId": *input.OutcomeID, "allowBurst": input.AllowBurst}
+		ticket := map[string]any{"generation": 1, "provider": *input.Provider, "model": *input.Model, "project": projectPath, "prompt": input.Prompt, "allowBurst": input.AllowBurst}
+		if assistant {
+			conn, err := db.Conn(ctx)
+			if err != nil {
+				return result, err
+			}
+			origin, originErr := boss.AssistantOriginInTransaction(ctx, conn, state.SessionID)
+			if err := errors.Join(originErr, conn.Close()); err != nil {
+				return result, err
+			}
+			ticket["assistantPrompt"] = origin
+		} else {
+			ticket["outcomeId"] = *input.OutcomeID
+		}
 		if input.ReasoningEffort != nil {
 			ticket["reasoningEffort"] = *input.ReasoningEffort
 		}

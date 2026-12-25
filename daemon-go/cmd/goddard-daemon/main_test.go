@@ -393,6 +393,32 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatalf("provider received %d turns with the updated Boss chat model, want 1", configuredTurns)
 		}
 
+		send("20000000-0000-4000-8000-000000000044", map[string]any{
+			"type": "prompt", "prompt": "cancel", "runtimeMode": "ask",
+			"turnId": "20000000-0000-4000-8000-000000000045", "messageId": "20000000-0000-4000-8000-000000000046",
+		}, firstChat)
+		waitOutput(firstChat, "waiting")
+		assistantReply := send("20000000-0000-4000-8000-000000000047", map[string]any{
+			"type": "boss", "operation": map[string]any{
+				"type": "summon", "jobTitle": "Candidate Boss Assistant", "project": projectDir,
+				"provider": "codex", "model": "fixture", "workGoal": "assistant", "prompt": "cancel",
+			},
+		})
+		bossReply.Result.SessionID = ""
+		if err := json.Unmarshal(assistantReply, &bossReply); err != nil || bossReply.Result.SessionID == "" {
+			t.Fatalf("Boss Assistant summon produced no task: %s, %v", assistantReply, err)
+		}
+		waitOutput(bossReply.Result.SessionID, "waiting")
+		snapshot, _, err = boss.ReadSnapshot(ctx, db)
+		if err != nil || !strings.Contains(string(snapshot), `"assistantPrompt":"20000000-0000-4000-8000-000000000046"`) {
+			t.Fatalf("Boss Assistant origin was not recorded: %v", err)
+		}
+		send("20000000-0000-4000-8000-000000000048", map[string]any{
+			"type": "boss", "operation": map[string]any{
+				"type": "control", "sessionId": bossReply.Result.SessionID, "action": map[string]string{"type": "stop"},
+			},
+		})
+
 	}
 	shutdown()
 }
