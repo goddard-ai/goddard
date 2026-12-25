@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
+	"github.com/goddard-ai/goddard/daemon-go/internal/startup"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 	"github.com/gorilla/websocket"
 )
@@ -63,6 +65,27 @@ func testCandidate(t *testing.T, host string) {
 		}
 		provider = filepath.Join(root, "codex-fixture")
 		if err := os.WriteFile(provider, script, 0700); err != nil {
+			t.Fatal(err)
+		}
+		settings, _ := json.Marshal(map[string]any{
+			"agent_tools_enabled": true, "integrations_proxy_token": "fixture-proxy-token",
+			"provider_binary_overrides": map[string]string{"codex": provider},
+		})
+		if err := os.WriteFile(filepath.Join(home, ".goddard", "settings.json"), settings, 0600); err != nil {
+			t.Fatal(err)
+		}
+		state, err := startup.OpenState(context.Background(), root, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const supervisor = "20000000-0000-4000-8000-000000000030"
+		const persona = "20000000-0000-4000-8000-000000000031"
+		raw := json.RawMessage(`{"revision":1,"identity":{"id":"` + supervisor + `","name":"Boss"},"sessionId":"` + supervisor + `","employeePersonaId":"` + persona + `","personas":[{"id":"` + persona + `","defaultPurpose":"building","permissions":{}}],"employees":[]}`)
+		if _, err := boss.SaveSnapshot(context.Background(), state.DB, nil, raw); err != nil {
+			_ = state.Close()
+			t.Fatal(err)
+		}
+		if err := state.Close(); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -192,7 +215,7 @@ func testCandidate(t *testing.T, host string) {
 
 	if host != "" {
 		runtime := "20000000-0000-4000-8000-000000000017"
-		send := func(id string, command map[string]any) {
+		send := func(id string, command map[string]any) json.RawMessage {
 			t.Helper()
 			if err := ws.WriteJSON(map[string]any{
 				"type": "request", "requestId": id, "sessionId": task, "runtimeId": runtime, "command": command,
@@ -203,8 +226,9 @@ func testCandidate(t *testing.T, host string) {
 				var reply struct {
 					Type, RequestID string
 					Outcome         struct {
-						Status string
-						Error  struct{ Message string }
+						Status  string
+						Error   struct{ Message string }
+						Payload json.RawMessage
 					}
 				}
 				if err := ws.ReadJSON(&reply); err != nil {
@@ -214,7 +238,7 @@ func testCandidate(t *testing.T, host string) {
 					if reply.Outcome.Status != "ok" {
 						t.Fatalf("%s: %+v", command["type"], reply.Outcome)
 					}
-					return
+					return reply.Outcome.Payload
 				}
 			}
 		}
@@ -233,12 +257,12 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatal(err)
 		}
 		defer db.Close()
-		waitOutput := func(content string) {
+		waitOutput := func(session, content string) {
 			ticker := time.NewTicker(20 * time.Millisecond)
 			defer ticker.Stop()
 			for {
 				var count int
-				err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE session_id=? AND role='assistant' AND content=?`, task, content).Scan(&count)
+				err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE session_id=? AND role='assistant' AND content=?`, session, content).Scan(&count)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -252,7 +276,7 @@ func testCandidate(t *testing.T, host string) {
 				}
 			}
 		}
-		waitOutput("waiting")
+		waitOutput(task, "waiting")
 		shutdown()
 		ws, shutdown = connect()
 		runtime = "20000000-0000-4000-8000-000000000022"
@@ -262,7 +286,7 @@ func testCandidate(t *testing.T, host string) {
 			"type": "prompt", "prompt": "abandon", "runtimeMode": "ask",
 			"turnId": "20000000-0000-4000-8000-000000000025", "messageId": "20000000-0000-4000-8000-000000000026",
 		})
-		waitOutput("abandoned")
+		waitOutput(task, "abandoned")
 		received, err := os.ReadFile(filepath.Join(projectDir, "received.jsonl"))
 		if err != nil || strings.Count(string(received), `"method": "turn/interrupt"`) != 1 {
 			t.Fatalf("surviving provider did not receive exactly one interrupt: %v", err)
@@ -271,6 +295,28 @@ func testCandidate(t *testing.T, host string) {
 		if err != nil || len(strings.Fields(string(starts))) != 1 {
 			t.Fatalf("provider relaunched across restart: starts=%q, err=%v", starts, err)
 		}
+		summoned := send("20000000-0000-4000-8000-000000000032", map[string]any{
+			"type": "boss", "operation": map[string]any{
+				"type": "summon", "jobTitle": "Candidate Boss Actor", "project": projectDir,
+				"provider": "codex", "model": "fixture", "workGoal": "actor", "prompt": "cancel",
+				"newOutcome": map[string]string{"outcome": "Verify candidate dispatch"},
+			},
+		})
+		var bossReply struct{ Result struct{ SessionID string } }
+		if err := json.Unmarshal(summoned, &bossReply); err != nil || bossReply.Result.SessionID == "" {
+			t.Fatalf("Boss summon produced no task: %s, %v", summoned, err)
+		}
+		waitOutput(bossReply.Result.SessionID, "waiting")
+		send("20000000-0000-4000-8000-000000000033", map[string]any{
+			"type": "boss", "operation": map[string]any{
+				"type": "control", "sessionId": bossReply.Result.SessionID, "action": map[string]string{"type": "stop"},
+			},
+		})
+		snapshot, _, err := boss.ReadSnapshot(ctx, db)
+		if err != nil || !strings.Contains(string(snapshot), `"state":"expired"`) {
+			t.Fatalf("Boss employee was not settled: %s, %v", snapshot, err)
+		}
+
 	}
 	shutdown()
 }
@@ -280,7 +326,7 @@ func TestCandidateChild(t *testing.T) {
 	if os.Getenv("GODDARD_CANDIDATE_TEST_CHILD") != "1" {
 		return
 	}
-	if err := run(context.Background(), nil, os.Stdout, os.Stderr); err != nil {
+	if err := run(context.Background(), []string{"--enable-boss-dispatch"}, os.Stdout, os.Stderr); err != nil {
 		t.Fatal(err)
 	}
 }

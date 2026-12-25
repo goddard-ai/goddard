@@ -56,28 +56,9 @@ func (b *FixtureProviderProbeBackend) Handle(ctx context.Context, request transp
 	if (*discover && ((*provider != "antigravity" && *provider != "fx" && *provider != "kimi" && *provider != "grok" && *provider != "claude" && *provider != "codex" && *provider != "pi" && *provider != "ohMyPi" && *provider != "devin" && *provider != "cursor" && *provider != "droid" && *provider != "deepSeek" && *provider != "openCode" && *provider != "openCode2" && *provider != "copilot") || !providerVersionSupported())) || (*version && !providerVersionSupported()) {
 		return nil, errors.New("fixture does not support requested live provider probing")
 	}
-	config := b.Config
-	var shellEnv []string
-	if b.Shell != nil {
-		snapshot, err := b.Shell.snapshot(ctx)
-		if err != nil {
-			return nil, err
-		}
-		shellEnv = snapshot.values
-		config.ShellLookup = func(_, name string) (string, bool, error) {
-			return b.Shell.lookupCommand(ctx, snapshot.generation, name)
-		}
-		for _, entry := range shellEnv {
-			if strings.HasPrefix(entry, "PATH=") {
-				path := strings.TrimPrefix(entry, "PATH=")
-				config.Environment.ShellPath = &path
-				break
-			}
-		}
-	} else if override == nil || !fixtureAbsoluteOverride(*override) {
-		// Without a shell snapshot, a higher-priority shell installation
-		// could be missed by relative and default-provider discovery.
-		return nil, errors.New("fixture provider probe requires an absolute binary override")
+	config, shellEnv, err := b.probeConfiguration(ctx, override != nil && fixtureAbsoluteOverride(*override))
+	if err != nil {
+		return nil, err
 	}
 	var probe providers.Probe
 	if *version || *discover {
@@ -102,6 +83,50 @@ func (b *FixtureProviderProbeBackend) Handle(ctx context.Context, request transp
 		}
 	}
 	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "providerProbe", "probe": probe, "version": cliVersion}})
+}
+
+// ResolveProviderBinary uses the same shell search and override resolution as
+// desktop probes while refreshing the executable lookup for an admission.
+func (b *FixtureProviderProbeBackend) ResolveProviderBinary(ctx context.Context, provider string, override *string) (string, error) {
+	config, _, err := b.probeConfiguration(ctx, override != nil && fixtureAbsoluteOverride(*override))
+	if err != nil {
+		return "", err
+	}
+	probe, err := config.UncachedProbe(provider, override)
+	if err != nil {
+		return "", err
+	}
+	if probe.Path == nil {
+		return "", errors.New("provider executable is unavailable")
+	}
+	return *probe.Path, nil
+}
+
+func (b *FixtureProviderProbeBackend) probeConfiguration(ctx context.Context, absoluteOverride bool) (providers.FastProbeConfig, []string, error) {
+	config := b.Config
+	var shellEnv []string
+	if b.Shell != nil {
+		snapshot, err := b.Shell.snapshot(ctx)
+		if err != nil {
+			return config, nil, err
+		}
+		shellEnv = snapshot.values
+		config.ShellLookup = func(_, name string) (string, bool, error) {
+			return b.Shell.lookupCommand(ctx, snapshot.generation, name)
+		}
+		for _, entry := range shellEnv {
+			if strings.HasPrefix(entry, "PATH=") {
+				path := strings.TrimPrefix(entry, "PATH=")
+				config.Environment.ShellPath = &path
+				break
+			}
+		}
+	} else if !absoluteOverride {
+		// Without a shell snapshot, a higher-priority shell installation
+		// could be missed by relative and default-provider discovery.
+		return config, nil, errors.New("fixture provider probe requires an absolute binary override")
+	}
+	return config, shellEnv, nil
 }
 
 func fixtureAbsoluteOverride(value string) bool {

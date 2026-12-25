@@ -39,6 +39,7 @@ func main() {
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("goddard-daemon", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	enableBoss := flags.Bool("enable-boss-dispatch", false, "enable Go dispatch for an existing Boss roster")
 	bind := flags.String("bind", "127.0.0.1:0", "daemon listen address")
 	allowRemote := flags.Bool("allow-non-loopback", false, "allow a non-loopback listen address")
 	parentPID := flags.Uint("parent-pid", 0, "exit after the supervising process exits")
@@ -211,6 +212,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				}
 			},
 		}
+	}
+	if *enableBoss {
+		if runtime.Start == nil {
+			return errors.New("Boss dispatch requires the stable runtime host")
+		}
+		stop, err := startBoss(runtimeCtx, state, runtime, probe, home, readSettings, stderr)
+		if err != nil {
+			return err
+		}
+		defer stop()
 	}
 	dispatch := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: runtime}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatch, Runtime: transport.NewRuntimeQueues(dispatch)}
