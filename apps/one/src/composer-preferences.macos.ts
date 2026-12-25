@@ -6,6 +6,7 @@ import { githubReferencesEnabled } from './github-reference-preference'
 export function readMacDesktopPreferences(): {
   syncWithMerge: boolean
   enterSteers: boolean
+  pasteSubmitWords: string | null
   taskReadDelaySeconds: number
   themeMode: 'system' | 'light' | 'dark'
   lightPalette: string
@@ -37,6 +38,7 @@ export function readMacDesktopPreferences(): {
   const defaults = {
     syncWithMerge: false,
     enterSteers: false,
+    pasteSubmitWords: null,
     taskReadDelaySeconds: 4,
     themeMode: 'system' as const,
     lightPalette: 'light',
@@ -82,6 +84,8 @@ export function readMacDesktopPreferences(): {
     const value = settings as {
       sync_with_merge?: unknown
       composer_enter_steers?: unknown
+      composer_paste_submit_enabled?: unknown
+      composer_paste_submit_word?: unknown
       task_read_delay_seconds?: unknown
       theme?: unknown
       ui_font_family?: unknown
@@ -129,6 +133,9 @@ export function readMacDesktopPreferences(): {
     return {
       syncWithMerge: value.sync_with_merge === true,
       enterSteers: value.composer_enter_steers === true,
+      pasteSubmitWords: value.composer_paste_submit_enabled === true
+        ? typeof value.composer_paste_submit_word === 'string' ? value.composer_paste_submit_word : 'bo'
+        : null,
       themeMode,
       uiFontSize: fontSize(value.ui_font_size, 14),
       codeFontSize: fontSize(value.code_font_size, 13),

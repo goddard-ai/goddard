@@ -22,6 +22,7 @@ import { AttachmentPreview } from './attachment-preview'
 import { PromptDeliveryUncertainError } from './send-prompt'
 import { importPastedFiles, importPastedText, largePastedText } from './attachments'
 import { createAttachmentVisit, importComposerAttachments } from './composer-attachment-import'
+import { markedPaste } from './composer-paste-submit'
 import { clipboardFilePaths, importClipboardFiles } from './clipboard.macos'
 import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
 import { composerDraftTarget } from './composer-drafts'
@@ -97,7 +98,12 @@ export function Composer({
   const sending = Boolean(state.sending[task.id])
   const [sendError, setSendError] = useState<string | null>(null)
   const [githubReferences, setGithubReferences] = useState(false)
-  useEffect(() => setGithubReferences(readMacDesktopPreferences().githubReferences), [])
+  const [pasteSubmitWords, setPasteSubmitWords] = useState<string | null>(null)
+  useEffect(() => {
+    const preferences = readMacDesktopPreferences()
+    setGithubReferences(preferences.githubReferences)
+    setPasteSubmitWords(preferences.pasteSubmitWords)
+  }, [])
   const [stopping, setStopping] = useState(false)
   const [escapeArmed, setEscapeArmed] = useState(false)
   const escapeDeadline = useRef(0)
@@ -382,11 +388,12 @@ export function Composer({
     task.workspace, client, store, slot?.version,
   ])
   async function submit(steer = false) {
+    const slot = store.drafts[draftTarget.id]
     if (
       transitioningRef.current ||
       sendBlocked ||
       !slot ||
-      (!slot.draft.text?.trim() && !slot.draft.attachments?.length && !rich) ||
+      (!slot.draft.text?.trim() && !slot.draft.attachments?.length && !slot.draft.annotations?.length) ||
       !['ready', 'disabled', 'offline'].includes(state.status) ||
       !client?.connected ||
       !!state.queueRecoveryError ||
@@ -650,6 +657,25 @@ export function Composer({
               return
             }
             if (!editable || !client?.connected || picking) return
+            if (
+              pasteSubmitWords !== null && !sendBlocked && !sending && !uncertain &&
+              !checkingDelivery && !state.queueRecoveryError && !transitioningRef.current
+            ) {
+              const marked = markedPaste(text, pasteSubmitWords)
+              const field = input.current as HTMLTextAreaElement | null
+              if (marked !== null && field && !largePastedText(marked)) {
+                event.preventDefault()
+                if (marked) {
+                  const replacement = marked.replace(/\r\n?/g, '\n')
+                  const value = store.drafts[draftTarget.id]?.draft.text ?? ''
+                  const start = field.selectionStart ?? value.length
+                  const end = field.selectionEnd ?? start
+                  store.edit(draftTarget, value.slice(0, start) + replacement + value.slice(end))
+                }
+                void submit(false)
+                return
+              }
+            }
             const large = largePastedText(text)
             if (large) {
               event.preventDefault()
