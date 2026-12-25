@@ -40,6 +40,8 @@ jobs:
     # A cold macOS build ran through the 90-minute limit before tests began.
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 150 || 90 }}
     env:
+      # GPUI's macOS backend uses Option::map_or_default (stable since Rust 1.98).
+      RUST_TOOLCHAIN: ${{ matrix.os == 'macos-latest' && '1.98.1' || '1.96.0' }}
       RUSTC_WRAPPER: sccache
       CL: ${{ matrix.os == 'windows-latest' && format('/FI"{0}/scripts/msvc-espeak-compat.h"', github.workspace) || '' }}
       RUSTFLAGS: ${{ matrix.rustflags }}
@@ -66,8 +68,8 @@ jobs:
 
       - name: Install Rust
         run: |
-          rustup toolchain install 1.96.0 --profile minimal
-          rustup default 1.96.0
+          rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal
+          rustup default ${{ env.RUST_TOOLCHAIN }}
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -100,9 +102,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ matrix.os }}-rust-1.96.0-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ matrix.os }}-rust-${{ env.RUST_TOOLCHAIN }}-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ matrix.os }}-rust-1.96.0-cargo-
+            ${{ matrix.os }}-rust-${{ env.RUST_TOOLCHAIN }}-cargo-
 
       - name: Limit Windows test concurrency
         if: runner.os == 'Windows'
