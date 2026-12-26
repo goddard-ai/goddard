@@ -385,19 +385,26 @@ pub fn run() {
     // up — including a link that launched the app, which can arrive before
     // the window exists.
     let (deep_link_sender, deep_link_receiver) = smol::channel::unbounded::<String>();
-    let app = gpui_platform::application()
-        .with_assets(crate::assets::Assets)
-        // Remote `img()` sources (commit-author avatars) go through this
-        // client; without one GPUI's null client fails every load silently.
-        .with_http_client(std::sync::Arc::new(
-            reqwest_client::ReqwestClient::user_agent(&format!(
-                "{}/{}",
-                APP_NAME,
-                env!("CARGO_PKG_VERSION")
-            ))
-            .expect("failed to build the app's HTTP user agent"),
+    let app = gpui::Application::with_platform_and_font_weight_offsets(
+        gpui_platform::current_platform(false),
+        [
+            #[cfg(target_os = "macos")]
+            (crate::fonts::DEFAULT_UI_FAMILY.into(), -50.0),
+            (crate::fonts::DEFAULT_CODE_FAMILY.into(), -50.0),
+        ],
+    )
+    .with_assets(crate::assets::Assets)
+    // Remote `img()` sources (commit-author avatars) go through this
+    // client; without one GPUI's null client fails every load silently.
+    .with_http_client(std::sync::Arc::new(
+        reqwest_client::ReqwestClient::user_agent(&format!(
+            "{}/{}",
+            APP_NAME,
+            env!("CARGO_PKG_VERSION")
         ))
-        .with_main_window_reopen();
+        .expect("failed to build the app's HTTP user agent"),
+    ))
+    .with_main_window_reopen();
     app.on_open_urls(move |urls| {
         for url in urls {
             if let Err(error) = deep_link_sender.try_send(url) {

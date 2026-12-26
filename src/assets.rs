@@ -352,10 +352,8 @@ const IMAGES: &[(&str, &[u8])] = &[
 ];
 
 const TEXT_FONTS: &[&[u8]] = &[
-    include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
-    include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
-    include_bytes!("../assets/fonts/JetBrainsMono-Italic.ttf"),
-    include_bytes!("../assets/fonts/JetBrainsMono-BoldItalic.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-VariableItalic.ttf"),
 ];
 
 /// Symbols-only icon face resolved via CoreText cascade (`FontFallbacks`),

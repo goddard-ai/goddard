@@ -46,8 +46,8 @@ crossbeam-channel = "0.5"
 dirs = "6.0"
 # The standalone fork adds list height hints, Windows WebView2 composition,
 # smoothed corners, native keybindings and three-finger trackpad navigation.
-gpui = { git = "https://github.com/goddard-ai/gpui", rev = "6831a96ee2b7d342552fb321a8a139655bac4827" }
-gpui_platform = { git = "https://github.com/goddard-ai/gpui", rev = "6831a96ee2b7d342552fb321a8a139655bac4827", features = [
+gpui = { git = "https://github.com/goddard-ai/gpui", rev = "814b0348a89c7d972545f2842a3193629922528b" }
+gpui_platform = { git = "https://github.com/goddard-ai/gpui", rev = "814b0348a89c7d972545f2842a3193629922528b", features = [
   "font-kit",
   "wayland",
   "x11",
@@ -103,7 +103,7 @@ tokio = { version = "1", features = ["rt"] }
 # resize drew once per mouse-move event rather than once per displayed frame.
 [dev-dependencies]
 ed25519-dalek = "2"
-gpui = { git = "https://github.com/goddard-ai/gpui", rev = "6831a96ee2b7d342552fb321a8a139655bac4827", features = [
+gpui = { git = "https://github.com/goddard-ai/gpui", rev = "814b0348a89c7d972545f2842a3193629922528b", features = [
   "test-support",
 ] }
 
@@ -308,5 +308,5 @@ debug = false
 
 # Share the same HTTP traits with Zed's reqwest adapter.
 [patch."https://github.com/zed-industries/gpui"]
-gpui_http_client = { git = "https://github.com/goddard-ai/gpui", rev = "6831a96ee2b7d342552fb321a8a139655bac4827" }
-gpui_util = { git = "https://github.com/goddard-ai/gpui", rev = "6831a96ee2b7d342552fb321a8a139655bac4827" }
+gpui_http_client = { git = "https://github.com/goddard-ai/gpui", rev = "814b0348a89c7d972545f2842a3193629922528b" }
+gpui_util = { git = "https://github.com/goddard-ai/gpui", rev = "814b0348a89c7d972545f2842a3193629922528b" }
