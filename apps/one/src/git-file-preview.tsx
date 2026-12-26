@@ -1,11 +1,13 @@
 import { registerSavePreview } from './palette-save'
 import type { WakuClient } from '@waku/client'
-import { TextArea } from 'one/ui'
+import { Input, TextArea } from 'one/ui'
+import { createButton } from 'onyxia/pandacss'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createGitFileEditor } from './git-file-editor-store'
 import type { GitFileTarget } from './git-file-content'
-import { filePositionOffset, markdownHeadingLine } from './file-position'
+import { filePositionOffset, goToFileLine, markdownHeadingLine } from './file-position'
 import { FileFind } from './file-find'
+import { FileFindIcon } from './file-find-icons'
 import { fileFindMemory } from './file-find-memory'
 import { WorkspaceTree } from './workspace-tree'
 import { fileTreeParents } from './workspace-tree-data'
@@ -18,8 +20,10 @@ import {
   type AnnotationPassage,
 } from './transcript-annotation'
 import styles from './git-file-preview.style'
+import findStyles from './file-find.style'
 
 const editors = new Map<string, ReturnType<typeof createGitFileEditor>>()
+const LineJumpButton = createButton(findStyles.button)
 
 export function GitFilePreview({
   client,
@@ -104,6 +108,45 @@ export function GitFilePreview({
   }, [tree, cwd, repository, target.path, target.root])
   const input = useRef<HTMLTextAreaElement | null>(null)
   const body = useRef<HTMLDivElement | null>(null)
+  const lineInput = useRef<HTMLInputElement>(null)
+  const lineJumpKey = JSON.stringify([key, taskId, privateTask])
+  const [lineJump, setLineJump] = useState<{
+    key: string
+    query: string
+    invalid: boolean
+    origin: { start: number; end: number; top: number; left: number }
+  } | null>(null)
+  const activeJump = lineJump?.key === lineJumpKey ? lineJump : null
+  useLayoutEffect(() => {
+    setLineJump(null)
+  }, [lineJumpKey])
+  useLayoutEffect(() => {
+    if (!activeJump) return
+    lineInput.current?.focus()
+    lineInput.current?.select()
+  }, [activeJump?.key])
+  function previewLine(query: string) {
+    const field = input.current
+    if (!field || !activeJump) return
+    const position = goToFileLine(query, field.value)
+    setLineJump({ ...activeJump, query, invalid: !!query.trim() && !position })
+    if (!position) return
+    field.setSelectionRange(position.start, position.end)
+    const height = Number.parseFloat(getComputedStyle(field).lineHeight) || 16
+    field.scrollTop = Math.max(0, (position.line - 1) * height - field.clientHeight / 2)
+  }
+  function closeLineJump(restore: boolean) {
+    const field = input.current
+    setLineJump(null)
+    if (!field || !activeJump) return
+    field.focus()
+    if (restore) {
+      const { start, end, top, left } = activeJump.origin
+      field.setSelectionRange(start, end)
+      field.scrollTop = top
+      field.scrollLeft = left
+    }
+  }
   const [findOpen, setFindOpen] = useState(false)
   const [findSeed, setFindSeed] = useState('')
   const [findFocus, setFindFocus] = useState(0)
@@ -174,6 +217,27 @@ export function GitFilePreview({
       className={styles.panel}
       aria-label="File preview"
       onKeyDown={(event) => {
+        const field = input.current
+        if (field && state.base !== null && !event.defaultPrevented && !event.repeat &&
+            !event.nativeEvent.isComposing && event.ctrlKey && !event.metaKey &&
+            !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'g') {
+          event.preventDefault()
+          event.stopPropagation()
+          if (activeJump) {
+            lineInput.current?.focus()
+            lineInput.current?.select()
+            return
+          }
+          const start = field.selectionStart ?? 0
+          setFindOpen(false)
+          setLineJump({
+            key: lineJumpKey,
+            query: String(field.value.slice(0, start).split('\n').length),
+            invalid: false,
+            origin: { start, end: field.selectionEnd ?? start, top: field.scrollTop, left: field.scrollLeft },
+          })
+          return
+        }
         if (
           !event.metaKey ||
           event.ctrlKey ||
@@ -189,6 +253,7 @@ export function GitFilePreview({
           ? input.current.value.slice(input.current.selectionStart ?? 0, input.current.selectionEnd ?? 0)
           : ''
         setFindSeed(selected && !selected.includes('\n') ? selected : '')
+        setLineJump(null)
         setFindOpen(true)
         setFindFocus((value) => value + 1)
         if (event.altKey && target.source === 'worktree')
@@ -237,6 +302,32 @@ export function GitFilePreview({
               Close
             </button>
           </header>
+          {activeJump && (
+            <div className={findStyles.bar}>
+              <div className={findStyles.inputBox}>
+                <Input
+                  ref={lineInput}
+                  className={findStyles.input}
+                  aria-label="Go to line"
+                  aria-invalid={activeJump.invalid}
+                  placeholder="Go to line"
+                  value={activeJump.query}
+                  onValueChange={previewLine}
+                  onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing ||
+                        (event.key !== 'Enter' && event.key !== 'Escape')) return
+                    event.preventDefault()
+                    event.stopPropagation()
+                    closeLineJump(event.key === 'Escape')
+                  }}
+                />
+              </div>
+              {activeJump.invalid && <span role="status">Invalid line or column</span>}
+              <LineJumpButton type="button" aria-label="Close Go to Line" onClick={() => closeLineJump(true)}>
+                <FileFindIcon name="close" />
+              </LineJumpButton>
+            </div>
+          )}
           {findOpen && previousFindOwner.current === findOwnerKey && (
             <FileFind
               text={state.text}

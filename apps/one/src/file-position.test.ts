@@ -1,5 +1,16 @@
 import { expect, test } from 'bun:test'
-import { filePositionOffset, markdownHeadingLine, splitFilePosition } from './file-position'
+import { filePositionOffset, goToFileLine, markdownHeadingLine, splitFilePosition } from './file-position'
+
+test('go to line selects a logical line or a Unicode character column', () => {
+  const text = 'abc\n😀x\n'
+  expect(goToFileLine('2:', text)).toEqual({ line: 2, start: 4, end: 7 })
+  expect(goToFileLine('2:2', text)).toEqual({ line: 2, start: 6, end: 6 })
+  expect(goToFileLine('2:12', text)).toEqual({ line: 2, start: 7, end: 7 })
+  expect(goToFileLine('3', text)).toEqual({ line: 3, start: 8, end: 8 })
+  for (const invalid of ['', '0', '+2', '2:0', '2:3:4', '4', '2:9007199254740992']) {
+    expect(goToFileLine(invalid, text)).toBeNull()
+  }
+})
 
 test('separates desktop line and column suffixes without breaking colon paths', () => {
   expect(splitFilePosition('src/main.ts')).toEqual({ path: 'src/main.ts' })

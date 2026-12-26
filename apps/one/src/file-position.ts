@@ -51,6 +51,27 @@ export function splitFilePosition(value: string): {
   return { path: head, line: number(last) }
 }
 
+export function goToFileLine(input: string, text: string) {
+  const match = /^(\d+)(?::(\d*))?$/.exec(input.trim())
+  if (!match) return null
+  const line = Number(match[1])
+  const column = match[2] ? Number(match[2]) : undefined
+  if (!Number.isSafeInteger(line) || line < 1 ||
+      (column !== undefined && (!Number.isSafeInteger(column) || column < 1))) return null
+  let start = 0
+  for (let row = 1; row < line; row++) {
+    const next = text.indexOf('\n', start)
+    if (next < 0) return null
+    start = next + 1
+  }
+  if (column !== undefined) {
+    const offset = start + filePositionOffset(text.slice(start), 1, column)
+    return { line, start: offset, end: offset }
+  }
+  const newline = text.indexOf('\n', start)
+  return { line, start, end: newline < 0 ? text.length : newline }
+}
+
 /** Desktop columns count Unicode characters; DOM selection uses UTF-16 offsets. */
 export function filePositionOffset(text: string, line: number, column: number): number {
   let start = 0
