@@ -1,4 +1,5 @@
 import type { WakuClient } from '@waku/client'
+import { pendingGitOperation } from './git-operation'
 
 type CommitIntent = {
   version: 1
@@ -53,7 +54,46 @@ export function clearCommitIntent(storage: Storage, key: string, expected: strin
   if (actual === null) return true
   if (actual !== expected) return false
   storage.removeItem(key)
-  return true
+  return storage.getItem(key) === null
+}
+
+// Only null confirms there is no record. Storage errors keep mutations blocked.
+export function readPendingCommit(key: string, storage?: Storage): string | null | undefined {
+  try {
+    return (storage ?? localStorage).getItem(key)
+  } catch {
+    return undefined
+  }
+}
+
+/** A manual acknowledgement must never race an in-flight commit or clear its successor. */
+export function acknowledgeCommit(
+  checkout: string,
+  expected: string | undefined,
+  current: () => boolean,
+  storage?: Storage,
+): { receipt: string | null | undefined; error: string | null } {
+  if (!current())
+    return { receipt: expected, error: 'The selected checkout changed. Reopen Git to review it.' }
+  if (pendingGitOperation(checkout))
+    return { receipt: expected, error: 'Wait for the current Git operation to finish.' }
+  const key = 'goddard.one.pending-commit:' + checkout
+  const receipt = readPendingCommit(key, storage)
+  if (receipt === undefined)
+    return { receipt, error: 'Could not read commit state. Check local storage and try again.' }
+  if (receipt === null) return { receipt, error: null }
+  if (receipt !== expected)
+    return { receipt, error: 'Commit state changed. Check the latest history before continuing.' }
+  try {
+    if (clearCommitIntent(storage ?? localStorage, key, receipt))
+      return { receipt: null, error: null }
+    return {
+      receipt: readPendingCommit(key, storage),
+      error: 'Could not confirm the commit record was cleared. Check the latest history.',
+    }
+  } catch {
+    return { receipt, error: 'Could not update commit state.' }
+  }
 }
 
 export function parseCommitIntent(raw: string | null | undefined): CommitIntent | null {

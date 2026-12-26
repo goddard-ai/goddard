@@ -16,7 +16,9 @@ import { GitHistory } from './git-history'
 import { GitBranchPicker } from './git-branch-picker'
 import { GitLanding } from './git-landing'
 import {
+  acknowledgeCommit,
   clearCommitIntent,
+  readPendingCommit,
   parseCommitIntent,
   readCommitHead,
   saveCommitIntent,
@@ -176,15 +178,7 @@ function ReadyGitPanel({
   const [syncState, setSyncState] = useState(readSyncState)
   const conflict = useMemo(() => syncDetails(syncState), [syncState])
   const resolutionPrompt = syncResolutionPrompt(syncState)
-  function readPendingCommit() {
-    try {
-      return localStorage.getItem(commitKey)
-    } catch {
-      // Storage unavailable is not evidence that the previous commit finished.
-      return undefined
-    }
-  }
-  const [pendingCommit, setPendingCommit] = useState(readPendingCommit)
+  const [pendingCommit, setPendingCommit] = useState(() => readPendingCommit(commitKey))
   const uncertain = pendingCommit !== null
   useEffect(
     () =>
@@ -197,7 +191,7 @@ function ReadyGitPanel({
           if (!value) {
             if (!client.landingQueueAvailable) setLandingVersion((n) => n + 1)
             setSyncState(readSyncState())
-            setPendingCommit(readPendingCommit())
+            setPendingCommit(readPendingCommit(commitKey))
             setRevision((n) => n + 1)
           }
         },
@@ -517,7 +511,7 @@ function ReadyGitPanel({
           pushAfter,
         )
       } catch {
-        const existing = readPendingCommit()
+        const existing = readPendingCommit(commitKey)
         setPendingCommit(existing)
         throw new Error(
           typeof existing === 'string'
@@ -542,7 +536,7 @@ function ReadyGitPanel({
       if (!clearCommitIntent(localStorage, commitKey, receipt))
         throw new Error('Commit confirmed. Another pending commit needs review.')
     } catch (cause) {
-      if (receipt) setPendingCommit(readPendingCommit() ?? receipt)
+      if (receipt) setPendingCommit(readPendingCommit(commitKey) ?? receipt)
       setActionError(cause instanceof Error ? cause.message : 'Could not confirm the commit.')
     } finally {
       visit.stop()
@@ -1063,26 +1057,9 @@ function ReadyGitPanel({
             <button
               type="button"
               onClick={() => {
-                try {
-                  if (pendingGitOperation(checkout)) {
-                    setActionError('Wait for the current Git operation to finish.')
-                    return
-                  }
-                  if (
-                    pendingCommit === undefined ||
-                    !clearCommitIntent(localStorage, commitKey, pendingCommit)
-                  ) {
-                    setPendingCommit(readPendingCommit())
-                    setActionError(
-                      'Commit state changed. Check the latest history before continuing.',
-                    )
-                    return
-                  }
-                  setPendingCommit(null)
-                  setActionError(null)
-                } catch {
-                  setActionError('Could not update commit state.')
-                }
+                const result = acknowledgeCommit(checkout, pendingCommit, activeCheckout)
+                setPendingCommit(result.receipt)
+                setActionError(result.error)
               }}
             >
               I checked the history

@@ -1,7 +1,7 @@
 import { AlertDialog, TextArea } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import type { PaletteGit } from './palette-git'
-import { beginGitOperation, gitPanelFor, pendingGitOperation } from './git-operation'
+import { beginGitOperation, gitPanelFor } from './git-operation'
 import {
   generationLabel,
   commitAction,
@@ -10,7 +10,7 @@ import {
   runCommitAction,
   type CommitAction,
 } from './git-dialog-actions'
-import { clearCommitIntent } from './git-commit-journal'
+import { acknowledgeCommit, readPendingCommit } from './git-commit-journal'
 import panel from './git-panel.style'
 import styles from './git-commit-dialog.style'
 
@@ -69,7 +69,7 @@ export function GitCommitDialog({
   const [message, setMessage] = useState('')
   const [pending, setPending] = useState<CommitAction | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [receipt, setReceipt] = useState(context.pendingCommit)
+  const [receipt, setReceipt] = useState<string | null | undefined>(context.pendingCommit)
   const alive = useRef(true)
   const busy = useRef(false)
   const cancelGeneration = useRef<(() => void) | null>(null)
@@ -95,7 +95,7 @@ export function GitCommitDialog({
     }
   }, [context])
   const counts = review?.counts
-  const enabled = !pending && !receipt
+  const enabled = !pending && receipt === null
   const changes = enabled && !!counts && (counts.has_staged || (include && counts.has_unstaged))
   function close() {
     if (!alive.current) return
@@ -151,7 +151,7 @@ export function GitCommitDialog({
         cause instanceof Error ? cause.message : 'Could not complete the Git operation.'
       if (alive.current) {
         setError(detail)
-        setReceipt(localStorage.getItem(key))
+        setReceipt(readPendingCommit(key))
       } else if (action !== 'generate' && context.current()) {
         context.notify(detail)
         context.refresh(true)
@@ -230,16 +230,20 @@ export function GitCommitDialog({
               {error}
             </div>
           )}
-          {receipt && (
+          {receipt !== null && (
             <div className={styles.error}>
               Check Git history and the remote before retrying.
               <button
                 type="button"
                 onClick={() => {
-                  if (clearCommitIntent(localStorage, key, receipt)) {
-                    if (!pendingGitOperation(checkout)) gitPanelFor(checkout)?.changing(false)
-                    close()
-                  } else setError('The pending commit changed. Reopen Git to review it.')
+                  const result = acknowledgeCommit(checkout, receipt, context.current)
+                  if (result.error) {
+                    setReceipt(result.receipt)
+                    setError(result.error)
+                    return
+                  }
+                  gitPanelFor(checkout)?.changing(false)
+                  close()
                 }}
               >
                 I checked the commit

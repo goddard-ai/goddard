@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test'
+import { beginGitOperation } from './git-operation'
 import type { WakuClient } from '@waku/client'
 import {
+  acknowledgeCommit,
+  readPendingCommit,
   clearCommitIntent,
   parseCommitIntent,
   readCommitHead,
@@ -111,4 +114,51 @@ test('legacy and unreadable commit records remain pending until explicitly check
     expect(clearCommitIntent(storage, 'key', raw)).toBe(true)
     expect(entry).toBeNull()
   }
+})
+
+test('manual recovery waits for the checkout and only acknowledges the reviewed attempt', () => {
+  const checkout = 'remote/task'
+  const key = 'goddard.one.pending-commit:' + checkout
+  let saved: string | null = 'pending:first'
+  let readable = true
+  let writable = true
+  let ignoreRemoval = false
+  const storage = {
+    getItem(name: string) {
+      if (!readable) throw new Error('unavailable')
+      return name === key ? saved : null
+    },
+    removeItem(name: string) {
+      if (!writable) throw new Error('unavailable')
+      if (name === key && !ignoreRemoval) saved = null
+    },
+  } as Storage
+  const acknowledge = (expected: string | undefined, current = true) =>
+    acknowledgeCommit(checkout, expected, () => current, storage)
+  const finish = beginGitOperation(checkout)!
+  try {
+    expect(acknowledge('pending:first').error).toContain('Wait')
+    expect(saved).toBe('pending:first')
+  } finally {
+    finish()
+  }
+  expect(acknowledge('pending:first', false).error).toContain('checkout changed')
+  expect(saved).toBe('pending:first')
+  saved = 'pending:second'
+  expect(acknowledge('pending:first').receipt).toBe('pending:second')
+  expect(saved).toBe('pending:second')
+  readable = false
+  expect(readPendingCommit(key, storage)).toBeUndefined()
+  expect(acknowledge('pending:second').receipt).toBeUndefined()
+  readable = true
+  expect(acknowledge(undefined).error).toContain('changed')
+  writable = false
+  expect(acknowledge('pending:second').error).toContain('Could not update')
+  expect(saved).toBe('pending:second')
+  writable = true
+  ignoreRemoval = true
+  expect(acknowledge('pending:second').receipt).toBe('pending:second')
+  ignoreRemoval = false
+  expect(acknowledge('pending:second')).toEqual({ receipt: null, error: null })
+  expect(saved).toBeNull()
 })
