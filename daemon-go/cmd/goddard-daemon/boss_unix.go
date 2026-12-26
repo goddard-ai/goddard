@@ -18,6 +18,16 @@ import (
 )
 
 func startBoss(ctx context.Context, state *startup.State, runtime *backend.StableRuntimeBackend, probe *backend.FixtureProviderProbeBackend, home, helper string, readSettings func() ([]byte, error), stderr io.Writer) (func(), error) {
+	if helper == "" {
+		executable, err := os.Executable()
+		if err != nil {
+			return nil, err
+		}
+		helper, err = bundledBossAgentHelper(executable)
+		if err != nil {
+			return nil, err
+		}
+	}
 	broker, err := resourcebroker.New(filepath.Join(home, ".goddard", "resource-broker"))
 	if err != nil {
 		return nil, err
@@ -67,4 +77,21 @@ func bossWorkspace(path string) (string, error) {
 		return "", errors.New("Boss workspace is not a directory")
 	}
 	return resolved, nil
+}
+
+// bundledBossAgentHelper searches the daemon archive and macOS app layouts.
+func bundledBossAgentHelper(executable string) (string, error) {
+	dir := filepath.Dir(executable)
+	candidates := []string{filepath.Join(dir, "goddard-agent")}
+	if filepath.Base(dir) == "MacOS" {
+		candidates = append(candidates, filepath.Join(filepath.Dir(dir), "Resources", "goddard-agent"))
+	}
+	for _, path := range candidates {
+		if _, err := os.Stat(path); err == nil {
+			return path, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
+	return "", nil
 }

@@ -35,6 +35,11 @@ case "${1:-}" in
       cargo build --locked --release --package waku-runtime-host --bin waku-runtime-host
       host_binary="$target_dir/release/waku-runtime-host"
     fi
+    agent_binary="${GODDARD_AGENT_BIN:-}"
+    if [[ -z "$agent_binary" ]]; then
+      cargo build --locked --release --package waku-agent --bin goddard-agent
+      agent_binary="$target_dir/release/goddard-agent"
+    fi
     archive="goddard-daemon-go-candidate-${version}-${target_triple}.tar.gz"
     (
       cd "$root/daemon-go"
@@ -42,6 +47,7 @@ case "${1:-}" in
         go build -trimpath -o "$staging/bin/goddard-daemon" ./cmd/goddard-daemon
     )
     install -m 0755 "$host_binary" "$staging/bin/waku-runtime-host"
+    install -m 0755 "$agent_binary" "$staging/bin/goddard-agent"
     ;;
   *)
     printf 'Usage: %s [--go-candidate]\n' "$0" >&2
