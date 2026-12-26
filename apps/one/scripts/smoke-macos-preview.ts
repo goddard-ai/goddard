@@ -4,10 +4,12 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { previewLinkScheme } from '../src/desktop-deep-link'
+import { daemonBuildProfile } from './daemon-build-profile'
 
-const output = process.argv[2]
+const [output, ...profileArgs] = process.argv.slice(2)
 if (process.platform !== 'darwin' || !output)
-  throw new Error('Usage on macOS: bun apps/one/scripts/smoke-macos-preview.ts <preview.zip>')
+  throw new Error('Usage on macOS: bun apps/one/scripts/smoke-macos-preview.ts <preview.zip> [--release]')
+const { directory: profile } = daemonBuildProfile(profileArgs)
 
 const archive = resolve(output)
 if (existsSync(archive)) throw new Error('Choose a new preview archive path.')
@@ -63,8 +65,8 @@ async function checkRuntimeHost() {
 try {
   await run('/usr/bin/ditto', '-c', '-k', '--keepParent', bundle, archive)
   await run('/usr/bin/ditto', '-x', '-k', archive, unpacked)
-  if (await readFile(join(app, 'Contents/Resources/goddard-daemon-profile'), 'utf8') !== 'debug')
-    throw new Error('Expected a debug daemon in the preview.')
+  if (await readFile(join(app, 'Contents/Resources/goddard-daemon-profile'), 'utf8') !== profile)
+    throw new Error(`Expected a ${profile}-profile daemon in the preview.`)
   const plist = join(app, 'Contents/Info.plist')
   const schemes = Bun.spawnSync([
     '/usr/bin/plutil', '-extract', 'CFBundleURLTypes', 'json', '-o', '-', plist,

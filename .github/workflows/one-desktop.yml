@@ -8,6 +8,10 @@ on:
     types: [opened, reopened, synchronize, ready_for_review]
   workflow_dispatch:
     inputs:
+      release_profile:
+        description: Build the preview with release-profile Rust executables
+        type: boolean
+        default: false
       smoke_ssh:
         description: Exercise OpenSSH with the archived preview
         type: boolean
@@ -48,14 +52,27 @@ jobs:
       - name: Check One client
         run: bun run --filter @waku/one check
       - name: Build One macOS app
-        run: bun run --filter @waku/one build
+        env:
+          RELEASE_PROFILE: ${{ inputs.release_profile && '1' || '0' }}
+        run: |
+          if [ "$RELEASE_PROFILE" = 1 ]; then
+            bun run --filter @waku/one build:release
+          else
+            bun run --filter @waku/one build
+          fi
       - name: Smoke test bundled daemon
         run: bun apps/one/scripts/smoke-macos-daemon.ts
       - name: Package and verify preview
         if: github.event_name == 'workflow_dispatch'
         env:
           GODDARD_ONE_SMOKE_SSH: ${{ inputs.smoke_ssh && '1' || '0' }}
-        run: bun apps/one/scripts/smoke-macos-preview.ts "$RUNNER_TEMP/Goddard-One-macOS.zip"
+          RELEASE_PROFILE: ${{ inputs.release_profile && '1' || '0' }}
+        run: |
+          args=()
+          if [ "$RELEASE_PROFILE" = 1 ]; then
+            args+=(--release)
+          fi
+          bun apps/one/scripts/smoke-macos-preview.ts "$RUNNER_TEMP/Goddard-One-macOS.zip" "${args[@]}"
       - name: Upload preview
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7

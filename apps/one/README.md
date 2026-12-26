@@ -77,9 +77,10 @@ bun run --filter @waku/one build:release
 ```
 
 This builds and signs a local preview at the same app path as the development
-build. Launch it with `GODDARD_DEV_DATA_DIR` pointing to isolated preview data,
-as with the debug-profile preview. Release distribution and notarization use
-a separate release process.
+build. To obtain a verified archive from CI, enable `release_profile` when
+dispatching the **One desktop** workflow. Launch either preview with
+`GODDARD_DEV_DATA_DIR` pointing to isolated preview data. Release distribution
+and notarization use a separate release process.
 
 Onyxia's Panda styles are generated automatically for `dev`, `check`, and
 `build`, or manually with `bun run --filter @waku/one styles`. Generated files
