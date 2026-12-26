@@ -62,6 +62,7 @@ export function CommandPalette({
   onNewTaskIn,
   onNewIncognitoTaskIn,
   sameWorktree,
+  onMoveToWorktree,
   onToggleSidebar,
   onOpenProject,
   onNewTerminalIn,
@@ -100,6 +101,7 @@ export function CommandPalette({
   onNewTaskIn?: () => void
   onNewIncognitoTaskIn?: () => void
   sameWorktree?: { name: string; open(): void; openIncognito?(): void }
+  onMoveToWorktree?: () => void
   onToggleSidebar: () => void
   onOpenProject?: () => void
   onNewTerminalIn?: () => void
@@ -494,6 +496,11 @@ export function CommandPalette({
             openIncognito()
           }, 'temporary session chat private ephemeral shared checkout branch')
       }
+      if (onMoveToWorktree)
+        add('move-to-worktree', 'Move to worktree', undefined, 0, () => {
+          onClose()
+          onMoveToWorktree()
+        }, 'transfer workspace checkout task')
       add('toggle-sidebar', 'Toggle sidebar', '⌘B', 0, () => {
         onClose()
         onToggleSidebar()
@@ -819,6 +826,7 @@ export function CommandPalette({
     onNewTaskIn,
     onNewIncognitoTaskIn,
     sameWorktree,
+    onMoveToWorktree,
     onToggleSidebar,
     onOpenProject,
     onNewTerminalIn,

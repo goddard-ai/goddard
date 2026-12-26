@@ -118,6 +118,7 @@ import { IncognitoDisclosure, acknowledgeIncognitoDisclosure, incognitoDisclosur
 import type { GitFileTarget } from './git-file-content'
 import { NewTaskOptions } from './new-task-options'
 import { addProject, discoverTaskDirectories } from './projects'
+import { canMoveTaskToWorktree, moveTaskToWorktree } from './move-task-worktree'
 import { hasUnseenReply } from './unseen-replies'
 import { applyTaskPin } from './task-pin'
 import { TaskRow, taskTitle } from './task-row'
@@ -2677,6 +2678,39 @@ function DesktopWorkspace() {
   const remoteSameWorktree = remoteRow && !remoteRow.status &&
     remoteRow.task.workspace?.kind === 'worktree' && !remoteRow.task.workspace.adoptedBy
     ? remoteRow.task.workspace : null
+
+  const moveTask = remoteSelected ? remoteRow?.task as AgentSession | undefined : viewedTask
+  const moveProject = moveTask && (remoteSelected
+    ? remoteFinderCatalog?.projects.find((project) => project.id === moveTask.project_id &&
+      !isProjectlessPath(project.path, remoteFinderCatalog.projectlessRoot))
+    : projects.find((project) => project.id === moveTask.project_id &&
+      !isProjectlessPath(project.path, taskState?.projectlessRoot)))
+  const moveClient = remoteSelected ? remoteFinderClient : connectedClient
+  const [movingWorktree, setMovingWorktree] = useState(false)
+
+  async function moveSelectedTaskToWorktree() {
+    if (!moveTask || !moveProject || !moveClient || movingWorktree) return
+    const owner = remoteRow?.target
+    const workspace = remoteWorkspace
+    const current = owner && workspace
+      ? () => workspaceCatalogs.current === workspace.catalogs &&
+        workspace.remotes.identityFor(owner.hostId) === owner.identity &&
+        workspace.remotes.clientFor(owner.hostId) === moveClient
+      : () => connectedClientRef.current === moveClient
+    setMovingWorktree(true)
+    try {
+      await moveTaskToWorktree(moveClient, moveTask, moveProject.path, current)
+    } catch (cause) {
+      if (current())
+        setWorkspaceError(cause instanceof Error ? cause.message : 'Could not move the task to a worktree.')
+    } finally {
+      if (current()) {
+        if (owner && workspace) void workspace.remotes.connect(owner.hostId)
+        else refreshWorkspace.current?.()
+      }
+      setMovingWorktree(false)
+    }
+  }
 
   function startRemoteDraftInSameWorktree(incognito = false, confirmed = false) {
     if (!remoteSameWorktree || !remoteRow || !remoteWorkspace ||
@@ -6696,6 +6730,8 @@ function DesktopWorkspace() {
             name: remoteSameWorktree.name, open: () => startRemoteDraftInSameWorktree(),
             openIncognito: () => startRemoteDraftInSameWorktree(true),
           } : undefined}
+          onMoveToWorktree={moveTask && moveProject && moveClient?.connected &&
+            !movingWorktree && canMoveTaskToWorktree(moveTask) ? moveSelectedTaskToWorktree : undefined}
           onOpenProject={connectedClient?.connected ? () => setProjectPickerOpen(true) : undefined}
           onInsertPrompt={insertPalettePrompt}
           recentPrompts={remoteSelected

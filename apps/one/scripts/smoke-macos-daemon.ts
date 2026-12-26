@@ -25,6 +25,7 @@ import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
 import { newTask, prepareNewTask } from '../src/new-task'
 import { discoverTaskDirectories } from '../src/projects'
+import { moveTaskToWorktree } from '../src/move-task-worktree'
 import { createRemoteDaemons } from '../src/remote-daemons'
 import { remoteCheckoutCurrent, remoteGitTarget } from '../src/remote-git'
 import { inspectMessageRewind } from '../src/rewind-preflight'
@@ -1246,6 +1247,19 @@ try {
     rewound.session.history_generation !== (task.history_generation ?? 0) + 1 ||
     rewound.session.turns.length || rewound.session.messages.some((message) => message.id === messageId)
   ) throw new Error('The rewind did not survive daemon restart.')
+  const beforeMove = await third.request({ type: 'loadTaskState' })
+  const toMove = beforeMove.type === 'taskState' &&
+    beforeMove.sessions.find((row) => row.id === parkedTask.id)
+  if (!toMove) throw new Error('Could not find the idle task for the worktree move.')
+  const untracked = 'move-worktree-fixture.txt'
+  await writeFile(join(repository, untracked), 'unsaved fixture work\n')
+  await moveTaskToWorktree(third, toMove, repository, () => third.connected)
+  const moved = await third.request({ type: 'hydrateSession', sessionId: parkedTask.id })
+  if (moved.type !== 'session' || moved.session?.workspace?.kind !== 'worktree' ||
+      moved.session.workspace_moved_from !== repository ||
+      await readFile(join(moved.session.workspace.path, untracked), 'utf8') !== 'unsaved fixture work\n' ||
+      await readFile(join(repository, untracked), 'utf8') !== 'unsaved fixture work\n')
+    throw new Error('The worktree move did not preserve the untracked file and task origin.')
   third.disconnect()
   await afterRewind.stop()
   if (previousExecutable && legacy) {
