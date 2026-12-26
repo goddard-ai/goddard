@@ -1,3 +1,5 @@
+import { subscribe } from 'onyxia/valtio'
+import type { RemoteWorkspace } from './remote-workspace-mount'
 import { transcriptTaskLink } from './transcript-task-link'
 
 export const previewLinkScheme = 'goddard-preview'
@@ -65,3 +67,36 @@ export function createDesktopLinkListener() {
 }
 
 export const listenForDesktopLinks = createDesktopLinkListener()
+
+// A first SSH bootstrap can outlast the daemon's five-second handshake.
+// Watch only the hosts already connecting, without starting retries or login prompts.
+export async function waitForLinkedTask(remotes: RemoteWorkspace['remotes'], taskId: string) {
+  const { hosts } = remotes.state
+  const pending = new Map(
+    Object.keys(hosts)
+      .filter((id) => hosts[id]?.phase === 'connecting')
+      .map((id) => [id, remotes.identityFor(id)]),
+  )
+  if (!pending.size) return
+  await new Promise<void>((resolve) => {
+    function finish() {
+      unsubscribe()
+      clearTimeout(timeout)
+      resolve()
+    }
+    const unsubscribe = subscribe(remotes.state, () => {
+      for (const [id, identity] of pending) {
+        const host = hosts[id]
+        if (host?.phase === 'connecting' && remotes.identityFor(id) === identity) continue
+        pending.delete(id)
+        if (host?.phase === 'connected' && host.catalog?.sessions.some((task) => task.id === taskId)) {
+          finish()
+          return
+        }
+      }
+      if (!pending.size) finish()
+    })
+    // Bound queue stalls if the transport itself hangs.
+    const timeout = setTimeout(finish, 120_000)
+  })
+}

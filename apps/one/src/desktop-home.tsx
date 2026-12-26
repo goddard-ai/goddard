@@ -18,7 +18,12 @@ import { transcriptFilePath, transcriptStandaloneFile, transcriptWorkspaceFile }
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
 import { composerDraftTarget } from './composer-drafts'
 import { useAppEvent } from 'one/desktop'
-import { appendDeepLinkPrompt, desktopDeepLink, listenForDesktopLinks } from './desktop-deep-link'
+import {
+  appendDeepLinkPrompt,
+  desktopDeepLink,
+  listenForDesktopLinks,
+  waitForLinkedTask,
+} from './desktop-deep-link'
 import type { ComposerDraft, CustomCommand } from '@waku/client'
 import { routeSaveShortcut } from './palette-save'
 import { paletteLineJump } from './palette-file'
@@ -594,6 +599,7 @@ function DesktopWorkspace() {
   const terminalActions = useRef(new Map<string, TerminalActions>())
   const [paletteTerminalId, setPaletteTerminalId] = useState<string | null>(null)
   const workspaceCatalogs = useRef<WorkspaceCatalogs | null>(null)
+  const [remoteStartupFailed, setRemoteStartupFailed] = useState(false)
   const [remoteWorkspace, setRemoteWorkspace] = useState<RemoteWorkspace | null>(null)
   const [primaryTreeScope, setPrimaryTreeScope] = useState<string | null>(
     daemonConfig.kind === 'unconfigured' ? 'local' : null,
@@ -647,7 +653,10 @@ function DesktopWorkspace() {
           workspaceCatalogs.current = workspace?.catalogs ?? null
           setRemoteWorkspace(workspace)
         },
-        () => setWorkspaceError('Could not start the remote host connections.'),
+        () => {
+          setRemoteStartupFailed(true)
+          setWorkspaceError('Could not start the remote host connections.')
+        },
         (host, task, dismiss) => reportUnconfirmedRecovery(task, host.name, dismiss),
       ),
     [],
@@ -3252,6 +3261,9 @@ function DesktopWorkspace() {
         !taskState || !connectedClient || projectlessPending) return
     if (pendingDesktopLink.kind === 'new-task' && pendingDesktopLink.prompt &&
         draftLoadStatus !== 'ready' && draftLoadStatus !== 'disabled') return
+    if (pendingDesktopLink.kind === 'task' && pendingDesktopLink.taskId &&
+        !remoteWorkspace && !remoteStartupFailed &&
+        !taskState.sessions.some((task) => task.id === pendingDesktopLink.taskId)) return
     processingDesktopLink.current = pendingDesktopLink
     void (async () => {
       try {
@@ -3264,7 +3276,7 @@ function DesktopWorkspace() {
         setPendingDesktopLinks((pending) => pending.slice(1))
       }
     })()
-  }, [pendingDesktopLink, taskState, connectedClient, draftLoadStatus, projectlessPending])
+  }, [pendingDesktopLink, taskState, connectedClient, draftLoadStatus, projectlessPending, remoteWorkspace, remoteStartupFailed])
 
   async function openDesktopTaskLink(link: { taskId?: string; messageId?: string }) {
     if (!link.taskId || taskState?.sessions.some((task) => task.id === link.taskId)) {
@@ -3277,10 +3289,11 @@ function DesktopWorkspace() {
       return
     }
     const { catalogs, remotes } = remoteWorkspace
+    const owners = new Map(Object.keys(catalogs.hosts).map((id) => [id, catalogs.identityFor(id)]))
     const remoteMatches = () => Object.entries(catalogs.hosts).flatMap(([hostId, host]) => {
       const identity = catalogs.identityFor(hostId)
       const catalog = host.catalog
-      if (!identity || !catalog) return []
+      if (!identity || identity !== owners.get(hostId) || !catalog) return []
       const task = catalog.sessions.find((row) => row.id === link.taskId)
       return task ? [{
         hostId, identity, projectId: task.project_id, sessionId: task.id,
@@ -3288,20 +3301,9 @@ function DesktopWorkspace() {
       }] : []
     })
     let matches = remoteMatches()
-    const connecting = () => Object.values(catalogs.hosts).some((host) => host.phase === 'connecting')
-    if (!matches.length && connecting()) {
+    if (!matches.length) {
       const visit = navigationVersion.current
-      await new Promise<void>((resolve) => {
-        const finish = () => {
-          unsubscribe()
-          clearTimeout(timeout)
-          resolve()
-        }
-        const unsubscribe = subscribe(remotes.state, () => {
-          if (!connecting()) finish()
-        })
-        const timeout = setTimeout(finish, 5000)
-      })
+      await waitForLinkedTask(remotes, link.taskId)
       if (navigationVersion.current !== visit || workspaceCatalogs.current !== catalogs ||
           connectedClientRef.current !== connectedClient) return
       matches = remoteMatches()

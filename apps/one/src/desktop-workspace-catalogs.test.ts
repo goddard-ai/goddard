@@ -1,3 +1,4 @@
+import { waitForLinkedTask } from './desktop-deep-link'
 import { remotePaletteTasks } from './remote-palette'
 import { remoteProjectGroups, visibleRemoteProjects } from './remote-sidebar-groups'
 import { expect, test } from 'bun:test'
@@ -631,6 +632,47 @@ test('a same-worktree remote draft expires if the source checkout is adopted awa
     expect(catalogs.selection.state.draftIncognitoId).toBeNull()
   } finally {
     catalogs.dispose()
+    await remotes.stop()
+  }
+})
+
+test('a linked remote task opens as soon as its catalog arrives while other hosts still connect', async () => {
+  const gates = new Map<string, () => void>()
+  const remotes = createRemoteDaemons(async (host) => {
+    await new Promise<void>((resolve) => gates.set(host.id, resolve))
+    return {
+      client: {} as WakuClient,
+      close() {},
+      load: async () => ({
+        type: 'taskState',
+        projects: [],
+        sessions: [{ id: host.id }],
+      }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>,
+      subscribe: () => () => {},
+    }
+  })
+  remotes.setHosts(['other', 'target', 'slow'].map((id) => ({
+    id, name: id, transport: { kind: 'direct', address: id, token: '' },
+  })))
+  remotes.start()
+  let landed = false
+  const lookup = waitForLinkedTask(remotes, 'target').then(() => { landed = true })
+  const missing = waitForLinkedTask(remotes, 'missing')
+  try {
+    await Promise.resolve()
+    gates.get('other')!()
+    await remotes.connect('other')
+    expect(landed).toBe(false)
+    gates.get('target')!()
+    await remotes.connect('target')
+    await lookup
+    expect(remotes.state.hosts.slow?.phase).toBe('connecting')
+    expect(landed).toBe(true)
+    gates.get('slow')!()
+    await missing
+    expect(remotes.state.hosts.slow?.phase).toBe('connected')
+  } finally {
+    for (const release of gates.values()) release()
     await remotes.stop()
   }
 })
