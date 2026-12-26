@@ -176,21 +176,7 @@ export class TerminalSession {
   }
 
   async close(): Promise<void> {
-    if (this.disposed) {
-      if (this.opening) {
-        try {
-          await this.opening
-        } finally {
-          await this.closeRemote()
-        }
-      }
-      return
-    }
-    this.disposed = true
-    this.unsubscribeConnection?.()
-    this.unsubscribeConnection = undefined
-    this.unsubscribe?.()
-    this.unsubscribe = undefined
+    this.detach()
     if (this.opening) {
       try {
         await this.opening

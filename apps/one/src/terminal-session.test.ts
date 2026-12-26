@@ -246,6 +246,27 @@ test('closing during terminal startup closes the PTY once it opens', async () =>
   expect(requests).toEqual(['unsubscribe', 'closeTerminal'])
 })
 
+test('a restored terminal retries a failed close before its view opens', async () => {
+  let closes = 0
+  const client = {
+    async request(command: { type: string }) {
+      expect(command.type).toBe('closeTerminal')
+      if (++closes === 1) throw new Error('connection lost')
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const terminal = new TerminalSession(client, 'terminal', 'task', '/work', {
+    output() {},
+    exit() {},
+    error() {},
+  }, true)
+
+  await expect(terminal.close()).rejects.toThrow('connection lost')
+  await terminal.close()
+  await terminal.close()
+  expect(closes).toBe(2)
+})
+
 test('detaching during startup does not close a shell for the replacement client', async () => {
   let rejectOpen!: (cause: Error) => void
   const calls: string[] = []
