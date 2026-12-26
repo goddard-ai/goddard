@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func workspaceIntegrationOperation(ctx context.Context, action string, raw json.RawMessage) (json.RawMessage, error) {
+func (b *WorkspaceFileBackend) workspaceIntegrationOperation(ctx context.Context, action string, raw json.RawMessage) (json.RawMessage, error) {
 	keys := []string{"type", "cwd"}
 	if action == "rebaseOnto" {
 		keys = append(keys, "base", "onto", "strategy")
@@ -28,6 +28,11 @@ func workspaceIntegrationOperation(ctx context.Context, action string, raw json.
 	if err := requireHistoryRepository(ctx, cwd); err != nil {
 		return nil, err
 	}
+	release, err := b.lockWorkspaceIntegration(ctx, cwd)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	progress, err := workspaceSyncInProgress(ctx, cwd)
 	if err != nil {
 		return nil, err
@@ -58,7 +63,7 @@ func workspaceIntegrationOperation(ctx context.Context, action string, raw json.
 		return nil, errors.New("invalid integration strategy")
 	}
 	if progress != "" {
-		return workspaceRebaseConflict(ctx, cwd, base, progress)
+		return workspaceIntegrationConflict(ctx, cwd, "rebase", base, progress)
 	}
 	baseCommit, err := resolveHistoryCommit(ctx, cwd, "refs/heads/"+base)
 	if err != nil {
@@ -72,46 +77,12 @@ func workspaceIntegrationOperation(ctx context.Context, action string, raw json.
 		return nil, err
 	}
 	if !contains {
-		status, err := gitPanelRaw(ctx, cwd, "status", "--porcelain=v1", "--untracked-files=no")
+		progress, err := integrateWorkspace(ctx, cwd, *baseCommit, onto, strategy, false)
 		if err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(status) != "" {
-			return nil, errors.New("commit or stash your changes before changing the base branch")
-		}
-		args := []string{"merge", "--no-autostash", "--no-edit", *baseCommit}
-		if strategy == "rebase" {
-			var upstream *string
-			if onto != nil {
-				upstream, err = resolveHistoryCommit(ctx, cwd, *onto)
-				if err != nil {
-					return nil, err
-				}
-			}
-			if upstream == nil {
-				upstream, err = gitPanelOptional(ctx, cwd, "merge-base", "HEAD", *baseCommit)
-				if err != nil {
-					return nil, err
-				}
-				if upstream == nil || *upstream == "" {
-					return nil, errors.New("no common history with the new base")
-				}
-			}
-			args = []string{"rebase", "--no-autostash", "--onto", *baseCommit, *upstream}
-		}
-		result, err := mutateWorkspaceGit(ctx, cwd, args...)
-		if err != nil {
-			return nil, err
-		}
-		if result.exitCode != 0 {
-			progress, err := workspaceSyncInProgress(ctx, cwd)
-			if err != nil {
-				return nil, err
-			}
-			if progress != "" {
-				return workspaceRebaseConflict(ctx, cwd, base, progress)
-			}
-			return nil, branchGitFailure(result)
+		if progress != "" {
+			return workspaceIntegrationConflict(ctx, cwd, "rebase", base, progress)
 		}
 	}
 	return workspaceResult(map[string]any{"type": "rebase", "outcome": map[string]any{
@@ -151,7 +122,7 @@ func workspaceContainsCommit(ctx context.Context, cwd, ancestor, descendant stri
 	}
 }
 
-func workspaceRebaseConflict(ctx context.Context, cwd, base, progress string) (json.RawMessage, error) {
+func workspaceIntegrationConflict(ctx context.Context, cwd, kind, base, progress string) (json.RawMessage, error) {
 	paths, err := gitPanelRaw(ctx, cwd, "diff", "--name-only", "--diff-filter=U", "-z")
 	if err != nil {
 		return nil, err
@@ -162,7 +133,51 @@ func workspaceRebaseConflict(ctx context.Context, cwd, base, progress string) (j
 			files = append(files, name)
 		}
 	}
-	return workspaceResult(map[string]any{"type": "rebase", "outcome": map[string]any{
+	return workspaceResult(map[string]any{"type": kind, "outcome": map[string]any{
 		"conflict": map[string]any{"base": base, "in_progress": progress, "files": files},
 	}})
+}
+
+func integrateWorkspace(ctx context.Context, cwd, baseCommit string, onto *string, strategy string, landing bool) (string, error) {
+	status, err := gitPanelRaw(ctx, cwd, "status", "--porcelain=v1", "--untracked-files=no")
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(status) != "" {
+		if landing {
+			return "", errors.New("commit or stash your changes before landing")
+		}
+		return "", errors.New("commit or stash your changes before changing the base branch")
+	}
+	args := []string{"merge", "--no-autostash", "--no-edit", baseCommit}
+	if strategy == "rebase" && landing {
+		args = []string{"rebase", "--no-autostash", baseCommit}
+	} else if strategy == "rebase" {
+		var upstream *string
+		if onto != nil {
+			upstream, err = resolveHistoryCommit(ctx, cwd, *onto)
+			if err != nil {
+				return "", err
+			}
+		}
+		if upstream == nil {
+			upstream, err = gitPanelOptional(ctx, cwd, "merge-base", "HEAD", baseCommit)
+			if err != nil {
+				return "", err
+			}
+			if upstream == nil || *upstream == "" {
+				return "", errors.New("no common history with the new base")
+			}
+		}
+		args = []string{"rebase", "--no-autostash", "--onto", baseCommit, *upstream}
+	}
+	result, err := mutateWorkspaceGit(ctx, cwd, args...)
+	if err != nil || result.exitCode == 0 {
+		return "", err
+	}
+	progress, err := workspaceSyncInProgress(ctx, cwd)
+	if err != nil || progress != "" {
+		return progress, err
+	}
+	return "", branchGitFailure(result)
 }

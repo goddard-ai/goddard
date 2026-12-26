@@ -27,6 +27,7 @@ type WorkspaceFileBackend struct {
 	DB                 *sql.DB
 	Sessions           *storage.LiveSessions
 	checkpointCaptures workspaceCheckpointAdmission
+	integrations       repositoryIntegrationGate
 }
 
 func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
@@ -54,11 +55,14 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 		return nil, errors.New("invalid workspace operation")
 	}
 	switch action {
-	case "rebaseOnto", "abortSync":
+	case "land", "rebaseOnto", "abortSync":
 		if agent != "" {
 			return nil, errors.New("an agent credential may only run agent commands")
 		}
-		return workspaceIntegrationOperation(ctx, action, fields["operation"])
+		if action == "land" {
+			return b.workspaceLandOperation(ctx, fields["operation"])
+		}
+		return b.workspaceIntegrationOperation(ctx, action, fields["operation"])
 	case "captureRef", "captureCommittedRef", "restoreRef", "deleteRef":
 		if agent != "" {
 			return nil, errors.New("an agent credential may only run agent commands")

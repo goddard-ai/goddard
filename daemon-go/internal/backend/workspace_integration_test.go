@@ -67,3 +67,63 @@ func TestWorkspaceRebaseAndAbortMatchRust(t *testing.T) {
 		t.Fatal("Go produced a different rewritten commit")
 	}
 }
+
+func TestWorkspaceLandMatchesRust(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_AUTHOR_DATE", "2001-01-01T00:00:00Z")
+	t.Setenv("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z")
+	goClient, rustClient := worktreeOracleClients(t)
+	id := 950
+	check := func(goPath, rustPath string, expected string) {
+		t.Helper()
+		id++
+		op := map[string]any{"type": "land", "cwd": rustPath, "base": "main", "strategy": "rebase"}
+		rust := worktreeRequest(t, rustClient, id, op)
+		op["cwd"] = goPath
+		goResult := worktreeRequest(t, goClient, id, op)
+		if rust["status"] != "ok" || !reflect.DeepEqual(rust, goResult) {
+			t.Fatalf("Rust landing = %v, Go landing = %v", rust, goResult)
+		}
+		outcome := goResult["payload"].(map[string]any)["result"].(map[string]any)["outcome"].(map[string]any)
+		if _, ok := outcome[expected]; !ok {
+			t.Fatalf("landing did not report %s: %v", expected, outcome)
+		}
+	}
+	for _, checkedOut := range []bool{false, true} {
+		goPath := setupWorktreeRepo(t, t.TempDir())
+		rustPath := setupWorktreeRepo(t, t.TempDir())
+		base := filepath.Join(t.TempDir(), "base")
+		if checkedOut {
+			worktreeTestGit(t, goPath, "worktree", "add", base, "main")
+			worktreeTestGit(t, rustPath, "worktree", "add", filepath.Join(t.TempDir(), "base"), "main")
+		}
+		check(goPath, rustPath, "landed")
+		if got, head := worktreeTestGit(t, goPath, "rev-parse", "main"), worktreeTestGit(t, goPath, "rev-parse", "HEAD"); got != head {
+			t.Fatal("landing did not advance the base ref")
+		}
+		if checkedOut {
+			read, err := os.ReadFile(filepath.Join(base, "packages", "app", "file.txt"))
+			if err != nil || string(read) != "feature\n" {
+				t.Fatal("landing did not update the base checkout")
+			}
+		}
+		check(goPath, rustPath, "alreadyLanded")
+	}
+	prepareConflict := func() string {
+		repo := setupWorktreeRepo(t, t.TempDir())
+		base := filepath.Join(t.TempDir(), "base")
+		worktreeTestGit(t, repo, "worktree", "add", base, "main")
+		if err := os.WriteFile(filepath.Join(base, "packages", "app", "file.txt"), []byte("conflicting base\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		worktreeTestGit(t, base, "commit", "-am", "diverged base")
+		return repo
+	}
+	goPath, rustPath := prepareConflict(), prepareConflict()
+	before := worktreeTestGit(t, goPath, "rev-parse", "main")
+	check(goPath, rustPath, "conflict")
+	if after := worktreeTestGit(t, goPath, "rev-parse", "main"); after != before {
+		t.Fatal("a conflicted landing changed the base ref")
+	}
+}
