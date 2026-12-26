@@ -13,12 +13,13 @@ import (
 // CandidateSettingsBackend serves settings for desktop startup without
 // migrating the document or absorbing credentials.
 type CandidateSettingsBackend struct {
-	Read        func() ([]byte, error)
-	Write       func(current, proposed []byte) (json.RawMessage, error)
-	Hub         *transport.Hub
-	EvalLogPath string
-	mu          sync.Mutex
-	Fallback    transport.RequestBackend
+	Read                    func() ([]byte, error)
+	Write                   func(current, proposed []byte) (json.RawMessage, error)
+	Hub                     *transport.Hub
+	EvalLogPath             string
+	SetIntegrationProviders func(current []byte, id string, providers json.RawMessage) (json.RawMessage, error)
+	mu                      sync.Mutex
+	Fallback                transport.RequestBackend
 }
 
 func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
@@ -30,7 +31,7 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	if err := json.Unmarshal(fields["type"], &kind); err != nil {
 		return nil, err
 	}
-	if kind != "getSettings" && kind != "updateSettings" && kind != "loadEvalUsage" && kind != "listIntegrations" {
+	if kind != "getSettings" && kind != "updateSettings" && kind != "loadEvalUsage" && kind != "listIntegrations" && kind != "setIntegrationProviders" {
 		return b.Fallback.Handle(ctx, request, agent)
 	}
 	if agent != "" {
@@ -39,6 +40,9 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	names := []string{"type"}
 	if kind == "updateSettings" {
 		names = append(names, "settings")
+	}
+	if kind == "setIntegrationProviders" {
+		names = append(names, "id", "providers")
 	}
 	fields, err = exactObject(request.Command, names...)
 	if err != nil {
@@ -55,17 +59,33 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	if err != nil {
 		return nil, err
 	}
-	if kind == "updateSettings" {
-		if b.Write == nil || b.Hub == nil {
+	if kind == "updateSettings" || kind == "setIntegrationProviders" {
+		if b.Hub == nil {
 			return nil, errors.New("settings writes are unavailable")
 		}
-		updated, err := b.Write(raw, fields["settings"])
+		var updated json.RawMessage
+		if kind == "setIntegrationProviders" {
+			var id *string
+			if json.Unmarshal(fields["id"], &id) != nil || id == nil || len(fields["providers"]) == 0 {
+				return nil, errors.New("invalid integration provider request")
+			}
+			if b.SetIntegrationProviders == nil {
+				return nil, errors.New("integration provider delivery is unavailable")
+			}
+			updated, err = b.SetIntegrationProviders(raw, *id, fields["providers"])
+		} else {
+			if b.Write == nil {
+				return nil, errors.New("settings writes are unavailable")
+			}
+			updated, err = b.Write(raw, fields["settings"])
+		}
 		if err != nil {
 			return nil, err
 		}
 		_ = b.Hub.BroadcastSettingsChanged(updated, transport.SubscriptionFromContext(ctx))
 		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
 	}
+
 	if kind == "listIntegrations" {
 		return integrationCatalogResponse(raw)
 	}

@@ -147,11 +147,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		},
 	}
 	var validateMCP storage.CandidateMCPSettingsValidator
+	settingsPath := filepath.Join(home, ".goddard", "settings.json")
 	settings := &backend.CandidateSettingsBackend{
 		Read: readSettings, Hub: hub, Fallback: drafts,
 		EvalLogPath: filepath.Join(home, ".goddard", "eval-decisions.jsonl"),
 		Write: func(current, proposed []byte) (json.RawMessage, error) {
-			return storage.SaveCandidateSettings(filepath.Join(home, ".goddard", "settings.json"), current, proposed, validateMCP)
+			return storage.SaveCandidateSettings(settingsPath, current, proposed, validateMCP)
+		},
+		SetIntegrationProviders: func(current []byte, id string, providers json.RawMessage) (json.RawMessage, error) {
+			return storage.SaveCandidateIntegrationProviders(settingsPath, current, id, providers, validateMCP)
 		},
 	}
 	shell, err := backend.NewDefaultProviderShellOwner()

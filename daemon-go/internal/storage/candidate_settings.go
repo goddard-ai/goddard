@@ -72,3 +72,31 @@ func SaveCandidateSettings(path string, current, proposed []byte, validateMCP Ca
 	}
 	return after, nil
 }
+
+// SaveCandidateIntegrationProviders changes the assignment without replacing
+// unrelated settings. The daemon serializes this operation with other writes.
+func SaveCandidateIntegrationProviders(path string, current []byte, id string, providers json.RawMessage, validate CandidateMCPSettingsValidator) (json.RawMessage, error) {
+	if validate == nil {
+		return nil, errors.New("integration provider delivery is unavailable")
+	}
+	proposed, err := updateIntegrationProviders(current, id, providers)
+	if err != nil {
+		return nil, err
+	}
+	codec := PartialDaemonSettingsCodec{}
+	before, err := codec.PublicDocument(current)
+	if err != nil {
+		return nil, err
+	}
+	after, err := codec.PublicDocument(proposed)
+	if err != nil {
+		return nil, err
+	}
+	if err := validate(before, after); err != nil {
+		return nil, err
+	}
+	if err := writeSettingsAtomic(path, proposed); err != nil {
+		return nil, err
+	}
+	return after, nil
+}

@@ -14,20 +14,39 @@ func (s *PartialSettingsOwner) SetIntegrationProviders(id string, rawProviders j
 	if s == nil || s.store == nil {
 		return errors.New("settings owner is not initialized")
 	}
-	providers, err := decodeIntegrationProviders(rawProviders)
-	if err != nil {
-		return err
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	current := s.store.Get()
+	proposed, err := updateIntegrationProviders(current, id, rawProviders)
+	if err != nil {
+		return err
+	}
+	if validate != nil {
+		if err = validate(current, proposed); err != nil {
+			return err
+		}
+	}
+	if err = s.store.Replace(proposed); err != nil {
+		return err
+	}
+	if notify != nil {
+		notify(s.store.Get())
+	}
+	return nil
+}
+
+func updateIntegrationProviders(current []byte, id string, rawProviders json.RawMessage) ([]byte, error) {
+	providers, err := decodeIntegrationProviders(rawProviders)
+	if err != nil {
+		return nil, err
+	}
 	var doc map[string]json.RawMessage
 	if json.Unmarshal(current, &doc) != nil || doc == nil {
-		return invalidSettings()
+		return nil, invalidSettings()
 	}
 	items, err := decodeIntegrationSettings(doc["integrations"])
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for i := range items {
 		if items[i].ID == id {
@@ -42,20 +61,9 @@ func (s *PartialSettingsOwner) SetIntegrationProviders(id string, rawProviders j
 	}
 	proposed, err := json.Marshal(doc)
 	if err != nil {
-		return invalidSettings()
+		return nil, invalidSettings()
 	}
-	if validate != nil {
-		if err = validate(current, proposed); err != nil {
-			return err
-		}
-	}
-	if err = s.store.Replace(proposed); err != nil {
-		return err
-	}
-	if notify != nil {
-		notify(s.store.Get())
-	}
-	return nil
+	return proposed, nil
 }
 
 // DisconnectIntegration removes every matching selection, persists, then

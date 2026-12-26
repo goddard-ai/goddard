@@ -75,6 +75,7 @@ for line in sys.stdin:
     params = v.get("params", {})
     if method in ("thread/start", "thread/resume"):
         assert 'mcp_servers.goddard_fixture={command="/usr/bin/true",args=["hello world"],env={"EXAMPLE"="fixture value"}}' in sys.argv
+        assert any(arg.startswith("mcp_servers.goddard_github=") for arg in sys.argv)
         setting = next(arg for arg in sys.argv if arg.startswith("mcp_servers.goddard_remote="))
         url = re.search(r'url="([^"]+)"', setting).group(1)
         token = os.environ["GODDARD_MCP_PROXY_TOKEN"]
@@ -117,6 +118,7 @@ for line in sys.stdin:
 	}
 	settings, _ := json.Marshal(map[string]any{
 		"provider_binary_overrides": map[string]string{"codex": provider},
+		"integrations":              []map[string]string{{"id": "github", "variantId": "default", "auth": "needsAuth"}},
 	})
 	if err := os.WriteFile(filepath.Join(home, ".goddard", "settings.json"), settings, 0600); err != nil {
 		t.Fatal(err)
@@ -210,6 +212,7 @@ for line in sys.stdin:
 		"args": []string{"hello world"}, "env": map[string]string{"EXAMPLE": "fixture value"}, "providers": []string{"codex"},
 	}}
 	send(map[string]any{"type": "updateSettings", "settings": settingsReply.Settings})
+	send(map[string]any{"type": "setIntegrationProviders", "id": "github", "providers": []string{"codex"}})
 
 	send(map[string]any{
 		"type": "saveTaskState", "liveSessionIds": []string{},
