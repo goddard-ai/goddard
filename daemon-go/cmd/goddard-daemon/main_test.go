@@ -54,13 +54,9 @@ func testCandidate(t *testing.T, host string) {
 	var provider string
 	if host != "" {
 		runtimeRoot := filepath.Join(root, "runtime", "goddard")
-		t.Cleanup(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if out, err := exec.CommandContext(ctx, host, "drain", "--root", runtimeRoot, "--namespace", "goddard", "--policy", "forced").CombinedOutput(); err != nil {
-				t.Errorf("drain host: %v %s", err, out)
-			}
-		})
+		startup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		startOwnedRuntimeHost(t, startup, host, runtimeRoot)
 		script, err := os.ReadFile("../../../crates/waku-runtime-codex/tests/app_server_fixture.py")
 		if err != nil {
 			t.Fatal(err)

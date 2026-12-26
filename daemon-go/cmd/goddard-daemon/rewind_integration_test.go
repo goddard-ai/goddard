@@ -101,7 +101,7 @@ for line in sys.stdin:
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()
-	startOwnedRewindHost(t, ctx, host, runtimeRoot)
+	startOwnedRuntimeHost(t, ctx, host, runtimeRoot)
 
 	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCandidateChild$")
 	child.Env = append(os.Environ(), "GODDARD_CANDIDATE_TEST_CHILD=1")
@@ -220,7 +220,7 @@ for line in sys.stdin:
 	}
 }
 
-func startOwnedRewindHost(t *testing.T, ctx context.Context, binary, root string) {
+func startOwnedRuntimeHost(t *testing.T, ctx context.Context, binary, root string) {
 	t.Helper()
 	data, err := os.ReadFile(binary)
 	if err != nil {
