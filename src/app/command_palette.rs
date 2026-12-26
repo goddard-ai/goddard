@@ -18,7 +18,7 @@ mod merge_submit_backup;
 mod worktree_search;
 use crate::git_branch::BranchUpstreamSnapshot;
 use crate::ui::shortcut::ShortcutHint;
-use crate::ui::style::{DesktopStyle, TextRole};
+use crate::ui::style::{DesktopStyle, NavigationRow, TextRole};
 use worktree_search::WorktreeSearch;
 
 actions!(
@@ -54,6 +54,7 @@ const SEARCH_ROW_HEIGHT: f32 = 60.0;
 const SECTION_HEADER_HEIGHT: f32 = 30.0;
 const PROVIDER_SECTION_TOP_MARGIN: f32 = 8.0;
 const RESULT_ROW_HEIGHT: f32 = 44.0;
+const TASK_EXCERPT_HEIGHT: f32 = 20.0;
 const CONTENT_RESULT_ROW_HEIGHT: f32 = 60.0;
 const EMPTY_RESULTS_HEIGHT: f32 = 180.0;
 const RESULTS_BOTTOM_PADDING: f32 = 8.0;
@@ -65,6 +66,7 @@ const DIRECTORY_SEARCH_CAP: usize = 5_000;
 const MAX_DIRECTORY_RESULTS: usize = 50;
 const FOOTER_HEIGHT: f32 = 30.0;
 const MAX_CARD_HEIGHT: f32 = 480.0;
+const MAX_TASK_CARD_HEIGHT: f32 = 576.0;
 /// ⌘K-then-↵ is muscle memory for clearing terminal scrollback: an Enter
 /// this close to opening is the chord's tail, not a selection.
 const CONFIRM_OPEN_GRACE: Duration = Duration::from_millis(250);
@@ -734,8 +736,15 @@ pub(super) fn palette_content_match_text(
     StyledText::new(text).with_runs(runs)
 }
 
-fn command_palette_row_height(item: &CommandPaletteItem) -> f32 {
-    if item.content_match.is_some() {
+fn command_palette_row_height(item: &CommandPaletteItem, font_size: f32) -> f32 {
+    if matches!(item.action, PaletteAction::SelectTask(_)) {
+        NavigationRow::STANDARD.height(font_size)
+            + if item.content_match.is_some() {
+                TASK_EXCERPT_HEIGHT
+            } else {
+                0.0
+            }
+    } else if item.content_match.is_some() {
         CONTENT_RESULT_ROW_HEIGHT
     } else {
         RESULT_ROW_HEIGHT
@@ -830,7 +839,11 @@ fn same_provider_session(left: &ProviderResumeCursor, right: &ProviderResumeCurs
     left.provider() == right.provider() && left.native_id() == right.native_id()
 }
 
-fn command_palette_results_height(results: &[CommandPaletteItem], show_empty_state: bool) -> f32 {
+fn command_palette_results_height(
+    results: &[CommandPaletteItem],
+    show_empty_state: bool,
+    font_size: f32,
+) -> f32 {
     let content_height = if show_empty_state {
         EMPTY_RESULTS_HEIGHT
     } else {
@@ -850,7 +863,7 @@ fn command_palette_results_height(results: &[CommandPaletteItem], show_empty_sta
                 if previous_section != Some(item.section) {
                     previous_section = Some(item.section);
                 }
-                section_leading_height + command_palette_row_height(item)
+                section_leading_height + command_palette_row_height(item, font_size)
             })
             .sum()
     };
@@ -4365,8 +4378,8 @@ impl Waku {
     fn command_palette_task_candidates(
         &self,
         search: &crate::persistence::SessionMessageSearchQuery,
-        scope_to_focused_project: bool,
     ) -> Vec<CommandPaletteItem> {
+        let unarchive = self.command_palette.view == CommandPaletteView::Unarchive;
         let projects = self
             .state
             .projects
@@ -4405,7 +4418,7 @@ impl Waku {
                     && !session.is_side_chat()
                     // A focused project scopes the palette's task results to
                     // it — the sidebar already shows nothing else.
-                    && (!scope_to_focused_project
+                    && (unarchive
                         || self
                             .focused_project_id()
                             .is_none_or(|focused| session.project_id == focused))
@@ -4443,17 +4456,23 @@ impl Waku {
                         branch.as_deref(),
                     ),
                 };
-                let mut details = Vec::new();
-                if let Some(label) = workspace_label {
-                    details.push(format!("#{label}"));
-                }
-                if session.pinned_at.is_some() {
-                    details.push(tr!("sidebar.pinned"));
-                }
-                if Some(session.id) == self.state.selected_session {
-                    details.push(tr!("command_palette.current"));
-                }
-                let detail = details.join(" · ");
+                // Only the compact unarchive picker uses a text detail. Search
+                // keeps the worktree in its index and renders the live session row.
+                let detail = if unarchive {
+                    let mut details = Vec::new();
+                    if let Some(label) = workspace_label {
+                        details.push(format!("#{label}"));
+                    }
+                    if session.pinned_at.is_some() {
+                        details.push(tr!("sidebar.pinned"));
+                    }
+                    if Some(session.id) == self.state.selected_session {
+                        details.push(tr!("command_palette.current"));
+                    }
+                    (!details.is_empty()).then(|| details.join(" · "))
+                } else {
+                    None
+                };
                 let label = session.display_title().to_owned();
                 CommandPaletteItem {
                     section: PaletteSection::Tasks,
@@ -4467,7 +4486,7 @@ impl Waku {
                         session.id,
                     ),
                     label,
-                    detail: (!detail.is_empty()).then_some(detail),
+                    detail,
                     icon: PaletteIcon::Session {
                         provider: session.provider,
                         project: SharedString::from(project),
@@ -5171,7 +5190,7 @@ impl Waku {
             .flatten()
             .map(|item| item.action.clone());
         let search = crate::persistence::parse_session_message_search("archived:true");
-        let mut candidates = self.command_palette_task_candidates(&search, false);
+        let mut candidates = self.command_palette_task_candidates(&search);
         let archived_at = self
             .state
             .sessions
@@ -6139,7 +6158,7 @@ impl Waku {
             .iter()
             .filter_map(super::sidebar::sidebar_row_session_id)
             .collect::<HashSet<_>>();
-        let candidates = self.command_palette_task_candidates(&search, true);
+        let candidates = self.command_palette_task_candidates(&search);
         let mut utf32 = Vec::new();
         let pins = self
             .state
@@ -7406,9 +7425,18 @@ impl Waku {
         let theme = Theme::current(cx);
         let viewport_height = f32::from(window.viewport_size().height);
         let top = (viewport_height * 0.09).clamp(48.0, 72.0);
-        let card_max_height = (viewport_height - top - 36.0)
-            .max(SEARCH_ROW_HEIGHT)
-            .min(MAX_CARD_HEIGHT);
+        let card_max_height = (viewport_height - top - 36.0).max(SEARCH_ROW_HEIGHT).min(
+            if self
+                .command_palette
+                .results
+                .iter()
+                .any(|item| matches!(item.action, PaletteAction::SelectTask(_)))
+            {
+                MAX_TASK_CARD_HEIGHT
+            } else {
+                MAX_CARD_HEIGHT
+            },
+        );
         let selected = self
             .command_palette
             .selected
@@ -7515,12 +7543,12 @@ impl Waku {
                 && self.command_palette.results.is_empty()
                 && self.command_palette.employee_search_pending);
         let show_placeholder_state = show_empty_state || show_loading_state;
-        let results_height =
-            command_palette_results_height(&self.command_palette.results, show_placeholder_state)
-                .min(
-                    (card_max_height - SEARCH_ROW_HEIGHT - FOOTER_HEIGHT - search_status_height)
-                        .max(0.0),
-                );
+        let results_height = command_palette_results_height(
+            &self.command_palette.results,
+            show_placeholder_state,
+            self.state.ui_font_size,
+        )
+        .min((card_max_height - SEARCH_ROW_HEIGHT - FOOTER_HEIGHT - search_status_height).max(0.0));
         let card_height = SEARCH_ROW_HEIGHT + results_height + FOOTER_HEIGHT + search_status_height;
 
         let mut results = div()
@@ -7827,6 +7855,65 @@ impl Waku {
                 }
 
                 let highlighted = index == selected;
+                let row = div()
+                    .id(SharedString::from(format!("command-palette-row-{index}")))
+                    .when(
+                        starts_section && item.section == PaletteSection::Providers,
+                        |row| row.mt(px(PROVIDER_SECTION_TOP_MARGIN)),
+                    )
+                    .h(px(command_palette_row_height(
+                        item,
+                        self.state.ui_font_size,
+                    )))
+                    .px(px(11.0))
+                    .rounded(px(11.0))
+                    .border(hairline())
+                    .border_color(if highlighted {
+                        theme.border_strong
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .flex()
+                    .items_center()
+                    .cursor_default()
+                    .when(highlighted, |row| row.bg(theme.overlay_strong))
+                    .hover(|row| row.bg(theme.overlay))
+                    .active(|row| row.opacity(0.82))
+                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        this.set_command_palette_selection(index, cx);
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.execute_command_palette_selection(Some(index), window, cx);
+                        cx.stop_propagation();
+                    }));
+                let excerpt = item.content_match.as_ref().map(|matched| {
+                    div()
+                        .min_w_0()
+                        .w_full()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(sp(12.5))
+                        .child(palette_content_match_text(
+                            matched,
+                            &search_query,
+                            window,
+                            theme,
+                        ))
+                });
+                if let PaletteAction::SelectTask(id) = item.action {
+                    results = results.child(
+                        row.flex_col()
+                            .justify_center()
+                            .gap(px(2.0))
+                            .child(self.render_session_row_body(
+                                id,
+                                sidebar::SessionRowSurface::Palette,
+                                cx,
+                            ))
+                            .children(excerpt),
+                    );
+                    continue;
+                }
                 let icon_color = match &item.icon {
                     PaletteIcon::Asset(_) => theme.text_secondary,
                     PaletteIcon::Provider(provider) | PaletteIcon::Session { provider, .. } => {
@@ -7870,7 +7957,6 @@ impl Waku {
                 } else {
                     item.detail.clone()
                 };
-                let content_match = item.content_match.clone();
                 let shortcut = item
                     .shortcut
                     .as_ref()
@@ -7887,35 +7973,7 @@ impl Waku {
                     _ => None,
                 };
                 results = results.child(
-                    div()
-                        .id(SharedString::from(format!("command-palette-row-{index}")))
-                        .when(
-                            starts_section && item.section == PaletteSection::Providers,
-                            |row| row.mt(px(PROVIDER_SECTION_TOP_MARGIN)),
-                        )
-                        .h(px(command_palette_row_height(item)))
-                        .px(px(11.0))
-                        .rounded(px(11.0))
-                        .border(hairline())
-                        .border_color(if highlighted {
-                            theme.border_strong
-                        } else {
-                            gpui::transparent_black()
-                        })
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .cursor_default()
-                        .when(highlighted, |row| row.bg(theme.overlay_strong))
-                        .hover(|row| row.bg(theme.overlay))
-                        .active(|row| row.opacity(0.82))
-                        .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                            this.set_command_palette_selection(index, cx);
-                        }))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.execute_command_palette_selection(Some(index), window, cx);
-                            cx.stop_propagation();
-                        }))
+                    row.gap(px(10.0))
                         .child(
                             div()
                                 .size(px(20.0))
@@ -8034,22 +8092,7 @@ impl Waku {
                                             )
                                         }),
                                 )
-                                .when_some(content_match, |column, matched| {
-                                    column.child(
-                                        div()
-                                            .min_w_0()
-                                            .w_full()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_size(sp(12.5))
-                                            .child(palette_content_match_text(
-                                                &matched,
-                                                &search_query,
-                                                window,
-                                                theme,
-                                            )),
-                                    )
-                                }),
+                                .children(excerpt),
                         )
                         .when_some(divergence, |row, (ahead, behind)| {
                             row.child(
@@ -8593,7 +8636,11 @@ mod tests {
                 format!("Item {order}"),
                 "icons/search.svg",
                 None,
-                PaletteAction::NewTask,
+                if section == PaletteSection::Tasks {
+                    PaletteAction::SelectTask(Uuid::new_v4())
+                } else {
+                    PaletteAction::NewTask
+                },
                 "",
                 order,
             )
@@ -8604,11 +8651,14 @@ mod tests {
             item(PaletteSection::Commands, 2),
         ];
         assert_eq!(
-            command_palette_results_height(&items, false),
-            SECTION_HEADER_HEIGHT * 2.0 + RESULT_ROW_HEIGHT * 3.0 + RESULTS_BOTTOM_PADDING
+            command_palette_results_height(&items, false, 14.),
+            SECTION_HEADER_HEIGHT * 2.0
+                + NavigationRow::STANDARD.height(14.) * 2.
+                + RESULT_ROW_HEIGHT
+                + RESULTS_BOTTOM_PADDING
         );
         assert_eq!(
-            command_palette_results_height(&[], true),
+            command_palette_results_height(&[], true, 14.),
             EMPTY_RESULTS_HEIGHT + RESULTS_BOTTOM_PADDING
         );
         let providers = vec![
@@ -8616,7 +8666,7 @@ mod tests {
             item(PaletteSection::Providers, 1),
         ];
         assert_eq!(
-            command_palette_results_height(&providers, false),
+            command_palette_results_height(&providers, false, 14.),
             PROVIDER_SECTION_TOP_MARGIN + RESULT_ROW_HEIGHT * 2.0 + RESULTS_BOTTOM_PADDING
         );
     }

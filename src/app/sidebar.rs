@@ -2125,6 +2125,16 @@ fn splice_sidebar_rows(
     });
 }
 
+pub(super) enum SessionRowSurface {
+    Sidebar {
+        grouped_by_project: bool,
+        group_alt: bool,
+        hovered: bool,
+    },
+    BigPicture,
+    Palette,
+}
+
 impl Waku {
     pub(super) fn window_drag_region(
         &self,
@@ -7724,9 +7734,11 @@ impl Waku {
             .sidebar_selection(&theme, selected, multi_selected)
             .child(self.render_session_row_body(
                 session_id,
-                grouped_by_project,
-                group_alt,
-                Some(self.sidebar_hovered_session == Some(session_id)),
+                SessionRowSurface::Sidebar {
+                    grouped_by_project,
+                    group_alt,
+                    hovered: self.sidebar_hovered_session == Some(session_id),
+                },
                 cx,
             ))
             .when(!renaming, |element| {
@@ -8320,24 +8332,179 @@ impl Waku {
             .child(indicator)
     }
 
-    /// The body a session row shares between the sidebar and a Big Picture
-    /// card header: title plus status/archive on top, project or branch
-    /// detail below, and — while the composer-drafts setting is on, the task
-    /// holds one, and the task isn't selected — the draft's text on its own
-    /// line in between.
-    /// `grouped_by_project` swaps the detail line into branch mode the way a
-    /// project-grouped sidebar does.
-    pub(super) fn render_session_row_body(
+    fn session_row_controls(
         &self,
-        session_id: Uuid,
-        grouped_by_project: bool,
+        session: &AgentSession,
+        group_name: &SharedString,
         group_alt: bool,
         sidebar_hovered: Option<bool>,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        // Group-local Option stacks with a physical hold — either one swaps
-        // in the alternate details and retasks the pin control.
+    ) -> [AnyElement; 2] {
+        let session_id = session.id;
+        let pinned = session.pinned_at.is_some();
+        let dormant = self.session_dormant_now(session);
+        let theme = Theme::current(cx);
         let alt_effective = self.sidebar_alt_held || group_alt;
+        let archive_focus = self
+            .sidebar_session_archive_focuses
+            .borrow_mut()
+            .entry(session_id)
+            .or_insert_with(|| cx.focus_handle())
+            .clone();
+        // The archive control borrows the status slot: it stays zero-width
+        // until the row is hovered or the button takes keyboard focus.
+        let archive_button = div()
+            .id(SharedString::from(format!("session-archive-{session_id}")))
+            .debug_selector(|| format!("session-archive-{session_id}"))
+            .track_focus(&archive_focus)
+            .tab_index(0)
+            .flex_none()
+            .w_0()
+            .h(sp(TextRole::RowTitle.metrics().1))
+            .overflow_hidden()
+            .rounded(px(4.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_default()
+            .opacity(0.0)
+            .when(sidebar_hovered == Some(true), |element| {
+                element.w(px(20.0)).opacity(1.0)
+            })
+            .when(sidebar_hovered.is_none(), |element| {
+                element.group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
+            })
+            .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
+            .hover(|style| style.bg(theme.overlay))
+            .active(|style| style.bg(theme.overlay_strong))
+            .tooltip(Tooltip::text_with_action(
+                tr!("session.archive"),
+                &ArchiveSession,
+            ))
+            .child(icon("icons/archive.svg", 12.0, theme.text_secondary))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.archive_session(session_id, window, cx);
+            }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    this.archive_session(session_id, window, cx);
+                    cx.stop_propagation();
+                }
+            }));
+        let pin_focus = self
+            .sidebar_session_pin_focuses
+            .borrow_mut()
+            .entry(session_id)
+            .or_insert_with(|| cx.focus_handle())
+            .clone();
+        // The pin control shares the archive control's reveal: zero-width
+        // until the row is hovered or the button takes keyboard focus.
+        // Holding Option retasks the pin control: on an ordinary row it
+        // sweeps to Dormant, on a dormant row it restores. The click still
+        // reads the event's own modifiers so a press that lands before the
+        // modifiers-changed repaint sweeps too.
+        let pin_button = div()
+            .id(SharedString::from(format!("session-pin-{session_id}")))
+            .debug_selector(|| format!("session-pin-{session_id}"))
+            .track_focus(&pin_focus)
+            .tab_index(0)
+            .flex_none()
+            .w_0()
+            .h(sp(TextRole::RowTitle.metrics().1))
+            .overflow_hidden()
+            .rounded(px(4.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_default()
+            .opacity(0.0)
+            .when(sidebar_hovered == Some(true), |element| {
+                element.w(px(20.0)).opacity(1.0)
+            })
+            .when(sidebar_hovered.is_none(), |element| {
+                element.group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
+            })
+            .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
+            .hover(|style| style.bg(theme.overlay))
+            .active(|style| style.bg(theme.overlay_strong))
+            .when(!alt_effective, |element| {
+                element.tooltip(Tooltip::text_with_action(
+                    if pinned {
+                        tr!("session.unpin")
+                    } else {
+                        tr!("session.pin")
+                    },
+                    &ToggleSessionPin,
+                ))
+            })
+            .when(alt_effective, |element| {
+                element.tooltip(Tooltip::text(if dormant {
+                    tr!("session.restore")
+                } else {
+                    tr!("session.sweep")
+                }))
+            })
+            .child(icon(
+                if alt_effective {
+                    if dormant {
+                        "icons/rotate-cw.svg"
+                    } else {
+                        "icons/broom.svg"
+                    }
+                } else if pinned {
+                    "icons/pin-filled.svg"
+                } else {
+                    "icons/pin.svg"
+                },
+                12.0,
+                theme.text_secondary,
+            ))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                if event.modifiers().alt || this.sidebar_alt_held || group_alt {
+                    if dormant {
+                        this.restore_dormant_sessions(&[session_id], cx);
+                    } else {
+                        this.sweep_session(session_id, window, cx);
+                    }
+                } else {
+                    let _ = this.toggle_session_pin(session_id, cx);
+                }
+            }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    let _ = this.toggle_session_pin(session_id, cx);
+                    cx.stop_propagation();
+                }
+            }));
+        [
+            pin_button.into_any_element(),
+            archive_button.into_any_element(),
+        ]
+    }
+
+    /// Palette rows keep the standard project detail and status visible.
+    /// The palette owns all interaction and reserves two lines per task.
+    pub(super) fn render_session_row_body(
+        &self,
+        session_id: Uuid,
+        surface: SessionRowSurface,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let interactive = !matches!(surface, SessionRowSurface::Palette);
+        let (grouped_by_project, group_alt, sidebar_hovered) = match surface {
+            SessionRowSurface::Sidebar {
+                grouped_by_project,
+                group_alt,
+                hovered,
+            } => (grouped_by_project, group_alt, Some(hovered)),
+            SessionRowSurface::BigPicture => (false, false, None),
+            SessionRowSurface::Palette => (false, false, Some(false)),
+        };
+        let alt_effective = interactive && (self.sidebar_alt_held || group_alt);
         let theme = Theme::current(cx);
         let Some(session) = self
             .state
@@ -8352,8 +8519,6 @@ impl Waku {
             .projects
             .iter()
             .find(|project| project.id == session.project_id);
-        let pinned = session.pinned_at.is_some();
-        let dormant = self.session_dormant_now(session);
         // A friend delivery labels its sender under the title — in any
         // grouping, ahead of the project name or branch the slot would
         // otherwise show.
@@ -8436,8 +8601,8 @@ impl Waku {
         } else {
             px(6.0)
         };
-        let rename_input =
-            (self.session_rename == Some(session_id)).then(|| self.session_rename_input.clone());
+        let rename_input = (interactive && self.session_rename == Some(session_id))
+            .then(|| self.session_rename_input.clone());
         let title = if let Some(rename_input) = rename_input {
             div()
                 .id(SharedString::from(format!(
@@ -8465,6 +8630,7 @@ impl Waku {
         } else {
             div()
                 .id(SharedString::from(format!("session-title-{session_id}")))
+                .debug_selector(|| format!("session-title-{session_id}"))
                 .flex_1()
                 .min_w_0()
                 .whitespace_normal()
@@ -8472,21 +8638,24 @@ impl Waku {
                 .text_overflow(gpui::TextOverflow::Truncate("...".into()))
                 .ui_text(TextRole::RowTitle)
                 .text_color(theme.text)
-                .on_click(
-                    cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                        if event.click_count() == 2 {
-                            this.begin_session_rename(session_id, window, cx);
-                            cx.stop_propagation();
-                        }
-                    }),
-                )
+                .when(interactive, |title| {
+                    title.on_click(cx.listener(
+                        move |this, event: &gpui::ClickEvent, window, cx| {
+                            if event.click_count() == 2 {
+                                this.begin_session_rename(session_id, window, cx);
+                                cx.stop_propagation();
+                            }
+                        },
+                    ))
+                })
                 .when(has_indicator, |element| element.mr(indicator_margin))
                 .child(SharedString::from(localized_session_title(session)))
                 .into_any_element()
         };
         // The selected task's composer already shows the text, so the row
         // previews drafts only for sessions that aren't selected.
-        let draft_preview = (self.state.sidebar_composer_drafts
+        let draft_preview = (interactive
+            && self.state.sidebar_composer_drafts
             && !sidebar_session_selected(
                 self.state.selected_session,
                 self.pending_session_activation
@@ -8524,143 +8693,10 @@ impl Waku {
         // model and reasoning effort this session is configured to use.
         // `session_options` resolves packed model suffixes and rejects traits
         // the selected model does not support, matching the driver options.
-        let model_detail =
-            alt_effective.then(|| self.session_sidebar_model_detail(session));
+        let model_detail = alt_effective.then(|| self.session_sidebar_model_detail(session));
         let has_detail_label = detail_label.is_some() || model_detail.is_some();
         let group_name = SharedString::from(format!("session-row-{session_id}"));
-        let archive_focus = self
-            .sidebar_session_archive_focuses
-            .borrow_mut()
-            .entry(session_id)
-            .or_insert_with(|| cx.focus_handle())
-            .clone();
-        // The archive control borrows the status slot: it stays zero-width
-        // until the row is hovered or the button takes keyboard focus.
-        let archive_button = div()
-            .id(SharedString::from(format!("session-archive-{session_id}")))
-            .track_focus(&archive_focus)
-            .tab_index(0)
-            .flex_none()
-            .w_0()
-            .h(sp(TextRole::RowTitle.metrics().1))
-            .overflow_hidden()
-            .rounded(px(4.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_default()
-            .opacity(0.0)
-            .when(sidebar_hovered == Some(true), |element| {
-                element.w(px(20.0)).opacity(1.0)
-            })
-            .when(sidebar_hovered.is_none(), |element| {
-                element.group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
-            })
-            .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
-            .hover(|style| style.bg(theme.overlay))
-            .active(|style| style.bg(theme.overlay_strong))
-            .tooltip(Tooltip::text_with_action(
-                tr!("session.archive"),
-                &ArchiveSession,
-            ))
-            .child(icon("icons/archive.svg", 12.0, theme.text_secondary))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.archive_session(session_id, window, cx);
-            }))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    this.archive_session(session_id, window, cx);
-                    cx.stop_propagation();
-                }
-            }));
-        let pin_focus = self
-            .sidebar_session_pin_focuses
-            .borrow_mut()
-            .entry(session_id)
-            .or_insert_with(|| cx.focus_handle())
-            .clone();
-        // The pin control shares the archive control's reveal: zero-width
-        // until the row is hovered or the button takes keyboard focus.
-        // Holding Option retasks the pin control: on an ordinary row it
-        // sweeps to Dormant, on a dormant row it restores. The click still
-        // reads the event's own modifiers so a press that lands before the
-        // modifiers-changed repaint sweeps too.
-        let pin_button = div()
-            .id(SharedString::from(format!("session-pin-{session_id}")))
-            .track_focus(&pin_focus)
-            .tab_index(0)
-            .flex_none()
-            .w_0()
-            .h(sp(TextRole::RowTitle.metrics().1))
-            .overflow_hidden()
-            .rounded(px(4.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_default()
-            .opacity(0.0)
-            .when(sidebar_hovered == Some(true), |element| {
-                element.w(px(20.0)).opacity(1.0)
-            })
-            .when(sidebar_hovered.is_none(), |element| {
-                element.group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
-            })
-            .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
-            .hover(|style| style.bg(theme.overlay))
-            .active(|style| style.bg(theme.overlay_strong))
-            .when(!alt_effective, |element| {
-                element.tooltip(Tooltip::text_with_action(
-                    if pinned {
-                        tr!("session.unpin")
-                    } else {
-                        tr!("session.pin")
-                    },
-                    &ToggleSessionPin,
-                ))
-            })
-            .when(alt_effective, |element| {
-                element.tooltip(Tooltip::text(if dormant {
-                    tr!("session.restore")
-                } else {
-                    tr!("session.sweep")
-                }))
-            })
-            .child(icon(
-                if alt_effective {
-                    if dormant {
-                        "icons/rotate-cw.svg"
-                    } else {
-                        "icons/broom.svg"
-                    }
-                } else if pinned {
-                    "icons/pin-filled.svg"
-                } else {
-                    "icons/pin.svg"
-                },
-                12.0,
-                theme.text_secondary,
-            ))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                if event.modifiers().alt || this.sidebar_alt_held || group_alt {
-                    if dormant {
-                        this.restore_dormant_sessions(&[session_id], cx);
-                    } else {
-                        this.sweep_session(session_id, window, cx);
-                    }
-                } else {
-                    let _ = this.toggle_session_pin(session_id, cx);
-                }
-            }))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    let _ = this.toggle_session_pin(session_id, cx);
-                    cx.stop_propagation();
-                }
-            }));
+
         div()
             .when(sidebar_hovered.is_none(), |element| {
                 element.group(group_name.clone())
@@ -8679,8 +8715,15 @@ impl Waku {
                     .ui_text(TextRole::RowTitle)
                     .relative()
                     .child(title)
-                    .child(pin_button)
-                    .child(archive_button)
+                    .when(interactive, |row| {
+                        row.children(self.session_row_controls(
+                            session,
+                            &group_name,
+                            group_alt,
+                            sidebar_hovered,
+                            cx,
+                        ))
+                    })
                     .when(has_indicator, |element| {
                         // The indicators are pinned to the row's right edge
                         // rather than participating in the flex flow: the
@@ -8697,11 +8740,10 @@ impl Waku {
                                 .items_center()
                                 .justify_center()
                                 .gap(px(4.0))
-                                .when(sidebar_hovered == Some(true), |element| {
-                                    element.invisible()
-                                })
+                                .when(sidebar_hovered == Some(true), |element| element.invisible())
                                 .when(sidebar_hovered.is_none(), |element| {
-                                    element.group_hover(group_name.clone(), |style| style.invisible())
+                                    element
+                                        .group_hover(group_name.clone(), |style| style.invisible())
                                 })
                                 .when(session.incognito, |element| {
                                     element.child(

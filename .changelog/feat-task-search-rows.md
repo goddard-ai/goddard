@@ -1,0 +1,1 @@
+- Cmd+K task results now match the sidebar, with project, last reply time, task status, and Git indicators.

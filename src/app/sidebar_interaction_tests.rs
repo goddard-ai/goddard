@@ -1733,3 +1733,46 @@ fn weekly_recap_dismisses_with_escape_and_done(cx: &mut gpui::TestAppContext) {
         assert!(cx.read(|app| view.read(app).weekly.dialog.is_none()), "{key}");
     }
 }
+
+#[gpui::test]
+fn command_palette_tasks_show_reply_age_without_sidebar_controls(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let today = fixture.sessions.today.id;
+    let pin = leaked(format!("session-pin-{today}"));
+    let archive = leaked(format!("session-archive-{today}"));
+    assert!(cx.debug_bounds(pin).is_some());
+    assert!(cx.debug_bounds(archive).is_some());
+    fixture.view.update(cx, |this, cx| {
+        this.sidebar_visible = false;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let age = leaked(format!("session-time-{today}-age"));
+    assert!(cx.debug_bounds(age).is_none());
+
+    cx.update(|window, cx| {
+        fixture.view.update(cx, |this, cx| {
+            this.toggle_command_palette_action(&ToggleCommandPalette, window, cx);
+        });
+    });
+    for _ in 0..2 {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    cx.simulate_input("today task");
+    cx.run_until_parked();
+
+    let title = cx
+        .debug_bounds(leaked(format!("session-title-{today}")))
+        .unwrap();
+    let time = cx
+        .debug_bounds(age)
+        .expect("palette should show the last reply age");
+    assert!(time.top() >= title.bottom());
+    assert!(cx.debug_bounds(pin).is_none());
+    assert!(cx.debug_bounds(archive).is_none());
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(age).is_none());
+}
