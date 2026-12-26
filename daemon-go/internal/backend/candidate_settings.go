@@ -13,11 +13,12 @@ import (
 // CandidateSettingsBackend serves settings for desktop startup without
 // migrating the document or absorbing credentials.
 type CandidateSettingsBackend struct {
-	Read     func() ([]byte, error)
-	Write    func(current, proposed []byte) (json.RawMessage, error)
-	Hub      *transport.Hub
-	mu       sync.Mutex
-	Fallback transport.RequestBackend
+	Read        func() ([]byte, error)
+	Write       func(current, proposed []byte) (json.RawMessage, error)
+	Hub         *transport.Hub
+	EvalLogPath string
+	mu          sync.Mutex
+	Fallback    transport.RequestBackend
 }
 
 func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
@@ -29,7 +30,7 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	if err := json.Unmarshal(fields["type"], &kind); err != nil {
 		return nil, err
 	}
-	if kind != "getSettings" && kind != "updateSettings" {
+	if kind != "getSettings" && kind != "updateSettings" && kind != "loadEvalUsage" {
 		return b.Fallback.Handle(ctx, request, agent)
 	}
 	if agent != "" {
@@ -42,6 +43,11 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	fields, err = exactObject(request.Command, names...)
 	if err != nil {
 		return nil, err
+	}
+	if kind == "loadEvalUsage" {
+		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{
+			"type": "evalUsage", "stats": readEvalUsage(b.EvalLogPath),
+		}})
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()

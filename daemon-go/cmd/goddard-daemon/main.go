@@ -148,6 +148,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	settings := &backend.CandidateSettingsBackend{
 		Read: readSettings, Hub: hub, Fallback: drafts,
+		EvalLogPath: filepath.Join(home, ".goddard", "eval-decisions.jsonl"),
 		Write: func(current, proposed []byte) (json.RawMessage, error) {
 			return storage.SaveCandidateSettings(filepath.Join(home, ".goddard", "settings.json"), current, proposed)
 		},
