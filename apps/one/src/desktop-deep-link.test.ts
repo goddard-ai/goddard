@@ -1,5 +1,10 @@
 import { expect, test } from 'bun:test'
-import { appendDeepLinkPrompt, createDesktopLinkListener, desktopDeepLink } from './desktop-deep-link'
+import {
+  appendDeepLinkPrompt,
+  createDesktopLinkListener,
+  desktopDeepLink,
+  enqueueDesktopLink,
+} from './desktop-deep-link'
 
 test('dispatches preview and production desktop links', () => {
   const taskId = '6e72122c-db05-47c2-b582-0044fde480e7'
@@ -72,4 +77,14 @@ test('a first live URL also returned as initial opens once and a failed lookup s
     stop()
     expect(received).toEqual([url, url])
   }
+})
+
+test('a newer task supersedes delayed navigation without changing a queued draft destination', () => {
+  const slow = desktopDeepLink('goddard-preview://task/6e72122c-db05-47c2-b582-0044fde480e7')!
+  const local = desktopDeepLink('goddard-preview://task/b8d53827-cf8a-47e4-b129-2e60373ab3f9')!
+  const draft = desktopDeepLink('goddard-preview://new-task?prompt=Review')!
+  expect(enqueueDesktopLink([slow], local)).toEqual([local])
+  expect(enqueueDesktopLink([slow, draft], local)).toEqual([slow, draft, local])
+  expect(enqueueDesktopLink([draft, slow], local)).toEqual([draft, local])
+  expect(enqueueDesktopLink([draft], draft)).toEqual([draft, draft])
 })

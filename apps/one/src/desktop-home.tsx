@@ -21,6 +21,7 @@ import { useAppEvent } from 'one/desktop'
 import {
   appendDeepLinkPrompt,
   desktopDeepLink,
+  enqueueDesktopLink,
   listenForDesktopLinks,
   waitForLinkedTask,
 } from './desktop-deep-link'
@@ -1803,12 +1804,16 @@ function DesktopWorkspace() {
     void openRemoteTask(target, messageId)
   }
 
-  function openRemoteTask(target: Parameters<WorkspaceCatalogs['selection']['select']>[0], messageId?: string) {
+  function openRemoteTask(
+    target: Parameters<WorkspaceCatalogs['selection']['select']>[0],
+    messageId?: string,
+    signal?: AbortSignal,
+  ) {
     if (!remoteWorkspace) return Promise.resolve(false)
     const { catalogs } = remoteWorkspace
     const { selection } = catalogs
     const version = ++navigationVersion.current
-    const current = () => version === navigationVersion.current && workspaceCatalogs.current === catalogs
+    const current = () => !signal?.aborted && version === navigationVersion.current && workspaceCatalogs.current === catalogs
     return selection.select(target, messageId, current).then((opened) => {
       if (!opened || !current() || selection.state.hostId !== target.hostId ||
         selection.state.sessionId !== target.sessionId) return false
@@ -3250,12 +3255,18 @@ function DesktopWorkspace() {
   const draftLoadStatus = useSnapshot(drafts$).status
   const handleDesktopURL = useCallback((target?: string) => {
     const link = target && desktopDeepLink(target)
-    if (link) setPendingDesktopLinks((pending) => [...pending, link])
+    if (link) setPendingDesktopLinks((pending) => enqueueDesktopLink(pending, link))
   }, [])
   useAppEvent('openURL', handleDesktopURL)
   useEffect(() => listenForDesktopLinks(One.Linking, handleDesktopURL), [handleDesktopURL])
   const pendingDesktopLink = pendingDesktopLinks[0]
   const processingDesktopLink = useRef<typeof pendingDesktopLink | null>(null)
+  const desktopLookup = useRef<AbortController | null>(null)
+  useEffect(() => () => {
+    desktopLookup.current?.abort()
+    desktopLookup.current = null
+    if (processingDesktopLink.current?.kind === 'task') processingDesktopLink.current = null
+  }, [pendingDesktopLink])
   useEffect(() => {
     if (!pendingDesktopLink || processingDesktopLink.current === pendingDesktopLink ||
         !taskState || !connectedClient || projectlessPending) return
@@ -3265,20 +3276,24 @@ function DesktopWorkspace() {
         !remoteWorkspace && !remoteStartupFailed &&
         !taskState.sessions.some((task) => task.id === pendingDesktopLink.taskId)) return
     processingDesktopLink.current = pendingDesktopLink
+    const lookup = pendingDesktopLink.kind === 'task' ? new AbortController() : null
+    desktopLookup.current = lookup
     void (async () => {
       try {
         if (pendingDesktopLink.kind === 'new-task')
           await newTaskFromSelection(pendingDesktopLink.prompt)
-        else await openDesktopTaskLink(pendingDesktopLink)
+        else await openDesktopTaskLink(pendingDesktopLink, lookup?.signal)
       } catch (cause) {
-        setWorkspaceError(cause instanceof Error ? cause.message : 'Could not open the desktop link.')
+        if (!lookup?.signal.aborted)
+          setWorkspaceError(cause instanceof Error ? cause.message : 'Could not open the desktop link.')
       } finally {
-        setPendingDesktopLinks((pending) => pending.slice(1))
+        if (!lookup?.signal.aborted)
+          setPendingDesktopLinks((pending) => pending[0] === pendingDesktopLink ? pending.slice(1) : pending)
       }
     })()
   }, [pendingDesktopLink, taskState, connectedClient, draftLoadStatus, projectlessPending, remoteWorkspace, remoteStartupFailed])
 
-  async function openDesktopTaskLink(link: { taskId?: string; messageId?: string }) {
+  async function openDesktopTaskLink(link: { taskId?: string; messageId?: string }, signal?: AbortSignal) {
     if (!link.taskId || taskState?.sessions.some((task) => task.id === link.taskId)) {
       openLocalTranscriptTaskLink(link)
       return
@@ -3303,8 +3318,8 @@ function DesktopWorkspace() {
     let matches = remoteMatches()
     if (!matches.length) {
       const visit = navigationVersion.current
-      await waitForLinkedTask(remotes, link.taskId)
-      if (navigationVersion.current !== visit || workspaceCatalogs.current !== catalogs ||
+      await waitForLinkedTask(remotes, link.taskId, signal)
+      if (signal?.aborted || navigationVersion.current !== visit || workspaceCatalogs.current !== catalogs ||
           connectedClientRef.current !== connectedClient) return
       matches = remoteMatches()
     }
@@ -3320,7 +3335,7 @@ function DesktopWorkspace() {
     if (target.cached) {
       const { hostId, identity } = target
       const visit = navigationVersion.current
-      const current = () => navigationVersion.current === visit &&
+      const current = () => !signal?.aborted && navigationVersion.current === visit &&
         workspaceCatalogs.current === catalogs && connectedClientRef.current === connectedClient &&
         catalogs.identityFor(hostId) === identity
       try {
@@ -3345,7 +3360,7 @@ function DesktopWorkspace() {
       target = match
     }
     setFocusedProjectId(null)
-    return openRemoteTask(target, link.messageId)
+    return openRemoteTask(target, link.messageId, signal)
   }
 
   function openLocalTranscriptTaskLink({ taskId, messageId }: {

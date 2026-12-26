@@ -29,6 +29,16 @@ export function desktopDeepLink(target: string) {
   return null
 }
 
+type DesktopLink = NonNullable<ReturnType<typeof desktopDeepLink>>
+
+// Navigation can be superseded. A draft uses the preceding selection, so never
+// coalesce across a new-task command or discard a prompt.
+export function enqueueDesktopLink(pending: DesktopLink[], link: DesktopLink) {
+  return link.kind === 'task' && link.taskId && pending.at(-1)?.kind === 'task'
+    ? [...pending.slice(0, -1), link]
+    : [...pending, link]
+}
+
 export function appendDeepLinkPrompt(existing: string, prompt: string) {
   return existing.trim() ? `${existing.trimEnd()}\n\n${prompt}` : prompt
 }
@@ -70,16 +80,21 @@ export const listenForDesktopLinks = createDesktopLinkListener()
 
 // A first SSH bootstrap can outlast the daemon's five-second handshake.
 // Watch only the hosts already connecting, without starting retries or login prompts.
-export async function waitForLinkedTask(remotes: RemoteWorkspace['remotes'], taskId: string) {
+export async function waitForLinkedTask(
+  remotes: RemoteWorkspace['remotes'],
+  taskId: string,
+  signal?: AbortSignal,
+) {
   const { hosts } = remotes.state
   const pending = new Map(
     Object.keys(hosts)
       .filter((id) => hosts[id]?.phase === 'connecting')
       .map((id) => [id, remotes.identityFor(id)]),
   )
-  if (!pending.size) return
+  if (!pending.size || signal?.aborted) return
   await new Promise<void>((resolve) => {
     function finish() {
+      signal?.removeEventListener('abort', finish)
       unsubscribe()
       clearTimeout(timeout)
       resolve()
@@ -98,5 +113,6 @@ export async function waitForLinkedTask(remotes: RemoteWorkspace['remotes'], tas
     })
     // Bound queue stalls if the transport itself hangs.
     const timeout = setTimeout(finish, 120_000)
+    signal?.addEventListener('abort', finish)
   })
 }

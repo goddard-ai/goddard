@@ -659,7 +659,11 @@ test('a linked remote task opens as soon as its catalog arrives while other host
   const lookup = waitForLinkedTask(remotes, 'target').then(() => { landed = true })
   const missing = waitForLinkedTask(remotes, 'missing')
   try {
-    await Promise.resolve()
+    const controller = new AbortController()
+    const superseded = waitForLinkedTask(remotes, 'slow', controller.signal)
+    controller.abort()
+    await superseded
+    expect(remotes.state.hosts.slow?.phase).toBe('connecting')
     gates.get('other')!()
     await remotes.connect('other')
     expect(landed).toBe(false)
