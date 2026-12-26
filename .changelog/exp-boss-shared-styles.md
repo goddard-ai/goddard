@@ -1,1 +1,1 @@
-- Find Boss in the sidebar by its raised selection and distinguish planning sessions by their blue badge.
+- Find Boss in the sidebar by its raised selection and distinguish planning sessions by their blue badge. Employee group headings are centered, with space between groups and before Counsel.

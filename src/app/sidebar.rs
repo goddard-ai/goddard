@@ -137,6 +137,13 @@ pub(super) enum SidebarGroup {
 }
 
 impl SidebarGroup {
+    fn is_employee_group(self) -> bool {
+        matches!(
+            self,
+            Self::Outcomes | Self::Errands | Self::Waiting | Self::Employees
+        )
+    }
+
     pub(super) fn element_key(self) -> SharedString {
         match self {
             Self::Rushed => "rushed".into(),
@@ -754,8 +761,8 @@ fn updater_button_available_content(
 }
 
 pub(super) const SIDEBAR_SESSION_ROW_GAP: f32 = NavigationRow::STANDARD.after;
-/// Includes the gap above a roster label. Only task groups need a separate spacer.
 const SIDEBAR_ROSTER_HEADER_HEIGHT: f32 = 26.;
+const SIDEBAR_ROSTER_HEADER_TOP_GAP: f32 = 3.5;
 const SIDEBAR_ACTION_ROW_HEIGHT: f32 = 30.0;
 /// Separation above each action button in the sidebar stack. Kept inside the
 /// list row — like the session row gap — so measured and estimated heights
@@ -1899,23 +1906,30 @@ fn sidebar_header_height(group: SidebarGroup) -> f32 {
     }
 }
 
+fn sidebar_header_top_gap(group: SidebarGroup) -> f32 {
+    match group {
+        SidebarGroup::Terminals | SidebarGroup::Deliverables => SIDEBAR_ACTION_ROW_GAP,
+        SidebarGroup::Planning
+        | SidebarGroup::Errands
+        | SidebarGroup::Outcomes
+        | SidebarGroup::Waiting
+        | SidebarGroup::Employees => SIDEBAR_ROSTER_HEADER_TOP_GAP,
+        _ => 0.,
+    }
+}
+
 fn sidebar_row_height(row: SidebarRow, font_size: f32) -> Pixels {
     px(match row {
         SidebarRow::Search | SidebarRow::Projects | SidebarRow::Inbox => {
             SIDEBAR_ACTION_ROW_HEIGHT + SIDEBAR_ACTION_ROW_GAP
         }
         SidebarRow::Header(group) => {
-            let top = if matches!(group, SidebarGroup::Terminals | SidebarGroup::Deliverables) {
-                SIDEBAR_ACTION_ROW_GAP
-            } else {
-                0.
-            };
             let bottom = if group == SidebarGroup::Deliverables {
                 SIDEBAR_GROUP_HEADER_BOTTOM_GAP
             } else {
                 0.
             };
-            top + sidebar_header_height(group) + bottom
+            sidebar_header_top_gap(group) + sidebar_header_height(group) + bottom
         }
         SidebarRow::Session(_)
         | SidebarRow::Deliverable(..)
@@ -5445,9 +5459,11 @@ impl Waku {
                 .map(SidebarRow::Counsel)
                 .peekable();
             if counsel_rows.peek().is_some()
-                && rows[boss_rows_start..]
-                    .iter()
-                    .any(|row| matches!(row, SidebarRow::Employee(_)))
+                && rows[boss_rows_start..].iter().any(|row| match row {
+                    SidebarRow::Employee(_) => true,
+                    SidebarRow::Header(group) => group.is_employee_group(),
+                    _ => false,
+                })
             {
                 rows.push(SidebarRow::GroupSpacer);
             }
@@ -6026,13 +6042,7 @@ impl Waku {
     ) -> Div {
         let theme = Theme::current(cx);
         let collapsed = self.sidebar_group_collapsed(group);
-        let employee_group = matches!(
-            group,
-            SidebarGroup::Errands
-                | SidebarGroup::Outcomes
-                | SidebarGroup::Waiting
-                | SidebarGroup::Employees
-        );
+        let employee_group = group.is_employee_group();
         // A folded group keeps its hidden rows' unread signal: the same dot a
         // session or terminal row earns for an unseen completion surfaces on
         // the header. Pinned terminals stay visible through the fold, so they
@@ -6618,10 +6628,6 @@ impl Waku {
                 .h(px(22.0))
                 .flex()
                 .items_center()
-                // Lower the label without moving the eye and status hit areas.
-                .when(employee_group || group == SidebarGroup::Planning, |label| {
-                    label.relative().top(px(3.5))
-                })
                 .gap(px(if action_row {
                     8.0
                 } else {
@@ -6825,7 +6831,7 @@ impl Waku {
 
         div()
             .w_full()
-            .when(action_row, |element| element.pt(px(SIDEBAR_ACTION_ROW_GAP)))
+            .pt(px(sidebar_header_top_gap(group)))
             .when(group == SidebarGroup::Deliverables, |row| {
                 row.pb(px(SIDEBAR_GROUP_HEADER_BOTTOM_GAP))
             })
@@ -11477,7 +11483,7 @@ mod tests {
         let mut rows = Vec::new();
         append_sidebar_planning_group(&mut rows, &[id], false);
         append_sidebar_employee_group(&mut rows, Outcomes, key, &[id], &[], false, 0);
-        assert_eq!(rows.into_iter().map(height).sum::<Pixels>(), px(150.));
+        assert_eq!(rows.into_iter().map(height).sum::<Pixels>(), px(157.));
         for row in [
             Session(id),
             Terminal(id),
