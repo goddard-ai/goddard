@@ -311,7 +311,7 @@ test('a failed open response still attempts to close a possibly opened PTY', asy
     error() {},
   })
   await expect(terminal.open(80, 24)).rejects.toThrow('connection lost')
-  await expect(terminal.close()).rejects.toThrow('connection lost')
+  await terminal.close()
   expect(requests).toEqual(['closeTerminal'])
 })
 
@@ -332,7 +332,7 @@ test('unexpected startup replies do not enable terminal input and trigger cleanu
   })
   await expect(terminal.open(80, 24)).rejects.toThrow('did not confirm terminal startup')
   await expect(terminal.write(new Uint8Array([97]))).rejects.toThrow('did not confirm')
-  await expect(terminal.close()).rejects.toThrow('did not confirm')
+  await terminal.close()
   expect(calls).toEqual(['openTerminal', 'closeTerminal'])
 })
 

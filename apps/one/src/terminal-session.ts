@@ -177,16 +177,10 @@ export class TerminalSession {
 
   async close(): Promise<void> {
     this.detach()
-    if (this.opening) {
-      try {
-        await this.opening
-      } finally {
-        await this.closeRemote()
-      }
-    } else if (this.resume) {
-      // A restored PTY already exists before its web view reports ready.
-      await this.closeRemote()
-    }
+    // Startup may have reached the daemon even if its reply was lost.
+    // The close acknowledgement determines whether cleanup succeeded.
+    if (this.opening) await this.opening.catch(() => {})
+    if (this.opening || this.resume) await this.closeRemote()
   }
 
   detach(): void {
