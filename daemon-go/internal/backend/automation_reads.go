@@ -1,0 +1,58 @@
+package backend
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+)
+
+// AutomationReads exposes stored definitions and history without starting a
+// scheduler or applying migrations to the automation document.
+type AutomationReads struct {
+	Path     string
+	Fallback transport.RequestBackend
+}
+
+type AutomationDocument struct {
+	Definitions []map[string]json.RawMessage `json:"automations"`
+	Runs        []json.RawMessage            `json:"runs"`
+}
+
+func (b AutomationReads) Read() (AutomationDocument, error) {
+	doc := AutomationDocument{Definitions: []map[string]json.RawMessage{}, Runs: []json.RawMessage{}}
+	raw, err := os.ReadFile(b.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		return doc, nil
+	}
+	if err != nil {
+		return AutomationDocument{}, err
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil || doc.Definitions == nil || doc.Runs == nil {
+		return AutomationDocument{}, errors.New("invalid automation document")
+	}
+	return doc, nil
+}
+
+func (b AutomationReads) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
+	fields, err := commandFields(request.Command, false)
+	if err != nil {
+		return nil, err
+	}
+	if string(fields["type"]) != `"getAutomations"` {
+		return b.Fallback.Handle(ctx, request, agent)
+	}
+	if agent != "" {
+		return nil, errors.New("only the human can read desktop automation settings")
+	}
+	if _, err := exactObject(request.Command, "type"); err != nil {
+		return nil, err
+	}
+	doc, err := b.Read()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "automations", "state": doc}})
+}

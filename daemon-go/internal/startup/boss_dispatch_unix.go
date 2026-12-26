@@ -336,6 +336,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		}
 		return raw, nil
 	}
+	automations := backend.AutomationReads{Path: filepath.Join(owner.Root(), "automations.json")}
 	runtime.Fallback = &backend.BossViewBackend{
 		Enabled:  func(context.Context) bool { return true },
 		Activate: func(context.Context) error { wake(); return nil },
@@ -346,13 +347,29 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			projects, _ := runtime.Sessions.CatalogSnapshot()
 			return backend.CanonicalBossProjects(projects), nil
 		},
+		ListAutomations: func(ctx context.Context, caller string) (backend.AutomationDocument, error) {
+			if _, err := readCoordinatorState(ctx, caller); err != nil {
+				return backend.AutomationDocument{}, err
+			}
+			doc, err := automations.Read()
+			if caller != "" {
+				for _, definition := range doc.Definitions {
+					delete(definition, "webhookSecret")
+				}
+			}
+			return doc, err
+		},
 		Context: func(ctx context.Context, caller string) (string, error) {
 			raw, err := readCoordinatorState(ctx, caller)
 			if err != nil {
 				return "", err
 			}
 			projects, sessions := runtime.Sessions.CatalogSnapshot()
-			return boss.ProjectWorkDigest(raw, projects, sessions, uint64(time.Now().Unix()))
+			doc, err := automations.Read()
+			if err != nil {
+				return "", err
+			}
+			return boss.ProjectWorkDigest(raw, projects, sessions, uint64(time.Now().Unix()), len(doc.Definitions))
 		},
 		Open: func(ctx context.Context, provider string, model *string, mode string) (any, any, error) {
 			raw, err := readState(ctx)

@@ -62,6 +62,16 @@ func testCandidate(t *testing.T, host string) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		automation, err := json.Marshal(map[string]any{"automations": []map[string]any{{
+			"id": "20000000-0000-4000-8000-000000000099", "name": "Fixture review", "prompt": "Review", "provider": "codex",
+			"projectPath": projectDir, "createdAt": 1, "updatedAt": 1,
+		}}, "runs": []any{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "automations.json"), automation, 0600); err != nil {
+			t.Fatal(err)
+		}
 		provider = filepath.Join(root, "codex-fixture")
 		if err := os.WriteFile(provider, script, 0700); err != nil {
 			t.Fatal(err)
@@ -418,10 +428,16 @@ func testCandidate(t *testing.T, host string) {
 			if err != nil || !strings.Contains(string(catalog), projectDir) {
 				t.Fatalf("scoped Boss CLI did not discover the registered project: %v: %s", err, catalog)
 			}
+			automationList := exec.CommandContext(ctx, helper, "boss", "automation", "list", "--output", "json")
+			automationList.Dir, automationList.Env = command.Dir, command.Env
+			automationOutput, err := automationList.CombinedOutput()
+			if err != nil || !strings.Contains(string(automationOutput), "Fixture review") {
+				t.Fatalf("scoped Boss CLI did not read the stored automation: %v: %s", err, automationOutput)
+			}
 			digest := exec.CommandContext(ctx, helper, "boss", "context", "--output", "json")
 			digest.Dir, digest.Env = command.Dir, command.Env
 			contextOutput, err := digest.CombinedOutput()
-			if err != nil || !strings.Contains(string(contextOutput), projectDir) || (!strings.Contains(string(contextOutput), "Candidate Boss Actor") || !strings.Contains(string(contextOutput), "Verify candidate dispatch")) {
+			if err != nil || !strings.Contains(string(contextOutput), projectDir) || (!strings.Contains(string(contextOutput), "Candidate Boss Actor") || !strings.Contains(string(contextOutput), "Verify candidate dispatch") || !strings.Contains(string(contextOutput), "1 configured")) {
 				t.Fatalf("scoped Boss context did not include the project and task: %v: %s", err, contextOutput)
 			}
 			resolve := exec.CommandContext(ctx, helper, "boss", "projects", "resolve", "--path", projectDir, "--output", "json")

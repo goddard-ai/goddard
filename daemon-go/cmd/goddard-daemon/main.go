@@ -158,7 +158,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			Environment: providers.CurrentSearchEnvironment(),
 			CacheDir:    filepath.Join(root, "model-cache"), Translate: localization.Translate,
 		},
-		Shell: shell, Fallback: settings,
+		Shell: shell, Fallback: backend.AutomationReads{Path: filepath.Join(root, "automations.json"), Fallback: settings},
 	}
 	runtimeCtx, stopRuntime := context.WithCancel(ctx)
 	defer stopRuntime()

@@ -12,7 +12,7 @@ import (
 
 // ProjectWorkDigest renders the project inventory and recent top-level tasks
 // in the Boss work digest, bounded independently of catalog size.
-func ProjectWorkDigest(raw json.RawMessage, projects []storage.Project, sessions []storage.SessionListEntry, now uint64) (string, error) {
+func ProjectWorkDigest(raw json.RawMessage, projects []storage.Project, sessions []storage.SessionListEntry, now uint64, automationCount int) (string, error) {
 	var roster struct {
 		SessionID string
 		Identity  struct{ ID string }
@@ -111,6 +111,9 @@ func ProjectWorkDigest(raw json.RawMessage, projects []storage.Project, sessions
 	brief, err := RosterWorkBrief(raw, sessions, now)
 	if err != nil {
 		return "", err
+	}
+	if automationCount > 0 {
+		brief += fmt.Sprintf("## Automations\n%d configured — use `goddard-agent boss automation list` for schedules and details.\n", automationCount)
 	}
 	return boundWorkDigest(brief+digest.String(), 12000), nil
 }
