@@ -182,6 +182,11 @@ export default {
     _hover: { background: 'var(--selected)' },
     _focusVisible: { outline: '2px solid var(--accent)' },
   }),
+  fileMenuSeparator: css({
+    height: '1px',
+    marginY: '4px',
+    background: 'var(--hairline)',
+  }),
   fileMenuIcon: css({
     width: '14px',
     height: '14px',

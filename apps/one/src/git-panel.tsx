@@ -1136,6 +1136,7 @@ function ReadyGitPanel({
                       >
                         Open file (HEAD)
                       </ContextMenu.Item>
+                      <ContextMenu.Separator className={styles.fileMenuSeparator} />
                       <ContextMenu.Item
                         className={styles.fileMenuItem}
                         disabled={pending || landingBusy || loading || uncertain || !!syncState}
@@ -1157,6 +1158,7 @@ function ReadyGitPanel({
                       >
                         Add to .gitignore
                       </ContextMenu.Item>
+                      <ContextMenu.Separator className={styles.fileMenuSeparator} />
                       {daemon === 'local' && !file.status.startsWith('D') && (
                         <ContextMenu.Item
                           className={styles.fileMenuItem}
