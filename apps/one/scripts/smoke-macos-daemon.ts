@@ -373,6 +373,32 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     await readFile(join(worktree, ignoredPath), 'utf8') !== 'generated fixture output\n' ||
     existsSync(join(repository, '.gitignore'))
   ) throw new Error('Ignoring the file did not preserve it or isolate the rule to the worktree.')
+  await writeFile(stagedPath, 'commit all index\n')
+  await mutateFile('stageFile', 'staged.txt')
+  await writeFile(join(worktree, 'unstaged.txt'), 'commit all working copy\n')
+  const stale = await loadCommitReview(context)
+  const newPath = 'untracked fixture.txt'
+  await writeFile(join(worktree, newPath), 'commit all untracked\n')
+  await rejects(
+    runCommitAction(context, stale.reviewed, 'commit', 'Stale commit all', true, storage),
+    /The checkout changed after review/,
+  )
+  if (git(worktree, 'rev-parse', 'HEAD') !== localHead || storage.length)
+    throw new Error('Rejecting commit all advanced HEAD or left a pending receipt.')
+
+  const all = await loadCommitReview(context)
+  await runCommitAction(context, all.reviewed, 'commit', 'Commit all fixture changes', true, storage)
+  if (
+    git(worktree, 'show', 'HEAD:staged.txt') !== 'commit all index\n' ||
+    git(worktree, 'show', 'HEAD:unstaged.txt') !== 'commit all working copy\n' ||
+    git(worktree, 'show', 'HEAD:' + newPath) !== 'commit all untracked\n' ||
+    git(worktree, 'ls-files', '--', ignoredPath) ||
+    await readFile(join(worktree, ignoredPath), 'utf8') !== 'generated fixture output\n' ||
+    git(worktree, 'status', '--porcelain') ||
+    git(repository, 'rev-parse', 'HEAD') !== base ||
+    storage.length
+  ) throw new Error('Commit all did not preserve the ignored file or isolate the commit to the worktree.')
+
 }
 
 async function checkBaseChange(
