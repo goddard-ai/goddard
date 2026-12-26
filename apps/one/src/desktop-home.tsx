@@ -119,7 +119,7 @@ import type { GitFileTarget } from './git-file-content'
 import { NewTaskOptions } from './new-task-options'
 import { addProject, discoverTaskDirectories } from './projects'
 import { ProjectScriptPicker } from './project-script-picker'
-import { projectScriptLocations, type ProjectScript, type ScriptLocation } from './project-scripts'
+import { projectScriptCommand, projectScriptLocations, type ProjectScript, type ScriptLocation } from './project-scripts'
 import { canMoveTaskToWorktree, copyCheckoutForWorktree, moveTaskToWorktree } from './move-task-worktree'
 import { hasUnseenReply } from './unseen-replies'
 import { applyTaskPin } from './task-pin'
@@ -4036,13 +4036,7 @@ function DesktopWorkspace() {
       if (!current()) return
       if (!locations.some((row) => row.path === location.path && row.owner === location.owner))
         throw new Error('The script checkout changed. Choose its location again.')
-      createTerminal(location.path, location.owner, false, { command: {
-        id: crypto.randomUUID(),
-        name: script.name,
-        icon: script.source === 'package.json' ? 'package' : script.source === 'Makefile' ? 'wrench' : 'terminal',
-        script: script.command,
-        close_on_success: false,
-      } })
+      createTerminal(location.path, location.owner, false, { command: projectScriptCommand(script) })
       setTerminalFocusRequest((generation) => generation + 1)
     } catch (cause) {
       if (current()) setWorkspaceError(cause instanceof Error ? cause.message : 'Could not run the script.')

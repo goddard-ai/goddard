@@ -25,6 +25,7 @@ import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
 import { newTask, prepareNewTask } from '../src/new-task'
 import { discoverTaskDirectories } from '../src/projects'
+import { discoverProjectScripts, projectScriptCommand, projectScriptLocations } from '../src/project-scripts'
 import { moveTaskToWorktree } from '../src/move-task-worktree'
 import { createRemoteDaemons } from '../src/remote-daemons'
 import { remoteCheckoutCurrent, remoteGitTarget } from '../src/remote-git'
@@ -936,6 +937,37 @@ async function checkTerminal(client: WakuClient) {
   )
 }
 
+async function checkProjectScriptTerminal(client: WakuClient, repository: string) {
+  const linked = join(data, 'script-worktree')
+  const makefile = 'smoke:\n\t@pwd -P > script-cwd\n'
+  await writeFile(join(repository, 'Makefile'), makefile)
+  git(repository, 'add', 'Makefile')
+  git(repository, 'commit', '-m', 'Add fixture project script')
+  git(repository, 'worktree', 'add', '-b', 'script-fixture', linked)
+  const script = (await discoverProjectScripts(client, repository)).find((row) => row.name === 'smoke')
+  const locations = await projectScriptLocations(client, { id: 'script-fixture', path: repository }, undefined, [])
+  const location = locations.find((row) => row.name === 'script-fixture')
+  if (!script || !location || await realpath(location.path) !== await realpath(linked))
+    throw new Error('Could not discover the script and its linked checkout.')
+  let failure: string | undefined
+  const terminal = new TerminalSession(client, crypto.randomUUID(), undefined, location.path, {
+    output() {},
+    exit() { failure = 'The script terminal exited before reporting its checkout.' },
+    error(message) { failure = message },
+  }, false, projectScriptCommand(script))
+  try {
+    await terminal.open(80, 24)
+    const proof = join(linked, 'script-cwd')
+    const deadline = Date.now() + 5000
+    while (!failure && !existsSync(proof) && Date.now() < deadline) await Bun.sleep(25)
+    if (failure || !existsSync(proof) || (await readFile(proof, 'utf8')).trim() !== await realpath(linked) ||
+        existsSync(join(repository, 'script-cwd')))
+      throw new Error(failure ?? 'The project script did not run in the selected linked checkout.')
+  } finally {
+    await terminal.close()
+  }
+}
+
 async function checkCommandTerminal(client: WakuClient, owner: string) {
   const id = crypto.randomUUID()
   const cwd = join(data, 'runnable-code')
@@ -1237,6 +1269,7 @@ try {
   )) throw new Error('The bundled daemon did not discover the desktop prompt template format.')
   await checkTerminal(second)
   await checkCommandTerminal(second, task.id)
+  await checkProjectScriptTerminal(second, sibling)
   second.disconnect()
   await restarted.stop()
   const afterRewind = makeDaemon()

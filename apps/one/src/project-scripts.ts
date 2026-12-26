@@ -1,4 +1,4 @@
-import type { AgentSession, Project, WakuClient } from '@waku/client'
+import type { AgentSession, CustomCommand, Project, WakuClient } from '@waku/client'
 import { readWorkspaceFileForCopy } from './workspace-tree-actions-core'
 
 export type ProjectScript = {
@@ -9,7 +9,17 @@ export type ProjectScript = {
 }
 
 function shellWord(name: string) {
-  return /^[A-Za-z0-9@%_+=:,./-]+$/.test(name) ? name : "'" + name.replaceAll("'", "'\\''") + "'"
+  return name && !/[^A-Za-z0-9@%_+=:,./-]/.test(name) ? name : "'" + name.replaceAll("'", "'\\''") + "'"
+}
+
+export function projectScriptCommand(script: ProjectScript): CustomCommand {
+  return {
+    id: crypto.randomUUID(),
+    name: script.name,
+    icon: script.source === 'package.json' ? 'package' : script.source === 'Makefile' ? 'wrench' : 'terminal',
+    script: script.command,
+    close_on_success: false,
+  }
 }
 
 function packageScripts(contents: string, runner: string): ProjectScript[] {
