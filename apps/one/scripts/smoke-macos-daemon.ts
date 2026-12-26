@@ -29,6 +29,7 @@ import { moveTaskToWorktree } from '../src/move-task-worktree'
 import { createRemoteDaemons } from '../src/remote-daemons'
 import { remoteCheckoutCurrent, remoteGitTarget } from '../src/remote-git'
 import { inspectMessageRewind } from '../src/rewind-preflight'
+import { sendPrompt } from '../src/send-prompt'
 import { checkSshRemote } from './smoke-macos-ssh'
 import { TerminalSession } from '../src/terminal-session'
 import { createTranscriptStore } from '../src/transcript-store'
@@ -1260,6 +1261,27 @@ try {
       await readFile(join(moved.session.workspace.path, untracked), 'utf8') !== 'unsaved fixture work\n' ||
       await readFile(join(repository, untracked), 'utf8') !== 'unsaved fixture work\n')
     throw new Error('The worktree move did not preserve the untracked file and task origin.')
+  const delivered: string[] = []
+  const providerFixture = {
+    async request(...args: Parameters<WakuClient['request']>) {
+      const [command] = args
+      // Keep the real daemon's persistence and workspace RPCs while simulating
+      // provider acknowledgement. This fixture starts no model session.
+      if (command.type === 'attachSession') return { type: 'sessionRuntime', runtimeId: crypto.randomUUID() }
+      if (command.type === 'promptWithConfiguration') {
+        delivered.push(command.prompt)
+        return { type: 'ack' }
+      }
+      return third.request(...args)
+    },
+  } as unknown as WakuClient
+  await sendPrompt(providerFixture, moved.session, 'Continue in this worktree', async () => {})
+  const consumed = await third.request({ type: 'hydrateSession', sessionId: parkedTask.id })
+  if (consumed.type !== 'session' || !consumed.session || consumed.session.workspace_moved_from)
+    throw new Error('The daemon did not persist acknowledgement of the workspace move notice.')
+  await sendPrompt(providerFixture, consumed.session, 'Next prompt', async () => {})
+  if (!delivered[0]?.includes(`moved to ${moved.session.workspace.path}`) || delivered[1] !== 'Next prompt')
+    throw new Error('The provider-facing move notice was missing or repeated.')
   third.disconnect()
   await afterRewind.stop()
   if (previousExecutable && legacy) {
