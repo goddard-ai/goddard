@@ -18,15 +18,18 @@ export function FinderProjectSwitcher({
   connecting,
   onClose,
   onSelect,
+  onBrowse,
 }: {
   projects: readonly FinderProject[]
-  purpose?: 'files' | 'terminal'
+  purpose?: 'files' | 'terminal' | 'task'
   error?: string | null
   connecting: boolean
   onClose(): void
   onSelect(project: FinderProject): void
+  onBrowse?(): void
 }) {
-  const label = purpose === 'terminal' ? 'Search projects to open a terminal in' : 'Choose a project to search'
+  const label = purpose === 'task' ? 'New task in'
+    : purpose === 'terminal' ? 'Search projects to open a terminal in' : 'Choose a project to search'
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState(0)
   const rows = useRef<Array<HTMLButtonElement | null>>([])
@@ -122,6 +125,11 @@ export function FinderProjectSwitcher({
             </div>
           )}
         </div>
+        {onBrowse && (
+          <button type="button" className={styles.row} onClick={onBrowse}>
+            Browse folders…
+          </button>
+        )}
       </section>
     </div>
   )

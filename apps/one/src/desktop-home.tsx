@@ -270,7 +270,7 @@ function DesktopWorkspace() {
   const [remoteFinderOpen, setRemoteFinderOpen] = useState(false)
   const [remoteFileRequest, setRemoteFileRequest] = useState<RemoteFileRequest | null>(null)
   const [remoteDraftFinder, setRemoteDraftFinder] = useState<RemoteDraftFinder | null>(null)
-  const [finderProjectPickerOpen, setFinderProjectPickerOpen] = useState<false | 'files' | 'terminal'>(false)
+  const [finderProjectPickerOpen, setFinderProjectPickerOpen] = useState<false | 'files' | 'terminal' | 'task'>(false)
   const [finderProjectError, setFinderProjectError] = useState<string | null>(null)
   const [finderProjectConnecting, setFinderProjectConnecting] = useState(false)
   const finderProjectRequest = useRef(0)
@@ -3265,6 +3265,11 @@ function DesktopWorkspace() {
         if (!event.repeat) setProjectPickerOpen(true)
         return
       }
+      if (!event.altKey && event.shiftKey && key === 'n') {
+        event.preventDefault()
+        if (!event.repeat) openTaskProjectPicker()
+        return
+      }
       if (remoteSelected && !selectedTerminalId) {
         const action = remoteTaskShortcut(event, !!remoteTerminalFocused.current)
         if (action) {
@@ -3865,12 +3870,21 @@ function DesktopWorkspace() {
     } else createTerminal(gitCwd, selectedTask.id)
   }
 
+  function openTaskProjectPicker() {
+    if (!connectedClient?.connected) return
+    openFinderProjectPicker('task')
+  }
+
   function openTerminalProjectPicker() {
     if (!connectedClient?.connected) return
     if (!finderProjects.some((project) => project.owner.kind === 'local')) {
       createAnotherTerminal(true)
       return
     }
+    openFinderProjectPicker('terminal')
+  }
+
+  function openFinderProjectPicker(purpose: 'task' | 'terminal') {
     finderProjectRequest.current++
     setFinderProjectConnecting(false)
     setFinderProjectError(null)
@@ -3878,7 +3892,17 @@ function DesktopWorkspace() {
     fileFinderPreviousFocus.current = activeElement?.closest('[role="dialog"]')
       ? null
       : activeElement
-    setFinderProjectPickerOpen('terminal')
+    setFinderProjectPickerOpen(purpose)
+  }
+
+  function startRemoteProjectDraft(hostId: string, identity: object, projectId: string) {
+    if (!remoteWorkspace?.catalogs.startRemoteDraft(hostId, identity, projectId)) return false
+    navigationVersion.current++
+    setBatch(emptySelection)
+    setSelectedTerminalId(null)
+    setSelectedTask(null)
+    setWorkspaceError(null)
+    return true
   }
 
   function createAnotherTerminal(dock = false) {
@@ -4878,14 +4902,7 @@ function DesktopWorkspace() {
             })}
           {remoteWorkspace && sidebarGrouping === 'project' && !focusedProject && (
             <RemoteProjectSidebar
-              onNewTask={({ hostId, identity, projectId }) => {
-                if (!remoteWorkspace.catalogs.startRemoteDraft(hostId, identity, projectId)) return
-                navigationVersion.current++
-                setBatch(emptySelection)
-                setSelectedTerminalId(null)
-                setSelectedTask(null)
-                setWorkspaceError(null)
-              }}
+              onNewTask={({ hostId, identity, projectId }) => startRemoteProjectDraft(hostId, identity, projectId)}
               now={sidebarNow}
               days={desktopPreferences.dormantAfterDays}
               catalogs={remoteWorkspace.catalogs}
@@ -6237,6 +6254,10 @@ function DesktopWorkspace() {
             : finderProjects}
           error={finderProjectError}
           connecting={finderProjectConnecting}
+          onBrowse={finderProjectPickerOpen === 'task' ? () => {
+            setFinderProjectPickerOpen(false)
+            setProjectPickerOpen(true)
+          } : undefined}
           onClose={() => {
             finderProjectRequest.current++
             setFinderProjectConnecting(false)
@@ -6252,6 +6273,11 @@ function DesktopWorkspace() {
             if (connectedClientRef.current !== connectedClient ||
               !finderProjects.some((item) => item.id === project.id && item.path === project.path &&
                 JSON.stringify(item.owner) === JSON.stringify(project.owner))) return
+            if (finderProjectPickerOpen === 'task' && project.owner.kind === 'local') {
+              startDraft(project.id, true)
+              setFinderProjectPickerOpen(false)
+              return
+            }
             if (finderProjectPickerOpen === 'terminal') {
               if (project.owner.kind !== 'local' || !connectedClient.connected) return
               setFinderProjectPickerOpen(false)
@@ -6274,6 +6300,12 @@ function DesktopWorkspace() {
               }
               if (!ownerClient?.connected) throw new Error('The remote daemon is disconnected.')
               if (finderProjectRequest.current !== request || connectedClientRef.current !== connectedClient) return
+              if (finderProjectPickerOpen === 'task' && project.owner.kind === 'remote') {
+                if (!hostIdentity || !startRemoteProjectDraft(project.owner.hostId, hostIdentity, project.id))
+                  throw new Error('Could not start a draft in the remote project.')
+                setFinderProjectPickerOpen(false)
+                return
+              }
               setFinderProject({
                 id: project.id,
                 path: project.path,
@@ -6504,6 +6536,7 @@ function DesktopWorkspace() {
           onNewTask={newTaskFromSelection}
           onToggleSidebar={toggleSidebar}
           onNewTerminalIn={connectedClient?.connected ? openTerminalProjectPicker : undefined}
+          onNewTaskIn={connectedClient?.connected ? openTaskProjectPicker : undefined}
           onOpenProject={connectedClient?.connected ? () => setProjectPickerOpen(true) : undefined}
           onInsertPrompt={insertPalettePrompt}
           recentPrompts={remoteSelected

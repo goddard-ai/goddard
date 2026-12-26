@@ -58,6 +58,7 @@ export function CommandPalette({
   onNextUnread,
   onMarkAllRead,
   onNewTask,
+  onNewTaskIn,
   onToggleSidebar,
   onOpenProject,
   onNewTerminalIn,
@@ -92,6 +93,7 @@ export function CommandPalette({
   onNextUnread?: () => void
   onMarkAllRead?: () => void
   onNewTask: () => void
+  onNewTaskIn?: () => void
   onToggleSidebar: () => void
   onOpenProject?: () => void
   onNewTerminalIn?: () => void
@@ -459,6 +461,11 @@ export function CommandPalette({
         onClose()
         onNewTask()
       })
+      if (onNewTaskIn)
+        add('new-task-in', 'New task in…', '⇧⌘N', 0, () => {
+          onClose()
+          onNewTaskIn()
+        }, 'project folder directory')
       add('toggle-sidebar', 'Toggle sidebar', '⌘B', 0, () => {
         onClose()
         onToggleSidebar()
@@ -780,6 +787,7 @@ export function CommandPalette({
     onNextUnread,
     onMarkAllRead,
     onNewTask,
+    onNewTaskIn,
     onToggleSidebar,
     onOpenProject,
     onNewTerminalIn,
