@@ -47,8 +47,15 @@ export function AnnotationOffer({
     function update(event: Event) {
       const root = owner.current
       if (!root) return
-      const passage = read ? read(event) : selectedPassage(selection(), root)
+      const transcript = !read ? root.querySelector('[data-annotation-transcript]') as HTMLElement | null : null
+      if (transcript) {
+        const target = event.type === 'keydown' ? document.activeElement : event.target as Node
+        if (!transcript.contains(target)) return setOffer(null)
+      }
+      const passage = read ? read(event) : transcript && selectedPassage(selection(), transcript)
       if (!passage) return setOffer(null)
+      if (event.type === 'pointerup' && transcript && !transcript.contains(document.activeElement))
+        transcript.focus()
       const bounds = root.getBoundingClientRect()
       const pointer = event as PointerEvent
       const left = Math.max(
@@ -68,7 +75,9 @@ export function AnnotationOffer({
     }
     function key(event: Event) {
       const e = event as KeyboardEvent
-      if (e.metaKey && !e.altKey && !e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'l')
+      if (!e.defaultPrevented && !e.repeat && !e.isComposing && e.metaKey &&
+          !e.altKey && !e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'l' &&
+          !document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]'))
         update(event)
       if (e.key === 'Escape') setOffer(null)
     }

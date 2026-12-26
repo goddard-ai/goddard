@@ -946,7 +946,7 @@ export function TranscriptView({
   )
   const hasEarlier = data.kind === 'window' && data.window.hasMoreBefore
   return (
-    <div className="transcript-surface">
+    <div className="transcript-surface" data-annotation-transcript tabIndex={-1}>
       {linkError && <div role="alert">{linkError}</div>}
       {rewindPending && (
         <div className="transcript-status" role="alert">

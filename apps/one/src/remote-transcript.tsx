@@ -38,7 +38,7 @@ import type { RemoteQueue } from './remote-follow-ups'
 import { FollowUpList } from './follow-up-list'
 import { restoreQueuedFollowUp } from './queued-follow-up-edit'
 import { AnnotationOffer } from './annotation-offer'
-import { pinPassage } from './transcript-annotation'
+import { appendPassageToDraft } from './transcript-annotation'
 import { Composer, type ComposerPromptHandle } from './composer'
 import { pickMacAttachments } from './attachment-picker.macos'
 import { remoteComposerActions, remoteDraftStore } from './remote-composer'
@@ -655,20 +655,18 @@ export function RemoteTranscript({
           />
         )}
         <AnnotationOffer
-          key={key + ':annotation'}
+          key={JSON.stringify([remoteFinderEditorOwner(identity), sessionId, !!task.incognito, 'annotation'])}
           owner={body}
           focus={() => setFocus((n) => (n ?? 0) + 1)}
           commit={(passage, comment) => {
             try {
-              const existing = (drafts.drafts[sessionId]?.draft.annotations ?? []).map((item) => ({
-                ...item,
-                spans: [...item.spans],
-              }))
-              const annotation = pinPassage(existing, passage, comment)
-              const target = task as AgentSession
-              drafts.setAnnotations(target, [...existing, annotation])
+              const catalog = workspace.remotes.state.hosts[hostId]?.catalog
+              const latest = catalog && 'type' in catalog && catalog.sessions.find((row) => row.id === sessionId)
+              if (!current() || !latest || !!latest.incognito !== !!task.incognito)
+                throw new Error('The task changed. Select the passage again.')
+              const saved = appendPassageToDraft(drafts, task as AgentSession, passage, comment)
               setAnnotationError(null)
-              void drafts.save(target).catch(() => {})
+              void saved.catch(() => {})
             } catch (error) {
               setAnnotationError(
                 error instanceof Error ? error.message : 'Could not add annotation.',
