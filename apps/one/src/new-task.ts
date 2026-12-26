@@ -6,6 +6,7 @@ import {
   type WakuClient,
 } from '@waku/client'
 import type { AnnotationSubmission } from './annotation-submission'
+import type { MaterializedDraftWorktree } from './draft-workspace'
 
 export function newTask(projectId: string, provider: ProviderKind = 'codex'): AgentSession {
   const now = Math.floor(Date.now() / 1000)
@@ -78,7 +79,10 @@ export function prepareNewTask(
       },
     ],
   }
-  return { task: prepared, turnId, messageId, text: text.trim(), attachments, annotations }
+  return {
+    task: prepared, turnId, messageId, text: text.trim(), attachments, annotations,
+    materializedWorktree: undefined as MaterializedDraftWorktree | undefined,
+  }
 }
 
 export async function activateNewTask(

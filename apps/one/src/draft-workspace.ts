@@ -1,5 +1,8 @@
 import type { AgentSession, WakuClient } from '@waku/client'
 
+export type MaterializedWorktree = Extract<NonNullable<AgentSession['workspace']>, { kind: 'worktree' }>
+export type MaterializedDraftWorktree = { workspace: MaterializedWorktree; projectPath: string }
+
 export async function createDraftWorktree(
   client: WakuClient,
   task: AgentSession,

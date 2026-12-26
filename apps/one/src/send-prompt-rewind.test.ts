@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { sendPrompt } from './send-prompt'
+import { newTask, prepareNewTask } from './new-task'
 
 const replacement = { turnId: 'replacement-turn', messageId: 'replacement-message' }
 
@@ -108,6 +109,45 @@ test('an acknowledged prompt cannot clear a newer workspace move', async () => {
   await sendPrompt(item.client, item.selected, 'Continue', async () => {})
   expect(item.calls).toContain('promptWithConfiguration')
   expect(item.calls).not.toContain('saveTaskState')
+})
+
+test.each([false, true])('first-send retries reuse the same worktree when the first save was applied: %s', async (applied) => {
+  const prepared = prepareNewTask({ ...newTask('project'), workspace: { kind: 'newWorktree' } }, 'Start')
+  let current = prepared.task
+  let creations = 0
+  let saves = 0
+  let prompts = 0
+  const client = {
+    async request(command: { type: string; operation?: { type: string }; sessions?: AgentSession[] }) {
+      if (command.type === 'hydrateSession') return { type: 'session', session: current }
+      if (command.type === 'loadTaskState')
+        return { type: 'taskState', projects: [{ id: 'project', path: '/repo' }] }
+      if (command.operation?.type === 'createWorktree') {
+        creations++
+        return { type: 'workspace', result: { type: 'worktreeCreated', worktree: { path: '/copy', name: 'copy' } } }
+      }
+      if (command.type === 'saveTaskState') {
+        saves++
+        if (applied || saves > 1) current = command.sessions![0]!
+        if (saves === 1) throw new Error('Save acknowledgement lost.')
+        return { type: 'taskStateSaved', sessions: [current] }
+      }
+      if (command.type === 'attachSession') return { type: 'sessionRuntime', runtimeId: 'runtime' }
+      if (command.type === 'workspace') return { type: 'workspace', result: { type: 'ack' } }
+      if (command.type === 'promptWithConfiguration') {
+        prompts++
+        return { type: 'ack' }
+      }
+      throw new Error(`Unexpected ${command.type}`)
+    },
+  } as unknown as WakuClient
+  const send = () => sendPrompt(client, prepared.task, 'Start', async () => {}, undefined, prepared)
+  await expect(send()).rejects.toThrow('The worktree was created at /copy')
+  expect(prompts).toBe(0)
+  await send()
+  expect(creations).toBe(1)
+  expect(prompts).toBe(1)
+  expect(current.workspace).toMatchObject({ kind: 'worktree', path: '/copy' })
 })
 
 test('a replacement refuses changed checkout, cursor, settings or generation', async () => {

@@ -1,4 +1,4 @@
-import { createDraftWorktree } from './draft-workspace'
+import { createDraftWorktree, type MaterializedWorktree, type MaterializedDraftWorktree } from './draft-workspace'
 import { startTaskRuntime } from './start-task-runtime'
 import { withWorkspaceUse } from './workspace-use'
 import {
@@ -62,6 +62,20 @@ export type BeforeRemotePrompt = (ids: {
   messageId: string
 }) => void
 
+type PreparedPrompt = {
+  turnId: string
+  messageId: string
+  worktreeCreated?: (path: string) => void
+  materializedWorktree?: MaterializedDraftWorktree
+}
+
+function matchesMaterializedWorktree(actual: MaterializedWorktree, expected: MaterializedWorktree) {
+  return actual.path === expected.path &&
+    (actual.branch ?? null) === (expected.branch ?? null) &&
+    (actual.baseBranch ?? null) === (expected.baseBranch ?? null) &&
+    !actual.adoptedBy && !actual.borrowed
+}
+
 export function sendRemotePrompt(
   client: WakuClient,
   task: AgentSession,
@@ -70,7 +84,7 @@ export function sendRemotePrompt(
   attachments: MessageAttachment[],
   annotations: AnnotationSubmission | undefined,
   assertConnection: () => void,
-  prepared?: { turnId: string; messageId: string; worktreeCreated?: (path: string) => void },
+  prepared?: PreparedPrompt,
   beforePrompt?: BeforeRemotePrompt,
 ) {
   return sendPrompt(client, task, text, observe, undefined, prepared, attachments, false, undefined, annotations, assertConnection, beforePrompt)
@@ -82,7 +96,7 @@ async function submitPrompt(
   text: string,
   observe: () => Promise<void>,
   queued?: QueuedMessage,
-  prepared?: { turnId: string; messageId: string; worktreeCreated?: (path: string) => void },
+  prepared?: PreparedPrompt,
   attachments: MessageAttachment[] = [],
   rewindReplacement = false,
   replacementIdentity?: { turnId: string; messageId: string },
@@ -106,11 +120,14 @@ async function submitPrompt(
   if (rewindReplacement) assertRewindSendMatches(selected, task, true)
   const expectedWorkspace = selected.workspace ?? { kind: 'local' }
   const currentWorkspace = task.workspace ?? { kind: 'local' }
+  const samePreparedWorktree = expectedWorkspace.kind === 'newWorktree' &&
+    currentWorkspace.kind === 'worktree' && prepared?.materializedWorktree &&
+    matchesMaterializedWorktree(currentWorkspace, prepared.materializedWorktree.workspace)
   if (
     task.id !== selected.id ||
     task.project_id !== selected.project_id ||
     !!task.incognito !== !!selected.incognito ||
-    expectedWorkspace.kind !== currentWorkspace.kind ||
+    (expectedWorkspace.kind !== currentWorkspace.kind && !samePreparedWorktree) ||
     (expectedWorkspace.kind === 'worktree' && currentWorkspace.kind === 'worktree' &&
       (expectedWorkspace.path !== currentWorkspace.path ||
         (expectedWorkspace.branch ?? null) !== (currentWorkspace.branch ?? null))) ||
@@ -149,10 +166,15 @@ async function submitPrompt(
   if (catalog.type !== 'taskState') throw new Error('Could not load the task project.')
   const project = catalog.projects.find((item) => item.id === task.project_id)
   if (!project) throw new Error('The task project is unavailable.')
+  if (prepared?.materializedWorktree && prepared.materializedWorktree.projectPath !== project.path)
+    throw new Error('The project checkout changed after the worktree was created.')
   if (task.workspace?.kind === 'newWorktree') {
-    task = await createDraftWorktree(client, task, project.path, assertConnection)
+    task = prepared?.materializedWorktree
+      ? { ...task, workspace: prepared.materializedWorktree.workspace }
+      : await createDraftWorktree(client, task, project.path, assertConnection)
     if (task.workspace?.kind !== 'worktree') throw new Error('The worktree is unavailable.')
     const worktree = task.workspace
+    if (prepared) prepared.materializedWorktree = { workspace: worktree, projectPath: project.path }
     let saved
     try {
       prepared?.worktreeCreated?.(worktree.path)
@@ -177,7 +199,7 @@ async function submitPrompt(
     if (
       !canonical ||
       canonical.workspace?.kind !== 'worktree' ||
-      canonical.workspace.path !== worktree.path
+      !matchesMaterializedWorktree(canonical.workspace, worktree)
     )
       throw new Error(`The task changed while its worktree was created at ${worktree.path}.`)
     task = reconcileSavedSession(task, canonical)
