@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
@@ -26,7 +25,8 @@ func workspaceTurnRefPrefix(session string) string {
 }
 
 func (b *WorkspaceFileBackend) workspaceCheckpointOperation(ctx context.Context, action string, raw json.RawMessage) (json.RawMessage, error) {
-	fields, err := exactObject(raw, "type", "cwd", "session_id", "turn_count", "history_generation", "git_ref", "untouched", "identity")
+	fields, err := exactObject(raw, "type", "cwd", "session_id", "turn_count", "history_generation", "git_ref", "untouched", "identity",
+		"source_session_id", "target_session_id", "through_turn_count", "retained_turn_count", "previous_turn_count")
 	if err != nil {
 		return nil, err
 	}
@@ -46,6 +46,10 @@ func (b *WorkspaceFileBackend) workspaceCheckpointOperation(ctx context.Context,
 			return nil, err
 		}
 		return workspaceResult(map[string]any{"type": "bool", "value": value != nil})
+	}
+	switch action {
+	case "copySessionRefs", "deleteTurnRefsAfter", "deleteSessionRefs":
+		return b.workspaceCheckpointRefMutation(ctx, cwd, action, len(raw), fields)
 	}
 	var session string
 	if err := requiredWorkspaceString(fields, "session_id", &session); err != nil {
@@ -88,23 +92,17 @@ func (b *WorkspaceFileBackend) workspaceCheckpointOperation(ctx context.Context,
 }
 
 func workspaceSessionTurnRefs(ctx context.Context, cwd, session string) ([]uint64, error) {
-	prefix := workspaceTurnRefPrefix(session)
-	output, err := gitPanelOptional(ctx, cwd, "for-each-ref", "--format=%(refname)", prefix+"*")
+	refs, err := listWorkspaceCheckpointRefs(ctx, cwd, session)
 	if err != nil {
 		return nil, err
 	}
 	counts := []uint64{}
-	if output != nil {
-		for _, line := range strings.Split(*output, "\n") {
-			if suffix, ok := strings.CutPrefix(line, prefix); ok {
-				if count, err := strconv.ParseUint(suffix, 10, 64); err == nil {
-					counts = append(counts, count)
-				}
-			}
+	for _, ref := range refs {
+		if ref.kind == "" {
+			counts = append(counts, ref.count)
 		}
-		slices.Sort(counts)
-		counts = slices.Compact(counts)
 	}
+	slices.Sort(counts)
 	return counts, nil
 }
 
