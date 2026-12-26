@@ -1,4 +1,5 @@
-import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
+import { desktopDirectory } from './desktop-directory.macos'
+import { FileManager } from 'one/macos/Foundation'
 
 /** Read the existing desktop's app-state ordering without modifying it. */
 export function readMacSidebarPreferences(): {
@@ -11,10 +12,7 @@ export function readMacSidebarPreferences(): {
     grouping: 'date' as const,
     collapsedGroups: ['dormant'],
   }
-  const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
-  const directory =
-    ProcessInfo.processInfo.environment.GODDARD_DEV_DATA_DIR?.trim() ||
-    (home ? `${home}/Library/Application Support/Goddard` : null)
+  const directory = desktopDirectory()
   if (!directory) return defaults
   try {
     const bytes = FileManager.default.contents(`${directory}/state.json`)

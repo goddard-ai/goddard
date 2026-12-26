@@ -8,17 +8,14 @@ import {
   sshAliases,
 } from './remote-host-editor'
 import type { RemoteHost } from './remote-host-records'
-import { desktopDirectory } from './desktop-directory.macos'
+import { daemonSettingsDirectory, desktopDirectory } from './desktop-directory.macos'
 import { forgetRemoteCatalog, remoteCatalogCache } from './remote-catalog-cache'
-import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
+import { FileManager, NSURL } from 'one/macos/Foundation'
 import { readRemoteHosts } from './remote-host-records'
 
 /** Read the GPUI desktop's host records without changing its settings file. */
 function legacyHosts() {
-  const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
-  const directory =
-    ProcessInfo.processInfo.environment.GODDARD_DEV_DATA_DIR?.trim() ||
-    (home ? `${home}/.goddard` : null)
+  const directory = daemonSettingsDirectory()
   if (!directory) throw new Error('The desktop settings directory is unavailable.')
   const files = FileManager.default
   const primary = `${directory}/app.json`

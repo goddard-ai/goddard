@@ -1,4 +1,5 @@
-import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
+import { daemonSettingsDirectory } from './desktop-directory.macos'
+import { FileManager, ProcessInfo } from 'one/macos/Foundation'
 import { terminalFont } from './terminal-font'
 import { githubReferencesEnabled } from './github-reference-preference'
 
@@ -66,10 +67,7 @@ export function readMacDesktopPreferences(): {
     githubReferences: development,
     dormantAfterDays: 7 as number | null,
   }
-  const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
-  const directory =
-    ProcessInfo.processInfo.environment.GODDARD_DEV_DATA_DIR?.trim() ||
-    (home ? `${home}/.goddard` : null)
+  const directory = daemonSettingsDirectory()
   if (!directory) return defaults
   const files = FileManager.default
   const primary = `${directory}/app.json`

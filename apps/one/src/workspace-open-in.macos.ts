@@ -1,6 +1,7 @@
+import { daemonSettingsDirectory } from './desktop-directory.macos'
 import { preferredFileApp, editorLineURL } from './git-editor'
 import { NSBitmapImageRep, NSWorkspace, NSWorkspace_OpenConfiguration } from 'one/macos/AppKit'
-import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
+import { FileManager, NSURL } from 'one/macos/Foundation'
 
 export type WorkspaceOpenApp = {
   id: string
@@ -28,9 +29,7 @@ const catalog: [string, string, string[]][] = [
 
 function preferredAppId(): string | null {
   const files = FileManager.default
-  const home = NSURL.initString(files.homeDirectoryForCurrentUser)?.path
-  const directory =
-    ProcessInfo.processInfo.environment.GODDARD_DEV_DATA_DIR?.trim() || (home && `${home}/.goddard`)
+  const directory = daemonSettingsDirectory()
   if (!directory) return null
   const primary = `${directory}/app.json`
   const path = files.fileExistsAtPath(primary) ? primary : `${directory}/settings.json`
