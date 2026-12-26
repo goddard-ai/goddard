@@ -4857,6 +4857,7 @@ function DesktopWorkspace() {
       <TaskOrCommit hidden={inboxOpen && desktopPreferences.githubInbox}>
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
+            positionNamespace={selectionScope}
             promptHandle={remotePrompt}
             onSubmittedPrompt={recordRemotePrompt}
             openPastedTextPanel={openPastedTextPanel}

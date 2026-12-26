@@ -9,7 +9,9 @@ import { composerGoal } from './goal-command'
 import type { CompactTarget } from './compact-context'
 import { watchTaskRead } from './task-read.macos'
 import { CheckpointAlert } from './checkpoint-alert'
-import { missingTranscriptMessage } from './transcript-position'
+import { missingTranscriptEntry, transcriptPositionEntryId, type TranscriptPosition } from './transcript-position'
+import { readTranscriptPositions, rememberTranscriptPosition, writeTranscriptPositions } from './transcript-position-storage'
+import { desktopTaskCanRestore } from './desktop-task-selection'
 import {
   PersistedRemoteTerminalDock,
   RemoteTerminalToggle,
@@ -78,6 +80,7 @@ export function RemoteTranscript({
   closeFind,
   onFinderDraft,
   onWorkspaceFileLink,
+  positionNamespace,
   capturePasteAdvance,
   openPastedTextPanel,
   ...terminal
@@ -93,6 +96,7 @@ export function RemoteTranscript({
   onSubmittedPrompt?: React.ComponentProps<typeof Composer>['onSubmittedPrompt']
   findOpen: boolean
   closeFind: () => void
+  positionNamespace: string | null
   onWorkspaceFileLink: (target: string, resolvedReference?: boolean) => boolean
   onFinderDraft: (draft: RemoteDraftFinder | null) => void
   capturePasteAdvance?: () => () => void
@@ -142,6 +146,41 @@ export function RemoteTranscript({
   const hosts = useSnapshot(workspace.remotes.state).hosts
   const identity = hostId && workspace.remotes.identityFor(hostId)
   useEffect(() => setTaskLinkError(null), [identity, sessionId])
+  const [storedPositions, setStoredPositions] = useState<{
+    identity: object
+    scope: string | null
+    positions: Map<string, TranscriptPosition>
+  } | null>(null)
+  useEffect(() => {
+    if (!hostId || !identity) return
+    let active = true
+    void workspace.remotes.terminalScopeFor(hostId, identity).then((transportScope) => {
+      if (!active) return
+      const scope = transportScope && positionNamespace
+        ? JSON.stringify([positionNamespace, transportScope])
+        : null
+      const positions = scope ? readTranscriptPositions(localStorage, scope) : new Map<string, TranscriptPosition>()
+      setStoredPositions({ identity, scope, positions })
+    }).catch(() => {
+      if (active) setStoredPositions({ identity, scope: null, positions: new Map() })
+    })
+    return () => { active = false }
+  }, [workspace, hostId, identity, positionNamespace])
+  const positionStorage = storedPositions?.identity === identity ? storedPositions : null
+  const positionsReady = !identity || positionStorage !== null
+  function saveRemotePosition(host: string, hostIdentity: object, taskId: string, position: TranscriptPosition) {
+    selection.savePosition(hostIdentity, taskId, position)
+    if (!positionStorage?.scope || positionStorage.identity !== hostIdentity ||
+        workspace.remotes.identityFor(host) !== hostIdentity) return
+    const catalog = workspace.remotes.state.hosts[host]?.catalog
+    if (!catalog || !('type' in catalog)) return
+    const eligible = new Set(catalog.sessions.filter(desktopTaskCanRestore).map((task) => task.id))
+    if (eligible.has(taskId)) rememberTranscriptPosition(positionStorage.positions, taskId, position)
+    else positionStorage.positions.delete(taskId)
+    try {
+      writeTranscriptPositions(localStorage, positionStorage.scope, positionStorage.positions, (id) => eligible.has(id))
+    } catch {}
+  }
   const checked = useRef<typeof search | null>(null)
   useEffect(() => {
     if (!landing || !client || !sessionId || offline || connecting) return
@@ -150,23 +189,25 @@ export function RemoteTranscript({
     setVisit((n) => n + 1)
     void search.open(client, sessionId, landing.messageId)
   }, [landing, client, sessionId, offline, connecting, selection, search])
-  const savedPosition = identity && sessionId ? selection.position(identity, sessionId) : undefined
+  const savedPosition = identity && sessionId
+    ? selection.position(identity, sessionId) ?? positionStorage?.positions.get(sessionId)
+    : undefined
   const missing =
     !searching && checked.current !== search && data?.kind === 'window'
-      ? missingTranscriptMessage(savedPosition, data.window)
+      ? missingTranscriptEntry(savedPosition, data.window)
       : undefined
   useEffect(() => {
-    if (!client || !sessionId || offline || checked.current === search || (!data && !searching))
+    if (!positionsReady || !client || !sessionId || offline || checked.current === search || (!data && !searching))
       return
     checked.current = search
     if (missing && hostId && identity && !search.targetMessage) {
       const current = selection.captureVisit(hostId, sessionId, client)
       setVisit(0)
       void search.open(client, sessionId, missing, () => {
-        if (current()) selection.savePosition(identity, sessionId, { kind: 'tail' })
+        if (current()) saveRemotePosition(hostId, identity, sessionId, { kind: 'tail' })
       })
     }
-  }, [search, client, sessionId, offline, data, searching, missing, selection, hostId, identity])
+  }, [search, client, sessionId, offline, data, searching, missing, selection, hostId, identity, positionsReady])
   const drafts = identity ? remoteDraftStore(identity) : null
   useEffect(() => {
     if (!identity || !hostId || !drafts) return
@@ -356,7 +397,7 @@ export function RemoteTranscript({
             type="button"
             className="retry-button"
             onClick={() => {
-              selection.savePosition(identity, sessionId, { kind: 'tail' })
+              saveRemotePosition(hostId, identity, sessionId, { kind: 'tail' })
               search.clear()
             }}
           >
@@ -407,7 +448,7 @@ export function RemoteTranscript({
           </button>
         ) : missing ? (
           <div role="status">Loading…</div>
-        ) : data ? (
+        ) : data && (searching || (positionsReady && !missing)) ? (
           <RemoteRewindTranscript
             workspace={workspace}
             identity={identity}
@@ -523,11 +564,17 @@ export function RemoteTranscript({
                     viewOffset: 0,
                     revision: data.kind === 'window' ? data.window.revision : undefined,
                   }
-                : savedPosition
+                : savedPosition?.kind === 'row' && transcriptPositionEntryId(savedPosition)
+                  ? {
+                      ...savedPosition,
+                      key: transcriptLanding(data, transcriptPositionEntryId(savedPosition)).landingRowKey!,
+                      revision: data.kind === 'window' ? data.window.revision : undefined,
+                    }
+                  : savedPosition
             }
             onSavePosition={(position) => {
               if (searching && (visit !== 0 || !search.targetMessage)) return
-              selection.savePosition(identity, sessionId, position)
+              saveRemotePosition(hostId, identity, sessionId, position)
             }}
           />
         ) : transcript.error ? (

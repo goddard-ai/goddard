@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { capturePosition, missingTranscriptMessage, positionIndex } from './transcript-position'
+import { capturePosition, missingTranscriptEntry, positionIndex } from './transcript-position'
 
 test('restores a row by identity after rows are prepended', () => {
   const position = capturePosition(['a', 'b'], 1, 210, 235, false, 4)
@@ -23,9 +23,18 @@ test('only request another window for a stable message missing from a partial tr
     hasMoreBefore: true,
     entries: [{ data: { kind: 'message', message: { id: 'recent' } } }],
   }
-  expect(missingTranscriptMessage(position, window)).toBe('old-id')
-  expect(missingTranscriptMessage({ ...position, key: 'message-recent' }, window)).toBeUndefined()
-  expect(missingTranscriptMessage({ ...position, key: 'block-12' }, window)).toBeUndefined()
-  expect(missingTranscriptMessage(position, { ...window, hasMoreBefore: false })).toBeUndefined()
-  expect(missingTranscriptMessage({ kind: 'tail' }, window)).toBeUndefined()
+  expect(missingTranscriptEntry(position, window)).toBe('old-id')
+  expect(missingTranscriptEntry({ ...position, key: 'message-recent' }, window)).toBeUndefined()
+  expect(missingTranscriptEntry({ ...position, key: 'block-12' }, window)).toBeUndefined()
+  expect(missingTranscriptEntry(position, { ...window, hasMoreBefore: false })).toBeUndefined()
+  expect(missingTranscriptEntry({ kind: 'tail' }, window)).toBeUndefined()
+})
+
+test('activity anchors use stable entry IDs across windows', () => {
+  const position = { kind: 'row', key: 'block-12', entryId: 'old-activity', viewOffset: -20 } as const
+  expect(missingTranscriptEntry(position, { hasMoreBefore: true, entries: [] })).toBe('old-activity')
+  expect(missingTranscriptEntry(position, {
+    hasMoreBefore: true,
+    entries: [{ data: { kind: 'activity', activity: { id: 'old-activity' } } }],
+  })).toBeUndefined()
 })
