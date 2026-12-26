@@ -58,7 +58,7 @@ func (b AutomationReads) Handle(ctx context.Context, request transport.Request, 
 		if err := json.Unmarshal(fields["automationId"], &id); err != nil {
 			return nil, err
 		}
-		run, err := b.runExisting(ctx, id, time.Now(), false)
+		run, err := b.runExisting(ctx, id, time.Now(), "manual", "")
 		if err != nil {
 			return nil, err
 		}

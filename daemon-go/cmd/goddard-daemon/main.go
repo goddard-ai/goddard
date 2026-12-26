@@ -279,7 +279,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return transport.PairDecision{DeclineMessage: "daemon pairing is unavailable"}
 		},
 	}
-	server := &http.Server{Handler: handler, BaseContext: func(net.Listener) context.Context { return ctx }}
+	server := &http.Server{Handler: automations.WithWebhookRoute(handler), BaseContext: func(net.Listener) context.Context { return ctx }}
 	ready := transport.DaemonReady{
 		Address: listener.Addr().String(), ProtocolVersion: transport.CurrentProtocolVersion, PID: os.Getpid(),
 	}

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"os"
@@ -33,8 +34,9 @@ type ExistingAutomationRun struct {
 
 // AcceptExistingAutomationRun records a manual or scheduled attempt and binds its
 // transcript identities before the provider can observe the prompt.
-func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID string, now time.Time, scheduled bool, knownTask func(string) bool, publish func(json.RawMessage)) (ExistingAutomationRun, error) {
+func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID string, now time.Time, trigger, webhookKey string, knownTask func(string) bool, publish func(json.RawMessage)) (ExistingAutomationRun, error) {
 	var result ExistingAutomationRun
+	scheduled := trigger == "scheduled"
 	id, err := wireuuid.Normalize(automationID)
 	if err != nil {
 		return result, err
@@ -52,6 +54,7 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 			BaseBranch                                                           *string
 			ReuseSession                                                         bool
 			LastSessionID                                                        string
+			WebhookSecret                                                        string
 		}
 		if err := json.Unmarshal(doc["automations"], &definitions); err != nil {
 			return nil, err
@@ -59,6 +62,10 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 		for index, definition := range definitions {
 			if definition.ID != id {
 				continue
+			}
+			if trigger == "webhook" && (definition.WebhookSecret == "" ||
+				subtle.ConstantTimeCompare([]byte(definition.WebhookSecret), []byte(webhookKey)) != 1) {
+				return nil, ErrUnknownAutomation
 			}
 			workspace := definition.Workspace
 			if workspace == "" {
@@ -87,7 +94,7 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 					task, workspace = lastTask, "existing"
 				}
 			}
-			occurrence, trigger, missed := now.Unix(), "manual", false
+			occurrence, missed := now.Unix(), false
 			if scheduled {
 				if !saveNonNull(definition.Schedule) || (definition.NextRunAt != nil && *definition.NextRunAt > now.Unix()) {
 					return nil, errAutomationNotDue
@@ -100,7 +107,7 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 				if !ok || latest.Unix() < definition.CreatedAt {
 					return nil, errAutomationNotDue
 				}
-				occurrence, trigger = latest.Unix(), "scheduled"
+				occurrence = latest.Unix()
 				for _, raw := range runs {
 					var recorded StoredAutomationRun
 					if err := json.Unmarshal(raw, &recorded); err != nil {
@@ -140,13 +147,15 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 			}
 			return append([]json.RawMessage{entry}, runs...), nil
 		}
-		return nil, errors.New("unknown automation")
+		return nil, ErrUnknownAutomation
 	})
 	if errors.Is(err, errAutomationNotDue) {
 		return ExistingAutomationRun{}, nil
 	}
 	return result, err
 }
+
+var ErrUnknownAutomation = errors.New("unknown automation")
 
 var errAutomationNotDue = errors.New("automation has no unrecorded due occurrence")
 
@@ -201,6 +210,9 @@ func updateAutomationRuns(path string, publish func(json.RawMessage), change fun
 	automationDocumentWrite.Lock()
 	defer automationDocumentWrite.Unlock()
 	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return ErrUnknownAutomation
+	}
 	if err != nil {
 		return err
 	}

@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -803,6 +805,46 @@ func testCandidate(t *testing.T, host string) {
 		if _, err := os.Stat(filepath.Join(worktreePath, "provider-starts.txt")); err != nil {
 			t.Fatalf("automation provider did not launch in the saved worktree: %v", err)
 		}
+
+		armed := send("20000000-0000-4000-8000-000000000062", map[string]any{
+			"type": "upsertAutomation", "input": map[string]any{
+				"name": "Webhook review", "prompt": "assistant-answer", "provider": "codex", "model": "fixture",
+				"projectPath": freshProject, "enabled": true, "workspace": "local", "webhook": true,
+			},
+		})
+		var webhook struct {
+			Automation struct{ ID, WebhookSecret string }
+		}
+		if err := json.Unmarshal(armed, &webhook); err != nil || webhook.Automation.ID == "" || webhook.Automation.WebhookSecret == "" {
+			t.Fatal("automation webhook was not armed")
+		}
+		postWebhook := func(key string) (int, string) {
+			t.Helper()
+			endpoint := url.URL{Scheme: "http", Host: ws.RemoteAddr().String(), Path: "/automations/" + webhook.Automation.ID + "/trigger"}
+			endpoint.RawQuery = url.Values{"key": []string{key}}.Encode()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), nil)
+			if err != nil {
+				t.Fatal("could not construct webhook request")
+			}
+			response, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal("webhook request did not reach the candidate")
+			}
+			defer response.Body.Close()
+			var result struct{ RunID string }
+			if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+				t.Fatal("webhook returned invalid JSON")
+			}
+			return response.StatusCode, result.RunID
+		}
+		if status, run := postWebhook("invalid-fixture-key"); status != http.StatusNotFound || run != "" {
+			t.Fatalf("unauthorized webhook returned status %d", status)
+		}
+		status, run := postWebhook(webhook.Automation.WebhookSecret)
+		if status != http.StatusOK || run == "" {
+			t.Fatalf("authorized webhook returned status %d", status)
+		}
+		waitOutput(run, "assistant done")
 
 	}
 	shutdown()

@@ -202,7 +202,7 @@ func (b AutomationReads) ReconcileRuns(ctx context.Context, db *sql.DB) error {
 		if err := json.Unmarshal(raw, &run); err != nil {
 			return err
 		}
-		if (run.Status != "running" && run.Status != "pending") || (run.Trigger != "manual" && run.Trigger != "scheduled") || run.SessionID == "" || run.MessageID == "" || run.TurnID == "" {
+		if (run.Status != "running" && run.Status != "pending") || (run.Trigger != "manual" && run.Trigger != "scheduled" && run.Trigger != "webhook") || run.SessionID == "" || run.MessageID == "" || run.TurnID == "" {
 			continue
 		}
 		var status string
@@ -232,7 +232,7 @@ func (b AutomationReads) ReconcileRuns(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
-func (b AutomationReads) runExisting(ctx context.Context, id string, now time.Time, scheduled bool) (storage.StoredAutomationRun, error) {
+func (b AutomationReads) runExisting(ctx context.Context, id string, now time.Time, trigger, webhookKey string) (storage.StoredAutomationRun, error) {
 	var empty storage.StoredAutomationRun
 	var ids [3]string
 	for i := range ids {
@@ -242,7 +242,7 @@ func (b AutomationReads) runExisting(ctx context.Context, id string, now time.Ti
 		}
 		ids[i] = id
 	}
-	accepted, err := storage.AcceptExistingAutomationRun(b.Path, id, ids[0], ids[1], ids[2], now, scheduled, b.KnownTask, b.Publish)
+	accepted, err := storage.AcceptExistingAutomationRun(b.Path, id, ids[0], ids[1], ids[2], now, trigger, webhookKey, b.KnownTask, b.Publish)
 	if err != nil || accepted.ID == "" || accepted.Status != "pending" {
 		return accepted.StoredAutomationRun, err
 	}
@@ -286,7 +286,7 @@ func (b AutomationReads) DispatchDue(ctx context.Context, now time.Time) error {
 		}
 		if entry.Enabled && (entry.Workspace == "existing" || entry.Workspace == "local" || entry.Workspace == "worktree" || entry.Workspace == "") && len(entry.Schedule) != 0 &&
 			(entry.NextRunAt == nil || *entry.NextRunAt <= now.Unix()) {
-			_, err := b.runExisting(ctx, entry.ID, now, true)
+			_, err := b.runExisting(ctx, entry.ID, now, "scheduled", "")
 			result = errors.Join(result, err)
 		}
 	}

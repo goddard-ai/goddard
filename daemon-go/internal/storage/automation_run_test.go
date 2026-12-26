@@ -36,12 +36,12 @@ func TestScheduledAutomationRecordsOnlyLatestOccurrence(t *testing.T) {
 			}
 			var writes int
 			notify := func(json.RawMessage) { writes++ }
-			accepted, err := AcceptExistingAutomationRun(path, id, "run-1", "message-1", "turn-1", now, true, nil, notify)
+			accepted, err := AcceptExistingAutomationRun(path, id, "run-1", "message-1", "turn-1", now, "scheduled", "", nil, notify)
 			wantTime := time.Date(2026, 1, 4, 9, 10, 0, 0, time.UTC).Unix()
 			if err != nil || accepted.Status != tc.want || accepted.ScheduledFor != wantTime {
 				t.Fatalf("accepted = %+v, %v", accepted, err)
 			}
-			repeat, err := AcceptExistingAutomationRun(path, id, "run-2", "message-2", "turn-2", now, true, nil, notify)
+			repeat, err := AcceptExistingAutomationRun(path, id, "run-2", "message-2", "turn-2", now, "scheduled", "", nil, notify)
 			if err != nil || repeat.ID != "" || writes != 1 {
 				t.Fatalf("repeated occurrence = %+v, writes=%d, %v", repeat, writes, err)
 			}
