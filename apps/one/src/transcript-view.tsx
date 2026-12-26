@@ -687,6 +687,10 @@ export function TranscriptView({
                 commitClient={row.message.role === 'assistant' || row.message.notice ? client ?? undefined : undefined}
                 commitCwd={referencePath ?? workspacePath ?? undefined}
                 commitContext={row.message.turn_id ? turnReferences.get(row.message.turn_id) : undefined}
+                commitWindow={data.kind === 'window' && data.window.hasMoreBefore &&
+                    row.message.turn_id && data.window.entries[0]?.turnId === row.message.turn_id
+                  ? data.window : undefined}
+                commitTurnId={row.message.turn_id ?? undefined}
                 onCommit={(cwd, commit) => {
                   if (!client?.connected) return
                   const focus = document.activeElement as HTMLElement | null

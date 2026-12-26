@@ -1,7 +1,8 @@
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { gfm } from 'micromark-extension-gfm'
-import type { ReferenceContext, WakuClient } from '@waku/client'
+import type { ReferenceContext, TranscriptWindow, WakuClient } from '@waku/client'
+import { earlierTranscriptReference } from './file-finder-links'
 
 const shaPattern = /\b[0-9a-f]{7,40}\b/gi
 export const transcriptCommitScheme = 'goddard-commit:'
@@ -60,7 +61,16 @@ export function transcriptCommitLinks(
   return parts.length ? parts.join('') + source.slice(cursor) : source
 }
 
-export async function transcriptCommitCheckout(client: WakuClient, cwd: string, context?: ReferenceContext) {
+export async function transcriptCommitCheckout(
+  client: WakuClient,
+  cwd: string,
+  context?: ReferenceContext,
+  clipped?: { window: TranscriptWindow; turnId: string; current: () => boolean },
+) {
+  if (clipped) {
+    context = await earlierTranscriptReference(client, clipped.window, clipped.turnId, clipped.current, context)
+    if (!clipped.current()) throw new Error('The transcript changed during commit lookup.')
+  }
   if (!context) return cwd
   const reply = await client.request({
     type: 'workspace', operation: { type: 'resolveReferenceWorkspace', context },
