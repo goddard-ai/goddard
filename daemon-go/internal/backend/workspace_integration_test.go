@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 func TestWorkspaceRebaseAndAbortMatchRust(t *testing.T) {
@@ -90,6 +93,44 @@ func TestWorkspaceLandMatchesRust(t *testing.T) {
 			t.Fatalf("landing did not report %s: %v", expected, outcome)
 		}
 	}
+	runQueued := func(client *websocket.Conn) map[string]any {
+		t.Helper()
+		const jobID = "95000000-0000-4000-8000-000000000001"
+		repo := setupWorktreeRepo(t, t.TempDir())
+		request := func(op map[string]any) map[string]any {
+			t.Helper()
+			id++
+			result := worktreeRequest(t, client, id, op)
+			if result["status"] != "ok" {
+				t.Fatalf("landing queue operation failed: %v", result)
+			}
+			return result["payload"].(map[string]any)["result"].(map[string]any)
+		}
+		start := request(map[string]any{"type": "startLanding", "id": jobID, "cwd": repo, "strategy": "rebase"})
+		queued := start["job"].(map[string]any)
+		snapshot := request(map[string]any{"type": "landingSnapshot", "queue_id": queued["queueId"]})["snapshot"].(map[string]any)
+		jobs := snapshot["jobs"].([]any)
+		if len(jobs) != 1 || jobs[0].(map[string]any)["id"] != jobID || jobs[0].(map[string]any)["result"] != nil {
+			t.Fatalf("unexpected landing queue snapshot: %v", snapshot)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			job := request(map[string]any{"type": "landingJob", "id": jobID})["job"].(map[string]any)
+			if job["state"] == "finished" {
+				if job["base"] != "main" {
+					t.Fatalf("landing did not expose the resolved base: %v", job)
+				}
+				return job["result"].(map[string]any)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("queued landing did not finish")
+		return nil
+	}
+	if got, want := runQueued(goClient), runQueued(rustClient); !reflect.DeepEqual(got, want) {
+		t.Fatalf("queued Go landing = %v, Rust landing = %v", got, want)
+	}
+
 	for _, checkedOut := range []bool{false, true} {
 		goPath := setupWorktreeRepo(t, t.TempDir())
 		rustPath := setupWorktreeRepo(t, t.TempDir())

@@ -41,6 +41,7 @@ type HubMessage struct {
 	Automations json.RawMessage
 	Pairing     json.RawMessage
 	Revision    uint64
+	QueueID     string
 }
 
 func (m HubMessage) MarshalJSON() ([]byte, error) {
@@ -55,6 +56,12 @@ func (m HubMessage) MarshalJSON() ([]byte, error) {
 			Type     string `json:"type"`
 			Revision uint64 `json:"revision"`
 		}{m.Type, m.Revision})
+	case "landingQueueChanged":
+		return json.Marshal(struct {
+			Type     string `json:"type"`
+			QueueID  string `json:"queueId"`
+			Revision uint64 `json:"revision"`
+		}{m.Type, m.QueueID, m.Revision})
 	case "replayGap":
 		return json.Marshal(struct {
 			Type string `json:"type"`
@@ -190,6 +197,27 @@ func (h *Hub) broadcastTaskStateChangedLocked(source *Subscription) {
 			h.removeSubscriber(id)
 			close(sub.kicked)
 		}
+	}
+}
+
+// SendLandingQueueChanged invalidates a landing queue for one subscribed client.
+func (h *Hub) SendLandingQueueChanged(source *Subscription, queue string, revision uint64) bool {
+	if source == nil || source.owner != h {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	sub := h.subscribers[source.id]
+	if sub == nil || sub.filter != "" {
+		return false
+	}
+	select {
+	case sub.messages <- HubMessage{Type: "landingQueueChanged", QueueID: queue, Revision: revision}:
+		return true
+	default:
+		h.removeSubscriber(source.id)
+		close(sub.kicked)
+		return false
 	}
 }
 

@@ -28,6 +28,7 @@ type WorkspaceFileBackend struct {
 	Sessions           *storage.LiveSessions
 	checkpointCaptures workspaceCheckpointAdmission
 	integrations       repositoryIntegrationGate
+	landingQueue       *landingQueue
 	OnLandingActivity  func(error)
 }
 
@@ -56,12 +57,23 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 		return nil, errors.New("invalid workspace operation")
 	}
 	switch action {
+	case "startLanding", "landingJob", "landingQueue", "landingSnapshot", "cancelQueuedLanding":
+		if agent != "" {
+			return nil, errors.New("an agent credential may only run agent commands")
+		}
+		if b.landingQueue == nil {
+			return b.fallback(ctx, request, agent)
+		}
+		return b.handleLandingQueue(ctx, action, request.SessionID, fields["operation"])
 	case "land", "rebaseOnto", "abortSync":
 		if agent != "" {
 			return nil, errors.New("an agent credential may only run agent commands")
 		}
 		if action == "land" {
-			return b.workspaceLandOperation(ctx, request.SessionID, fields["operation"])
+			if b.landingQueue != nil {
+				return b.handleLandingQueue(ctx, action, request.SessionID, fields["operation"])
+			}
+			return b.workspaceLandOperation(ctx, request.SessionID, fields["operation"], nil)
 		}
 		return b.workspaceIntegrationOperation(ctx, action, fields["operation"])
 	case "captureRef", "captureCommittedRef", "restoreRef", "deleteRef":

@@ -33,6 +33,14 @@ func worktreeOracleClientsWithBackend(t *testing.T, backend transport.RequestBac
 	if err != nil {
 		t.Fatal(err)
 	}
+	if workspace, ok := backend.(*WorkspaceFileBackend); ok {
+		closeQueue, err := workspace.StartLandingQueue(t.Context(), hub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(closeQueue)
+	}
+
 	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: backend}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatcher, Runtime: transport.NewRuntimeQueues(dispatcher)}
 	server := httptest.NewServer(&transport.Server{ProtocolVersion: 21, PrimaryToken: "fixture-token", Pair: func(context.Context, string) transport.PairDecision { return transport.PairDecision{} }, Handle: connection.Handle})

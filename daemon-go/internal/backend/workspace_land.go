@@ -51,7 +51,7 @@ func (g *repositoryIntegrationGate) acquire(ctx context.Context, repository stri
 	}
 }
 
-func (b *WorkspaceFileBackend) workspaceLandOperation(ctx context.Context, task string, raw json.RawMessage) (json.RawMessage, error) {
+func (b *WorkspaceFileBackend) workspaceLandOperation(ctx context.Context, task string, raw json.RawMessage, queued *landingEntry) (json.RawMessage, error) {
 	fields, err := exactObject(raw, "type", "cwd", "base", "strategy")
 	if err != nil {
 		return nil, err
@@ -74,6 +74,23 @@ func (b *WorkspaceFileBackend) workspaceLandOperation(ctx context.Context, task 
 		return nil, err
 	}
 	defer release()
+	if queued != nil {
+		repo, err := gitCommonDir(ctx, cwd)
+		if err != nil {
+			return nil, err
+		}
+		if repo == nil || *repo != queued.request.repository {
+			return nil, errors.New("landing permit belongs to another repository")
+		}
+		source, err := readWorkspaceLandingSource(ctx, cwd)
+		if err != nil {
+			return nil, err
+		}
+		if source != queued.source {
+			return nil, errors.New("worktree changed while queued; run /land again")
+		}
+	}
+
 	current, err := gitPanelOptional(ctx, cwd, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil {
 		return nil, err
@@ -85,6 +102,14 @@ func (b *WorkspaceFileBackend) workspaceLandOperation(ctx context.Context, task 
 	if base == "" {
 		return nil, errors.New("could not find a base branch to land on")
 	}
+	if queued != nil {
+		q := b.landingQueue
+		q.mu.Lock()
+		queued.job.Base = &base
+		q.changed(queued.job.QueueID)
+		q.mu.Unlock()
+	}
+
 	progress, err := workspaceSyncInProgress(ctx, cwd)
 	if err != nil {
 		return nil, err

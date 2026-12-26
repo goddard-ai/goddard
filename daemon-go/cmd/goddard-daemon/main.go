@@ -144,6 +144,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		hub.BroadcastTaskStateChanged(nil)
 	}
 
+	stopLanding, err := workspaceFiles.StartLandingQueue(ctx, hub)
+	if err != nil {
+		return err
+	}
+	defer stopLanding()
+
 	readSettings := func() ([]byte, error) { return readDaemonSettings(home, root) }
 	drafts := &backend.ComposerDraftBackend{
 		Store: storage.NewComposerDraftStore(root), Fallback: assets,
@@ -405,7 +411,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		ProtocolVersion: transport.CurrentProtocolVersion, PrimaryToken: token,
 		AllowedOrigins: origins, Handle: connection.Handle,
 		Pair: pairing.Pair, Credentials: pairing,
-		Capabilities: transport.HelloCapabilities{LandingReceiptsAvailable: true},
+		Capabilities: transport.HelloCapabilities{LandingReceiptsAvailable: true, LandingQueueAvailable: true},
 	}
 	exposure.handler = func(config *backend.ExposureConfig) http.Handler {
 		copy := *handler
