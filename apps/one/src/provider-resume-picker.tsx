@@ -25,10 +25,11 @@ export function ProviderResumePicker({ sources, initial, current, close }: {
   const defaultProvider = initial === 'antigravity' ? 'codex' : initial
   const [provider, setProvider] = useState<ProviderKind>(defaultProvider)
   const [chooseProvider, setChooseProvider] = useState(false)
-  const [availability, setAvailability] = useState<Map<string, readonly ProviderKind[]> | null>(null)
+  const [availability, setAvailability] = useState(new Map<string, readonly ProviderKind[]>())
   const [entries, setEntries] = useState<SessionEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [importing, setImporting] = useState(false)
+  const [listError, setListError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const latest = useRef(current)
   latest.current = current
@@ -37,58 +38,51 @@ export function ProviderResumePicker({ sources, initial, current, close }: {
 
   useEffect(() => {
     mounted.current = true
-    let active = true
-    void Promise.allSettled(sources.map(async (source) => {
-      const reply = await source.client.request({ type: 'getSettings' })
-      return [source.id, reply.type === 'settings' ? reply.settings.disabled_providers ?? [] : []] as const
-    })).then((results) => {
-      if (!active || !latest.current()) return
-      const disabled = new Map(results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []))
-      setAvailability(disabled)
-      if (sources.every((source) => disabled.get(source.id)?.includes(defaultProvider))) {
-        setLoading(false)
-        setError(null)
-        setChooseProvider(true)
-      }
-    })
-    return () => { active = false; mounted.current = false }
-  }, [sources, defaultProvider])
+    return () => { mounted.current = false }
+  }, [])
 
   useEffect(() => {
-    if (chooseProvider || !availability) return
+    if (chooseProvider) return
     let active = true
+    const eligible = sources.filter((source) => source.current())
+    const disabled = new Map<string, readonly ProviderKind[]>()
     setLoading(true)
     setEntries([])
-    setError(null)
-    const eligible = sources.filter((source) => source.current() &&
-      !availability.get(source.id)?.includes(provider))
+    setListError(null)
     void Promise.allSettled(eligible.map(async (source) => {
+      const settings = await source.client.request({ type: 'getSettings' }).catch(() => null)
+      if (!active || !latest.current() || !source.current()) return
+      if (settings?.type === 'settings') {
+        const providers = settings.settings.disabled_providers ?? []
+        disabled.set(source.id, providers)
+        if (providers.includes(provider)) return
+      }
       const reply = await source.client.request({ type: 'listProviderSessions', provider, limit: 250 })
+      if (!active || !latest.current() || !source.current()) return
       if (reply.type !== 'providerSessions') throw new Error('Could not list provider conversations.')
       if (reply.status === 'unsupported' || reply.status === 'binaryMissing')
         throw new Error(reply.status === 'unsupported' ? 'This provider cannot list saved conversations.' : 'The provider CLI was not found.')
       const imported = new Set(source.tasks.flatMap((task) =>
         task.provider_cursor ? [providerSessionKey(task.provider_cursor)] : []))
-      return reply.sessions.flatMap((summary) => {
+      const found = reply.sessions.flatMap((summary) => {
         const key = providerSessionKey(summary.cursor)
         return imported.has(key) ? [] : [{ id: JSON.stringify([source.id, key]), source, summary }]
       })
+      setEntries((previous) => [...previous, ...found])
     })).then((results) => {
       if (!active || !latest.current()) return
-      const found = results.flatMap((result) => result.status === 'fulfilled' ? result.value : [])
-        .filter((entry) => entry.source.current())
-        .sort((a, b) => b.summary.updated_at - a.summary.updated_at)
-      setEntries(found)
-      if (!found.length) {
-        const failure = results.find((result) => result.status === 'rejected')
-        if (failure?.status === 'rejected')
-          setError(failure.reason instanceof Error ? failure.reason.message : 'Could not list provider conversations.')
+      setAvailability(disabled)
+      setLoading(false)
+      if (eligible.length && eligible.every((source) => disabled.get(source.id)?.includes(provider))) {
+        setChooseProvider(true)
+        return
       }
-    }).finally(() => {
-      if (active) setLoading(false)
+      const failure = results.find((result) => result.status === 'rejected')
+      if (failure?.status === 'rejected')
+        setListError(failure.reason instanceof Error ? failure.reason.message : 'Could not list provider conversations.')
     })
     return () => { active = false }
-  }, [sources, provider, chooseProvider, availability])
+  }, [sources, provider, chooseProvider])
 
   async function resume({ source, summary }: SessionEntry) {
     if (importingRef.current) return
@@ -108,23 +102,24 @@ export function ProviderResumePicker({ sources, initial, current, close }: {
     }
   }
 
+  const visibleEntries = entries.filter(({ source }) => source.current())
   const owner = { kind: 'local' } as const
   return <FinderProjectSwitcher
     key={chooseProvider ? 'provider' : provider}
     title={chooseProvider ? 'Choose a provider' : `Resume ${providers[provider].name} conversation`}
     projects={chooseProvider
       ? (Object.keys(providers) as ProviderKind[]).filter((id) => id !== 'antigravity' &&
-          sources.some((source) => !availability?.get(source.id)?.includes(id)))
+          sources.some((source) => !availability.get(source.id)?.includes(id)))
         .map((id) => ({ id, name: providers[id].name, path: '', owner, recent: 0 }))
-      : entries.filter(({ source }) => source.current()).map(({ id, source, summary }) => ({
+      : visibleEntries.map(({ id, source, summary }) => ({
         id,
         name: summary.title || 'Untitled conversation',
         path: [source.name, summary.cwd, summary.cwd_missing && 'Folder missing'].filter(Boolean).join(' · '),
         owner,
         recent: summary.updated_at,
       }))}
-    connecting={importing || (!chooseProvider && loading)}
-    error={error}
+    connecting={importing || (!chooseProvider && loading && !visibleEntries.length)}
+    error={error ?? (!chooseProvider && !visibleEntries.length ? listError : null)}
     onBrowse={chooseProvider || importing ? undefined : () => {
       setError(null)
       setChooseProvider(true)
@@ -133,6 +128,9 @@ export function ProviderResumePicker({ sources, initial, current, close }: {
     onClose={close}
     onSelect={(choice) => {
       if (chooseProvider) {
+        setEntries([])
+        setListError(null)
+        setLoading(true)
         setProvider(choice.id as ProviderKind)
         setChooseProvider(false)
       } else {
