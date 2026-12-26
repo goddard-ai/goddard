@@ -580,6 +580,9 @@ test('empty remote projects open unsent drafts without borrowing local IDs or fo
     expect(catalogs.startRemoteDraft('remote', identity, 'friends')).toBe(false)
     expect(catalogs.startRemoteDraft('remote', identity, 'project')).toBe(true)
     expect(catalogs.selection.state.draftProjectId).toBe('project')
+    expect(catalogs.startRemoteDraft('remote', identity, 'project', { incognito: true })).toBe(true)
+    expect(catalogs.selection.state.draftIncognitoId).toBeTruthy()
+    expect(catalogs.selection.state.draftWorktree).toBeNull()
     const visit = catalogs.selection.captureDraft()
     remotes.setHosts([host('second')])
     expect(visit()).toBe(false)
@@ -611,14 +614,14 @@ test('a same-worktree remote draft expires if the source checkout is adopted awa
     await remotes.connect('host')
     const identity = remotes.identityFor('host')!
     const source = { sessionId: 'source', path: checkout.path }
-    expect(catalogs.startRemoteDraft('host', identity, 'project', { ...source, path: '/other' })).toBe(false)
-    expect(catalogs.startRemoteDraft('host', identity, 'project', source)).toBe(true)
+    expect(catalogs.startRemoteDraft('host', identity, 'project', { source: { ...source, path: '/other' } })).toBe(false)
+    expect(catalogs.startRemoteDraft('host', identity, 'project', { source })).toBe(true)
     expect(catalogs.selection.state.draftWorktree?.path).toBe(checkout.path)
     expect(catalogs.selection.state.draftIncognitoId).toBeNull()
-    expect(catalogs.startRemoteDraft('host', identity, 'project', { ...source, incognito: true })).toBe(true)
+    expect(catalogs.startRemoteDraft('host', identity, 'project', { source, incognito: true })).toBe(true)
     const privateId = catalogs.selection.state.draftIncognitoId
     expect(privateId).toBeTruthy()
-    expect(catalogs.startRemoteDraft('host', identity, 'project', { ...source, incognito: true })).toBe(true)
+    expect(catalogs.startRemoteDraft('host', identity, 'project', { source, incognito: true })).toBe(true)
     expect(catalogs.selection.state.draftIncognitoId).not.toBe(privateId)
     const visit = catalogs.selection.captureDraft()
     adoptedBy = 'new-owner'

@@ -59,6 +59,7 @@ export function CommandPalette({
   onMarkAllRead,
   onNewTask,
   onNewTaskIn,
+  onNewIncognitoTaskIn,
   sameWorktree,
   onToggleSidebar,
   onOpenProject,
@@ -95,6 +96,7 @@ export function CommandPalette({
   onMarkAllRead?: () => void
   onNewTask: () => void
   onNewTaskIn?: () => void
+  onNewIncognitoTaskIn?: () => void
   sameWorktree?: { name: string; open(): void; openIncognito?(): void }
   onToggleSidebar: () => void
   onOpenProject?: () => void
@@ -468,6 +470,11 @@ export function CommandPalette({
           onClose()
           onNewTaskIn()
         }, 'project folder directory')
+      if (onNewIncognitoTaskIn)
+        add('new-incognito-task-in', 'New incognito task in…', undefined, 0, () => {
+          onClose()
+          onNewIncognitoTaskIn()
+        }, 'temporary chat project folder directory')
       if (sameWorktree) {
         add('new-task-in-same-worktree', 'New task in same worktree', '#' + sameWorktree.name, 0, () => {
           onClose()
@@ -802,6 +809,7 @@ export function CommandPalette({
     onMarkAllRead,
     onNewTask,
     onNewTaskIn,
+    onNewIncognitoTaskIn,
     sameWorktree,
     onToggleSidebar,
     onOpenProject,

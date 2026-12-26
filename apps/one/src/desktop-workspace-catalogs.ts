@@ -251,11 +251,11 @@ export function createDesktopWorkspaceCatalogs(
     },
     connectRemoteTask,
     selection,
-    startRemoteDraft(hostId: string, identity: object, projectId: string, source?: {
-      sessionId: string
-      path: string
+    startRemoteDraft(hostId: string, identity: object, projectId: string, options?: {
+      source?: { sessionId: string; path: string }
       incognito?: boolean
     }) {
+      const source = options?.source
       const project = remotes.state.hosts[hostId]?.catalog?.projects.find(
         (row) => row.id === projectId,
       )
@@ -279,7 +279,7 @@ export function createDesktopWorkspaceCatalogs(
             (row) => row.id === projectId && row.path === path && row.kind !== 'friends',
           ),
         worktree,
-        source?.incognito,
+        options?.incognito,
       )
     },
     async connectRemoteProject(hostId: string, projectId: string, path: string) {

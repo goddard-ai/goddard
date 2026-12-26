@@ -26,14 +26,15 @@ export function FinderProjectSwitcher({
   onBrowse,
 }: {
   projects: readonly FinderProject[]
-  purpose?: 'files' | 'terminal' | 'task'
+  purpose?: 'files' | 'terminal' | 'task' | 'incognito'
   error?: string | null
   connecting: boolean
   onClose(): void
   onSelect(project: FinderProject): void
   onBrowse?(): void
 }) {
-  const label = purpose === 'task' ? 'New task in'
+  const label = purpose === 'incognito' ? 'New incognito task in'
+    : purpose === 'task' ? 'New task in'
     : purpose === 'terminal' ? 'Search projects to open a terminal in' : 'Choose a project to search'
   const [query, setQuery] = useState('')
   const [selectedKey, setSelectedKey] = useState<string | null>(null)

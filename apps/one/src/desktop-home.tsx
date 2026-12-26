@@ -272,6 +272,10 @@ function DesktopWorkspace() {
   const [remoteFileRequest, setRemoteFileRequest] = useState<RemoteFileRequest | null>(null)
   const [remoteDraftFinder, setRemoteDraftFinder] = useState<RemoteDraftFinder | null>(null)
   const [finderProjectPickerOpen, setFinderProjectPickerOpen] = useState<false | 'files' | 'terminal' | 'task'>(false)
+  const [taskPickerIncognito, setTaskPickerIncognito] = useState(false)
+  const [projectIncognitoDisclosure, setProjectIncognitoDisclosure] = useState<{
+    client: WakuClient; visit: number
+  } | null>(null)
   const [taskDirectories, setTaskDirectories] = useState<{ client: WakuClient; paths: string[] } | null>(null)
   const [finderProjectError, setFinderProjectError] = useState<string | null>(null)
   const [finderProjectConnecting, setFinderProjectConnecting] = useState(false)
@@ -564,7 +568,7 @@ function DesktopWorkspace() {
     })
   }
   const [projectlessPending, setProjectlessPending] = useState(false)
-  const [projectPickerOpen, setProjectPickerOpen] = useState<boolean | 'task'>(false)
+  const [projectPickerOpen, setProjectPickerOpen] = useState<boolean | 'task' | 'incognito'>(false)
   const terminalActions = useRef(new Map<string, TerminalActions>())
   const [paletteTerminalId, setPaletteTerminalId] = useState<string | null>(null)
   const workspaceCatalogs = useRef<WorkspaceCatalogs | null>(null)
@@ -2690,7 +2694,7 @@ function DesktopWorkspace() {
       return
     }
     if (!startRemoteProjectDraft(target.hostId, target.identity, target.projectId, {
-      sessionId: target.sessionId, path: remoteSameWorktree.path, incognito,
+      source: { sessionId: target.sessionId, path: remoteSameWorktree.path }, incognito,
     })) setWorkspaceError('Could not start a task in this remote worktree.')
   }
 
@@ -2716,7 +2720,7 @@ function DesktopWorkspace() {
     }
   }
 
-  async function startProjectless(focus = false, linkedPrompt?: string) {
+  async function startProjectless(focus = false, linkedPrompt?: string, incognito = false) {
     if (!connectedClient || projectlessPending) return
     const version = ++navigationVersion.current
     setProjectlessPending(true)
@@ -2728,7 +2732,8 @@ function DesktopWorkspace() {
           ? { ...current, projects: [...current.projects, project] }
           : current,
       )
-      if (navigationVersion.current === version) startDraft(project.id, focus, { linkedPrompt })
+      if (navigationVersion.current === version && connectedClientRef.current === connectedClient)
+        startDraft(project.id, focus, { linkedPrompt, incognito })
       refreshWorkspace.current?.()
     } catch (cause) {
       setWorkspaceError(cause instanceof Error ? cause.message : 'Could not create a workspace.')
@@ -3965,8 +3970,13 @@ function DesktopWorkspace() {
     } else createTerminal(gitCwd, selectedTask.id)
   }
 
-  function openTaskProjectPicker() {
+  function openTaskProjectPicker(incognito = false, confirmed = false) {
     if (!connectedClient?.connected) return
+    if (incognito && !confirmed && !incognitoDisclosureAcknowledged()) {
+      setProjectIncognitoDisclosure({ client: connectedClient, visit: navigationVersion.current })
+      return
+    }
+    setTaskPickerIncognito(incognito)
     setTaskDirectories(null)
     openFinderProjectPicker('task')
   }
@@ -3991,10 +4001,10 @@ function DesktopWorkspace() {
     setFinderProjectPickerOpen(purpose)
   }
 
-  function startRemoteProjectDraft(hostId: string, identity: object, projectId: string, source?: {
-    sessionId: string; path: string; incognito?: boolean
-  }) {
-    if (!remoteWorkspace?.catalogs.startRemoteDraft(hostId, identity, projectId, source)) return false
+  function startRemoteProjectDraft(hostId: string, identity: object, projectId: string, options?:
+    Parameters<WorkspaceCatalogs['startRemoteDraft']>[3],
+  ) {
+    if (!remoteWorkspace?.catalogs.startRemoteDraft(hostId, identity, projectId, options)) return false
     navigationVersion.current++
     setBatch(emptySelection)
     setSelectedTerminalId(null)
@@ -6346,7 +6356,7 @@ function DesktopWorkspace() {
       {finderProjectPickerOpen && connectedClient && (
         <FinderProjectSwitcher
           key={finderProjectPickerOpen}
-          purpose={finderProjectPickerOpen}
+          purpose={finderProjectPickerOpen === 'task' && taskPickerIncognito ? 'incognito' : finderProjectPickerOpen}
           projects={finderProjectPickerOpen === 'terminal'
             ? finderProjects.filter((project) => project.owner.kind === 'local')
             : finderProjectPickerOpen === 'task' ? taskProjects : finderProjects}
@@ -6354,7 +6364,7 @@ function DesktopWorkspace() {
           connecting={finderProjectConnecting}
           onBrowse={finderProjectPickerOpen === 'task' ? () => {
             setFinderProjectPickerOpen(false)
-            setProjectPickerOpen('task')
+            setProjectPickerOpen(taskPickerIncognito ? 'incognito' : 'task')
           } : undefined}
           onClose={() => {
             finderProjectRequest.current++
@@ -6374,7 +6384,7 @@ function DesktopWorkspace() {
                 JSON.stringify(item.owner) === JSON.stringify(project.owner))) return
             if (project.taskTarget === 'projectless') {
               setFinderProjectPickerOpen(false)
-              await startProjectless(true)
+              await startProjectless(true, undefined, taskPickerIncognito)
               return
             }
             if (project.taskTarget === 'directory') {
@@ -6386,7 +6396,7 @@ function DesktopWorkspace() {
                 if (finderProjectRequest.current !== request || connectedClientRef.current !== connectedClient) return
                 setTaskState((current) => current && !current.projects.some((item) => item.id === registered.id)
                   ? { ...current, projects: [...current.projects, registered] } : current)
-                startDraft(registered.id, true)
+                startDraft(registered.id, true, { incognito: taskPickerIncognito })
                 refreshWorkspace.current?.()
               } catch {
                 if (finderProjectRequest.current === request)
@@ -6397,7 +6407,7 @@ function DesktopWorkspace() {
               return
             }
             if (finderProjectPickerOpen === 'task' && project.owner.kind === 'local') {
-              startDraft(project.id, true)
+              startDraft(project.id, true, { incognito: taskPickerIncognito })
               setFinderProjectPickerOpen(false)
               return
             }
@@ -6424,7 +6434,9 @@ function DesktopWorkspace() {
               if (!ownerClient?.connected) throw new Error('The remote daemon is disconnected.')
               if (finderProjectRequest.current !== request || connectedClientRef.current !== connectedClient) return
               if (finderProjectPickerOpen === 'task' && project.owner.kind === 'remote') {
-                if (!hostIdentity || !startRemoteProjectDraft(project.owner.hostId, hostIdentity, project.id))
+                if (!hostIdentity || !startRemoteProjectDraft(project.owner.hostId, hostIdentity, project.id, {
+                  incognito: taskPickerIncognito,
+                }))
                   throw new Error('Could not start a draft in the remote project.')
                 setFinderProjectPickerOpen(false)
                 return
@@ -6659,7 +6671,8 @@ function DesktopWorkspace() {
           onNewTask={newTaskFromSelection}
           onToggleSidebar={toggleSidebar}
           onNewTerminalIn={connectedClient?.connected ? openTerminalProjectPicker : undefined}
-          onNewTaskIn={connectedClient?.connected ? openTaskProjectPicker : undefined}
+          onNewTaskIn={connectedClient?.connected ? () => openTaskProjectPicker() : undefined}
+          onNewIncognitoTaskIn={connectedClient?.connected ? () => openTaskProjectPicker(true) : undefined}
           sameWorktree={connectedClient?.connected && sameWorktree ? {
             name: sameWorktree.name, open: () => startDraftInSameWorktree(),
             openIncognito: () => startDraftInSameWorktree(true),
@@ -6692,6 +6705,18 @@ function DesktopWorkspace() {
           onRunCustomCommand={selectedTask && gitCwd && !remoteSelected
             ? (command) => void runSavedTerminalCommand(command)
             : undefined}
+        />
+      )}
+      {projectIncognitoDisclosure && (
+        <IncognitoDisclosure
+          cancel={() => setProjectIncognitoDisclosure(null)}
+          confirm={() => {
+            setProjectIncognitoDisclosure(null)
+            if (connectedClient !== projectIncognitoDisclosure.client ||
+                navigationVersion.current !== projectIncognitoDisclosure.visit) return
+            acknowledgeIncognitoDisclosure()
+            openTaskProjectPicker(true, true)
+          }}
         />
       )}
       {sameWorktreeDisclosure && (
@@ -6733,7 +6758,7 @@ function DesktopWorkspace() {
           client={connectedClient}
           onClose={() => setProjectPickerOpen(false)}
           onSelect={async (path) => {
-            const startTask = projectPickerOpen === 'task'
+            const startTask = projectPickerOpen === 'task' || projectPickerOpen === 'incognito'
             const project = await addProject(connectedClient, path, startTask)
             if (connectedClientRef.current !== connectedClient)
               throw new Error('The daemon connection changed. Reopen the project picker.')
@@ -6743,7 +6768,7 @@ function DesktopWorkspace() {
                 : current,
             )
             setProjectPickerOpen(false)
-            startDraft(project.id, startTask)
+            startDraft(project.id, startTask, { incognito: projectPickerOpen === 'incognito' })
             refreshWorkspace.current?.()
           }}
         />
