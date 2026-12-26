@@ -81,6 +81,9 @@ impl WakuBackend {
                 options.provider_cursor = None;
                 options.read_own_transcript = true;
             }
+            if owner.get().is_none() && !self.boss.is_managed(session_id) {
+                self.retire_disconnected_turn(session_id)?;
+            }
             if provider == ProviderKind::Antigravity {
                 let mut state = self.task_state.lock();
                 if let Some(session) = state.sessions.iter_mut().find(|s| s.id == session_id) {
@@ -123,6 +126,45 @@ impl WakuBackend {
                 .end_session_runtime();
         }
         result
+    }
+
+    // Called under the lifecycle lock with no runtime owner. A lost provider
+    // can leave a running turn in an idle task. Otherwise the next prompt
+    // looks like an echo and never gets its own transcript row.
+    fn retire_disconnected_turn(&self, session_id: Uuid) -> anyhow::Result<()> {
+        use waku_protocol::transcript::TranscriptWindowTarget;
+        // Check the index outside the state lock. Ordinary cold starts must
+        // not hydrate the entire task just to check the last turn.
+        let Some(window) = self.task_store.read_transcript_window_with_options(
+            session_id,
+            &TranscriptWindowTarget::Latest,
+            1,
+            4096,
+            None,
+            true,
+        )?
+        else {
+            return Ok(());
+        };
+        let Some(turn) = window.turns.iter().max_by_key(|turn| turn.turn_count) else {
+            return Ok(());
+        };
+        // An unstarted turn may be the new prompt saved before Start.
+        if turn.status != TurnStatus::Running || !turn.provider_turn_started {
+            return Ok(());
+        }
+        let mut state = self.task_state.lock();
+        if let Some(session) = state.sessions.iter_mut().find(|s| s.id == session_id)
+            && session.status == SessionStatus::Idle
+        {
+            self.task_store.hydrate(session)?;
+            if session.active_turn_id() == Some(turn.id) {
+                apply_daemon_interrupt(session, None);
+                state.mark_session_dirty(session_id);
+                self.task_store.save(&mut state)?;
+            }
+        }
+        Ok(())
     }
 
     fn spawn_runtime_inner(
@@ -961,3 +1003,39 @@ impl WakuBackend {
 #[cfg(all(test, unix))]
 #[path = "tests/chat_investigation.rs"]
 mod chat_investigation_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cold_task_open_retires_only_a_started_idle_turn() {
+        let root = std::env::temp_dir().join(format!("resume-{}", Uuid::new_v4()));
+        let (backend, id) = super::super::tests::surface_test_backend(&root);
+        let turn_id = {
+            let mut state = backend.task_state.lock();
+            let session = state.session_mut(id).unwrap();
+            backend.task_store.hydrate(session).unwrap();
+            let turn_id = session.begin_turn("previous");
+            session.status = SessionStatus::Idle;
+            backend.task_store.save(&mut state).unwrap();
+            turn_id
+        };
+        backend.retire_disconnected_turn(id).unwrap();
+        {
+            let mut state = backend.task_state.lock();
+            let session = state.session_mut(id).unwrap();
+            assert_eq!(session.active_turn_id(), Some(turn_id));
+            session.mark_active_turn_provider_started();
+            backend.task_store.save(&mut state).unwrap();
+        }
+        backend.retire_disconnected_turn(id).unwrap();
+        let mut restored = backend.task_store.load_session_detail(id).unwrap().unwrap();
+        let previous = restored.turns.last().unwrap();
+        assert_eq!(previous.id, turn_id);
+        assert_eq!(previous.status, TurnStatus::Interrupted);
+        let next = Uuid::new_v4();
+        assert!(restored.adopt_submitted_prompt("next", next, Uuid::new_v4(), None, false, None));
+        assert_eq!(restored.active_turn_id(), Some(next));
+    }
+}

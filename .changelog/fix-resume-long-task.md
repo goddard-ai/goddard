@@ -1,0 +1,1 @@
+- Fixed an error that could prevent sending a message in a long task after its provider disconnected.

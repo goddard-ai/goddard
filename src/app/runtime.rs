@@ -43,6 +43,7 @@ impl ComposerSubmission {
 #[derive(Clone, Copy)]
 struct PagedSubmissionBaseline {
     last_turn: (Uuid, usize),
+    settled_as_interrupted: bool,
 }
 
 enum SubmissionRuntime {
@@ -128,15 +129,16 @@ fn check_submission_runtime(
         })?;
         if window.session_id == session_id
             && !window.invalid_cursor
-            && window
-                .turns
-                .iter()
-                .max_by_key(|turn| turn.turn_count)
-                .is_some_and(|turn| {
-                    (turn.id, turn.turn_count) == paged.last_turn
-                        && turn.status != TurnStatus::Running
-                })
             && let Some(header) = window.session_header
+            && let Some(turn) = window.turns.iter().max_by_key(|turn| turn.turn_count)
+            && (turn.id, turn.turn_count) == paged.last_turn
+            // An idle task may still show the disconnected provider's last
+            // turn as running. A cold start retires that turn on the daemon.
+            && (turn.status != TurnStatus::Running
+                || (runtime_id.is_none()
+                    && paged.settled_as_interrupted
+                    && header.status == SessionStatus::Idle
+                    && turn.provider_turn_started))
         {
             return Ok(SubmissionRuntime::Paged {
                 header,
@@ -9021,6 +9023,7 @@ impl Waku {
                 let turn = session.turns.last()?;
                 Some(PagedSubmissionBaseline {
                     last_turn: (turn.id, turn.turn_count),
+                    settled_as_interrupted: turn.status == TurnStatus::Interrupted,
                 })
             });
         let driver = runtime.map(|runtime| runtime.driver.clone());

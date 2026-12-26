@@ -9888,13 +9888,29 @@ mod live_employee_approvals {
 
     #[gpui::test]
     fn cold_task_open_uses_a_page_with_saved_settings(cx: &mut gpui::TestAppContext) {
+        check_paged_follow_up(cx, false);
+    }
+
+    #[gpui::test]
+    fn cold_task_open_resumes_an_idle_orphaned_turn_without_hydration(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        check_paged_follow_up(cx, true);
+    }
+
+    fn check_paged_follow_up(cx: &mut gpui::TestAppContext, orphaned: bool) {
         let (_env, dir) = isolated_env();
         let project = Project::from_path(dir.clone());
         let mut session = AgentSession::new(project.id, ProviderKind::Codex);
         session.runtime_mode = RuntimeMode::FullAccess;
         session.model = Some("saved-model".into());
         session.begin_turn("Latest prompt");
-        session.finish_active_turn(TurnStatus::Completed);
+        if orphaned {
+            session.mark_active_turn_provider_started();
+            session.status = SessionStatus::Idle;
+        } else {
+            session.finish_active_turn(TurnStatus::Completed);
+        }
         session.turns[0].turn_count = 500;
         let session_id = session.id;
         let runtime_id = Uuid::new_v4();
@@ -9951,7 +9967,13 @@ mod live_employee_approvals {
             }
             Command::AttachSession => Some(ResponseOutcome::Ok {
                 payload: ResponsePayload::SessionRuntime {
-                    runtime_id: Some(runtime_id),
+                    runtime_id: (!orphaned).then_some(runtime_id),
+                    supports_steer: false,
+                    supports_user_input_actions: false,
+                },
+            }),
+            Command::Start { .. } => Some(ResponseOutcome::Ok {
+                payload: ResponsePayload::Started {
                     supports_steer: false,
                     supports_user_input_actions: false,
                 },
@@ -9994,7 +10016,13 @@ mod live_employee_approvals {
                 None | Some(TranscriptLanding::Tail)
             ));
         });
-        wait_for(vcx, &view, |waku| waku.runtimes.contains_key(&session_id));
+        wait_for(vcx, &view, |waku| {
+            if orphaned {
+                !waku.runtime_attach_pending.contains(&session_id)
+            } else {
+                waku.runtimes.contains_key(&session_id)
+            }
+        });
         // A stale page used to promote the task to a full history read.
         update_app(vcx, &view, |waku, _, cx| {
             waku.stale_task_details.insert(session_id);
@@ -10005,6 +10033,12 @@ mod live_employee_approvals {
                 && waku.transcript_views.contains_key(&session_id)
         });
         update_app(vcx, &view, |waku, _, cx| {
+            if orphaned {
+                waku.probes.insert(
+                    waku_client::DaemonKey::Local,
+                    vec![super::picker_probe(ProviderKind::Codex, "saved-model", &[], false)],
+                );
+            }
             waku.submit_composer_submission(ComposerSubmission::plain("Follow up".into()), cx);
         });
         wait_for(vcx, &view, |_| {
@@ -10015,6 +10049,9 @@ mod live_employee_approvals {
         read_app(vcx, &view, |waku| {
             let session = waku.selected_session().unwrap();
             assert_eq!(session.turns.last().unwrap().turn_count, 501);
+            if orphaned {
+                assert_eq!(session.turns[0].status, TurnStatus::Interrupted);
+            }
             assert!(waku.transcript_views[&session_id].has_more_before);
         });
         update_app(vcx, &view, |waku, _, _| {

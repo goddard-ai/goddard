@@ -736,6 +736,13 @@ pub(super) fn record_daemon_interrupt(
         return Ok(());
     };
     task_store.hydrate(session)?;
+    apply_daemon_interrupt(session, notice);
+    state.mark_session_dirty(session_id);
+    task_store.save(&mut state)?;
+    Ok(())
+}
+
+pub(super) fn apply_daemon_interrupt(session: &mut crate::model::AgentSession, notice: Option<&str>) {
     if session.active_turn_id().is_some() {
         session.interrupt_active_turn(crate::model::TurnInterruption::Daemon);
     }
@@ -758,9 +765,6 @@ pub(super) fn record_daemon_interrupt(
         }
     }
     session.updated_at = crate::model::unix_time();
-    state.mark_session_dirty(session_id);
-    task_store.save(&mut state)?;
-    Ok(())
 }
 
 fn normalize_reasoning(event: &mut DriverEvent, pending_newlines: &mut usize) {
