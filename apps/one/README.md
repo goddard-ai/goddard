@@ -60,6 +60,17 @@ This starts a temporary loopback SSH server with fixture keys and data.
 It checks release installation, checksum rejection, bundled-daemon upload
 fallback, passphrase prompts, reconnect, and cleanup.
 
+To check daemon rollback on fixture data, point the smoke test at an
+installed Rust desktop app:
+
+```sh
+GODDARD_ONE_SMOKE_ROLLBACK_APP=/Applications/Goddard.app bun apps/one/scripts/smoke-macos-daemon.ts
+```
+
+The check stops the One daemon before starting the Rust desktop's daemon
+on the temporary workspace. It verifies that the older daemon can still
+read the projects, tasks, and saved transcript.
+
 To obtain a CI preview, run the **One desktop** workflow manually and
 download its macOS artifact. The workflow verifies and smoke tests the app
 after unpacking the zip. The preview is ad hoc signed. Its managed daemon

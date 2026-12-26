@@ -46,9 +46,9 @@ const fixtureEnvironment = {
 const clients = new Set<WakuClient>()
 const children = new Set<ReturnType<typeof spawnDaemon>>()
 
-function spawnDaemon(directory: string) {
+function spawnDaemon(directory: string, appExecutable: string) {
   return Bun.spawn([
-    join(dirname(executable), 'goddard-daemon'),
+    join(dirname(appExecutable), 'goddard-daemon'),
     '--bind', '127.0.0.1:0',
     '--parent-pid', String(process.pid),
   ], {
@@ -56,19 +56,19 @@ function spawnDaemon(directory: string) {
       ...fixtureEnvironment,
       HOME: directory,
       GODDARD_DEV_DATA_DIR: directory,
-    }, token, executable),
+    }, token, appExecutable),
     stdin: 'ignore',
     stdout: 'pipe',
     stderr: 'ignore',
   })
 }
 
-const makeDaemon = (directory = data) => createManagedDaemon({
+const makeDaemon = (directory = data, appExecutable = executable) => createManagedDaemon({
   async loadSettings() {
     return { token, allowedOrigins: [] }
   },
   async spawn({ onStdout, onExit }) {
-    const process = spawnDaemon(directory)
+    const process = spawnDaemon(directory, appExecutable)
     children.add(process)
     void process.exited.then(() => {
       children.delete(process)
@@ -1205,6 +1205,22 @@ try {
   ) throw new Error('The rewind did not survive daemon restart.')
   third.disconnect()
   await afterRewind.stop()
+  const rollbackApp = process.env.GODDARD_ONE_SMOKE_ROLLBACK_APP
+  if (rollbackApp) {
+    const rollback = makeDaemon(data, join(resolve(rollbackApp), 'Contents/MacOS/Goddard'))
+    const previous = await connect(rollback)
+    const catalog = await previous.request({ type: 'loadTaskState' })
+    const parked = await previous.request({ type: 'hydrateSession', sessionId: parkedTask.id })
+    if (catalog.type !== 'taskState' ||
+        !catalog.projects.some((row) => row.id === project.id && row.path === repository) ||
+        !catalog.sessions.some((row) => row.id === task.id) ||
+        parked.type !== 'session' || parked.session?.id !== parkedTask.id ||
+        !parked.session.messages.some((message) => message.content === 'Saved response 100'))
+      throw new Error('The GPUI daemon could not read the workspace after preview rollback.')
+    previous.disconnect()
+    await rollback.stop()
+    console.log('The GPUI daemon read the upgraded project, tasks, and parked transcript.')
+  }
   console.log('Bundled daemon passed restart, legacy checkpoint repair, parked transcript restoration, follow-up queue, direct remote, remote attachments and code-block reattachment, local and remote worktree Git and transcript commit review, rewind, and terminal checks.')
 } finally {
   for (const client of clients) client.disconnect()
