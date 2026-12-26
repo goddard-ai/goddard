@@ -1349,6 +1349,14 @@ try {
         const rewindTask: AgentSession = {
           ...prepared,
           status: 'idle',
+          messages: [...prepared.messages, {
+            id: crypto.randomUUID(),
+            turn_id: prepared.turns[0]!.id,
+            role: 'assistant',
+            content: searchFixture,
+            created_at: project.created_at + 1,
+            streaming: false,
+          }],
           turns: prepared.turns.map((turn) => ({ ...turn, status: 'completed' })),
           workspace: {
             kind: 'worktree', path: rewindCheckout, name: rewindBranch,
@@ -1362,13 +1370,21 @@ try {
         if (seeded.type !== 'taskStateSaved')
           throw new Error('Could not seed the SSH rewind task.')
         const siblingHead = git(worktree, 'rev-parse', 'HEAD')
+        await checkRetainedSearch(client, rewindTask)
         await checkRewind(client, rewindTask, rewindCheckout)
+        const afterRewind = await client.request({
+          type: 'findTranscript',
+          request: { sessionId: rewindTask.id, query: searchPhrase },
+        })
+        if (afterRewind.type !== 'transcriptFind' || !afterRewind.result.complete ||
+            !afterRewind.result.indexComplete || afterRewind.result.matches.length)
+          throw new Error('SSH search did not confirm removal of the rewound reply.')
         if (git(worktree, 'rev-parse', 'HEAD') !== siblingHead || git(worktree, 'status', '--porcelain'))
           throw new Error('SSH rewind changed the sibling worktree.')
 
         await checkRemoteCodeBlock(client, {}, rewindTask.id, rewindCheckout, reconnect)
       })
-    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, reconnect, linked worktree Git review, rewind, command terminal reattachment, and cleanup checks.')
+    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, reconnect, linked worktree Git review, retained search before and after rewind, command terminal reattachment, and cleanup checks.')
   }
   await checkWorktreeCommit(second, repository)
   await checkBaseChange(second, repository, project, task)
