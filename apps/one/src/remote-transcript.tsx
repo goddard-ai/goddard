@@ -1,3 +1,4 @@
+import type { TurnReviewRequest } from './workspace-review-data'
 import { One } from 'one'
 import { transcriptFilePath } from './file-finder-links'
 import { transcriptTaskLink } from './transcript-task-link'
@@ -80,6 +81,7 @@ export function RemoteTranscript({
   closeFind,
   onFinderDraft,
   onWorkspaceFileLink,
+  onReviewTurn,
   positionNamespace,
   capturePasteAdvance,
   openPastedTextPanel,
@@ -98,6 +100,7 @@ export function RemoteTranscript({
   closeFind: () => void
   positionNamespace: string | null
   onWorkspaceFileLink: (target: string, resolvedReference?: boolean) => boolean
+  onReviewTurn: (request: TurnReviewRequest) => void
   onFinderDraft: (draft: RemoteDraftFinder | null) => void
   capturePasteAdvance?: () => () => void
   openPastedTextPanel?: OpenPastedTextPanel
@@ -466,6 +469,9 @@ export function RemoteTranscript({
             {...rewindDisabled}
             landingPath={git?.target.cwd ?? null}
             referencePath={git?.target.cwd ?? null}
+            onReviewTurn={git ? (request) => {
+              if (git.current()) onReviewTurn(request)
+            } : undefined}
             landingCheckout={landingCheckout ?? undefined}
             landingCurrent={() => {
               try {

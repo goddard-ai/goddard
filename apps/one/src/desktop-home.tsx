@@ -1,3 +1,4 @@
+import type { TurnReviewRequest } from './workspace-review-data'
 import { rememberTranscriptPosition, readTranscriptPositions, writeTranscriptPositions } from './transcript-position-storage'
 import { createDesktopNavigationHistory, readDesktopTaskHistory, writeDesktopTaskHistory, type DesktopLocation } from './desktop-navigation-history'
 import { DesktopSidePanelLayout, DesktopSidePanel } from './desktop-side-panel'
@@ -246,6 +247,16 @@ function DesktopWorkspace() {
   const transcriptBody = useRef<HTMLDivElement>(null)
   const [annotationError, setAnnotationError] = useState<{ taskId: string; message: string } | null>(null)
   const [gitPanelOpen, setGitPanelOpen] = useState(false)
+  const [turnReview, setTurnReview] = useState<TurnReviewRequest | null>(null)
+  const consumeTurnReview = useCallback((id: string) => {
+    setTurnReview((current) => current?.id === id ? null : current)
+  }, [])
+  function openTurnReview(request: TurnReviewRequest) {
+    setFileToOpen(null)
+    setRemoteFileRequest(null)
+    setTurnReview(request)
+    setGitPanelOpen(true)
+  }
   const [pastedTextPanel, setPastedTextPanel] = useState<{ tabs: PastedTextTab[]; active: string }>({
     tabs: [], active: '',
   })
@@ -593,6 +604,7 @@ function DesktopWorkspace() {
     return unsubscribeProjects
   }, [remoteWorkspace])
   const remoteSelected = useRemoteSelection(remoteWorkspace)
+  useEffect(() => setTurnReview(null), [selectedTaskId, remoteSelected])
   useEffect(
     () =>
       mountMacRemoteWorkspace(
@@ -4952,6 +4964,7 @@ function DesktopWorkspace() {
       <TaskOrCommit hidden={inboxOpen && desktopPreferences.githubInbox}>
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
+            onReviewTurn={openTurnReview}
             positionNamespace={selectionScope}
             promptHandle={remotePrompt}
             onSubmittedPrompt={recordRemotePrompt}
@@ -5337,6 +5350,7 @@ function DesktopWorkspace() {
         phase === 'connected' &&
         !error ? (
           <TranscriptView
+            onReviewTurn={openTurnReview}
             client={connectedClient}
             revealLocalAttachments={daemonConfig.kind === 'unconfigured'}
             onLinkPress={(target, resolvedReference) => {
@@ -5988,6 +6002,8 @@ function DesktopWorkspace() {
       {!inboxOpen && remoteSelected && remoteWorkspace && !selectedTerminalId && gitPanelOpen && (
         <RemoteGitPanel
           workspace={remoteWorkspace}
+          turnReview={turnReview}
+          onTurnReviewConsumed={consumeTurnReview}
           openFile={remoteFileRequest?.standalone ? null : remoteFileRequest}
           onFileOpenConsumed={(id) =>
             setRemoteFileRequest((current) => current?.id === id ? null : current)
@@ -6067,6 +6083,8 @@ function DesktopWorkspace() {
       {!inboxOpen && !projectFile && !standaloneFileCwd && !selectedTerminalId && gitPanelOpen && gitCwd && connectedClient && selectedTask && (
         <GitPanel
           key={JSON.stringify([daemonIdentity, selectedTask.id, gitCwd])}
+          turnReview={turnReview}
+          onTurnReviewConsumed={consumeTurnReview}
           client={connectedClient}
           cwd={gitCwd}
           base={gitBase}

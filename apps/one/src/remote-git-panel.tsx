@@ -1,3 +1,4 @@
+import type { TurnReviewRequest } from './workspace-review-data'
 import { DesktopSidePanel } from './desktop-side-panel'
 import type { AgentSession } from '@waku/client'
 import { useSnapshot } from 'onyxia/valtio'
@@ -61,12 +62,16 @@ export function RemoteGitPanel({
   onClose,
   onFocus,
   openFile,
+  turnReview,
+  onTurnReviewConsumed,
   onFileOpenConsumed,
 }: {
   workspace: RemoteWorkspace
   onClose: () => void
   onFocus: () => void
   openFile?: RemoteFileRequest | null
+  turnReview?: TurnReviewRequest | null
+  onTurnReviewConsumed?: (id: string) => void
   onFileOpenConsumed?: (id: string) => void
 }) {
   const git = useRemoteGit(workspace)
@@ -114,6 +119,8 @@ export function RemoteGitPanel({
       client={client}
       checkoutCurrent={current}
       task={task}
+      turnReview={turnReview}
+      onTurnReviewConsumed={onTurnReviewConsumed}
       openFile={
         openFile &&
         openFile.current() &&

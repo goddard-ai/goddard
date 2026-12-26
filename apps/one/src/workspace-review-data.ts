@@ -2,6 +2,13 @@ import type { AgentSession, ReviewDiffData, ReviewDiffSource, WakuClient } from 
 
 export type WorkspaceReviewSource = Exclude<ReviewDiffSource, 'commit'>
 export type LastTurnReviewSource = Extract<ReviewDiffSource, { lastTurn: unknown }>
+export type TurnReviewRequest = {
+  id: string
+  client: WakuClient
+  cwd: string
+  source: LastTurnReviewSource
+  path?: string
+}
 export type ReviewChange = {
   status: 'added' | 'deleted' | 'modified' | 'binary'
   additions: number | null

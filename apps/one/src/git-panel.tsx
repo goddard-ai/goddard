@@ -33,7 +33,7 @@ import { fileTreeParents } from './workspace-tree-data'
 import { gitRoot, type GitFileTarget } from './git-file-content'
 import { invalidateTaskWorkspace, subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { WorkspaceReview } from './workspace-review'
-import { reviewTarget, type ReviewTarget } from './workspace-review-data'
+import { reviewTarget, type ReviewTarget, type TurnReviewRequest } from './workspace-review-data'
 
 type Snapshot = Extract<Awaited<ReturnType<WakuClient['request']>>, { type: 'workspace' }>['result']
 type GitSnapshot = Extract<Snapshot, { type: 'gitPanel' }>['snapshot']
@@ -50,6 +50,8 @@ type GitPanelProps = {
   remoteRecoveryScope?: string
   task: AgentSession
   openFile?: { id: string; target: GitFileTarget } | null
+  turnReview?: TurnReviewRequest | null
+  onTurnReviewConsumed?: (id: string) => void
   onFileOpenConsumed?: () => void
   onWorkspaceChanged: () => void
   onResolveConflict: (prompt: string) => Promise<void>
@@ -104,6 +106,8 @@ function ReadyGitPanel({
   remoteRecoveryScope,
   task,
   openFile,
+  turnReview,
+  onTurnReviewConsumed,
   onFileOpenConsumed,
   onWorkspaceChanged,
   onResolveConflict,
@@ -245,7 +249,19 @@ function ReadyGitPanel({
     if (source === 'uncommitted' || source === 'staged' || source === 'unstaged')
       lastReview.current = reviewed
   }, [])
-  const [reviewOpen, setReviewOpen] = useState<{ target: ReviewTarget | null } | null>(null)
+  const [reviewOpen, setReviewOpen] = useState<{
+    target: ReviewTarget | null
+    turn?: TurnReviewRequest
+  } | null>(null)
+  useEffect(() => {
+    if (!turnReview || turnReview.client !== client || turnReview.cwd !== cwd ||
+        turnReview.source.lastTurn.session_id !== task.id || !activeCheckout()) return
+    revealRequest.current++
+    setFiles(null)
+    setFileTarget(null)
+    setReviewOpen({ target: null, turn: turnReview })
+    onTurnReviewConsumed?.(turnReview.id)
+  }, [turnReview, client, cwd, task.id])
   useEffect(() => {
     if (!openFile) return
     revealRequest.current++
@@ -719,7 +735,7 @@ function ReadyGitPanel({
     return (
       <DesktopSidePanel surface="review" aria-label="Git" className={styles.reviewPanel}>
         <WorkspaceReview
-          key={JSON.stringify([treeOwner, task.id, cwd, !!task.incognito])}
+          key={JSON.stringify([treeOwner, task.id, cwd, !!task.incognito, reviewOpen.turn?.id])}
           tree={workspaceTreeState(treeOwner, task.id, cwd)}
           navigation={reviewNavigation(treeOwner, task.id, cwd, !!task.incognito)}
           treeScope={treeScope}
@@ -729,6 +745,7 @@ function ReadyGitPanel({
           cwd={cwd}
           taskId={task.id}
           target={reviewOpen.target}
+          turn={reviewOpen.turn}
           onReviewed={rememberReview}
           revision={revision}
           onClose={() => setReviewOpen(null)}

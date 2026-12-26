@@ -31,6 +31,7 @@ export function WorkspaceReview({
   cwd,
   taskId,
   target,
+  turn,
   revision,
   onReviewed,
   onClose,
@@ -44,13 +45,14 @@ export function WorkspaceReview({
   cwd: string
   taskId: string
   target?: ReviewTarget | null
+  turn?: { source: LastTurnReviewSource; path?: string }
   onReviewed: (patch: ReviewedPatch) => void
   revision: number
   onClose: () => void
 }) {
   useWorkspaceTreePersistence(tree, treeScope, taskId, cwd, privateTask)
   const [source, setSource] = useState<WorkspaceReviewSource>(
-    () => target?.source ?? navigation.source(),
+    () => turn?.source ?? target?.source ?? navigation.source(),
   )
   const [routeTarget, setRouteTarget] = useState(target)
   const rememberSelection = useCallback(
@@ -229,7 +231,9 @@ export function WorkspaceReview({
                     )
             }
             completeContext={current.completeContext}
-            initialPath={source === routeTarget?.source ? routeTarget.path : null}
+            initialPath={turn && sameReviewSource(source, turn.source)
+              ? turn.path
+              : source === routeTarget?.source ? routeTarget.path : null}
             initialSelection={navigation.selection(source)}
             initialAnchor={navigation.anchor(source)}
             initialTree={navigation.tree(source)}

@@ -11,6 +11,8 @@ import { One, type VirtualListHandle } from 'one'
 import { TranscriptMarkdown } from './transcript-code-block'
 import { useCommitOverview } from './git-commit-overview'
 import type { CommitRequest } from './git-commit-overview-state'
+import type { TurnReviewRequest } from './workspace-review-data'
+import { TranscriptTurnChanges } from './transcript-turn-changes'
 import { VirtualList } from 'one/ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SavedTranscript } from './transcript-data'
@@ -98,6 +100,7 @@ export function TranscriptView({
   client,
   revealLocalAttachments = false,
   onRunCodeBlock,
+  onReviewTurn,
   onLinkPress,
   data,
   live,
@@ -147,6 +150,7 @@ export function TranscriptView({
   revealLocalAttachments?: boolean
   onLinkPress?: (target: string, resolvedReference?: boolean) => void
   onRunCodeBlock?: (command: CustomCommand) => void
+  onReviewTurn?: (request: TurnReviewRequest) => void
   data: SavedTranscript
   live?: LiveTranscript
   disablePaging?: boolean
@@ -377,6 +381,18 @@ export function TranscriptView({
         first.set(row.message.turn_id, row.message.id)
     return first
   }, [rows])
+  const lastAssistantInTurn = useMemo(() => {
+    const last = new Map<string, string>()
+    for (const row of rows) {
+      if (row.kind === 'message' && row.message.role === 'assistant' && row.message.turn_id)
+        last.set(row.message.turn_id, row.message.id)
+    }
+    if (data.kind === 'window' && data.window.hasMoreAfter) {
+      const finalTurn = data.window.entries.at(-1)?.turnId
+      if (finalTurn) last.delete(finalTurn)
+    }
+    return last
+  }, [rows, data])
   const turnReferences = useMemo(() => {
     const messages = live?.session.messages ?? (data.kind === 'legacy'
       ? data.session.messages
@@ -664,6 +680,8 @@ export function TranscriptView({
       const rewindTurn = row.message.turn_id
         ? rewindTurns.find((turn) => turn.id === row.message.turn_id)
         : undefined
+      const reviewCwd = referencePath ?? workspacePath
+      const checkpoint = rewindTurn?.checkpoint
       return (
         <div
           data-testid="transcript-message"
@@ -851,6 +869,16 @@ export function TranscriptView({
             ) : (
               <div className="transcript-activity">More message content is unavailable.</div>
             ))}
+          {onReviewTurn && client && reviewCwd && rewindTurn && rewindTurn.turn_count > 0 &&
+            checkpoint?.status === 'ready' && checkpoint.files.length > 0 &&
+            lastAssistantInTurn.get(rewindTurn.id) === row.message.id && (
+              <TranscriptTurnChanges checkpoint={checkpoint} open={(path) => {
+                onReviewTurn({
+                  id: crypto.randomUUID(), client, cwd: reviewCwd, path,
+                  source: { lastTurn: { session_id: task.id, turn_id: rewindTurn.id, turn_count: rewindTurn.turn_count } },
+                })
+              }} />
+            )}
         </div>
       )
     },
@@ -888,6 +916,7 @@ export function TranscriptView({
       rewindHeader,
       rewindGeneration,
       firstUserInTurn,
+      lastAssistantInTurn,
       task,
       refreshing,
       disablePaging,
@@ -895,6 +924,7 @@ export function TranscriptView({
       onRemovePreview,
       onLinkPress,
       onRunCodeBlock,
+      onReviewTurn,
       openLink,
       previewError,
     ],
