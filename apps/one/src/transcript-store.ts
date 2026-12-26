@@ -8,6 +8,7 @@ import {
   type SavedTranscript,
 } from './transcript-data'
 import { utf8Length } from './utf8'
+import { missingTranscriptEntry, type TranscriptPosition } from './transcript-position'
 import { readActivityPatch } from './reasoning-payload'
 
 type TranscriptState = {
@@ -23,6 +24,13 @@ type TranscriptState = {
     taskId: string,
     messageId?: string,
     onMissing?: () => void,
+  ): Promise<void>
+  openParked(
+    client: WakuClient,
+    taskId: string,
+    position: TranscriptPosition,
+    onAround: (id: string) => void,
+    onMissing: () => void,
   ): Promise<void>
   earlier(client: WakuClient): Promise<void>
   moreMessage(client: WakuClient, messageId: string): Promise<void>
@@ -50,6 +58,7 @@ export function createTranscriptStore() {
     loadingEarlier: false,
     loadingPayload: null,
     open,
+    openParked,
     earlier,
     moreMessage,
     moreActivity,
@@ -132,6 +141,26 @@ export function createTranscriptStore() {
     } finally {
       if (request === generation) state$.loading = false
     }
+  }
+
+  async function openParked(
+    client: WakuClient,
+    taskId: string,
+    position: TranscriptPosition,
+    onAround: (id: string) => void,
+    onMissing: () => void,
+  ) {
+    const opening = open(client, taskId)
+    const request = generation
+    await opening
+    if (request !== generation || state$.data?.kind !== 'window') return
+    const missing = missingTranscriptEntry(position, state$.data.window)
+    if (!missing) return
+    onAround(missing)
+    await open(client, taskId, missing, () => {
+      onMissing()
+      void open(client, taskId)
+    })
   }
 
   async function moreMessage(client: WakuClient, messageId: string) {

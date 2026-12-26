@@ -189,7 +189,7 @@ import {
 import type { SavedTranscript } from './transcript-data'
 import { transcriptTaskLink } from './transcript-task-link'
 import { transcriptLanding } from './transcript-landing'
-import type { TranscriptPosition } from './transcript-position'
+import { transcriptPositionEntryId, type TranscriptPosition } from './transcript-position'
 import styles from './desktop-home.style'
 import '../styled-system/styles.css'
 import '../app/global.css'
@@ -514,6 +514,7 @@ function DesktopWorkspace() {
     taskId: string; messageId: string; key: string; viewOffset: number
   } | null>(null)
   const activeLanding = explicitLanding ?? (parkedLanding?.taskId === selectedTaskId ? parkedLanding : null)
+  const [openingParked, setOpeningParked] = useState(false)
   const positionEpoch = useRef(0)
   const [reopenLatest, setReopenLatest] = useState(0)
   const [liveFindLanding, setLiveFindLanding] = useState<{
@@ -1205,18 +1206,26 @@ function DesktopWorkspace() {
     const task = terminalHistoryOwners.current.taskState?.sessions.find((row) => row.id === selectedTaskId)
     const tail = parked?.kind === 'row' && parked.tailWhileBusy &&
       ['working', 'connecting', 'waiting', 'background'].includes(task?.status ?? '')
-    const restore = !explicitLanding && !tail && parked?.kind === 'row' && parked.entryId
-      ? { taskId: selectedTaskId, messageId: parked.entryId, key: crypto.randomUUID(), viewOffset: parked.viewOffset }
-      : null
-    setParkedLanding(restore)
-    void transcript$.open(connectedClient, selectedTaskId, explicitLanding?.messageId ?? restore?.messageId,
-      restore ? () => {
-        rememberTranscriptPosition(positions.current, selectedTaskId, { kind: 'tail' })
-        setParkedLanding(null)
-        void transcript$.open(connectedClient, selectedTaskId)
-      } : undefined,
-    )
-    return () => transcript$.clear()
+    if (tail) rememberTranscriptPosition(positions.current, selectedTaskId, { kind: 'tail' })
+    setParkedLanding(null)
+    let active = true
+    const restore = !explicitLanding && !tail && parked?.kind === 'row' && !!transcriptPositionEntryId(parked)
+    setOpeningParked(restore)
+    if (restore) {
+      void transcript$.openParked(connectedClient, selectedTaskId, parked,
+        (messageId) => setParkedLanding({
+          taskId: selectedTaskId, messageId, key: crypto.randomUUID(), viewOffset: parked.viewOffset,
+        }),
+        () => {
+          saveDesktopTranscriptPosition(selectedTaskId, { kind: 'tail' })
+          setParkedLanding(null)
+        },
+      ).finally(() => { if (active) setOpeningParked(false) })
+    } else void transcript$.open(connectedClient, selectedTaskId, explicitLanding?.messageId)
+    return () => {
+      active = false
+      transcript$.clear()
+    }
   }, [connectedClient, selectedTaskId, phase, transcript$, draftTask?.id, explicitLanding?.key, selectionScope, reopenLatest])
 
   function saveDesktopTranscriptPosition(taskId: string, position: TranscriptPosition) {
@@ -2471,6 +2480,17 @@ function DesktopWorkspace() {
     savedTranscript as SavedTranscript | null,
     activeLanding?.messageId,
   )
+
+  const savedPosition = selectedTaskId ? positions.current.get(selectedTaskId) : undefined
+  const visibleTranscript = visibleLive ? { kind: 'window' as const, window: visibleLive.window } : savedTranscript
+  const savedEntry = transcriptPositionEntryId(savedPosition)
+  const restoredInitialPosition = savedPosition?.kind === 'row' && savedEntry
+    ? {
+        ...savedPosition,
+        key: transcriptLanding(visibleTranscript as SavedTranscript | null, savedEntry).landingRowKey!,
+        revision: visibleTranscript?.kind === 'window' ? visibleTranscript.window.revision : undefined,
+      }
+    : savedPosition
 
   const steerPreviews = (
     selectedTaskId ? (followUps.previews[selectedTaskId] ?? []) : []
@@ -5236,6 +5256,7 @@ function DesktopWorkspace() {
         {selectedTask &&
         transcript.taskId === selectedTaskId &&
         transcript.targetMessage === (activeLanding?.messageId ?? null) &&
+        !openingParked &&
         transcript.data &&
         connectedClient &&
         phase === 'connected' &&
@@ -5423,7 +5444,7 @@ function DesktopWorkspace() {
                         ? savedTranscript.window.revision
                         : undefined,
                   }
-                : positions.current.get(selectedTaskId!)
+                : restoredInitialPosition
             }
             onSavePosition={(position) => {
               if (explicitLanding || positionEpoch.current !== reopenLatest) return

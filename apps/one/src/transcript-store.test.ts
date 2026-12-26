@@ -430,3 +430,57 @@ test('restore falls back only for a confirmed missing entry and never overrides 
   expect(store.targetMessage).toBe('requested')
   expect(store.error).toContain('no longer available')
 })
+
+test('parked transcripts only fetch around entries that are outside the latest window', async () => {
+  const reads: string[] = []
+  const client = {
+    transcriptWindowsAvailable: true,
+    request: async (command: { request: { target: { kind: string; entryId?: string } } }) => {
+      const { target } = command.request
+      reads.push(target.kind)
+      return {
+        type: 'transcriptWindow',
+        window: {
+          sessionId: 'task',
+          hasMoreBefore: true,
+          entries: [{ data: { kind: 'message', message: { id: target.entryId ?? 'recent' } } }],
+        },
+      }
+    },
+  } as unknown as WakuClient
+  const store = createTranscriptStore()
+  const open = (entryId: string) => store.openParked(client, 'task',
+    { kind: 'row', key: '', entryId, viewOffset: -12 },
+    (id) => reads.push(`land:${id}`), () => reads.push('missing'),
+  )
+  await open('recent')
+  expect(reads).toEqual(['latest'])
+  expect(store.targetMessage).toBeNull()
+  await open('older')
+  expect(reads).toEqual(['latest', 'latest', 'land:older', 'around'])
+  expect(store.targetMessage).toBe('older')
+})
+
+test('clearing a parked visit before its latest response prevents an older-window fetch', async () => {
+  let complete!: (response: unknown) => void
+  let reads = 0
+  const client = {
+    transcriptWindowsAvailable: true,
+    request: () => {
+      reads++
+      return new Promise((resolve) => { complete = resolve })
+    },
+  } as unknown as WakuClient
+  const store = createTranscriptStore()
+  const opening = store.openParked(client, 'task', { kind: 'row', key: 'message-old', viewOffset: 0 },
+    () => { throw new Error('Stale parked visit was applied.') }, () => {},
+  )
+  store.clear()
+  complete({ type: 'transcriptWindow', window: {
+    sessionId: 'task', hasMoreBefore: true,
+    entries: [{ data: { kind: 'message', message: { id: 'recent' } } }],
+  } })
+  await opening
+  expect(reads).toBe(1)
+  expect(store.taskId).toBeNull()
+})
