@@ -636,14 +636,14 @@ func testCandidate(t *testing.T, host string) {
 		var accepted struct {
 			Run struct{ ID, Status, Error string }
 		}
-		if err := json.Unmarshal(manual, &accepted); err != nil || accepted.Run.Status != "running" {
+		if err := json.Unmarshal(manual, &accepted); err != nil || accepted.Run.Status != "pending" {
 			t.Fatalf("manual automation did not dispatch: %+v, %v", accepted.Run, err)
 		}
+		waitOutput(task, "assistant done")
 		starts, err = os.ReadFile(filepath.Join(projectDir, "provider-starts.txt"))
 		if err != nil || string(starts) != string(startsBeforeAutomation) {
 			t.Fatalf("automation reattachment relaunched the provider: %v", err)
 		}
-		waitOutput(task, "assistant done")
 		for {
 			raw, err := os.ReadFile(filepath.Join(root, "automations.json"))
 			if err != nil {
@@ -739,7 +739,7 @@ func testCandidate(t *testing.T, host string) {
 		var freshRun struct {
 			Run struct{ SessionID, Status, Error string }
 		}
-		if err := json.Unmarshal(fresh, &freshRun); err != nil || freshRun.Run.Status != "running" || freshRun.Run.SessionID == "" || freshRun.Run.SessionID == task {
+		if err := json.Unmarshal(fresh, &freshRun); err != nil || freshRun.Run.Status != "pending" || freshRun.Run.SessionID == "" || freshRun.Run.SessionID == task {
 			t.Fatalf("local automation did not create a fresh task: %+v, %v", freshRun.Run, err)
 		}
 		waitOutput(freshRun.Run.SessionID, "assistant done")
@@ -769,7 +769,7 @@ func testCandidate(t *testing.T, host string) {
 		var repeat struct {
 			Run struct{ SessionID, Status, Error string }
 		}
-		if err := json.Unmarshal(reused, &repeat); err != nil || repeat.Run.Status != "running" || repeat.Run.SessionID != freshRun.Run.SessionID {
+		if err := json.Unmarshal(reused, &repeat); err != nil || repeat.Run.Status != "pending" || repeat.Run.SessionID != freshRun.Run.SessionID {
 			t.Fatalf("automation did not reuse its previous task: %+v, %v", repeat.Run, err)
 		}
 
@@ -793,7 +793,7 @@ func testCandidate(t *testing.T, host string) {
 		worktree := send("20000000-0000-4000-8000-000000000060", map[string]any{
 			"type": "runAutomationNow", "automationId": "20000000-0000-4000-8000-000000000099",
 		})
-		if err := json.Unmarshal(worktree, &freshRun); err != nil || freshRun.Run.Status != "running" || freshRun.Run.SessionID == "" {
+		if err := json.Unmarshal(worktree, &freshRun); err != nil || freshRun.Run.Status != "pending" || freshRun.Run.SessionID == "" {
 			t.Fatalf("worktree automation did not dispatch: %+v, %v", freshRun.Run, err)
 		}
 		waitOutput(freshRun.Run.SessionID, "assistant done")
@@ -831,9 +831,12 @@ func testCandidate(t *testing.T, host string) {
 				t.Fatal("webhook request did not reach the candidate")
 			}
 			defer response.Body.Close()
-			var result struct{ RunID string }
+			var result struct{ RunID, Status string }
 			if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
 				t.Fatal("webhook returned invalid JSON")
+			}
+			if response.StatusCode == http.StatusOK && result.Status != "pending" {
+				t.Fatalf("webhook acceptance status = %q, want pending", result.Status)
 			}
 			return response.StatusCode, result.RunID
 		}

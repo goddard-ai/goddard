@@ -14,6 +14,7 @@ import (
 // AutomationReads serves desktop definitions and history and applies edits
 // to the existing automation document.
 type AutomationReads struct {
+	worker    *automationDispatchWorker
 	Path      string
 	Publish   func(json.RawMessage)
 	Dispatch  func(context.Context, storage.ExistingAutomationRun) error
@@ -58,7 +59,7 @@ func (b AutomationReads) Handle(ctx context.Context, request transport.Request, 
 		if err := json.Unmarshal(fields["automationId"], &id); err != nil {
 			return nil, err
 		}
-		run, err := b.runExisting(ctx, id, time.Now(), "manual", "")
+		run, err := b.enqueueRun(ctx, id, "manual", "")
 		if err != nil {
 			return nil, err
 		}

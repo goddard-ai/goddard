@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
@@ -43,7 +42,7 @@ func (b AutomationReads) WithWebhookRoute(next http.Handler) http.Handler {
 			respond(http.StatusNotFound, map[string]string{"error": "unknown automation"})
 			return
 		}
-		run, err := b.runExisting(r.Context(), id, time.Now(), "webhook", key)
+		run, err := b.enqueueRun(r.Context(), id, "webhook", key)
 		if errors.Is(err, storage.ErrUnknownAutomation) {
 			respond(http.StatusNotFound, map[string]string{"error": "unknown automation"})
 			return

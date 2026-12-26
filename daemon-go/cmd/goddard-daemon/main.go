@@ -249,6 +249,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		defer stop()
 	}
+	stopAutomationDispatch := automations.StartDispatchWorker(runtimeCtx, func(err error) {
+		fmt.Fprintf(stderr, "automation dispatch: %v\n", err)
+	})
+	defer stopAutomationDispatch()
 	automationDone := make(chan struct{})
 	go func() {
 		defer close(automationDone)

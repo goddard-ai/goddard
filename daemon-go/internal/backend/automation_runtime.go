@@ -232,22 +232,24 @@ func (b AutomationReads) ReconcileRuns(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
-func (b AutomationReads) runExisting(ctx context.Context, id string, now time.Time, trigger, webhookKey string) (storage.StoredAutomationRun, error) {
-	var empty storage.StoredAutomationRun
+func (b AutomationReads) acceptRun(id string, now time.Time, trigger, webhookKey string) (storage.ExistingAutomationRun, error) {
 	var ids [3]string
 	for i := range ids {
 		id, err := runtimeUUID()
 		if err != nil {
-			return empty, err
+			return storage.ExistingAutomationRun{}, err
 		}
 		ids[i] = id
 	}
-	accepted, err := storage.AcceptExistingAutomationRun(b.Path, id, ids[0], ids[1], ids[2], now, trigger, webhookKey, b.KnownTask, b.Publish)
-	if err != nil || accepted.ID == "" || accepted.Status != "pending" {
-		return accepted.StoredAutomationRun, err
-	}
+	return storage.AcceptExistingAutomationRun(b.Path, id, ids[0], ids[1], ids[2], now, trigger, webhookKey, b.KnownTask, b.Publish)
+}
+
+func (b AutomationReads) dispatchRun(ctx context.Context, accepted storage.ExistingAutomationRun) error {
 	run := accepted.StoredAutomationRun
-	err = b.Dispatch(ctx, accepted)
+	err := ctx.Err()
+	if err == nil {
+		err = b.Dispatch(ctx, accepted)
+	}
 	stamp := time.Now().Unix()
 	run.UpdatedAt = stamp
 	if err != nil {
@@ -255,7 +257,7 @@ func (b AutomationReads) runExisting(ctx context.Context, id string, now time.Ti
 	} else {
 		run.Status, run.StartedAt = "running", &stamp
 	}
-	return run, storage.UpdateStoredAutomationRun(b.Path, run, b.Publish)
+	return storage.UpdateStoredAutomationRun(b.Path, run, b.Publish)
 }
 
 // DispatchDue reconciles schedule occurrences against durable run history.
@@ -286,7 +288,10 @@ func (b AutomationReads) DispatchDue(ctx context.Context, now time.Time) error {
 		}
 		if entry.Enabled && (entry.Workspace == "existing" || entry.Workspace == "local" || entry.Workspace == "worktree" || entry.Workspace == "") && len(entry.Schedule) != 0 &&
 			(entry.NextRunAt == nil || *entry.NextRunAt <= now.Unix()) {
-			_, err := b.runExisting(ctx, entry.ID, now, "scheduled", "")
+			run, err := b.acceptRun(entry.ID, now, "scheduled", "")
+			if err == nil && run.Status == "pending" {
+				err = b.dispatchRun(ctx, run)
+			}
 			result = errors.Join(result, err)
 		}
 	}
