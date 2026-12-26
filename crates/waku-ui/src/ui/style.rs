@@ -1,8 +1,8 @@
 //! Shared desktop roles. Geometry is authored at the default UI font size.
 use crate::theme::{Theme, hairline, sp};
 use gpui::{
-    Bounds, BoxShadow, Div, FontWeight, PathBuilder, Pixels, Stateful, black, canvas, point,
-    prelude::*, px,
+    Bounds, BoxShadow, Div, FontWeight, Hsla, PathBuilder, Pixels, Stateful, black, canvas, div,
+    point, prelude::*, px, transparent_black,
 };
 use waku_client::persistence::{DEFAULT_UI_FONT_SIZE, sanitized_ui_font_size};
 
@@ -158,25 +158,46 @@ impl SidebarRowStyle for Stateful<Div> {
                     }])
                 })
         } else {
-            let wash = |opacity| {
-                if multi_selected {
-                    theme.accent.opacity(opacity)
-                } else {
-                    theme.sidebar_item_background
-                }
+            let (hover, active) = if multi_selected {
+                (theme.accent.opacity(0.2), theme.accent.opacity(0.26))
+            } else {
+                (theme.sidebar_item_background, theme.overlay_strong)
             };
-            self.when(multi_selected, |row| row.bg(wash(0.14)))
-                .hover(|style| style.bg(wash(0.2)))
-                .active(|style| {
-                    style.bg(if multi_selected {
-                        wash(0.26)
-                    } else {
-                        theme.overlay_strong
-                    })
-                })
+            self.relative()
+                .when(multi_selected, |row| row.bg(theme.accent.opacity(0.14)))
                 .focus_visible(|style| style.bg(theme.focus_highlight()))
+                .hover(|style| style.bg(transparent_black()))
+                .active(|style| style.bg(transparent_black()))
+                .child(sidebar_pointer_highlight(hover, active))
         }
     }
+}
+
+fn sidebar_pointer_highlight(hover: Hsla, active: Hsla) -> Stateful<Div> {
+    div()
+        .id("sidebar-pointer-highlight")
+        .absolute()
+        .inset_0()
+        // GPUI resolves the state color on this underlay. Only its canvas
+        // inherits the color, so the row's labels keep their own text styles.
+        .text_color(transparent_black())
+        .hover(|style| style.text_color(hover))
+        .active(|style| style.text_color(active))
+        .child(
+            canvas(
+                |_, _, _| (),
+                |bounds, _, window, _| {
+                    let fill = window.text_style().color;
+                    if fill.a > 0.
+                        && let Ok(path) = selection_outline(bounds, px(0.)).build()
+                    {
+                        window.paint_path(path, fill);
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
 }
 
 pub trait DesktopStyle: Styled + Sized {
