@@ -1059,6 +1059,35 @@ async function checkCommandTerminal(client: WakuClient, owner: string) {
   }
 }
 
+const searchPhrase = '😀search-boundary'
+const searchFixture = 'x'.repeat(65535) + searchPhrase.repeat(201)
+
+async function checkRetainedSearch(client: WakuClient, task: AgentSession) {
+  const request = { sessionId: task.id, query: searchPhrase }
+  const first = await client.request({ type: 'findTranscript', request })
+  if (first.type !== 'transcriptFind') throw new Error('Expected a transcript search response.')
+  if (first.result.matches.length !== 200 || first.result.matches[0]?.offset !== 65535 ||
+      first.result.complete || !first.result.cursor)
+    throw new Error(
+      `Expected 200 retained hits starting at byte 65535 with a cursor, got ${first.result.matches.length} at ${first.result.matches[0]?.offset}.`,
+    )
+  const last = await client.request({
+    type: 'findTranscript',
+    request: { ...request, cursor: first.result.cursor, knownRevision: first.result.revision },
+  })
+  if (last.type !== 'transcriptFind' || !last.result.complete || last.result.matches.length !== 1)
+    throw new Error('Retained search did not resume at the last occurrence.')
+  const match = last.result.matches[0]!
+  if (match.offset !== 65535 + 200 * new TextEncoder().encode(searchPhrase).length)
+    throw new Error('The last occurrence had the wrong UTF-8 offset.')
+  const store = createTranscriptStore()
+  await store.open(client, task.id, match)
+  const data = store.data
+  if (store.error || data?.kind !== 'window' || !data.window.entries.some(({ data }) =>
+    data.kind === 'message' && data.message.id === match.entryId && data.message.content === searchFixture,
+  )) throw new Error('Opening a retained search result did not load through the selected phrase.')
+}
+
 async function checkParkedTranscript(client: WakuClient, task: AgentSession) {
   const store = createTranscriptStore()
   const recent = task.messages.at(-1)!
@@ -1219,7 +1248,7 @@ try {
     id: crypto.randomUUID(),
     turn_id: parkedTask.turns[0]!.id,
     role: 'assistant' as const,
-    content: `Saved response ${index + 1}`,
+    content: index === 1 ? searchFixture : `Saved response ${index + 1}`,
     created_at: project.created_at + index + 1,
     streaming: false,
   })))
@@ -1257,6 +1286,7 @@ try {
   const second = await connect(restarted)
   await checkRepairedCheckpoint(second, parkedTask, checkpointRevision)
   await checkParkedTranscript(second, parkedTask)
+  await checkRetainedSearch(second, parkedTask)
   const restored = await second.request({ type: 'loadTaskState' })
   const hydrated = await second.request({ type: 'hydrateSession', sessionId: task.id })
   const drafts = await loadComposerDrafts(second)

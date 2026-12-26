@@ -1788,6 +1788,17 @@ pub(crate) fn find_transcript(
         request.scopes.iter().copied().collect()
     };
     let needle = request.query.to_ascii_lowercase();
+    if needle.is_empty() {
+        return Ok(TranscriptFindResult {
+            session_id,
+            revision: head.revision,
+            matches: Vec::new(),
+            count: 0,
+            complete: true,
+            cursor: None,
+            index_complete: true,
+        });
+    }
     let after_seq = request.after.map(|after| after.seq).unwrap_or(-1);
     let mut matches = Vec::new();
     let mut examined: u64 = 0;
@@ -1849,7 +1860,8 @@ pub(crate) fn find_transcript(
                     } else {
                         0
                     };
-                // Chunked fetch bounds a megabyte tool output per call.
+                // Look ahead by one partial needle. Only starts in this chunk
+                // belong to it, even when a cursor resumes mid-field.
                 loop {
                     let chunk = read_field_chunk(
                         connection,
@@ -1857,14 +1869,27 @@ pub(crate) fn find_transcript(
                         &row,
                         field,
                         field_offset,
-                        FIND_SCAN_BYTES.min(PAYLOAD_CHUNK_BYTES),
+                        PAYLOAD_CHUNK_BYTES + needle.len() as u64 - 1,
                     )?;
                     let Some((text, total)) = chunk else {
                         break;
                     };
-                    examined = examined.saturating_add(text.len() as u64);
+                    if text.is_empty() {
+                        break;
+                    }
+                    let limit = if field_offset + text.len() as u64 >= total {
+                        text.len()
+                    } else {
+                        text.ceil_char_boundary(text.len().saturating_sub(needle.len() - 1))
+                    };
                     let folded = text.to_ascii_lowercase();
+                    let mut consumed = limit;
                     for (index, _) in folded.match_indices(&needle) {
+                        if index >= limit {
+                            break;
+                        }
+                        // Preserve non-overlapping match_indices semantics across reads.
+                        consumed = consumed.max(index + needle.len());
                         if row.seq >= after_seq {
                             let snippet = snippet_at(&text, index, needle.len());
                             matches.push(TranscriptFindMatch {
@@ -1877,9 +1902,14 @@ pub(crate) fn find_transcript(
                                 match_offset_in_snippet: snippet.1,
                                 revision: head.revision,
                             });
+                            if matches.len() >= FIND_MAX_MATCHES as usize {
+                                consumed = index + needle.len();
+                                break;
+                            }
                         }
                     }
-                    field_offset += text.len() as u64;
+                    examined = examined.saturating_add(text.len() as u64);
+                    field_offset += consumed as u64;
                     if matches.len() >= FIND_MAX_MATCHES as usize || examined >= FIND_SCAN_BYTES {
                         end = Some(TranscriptFindCursor {
                             seq: row.seq,
@@ -1990,7 +2020,8 @@ fn read_field_chunk(
     offset: u64,
     limit: u64,
 ) -> io::Result<Option<(String, u64)>> {
-    let limit = limit.clamp(1, PAYLOAD_CHUNK_BYTES) as i64;
+    // clip_utf8 inspects the first excluded byte to detect a split scalar.
+    let fetch = limit as i64 + 1;
     if row.kind == EntryKind::Message {
         let row: Option<(Vec<u8>, i64)> = connection
             .query_row(
@@ -2000,7 +2031,7 @@ fn read_field_chunk(
                 params![
                     session_id,
                     offset as i64 + 1,
-                    limit,
+                    fetch,
                     row.entry_id.to_string()
                 ],
                 |row| Ok((row.get(0)?, row.get(1)?)),
@@ -2009,7 +2040,7 @@ fn read_field_chunk(
             .map_err(to_io_error)?;
         Ok(row.map(|(blob, total)| {
             (
-                String::from_utf8_lossy(&clip_utf8(&blob, limit as usize)).into_owned(),
+                String::from_utf8_lossy(clip_utf8(&blob, limit as usize)).into_owned(),
                 total as u64,
             )
         }))
@@ -2022,7 +2053,7 @@ fn read_field_chunk(
                 params![
                     session_id,
                     offset as i64 + 1,
-                    limit,
+                    fetch,
                     row.entry_id.to_string(),
                     payload_field_name(field)
                 ],
@@ -2032,7 +2063,7 @@ fn read_field_chunk(
             .map_err(to_io_error)?;
         Ok(row.map(|(blob, total)| {
             (
-                String::from_utf8_lossy(&clip_utf8(&blob, limit as usize)).into_owned(),
+                String::from_utf8_lossy(clip_utf8(&blob, limit as usize)).into_owned(),
                 total as u64,
             )
         }))
@@ -2889,6 +2920,97 @@ mod tests {
             )
             .unwrap();
         assert_eq!(scoped.count, 1);
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn find_preserves_utf8_and_cross_chunk_matches_when_resuming() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::fresh(PathBuf::from("/tmp/project"));
+        let session = &mut state.sessions[0];
+        let session_id = session.id;
+        let turn_id = session.begin_turn("search");
+        let mut text = "x".repeat(PAYLOAD_CHUNK_BYTES as usize - 1);
+        text.push_str("😀Needle");
+        // The first hit consumes nine bytes beyond the chunk. Straddle the
+        // scan budget at the fourth read and leave another hit for the cursor.
+        let second = FIND_SCAN_BYTES as usize + 9 - 5;
+        text.push_str(&"x".repeat(second - text.len()));
+        text.push_str("😀needle😀NEEDLE and some trailing context");
+        session.messages.push(crate::model::Message::new_for_turn(
+            MessageRole::Assistant,
+            text,
+            turn_id,
+        ));
+        session.finish_active_turn(TurnStatus::Completed);
+        store.save(&mut state).unwrap();
+        let mut request = TranscriptFindRequest {
+            session_id,
+            query: "😀needle".into(),
+            scopes: Vec::new(),
+            after: None,
+            cursor: None,
+            known_revision: None,
+        };
+        let mut offsets = Vec::new();
+        for page in 0..4 {
+            let result = store.find_transcript(session_id, &request).unwrap();
+            for found in result.matches {
+                let start = found.match_offset_in_snippet as usize;
+                assert_eq!(
+                    found.snippet[start..start + found.len as usize].to_ascii_lowercase(),
+                    request.query
+                );
+                offsets.push(found.offset);
+            }
+            if result.complete {
+                assert_eq!(page, 1);
+                break;
+            }
+            request.cursor = Some(result.cursor.expect("resume cursor"));
+        }
+        assert_eq!(
+            offsets,
+            [PAYLOAD_CHUNK_BYTES - 1, second as u64, second as u64 + 10]
+        );
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn find_resumes_dense_output_after_the_last_returned_match() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::fresh(PathBuf::from("/tmp/project"));
+        let session = &mut state.sessions[0];
+        let session_id = session.id;
+        let turn_id = session.begin_turn("search");
+        let mut output = "x".repeat(PAYLOAD_CHUNK_BYTES as usize - 1);
+        output.push_str(&"a".repeat(FIND_MAX_MATCHES as usize * 2 + 3));
+        session.transcript_blocks.push(TranscriptBlock {
+            after_message: 1,
+            turn_id: Some(turn_id),
+            activities: vec![activity(ActivityKind::Command, "run", Some(&output))],
+        });
+        session.finish_active_turn(TurnStatus::Completed);
+        store.save(&mut state).unwrap();
+        let mut request = TranscriptFindRequest {
+            session_id,
+            query: "aa".into(),
+            scopes: vec![TranscriptFindScope::Outputs],
+            after: None,
+            cursor: None,
+            known_revision: None,
+        };
+        let first = store.find_transcript(session_id, &request).unwrap();
+        assert_eq!(first.count, u64::from(FIND_MAX_MATCHES));
+        assert_eq!(first.matches[0].offset, PAYLOAD_CHUNK_BYTES - 1);
+        assert!(!first.complete);
+        request.cursor = Some(first.cursor.expect("resume cursor"));
+        let second = store.find_transcript(session_id, &request).unwrap();
+        assert!(second.complete);
+        assert_eq!(second.count, 1);
+        assert_eq!(second.matches[0].offset, output.len() as u64 - 3);
         std::fs::remove_dir_all(directory).ok();
     }
 
