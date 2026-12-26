@@ -1,0 +1,1 @@
+- Boss request links show the task title below the Boss’s name.
