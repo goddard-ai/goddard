@@ -108,7 +108,12 @@ import { FinderProjectSwitcher, type FinderProject } from './finder-project-swit
 import type { DaemonOwner } from './daemon-routing'
 import { TranscriptFind } from './transcript-find'
 import { AnnotationOffer } from './annotation-offer'
-import { appendPassageToDraft, type AnnotationPassage } from './transcript-annotation'
+import {
+  appendPassageToDraft,
+  selectedTranscriptQuery,
+  type AnnotationPassage,
+  type TranscriptSelection,
+} from './transcript-annotation'
 import { GitPanel } from './git-panel'
 import { GitFilePreview } from './git-file-preview'
 import gitPanelStyles from './git-panel.style'
@@ -252,6 +257,7 @@ function DesktopWorkspace() {
   const [inboxOpen, setInboxOpen] = useState(false)
   const [reclaimSources, setReclaimSources] = useState<ReclaimSource[] | null>(null)
   const transcriptBody = useRef<HTMLDivElement>(null)
+  const remoteTranscriptBody = useRef<HTMLDivElement>(null)
   const [annotationError, setAnnotationError] = useState<{ taskId: string; message: string } | null>(null)
   const [gitPanelOpen, setGitPanelOpen] = useState(false)
   const gitShortcutFocus = useRef<HTMLElement | null>(null)
@@ -647,6 +653,8 @@ function DesktopWorkspace() {
   const commandPaletteOpen = Boolean(paletteMode)
   const syncPreviousFocus = useRef<HTMLElement | null>(null)
   const [transcriptFind, setTranscriptFind] = useState<{
+    initialQuery: string
+    revision: number
     owner: string
     previousFocus: HTMLElement | null
   } | null>(null)
@@ -2082,7 +2090,11 @@ function DesktopWorkspace() {
     ? remoteRow && remoteFinderClient ? remoteSelected : null
     : viewedTask && connectedClient ? `local:${viewedTask.id}` : null
   const transcriptFindOpen = transcriptFind !== null && transcriptFind.owner === transcriptFindOwner
+  // Never send a previous task's query to another daemon.
+  const lastFind = useMemo(() => ({ query: '' }), [transcriptFindOwner])
   function closeTranscriptFind() {
+    if (transcriptFindOpen && transcriptFindInput.current)
+      lastFind.query = transcriptFindInput.current.value
     setTranscriptFind(null)
     if (transcriptFindOpen) transcriptFind.previousFocus?.focus()
   }
@@ -3023,13 +3035,25 @@ function DesktopWorkspace() {
         !imageViewerOpen
       ) {
         event.preventDefault()
-        if (transcriptFindOpen) {
+        const body = remoteSelected ? remoteTranscriptBody : transcriptBody
+        const selection = (
+          window as unknown as { getSelection?: () => TranscriptSelection | null }
+        ).getSelection?.()
+        const seed = selectedTranscriptQuery(
+          selection ?? null,
+          body.current?.querySelector('[data-annotation-transcript]') ?? null,
+        )
+        if (transcriptFindOpen && (!seed || seed === transcriptFindInput.current?.value)) {
           transcriptFindInput.current?.focus()
           transcriptFindInput.current?.select()
         } else {
           setTranscriptFind({
             owner: transcriptFindOwner,
-            previousFocus: document.activeElement as HTMLElement | null,
+            initialQuery: seed ?? lastFind.query,
+            revision: (transcriptFind?.revision ?? 0) + 1,
+            previousFocus: transcriptFindOpen
+              ? transcriptFind.previousFocus
+              : document.activeElement as HTMLElement | null,
           })
         }
       }
@@ -3039,6 +3063,9 @@ function DesktopWorkspace() {
   }, [
     transcriptFindOwner,
     transcriptFindOpen,
+    transcriptFind,
+    lastFind,
+    remoteSelected,
     commandPaletteOpen,
     fileFinderOpen,
     remoteFinderOpen,
@@ -5456,7 +5483,8 @@ function DesktopWorkspace() {
             gitOpen={gitPanelOpen}
             toggleGit={() => setGitPanelOpen(!gitPanelOpen)}
             workspace={remoteWorkspace}
-            findOpen={transcriptFindOpen}
+            body={remoteTranscriptBody}
+            findRequest={transcriptFindOpen ? transcriptFind : null}
             findInput={transcriptFindInput}
             closeFind={closeTranscriptFind}
           />
@@ -5782,7 +5810,8 @@ function DesktopWorkspace() {
         <div ref={transcriptBody} className={selectedTerminalId || remoteSelected ? styles.hiddenTerminalSurface : styles.taskBody}>
         {transcriptFindOpen && !remoteSelected && selectedTask && connectedClient && (
           <TranscriptFind
-            key={selectedTask.id}
+            key={transcriptFind.revision}
+            initialQuery={transcriptFind.initialQuery}
             client={connectedClient}
             taskId={selectedTask.id}
             liveChange={activeLive}

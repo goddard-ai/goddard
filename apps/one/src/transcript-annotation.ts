@@ -64,6 +64,15 @@ export type TranscriptSelection = {
   removeAllRanges(): void
 }
 
+export function selectedTranscriptQuery(selection: TranscriptSelection | null, owner: Element | null) {
+  if (!owner || !selection || selection.isCollapsed || selection.rangeCount !== 1) return null
+  const { anchorNode, focusNode } = selection
+  if (!anchorNode || !focusNode || !owner.contains(anchorNode) || !owner.contains(focusNode))
+    return null
+  const text = selection.toString()
+  return text && !/[\r\n]/.test(text) ? text : null
+}
+
 // Native selection exposes the painted text. Keep its exact bytes, including
 // line breaks, instead of searching for it in the provider's markdown.
 export function selectedPassage(selection: TranscriptSelection | null, owner: HTMLElement) {

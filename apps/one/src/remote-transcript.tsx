@@ -77,7 +77,8 @@ export function RemoteTranscript({
   onSubmittedPrompt,
   compact,
   onLand,
-  findOpen,
+  body,
+  findRequest,
   findInput,
   closeFind,
   onFinderDraft,
@@ -97,7 +98,8 @@ export function RemoteTranscript({
   focusComposer: React.RefObject<(() => void) | null>
   promptHandle?: React.RefObject<ComposerPromptHandle | null>
   onSubmittedPrompt?: React.ComponentProps<typeof Composer>['onSubmittedPrompt']
-  findOpen: boolean
+  body: React.RefObject<HTMLDivElement | null>
+  findRequest: { initialQuery: string; revision: number } | null
   findInput: React.RefObject<HTMLInputElement | null>
   closeFind: () => void
   positionNamespace: string | null
@@ -107,7 +109,7 @@ export function RemoteTranscript({
   capturePasteAdvance?: () => () => void
   openPastedTextPanel?: OpenPastedTextPanel
 }) {
-  const body = useRef<HTMLDivElement>(null)
+  const findOpen = findRequest !== null
   const [focus, setFocus] = useState<number>()
   const git = useRemoteGit(workspace)
   useEffect(() => {
@@ -436,7 +438,8 @@ export function RemoteTranscript({
       <div ref={body} className={styles.taskBody}>
         {findOpen && client && !offline && (
           <TranscriptFind
-            key={key + ':find'}
+            key={key + ':find:' + findRequest.revision}
+            initialQuery={findRequest.initialQuery}
             client={client}
             taskId={sessionId}
             liveChange={activeLive}

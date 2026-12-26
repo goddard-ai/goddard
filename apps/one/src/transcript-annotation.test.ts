@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import {
   selectedPassage,
+  selectedTranscriptQuery,
   pinPassage,
   appendPassageToDraft,
   selectedFilePassage,
@@ -10,6 +11,28 @@ import {
 import { annotationQuote, prepareAnnotationSubmission } from './annotation-submission'
 import { createComposerDraftStore } from './composer-draft-store'
 import type { WakuClient } from '@waku/client'
+
+test('search uses one intact line only when both endpoints belong to the visible transcript', () => {
+  const anchorNode = {} as Element
+  const focusNode = {} as Element
+  const owner = {
+    contains: (node: unknown) => node === anchorNode || node === focusNode,
+  } as unknown as Element
+  const selection = {
+    anchorNode,
+    focusNode,
+    rangeCount: 1,
+    isCollapsed: false,
+    toString: () => ' café 😀 ',
+    removeAllRanges() {},
+  }
+  expect(selectedTranscriptQuery(selection, owner)).toBe(' café 😀 ')
+  expect(selectedTranscriptQuery({ ...selection, anchorNode: {} as Element }, owner)).toBeNull()
+  expect(selectedTranscriptQuery({ ...selection, focusNode: {} as Element }, owner)).toBeNull()
+  for (const text of ['', 'line one\nline two', 'one\rtwo']) {
+    expect(selectedTranscriptQuery({ ...selection, toString: () => text }, owner)).toBeNull()
+  }
+})
 
 test('pins only one assistant row and retains the exact selected UTF-8 bytes across draft saves', () => {
   const row = { getAttribute: () => 'assistant' }

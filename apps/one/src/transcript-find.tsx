@@ -16,6 +16,7 @@ import styles from './transcript-find.style'
 export function TranscriptFind({
   client,
   taskId,
+  initialQuery,
   inputRef,
   liveChange,
   onFind,
@@ -23,12 +24,16 @@ export function TranscriptFind({
 }: {
   client: WakuClient
   taskId: string
+  initialQuery: string
   inputRef: React.RefObject<HTMLInputElement | null>
   liveChange?: LiveTranscript | null
   onFind: (match: FindMatch) => void
   onClose: () => void
 }) {
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(initialQuery)
+  useEffect(() => {
+    if (initialQuery) inputRef.current?.select()
+  }, [initialQuery, inputRef])
   const [matches, setMatches] = useState<FindMatch[]>([])
   const [selected, setSelected] = useState(0)
   const [loading, setLoading] = useState(false)
