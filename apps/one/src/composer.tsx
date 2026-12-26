@@ -130,6 +130,7 @@ export function Composer({
   const escapeDeadline = useRef(0)
   const stopPending = useRef(false)
   const [picking, setPicking] = useState(false)
+  const pickingRef = useRef(false)
   const [checkingDelivery, setCheckingDelivery] = useState(false)
   const [transitioning, setTransitioning] = useState(false)
   const transitioningRef = useRef(false)
@@ -466,7 +467,7 @@ export function Composer({
       uncertain ||
       sending ||
       checkingDelivery ||
-      (picking && !attachmentReady)
+      (pickingRef.current && !attachmentReady)
     )
       return
     const version = slot.version
@@ -576,16 +577,20 @@ export function Composer({
     load: (client: WakuClient, current: () => boolean) => Promise<MessageAttachment[]>,
     onUnchangedDraft?: () => void,
   ) {
-    if (!editable || !client?.connected || picking) return
+    if (!editable || !client?.connected || pickingRef.current) return
     const visit = attachmentVisit.capture()
     const current = () => mounted.current && visit() && !transitioningRef.current
+    pickingRef.current = true
     setPicking(true)
     setSendError(null)
     void importComposerAttachments(client, store, draftTarget, current, load, onUnchangedDraft)
       .catch((cause) => {
         if (current()) setSendError(cause instanceof Error ? cause.message : 'Could not attach files.')
       })
-      .finally(() => { if (mounted.current) setPicking(false) })
+      .finally(() => {
+        pickingRef.current = false
+        if (mounted.current) setPicking(false)
+      })
   }
   function removeAttachment(index: number, attachment: MessageAttachment) {
     const current = store.drafts[draftTarget.id]?.draft.attachments ?? []
@@ -743,6 +748,10 @@ export function Composer({
           readOnly={!editable}
           placeholder="Message…"
           onPaste={(event) => {
+            if (!editable) {
+              event.preventDefault()
+              return
+            }
             const paths = clipboardFilePaths()
             if (paths.length) {
               event.preventDefault()
@@ -756,7 +765,7 @@ export function Composer({
               attachPasted((client, current) => importPastedFiles(client, files, current))
               return
             }
-            if (!editable || !client?.connected || picking) return
+            if (!client?.connected || pickingRef.current) return
             if (
               pasteSubmitWords !== null && !sendBlocked && !sending && !uncertain &&
               !checkingDelivery && !state.queueRecoveryError && !transitioningRef.current
