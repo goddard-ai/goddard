@@ -862,6 +862,87 @@ impl Backend for WakuBackend {
                 }
                 Ok(ResponsePayload::Ack)
             }
+            Command::CheckSubmission {
+                project_id,
+                provider,
+                history_generation,
+                last_turn_id,
+                last_turn_count,
+                interrupted,
+            } => {
+                use waku_protocol::transcript::{TranscriptWindowRequest, TranscriptWindowTarget};
+                anyhow::ensure!(agent.is_none(), "composer checks require user authority");
+                // Read ownership and the durable tail together. Never send a full
+                // task to recover a stale page or a replaced runtime.
+                let lifecycle = self.runtime_lifecycles.session(session_id);
+                let _owner = lifecycle.lock();
+                let actual = self
+                    .sessions
+                    .lock()
+                    .get(&session_id)
+                    .map(|entry| entry.runtime_id);
+                let mut window = self.read_transcript_window(TranscriptWindowRequest {
+                    session_id,
+                    target: TranscriptWindowTarget::Latest,
+                    max_entries: Some(64),
+                    max_bytes: None,
+                    known_revision: None,
+                    defer_navigation: true,
+                })?;
+                let mut header = window
+                    .session_header
+                    .take()
+                    .ok_or_else(|| anyhow!("the task is no longer available"))?;
+                anyhow::ensure!(
+                    header.id == session_id
+                        && header.project_id == project_id
+                        && header.provider == provider
+                        && header.history_generation >= history_generation
+                        && header.archived_at.is_none()
+                        && !header.quarantined
+                        && !header.boss_managed
+                        && !window.invalid_cursor
+                        && !window.has_more_after,
+                    "the task changed before the message was sent"
+                );
+                let latest = window.turns.iter().max_by_key(|turn| turn.turn_count);
+                let same_tail = header.history_generation == history_generation
+                    && latest.is_some_and(|turn| {
+                        Some(turn.id) == last_turn_id && turn.turn_count == last_turn_count
+                    });
+                if let Some(turn) = latest.filter(|turn| turn.status == TurnStatus::Running) {
+                    if actual.is_none()
+                        && turn.provider_turn_started
+                        && (header.status == SessionStatus::Idle || (same_tail && interrupted))
+                    {
+                        // The page can outlive its provider. Cold Start retires
+                        // this turn under the same ownership gate.
+                        header.status = SessionStatus::Idle;
+                    } else {
+                        anyhow::ensure!(
+                            actual.is_some() && header.is_busy(),
+                            "the previous turn has not settled"
+                        );
+                    }
+                }
+                anyhow::ensure!(
+                    actual.is_some() || !header.is_busy(),
+                    "the task is still reconnecting"
+                );
+                let current = actual == (!runtime_id.is_nil()).then_some(runtime_id)
+                    && same_tail
+                    && (latest.is_none_or(|turn| turn.status != TurnStatus::Running)
+                        || actual.is_some()
+                        || interrupted)
+                    && header.pending_provider_context.is_none()
+                    && header.workspace_moved_from.is_none()
+                    && header.workspace_move.is_none();
+                Ok(ResponsePayload::SubmissionState {
+                    runtime_id: actual,
+                    header,
+                    refresh: (!current).then_some(window),
+                })
+            }
             Command::AttachSession => {
                 // A runtime-ended event can immediately trigger a client's
                 // reattach. Wait for teardown to finish before reporting

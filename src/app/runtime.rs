@@ -9,6 +9,7 @@ pub(super) struct RuntimeSubmissionCheck {
     options: SessionOptions,
     provider: ProviderKind,
     history_generation: u64,
+    last_turn: Option<(Uuid, usize)>,
     project_id: Uuid,
     cwd: Option<PathBuf>,
     submissions: VecDeque<ComposerSubmission>,
@@ -40,22 +41,10 @@ impl ComposerSubmission {
     }
 }
 
-#[derive(Clone, Copy)]
-struct PagedSubmissionBaseline {
-    last_turn: (Uuid, usize),
-    settled_as_interrupted: bool,
-}
-
-enum SubmissionRuntime {
-    Current,
-    Paged {
-        header: Box<AgentSession>,
-        baseline: PagedSubmissionBaseline,
-    },
-    Retired {
-        session: Option<AgentSession>,
-        has_runtime: bool,
-    },
+struct SubmissionRuntime {
+    runtime_id: Option<Uuid>,
+    session: Box<AgentSession>,
+    refresh: Option<super::transcript_window::TranscriptViewState>,
 }
 
 fn desktop_queue_command(id: Uuid, message: Option<QueuedMessage>) -> waku_client::Command {
@@ -101,59 +90,45 @@ fn refreshing_a_task_keeps_the_current_follow_up_order() {
 
 fn check_submission_runtime(
     client: &waku_client::DaemonClient,
-    store: &StateStore,
     session_id: Uuid,
     expected: Option<Uuid>,
-    incognito: bool,
-    windowed: bool,
-    paged: Option<PagedSubmissionBaseline>,
+    command: waku_client::Command,
 ) -> anyhow::Result<SubmissionRuntime> {
-    let response = client.request(session_id, Uuid::nil(), waku_client::Command::AttachSession)?;
-    let waku_client::ResponsePayload::SessionRuntime { runtime_id, .. } = response else {
-        anyhow::bail!("Goddard daemon returned an invalid runtime attachment response");
+    let waku_client::ResponsePayload::SubmissionState {
+        runtime_id,
+        mut header,
+        refresh,
+    } = client.request(session_id, expected.unwrap_or_default(), command)?
+    else {
+        anyhow::bail!("Goddard daemon returned an invalid submission check");
     };
-    if !windowed && expected.is_some() && runtime_id == expected {
-        return Ok(SubmissionRuntime::Current);
-    }
-    if runtime_id == expected
-        && let Some(paged) = paged
-    {
-        use waku_protocol::transcript::{TranscriptWindowRequest, TranscriptWindowTarget};
-        let window = client.read_transcript_window(TranscriptWindowRequest {
-            session_id,
-            target: TranscriptWindowTarget::Latest,
-            max_entries: Some(1),
-            max_bytes: Some(4096),
-            known_revision: None,
-            defer_navigation: true,
-        })?;
-        if window.session_id == session_id
-            && !window.invalid_cursor
-            && let Some(header) = window.session_header
-            && let Some(turn) = window.turns.iter().max_by_key(|turn| turn.turn_count)
-            && (turn.id, turn.turn_count) == paged.last_turn
-            // An idle task may still show the disconnected provider's last
-            // turn as running. A cold start retires that turn on the daemon.
-            && (turn.status != TurnStatus::Running
-                || (runtime_id.is_none()
-                    && paged.settled_as_interrupted
-                    && header.status == SessionStatus::Idle
-                    && turn.provider_turn_started))
-        {
-            return Ok(SubmissionRuntime::Paged {
-                header,
-                baseline: paged,
-            });
-        }
-    }
-    let session = store.load_session_detail(session_id)?;
     anyhow::ensure!(
-        session.is_some() || (incognito && runtime_id.is_none()),
-        "the task is no longer available"
+        header.id == session_id,
+        "the task changed while checking the message"
     );
-    Ok(SubmissionRuntime::Retired {
-        session,
-        has_runtime: runtime_id.is_some(),
+    let refresh = if let Some(window) = refresh {
+        anyhow::ensure!(
+            window.session_id == session_id
+                && !window.invalid_cursor
+                && !window.has_more_after
+                && (!window.entries.is_empty() || window.entry_count == 0),
+            "invalid latest transcript page"
+        );
+        let view = super::transcript_window::materialize_session(&mut header, &window);
+        header.migrate_legacy_state();
+        super::sessions::settle_idle_session_detail(&mut header);
+        Some(view)
+    } else {
+        anyhow::ensure!(
+            runtime_id == expected,
+            "the runtime changed without a fresh page"
+        );
+        None
+    };
+    Ok(SubmissionRuntime {
+        runtime_id,
+        session: header,
+        refresh,
     })
 }
 
@@ -375,7 +350,6 @@ pub(super) fn start_driver(
         handle,
         events,
         registered_session,
-        hydrated_session: None,
         transcript_window: None,
     })
 }
@@ -535,25 +509,17 @@ fn attach_driver(
     event_wake: smol::channel::Sender<()>,
 ) -> anyhow::Result<Option<PreparedDriver>> {
     let client = daemon.client();
-    // Current windows carry the saved configuration and replay baseline.
-    // Older indexes without a header still require a complete snapshot.
-    let needs_detail = hydrate || !client.task_views_available();
-    let transcript_window = if needs_detail && client.transcript_windows_available() {
-        Some(super::transcript_preload::read_latest_window(
-            &client, session_id, None,
-        )?)
-        .filter(|window| {
+    let transcript_window = if hydrate {
+        let window = super::transcript_preload::read_latest_window(&client, session_id, None)?;
+        anyhow::ensure!(
             window
                 .session_header
                 .as_ref()
                 .is_some_and(|header| header.id == session_id)
-                && !window.entries.is_empty()
-        })
-    } else {
-        None
-    };
-    let hydrated_session = if needs_detail && transcript_window.is_none() {
-        waku_client::persistence::hydrate_session(&daemon, session_id)?
+                && (!window.entries.is_empty() || window.entry_count == 0),
+            "invalid latest transcript page"
+        );
+        Some(window)
     } else {
         None
     };
@@ -563,11 +529,6 @@ fn attach_driver(
             window
                 .event_cursor
                 .or_else(|| window.session_header.as_ref()?.runtime_event_cursor)
-        })
-        .or_else(|| {
-            hydrated_session
-                .as_ref()
-                .and_then(|session| session.runtime_event_cursor)
         })
         .or(replay_cursor);
     let response = client.request(session_id, Uuid::nil(), waku_client::Command::AttachSession)?;
@@ -597,7 +558,6 @@ fn attach_driver(
         handle,
         events,
         registered_session: None,
-        hydrated_session,
         transcript_window,
     }))
 }
@@ -4491,8 +4451,7 @@ impl Waku {
                         && self.transcript_session_id() == Some(session_id))
                     .then(|| self.transcript_row_kinds.borrow().clone());
                     let detail_arrived = !self.state.sessions[index].detail_loaded
-                        && (prepared.hydrated_session.is_some()
-                            || prepared.transcript_window.is_some());
+                        && prepared.transcript_window.is_some();
                     self.install_prepared_driver(session_id, prepared);
                     if self.pending_session_cancels.remove(&session_id) {
                         self.cancel_session_turn(session_id, cx);
@@ -4541,7 +4500,11 @@ impl Waku {
                     })
                     .detach();
                 } else {
-                    if self.transcript_views.contains_key(&session_id) {
+                    // A parked reader may have only an older page. Refresh
+                    // the tail once before deciding whether to resume.
+                    if *misses == MAX_RUNTIME_ATTACH_MISSES
+                        && self.transcript_views.contains_key(&session_id)
+                    {
                         self.stale_task_details.insert(session_id);
                         self.ensure_session_loaded(session_id, cx);
                         return;
@@ -7342,13 +7305,6 @@ impl Waku {
         // still a skeleton, or everything the stream rebuilds stays
         // unpersistable and the next hydration discards it. A row already
         // hydrated by a racing load keeps its newer copy.
-        if let Some(hydrated) = prepared.hydrated_session
-            && let Some(existing) = self.state.session_mut(session_id)
-            && !existing.detail_loaded
-        {
-            *existing = hydrated;
-            self.transcript_views.remove(&session_id);
-        }
         if let Some(mut window) = prepared.transcript_window
             && let Some(existing) = self.state.session_mut(session_id)
             && !existing.detail_loaded
@@ -9009,26 +8965,31 @@ impl Waku {
         }
         let session = session.expect("eligible submission has a session");
         let token = Uuid::new_v4();
-        let incognito = session.incognito;
-        let view = self.transcript_views.get(&session_id);
-        let windowed = view.is_some();
-        let paged = view
-            .filter(|view| {
-                !view.has_more_after
-                    && session.pending_provider_context.is_none()
-                    && session.workspace_moved_from.is_none()
-                    && session.workspace_move.is_none()
-            })
-            .and_then(|_| {
-                let turn = session.turns.last()?;
-                Some(PagedSubmissionBaseline {
-                    last_turn: (turn.id, turn.turn_count),
-                    settled_as_interrupted: turn.status == TurnStatus::Interrupted,
-                })
-            });
+        let last_turn = session.turns.last().map(|turn| (turn.id, turn.turn_count));
+        // A saved scroll anchor can point into the middle of the task. Ask
+        // for a fresh tail before appending, even if turn metadata matches.
+        let at_tail = self
+            .transcript_views
+            .get(&session_id)
+            .is_none_or(|view| !view.has_more_after)
+            && session.pending_provider_context.is_none()
+            && session.workspace_moved_from.is_none()
+            && session.workspace_move.is_none();
+        let command = waku_client::Command::CheckSubmission {
+            project_id: session.project_id,
+            provider: session.provider,
+            history_generation: session.history_generation,
+            last_turn_id: last_turn.filter(|_| at_tail).map(|(id, _)| id),
+            last_turn_count: last_turn.map_or(0, |(_, count)| count),
+            interrupted: session
+                .turns
+                .last()
+                .is_some_and(|turn| turn.status == TurnStatus::Interrupted),
+        };
         let driver = runtime.map(|runtime| runtime.driver.clone());
         let mut check = RuntimeSubmissionCheck {
             token,
+            last_turn,
             runtime_id: remote_runtime,
             options_generation: runtime.map(|runtime| runtime.options_generation),
             options: self.session_options(session),
@@ -9070,7 +9031,6 @@ impl Waku {
             }
         }
         let daemon = daemon.expect("eligible submission has a connected daemon");
-        let store = self.store.clone();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |waku, cx| {
             let result = cx
@@ -9088,12 +9048,9 @@ impl Waku {
                         {
                             let result = check_submission_runtime(
                                 &client,
-                                &store,
                                 session_id,
                                 remote_runtime,
-                                incognito,
-                                windowed,
-                                paged,
+                                command.clone(),
                             );
                             if !client.is_disconnected() {
                                 break result;
@@ -9246,100 +9203,82 @@ impl Waku {
         }) && runtime.and_then(|runtime| runtime.driver.daemon_runtime_id())
             == check.runtime_id
             && runtime.map(|runtime| runtime.options_generation) == check.options_generation;
-        let result = result.and_then(|result| {
+        let result = result.and_then(|mut result| {
+            self.pending_task_metadata.overlay(&mut result.session);
+            // A live runtime applies the prompt's selected model at dispatch.
+            // An older catalog echo must not undo a pick made just before Send.
+            if let Some(local) = session
+                && check.runtime_id.is_some()
+                && result.runtime_id == check.runtime_id
+                && result.session.history_generation == check.history_generation
+                && result.session.metadata_revision <= local.metadata_revision
+                && result.session.provider == local.provider
+                && result.session.runtime_mode == local.runtime_mode
+            {
+                use waku_protocol::task_metadata::{TaskMetadataEdit, TaskMetadataField};
+                TaskMetadataEdit::capture(TaskMetadataField::Configuration, local)
+                    .apply(&mut result.session);
+            }
+            let header = &result.session;
             anyhow::ensure!(
-                unchanged,
+                unchanged
+                    && session
+                        .and_then(|s| s.turns.last())
+                        .map(|t| (t.id, t.turn_count))
+                        == check.last_turn
+                    && header.provider == check.provider
+                    && header.project_id == check.project_id
+                    && self
+                        .workspace_path_for_session(header)
+                        .map(Path::to_path_buf)
+                        == check.cwd
+                    && self.session_options(header) == check.options
+                    && (result.refresh.is_some()
+                        || (header.history_generation == check.history_generation
+                            && self
+                                .transcript_views
+                                .get(&session_id)
+                                .is_none_or(|view| !view.has_more_after)
+                            && session.is_some_and(|s| s.is_busy() == header.is_busy()))),
                 "the task settings or runtime changed before the message was sent"
             );
             Ok(result)
         });
         let mut submissions = check.submissions;
-        let allow_window = matches!(&result, Ok(SubmissionRuntime::Paged { .. }));
         match result {
-            Ok(SubmissionRuntime::Current) => {}
-            Ok(SubmissionRuntime::Paged {
-                mut header,
-                baseline,
+            Ok(SubmissionRuntime {
+                runtime_id,
+                mut session,
+                refresh,
             }) => {
-                self.pending_task_metadata.overlay(&mut header);
-                let at_checked_tail = self
-                    .transcript_views
-                    .get(&session_id)
-                    .is_some_and(|view| !view.has_more_after)
-                    && self
+                let replaced = runtime_id != check.runtime_id;
+                if replaced {
+                    // Drop the old attachment without closing another client's runtime.
+                    self.runtimes.remove(&session_id);
+                    self.cancel_drains.remove(&session_id);
+                    self.mark_background_work_lost(session_id);
+                }
+                if let Some(view) = refresh {
+                    let existing = self
                         .state
                         .sessions
-                        .iter()
+                        .iter_mut()
                         .find(|session| session.id == session_id)
-                        .and_then(|session| session.turns.last())
-                        .is_some_and(|turn| (turn.id, turn.turn_count) == baseline.last_turn);
-                if !at_checked_tail
-                    || header.id != session_id
-                    || header.history_generation != check.history_generation
-                    || header.provider != check.provider
-                    || header.project_id != check.project_id
-                    || header.is_busy()
-                    || header.archived_at.is_some()
-                    || header.quarantined
-                    || self.workspace_path_for_session(&header).map(Path::to_path_buf)
-                        != check.cwd
-                    || self.session_options(&header) != check.options
-                {
-                    self.recover_runtime_submissions(session_id, check.project_id, submissions, cx);
-                    self.show_toast(
-                        "The task changed before the message was sent. Your message was kept.",
+                        .expect("unchanged task exists");
+                    carry_local_follow_ups(
+                        std::mem::take(&mut existing.queued_messages),
+                        &mut session,
                     );
-                    self.refresh_runtime_submission_indicator(session_id, cx);
-                    return;
-                }
-            }
-            Ok(SubmissionRuntime::Retired {
-                mut session,
-                has_runtime,
-            }) => {
-                if let Some(session) = session.as_mut() {
-                    self.pending_task_metadata.overlay(session);
-                    if session.provider != check.provider
-                        || self.session_options(session) != check.options
-                    {
-                        self.recover_runtime_submissions(
-                            session_id,
-                            check.project_id,
-                            submissions,
-                            cx,
-                        );
-                        self.show_toast(
-                            "The task settings changed. Your message was kept; send it again.",
-                        );
-                        self.refresh_runtime_submission_indicator(session_id, cx);
-                        return;
+                    *existing = *session;
+                    self.transcript_views.insert(session_id, view);
+                    self.stale_task_details.remove(&session_id);
+                    self.invalidate_checkpoint_refs();
+                    if self.state.selected_session == Some(session_id) {
+                        self.reset_visible_state();
+                        self.reset_transcript_rows(self.transcript_row_count());
                     }
                 }
-                // Dropping an attachment must not close a replacement runtime
-                // controlled by another client. Old stream buffers leave with it.
-                self.runtimes.remove(&session_id);
-                self.transcript_views.remove(&session_id);
-                self.cancel_drains.remove(&session_id);
-                self.mark_background_work_lost(session_id);
-                if let Some(mut session) = session {
-                    let index = self
-                        .state
-                        .sessions
-                        .iter()
-                        .position(|session| session.id == session_id)
-                        .expect("unchanged task exists");
-                    let follow_ups =
-                        std::mem::take(&mut self.state.sessions[index].queued_messages);
-                    carry_local_follow_ups(follow_ups, &mut session);
-                    self.state.sessions[index] = session;
-                    self.stale_task_details.remove(&session_id);
-                }
-                self.invalidate_checkpoint_refs();
-                if self.state.selected_session == Some(session_id) {
-                    self.reset_visible_state();
-                    self.reset_transcript_rows(self.transcript_row_count());
-                }
-                if has_runtime {
+                if replaced && runtime_id.is_some() {
                     // The existing attachment path serializes subscription
                     // creation. Preserve user order while it binds the new owner.
                     let mut durable = Vec::new();
@@ -9372,6 +9311,7 @@ impl Waku {
                 return;
             }
         }
+        let allow_window = self.transcript_views.contains_key(&session_id);
         while let Some(submission) = submissions.pop_front() {
             self.submit_validated_submission_for_session(
                 session_id,

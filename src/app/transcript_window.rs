@@ -1630,7 +1630,6 @@ mod tests {
         for anchor in [None, Some(Err(anyhow::anyhow!("missing anchor")))] {
             let (loaded, interrupted, view) =
                 super::super::sessions::open_transcript_page(id, anchor, || Ok(tail.clone()))
-                    .unwrap()
                     .unwrap();
             assert_eq!(interrupted, Some(1034));
             assert_eq!(loaded.turns[0].status, TurnStatus::Interrupted);
@@ -1648,7 +1647,6 @@ mod tests {
             super::super::sessions::open_transcript_page(id, Some(Ok(tail)), || {
                 panic!("unexpected tail read")
             })
-            .unwrap()
             .unwrap();
         assert_eq!(interrupted, None);
         assert!(view.has_more_after);

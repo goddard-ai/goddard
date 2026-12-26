@@ -1,0 +1,1 @@
+- Opening, refreshing, and sending messages in long tasks now use only the transcript pages they need.

@@ -9648,6 +9648,44 @@ mod live_employee_approvals {
         }
     }
 
+    fn task_window(session: &AgentSession) -> waku_protocol::transcript::TranscriptWindow {
+        let mut header = session.clone();
+        header.release_transcript();
+        let entries: Vec<_> = session
+            .messages
+            .iter()
+            .enumerate()
+            .map(|(index, message)| {
+                serde_json::json!({
+                    "seq": index, "turnId": message.turn_id, "afterMessage": index, "revision": 1,
+                    "data": {"kind": "message", "message": message, "payloads": []}
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "sessionId": session.id, "revision": 1, "sessionHeader": header,
+            "messageCount": entries.len(), "entryCount": entries.len(), "entries": entries,
+            "turns": session.turns, "queuedMessages": session.queued_messages
+        }))
+        .unwrap()
+    }
+
+    fn checked_submission(
+        session: &AgentSession,
+        runtime_id: Option<Uuid>,
+        refresh: bool,
+    ) -> ResponseOutcome {
+        let mut header = session.clone();
+        header.release_transcript();
+        ResponseOutcome::Ok {
+            payload: ResponsePayload::SubmissionState {
+                runtime_id,
+                header: Box::new(header),
+                refresh: refresh.then(|| task_window(session)),
+            },
+        }
+    }
+
     fn response_payload(
         command: &Command,
         session_id: Uuid,
@@ -9679,6 +9717,18 @@ mod live_employee_approvals {
                 default_cwd: default_cwd.clone(),
                 projectless_root: waku_client::projectless::workspace_root(),
             },
+            Command::ReadTranscriptWindow { request } => {
+                let sessions = sessions.lock();
+                let Some(session) = sessions
+                    .iter()
+                    .find(|session| session.id == request.session_id)
+                else {
+                    return ResponsePayload::Ack;
+                };
+                ResponsePayload::TranscriptWindow {
+                    window: task_window(session),
+                }
+            }
             Command::HydrateSession { session_id } => ResponsePayload::Session {
                 session: sessions
                     .lock()
@@ -9855,10 +9905,10 @@ mod live_employee_approvals {
             vec![session],
             boss_state(None, Vec::new()),
             true,
-            false,
+            true,
         );
         *daemon.response_hook.lock() = Some(Arc::new(move |_, command| match command {
-            Command::HydrateSession { session_id } if *session_id == id => {
+            Command::ReadTranscriptWindow { request } if request.session_id == id => {
                 Some(ResponseOutcome::Error {
                     error: waku_protocol::RpcError {
                         message: "response too large".into(),
@@ -9875,7 +9925,7 @@ mod live_employee_approvals {
         wait_for(vcx, &view, |waku| {
             daemon.commands.lock().iter().any(|request| {
                 matches!(
-                    request.command, Command::HydrateSession { session_id } if session_id == id
+                    &request.command, Command::ReadTranscriptWindow { request } if request.session_id == id
                 )
             }) && !waku.session_hydrations.contains(id)
         });
@@ -9932,7 +9982,9 @@ mod live_employee_approvals {
                     "turnId": message.turn_id,
                     "afterMessage": 999,
                     "revision": 1,
-                    "data": {"kind": "message", "message": message, "payloads": []}
+                    "data": {"kind": "message", "message": message, "payloads": [
+                        {"field": "content", "revision": 1, "bytes": 1073741824}
+                    ]}
                 }],
                 "turns": session.turns,
             }))
@@ -9964,6 +10016,19 @@ mod live_employee_approvals {
                 Some(ResponseOutcome::Ok {
                     payload: ResponsePayload::TranscriptWindow { window },
                 })
+            }
+            Command::CheckSubmission {
+                last_turn_count,
+                interrupted,
+                ..
+            } => {
+                assert_eq!(*interrupted, orphaned);
+                assert_eq!(*last_turn_count, 500);
+                Some(checked_submission(
+                    window.session_header.as_ref().unwrap(),
+                    (!orphaned).then_some(runtime_id),
+                    false,
+                ))
             }
             Command::AttachSession => Some(ResponseOutcome::Ok {
                 payload: ResponsePayload::SessionRuntime {
@@ -12515,17 +12580,12 @@ mod live_employee_approvals {
         let daemon = FakeDaemon::start(
             dir,
             project.clone(),
-            vec![canonical],
+            vec![canonical.clone()],
             boss_state(None, Vec::new()),
         );
-        *daemon.response_hook.lock() = Some(Arc::new(|_, command| {
-            matches!(command, Command::AttachSession).then(|| ResponseOutcome::Ok {
-                payload: ResponsePayload::SessionRuntime {
-                    runtime_id: None,
-                    supports_steer: false,
-                    supports_user_input_actions: false,
-                },
-            })
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            matches!(command, Command::CheckSubmission { .. })
+                .then(|| checked_submission(&canonical, None, true))
         }));
         let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
         let (view, vcx) = test_app(cx, supervisor.clone());
@@ -12574,6 +12634,14 @@ mod live_employee_approvals {
                 session.history_generation, 1,
                 "a fresh user action must refresh retired ownership before entering a checkpoint queue"
             );
+            assert!(waku.transcript_views.contains_key(&session_id));
+            assert!(
+                !daemon
+                    .commands
+                    .lock()
+                    .iter()
+                    .any(|record| matches!(record.command, Command::HydrateSession { .. }))
+            );
             assert_eq!(session.provider_cursor, expected_cursor);
             assert!(session.turns.iter().all(|turn| turn.id != removed_turn));
         });
@@ -12604,20 +12672,15 @@ mod live_employee_approvals {
             vec![session.clone()],
             boss_state(None, Vec::new()),
         );
+        let canonical = session.clone();
         *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
-            matches!(command, Command::AttachSession).then(|| {
+            matches!(command, Command::CheckSubmission { .. }).then(|| {
                 if fail {
                     ResponseOutcome::Error {
                         error: anyhow::anyhow!("owner lookup failed").into(),
                     }
                 } else {
-                    ResponseOutcome::Ok {
-                        payload: ResponsePayload::SessionRuntime {
-                            runtime_id: Some(runtime_id),
-                            supports_steer: false,
-                            supports_user_input_actions: false,
-                        },
-                    }
+                    checked_submission(&canonical, Some(runtime_id), false)
                 }
             })
         }));
@@ -12734,7 +12797,7 @@ mod live_employee_approvals {
                 daemon
                     .commands_for(id)
                     .iter()
-                    .filter(|command| matches!(command, Command::AttachSession))
+                    .filter(|command| matches!(command, Command::CheckSubmission { .. }))
                     .count(),
                 1
             );
@@ -13663,7 +13726,11 @@ mod live_employee_approvals {
     fn selected_model_survives_ordinary_task_owner_validation(cx: &mut gpui::TestAppContext) {
         let (_env, daemon, _supervisor, view, vcx, session_id, runtime_id) =
             model_selection_app(cx, true);
+        let canonical = daemon.sessions.lock()[0].clone();
         *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            if matches!(command, Command::CheckSubmission { .. }) {
+                return Some(checked_submission(&canonical, Some(runtime_id), false));
+            }
             matches!(command, Command::AttachSession).then(|| ResponseOutcome::Ok {
                 payload: ResponsePayload::SessionRuntime {
                     runtime_id: Some(runtime_id),
@@ -13800,7 +13867,11 @@ mod live_employee_approvals {
             true,
         );
         let runtime_id = Uuid::new_v4();
+        let canonical = daemon.sessions.lock()[0].clone();
         *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            if matches!(command, Command::CheckSubmission { .. }) {
+                return Some(checked_submission(&canonical, Some(runtime_id), false));
+            }
             matches!(command, Command::AttachSession).then(|| ResponseOutcome::Ok {
                 payload: ResponsePayload::SessionRuntime {
                     runtime_id: Some(runtime_id),

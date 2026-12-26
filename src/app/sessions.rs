@@ -100,9 +100,11 @@ pub(super) fn open_transcript_page(
     session_id: Uuid,
     anchored: Option<anyhow::Result<TranscriptWindow>>,
     latest: impl FnOnce() -> anyhow::Result<TranscriptWindow>,
-) -> std::io::Result<Option<OpenPage>> {
+) -> std::io::Result<OpenPage> {
     let usable = |page: &TranscriptWindow| {
-        !page.entries.is_empty()
+        page.session_id == session_id
+            && !page.invalid_cursor
+            && (!page.entries.is_empty() || page.entry_count == 0)
             && page
                 .session_header
                 .as_ref()
@@ -121,11 +123,6 @@ pub(super) fn open_transcript_page(
             latest().map_err(waku_client::persistence::hydration_error)?
         }
     };
-    // Empty or unindexed tasks still need the legacy detail lookup.
-    if page.entries.is_empty() && page.entry_count == 0 {
-        eprintln!("empty transcript index for {session_id}, falling back to HydrateSession");
-        return Ok(None);
-    }
     if !usable(&page) {
         return Err(std::io::Error::other("invalid transcript page"));
     }
@@ -142,7 +139,7 @@ pub(super) fn open_transcript_page(
     if interrupted.is_some() {
         eprintln!("settled interrupted turn for {session_id} from transcript page");
     }
-    Ok(Some((session, interrupted, view)))
+    Ok((session, interrupted, view))
 }
 
 pub(super) fn settle_idle_session_detail(session: &mut AgentSession) -> Option<usize> {
@@ -896,8 +893,7 @@ impl Waku {
     }
 
     fn refresh_codex_history(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
-        use waku_protocol::provider_session::{CodexHistoryRefresh, append_codex_history};
-        let windowed = self.transcript_views.contains_key(&session_id);
+        use waku_protocol::provider_session::CodexHistoryRefresh;
         let Some(baseline) = self
             .state
             .sessions
@@ -944,7 +940,7 @@ impl Waku {
                     daemon.client().request(
                         session_id,
                         Uuid::nil(),
-                        waku_client::Command::RefreshSessionHistory { windowed },
+                        waku_client::Command::RefreshSessionHistory { windowed: true },
                     )
                 })
                 .await;
@@ -958,29 +954,20 @@ impl Waku {
                     .provider_refreshes
                     .remove(&session_id);
                 match result {
-                    Ok(waku_client::ResponsePayload::Ack) if windowed => {
-                        waku.extend_window_after_provider_refresh(session_id, cx);
-                    }
-                    Ok(waku_client::ResponsePayload::ProviderSessionHistory {
-                        history, ..
-                    }) => {
-                        let applied = waku
+                    Ok(waku_client::ResponsePayload::Ack) => {
+                        if waku.transcript_views.contains_key(&session_id) {
+                            waku.extend_window_after_provider_refresh(session_id, cx);
+                        } else if waku
                             .state
                             .sessions
-                            .iter_mut()
+                            .iter()
                             .find(|s| s.id == session_id)
-                            .is_some_and(|session| {
-                                !windowed
-                                    && baseline.still_current(session)
-                                    && append_codex_history(session, &history)
-                            });
-                        if applied {
-                            waku.state.mark_session_dirty(session_id);
-                            if waku.transcript_session_id() == Some(session_id) {
-                                waku.reset_transcript_rows(waku.transcript_row_count());
-                            }
-                            waku.save();
-                            cx.notify();
+                            .is_some_and(|session| baseline.still_current(session))
+                        {
+                            // The suffix is already durable. Establish a page for
+                            // a task previously held entirely in memory.
+                            waku.stale_task_details.insert(session_id);
+                            waku.ensure_session_loaded(session_id, cx);
                         }
                     }
                     Err(error) => {
@@ -1288,24 +1275,24 @@ impl Waku {
             let client = daemon.client();
             // Only an entry anchor can identify a position in a cold page.
             let landing = self.saved_transcript_landing(session_id);
+            let recovering = self
+                .runtime_attach_misses
+                .get(&session_id)
+                .is_some_and(|misses| *misses >= super::runtime::MAX_RUNTIME_ATTACH_MISSES);
             let anchor = match landing {
-                Some(TranscriptLanding::EntryPosition { entry_id, .. }) => Some(entry_id),
+                Some(TranscriptLanding::EntryPosition { entry_id, .. }) if !recovering => {
+                    Some(entry_id)
+                }
                 _ => None,
             };
-            // Warmups and refreshes need the same bounded read as cold opens.
-            let windowed = client.transcript_windows_available()
-                // Recovery after repeated attach misses needs the complete
-                // baseline before it can resume an orphaned turn.
-                && self.runtime_attach_misses.get(&session_id).is_none_or(|misses| {
-                    *misses < super::runtime::MAX_RUNTIME_ATTACH_MISSES
-                })
-                && self.state.sessions.iter().any(|session| {
-                    session.id == session_id
-                        && (!session.boss_managed || self.boss_chat_key_for(session).is_some())
-                        && !session.incognito
-                        && session.side_chat_of.is_none()
-                        && !session.uses_antigravity_terminal()
-                });
+            // Private, employee and terminal sessions have separate ownership
+            // and submission paths. Ordinary tasks always use the index.
+            let windowed = self.state.sessions.iter().any(|session| {
+                session.id == session_id
+                    && (!session.boss_managed || self.boss_chat_key_for(session).is_some())
+                    && !session.incognito
+                    && !session.uses_antigravity_terminal()
+            });
             let preload = (windowed && anchor.is_none())
                 .then(|| self.transcript_preloads.take(session_id))
                 .flatten();
@@ -1324,15 +1311,14 @@ impl Waku {
                                     &client, session_id, entry_id,
                                 )
                             });
-                            if let Some((session, interrupted, view)) =
+                            let (session, interrupted, view) =
                                 open_transcript_page(session_id, anchored, || {
                                     super::transcript_preload::read_latest_window(
                                         &client, session_id, cached,
                                     )
-                                })?
-                            {
-                                return Ok((session, interrupted, Some(view)));
-                            }
+                                })?;
+                            let keep_view = view.entry_count != 0 || session.has_started();
+                            return Ok((session, interrupted, keep_view.then_some(view)));
                         }
                         let mut session =
                             store.load_session_detail(session_id)?.ok_or_else(|| {

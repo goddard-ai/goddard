@@ -29,7 +29,7 @@ use crate::usage::PlanUsage;
 use crate::usage_history::{UsageHistory, UsageWindow};
 use crate::workspace::{WorkspaceOperation, WorkspaceResult};
 
-pub const PROTOCOL_VERSION: u32 = 22;
+pub const PROTOCOL_VERSION: u32 = 23;
 pub const MAX_WIRE_MESSAGE_BYTES: usize = 48 * 1024 * 1024;
 pub const DAEMON_TOKEN_ENV: &str = "GODDARD_DAEMON_TOKEN";
 pub const DAEMON_ADDRESS_ENV: &str = "GODDARD_DAEMON_ADDRESS";
@@ -231,6 +231,17 @@ pub enum Command {
     /// second app. It observes the session actor without starting, replacing,
     /// or otherwise mutating the provider process.
     AttachSession,
+    /// Validate a composer send under the session lifecycle gate. The request
+    /// runtime is the expected owner (nil for a cold start). A missing tail
+    /// requests a fresh, bounded latest page.
+    CheckSubmission {
+        project_id: Uuid,
+        provider: ProviderKind,
+        history_generation: u64,
+        last_turn_id: Option<Uuid>,
+        last_turn_count: usize,
+        interrupted: bool,
+    },
     /// Select transcript detail for this connection. A nil session enables
     /// summary-only delivery by default; real sessions receive an ordered
     /// snapshot before their new delivery mode takes effect.
@@ -1813,6 +1824,13 @@ pub enum ResponsePayload {
     },
     ManagedGoalTurnClaimed {
         claimed: bool,
+    },
+    /// A matching owner and tail need only the saved header. Otherwise the
+    /// caller installs the canonical latest page before sending or attaching.
+    SubmissionState {
+        runtime_id: Option<Uuid>,
+        header: Box<AgentSession>,
+        refresh: Option<crate::transcript::TranscriptWindow>,
     },
     SessionRuntime {
         runtime_id: Option<Uuid>,

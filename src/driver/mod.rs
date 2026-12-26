@@ -115,18 +115,12 @@ fn connect_remote(
             let mut client = thread_initial_client;
             let mut remote_events = client.subscribe(session_id, runtime_id);
             let set_view = |client: &waku_client::DaemonClient| {
-                // Compact interests strip bulk activity fields the viewer
-                // range-reads back on expansion; older daemons ignore the
-                // field and keep their legacy shape.
+                // Bulk activity fields are range-read on expansion.
                 client.set_task_view_payloads(
                     session_id,
                     runtime_id,
                     forwarding_detail_visible.load(Ordering::Acquire),
-                    if client.transcript_windows_available() {
-                        waku_protocol::transcript::TaskViewPayloadInterest::Compact
-                    } else {
-                        waku_protocol::transcript::TaskViewPayloadInterest::All
-                    },
+                    waku_protocol::transcript::TaskViewPayloadInterest::Compact,
                 )
             };
             if let Err(error) = set_view(&client) {

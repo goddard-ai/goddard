@@ -129,7 +129,7 @@ impl WakuBackend {
     }
 
     // Called under the lifecycle lock with no runtime owner. A lost provider
-    // can leave a running turn in an idle task. Otherwise the next prompt
+    // can leave a started turn running in storage. Otherwise the next prompt
     // looks like an echo and never gets its own transcript row.
     fn retire_disconnected_turn(&self, session_id: Uuid) -> anyhow::Result<()> {
         use waku_protocol::transcript::TranscriptWindowTarget;
@@ -155,7 +155,7 @@ impl WakuBackend {
         }
         let mut state = self.task_state.lock();
         if let Some(session) = state.sessions.iter_mut().find(|s| s.id == session_id)
-            && session.status == SessionStatus::Idle
+            && (session.status == SessionStatus::Idle || session.is_busy())
         {
             self.task_store.hydrate(session)?;
             if session.active_turn_id() == Some(turn.id) {

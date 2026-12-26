@@ -1236,12 +1236,7 @@ struct PreparedDriver {
     events: Receiver<driver::DriverEventBatch>,
     /// The daemon's accepted baseline for a first-start metadata edit.
     registered_session: Option<Box<AgentSession>>,
-    /// Stored session detail fetched while attaching to a skeleton's runtime:
-    /// driver events are transcript writes, so the detail has to land before
-    /// they do or what they build is never persistable.
-    hydrated_session: Option<AgentSession>,
-    /// The bounded alternative to `hydrated_session` — a latest-turn window
-    /// materialized into the skeleton instead of the full detail.
+    /// Install the latest page before consuming replayed provider events.
     transcript_window: Option<waku_protocol::transcript::TranscriptWindow>,
 }
 

@@ -136,6 +136,7 @@ pub(super) fn handle_driver_command(
         Command::PromptWithConfiguration { .. }
         | Command::SetTaskView { .. }
         | Command::AttachSession
+        | Command::CheckSubmission { .. }
         | Command::ClaimManagedGoalTurn { .. }
         | Command::Start { .. }
         | Command::GetSettings

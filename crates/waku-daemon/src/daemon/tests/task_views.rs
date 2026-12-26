@@ -902,3 +902,71 @@ fn workspace_recovery_reuses_runtime_and_restores_only_after_explicit_choice() {
     drop(backend);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn submission_check_returns_only_the_header_or_a_bounded_replacement_page() {
+    let root = std::env::temp_dir().join(format!("submission-check-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let (project_id, provider, last_turn_id) = {
+        let mut state = backend.task_state.lock();
+        let session = state.session_mut(session_id).unwrap();
+        backend.task_store.hydrate(session).unwrap();
+        // A historical prompt must never ride along with the current send.
+        session.messages[0].content = "historical".repeat(100_000);
+        let turn = session.begin_turn("latest");
+        session.mark_active_turn_provider_started();
+        session.status = SessionStatus::Idle;
+        let result = (session.project_id, session.provider, turn);
+        backend.task_store.save(&mut state).unwrap();
+        result
+    };
+    let check = |project_id, runtime_id, last_turn_id| {
+        backend.handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id,
+                runtime_id,
+                command: Command::CheckSubmission {
+                    project_id,
+                    provider,
+                    history_generation: 0,
+                    last_turn_id,
+                    last_turn_count: 2,
+                    interrupted: true,
+                },
+            },
+            EventSink::detached(),
+            None,
+        )
+    };
+    assert!(check(Uuid::new_v4(), Uuid::nil(), Some(last_turn_id)).is_err());
+    for (owner, tail, fresh) in [
+        (Uuid::nil(), Some(last_turn_id), true),
+        (Uuid::nil(), None, false),
+        (Uuid::new_v4(), Some(last_turn_id), false),
+    ] {
+        let reply = check(project_id, owner, tail).unwrap();
+        assert!(serde_json::to_vec(&reply).unwrap().len() < 16 * 1024);
+        let ResponsePayload::SubmissionState {
+            runtime_id,
+            header,
+            refresh,
+        } = reply
+        else {
+            panic!("unexpected submission response");
+        };
+        assert!(runtime_id.is_none());
+        assert!(
+            header.messages.is_empty()
+                && header.turns.is_empty()
+                && header.transcript_blocks.is_empty()
+        );
+        assert_eq!(refresh.is_none(), fresh);
+        if let Some(page) = refresh {
+            assert!(page.has_more_before && !page.has_more_after);
+            assert_eq!(page.entries.len(), 1);
+            assert!(page.navigation.is_none());
+            assert_eq!(page.turns[0].id, last_turn_id);
+        }
+    }
+}

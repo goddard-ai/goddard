@@ -4357,6 +4357,7 @@ fn command_targets_runtime(command: &Command) -> bool {
     matches!(
         command,
         Command::AttachSession
+            | Command::CheckSubmission { .. }
             | Command::Start { .. }
             | Command::PromptWithConfiguration { .. }
             | Command::Prompt { .. }
@@ -4547,7 +4548,11 @@ fn run_runtime_mailbox(
                     matches!(&handled.outcome, ResponseOutcome::Ok { .. }).then_some(runtime_id);
             } else if let ResponseOutcome::Ok {
                 payload:
-                    ResponsePayload::SessionRuntime {
+                    ResponsePayload::SubmissionState {
+                        runtime_id: Some(attached_runtime_id),
+                        ..
+                    }
+                    | ResponsePayload::SessionRuntime {
                         runtime_id: Some(attached_runtime_id),
                         ..
                     },
@@ -4571,6 +4576,7 @@ fn run_runtime_mailbox(
                     &handled.outcome,
                     ResponseOutcome::Ok {
                         payload: ResponsePayload::SessionRuntime { .. }
+                            | ResponsePayload::SubmissionState { .. }
                     }
                 )
                 && matches!(&handled.outcome, ResponseOutcome::Ok { .. })
@@ -4821,6 +4827,7 @@ fn command_kind(command: &Command) -> &'static str {
         Command::EmployeeComposerPrompt { .. } => "employeeComposerPrompt",
         Command::SetTaskView { .. } => "setTaskView",
         Command::AttachSession => "attachSession",
+        Command::CheckSubmission { .. } => "checkSubmission",
         Command::Start { .. } => "start",
         Command::PromptWithConfiguration { .. } => "promptWithConfiguration",
         Command::Prompt { .. } => "prompt",

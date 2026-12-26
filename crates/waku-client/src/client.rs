@@ -396,9 +396,8 @@ impl DaemonClient {
     }
 
     /// One bounded slice of the flattened transcript — the task-open,
-    /// history-page, and search-reveal read. Callers gate on
-    /// [`Self::transcript_windows_available`] and fall back to
-    /// `HydrateSession` when the daemon predates windows.
+    /// history-page, and search-reveal read. Retry stale pages with a fresh
+    /// cursor instead of requesting the whole session.
     pub fn read_transcript_window(
         &self,
         request: waku_protocol::transcript::TranscriptWindowRequest,

@@ -373,7 +373,7 @@ struct TranscriptHead {
 pub(crate) fn has_head(connection: &Connection, session_id: &str) -> io::Result<bool> {
     connection
         .query_row(
-            "SELECT 1 FROM transcript_heads WHERE session_id = ?1",
+            "SELECT 1 FROM transcript_heads WHERE session_id = ?1 AND session_header IS NOT NULL",
             params![session_id],
             |_| Ok(()),
         )
@@ -1099,6 +1099,16 @@ pub(crate) fn read_transcript_window(
     let Some(head) = read_head(connection, &sid)? else {
         return Ok(None);
     };
+    // A pre-header index cannot supply saved settings. Route it through
+    // the same one-time daemon-side conversion as a missing head.
+    if head.session_header.is_none()
+        && matches!(
+            target,
+            TranscriptWindowTarget::Latest | TranscriptWindowTarget::Around { .. }
+        )
+    {
+        return Ok(None);
+    }
     let mut queued_messages: Vec<waku_protocol::model::QueuedMessage> =
         serde_json::from_str(&head.queued_messages).unwrap_or_default();
     if !queued_messages.is_empty() {
@@ -2832,6 +2842,25 @@ mod tests {
         state.sessions[0].begin_turn("legacy");
         state.sessions[0].finish_active_turn(TurnStatus::Completed);
         store.save(&mut state).unwrap();
+
+        // An index created before session headers existed must be repaired
+        // locally, even when all transcript entries are already indexed.
+        store
+            .open()
+            .unwrap()
+            .execute(
+                "UPDATE transcript_heads SET session_header = NULL WHERE session_id = ?1",
+                params![session_id.to_string()],
+            )
+            .unwrap();
+        let latest = || {
+            store
+                .read_transcript_window(session_id, &TranscriptWindowTarget::Latest, 1, 4096, None)
+                .unwrap()
+        };
+        assert!(latest().is_none());
+        assert!(store.convert_transcript(session_id).unwrap());
+        assert_eq!(latest().unwrap().session_header.unwrap().id, session_id);
 
         // Simulate a pre-index save: drop the normalized rows by hand.
         let connection = store.open().unwrap();
