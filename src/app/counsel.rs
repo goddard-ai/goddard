@@ -1,7 +1,7 @@
 use super::boss::BossReply;
 use super::*;
 use crate::ui::ActivationExt;
-use crate::ui::style::{Card, DesktopStyle, NavigationRow};
+use crate::ui::style::{NavigationRow, SidebarRowStyle};
 use gpui::{ElementId, Role};
 use waku_client::DaemonKey;
 use waku_protocol::boss::BossOperation;
@@ -151,18 +151,12 @@ impl Waku {
             .w_full()
             .pl(px(6.))
             .pr(px(sidebar::BOSS_SIDEBAR_ROW_INSET))
-            .when(selected, |row| {
-                row.pl(px(6.) - hairline())
-                    .pr(px(sidebar::BOSS_SIDEBAR_ROW_INSET) - hairline())
-            })
             .flex()
             .items_center()
             .gap(px(NavigationRow::AVATAR_GAP))
             .rounded(px(6.0))
             .cursor_pointer()
-            .when(selected, |row| row.raised_card(&theme, Card::Selected))
-            .hover(|style| style.bg(theme.overlay))
-            .focus_visible(|style| style.bg(theme.focus_highlight()))
+            .sidebar_selection(&theme, selected, false)
             .aria_label(name.clone())
             .on_activation(cx, move |this, _, cx| this.chat_with_counsel(key, cx))
             .child(face)

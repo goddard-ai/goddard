@@ -1,6 +1,9 @@
 //! Shared desktop roles. Geometry is authored at the default UI font size.
 use crate::theme::{Theme, hairline, sp};
-use gpui::{BoxShadow, FontWeight, Styled, black, point, px};
+use gpui::{
+    Bounds, BoxShadow, Div, FontWeight, PathBuilder, Pixels, Stateful, black, canvas, point,
+    prelude::*, px,
+};
 use waku_client::persistence::{DEFAULT_UI_FONT_SIZE, sanitized_ui_font_size};
 
 #[derive(Clone, Copy)]
@@ -76,6 +79,106 @@ pub enum Card {
     Composer,
 }
 
+/// Paint the measured 12 pt, 72% smooth Sketch corner. Rotate the three
+/// cubic segments of the top-right corner, retaining straight sides as the
+/// sidebar resizes. Short action rows cap the corner before the arcs meet.
+fn selection_outline(bounds: Bounds<Pixels>, inset: Pixels) -> PathBuilder {
+    let bounds = bounds.inset(inset);
+    let extent = (px(20.64) - inset)
+        .min(bounds.size.width / 2.)
+        .min(bounds.size.height / 2.);
+    let mut path = PathBuilder::fill();
+    for (turn, origin) in [
+        bounds.top_right(),
+        bounds.bottom_right(),
+        bounds.bottom_left(),
+        bounds.origin,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = |x: f32, y: f32| {
+            let x = extent * (x / 20.64);
+            let y = extent * (y / 20.64);
+            origin
+                + match turn {
+                    0 => point(-x, y),
+                    1 => point(-y, -x),
+                    2 => point(x, -y),
+                    _ => point(y, x),
+                }
+        };
+        if turn == 0 {
+            path.move_to(p(20.64, 0.));
+        } else {
+            path.line_to(p(20.64, 0.));
+        }
+        path.cubic_bezier_to(p(5.570078, 1.868065), p(12.555785, 0.), p(8.513678, 0.));
+        path.cubic_bezier_to(
+            p(1.868065, 5.570078),
+            p(4.078644, 2.814558),
+            p(2.814558, 4.078644),
+        );
+        path.cubic_bezier_to(p(0., 20.64), p(0., 8.513678), p(0., 12.555785));
+    }
+    path.close();
+    path
+}
+
+fn card_shadow() -> BoxShadow {
+    BoxShadow {
+        color: black().opacity(8. / 255.).into(),
+        offset: point(px(0.), px(1.)),
+        blur_radius: px(2.),
+        spread_radius: px(0.),
+        inset: false,
+    }
+}
+
+pub trait SidebarRowStyle {
+    /// Apply before adding content so the selection paints behind the labels.
+    #[track_caller]
+    fn sidebar_selection(self, theme: &Theme, selected: bool, multi_selected: bool) -> Self;
+}
+
+impl SidebarRowStyle for Stateful<Div> {
+    #[track_caller]
+    fn sidebar_selection(self, theme: &Theme, selected: bool, multi_selected: bool) -> Self {
+        if selected && !multi_selected {
+            // Keep the selected fill on hover. A focus ring outside the fill
+            // preserves both the selection and the row's layout.
+            self.raised_card(theme, Card::Selected)
+                .focus_visible(|style| {
+                    style.shadow(vec![BoxShadow {
+                        color: theme.accent_text.into(),
+                        offset: point(px(0.), px(0.)),
+                        blur_radius: px(0.),
+                        spread_radius: px(1.5),
+                        inset: false,
+                    }])
+                })
+        } else {
+            let wash = |opacity| {
+                if multi_selected {
+                    theme.accent.opacity(opacity)
+                } else {
+                    theme.sidebar_item_background
+                }
+            };
+            self.when(multi_selected, |row| row.bg(wash(0.14)))
+                .hover(|style| style.bg(wash(0.2)))
+                .active(|style| {
+                    style.bg(if multi_selected {
+                        wash(0.26)
+                    } else {
+                        theme.overlay_strong
+                    })
+                })
+                .focus_visible(|style| style.bg(theme.focus_highlight()))
+        }
+    }
+}
+
 pub trait DesktopStyle: Styled + Sized {
     fn ui_text(self, role: TextRole) -> Self {
         let (size, line, weight) = role.metrics();
@@ -84,23 +187,41 @@ pub trait DesktopStyle: Styled + Sized {
             .font_weight(weight)
     }
 
-    fn raised_card(self, theme: &Theme, card: Card) -> Self {
+    #[track_caller]
+    fn raised_card(self, theme: &Theme, card: Card) -> Self
+    where
+        Self: ParentElement,
+    {
         let (radius, fill) = match card {
             Card::Selected => (12., theme.navigation_selection),
             Card::File => (8., theme.surface),
             Card::Composer => (17., theme.composer),
         };
-        self.rounded(px(radius))
-            .bg(fill)
-            .border(hairline())
-            .border_color(theme.card_edge)
-            .shadow(vec![BoxShadow {
-                color: black().opacity(8. / 255.).into(),
-                offset: point(px(0.), px(1.)),
-                blur_radius: px(2.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
+        let surface = self.rounded(px(radius)).shadow(vec![card_shadow()]);
+        let edge = theme.card_edge;
+        if matches!(card, Card::Selected) {
+            // An absolute underlay keeps the inside edge out of flex sizing,
+            // including when the user enables thick borders.
+            surface.relative().child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        if bounds.size.width <= px(2.) || bounds.size.height <= px(2.) {
+                            return;
+                        }
+                        for (inset, color) in [(px(0.), edge), (hairline(), fill)] {
+                            if let Ok(path) = selection_outline(bounds, inset).build() {
+                                window.paint_path(path, color);
+                            }
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+        } else {
+            surface.bg(fill).border(hairline()).border_color(edge)
+        }
     }
 }
 
@@ -109,6 +230,19 @@ impl<T: Styled> DesktopStyle for T {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn navigation_selection_supports_action_identity_and_standard_rows() {
+        for height in [30., 42., 48.] {
+            for width in [180., 232., 400.] {
+                let bounds =
+                    Bounds::new(point(px(10.), px(268.)), gpui::size(px(width), px(height)));
+                for inset in [0., 0.5, 1.] {
+                    assert!(selection_outline(bounds, px(inset)).build().is_ok());
+                }
+            }
+        }
+    }
 
     #[test]
     fn navigation_steps_include_the_gap_once_and_follow_text_scale() {

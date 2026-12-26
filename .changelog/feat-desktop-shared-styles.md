@@ -1,1 +1,1 @@
-- See more tasks in the sidebar with tighter rows and clearer labels. Chats, Settings, menus and search results now share more consistent text and spacing.
+- Spot the selected sidebar row by its lighter background, smooth corners, fine border and shadow. Chats, Settings, menus and search results also share more consistent text and spacing.

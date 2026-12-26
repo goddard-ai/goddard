@@ -4,7 +4,7 @@ use gpui::{AvailableSpace, ContentMask, DispatchPhase, KeyBinding, ScrollEvent, 
 use super::*;
 use crate::ui::ActivationExt;
 use crate::ui::shortcut::ShortcutHint;
-use crate::ui::style::{DesktopStyle, NavigationRow, TextRole};
+use crate::ui::style::{DesktopStyle, NavigationRow, SidebarRowStyle, TextRole};
 use waku_client::friends::TransferStatus;
 use waku_client::persistence::SidebarProjectOrderEntry;
 
@@ -2600,6 +2600,7 @@ impl Waku {
         id: &'static str,
         icon_path: &'static str,
         label: String,
+        selected: bool,
         shortcut_hint: ShortcutHint,
         window: &Window,
         cx: &mut Context<Self>,
@@ -2620,9 +2621,7 @@ impl Waku {
             .items_center()
             .gap(px(8.0))
             .cursor_default()
-            .focus_visible(|style| style.bg(theme.focus_highlight()))
-            .hover(|element| element.bg(theme.sidebar_item_background))
-            .active(|element| element.bg(theme.overlay_strong))
+            .sidebar_selection(&theme, selected, false)
             .child(
                 div()
                     .size(px(20.0))
@@ -2725,6 +2724,7 @@ impl Waku {
             "sidebar-new-session",
             "icons/compose.svg",
             tr!("menu.new_task"),
+            false,
             // ⌘N is registered to the project switcher, which propagates the
             // chord here when no draft can take it.
             ShortcutHint::action(&NewSession).shadowed_by(&SwitchProjectForward),
@@ -2748,6 +2748,7 @@ impl Waku {
                 "sidebar-search",
                 "icons/search.svg",
                 tr!("sidebar.search"),
+                false,
                 ShortcutHint::action(&ToggleCommandPalette),
                 window,
                 cx,
@@ -2772,18 +2773,17 @@ impl Waku {
     /// The "Projects" action row under Search — opens the page that replaces
     /// the old per-project GitHub entry.
     fn render_sidebar_projects(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let theme = Theme::current(cx);
         let open = self.projects_page.is_some();
         let row = self
             .render_sidebar_action_row(
                 "sidebar-projects",
                 "icons/projects.svg",
                 tr!("sidebar.projects"),
+                open,
                 ShortcutHint::action(&ToggleProjectsPage),
                 window,
                 cx,
             )
-            .when(open, |element| element.bg(theme.sidebar_item_background))
             .on_click(cx.listener(|this, _, window, cx| {
                 if this.projects_page.is_some() {
                     this.close_projects_page(cx);
@@ -2858,11 +2858,11 @@ impl Waku {
                 "sidebar-inbox",
                 "icons/inbox-sidebar.svg",
                 tr!("sidebar.inbox"),
+                open,
                 ShortcutHint::action(&ToggleInboxPage),
                 window,
                 cx,
             )
-            .when(open, |element| element.bg(theme.sidebar_item_background))
             .when(unread > 0, |element| {
                 element.child(
                     div()
@@ -7703,29 +7703,7 @@ impl Waku {
             .py(px(NavigationRow::STANDARD.inset))
             .rounded(px(9.0))
             .cursor_default()
-            // The multi-selection wears an accent wash so it never reads as
-            // the active row's neutral highlight; hover and press deepen it
-            // instead of dropping back to the single-selection tint.
-            .when(multi_selected, |element| {
-                element.bg(theme.accent.opacity(0.14))
-            })
-            .when(!multi_selected && selected, |element| {
-                element.bg(theme.sidebar_item_background)
-            })
-            .hover(|element| {
-                element.bg(if multi_selected {
-                    theme.accent.opacity(0.2)
-                } else {
-                    theme.sidebar_item_background
-                })
-            })
-            .active(|element| {
-                element.bg(if multi_selected {
-                    theme.accent.opacity(0.26)
-                } else {
-                    theme.sidebar_item_background
-                })
-            })
+            .sidebar_selection(&theme, selected, multi_selected)
             .child(self.render_session_row_body(
                 session_id,
                 grouped_by_project,
@@ -7738,7 +7716,6 @@ impl Waku {
                 element
                     .track_focus(&row_focus)
                     .tab_index(0)
-                    .focus_visible(|style| style.bg(theme.focus_highlight()))
                     // Dragging a row anywhere the composer is reachable
                     // stages a session-reference chip there; dropping it back
                     // on the session it already addresses is a no-op.
@@ -8097,7 +8074,7 @@ impl Waku {
                         .bottom(px(SIDEBAR_SESSION_ROW_GAP))
                         .left_0()
                         .right_0()
-                        .rounded(px(9.0))
+                        .rounded(px(if multi_selected { 9. } else { 12. }))
                         .bg(theme.accent.opacity(0.24));
                     element.child(if cx.reduce_motion() {
                         wash.into_any_element()
@@ -8115,7 +8092,9 @@ impl Waku {
                 // `theme.sidebar` stays clear while vibrancy draws the real
                 // surface, so the fade borrows the solid tint at reduced alpha
                 // rather than covering the blur with an opaque patch.
-                let fade = if theme.sidebar.a == 0.0 {
+                let fade = if selected && !multi_selected {
+                    theme.navigation_selection
+                } else if theme.sidebar.a == 0.0 {
                     theme.sidebar_drag_background.opacity(0.85)
                 } else {
                     theme.sidebar
