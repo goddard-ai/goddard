@@ -20,7 +20,7 @@ func TestCandidateSettingsPreservesPrivateAndUnknownFields(t *testing.T) {
 	}
 	request[ComposerDraftsSetting] = json.RawMessage(`true`)
 	update, _ := json.Marshal(request)
-	if _, err := SaveCandidateSettings(path, current, update); err != nil {
+	if _, err := SaveCandidateSettings(path, current, update, nil); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := os.ReadFile(path)
@@ -36,7 +36,7 @@ func TestCandidateSettingsPreservesPrivateAndUnknownFields(t *testing.T) {
 	}
 	request["keep_awake"] = json.RawMessage(`true`)
 	update, _ = json.Marshal(request)
-	if _, err := SaveCandidateSettings(path, saved, update); err == nil {
+	if _, err := SaveCandidateSettings(path, saved, update, nil); err == nil {
 		t.Fatal("unimplemented setting change succeeded")
 	}
 }

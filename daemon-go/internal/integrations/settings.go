@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -61,11 +62,7 @@ func ValidateStableRuntimeLaunch(snapshot []byte, provider string) error {
 // Codex launch. Providers and transports that still need delivery fail closed.
 func StableRuntimeMCPServers(snapshot []byte, provider string, codexStdio bool, proxyAddress, proxyToken string) (storage.CodexMCPLaunch, error) {
 	var selected storage.CodexMCPLaunch
-	var settings *struct {
-		Enabled      bool                         `json:"integrations_enabled"`
-		Integrations []storage.IntegrationSetting `json:"integrations"`
-		Servers      []storage.MCPServerSetting   `json:"mcp_servers"`
-	}
+	var settings *enabledMCPSettings
 	if json.Unmarshal(snapshot, &settings) != nil || settings == nil {
 		return storage.CodexMCPLaunch{}, errors.New("invalid integration settings")
 	}
@@ -117,4 +114,52 @@ func StableRuntimeMCPServers(snapshot []byte, provider string, codexStdio bool, 
 		selected.Stdio = append(selected.Stdio, storage.CodexStdioServer{ID: server.ID, Command: *server.Command, Args: server.Args, Env: server.Env})
 	}
 	return selected, nil
+}
+
+// ValidateStableMCPUpdate permits changing launch-time Codex configuration
+// while preserving the effective settings of providers with unported delivery.
+func ValidateStableMCPUpdate(current, proposed []byte, codexStdio bool, proxyAddress, proxyToken string) error {
+	oldOther, err := otherProviderMCPSettings(current)
+	if err != nil {
+		return err
+	}
+	newOther, err := otherProviderMCPSettings(proposed)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(oldOther, newOther) {
+		return errors.New("MCP settings change requires provider delivery that is unavailable")
+	}
+	_, err = StableRuntimeMCPServers(proposed, "codex", codexStdio, proxyAddress, proxyToken)
+	return err
+}
+
+type enabledMCPSettings struct {
+	Enabled      bool                         `json:"integrations_enabled"`
+	Integrations []storage.IntegrationSetting `json:"integrations"`
+	Servers      []storage.MCPServerSetting   `json:"mcp_servers"`
+}
+
+func otherProviderMCPSettings(snapshot []byte) (enabledMCPSettings, error) {
+	var settings enabledMCPSettings
+	if err := json.Unmarshal(snapshot, &settings); err != nil {
+		return enabledMCPSettings{}, err
+	}
+	var configured enabledMCPSettings
+	if !settings.Enabled {
+		return configured, nil
+	}
+	for _, server := range settings.Servers {
+		server.Providers = slices.DeleteFunc(server.Providers, func(id string) bool { return id == "codex" })
+		if len(server.Providers) != 0 {
+			configured.Servers = append(configured.Servers, server)
+		}
+	}
+	for _, integration := range settings.Integrations {
+		integration.Providers = slices.DeleteFunc(integration.Providers, func(id string) bool { return id == "codex" })
+		if len(integration.Providers) != 0 {
+			configured.Integrations = append(configured.Integrations, integration)
+		}
+	}
+	return configured, nil
 }

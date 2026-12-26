@@ -146,11 +146,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return json.Unmarshal(raw, &doc) == nil && doc.Enabled
 		},
 	}
+	var validateMCP storage.CandidateMCPSettingsValidator
 	settings := &backend.CandidateSettingsBackend{
 		Read: readSettings, Hub: hub, Fallback: drafts,
 		EvalLogPath: filepath.Join(home, ".goddard", "eval-decisions.jsonl"),
 		Write: func(current, proposed []byte) (json.RawMessage, error) {
-			return storage.SaveCandidateSettings(filepath.Join(home, ".goddard", "settings.json"), current, proposed)
+			return storage.SaveCandidateSettings(filepath.Join(home, ".goddard", "settings.json"), current, proposed, validateMCP)
 		},
 	}
 	shell, err := backend.NewDefaultProviderShellOwner()
@@ -244,6 +245,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			}()
 		}
 
+		codexStdio := strings.Contains(capabilities.AdapterVersions["codex"], "+stdio-mcp.1")
+		validateMCP = func(current, proposed []byte) error {
+			return integrations.ValidateStableMCPUpdate(current, proposed, codexStdio, integrationAddress, integrationToken)
+		}
+
 		manager := storage.NewStableRuntimeManager(state.Live, &runtimeipc.ControllerRegistry{})
 		if _, err := manager.ClaimDaemonRouteEpoch(runtimeCtx, host.Root, host.Controller, hello); err != nil {
 			return fmt.Errorf("runtime route claim: %w", err)
@@ -252,7 +258,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			Manager: manager, Root: host.Root, Credential: host.Controller, Hello: hello,
 			Context: runtimeCtx, IngressBackend: runtime, PersistentCodex: persistentCodex,
 			LaunchMCP: func(provider string) (storage.CodexMCPLaunch, error) {
-				return providerLaunchMCP(home, state.Owner.Root(), provider, strings.Contains(capabilities.AdapterVersions["codex"], "+stdio-mcp.1"), integrationAddress, integrationToken)
+				return providerLaunchMCP(home, state.Owner.Root(), provider, codexStdio, integrationAddress, integrationToken)
 			},
 			OnIngressExit: func(_, _ string, err error) {
 				if err != nil && runtimeCtx.Err() == nil {

@@ -85,3 +85,17 @@ func TestTaskProxyGrantsAndRevocation(t *testing.T) {
 		t.Fatal("disabled grant retained")
 	}
 }
+
+func TestStableMCPUpdateRetainsOtherProviderAssignments(t *testing.T) {
+	current := []byte(`{"integrations_enabled":true,"mcp_servers":[{"id":"existing","transport":"stdio","command":"fixture","providers":["claude"]}]}`)
+	addCodex := []byte(`{"integrations_enabled":true,"mcp_servers":[{"id":"existing","transport":"stdio","command":"fixture","providers":["claude","codex"]}]}`)
+	if err := ValidateStableMCPUpdate(current, addCodex, true, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateStableMCPUpdate(current, addCodex, false, "", ""); err == nil {
+		t.Fatal("accepted a Codex update without compatible host support")
+	}
+	if err := ValidateStableMCPUpdate(current, []byte(`{"integrations_enabled":false}`), true, "", ""); err == nil {
+		t.Fatal("accepted an update that removes a different provider's delivery")
+	}
+}

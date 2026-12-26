@@ -117,14 +117,6 @@ for line in sys.stdin:
 	}
 	settings, _ := json.Marshal(map[string]any{
 		"provider_binary_overrides": map[string]string{"codex": provider},
-		"integrations_enabled":      true,
-		"mcp_servers": []map[string]any{{
-			"id": "remote", "transport": "http", "url": upstream.URL,
-			"headers": map[string]string{"Authorization": "Bearer fixture-upstream"}, "providers": []string{"codex"},
-		}, {
-			"id": "fixture", "transport": "stdio", "command": "/usr/bin/true",
-			"args": []string{"hello world"}, "env": map[string]string{"EXAMPLE": "fixture value"}, "providers": []string{"codex"},
-		}},
 	})
 	if err := os.WriteFile(filepath.Join(home, ".goddard", "settings.json"), settings, 0600); err != nil {
 		t.Fatal(err)
@@ -203,6 +195,22 @@ for line in sys.stdin:
 			}
 		}
 	}
+	var settingsReply struct {
+		Settings map[string]any
+	}
+	if err := json.Unmarshal(send(map[string]any{"type": "getSettings"}), &settingsReply); err != nil {
+		t.Fatal(err)
+	}
+	settingsReply.Settings["integrations_enabled"] = true
+	settingsReply.Settings["mcp_servers"] = []map[string]any{{
+		"id": "remote", "transport": "http", "url": upstream.URL,
+		"headers": map[string]string{"Authorization": "Bearer fixture-upstream"}, "providers": []string{"codex"},
+	}, {
+		"id": "fixture", "transport": "stdio", "command": "/usr/bin/true",
+		"args": []string{"hello world"}, "env": map[string]string{"EXAMPLE": "fixture value"}, "providers": []string{"codex"},
+	}}
+	send(map[string]any{"type": "updateSettings", "settings": settingsReply.Settings})
+
 	send(map[string]any{
 		"type": "saveTaskState", "liveSessionIds": []string{},
 		"projects": []map[string]any{{"id": project, "name": "Fixture", "path": repo}},

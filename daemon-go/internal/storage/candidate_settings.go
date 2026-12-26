@@ -8,10 +8,13 @@ import (
 
 const ComposerDraftsSetting = "composer_drafts_experiment_enabled"
 
+// CandidateMCPSettingsValidator checks the effects of MCP changes before saving.
+type CandidateMCPSettingsValidator func(current, proposed []byte) error
+
 // SaveCandidateSettings persists only preferences implemented by the
 // candidate. Reapply the supported change to the raw document so fields
 // omitted from the public view survive the write.
-func SaveCandidateSettings(path string, current, proposed []byte) (json.RawMessage, error) {
+func SaveCandidateSettings(path string, current, proposed []byte, validateMCP CandidateMCPSettingsValidator) (json.RawMessage, error) {
 	codec := PartialDaemonSettingsCodec{}
 	before, err := codec.PublicDocument(current)
 	if err != nil {
@@ -28,9 +31,23 @@ func SaveCandidateSettings(path string, current, proposed []byte) (json.RawMessa
 	if err := json.Unmarshal(after, &requested); err != nil {
 		return nil, err
 	}
-	setting := requested[ComposerDraftsSetting]
-	delete(existing, ComposerDraftsSetting)
-	delete(requested, ComposerDraftsSetting)
+	changes := map[string]json.RawMessage{ComposerDraftsSetting: requested[ComposerDraftsSetting]}
+	if validateMCP != nil {
+		for _, key := range []string{"mcp_servers", "integrations_enabled"} {
+			if !reflect.DeepEqual(existing[key], requested[key]) {
+				changes[key] = requested[key]
+			}
+		}
+		if len(changes) > 1 {
+			if err := validateMCP(before, after); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for key := range changes {
+		delete(existing, key)
+		delete(requested, key)
+	}
 	if !reflect.DeepEqual(existing, requested) {
 		return nil, errors.New("requested settings effects are unavailable")
 	}
@@ -39,7 +56,13 @@ func SaveCandidateSettings(path string, current, proposed []byte) (json.RawMessa
 	if err := json.Unmarshal(current, &document); err != nil {
 		return nil, err
 	}
-	document[ComposerDraftsSetting] = setting
+	for key, value := range changes {
+		if value == nil {
+			delete(document, key)
+		} else {
+			document[key] = value
+		}
+	}
 	updated, err := json.Marshal(document)
 	if err != nil {
 		return nil, err
