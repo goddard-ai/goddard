@@ -784,6 +784,30 @@ pub(crate) fn prune_transcript_index(transaction: &Connection, session_id: &str)
     Ok(())
 }
 
+pub(crate) fn update_indexed_turn(
+    transaction: &Connection,
+    session_id: &str,
+    turn: &AgentTurn,
+) -> io::Result<()> {
+    let data = serde_json::to_string(turn).map_err(to_io_error)?;
+    let updated = transaction
+        .execute(
+            "UPDATE transcript_turns SET data = ?3
+             WHERE session_id = ?1 AND turn_id = ?2 AND data <> ?3",
+            params![session_id, turn.id.to_string(), data],
+        )
+        .map_err(to_io_error)?;
+    if updated > 0 {
+        transaction
+            .execute(
+                "UPDATE transcript_heads SET revision = revision + 1 WHERE session_id = ?1",
+                params![session_id],
+            )
+            .map_err(to_io_error)?;
+    }
+    Ok(())
+}
+
 struct EntryRow {
     seq: i64,
     entry_id: Uuid,

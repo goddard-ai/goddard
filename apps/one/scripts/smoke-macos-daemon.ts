@@ -29,7 +29,7 @@ import { inspectMessageRewind } from '../src/rewind-preflight'
 import { checkSshRemote } from './smoke-macos-ssh'
 import { TerminalSession } from '../src/terminal-session'
 import { createTranscriptStore } from '../src/transcript-store'
-import { readCommitReview, readSelectedFileReview, reviewTarget } from '../src/workspace-review-data'
+import { readCommitReview, readSelectedFileReview, readWorkspaceReview, reviewTarget } from '../src/workspace-review-data'
 import { readTranscriptCommit, transcriptCommitCheckout } from '../src/transcript-commit-reference'
 
 if (process.platform !== 'darwin') throw new Error('The bundle smoke test requires macOS.')
@@ -544,8 +544,32 @@ async function checkRewind(client: WakuClient, task: AgentSession, cwd: string) 
     throw new Error('The daemon did not capture the rewind checkpoint.')
   const file = join(cwd, 'unstaged.txt')
   await writeFile(file, 'unwanted edit\n')
+  const checkpoint = await client.request({
+    type: 'workspace',
+    operation: {
+      type: 'captureTurn', cwd, session_id: task.id, turn_count: target.turnCount, untouched: false,
+      identity: { turn_id: target.turnId, history_generation: target.historyGeneration },
+    },
+  })
+  if (checkpoint.type !== 'workspace' || checkpoint.result.type !== 'checkpoint' ||
+      checkpoint.result.checkpoint.status !== 'ready')
+    throw new Error('The daemon did not capture completed turn changes.')
+  await writeFile(file, 'later edit\n')
+  const window = await client.request({
+    type: 'readTranscriptWindow',
+    request: { sessionId: task.id, target: { kind: 'latest' }, maxEntries: 8, maxBytes: 4096 },
+  })
+  const files = window.type === 'transcriptWindow' &&
+    window.window.turns.find((entry) => entry.id === turn.id)?.checkpoint?.files
+  if (!files || !files.some((entry) => entry.path === 'unstaged.txt' && entry.additions === 1 && entry.deletions === 1))
+    throw new Error('The bounded transcript did not carry the completed turn file details.')
+  const diff = await readWorkspaceReview(client, cwd, {
+    lastTurn: { session_id: task.id, turn_id: turn.id, turn_count: turn.turn_count },
+  })
+  if (!diff.patch.includes('-original\n+unwanted edit\n') || diff.patch.includes('later edit'))
+    throw new Error('Reviewing a completed turn did not return its captured diff.')
   const reviewed = await inspectMessageRewind(client, target)
-  if (await readFile(file, 'utf8') !== 'unwanted edit\n')
+  if (await readFile(file, 'utf8') !== 'later edit\n')
     throw new Error('Rewind inspection changed the workspace.')
   const commitRewind = (review: typeof reviewed) => client.request({
     type: 'rewindSessionToMessageChecked' as const,
@@ -564,7 +588,7 @@ async function checkRewind(client: WakuClient, task: AgentSession, cwd: string) 
   })
   if (renamed.type !== 'taskStateSaved') throw new Error('Could not advance the fixture task revision.')
   await rejects(commitRewind(reviewed), /history or workspace changed/)
-  if (await readFile(file, 'utf8') !== 'unwanted edit\n')
+  if (await readFile(file, 'utf8') !== 'later edit\n')
     throw new Error('The rejected rewind changed the workspace.')
   const result = await commitRewind(await inspectMessageRewind(client, target))
   if (

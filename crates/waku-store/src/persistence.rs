@@ -2526,6 +2526,7 @@ impl StateStore {
             return Ok(Some(existing));
         }
         turn.checkpoint = Some(checkpoint.clone());
+        crate::transcript_index::update_indexed_turn(&transaction, &key, turn)?;
         let data = session_data(&session, false)?;
         crate::checkpoint::remaining_capture_time()
             .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error.to_string()))?;
@@ -2543,6 +2544,7 @@ impl StateStore {
         crate::checkpoint::remaining_capture_time()
             .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error.to_string()))?;
         transaction.commit().map_err(to_io_error)?;
+        storage.transcript_indexes.remove(session_id);
         self.persisted_sessions.lock().insert(session_id);
         storage
             .terminal_checkpoints
@@ -6164,12 +6166,28 @@ mod tests {
         assert!(batch.sessions[0].turns[0].checkpoint.is_none());
 
         let checkpoint = test_checkpoint(1, "refs/waku/test-turn-1");
+        let window = store
+            .read_transcript_window(session_id, &TranscriptWindowTarget::Latest, 8, 4096, None)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             store
                 .save_turn_checkpoint(session_id, 1, &identity, &checkpoint)
                 .unwrap(),
             Some(checkpoint.clone())
         );
+        let refreshed = store
+            .read_transcript_window(
+                session_id,
+                &TranscriptWindowTarget::Latest,
+                8,
+                4096,
+                Some(window.revision),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(refreshed.revision > window.revision);
+        assert_eq!(refreshed.turns[0].checkpoint.as_ref(), Some(&checkpoint));
         store.write_batch(&batch).unwrap();
 
         let restored = load_hydrated(&store);
