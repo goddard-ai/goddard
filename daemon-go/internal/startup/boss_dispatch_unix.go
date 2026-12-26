@@ -352,6 +352,29 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	runtime.Fallback = &backend.BossViewBackend{
 		Enabled:  func(context.Context) bool { return true },
 		Activate: func(context.Context) error { wake(); return nil },
+		ConfigureProjectSubmission: func(ctx context.Context, caller, reference string, enabled *bool, branch *string) error {
+			var authorize func(context.Context, *sql.Conn) error
+			if caller != "" {
+				lease, err := gate.TryObserve()
+				if err != nil {
+					return err
+				}
+				defer lease.Close()
+				authorize = func(ctx context.Context, conn *sql.Conn) error {
+					return lease.EnsureProjectConfigurationAuthorityInTransaction(ctx, conn, caller)
+				}
+			}
+			projects, _ := runtime.Sessions.CatalogSnapshot()
+			project, err := backend.ResolveSubmissionProject(ctx, projects, reference)
+			if err != nil {
+				return err
+			}
+			if err := runtime.Sessions.UpdateProjectSubmissionSettings(ctx, project.ID, project.Path, enabled, branch, authorize); err != nil {
+				return err
+			}
+			runtime.Hub.BroadcastTaskStateChanged(nil)
+			return nil
+		},
 		ListProjects: func(ctx context.Context, caller string) ([]backend.CanonicalBossProject, error) {
 			if _, err := readCoordinatorState(ctx, caller); err != nil {
 				return nil, err

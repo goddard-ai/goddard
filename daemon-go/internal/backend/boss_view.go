@@ -13,14 +13,15 @@ import (
 // service active, including waking the queue and chains on first activation.
 // Snapshot returns the service's current detached document after activation.
 type BossViewBackend struct {
-	Enabled         func(context.Context) bool
-	Activate        func(context.Context) error
-	Snapshot        func(context.Context) (json.RawMessage, error)
-	Context         func(context.Context, string) (string, error)
-	WriteAutomation func(context.Context, string, string, string, json.RawMessage) (AutomationDocument, error)
-	ListAutomations func(context.Context, string) (AutomationDocument, error)
-	ListProjects    func(context.Context, string) ([]CanonicalBossProject, error)
-	Open            func(context.Context, string, *string, string) (any, any, error)
+	Enabled                    func(context.Context) bool
+	Activate                   func(context.Context) error
+	Snapshot                   func(context.Context) (json.RawMessage, error)
+	Context                    func(context.Context, string) (string, error)
+	WriteAutomation            func(context.Context, string, string, string, json.RawMessage) (AutomationDocument, error)
+	ListAutomations            func(context.Context, string) (AutomationDocument, error)
+	ConfigureProjectSubmission func(context.Context, string, string, *bool, *string) error
+	ListProjects               func(context.Context, string) ([]CanonicalBossProject, error)
+	Open                       func(context.Context, string, *string, string) (any, any, error)
 	// FenceCaller checks the scoped runtime against retired Boss generations.
 	FenceCaller func(context.Context, string) error
 	Fallback    transport.RequestBackend
@@ -151,6 +152,12 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{
 			"type": "boss", "result": map[string]any{"type": "context", "context": digest},
 		}})
+	}
+	if (kind == "setProjectSubmissions" || kind == "setProjectQaBranch") && b.ConfigureProjectSubmission != nil {
+		if b.Enabled == nil || !b.Enabled(ctx) {
+			return nil, errors.New("Boss is disabled by the experiment setting")
+		}
+		return b.projectSubmissionOperation(ctx, agent, kind, fields["operation"])
 	}
 	if kind == "projects" && b.ListProjects != nil {
 		if b.Enabled == nil || !b.Enabled(ctx) {

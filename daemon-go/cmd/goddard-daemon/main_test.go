@@ -292,6 +292,13 @@ func testCandidate(t *testing.T, host string) {
 				}
 			}
 		}
+		send("20000000-0000-4000-8000-000000000810", map[string]any{
+			"type": "boss", "operation": map[string]any{"type": "setProjectSubmissions", "project": project, "enabled": true},
+		})
+		send("20000000-0000-4000-8000-000000000811", map[string]any{
+			"type": "boss", "operation": map[string]any{"type": "setProjectQaBranch", "project": project, "branch": " review/dev "},
+		})
+
 		startCommand := map[string]any{
 			"type": "start", "options": map[string]any{
 				"provider": "codex", "binary": provider, "cwd": projectDir, "mode": "ask", "computerUseEnabled": false, "model": "fixture",
@@ -329,6 +336,26 @@ func testCandidate(t *testing.T, host string) {
 		waitOutput(task, "waiting")
 		shutdown()
 		ws, shutdown = connect()
+		var reloaded struct {
+			Projects []struct {
+				ID       string
+				Enabled  bool   `json:"submissions_enabled"`
+				QABranch string `json:"qa_branch"`
+			}
+		}
+		if err := json.Unmarshal(send("20000000-0000-4000-8000-000000000812", map[string]any{"type": "loadTaskState"}), &reloaded); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, row := range reloaded.Projects {
+			if row.ID == project {
+				found = row.Enabled && row.QABranch == "review/dev"
+			}
+		}
+		if !found {
+			t.Fatal("project submission settings did not survive restart")
+		}
+
 		checkStats(true)
 		runtime = "20000000-0000-4000-8000-000000000022"
 		send("20000000-0000-4000-8000-000000000023", startCommand)

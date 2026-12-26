@@ -159,3 +159,54 @@ func (l *PromptAuthorityLease) saveSnapshotInTransaction(ctx context.Context, co
 	}
 	return saveSnapshotUnderTransaction(ctx, conn, expected, next, nil, true)
 }
+
+// EnsureProjectConfigurationAuthorityInTransaction accepts a live Boss
+// principal or an employee with an explicit admission-scoped Boss grant.
+func (l *PromptAuthorityLease) EnsureProjectConfigurationAuthorityInTransaction(ctx context.Context, conn *sql.Conn, session string) error {
+	if err := l.EnsureCoordinatorInTransaction(ctx, conn, session); !errors.Is(err, ErrCoordinatorUnavailable) {
+		return err
+	}
+	raw, _, err := ReadSnapshotInTransaction(ctx, conn)
+	if err != nil {
+		return err
+	}
+	state, err := continuityObject(raw)
+	if err != nil {
+		return err
+	}
+	employees, err := continuityArray(state, "employees")
+	if err != nil {
+		return err
+	}
+	for _, item := range employees {
+		employee, err := continuityObject(item)
+		if err != nil {
+			return err
+		}
+		id, err := continuityUUID(employee, "sessionId")
+		if err != nil {
+			return err
+		}
+		if id != session {
+			continue
+		}
+		granted, err := bossBoolDefault(employee, "bossAuthority")
+		if err != nil {
+			return err
+		}
+		expired, err := bossEmployeeExpired(employee)
+		if err != nil {
+			return err
+		}
+		if granted && !expired {
+			var archived sql.NullInt64
+			if err := conn.QueryRowContext(ctx, "SELECT archived_at FROM sessions WHERE id=?", id).Scan(&archived); err == nil && !archived.Valid {
+				return nil
+			} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		break
+	}
+	return errors.New("only the boss or a human can configure project submissions")
+}
