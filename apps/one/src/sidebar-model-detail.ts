@@ -1,7 +1,7 @@
 import type { AgentSession, ProviderKind, ProviderModel, WakuClient } from '@waku/client'
 import type { providerMarks } from './provider-marks'
 
-const providers: Record<ProviderKind, { name: string; icon: keyof typeof providerMarks }> = {
+export const providers: Record<ProviderKind, { name: string; icon: keyof typeof providerMarks }> = {
   antigravity: { name: 'Antigravity', icon: 'antigravity' },
   amp: { name: 'Amp', icon: 'amp' },
   claude: { name: 'Claude', icon: 'claude' },

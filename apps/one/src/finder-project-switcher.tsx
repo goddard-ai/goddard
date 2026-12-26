@@ -25,6 +25,7 @@ export function FinderProjectSwitcher({
   onClose,
   onSelect,
   onBrowse,
+  browseLabel = 'Browse folders…',
 }: {
   projects: readonly FinderProject[]
   purpose?: 'files' | 'terminal' | 'task' | 'incognito'
@@ -34,6 +35,7 @@ export function FinderProjectSwitcher({
   onClose(): void
   onSelect(project: FinderProject): void
   onBrowse?(): void
+  browseLabel?: string
 }) {
   const label = title ?? (purpose === 'incognito' ? 'New incognito task in'
     : purpose === 'task' ? 'New task in'
@@ -140,7 +142,7 @@ export function FinderProjectSwitcher({
         </div>
         {onBrowse && (
           <button type="button" className={styles.row} onClick={onBrowse}>
-            Browse folders…
+            {browseLabel}
           </button>
         )}
       </section>

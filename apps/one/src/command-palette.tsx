@@ -66,6 +66,7 @@ export function CommandPalette({
   onToggleSidebar,
   onOpenProject,
   onRunProjectScript,
+  onResumeProvider,
   onReclaim,
   onNewTerminalIn,
   onRunCustomCommand,
@@ -107,6 +108,7 @@ export function CommandPalette({
   onToggleSidebar: () => void
   onOpenProject?: () => void
   onRunProjectScript?: () => void
+  onResumeProvider?: () => void
   onReclaim?: () => void
   onNewTerminalIn?: () => void
   onRunCustomCommand?: (command: CustomCommand) => void
@@ -519,6 +521,11 @@ export function CommandPalette({
           onClose()
           onRunProjectScript()
         }, 'package make just terminal')
+      if (onResumeProvider)
+        add('resume-provider-conversation', 'Resume…', undefined, 0, () => {
+          onClose()
+          onResumeProvider()
+        }, 'continue restore import external terminal cli provider session')
       if (onReclaim)
         add('reclaim-space', 'Reclaim space', undefined, 0, () => {
           onClose()
@@ -844,6 +851,7 @@ export function CommandPalette({
     onToggleSidebar,
     onOpenProject,
     onRunProjectScript,
+    onResumeProvider,
     onReclaim,
     onNewTerminalIn,
     onRunCustomCommand,

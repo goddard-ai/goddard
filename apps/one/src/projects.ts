@@ -7,17 +7,7 @@ export async function addProject(client: WakuClient, path: string, temporary = f
   if (current.type !== 'taskState') throw new Error('Could not load projects.')
   const existing = current.projects.find((project) => project.path === path)
   if (existing) return existing
-  const normalized = path.replace(/[\\/]+$/, '') || path
-  const name = normalized.split(/[\\/]/).filter(Boolean).at(-1) ?? 'Project'
-  const project: Project = {
-    id: crypto.randomUUID(),
-    name,
-    path,
-    created_at: Math.floor(Date.now() / 1000),
-    temporary,
-    starred: false,
-    submissions_enabled: false,
-  }
+  const project = newProject(path, temporary)
   const saved = await client.request({
     type: 'saveTaskState',
     projects: [project],
@@ -28,6 +18,20 @@ export async function addProject(client: WakuClient, path: string, temporary = f
   if (saved.type !== 'taskStateSaved')
     throw new Error('The daemon did not acknowledge the project.')
   return project
+}
+
+export function newProject(path: string, temporary = false): Project {
+  const normalized = path.replace(/[\\/]+$/, '') || path
+  const name = normalized.split(/[\\/]/).filter(Boolean).at(-1) ?? 'Project'
+  return {
+    id: crypto.randomUUID(),
+    name,
+    path,
+    created_at: Math.floor(Date.now() / 1000),
+    temporary,
+    starred: false,
+    submissions_enabled: false,
+  }
 }
 
 export async function discoverTaskDirectories(client: WakuClient, projectPaths: readonly string[]) {

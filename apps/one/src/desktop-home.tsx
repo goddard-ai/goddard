@@ -118,6 +118,7 @@ import type { GitFileTarget } from './git-file-content'
 import { NewTaskOptions } from './new-task-options'
 import { addProject, discoverTaskDirectories } from './projects'
 import { ProjectScriptPicker } from './project-script-picker'
+import { ProviderResumePicker } from './provider-resume-picker'
 import { projectScriptCommand, projectScriptLocations, type ProjectScript, type ScriptLocation } from './project-scripts'
 import { canMoveTaskToWorktree, copyCheckoutForWorktree, moveTaskToWorktree } from './move-task-worktree'
 import { hasUnseenReply } from './unseen-replies'
@@ -281,6 +282,7 @@ function DesktopWorkspace() {
   const [scriptPicker, setScriptPicker] = useState<{
     client: WakuClient; visit: number; focus: HTMLElement | null
   } | null>(null)
+  const [resumePicker, setResumePicker] = useState<{ client: WakuClient; visit: number } | null>(null)
   const [projectIncognitoDisclosure, setProjectIncognitoDisclosure] = useState<{
     client: WakuClient; visit: number; chooseProject: boolean
   } | null>(null)
@@ -4059,6 +4061,10 @@ function DesktopWorkspace() {
     })
   }
   useEffect(() => {
+    if (resumePicker && (resumePicker.client !== connectedClient ||
+        resumePicker.visit !== navigationVersion.current)) setResumePicker(null)
+  })
+  useEffect(() => {
     if (scriptPicker && (scriptPicker.client !== connectedClient ||
         scriptPicker.visit !== navigationVersion.current)) setScriptPicker(null)
   })
@@ -6871,6 +6877,9 @@ function DesktopWorkspace() {
           onOpenProject={connectedClient?.connected ? () => setProjectPickerOpen(true) : undefined}
           onRunProjectScript={daemonConfig.kind === 'unconfigured' && connectedClient?.connected
             ? openProjectScripts : undefined}
+          onResumeProvider={connectedClient?.connected ? () => setResumePicker({
+            client: connectedClient, visit: navigationVersion.current,
+          }) : undefined}
           onReclaim={reclaimOwners().some((source) => {
             const selected = source.selected()
             return source.tasks.some((task) => reclaimCandidate(task, selected, Math.floor(sidebarNow / 1000)))
@@ -6903,6 +6912,37 @@ function DesktopWorkspace() {
       )}
       {reclaimSources && (
         <ReclaimSpaceDialog sources={reclaimSources} close={() => setReclaimSources(null)} />
+      )}
+      {resumePicker && resumePicker.client === connectedClient && (
+        <ProviderResumePicker
+          client={resumePicker.client}
+          initial={selectedTask?.provider ??
+            readComposerPreferences(browserComposerPreferenceStorage(), desktopPreferencesOwner).lastProvider}
+          selected={selectedTask}
+          tasks={taskState?.sessions ?? []}
+          current={() => connectedClientRef.current === resumePicker.client &&
+            navigationVersion.current === resumePicker.visit}
+          close={() => setResumePicker(null)}
+          open={(task, project) => {
+            setResumePicker(null)
+            if (task.archived_at != null) {
+              void openPaletteTask(task.id)
+              return
+            }
+            setTaskState((current) => current && ({
+              ...current,
+              projects: project && !current.projects.some((row) => row.id === project.id)
+                ? [...current.projects, project] : current.projects,
+              sessions: current.sessions.some((row) => row.id === task.id)
+                ? current.sessions : [...current.sessions, task],
+            }))
+            navigationVersion.current++
+            setFocusedProjectId(null)
+            setSelectedTaskId(task.id)
+            setComposerFocus((current) => ({ taskId: task.id, sequence: (current?.sequence ?? 0) + 1 }))
+            refreshWorkspace.current?.()
+          }}
+        />
       )}
       {scriptPicker && scriptPicker.client === connectedClient && scriptPicker.visit === navigationVersion.current && (
         <ProjectScriptPicker
