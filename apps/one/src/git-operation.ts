@@ -1,3 +1,5 @@
+import type { WakuClient } from '@waku/client'
+
 // A panel can unmount while its daemon request still owns the recovery journal.
 const operations = new Map<string, Promise<void>>()
 
@@ -29,4 +31,16 @@ export function registerGitPanel(checkout: string, panel: Panel) {
 }
 export function gitPanelFor(checkout: string) {
   return panels.get(checkout)
+}
+
+export function watchGitCheckout(client: WakuClient, activeCheckout: () => boolean) {
+  let interrupted = false
+  const stop = client.subscribeConnectionState((state) => {
+    if (state !== 'connected') interrupted = true
+  })
+  return {
+    current: () => !interrupted && activeCheckout(),
+    interrupted: () => interrupted,
+    stop,
+  }
 }

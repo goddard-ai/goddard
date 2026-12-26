@@ -9,7 +9,7 @@ import type { AgentSession, WakuClient } from '@waku/client'
 import { AlertDialog, ContextMenu, TextArea } from 'one/ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import styles from './git-panel.style'
-import { registerGitPanel, beginGitOperation, pendingGitOperation } from './git-operation'
+import { registerGitPanel, beginGitOperation, pendingGitOperation, watchGitCheckout } from './git-operation'
 import { pushReviewedBranch, samePushTarget } from './git-push'
 import { matchesCommitScope } from './git-commit-scope'
 import { GitHistory } from './git-history'
@@ -152,17 +152,6 @@ function ReadyGitPanel({
     panelScope.current.cwd === cwd &&
     panelScope.current.daemon === daemon &&
     (checkoutCurrent?.() ?? true)
-  function watchCheckout() {
-    let interrupted = false
-    const stop = client.subscribeConnectionState((state) => {
-      if (state !== 'connected') interrupted = true
-    })
-    return {
-      current: () => !interrupted && activeCheckout(),
-      interrupted: () => interrupted,
-      stop,
-    }
-  }
   const incognito = useRef(Boolean(task.incognito))
   incognito.current = Boolean(task.incognito)
   useEffect(() => {
@@ -309,7 +298,7 @@ function ReadyGitPanel({
     setPending(true)
     setActionError(null)
     setNotice(null)
-    const visit = watchCheckout()
+    const visit = watchGitCheckout(client, activeCheckout)
     try {
       const result = await runGitSync(
         client,
@@ -378,7 +367,7 @@ function ReadyGitPanel({
     setPending(true)
     setActionError(null)
     setNotice(null)
-    const visit = watchCheckout()
+    const visit = watchGitCheckout(client, activeCheckout)
     try {
       await pushReviewedBranch(client, cwd, base, snapshot, visit.current)
       setNotice('Push completed.')
@@ -447,7 +436,7 @@ function ReadyGitPanel({
     setActionError(null)
     let receipt: string | undefined
     const patch = lastReview.current
-    const visit = watchCheckout()
+    const visit = watchGitCheckout(client, activeCheckout)
     const confirmCheckout = () => {
       if (visit.interrupted())
         throw new Error('The daemon connection changed. Review the changes before committing.')

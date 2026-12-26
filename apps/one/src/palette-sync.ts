@@ -1,7 +1,7 @@
 import type { BranchUpstreamSnapshot, Project, RepoBranch, WakuClient } from '@waku/client'
 import type { WorkspaceCatalogs } from './remote-host-settings'
 import { isProjectlessPath } from './projectless'
-import { beginGitOperation, gitPanelFor } from './git-operation'
+import { beginGitOperation, gitPanelFor, watchGitCheckout } from './git-operation'
 import { runGitSync } from './git-sync'
 
 export type SyncScope = { daemon: string; client: WakuClient; cwd: string; current: () => boolean }
@@ -132,6 +132,7 @@ export async function syncCheckout(
     throw new Error('Check the connection and any pending Git operation before syncing.')
   const finish = beginGitOperation(checkout)
   if (!finish) throw new Error('Another Git operation is still running')
+  const visit = watchGitCheckout(client, current)
   try {
     panel?.changing(true)
     const reply = await client.request({
@@ -144,7 +145,7 @@ export async function syncCheckout(
       !snapshot ||
       snapshot.branch !== branch ||
       snapshot.upstream?.name !== upstream ||
-      !current()
+      !visit.current()
     )
       throw new Error('The branch or upstream changed. Review the checkout before syncing.')
     return await runGitSync(
@@ -154,9 +155,10 @@ export async function syncCheckout(
       { kind: 'sync', reviewed: snapshot, strategy: merge ? 'merge' : 'rebase' },
       storage,
       key,
-      current,
+      visit.current,
     )
   } finally {
+    visit.stop()
     finish()
     panel?.changing(false)
   }

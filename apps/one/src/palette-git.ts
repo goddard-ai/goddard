@@ -2,7 +2,7 @@ import { landTask } from './landing-command'
 import { pushReviewedBranch } from './git-push'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { eligibleWorktree, baseChoices } from './git-base'
-import { beginGitOperation, pendingGitOperation, gitPanelFor } from './git-operation'
+import { beginGitOperation, pendingGitOperation, gitPanelFor, watchGitCheckout } from './git-operation'
 import { runGitSync, syncDetails, replaceSyncRecord } from './git-sync'
 
 export type PaletteGit = NonNullable<ReturnType<typeof paletteGit>>
@@ -92,6 +92,7 @@ export function paletteGit(
     if (pendingCommit !== null || !current() || !client?.connected || !cwd) return
     const finish = available() && beginGitOperation(checkout)
     if (!finish) return notify('Another Git operation needs attention.')
+    const visit = watchGitCheckout(client, current)
     const panel = gitPanelFor(checkout)
     panel?.changing(true)
     if (typeof action !== 'string') notify('Rebasing onto ' + action.destination + '…')
@@ -104,7 +105,7 @@ export function paletteGit(
           task,
           daemon,
           localStorage,
-          current,
+          visit.current,
           () => {
             if (current()) refresh(false)
           },
@@ -130,12 +131,12 @@ export function paletteGit(
               { kind: action, record: recovery },
               localStorage,
               key,
-              current,
+              visit.current,
             )
           }
         } else {
           if (recovery) return
-          result = await runPaletteGit(client, cwd, base, action, localStorage, key, current)
+          result = await runPaletteGit(client, cwd, base, action, localStorage, key, visit.current)
         }
         if (current()) {
           notify(
@@ -171,7 +172,7 @@ export function paletteGit(
         { kind: 'base', target: { branch, destination, original: base, taskId: task.id } },
         localStorage,
         key,
-        current,
+        visit.current,
       )
       if (current()) {
         if (result) notify(result)
@@ -184,6 +185,7 @@ export function paletteGit(
         refresh(action === 'land' || localStorage.getItem(key) !== null)
       }
     } finally {
+      visit.stop()
       finish()
       panel?.changing(false)
     }

@@ -33,8 +33,14 @@ function fixture() {
     conflict: false,
     inspect: () => {},
   }
+  let listener: ((state: 'connected' | 'disconnected') => void) | undefined
   const client = {
     connected: true,
+    subscribeConnectionState(receive: NonNullable<typeof listener>) {
+      listener = receive
+      receive('connected')
+      return () => { listener = undefined }
+    },
     async request({ operation }: any) {
       calls.push(operation)
       const result = (result: unknown) => ({ type: 'workspace', result })
@@ -63,8 +69,22 @@ function fixture() {
     },
   } as unknown as WakuClient
   const scope = { client, daemon: 'test', cwd: '/linked/sub', current: () => state.active }
-  return { scope, state, storage, calls, records }
+  return {
+    scope, state, storage, calls, records,
+    reconnect() {
+      listener?.('disconnected')
+      listener?.('connected')
+    },
+  }
 }
+
+test('a reconnect during checkout verification does not dispatch the palette pull', async () => {
+  const { scope, state, storage, calls, records, reconnect } = fixture()
+  state.inspect = reconnect
+  await expect(syncCheckout(scope, target, false, storage)).rejects.toThrow('checkout')
+  expect(calls.map((call) => call.type)).not.toContain('pullUpstream')
+  expect(records.size).toBe(0)
+})
 test('tracked worktrees only, with the enclosing checkout first and no prefix collisions', async () => {
   const list = [
     { ...branch, name: 'other', checkedOutIn: '/link' },
