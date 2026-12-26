@@ -27,12 +27,15 @@ export function useWorkspaceMenu(client: WakuClient, root: string, local: boolea
       setOpenApps({ apps: [] })
     }
   }, [local])
-  useLayoutEffect(
-    () => () => {
+  useLayoutEffect(() => {
+    const unsubscribe = client.subscribeConnectionState((state) => {
+      if (state !== 'connected') actionGeneration.current++
+    })
+    return () => {
+      unsubscribe()
       actionGeneration.current++
-    },
-    [client, root, local],
-  )
+    }
+  }, [client, root, local])
   useEffect(() => {
     if (!actionMessage) return
     const timer = setTimeout(() => setActionMessage(null), 2000)
@@ -42,6 +45,7 @@ export function useWorkspaceMenu(client: WakuClient, root: string, local: boolea
     const generation = ++actionGeneration.current
     setActionMessage(null)
     try {
+      if (contents && !client.connected) throw new Error('The daemon is disconnected.')
       const text = contents
         ? await readWorkspaceFileForCopy(client, root, entry.relativePath)
         : entry.absolutePath
