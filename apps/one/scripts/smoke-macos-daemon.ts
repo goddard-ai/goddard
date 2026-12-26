@@ -19,6 +19,7 @@ import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalog
 import { createFollowUpStore } from '../src/follow-up-store'
 import { loadCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
+import { verifyReviewedPatch } from '../src/git-reviewed-patch'
 import { pushReviewedBranch } from '../src/git-push'
 import { runGitSync, syncDetails } from '../src/git-sync'
 import { createManagedDaemon } from '../src/managed-daemon'
@@ -387,6 +388,18 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     throw new Error('Rejecting commit all advanced HEAD or left a pending receipt.')
 
   const all = await loadCommitReview(context)
+  const workingPatch = { data: await readWorkspaceReview(client, worktree, 'unstaged') }
+  const workingPath = join(worktree, 'unstaged.txt')
+  await writeFile(workingPath, 'commit all working edit\n')
+  const edited = await loadCommitReview(context)
+  if (JSON.stringify(edited.reviewed.unstaged) !== JSON.stringify(all.reviewed.unstaged))
+    throw new Error('The edited fixture unexpectedly changed the Git status projection.')
+  await rejects(
+    verifyReviewedPatch(client, worktree, workingPatch, true, true),
+    /Files changed since review/,
+  )
+  await writeFile(workingPath, 'commit all working copy\n')
+  await verifyReviewedPatch(client, worktree, workingPatch, true, true)
   await runCommitAction(context, all.reviewed, 'commit', 'Commit all fixture changes', true, storage)
   if (
     git(worktree, 'show', 'HEAD:staged.txt') !== 'commit all index\n' ||
