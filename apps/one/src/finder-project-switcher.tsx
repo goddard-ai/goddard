@@ -9,6 +9,7 @@ import styles from './finder-project-switcher.style'
 export type FinderProject = Pick<Project, 'id' | 'name' | 'path'> & {
   owner: DaemonOwner
   recent: number
+  taskTarget?: 'directory' | 'projectless'
 }
 
 export function FinderProjectSwitcher({

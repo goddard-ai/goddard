@@ -116,7 +116,7 @@ import gitPanelStyles from './git-panel.style'
 import { PastedTextPanel, type PastedTextTab } from './pasted-text-attachment'
 import type { GitFileTarget } from './git-file-content'
 import { NewTaskOptions } from './new-task-options'
-import { addProject } from './projects'
+import { addProject, discoverTaskDirectories } from './projects'
 import { hasUnseenReply } from './unseen-replies'
 import { applyTaskPin } from './task-pin'
 import { TaskRow, taskTitle } from './task-row'
@@ -271,6 +271,7 @@ function DesktopWorkspace() {
   const [remoteFileRequest, setRemoteFileRequest] = useState<RemoteFileRequest | null>(null)
   const [remoteDraftFinder, setRemoteDraftFinder] = useState<RemoteDraftFinder | null>(null)
   const [finderProjectPickerOpen, setFinderProjectPickerOpen] = useState<false | 'files' | 'terminal' | 'task'>(false)
+  const [taskDirectories, setTaskDirectories] = useState<string[]>([])
   const [finderProjectError, setFinderProjectError] = useState<string | null>(null)
   const [finderProjectConnecting, setFinderProjectConnecting] = useState(false)
   const finderProjectRequest = useRef(0)
@@ -562,7 +563,7 @@ function DesktopWorkspace() {
     })
   }
   const [projectlessPending, setProjectlessPending] = useState(false)
-  const [projectPickerOpen, setProjectPickerOpen] = useState(false)
+  const [projectPickerOpen, setProjectPickerOpen] = useState<boolean | 'task'>(false)
   const terminalActions = useRef(new Map<string, TerminalActions>())
   const [paletteTerminalId, setPaletteTerminalId] = useState<string | null>(null)
   const workspaceCatalogs = useRef<WorkspaceCatalogs | null>(null)
@@ -1564,6 +1565,38 @@ function DesktopWorkspace() {
       }))
     return [...local, ...remoteFinderProjects].sort((a, b) => b.recent - a.recent)
   }, [taskState, remoteFinderProjects])
+  useEffect(() => {
+    if (finderProjectPickerOpen !== 'task' || !connectedClient) return
+    let active = true
+    const state = localCatalog.current.taskState
+    const paths = state?.projects.filter((project) =>
+      !isProjectlessPath(project.path, state.projectlessRoot),
+    ).map((project) => project.path) ?? []
+    void discoverTaskDirectories(connectedClient, paths).then((directories) => {
+      if (active && connectedClientRef.current === connectedClient) setTaskDirectories(directories)
+    }).catch(() => {
+      if (active && connectedClientRef.current === connectedClient)
+        setFinderProjectError('Could not discover folders for a new task.')
+    })
+    return () => { active = false }
+  }, [finderProjectPickerOpen, connectedClient])
+  const taskProjects = useMemo<FinderProject[]>(() => {
+    if (finderProjectPickerOpen !== 'task') return []
+    const knownPaths = new Set(taskState?.projects.map((project) => project.path))
+    const temporary = (taskState?.projects ?? []).filter((project) =>
+      project.temporary && project.kind !== 'friends' &&
+      !isProjectlessPath(project.path, taskState?.projectlessRoot),
+    )
+    return [
+      { id: 'projectless', name: 'No project', path: '', owner: { kind: 'local' }, recent: 0, taskTarget: 'projectless' },
+      ...finderProjects,
+      ...temporary.map((project): FinderProject => ({ ...project, owner: { kind: 'local' }, recent: 0 })),
+      ...taskDirectories.filter((path) => !knownPaths.has(path)).map((path): FinderProject => ({
+        id: path, name: path.split(/[\\/]/).filter(Boolean).at(-1) ?? path, path,
+        owner: { kind: 'local' }, recent: 0, taskTarget: 'directory',
+      })),
+    ]
+  }, [finderProjectPickerOpen, finderProjects, taskDirectories, taskState?.projects, taskState?.projectlessRoot])
   const ordinaryProjects = focusedProject
     ? allOrdinaryProjects.filter((project) => project.id === focusedProject.id)
     : allOrdinaryProjects
@@ -3872,6 +3905,7 @@ function DesktopWorkspace() {
 
   function openTaskProjectPicker() {
     if (!connectedClient?.connected) return
+    setTaskDirectories([])
     openFinderProjectPicker('task')
   }
 
@@ -6251,12 +6285,12 @@ function DesktopWorkspace() {
           purpose={finderProjectPickerOpen}
           projects={finderProjectPickerOpen === 'terminal'
             ? finderProjects.filter((project) => project.owner.kind === 'local')
-            : finderProjects}
+            : finderProjectPickerOpen === 'task' ? taskProjects : finderProjects}
           error={finderProjectError}
           connecting={finderProjectConnecting}
           onBrowse={finderProjectPickerOpen === 'task' ? () => {
             setFinderProjectPickerOpen(false)
-            setProjectPickerOpen(true)
+            setProjectPickerOpen('task')
           } : undefined}
           onClose={() => {
             finderProjectRequest.current++
@@ -6271,8 +6305,33 @@ function DesktopWorkspace() {
           }}
           onSelect={async (project) => {
             if (connectedClientRef.current !== connectedClient ||
-              !finderProjects.some((item) => item.id === project.id && item.path === project.path &&
+              !(finderProjectPickerOpen === 'task' ? taskProjects : finderProjects)
+                .some((item) => item.id === project.id && item.path === project.path &&
                 JSON.stringify(item.owner) === JSON.stringify(project.owner))) return
+            if (project.taskTarget === 'projectless') {
+              setFinderProjectPickerOpen(false)
+              await startProjectless(true)
+              return
+            }
+            if (project.taskTarget === 'directory') {
+              const request = ++finderProjectRequest.current
+              setFinderProjectConnecting(true)
+              setFinderProjectError(null)
+              try {
+                const registered = await addProject(connectedClient, project.path, true)
+                if (finderProjectRequest.current !== request || connectedClientRef.current !== connectedClient) return
+                setTaskState((current) => current && !current.projects.some((item) => item.id === registered.id)
+                  ? { ...current, projects: [...current.projects, registered] } : current)
+                startDraft(registered.id, true)
+                refreshWorkspace.current?.()
+              } catch {
+                if (finderProjectRequest.current === request)
+                  setFinderProjectError('Could not start a draft in this folder.')
+              } finally {
+                if (finderProjectRequest.current === request) setFinderProjectConnecting(false)
+              }
+              return
+            }
             if (finderProjectPickerOpen === 'task' && project.owner.kind === 'local') {
               startDraft(project.id, true)
               setFinderProjectPickerOpen(false)
@@ -6569,7 +6628,8 @@ function DesktopWorkspace() {
           client={connectedClient}
           onClose={() => setProjectPickerOpen(false)}
           onSelect={async (path) => {
-            const project = await addProject(connectedClient, path)
+            const startTask = projectPickerOpen === 'task'
+            const project = await addProject(connectedClient, path, startTask)
             if (connectedClientRef.current !== connectedClient)
               throw new Error('The daemon connection changed. Reopen the project picker.')
             setTaskState((current) =>
@@ -6578,7 +6638,7 @@ function DesktopWorkspace() {
                 : current,
             )
             setProjectPickerOpen(false)
-            startDraft(project.id)
+            startDraft(project.id, startTask)
             refreshWorkspace.current?.()
           }}
         />

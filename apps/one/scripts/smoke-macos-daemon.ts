@@ -2,7 +2,7 @@ import { discoverTaskCommands } from '../src/command-submission'
 import { Database } from 'bun:sqlite'
 import { rejects } from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -24,6 +24,7 @@ import { runGitSync, syncDetails } from '../src/git-sync'
 import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
 import { newTask, prepareNewTask } from '../src/new-task'
+import { discoverTaskDirectories } from '../src/projects'
 import { createRemoteDaemons } from '../src/remote-daemons'
 import { remoteCheckoutCurrent, remoteGitTarget } from '../src/remote-git'
 import { inspectMessageRewind } from '../src/rewind-preflight'
@@ -1103,6 +1104,11 @@ try {
   const catalog = await first.request({ type: 'loadTaskState' }, undefined, undefined, { timeoutMs: 5000 })
   if (catalog.type !== 'taskState' || (!legacy && catalog.sessions.length))
     throw new Error('The bundled daemon did not return the expected initial workspace.')
+  const sibling = join(data, 'unregistered-project')
+  await createRepository(sibling)
+  const directories = await discoverTaskDirectories(first, [repository])
+  if (!directories.includes(sibling) && !directories.includes(await realpath(sibling)))
+    throw new Error('The bundled daemon did not discover the unregistered project folder.')
   if (legacy) {
     await checkLegacyTask(first, legacy)
     console.log('The One daemon read the task and message saved by the GPUI daemon.')
