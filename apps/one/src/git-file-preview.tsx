@@ -1,3 +1,4 @@
+import { registerLineJump } from './palette-file'
 import { registerSavePreview } from './palette-save'
 import type { WakuClient } from '@waku/client'
 import { Input, TextArea } from 'one/ui'
@@ -227,6 +228,30 @@ export function GitFilePreview({
       }),
     [editor, target.source],
   )
+  function openLineJump() {
+    const field = input.current
+    if (!field || state.base === null || showMarkdown) return
+    if (activeJump) {
+      lineInput.current?.focus()
+      lineInput.current?.select()
+      return
+    }
+    const start = field.selectionStart ?? 0
+    setFindOpen(false)
+    setLineJump({
+      key: lineJumpKey,
+      query: String(field.value.slice(0, start).split('\n').length),
+      invalid: false,
+      origin: { start, end: field.selectionEnd ?? start, top: field.scrollTop, left: field.scrollLeft },
+    })
+  }
+  const openLineJumpRef = useRef(openLineJump)
+  useLayoutEffect(() => { openLineJumpRef.current = openLineJump })
+  const canJump = state.base !== null && !state.loading && !showMarkdown
+  useLayoutEffect(() => {
+    if (!canJump) return
+    return registerLineJump(() => openLineJumpRef.current())
+  }, [lineJumpKey, canJump])
   const dirty = state.base !== null && state.text !== state.base
   const annotationPath = state.root ? annotationWorkspacePath(cwd, state.root, target.path) : null
   function openMarkdownLink(url: string) {
@@ -256,24 +281,12 @@ export function GitFilePreview({
           closeLineJump(true)
           return
         }
-        if (field && state.base !== null && !event.defaultPrevented && !event.repeat &&
+        if (canJump && !event.defaultPrevented && !event.repeat &&
             !event.nativeEvent.isComposing && event.ctrlKey && !event.metaKey &&
             !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'g') {
           event.preventDefault()
           event.stopPropagation()
-          if (activeJump) {
-            lineInput.current?.focus()
-            lineInput.current?.select()
-            return
-          }
-          const start = field.selectionStart ?? 0
-          setFindOpen(false)
-          setLineJump({
-            key: lineJumpKey,
-            query: String(field.value.slice(0, start).split('\n').length),
-            invalid: false,
-            origin: { start, end: field.selectionEnd ?? start, top: field.scrollTop, left: field.scrollLeft },
-          })
+          openLineJump()
           return
         }
         if (

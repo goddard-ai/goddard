@@ -1,3 +1,4 @@
+import { paletteLineJump } from './palette-file'
 import { recentPromptLabel } from './recent-prompts'
 import { discoverTaskCommands, expandCommandTemplate } from './command-submission'
 import { loadCustomCommands } from './custom-commands'
@@ -347,6 +348,12 @@ export function CommandPalette({
           },
           'compact compress context window tokens reduce shrink summarize',
         )
+      const goToLine = paletteLineJump()
+      if (goToLine)
+        add('go-to-line', 'Go to Line', 'Ctrl+G', 0, () => {
+          onClose()
+          goToLine()
+        }, 'editor jump line column file')
       const drafts = draftCommands()
       if (drafts) {
         add(
