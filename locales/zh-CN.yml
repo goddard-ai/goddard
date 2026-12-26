@@ -2382,6 +2382,16 @@ friends.send_dialog_message_placeholder: 添加消息（可选）
 friends.send_dialog_send: 发送
 friends.send_dialog_title: 发送给 %{name}
 friends.send_dialog_title_field: 标题
+friends.request_status: 请求状态更新
+friends.update_settings: 状态更新
+friends.update_detail: Codex 会汇总所选项目中过去八小时的任务标题和助手回复。更改会立即保存，并丢弃待处理的更新。
+friends.update_off: 关闭
+friends.update_off_detail: 不向这位好友分享状态更新。
+friends.update_review: 先审核
+friends.update_review_detail: 收到请求后，先审核或编辑更新内容，再发送。
+friends.update_auto: 自动发送
+friends.update_auto_detail: 收到请求后直接发送，无需审核。内容可能包含敏感信息。
+friends.update_choose: 选择项目后才会分享状态更新。
 friends.send_file: 发送文件或文件夹…
 friends.send_file_prompt: 选择要发送的文件或文件夹
 friends.send_request: 发送请求

@@ -2430,6 +2430,16 @@ friends.send_dialog_message_placeholder: メッセージを追加（任意）
 friends.send_dialog_send: 送信
 friends.send_dialog_title: "%{name} に送信"
 friends.send_dialog_title_field: タイトル
+friends.request_status: ステータスをリクエスト
+friends.update_settings: ステータス更新
+friends.update_detail: Codex は選択したプロジェクトの過去 8 時間のタスク名とアシスタントの返信を要約します。変更はすぐに保存され、保留中の更新は破棄されます。
+friends.update_off: オフ
+friends.update_off_detail: このフレンドにはステータスを共有しません。
+friends.update_review: 送信前に確認
+friends.update_review_detail: リクエストごとに内容を確認・編集してから送信します。
+friends.update_auto: 自動送信
+friends.update_auto_detail: 確認せずにリクエストに応じて送信します。機密情報が含まれる場合があります。
+friends.update_choose: プロジェクトを選択するまでステータスは共有されません。
 friends.send_file: ファイルまたはフォルダを送信…
 friends.send_file_prompt: 送信するファイルまたはフォルダを選択
 friends.send_request: リクエストを送信

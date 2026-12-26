@@ -8213,21 +8213,21 @@ friends.status_requested:
 friends.update_settings:
   en: Status updates
 friends.update_detail:
-  en: Requests use your Codex account to summarize task titles and recent assistant replies from selected projects over the last eight hours. Changing these settings discards pending updates.
+  en: Codex summarizes task titles and assistant replies from the last eight hours in selected projects. Changes save immediately and discard pending updates.
 friends.update_off:
-  en: Off
+  en: "Off"
+friends.update_off_detail:
+  en: Don’t share status updates with this friend.
 friends.update_review:
   en: Review first
+friends.update_review_detail:
+  en: Review or edit each requested update before sending it.
 friends.update_auto:
   en: Automatic
-friends.update_selected:
-  en: "%{mode} (selected)"
+friends.update_auto_detail:
+  en: Send requested updates without review. They may include sensitive details.
 friends.update_choose:
-  en: Select at least one project.
-friends.confirm_auto:
-  en: "Send updates to %{name} without review?"
-friends.confirm_auto_detail:
-  en: Summaries may include sensitive details about work in the selected projects. Use Review first to check each update.
+  en: No updates will be shared until you select a project.
 friends.update_draft:
   en: Status update for review
 friends.edit_update:

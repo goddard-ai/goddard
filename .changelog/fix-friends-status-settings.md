@@ -1,0 +1,1 @@
+- Choose how a friend receives status updates from a dropdown that explains each option. Mode and project changes save immediately.

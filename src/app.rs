@@ -3365,7 +3365,8 @@ pub struct Waku {
     friend_nickname_input: Entity<TextInput>,
     friend_status_input: Entity<TextInput>,
     editing_status: Option<Uuid>,
-    status_settings: Option<(String, waku_client::friends::StatusPolicy)>,
+    status_settings: Option<String>,
+    pending_status_policies: HashMap<String, waku_client::friends::StatusPolicy>,
     /// Node id of the friend whose nickname is being edited, if any.
     editing_friend_nickname: Option<String>,
     /// Node id of the friend whose project-sharing panel is expanded in
@@ -7719,6 +7720,7 @@ impl Waku {
                 friend_status_input,
                 editing_status: None,
                 status_settings: None,
+                pending_status_policies: HashMap::new(),
                 expanded_share_friend: None,
                 sync_link_branches: HashMap::new(),
                 sync_branch_fetch_pending: HashSet::new(),

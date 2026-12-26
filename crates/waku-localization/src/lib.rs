@@ -105,6 +105,9 @@ mod tests {
 
     #[test]
     fn translations_are_complete_and_interpolate_naturally() {
+        assert_eq!(crate::translate_in("en", "friends.update_off"), "Off");
+        assert_eq!(crate::translate_in("ja", "friends.update_off"), "オフ");
+        assert_eq!(crate::translate_in("zh-CN", "friends.update_off"), "关闭");
         assert_eq!(&*rust_i18n::t!("settings.daemon", locale = "en"), "Daemon");
         assert_eq!(
             &*rust_i18n::t!("daemon.expose_title", locale = "en"),
