@@ -2591,11 +2591,18 @@ function DesktopWorkspace() {
     error: 'Connection failed',
   }[phase]
 
-  function startDraft(projectId: string, focus = false, prompt?: string, fixBranch?: string | null, linkedPrompt?: string) {
+  function startDraft(projectId: string, focus = false, {
+    prompt, fixBranch, linkedPrompt, worktree,
+  }: {
+    prompt?: string
+    fixBranch?: string | null
+    linkedPrompt?: string
+    worktree?: Extract<NonNullable<AgentSession['workspace']>, { kind: 'worktree' }>
+  } = {}) {
     const existing = Object.values(localCatalog.current.draftTasks).find(
       (draft) => draft.project_id === projectId,
     )
-    if (fixBranch !== undefined && existing && preparedDrafts.current.has(existing.id))
+    if ((fixBranch !== undefined || worktree) && existing && preparedDrafts.current.has(existing.id))
       throw new Error('The project draft has already started.')
     const preferences = existing
       ? null
@@ -2607,9 +2614,10 @@ function DesktopWorkspace() {
       service_tier: preferences!.lastServiceTier,
       context_window: preferences!.lastContextWindow,
     }
-    const draft = fixBranch
-      ? { ...draftBase, workspace: { kind: 'newWorktree' as const, baseBranch: fixBranch } }
-      : draftBase
+    const workspace = worktree ?? (fixBranch
+      ? { kind: 'newWorktree' as const, baseBranch: fixBranch }
+      : undefined)
+    const draft = workspace ? { ...draftBase, workspace } : draftBase
     if (prompt) {
       if (fixBranch !== undefined) seedGithubFixDraft(drafts$, draft, prompt)
       else seedGithubTaskDraft(drafts$, draft, prompt)
@@ -2629,7 +2637,7 @@ function DesktopWorkspace() {
       )
     navigationVersion.current++
     if (existing) {
-      if (fixBranch)
+      if (workspace)
         setDraftTasks((current) => {
           const latest = current[existing.id]
           return latest && !preparedDrafts.current.has(existing.id)
@@ -2637,7 +2645,7 @@ function DesktopWorkspace() {
                 ...current,
                 [existing.id]: {
                   ...latest,
-                  workspace: { kind: 'newWorktree', baseBranch: fixBranch },
+                  workspace,
                 },
               }
             : current
@@ -2656,6 +2664,23 @@ function DesktopWorkspace() {
       setComposerFocus((current) => ({ taskId: draft.id, sequence: (current?.sequence ?? 0) + 1 }))
   }
 
+  const sameWorktree = !remoteSelected && selectedTask && draftTask?.id !== selectedTask.id &&
+    selectedTask.workspace?.kind === 'worktree' && !selectedTask.workspace.adoptedBy
+    ? selectedTask.workspace : null
+
+  function startDraftInSameWorktree() {
+    const current = selectedTaskRef.current
+    if (!sameWorktree || !selectedTask || current?.id !== selectedTask.id ||
+        current.workspace?.kind !== 'worktree' || current.workspace.adoptedBy ||
+        current.workspace.path !== sameWorktree.path ||
+        connectedClientRef.current !== connectedClient || !connectedClient?.connected) return
+    try {
+      startDraft(current.project_id, true, { worktree: current.workspace })
+    } catch (cause) {
+      setWorkspaceError(cause instanceof Error ? cause.message : 'Could not start a task in this worktree.')
+    }
+  }
+
   async function startProjectless(focus = false, linkedPrompt?: string) {
     if (!connectedClient || projectlessPending) return
     const version = ++navigationVersion.current
@@ -2668,7 +2693,7 @@ function DesktopWorkspace() {
           ? { ...current, projects: [...current.projects, project] }
           : current,
       )
-      if (navigationVersion.current === version) startDraft(project.id, focus, undefined, undefined, linkedPrompt)
+      if (navigationVersion.current === version) startDraft(project.id, focus, { linkedPrompt })
       refreshWorkspace.current?.()
     } catch (cause) {
       setWorkspaceError(cause instanceof Error ? cause.message : 'Could not create a workspace.')
@@ -2967,7 +2992,7 @@ function DesktopWorkspace() {
     if (project && (!isProjectlessPath(project.path, taskState?.projectlessRoot) ||
         (linkedPrompt && draftTask?.project_id === project.id &&
           !preparedDrafts.current.has(draftTask.id) && !remoteSelected)))
-      startDraft(project.id, true, undefined, undefined, linkedPrompt)
+      startDraft(project.id, true, { linkedPrompt })
     else return startProjectless(true, linkedPrompt)
   }
 
@@ -5030,7 +5055,7 @@ function DesktopWorkspace() {
             )
             if (!connectedClient?.connected || !project || project.path !== item.cwd)
               throw new Error('The project or daemon connection changed.')
-            startDraft(project.id, true, githubTaskPrompt(item, fixChecks))
+            startDraft(project.id, true, { prompt: githubTaskPrompt(item, fixChecks) })
           }}
           fixTask={async (item, repo, current) => {
             const client = connectedClient
@@ -5052,7 +5077,7 @@ function DesktopWorkspace() {
             const note = fetched.error
               ? `\n\nNote: ${fetched.error}; checking out the pull request branch was left to you (\`gh pr checkout ${item.detail.summary.number}\`).`
               : ''
-            startDraft(item.projectId, true, prompt + note, fetched.branch)
+            startDraft(item.projectId, true, { prompt: prompt + note, fixBranch: fetched.branch })
           }}
           fixOwnedTask={(task, summary, projectPath) => {
             const latest = localCatalog.current.taskState?.sessions.find(
@@ -6598,6 +6623,9 @@ function DesktopWorkspace() {
           onToggleSidebar={toggleSidebar}
           onNewTerminalIn={connectedClient?.connected ? openTerminalProjectPicker : undefined}
           onNewTaskIn={connectedClient?.connected ? openTaskProjectPicker : undefined}
+          sameWorktree={connectedClient?.connected && sameWorktree ? {
+            name: sameWorktree.name, open: startDraftInSameWorktree,
+          } : undefined}
           onOpenProject={connectedClient?.connected ? () => setProjectPickerOpen(true) : undefined}
           onInsertPrompt={insertPalettePrompt}
           recentPrompts={remoteSelected

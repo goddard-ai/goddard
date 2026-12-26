@@ -59,6 +59,7 @@ export function CommandPalette({
   onMarkAllRead,
   onNewTask,
   onNewTaskIn,
+  sameWorktree,
   onToggleSidebar,
   onOpenProject,
   onNewTerminalIn,
@@ -94,6 +95,7 @@ export function CommandPalette({
   onMarkAllRead?: () => void
   onNewTask: () => void
   onNewTaskIn?: () => void
+  sameWorktree?: { name: string; open(): void }
   onToggleSidebar: () => void
   onOpenProject?: () => void
   onNewTerminalIn?: () => void
@@ -466,6 +468,11 @@ export function CommandPalette({
           onClose()
           onNewTaskIn()
         }, 'project folder directory')
+      if (sameWorktree)
+        add('new-task-in-same-worktree', 'New task in same worktree', '#' + sameWorktree.name, 0, () => {
+          onClose()
+          sameWorktree.open()
+        }, 'session chat current shared checkout branch')
       add('toggle-sidebar', 'Toggle sidebar', '⌘B', 0, () => {
         onClose()
         onToggleSidebar()
@@ -788,6 +795,7 @@ export function CommandPalette({
     onMarkAllRead,
     onNewTask,
     onNewTaskIn,
+    sameWorktree,
     onToggleSidebar,
     onOpenProject,
     onNewTerminalIn,
