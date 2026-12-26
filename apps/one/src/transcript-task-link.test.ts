@@ -18,3 +18,10 @@ test('identifies malformed task links without consuming external URLs', () => {
   })
   expect(transcriptTaskLink('https://example.com/task/abc')).toBeNull()
 })
+
+test('normalizes braced and URN IDs accepted by the Rust desktop', () => {
+  expect(transcriptTaskLink(`goddard://task/{${taskId}}?message=urn:uuid:${messageId}`))
+    .toEqual({ taskId, messageId })
+  expect(transcriptTaskLink(`goddard://task/{${taskId.replaceAll('-', '')}}?message=urn:uuid:${messageId.replaceAll('-', '')}`))
+    .toEqual({ taskId: undefined, messageId: undefined })
+})

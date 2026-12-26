@@ -2,8 +2,14 @@ const prefix = 'goddard://task/'
 const uuid = /^(?:[a-f\d]{32}|[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i
 
 function taskLinkId(value: string | undefined): string | undefined {
-  if (!value || !uuid.test(value)) return
-  const digits = value.replaceAll('-', '').toLowerCase()
+  if (!value) return
+  const id = value.length === 38 && value.startsWith('{') && value.endsWith('}')
+    ? value.slice(1, -1)
+    : value.length === 45 && value.startsWith('urn:uuid:')
+      ? value.slice(9)
+      : value
+  if ((id.length !== 32 && id.length !== 36) || !uuid.test(id)) return
+  const digits = id.replaceAll('-', '').toLowerCase()
   return [
     digits.slice(0, 8),
     digits.slice(8, 12),
