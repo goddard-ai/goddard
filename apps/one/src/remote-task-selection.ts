@@ -154,13 +154,14 @@ export function createRemoteTaskSelection(
     consumeLanding(visit: number) {
       if (state.landing?.visit === visit) state.landing = null
     },
-    async select(target: RemoteTaskTarget, messageId?: string) {
-      if (disposed) return false
+    async select(target: RemoteTaskTarget, messageId?: string, current = () => true) {
+      if (disposed || !current()) return false
       const request = ++generation
       state.connecting = true
       try {
         const opened = await connect(target)
-        if (request !== generation || resolve(target)?.client !== opened.client) return false
+        if (request !== generation || !current() || resolve(target)?.client !== opened.client)
+          return false
         if (selected?.identity !== target.identity || selected?.sessionId !== target.sessionId)
           client = null
         state.landing = messageId ? { visit: request, messageId } : null
@@ -172,7 +173,7 @@ export function createRemoteTaskSelection(
         sync()
         return true
       } catch (error) {
-        if (request !== generation) return false
+        if (request !== generation || !current()) return false
         throw error
       } finally {
         if (request === generation) state.connecting = false

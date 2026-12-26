@@ -1694,10 +1694,12 @@ function DesktopWorkspace() {
 
   function openRemoteTask(target: Parameters<WorkspaceCatalogs['selection']['select']>[0], messageId?: string) {
     if (!remoteWorkspace) return Promise.resolve(false)
-    const { selection } = remoteWorkspace.catalogs
+    const { catalogs } = remoteWorkspace
+    const { selection } = catalogs
     const version = ++navigationVersion.current
-    return selection.select(target, messageId).then((opened) => {
-      if (!opened || selection.state.hostId !== target.hostId ||
+    const current = () => version === navigationVersion.current && workspaceCatalogs.current === catalogs
+    return selection.select(target, messageId, current).then((opened) => {
+      if (!opened || !current() || selection.state.hostId !== target.hostId ||
         selection.state.sessionId !== target.sessionId) return false
       setInboxOpen(false)
       setBatch(emptySelection)
@@ -1706,7 +1708,7 @@ function DesktopWorkspace() {
       setWorkspaceError(null)
       return true
     }).catch(() => {
-      if (version === navigationVersion.current) setWorkspaceError('Could not connect to this remote task.')
+      if (current()) setWorkspaceError('Could not connect to this remote task.')
       return false
     })
   }

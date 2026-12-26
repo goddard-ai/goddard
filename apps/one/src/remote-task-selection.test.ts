@@ -3,6 +3,30 @@ import type { WakuClient } from '@waku/client'
 import { proxy } from 'onyxia/valtio'
 import { createRemoteTaskSelection } from './remote-task-selection'
 
+test('a remote open cannot publish a task after the caller has moved on', async () => {
+  const client = { connected: true } as WakuClient
+  const connection = Promise.withResolvers<{ client: WakuClient }>()
+  const selection = createRemoteTaskSelection(
+    proxy({}),
+    () => connection.promise,
+    () => ({ client, task: { status: 'idle' } }),
+  )
+  let current = true
+  try {
+    const pending = selection.select(
+      { hostId: 'remote', identity: {}, projectId: 'project', sessionId: 'task' },
+      'message',
+      () => current,
+    )
+    current = false
+    connection.resolve({ client })
+    expect(await pending).toBe(false)
+    expect(selection.state).toMatchObject({ sessionId: null, landing: null, connecting: false })
+  } finally {
+    selection.dispose()
+  }
+})
+
 test('live interest follows the selected transport even when task IDs match', async () => {
   const hosts = proxy({ online: true })
   const watching = new Set<string>()
