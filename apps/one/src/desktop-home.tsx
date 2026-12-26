@@ -5394,7 +5394,9 @@ function DesktopWorkspace() {
                   selectedTaskRef.current?.id !== selectedTask.id) return
               const link = transcriptTaskLink(target)
               if (link) {
-                openLocalTranscriptTaskLink(link)
+                void openDesktopTaskLink(link).catch(() => {
+                  setWorkspaceError('Could not open the linked task.')
+                })
                 return
               }
               const file = gitCwd && transcriptWorkspaceFile(gitCwd, target)
