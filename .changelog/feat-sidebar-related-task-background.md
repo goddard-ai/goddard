@@ -1,0 +1,1 @@
+- Related tasks in the sidebar now share a subtle rounded background in place of the vertical line.

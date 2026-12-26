@@ -8090,6 +8090,21 @@ impl Waku {
             .relative()
             .w_full()
             .pb(px(SIDEBAR_SESSION_ROW_GAP))
+            // Paint behind the row so hover and selection stay on top. Bridge
+            // the gap only when the next row belongs to the same group.
+            .when(connects_above || connects_below, |element| {
+                element.child(
+                    div()
+                        .debug_selector(|| format!("sidebar-related-task-background-{session_id}"))
+                        .absolute()
+                        .inset_0()
+                        .bg(theme.text.opacity(0.035))
+                        .when(!connects_above, |bg| bg.rounded_t(px(12.0)))
+                        .when(!connects_below, |bg| {
+                            bg.bottom(px(SIDEBAR_SESSION_ROW_GAP)).rounded_b(px(12.0))
+                        }),
+                )
+            })
             .child(row)
             .when(
                 selected
@@ -8170,18 +8185,6 @@ impl Waku {
                                         ))),
                                 ),
                         ),
-                )
-            })
-            .when(connects_above || connects_below, |element| {
-                element.child(
-                    div()
-                        .debug_selector(|| format!("sidebar-related-task-line-{session_id}"))
-                        .absolute()
-                        .left(px(left_padding / 2.0 - 1.0 + SIDEBAR_TASK_HIGHLIGHT_OUTSET))
-                        .top(px(if connects_above { 0.0 } else { 5.0 }))
-                        .bottom(px(if connects_below { 0.0 } else { 5.0 }))
-                        .w(px(1.5))
-                        .bg(theme.text_secondary.opacity(0.55)),
                 )
             })
             .into_any_element()
