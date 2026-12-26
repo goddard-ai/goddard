@@ -1,6 +1,7 @@
 //! Composer destinations, Boss Chat sends, and draft recovery.
 
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 #[derive(PartialEq, Eq)]
 pub(super) struct ChatRetryPayload {
@@ -1018,8 +1019,7 @@ impl Waku {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .text_size(sp(13.0))
-            .line_height(sp(16.0))
+            .ui_text(TextRole::Action)
             .cursor_default()
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .when(handle.is_open(), |element| element.bg(theme.overlay))
@@ -1179,7 +1179,7 @@ fn target_row(
                     div()
                         .w_full()
                         .truncate()
-                        .text_size(sp(12.5))
+                        .ui_text(TextRole::RowTitle)
                         .font_weight(if selected {
                             FontWeight::SEMIBOLD
                         } else {

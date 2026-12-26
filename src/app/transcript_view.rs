@@ -3,7 +3,43 @@ use super::right_panel::{DiffRowStyle, render_diff_code_row};
 use super::transcript_window::TranscriptJump;
 use super::*;
 use crate::ui::ActivationExt;
+use crate::ui::style::{Card, DesktopStyle, TextRole};
 use base64::Engine as _;
+
+#[derive(Default)]
+struct EventContext {
+    project: Option<String>,
+    outcome: Option<String>,
+}
+
+#[track_caller]
+fn unread_divider(theme: &Theme) -> Div {
+    let rule = || div().flex_1().h(hairline()).bg(theme.accent);
+    div()
+        .h(px(super::transcript::BOSS_DIVIDER_HEIGHT))
+        .flex()
+        .items_center()
+        .child(rule())
+        .child(
+            div()
+                .mx(px(-2.))
+                .px(px(9.) - hairline())
+                .min_w(px(44.))
+                .min_h(px(20.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(theme.surface)
+                .border(hairline())
+                .border_color(theme.accent)
+                .ui_text(TextRole::Compact)
+                .text_color(theme.accent_text)
+                .child(tr!("boss.chat_new_divider")),
+        )
+        .child(rule())
+}
 
 const CHANGED_FILES_PREVIEW_LIMIT: usize = 3;
 /// Keep one virtualized transcript row bounded even when a generator touches
@@ -850,9 +886,7 @@ impl Waku {
         let request = state.chat_requests.iter().find(|request| {
             request.coordinator_session == Some(session) || request.employees.contains(&session)
         });
-        let project = request.and_then(|request| {
-            self.boss_chat_context_label(state, request.project_id, None, None)
-        });
+        let project = request.and_then(|request| self.boss_chat_context_label(request.project_id));
         let reply = request.and_then(|request| {
             let index = *self.boss_ui.chat_reading.prompts.get(&request.id)?;
             let prompt = state.chat_prompts.get(index)?;
@@ -2577,33 +2611,27 @@ impl Waku {
         let response_turn_id = self
             .transcript_display_session()
             .and_then(|session| response_row_turn_id(session, kind));
-        let (boss_header, needs_decision) = self.boss_chat_header(kind, &theme)
+        let (boss_header, needs_decision) = self
+            .boss_chat_header(kind, &theme)
             .map_or((None, false), |(header, pending)| (Some(header), pending));
         let boss_message_id = match kind {
-            TranscriptRowKind::Message(index) => self.transcript_display_session()
-                .and_then(|session| session.messages.get(index)).map(|message| message.id),
+            TranscriptRowKind::Message(index) => self
+                .transcript_display_session()
+                .and_then(|session| session.messages.get(index))
+                .map(|message| message.id),
             TranscriptRowKind::BossChatContext(id) => Some(id),
             _ => None,
         };
-        let boss_routing_notice = boss_message_id
-            .and_then(|id| self.boss_chat_routing_notice(id, &theme, cx));
+        let boss_routing_notice =
+            boss_message_id.and_then(|id| self.boss_chat_routing_notice(id, &theme, cx));
         let started_boss_outcomes = boss_message_id
-            .map(|id| self.boss_chat_started_outcome_titles(id)).unwrap_or_default();
+            .map(|id| self.boss_chat_started_outcomes(id))
+            .unwrap_or_default();
         let inner = match kind {
             TranscriptRowKind::BossChatContext(id) if self.boss_context_is_quote(id) => {
                 self.boss_quote(id, &theme, cx)
             }
-            TranscriptRowKind::BossUnreadDivider(_) => div()
-                .h(px(super::transcript::BOSS_DIVIDER_HEIGHT))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .text_size(sp(12.0))
-                .text_color(theme.text_secondary)
-                .child(div().flex_1().h(hairline()).bg(theme.border_subtle))
-                .child(tr!("boss.chat_new_divider"))
-                .child(div().flex_1().h(hairline()).bg(theme.border_subtle))
-                .into_any_element(),
+            TranscriptRowKind::BossUnreadDivider(_) => unread_divider(&theme).into_any_element(),
             TranscriptRowKind::BossChatDeliverable(index) => {
                 self.render_chat_deliverable(index, &theme, cx)
             }
@@ -3159,10 +3187,13 @@ impl Waku {
                     .children(boss_header)
                     .child(inner)
                     .children(boss_routing_notice)
-                    .children(started_boss_outcomes.into_iter().map(|title| {
+                    .children(started_boss_outcomes.into_iter().map(|context| {
                         div().pt(px(4.0)).child(Self::boss_event_header(
-                            "icons/target.svg", tr!("boss.outcome_started"), Some(title),
-                            theme.text_secondary, &theme,
+                            "icons/target.svg",
+                            tr!("boss.outcome_started"),
+                            context,
+                            theme.text_secondary,
+                            &theme,
                         ))
                     }))
                     .when_some(match_flash_overlay, |column, overlay| {
@@ -5923,7 +5954,8 @@ impl Waku {
             .h(px(27.0))
             .px(px(7.0))
             .gap(px(5.0))
-            .text_size(sp(12.0))
+            .ui_text(TextRole::Compact)
+            .ml(px(2.))
             .text_color(theme.text_secondary)
             .rounded(px(8.0))
             .flex()
@@ -5970,13 +6002,29 @@ impl Waku {
         } else {
             tr!("boss.request_updated")
         };
-        let project = self.boss_chat_context_label(state, request.and_then(|r| r.project_id).or(prompt.project_id), None, None);
-        let header = Self::boss_event_header("icons/message-square.svg", label, project, theme.text, theme);
-        let Some((request, session)) = request.and_then(|r| Some((r, r.coordinator_session?))) else {
+        let project =
+            self.boss_chat_context_label(request.and_then(|r| r.project_id).or(prompt.project_id));
+        let header = Self::boss_event_header(
+            "icons/message-square.svg",
+            label,
+            EventContext {
+                project,
+                outcome: None,
+            },
+            theme.text,
+            theme,
+        );
+        let Some((request, session)) = request.and_then(|r| Some((r, r.coordinator_session?)))
+        else {
             return Some(header.into_any_element());
         };
-        let origin = reader.prompts.get(&request.id).and_then(|&i| state.chat_prompts.get(i)).unwrap_or(prompt);
-        let title = crate::model::truncate_chars(origin.text.trim(), 100).replace(['\r', '\n'], " ");
+        let origin = reader
+            .prompts
+            .get(&request.id)
+            .and_then(|&i| state.chat_prompts.get(i))
+            .unwrap_or(prompt);
+        let title =
+            crate::model::truncate_chars(origin.text.trim(), 100).replace(['\r', '\n'], " ");
         let status = match request.status {
             RequestStatus::Received => tr!("sidebar.status_waiting"),
             RequestStatus::Active => tr!("background.status.running"),
@@ -6097,7 +6145,7 @@ impl Waku {
         Some(notice.into_any_element())
     }
 
-    fn boss_chat_started_outcome_titles(&self, message_id: Uuid) -> Vec<String> {
+    fn boss_chat_started_outcomes(&self, message_id: Uuid) -> Vec<EventContext> {
         let Some(state) = self
             .transcript_boss_chat_key()
             .and_then(|key| self.boss_ui.states.get(&key))
@@ -6108,14 +6156,17 @@ impl Waku {
         let Some(outcomes) = reader.started_outcomes.get(&message_id) else {
             return Vec::new();
         };
-        let project = reader.prompts.get(&message_id)
+        let project = reader
+            .prompts
+            .get(&message_id)
             .and_then(|&i| state.chat_prompts.get(i))
-            .and_then(|prompt| self.boss_chat_context_label(state, prompt.project_id, None, None));
-        outcomes.iter()
+            .and_then(|prompt| self.boss_chat_context_label(prompt.project_id));
+        outcomes
+            .iter()
             .filter_map(|&index| state.outcomes.get(index))
-            .map(|outcome| match &project {
-                Some(project) => format!("{project} · {}", outcome.outcome),
-                None => outcome.outcome.clone(),
+            .map(|outcome| EventContext {
+                project: project.clone(),
+                outcome: Some(outcome.outcome.clone()).filter(|title| !title.trim().is_empty()),
             })
             .collect()
     }
@@ -6261,62 +6312,119 @@ impl Waku {
             ),
         };
         let context =
-            self.boss_chat_context_label(state, event.project_id, event.outcome_id, event.task_id);
-        Some((Self::boss_event_header(symbol, label, context, color, theme), needs_decision))
+            self.boss_chat_event_context(state, event.project_id, event.outcome_id, event.task_id);
+        Some((
+            Self::boss_event_header(symbol, label, context, color, theme),
+            needs_decision,
+        ))
     }
 
     #[track_caller]
     fn boss_event_header(
         symbol: &'static str,
         label: impl IntoElement,
-        context: Option<String>,
+        context: EventContext,
         color: Hsla,
         theme: &Theme,
     ) -> AnyElement {
+        let has_both = context.project.is_some() && context.outcome.is_some();
         div()
+            .ml(px(-3.))
+            .min_w_0()
             .flex()
             .items_center()
-            .gap(px(6.0))
-            .pb(px(5.0))
-            .text_size(sp(13.0))
-            .text_color(color)
-            .child(icon(symbol, 15.0, color))
-            .child(label)
-            .when_some(context, |row, context| {
-                row.child(
-                    div()
-                        .ml(px(6.0))
-                        .min_w_0()
-                        .truncate()
-                        .text_color(theme.text_secondary)
-                        .child(context),
-                )
-            })
+            .gap(px(13.))
+            .pb(px(5.))
+            .ui_text(TextRole::Event)
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .pl(px(8.))
+                    .pr(px(9.))
+                    .py(px(4.))
+                    .gap(px(6.))
+                    .rounded_full()
+                    .bg(theme.event_background)
+                    .text_color(color)
+                    .child(icon(symbol, 15., color))
+                    .child(label),
+            )
+            .when(
+                context.project.is_some() || context.outcome.is_some(),
+                |row| {
+                    row.child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .text_color(theme.text_secondary)
+                            .when_some(context.project, |line, project| {
+                                line.child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(project),
+                                )
+                            })
+                            .when(has_both, |line| {
+                                line.child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(1.))
+                                        .h(px(13.))
+                                        .bg(theme.metadata_rule),
+                                )
+                            })
+                            .when_some(context.outcome, |line, outcome| {
+                                line.child(div().min_w_0().truncate().child(outcome))
+                            }),
+                    )
+                },
+            )
             .into_any_element()
     }
 
-    fn boss_chat_context_label(
+    fn boss_chat_context_label(&self, project_id: Option<Uuid>) -> Option<String> {
+        let id = project_id?;
+        self.state
+            .projects
+            .iter()
+            .find(|project| project.id == id)
+            .map(Project::display_name)
+    }
+
+    fn boss_chat_event_context(
         &self,
         state: &waku_protocol::boss::BossState,
         project_id: Option<Uuid>,
         outcome_id: Option<Uuid>,
         task_id: Option<Uuid>,
-    ) -> Option<String> {
-        let project = project_id.and_then(|id| {
-            self.state.projects.iter().find(|project| project.id == id)
-        }).map(Project::display_name);
-        let task = outcome_id.and_then(|id| {
-            state.outcomes.iter().find(|outcome| outcome.id == id).map(|outcome| &outcome.outcome)
-        }).or_else(|| {
-            let id = task_id?;
-            state.employees.iter().chain(state.retired_employees.iter())
-                .find(|employee| employee.session_id == id).map(|employee| &employee.job_title)
-        });
-        match (project, task.filter(|task| !task.trim().is_empty())) {
-            (Some(project), Some(task)) => Some(format!("{project} · {task}")),
-            (Some(project), None) => Some(project),
-            (None, Some(task)) => Some(task.clone()),
-            (None, None) => None,
+    ) -> EventContext {
+        let project = self.boss_chat_context_label(project_id);
+        let task = outcome_id
+            .and_then(|id| {
+                state
+                    .outcomes
+                    .iter()
+                    .find(|outcome| outcome.id == id)
+                    .map(|outcome| &outcome.outcome)
+            })
+            .or_else(|| {
+                let id = task_id?;
+                state
+                    .employees
+                    .iter()
+                    .chain(state.retired_employees.iter())
+                    .find(|employee| employee.session_id == id)
+                    .map(|employee| &employee.job_title)
+            });
+        EventContext {
+            project: project.filter(|name| !name.trim().is_empty()),
+            outcome: task.filter(|task| !task.trim().is_empty()).cloned(),
         }
     }
 
@@ -6415,7 +6523,7 @@ impl Waku {
         let icon_path = if deliverable.directory {
             "icons/folder.svg"
         } else {
-            right_panel::file_icon_for_path(&deliverable.path)
+            "icons/file-clip.svg"
         };
         let plan = deliverable
             .plan_id
@@ -6441,10 +6549,10 @@ impl Waku {
             .tab_index(0)
             .w_full()
             .min_w_0()
-            .px(px(10.0))
-            .py(px(8.0))
-            .rounded(px(8.0))
-            .bg(theme.surface)
+            .min_h(px(36.))
+            .px(px(12.) - hairline())
+            .py(px(10.) - hairline())
+            .raised_card(theme, Card::File)
             .flex()
             .items_center()
             .gap(px(8.0))
@@ -6470,9 +6578,19 @@ impl Waku {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(title.clone())
+                    .child(
+                        div()
+                            .ui_text(TextRole::FileTitle)
+                            .text_color(theme.text)
+                            .child(title.clone()),
+                    )
                     .when_some(context, |row, (label, color)| {
-                        row.child(div().text_size(sp(12.0)).text_color(color).child(label))
+                        row.child(
+                            div()
+                                .ui_text(TextRole::Detail)
+                                .text_color(color)
+                                .child(label),
+                        )
                     }),
             )
             .into_any_element();

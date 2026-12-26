@@ -1,6 +1,7 @@
 //! Cache and render Boss and employee avatars.
 
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 pub(super) fn global_avatar_style_operation(avatar_style: AvatarStyle) -> BossOperation {
     BossOperation::SetAvatarStyle {
@@ -376,6 +377,9 @@ impl Waku {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Theme::current(cx);
+        let boss_chat = self.selected_session().is_some_and(|session| {
+            session.id == session_id && self.boss_chat_key_for(session).is_some()
+        });
         let avatar_focus = self.transcript_control_focus("managed-avatar-regenerate", cx);
         let avatar = div()
             .id(SharedString::from(format!("managed-avatar-{session_id}")))
@@ -432,8 +436,7 @@ impl Waku {
                 .min_w_0()
                 .truncate()
                 .rounded(px(4.0))
-                .text_size(sp(13.0))
-                .font_weight(FontWeight::MEDIUM)
+                .ui_text(TextRole::Header)
                 .text_color(theme.text)
                 .cursor_default()
                 .focus_visible(|style| style.bg(theme.focus_highlight()))
@@ -458,18 +461,21 @@ impl Waku {
         div()
             .flex()
             .items_center()
-            .gap(px(7.0))
+            .gap(px(if boss_chat { 9. } else { 7. }))
+            .when(boss_chat, |row| row.relative().top(px(-2.)).ml(px(4.)))
             .min_w_0()
             .child(avatar)
             .child(name)
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(sp(12.5))
-                    .text_color(theme.text_tertiary)
-                    .child(SharedString::from(job_title.to_owned())),
-            )
+            .when(!boss_chat, |row| {
+                row.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(sp(12.5))
+                        .text_color(theme.text_tertiary)
+                        .child(SharedString::from(job_title.to_owned())),
+                )
+            })
             .children(self.employee_assignment_popover(session_id, &theme, cx))
             .children(
                 self.boss_employee_record(session_id)

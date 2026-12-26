@@ -1385,9 +1385,18 @@ impl Waku {
     }
 
     pub(super) fn drain_boss_events(&mut self, cx: &mut Context<Self>) -> bool {
-        let mut changed = false;
+        self.apply_boss_events(false, cx)
+    }
+
+    fn apply_boss_events(&mut self, mut changed: bool, cx: &mut Context<Self>) -> bool {
         let mut finalized_plan_host = None;
         while let Ok((key, mut state)) = self.boss_events.try_recv() {
+            // A reply already in flight can arrive after the host is removed.
+            if let DaemonKey::Remote(host) = key
+                && !self.state.remote_hosts.iter().any(|record| record.id == host)
+            {
+                continue;
+            }
             if self.boss_ui.states.get(&key).is_some_and(|previous| {
                 previous.identity.id == state.identity.id && (previous.revision > state.revision
                     || (previous.revision == state.revision && previous.chat_appearances.len() > state.chat_appearances.len()))
@@ -1732,6 +1741,20 @@ impl Waku {
             self.sync_boss_tasks_panel(cx);
         }
         changed
+    }
+
+    pub(super) fn remove_remote_boss(&mut self, host: Uuid, cx: &mut Context<Self>) {
+        let key = DaemonKey::Remote(host);
+        if self.boss_ui.states.remove(&key).is_some() {
+            self.boss_ui.active.remove(&key);
+            self.boss_ui.recent.remove(&key);
+            self.boss_ui.outcome_rows.remove(&key);
+            self.boss_ui.pin_rows.retain(|(owner, _), _| *owner != key);
+            self.boss_ui
+                .pin_scope_labels
+                .retain(|(owner, _), _| *owner != key);
+            self.apply_boss_events(true, cx);
+        }
     }
 
     /// Re-pull every connected host's Boss document. Boss state has no

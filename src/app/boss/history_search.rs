@@ -1,6 +1,7 @@
 //! Search across employee history and present the accumulated results.
 
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 /// The History lookup's date filter presets — bounds resolve at request
 /// time so "last 30 days" means what it says when the search runs.
@@ -512,7 +513,7 @@ impl Waku {
                 .px(px(40.0))
                 .child(
                     div()
-                        .text_size(sp(13.0))
+                        .ui_text(TextRole::Description)
                         .text_color(theme.text_secondary)
                         .text_center()
                         .child(error),
@@ -631,15 +632,14 @@ impl Waku {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(sp(14.0))
-                            .line_height(sp(17.0))
+                            .ui_text(TextRole::RowTitle)
                             .text_color(theme.text)
                             .child(hit.title.clone()),
                     )
                     .child(
                         div()
                             .flex_none()
-                            .text_size(sp(12.0))
+                            .ui_text(TextRole::Detail)
                             .text_color(theme.text_ghost)
                             .child(components::format_message_time(hit.updated_at)),
                     ),
@@ -650,8 +650,7 @@ impl Waku {
                     .items_center()
                     .min_w_0()
                     .pl(px(19.0))
-                    .text_size(sp(12.0))
-                    .line_height(sp(15.0))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_tertiary)
                     .truncate()
                     .child(meta.join(" · ")),
