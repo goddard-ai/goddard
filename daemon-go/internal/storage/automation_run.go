@@ -50,6 +50,7 @@ type ExistingAutomationRun struct {
 // transcript identities before the provider can observe the prompt.
 func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID string, now time.Time, trigger, webhookKey string, knownTask func(string) bool, publish func(json.RawMessage)) (ExistingAutomationRun, error) {
 	var result ExistingAutomationRun
+	var disabledWebhook bool
 	scheduled := trigger == "scheduled"
 	id, err := wireuuid.Normalize(automationID)
 	if err != nil {
@@ -85,21 +86,22 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 			if workspace == "" {
 				workspace = "local"
 			}
-			if !definition.Enabled || (workspace != "existing" && workspace != "local" && workspace != "worktree") {
+			disabledWebhook = trigger == "webhook" && !definition.Enabled
+			if (!definition.Enabled && !disabledWebhook) || (workspace != "existing" && workspace != "local" && workspace != "worktree") {
 				if scheduled {
 					return nil, errAutomationNotDue
 				}
 				return nil, errors.New("automation runs require an enabled local, worktree, or existing-task definition")
 			}
 			task := runID
-			if workspace == "existing" {
+			if workspace == "existing" && !disabledWebhook {
 				var err error
 				task, err = wireuuid.Normalize(definition.SessionID)
 				if err != nil {
 					return nil, err
 				}
 			}
-			if workspace != "existing" && definition.ReuseSession && knownTask != nil && definition.LastSessionID != "" {
+			if !disabledWebhook && workspace != "existing" && definition.ReuseSession && knownTask != nil && definition.LastSessionID != "" {
 				lastTask, err := wireuuid.Normalize(definition.LastSessionID)
 				if err != nil {
 					return nil, err
@@ -109,6 +111,7 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 				}
 			}
 			occurrence, missed := now.Unix(), false
+			var nextScheduled *int64
 			if scheduled {
 				if !saveNonNull(definition.Schedule) || (definition.NextRunAt != nil && *definition.NextRunAt > now.Unix()) {
 					return nil, errAutomationNotDue
@@ -132,18 +135,11 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 					}
 				}
 				missed = definition.MissedRunGraceMinutes == nil || now.Unix()-occurrence > int64(*definition.MissedRunGraceMinutes)*60
-				var rows []map[string]json.RawMessage
-				if err := json.Unmarshal(doc["automations"], &rows); err != nil {
-					return nil, err
-				}
-				rows[index]["nextRunAt"] = json.RawMessage("null")
 				if next, err := cron.next(zone, now); err == nil {
-					rows[index]["nextRunAt"], _ = json.Marshal(next.Unix())
+					stamp := next.Unix()
+					nextScheduled = &stamp
 				}
-				doc["automations"], err = json.Marshal(rows)
-				if err != nil {
-					return nil, err
-				}
+
 			}
 			now := now.Unix()
 			result = ExistingAutomationRun{
@@ -153,18 +149,48 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 				Workspace: workspace, ProjectPath: definition.ProjectPath, Name: definition.Name, BaseBranch: definition.BaseBranch, Check: definition.Precheck,
 			}
 			if missed {
-				result.Status, result.FinishedAt, result.Error = "skippedMissed", &now, "scheduled occurrence expired"
+				result.Status, result.Error, result.RefusalKey = "skippedMissed", "scheduled occurrence expired", "missed"
+			}
+			if disabledWebhook {
+				result.Status, result.Error, result.RefusalKey = "skippedUnavailable", "the automation is disabled", "unavailable:disabled"
+			}
+			if result.Status != "pending" {
+				result.SessionID, result.MessageID, result.TurnID = "", "", ""
+				result.StartedAt, result.FinishedAt = &now, &now
+			}
+			var rows []map[string]json.RawMessage
+			if err := json.Unmarshal(doc["automations"], &rows); err != nil {
+				return nil, err
+			}
+			row := rows[index]
+			row["lastRunAt"], _ = json.Marshal(now)
+			row["lastRunStatus"], _ = json.Marshal(result.Status)
+			row["updatedAt"], _ = json.Marshal(now)
+			if result.RefusalKey != "" {
+				row["lastRefusalKey"], _ = json.Marshal(result.RefusalKey)
+			} else {
+				delete(row, "lastRefusalKey")
+			}
+			if scheduled {
+				row["nextRunAt"], _ = json.Marshal(nextScheduled)
+			}
+			doc["automations"], err = json.Marshal(rows)
+			if err != nil {
+				return nil, err
 			}
 			entry, err := json.Marshal(result.StoredAutomationRun)
 			if err != nil {
 				return nil, err
 			}
-			return append([]json.RawMessage{entry}, runs...), nil
+			return trimAutomationRuns(append([]json.RawMessage{entry}, runs...), id)
 		}
 		return nil, ErrUnknownAutomation
 	})
 	if errors.Is(err, errAutomationNotDue) {
 		return ExistingAutomationRun{}, nil
+	}
+	if err == nil && disabledWebhook {
+		err = errors.New("the automation is disabled")
 	}
 	return result, err
 }
@@ -223,7 +249,12 @@ func UpdateStoredAutomationRun(path string, run StoredAutomationRun, publish fun
 					continue
 				}
 				definition["lastRunStatus"], _ = json.Marshal(run.Status)
-				definition["lastRunAt"], _ = json.Marshal(run.ScheduledFor)
+				definition["updatedAt"], _ = json.Marshal(run.UpdatedAt)
+				if run.RefusalKey == "" {
+					delete(definition, "lastRefusalKey")
+				} else {
+					definition["lastRefusalKey"], _ = json.Marshal(run.RefusalKey)
+				}
 				if run.Status == "running" || run.Status == "completed" {
 					definition["lastSessionId"], _ = json.Marshal(run.SessionID)
 				}

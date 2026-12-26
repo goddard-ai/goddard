@@ -48,3 +48,37 @@ func TestScheduledAutomationRecordsOnlyLatestOccurrence(t *testing.T) {
 		})
 	}
 }
+
+func TestAutomationHistoryRetainsScheduledWatermark(t *testing.T) {
+	var rows []json.RawMessage
+	appendRun := func(run StoredAutomationRun) {
+		t.Helper()
+		raw, err := json.Marshal(run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, raw)
+	}
+	appendRun(StoredAutomationRun{ID: "active", AutomationID: "target", Status: "running"})
+	appendRun(StoredAutomationRun{ID: "unrelated", AutomationID: "other", Status: "completed"})
+	for range 60 {
+		appendRun(StoredAutomationRun{ID: "manual", AutomationID: "target", Trigger: "manual", Status: "completed"})
+	}
+	appendRun(StoredAutomationRun{ID: "watermark", AutomationID: "target", Trigger: "scheduled", Status: "skippedMissed", ScheduledFor: 123})
+	appendRun(StoredAutomationRun{ID: "old", AutomationID: "target", Trigger: "scheduled", Status: "completed", ScheduledFor: 122})
+	kept, err := trimAutomationRuns(rows, "target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := make(map[string]int)
+	for _, raw := range kept {
+		var run StoredAutomationRun
+		if err := json.Unmarshal(raw, &run); err != nil {
+			t.Fatal(err)
+		}
+		seen[run.ID]++
+	}
+	if seen["manual"] != 49 || seen["active"] != 1 || seen["unrelated"] != 1 || seen["watermark"] != 1 || seen["old"] != 0 {
+		t.Fatalf("unexpected retained runs: %v", seen)
+	}
+}
