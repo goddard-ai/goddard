@@ -16,12 +16,14 @@ import styles from './transcript-find.style'
 export function TranscriptFind({
   client,
   taskId,
+  inputRef,
   liveChange,
   onFind,
   onClose,
 }: {
   client: WakuClient
   taskId: string
+  inputRef: React.RefObject<HTMLInputElement | null>
   liveChange?: LiveTranscript | null
   onFind: (match: FindMatch) => void
   onClose: () => void
@@ -215,6 +217,7 @@ export function TranscriptFind({
       }}
     >
       <Input
+        ref={inputRef}
         autoFocus
         className={styles.input}
         aria-label="Find in task"

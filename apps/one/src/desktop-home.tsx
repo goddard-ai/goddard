@@ -646,10 +646,11 @@ function DesktopWorkspace() {
   const [paletteMode, setCommandPaletteOpen] = useState<boolean | 'sync'>(false)
   const commandPaletteOpen = Boolean(paletteMode)
   const syncPreviousFocus = useRef<HTMLElement | null>(null)
-  const [transcriptFindOpen, setTranscriptFindOpen] = useState(false)
-  useEffect(() => {
-    if (!transcriptFindOpen) setLiveFindLanding(null)
-  }, [transcriptFindOpen])
+  const [transcriptFind, setTranscriptFind] = useState<{
+    owner: string
+    previousFocus: HTMLElement | null
+  } | null>(null)
+  const transcriptFindInput = useRef<HTMLInputElement>(null)
   const [composerFocus, setComposerFocus] = useState<{ taskId: string; sequence: number } | null>(
     null,
   )
@@ -2077,6 +2078,14 @@ function DesktopWorkspace() {
   const remoteFinderCatalog = remoteFinderHost?.catalog
   const remoteFinderClient = remoteRow && remoteWorkspace
     ? remoteWorkspace.remotes.clientFor(remoteRow.target.hostId) : activeRemoteDraft?.client
+  const transcriptFindOwner = remoteSelected
+    ? remoteRow && remoteFinderClient ? remoteSelected : null
+    : viewedTask && connectedClient ? `local:${viewedTask.id}` : null
+  const transcriptFindOpen = transcriptFind !== null && transcriptFind.owner === transcriptFindOwner
+  function closeTranscriptFind() {
+    setTranscriptFind(null)
+    if (transcriptFindOpen) transcriptFind.previousFocus?.focus()
+  }
   const remoteTaskFileScope = remoteRow && remoteFinderCatalog && 'type' in remoteFinderCatalog
     ? remoteFileScope(remoteRow.task as AgentSession, remoteFinderCatalog.projects) : activeRemoteDraft?.scope
   const remoteFinderVisit = remoteRow && remoteFinderClient && remoteWorkspace
@@ -2990,8 +2999,10 @@ function DesktopWorkspace() {
   }
 
   useEffect(() => {
-    setTranscriptFindOpen(false)
-  }, [selectedTaskId, remoteSelected])
+    if (transcriptFindOpen) return
+    setTranscriptFind(null)
+    setLiveFindLanding(null)
+  }, [transcriptFindOpen])
 
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
@@ -3003,7 +3014,7 @@ function DesktopWorkspace() {
         !event.shiftKey &&
         event.key.toLowerCase() === 'f' &&
         !event.isComposing &&
-        ((selectedTaskId && connectedClient) || (remoteSelected && !selectedTerminalId)) &&
+        transcriptFindOwner &&
         !commandPaletteOpen &&
         !fileFinderOpen &&
         !remoteFinderOpen &&
@@ -3012,16 +3023,22 @@ function DesktopWorkspace() {
         !imageViewerOpen
       ) {
         event.preventDefault()
-        setTranscriptFindOpen(true)
+        if (transcriptFindOpen) {
+          transcriptFindInput.current?.focus()
+          transcriptFindInput.current?.select()
+        } else {
+          setTranscriptFind({
+            owner: transcriptFindOwner,
+            previousFocus: document.activeElement as HTMLElement | null,
+          })
+        }
       }
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [
-    remoteSelected,
-    selectedTerminalId,
-    selectedTaskId,
-    connectedClient,
+    transcriptFindOwner,
+    transcriptFindOpen,
     commandPaletteOpen,
     fileFinderOpen,
     remoteFinderOpen,
@@ -5440,7 +5457,8 @@ function DesktopWorkspace() {
             toggleGit={() => setGitPanelOpen(!gitPanelOpen)}
             workspace={remoteWorkspace}
             findOpen={transcriptFindOpen}
-            closeFind={() => setTranscriptFindOpen(false)}
+            findInput={transcriptFindInput}
+            closeFind={closeTranscriptFind}
           />
         )}
         <header className={selectedTerminalId || remoteSelected ? styles.hiddenTerminalSurface : 'task-header'}>
@@ -5762,13 +5780,14 @@ function DesktopWorkspace() {
           ))}
         </div>
         <div ref={transcriptBody} className={selectedTerminalId || remoteSelected ? styles.hiddenTerminalSurface : styles.taskBody}>
-        {transcriptFindOpen && selectedTask && connectedClient && (
+        {transcriptFindOpen && !remoteSelected && selectedTask && connectedClient && (
           <TranscriptFind
             key={selectedTask.id}
             client={connectedClient}
             taskId={selectedTask.id}
             liveChange={activeLive}
-            onClose={() => setTranscriptFindOpen(false)}
+            inputRef={transcriptFindInput}
+            onClose={closeTranscriptFind}
             onFind={(match) => {
               if (match.live) {
                 if (activeLive?.session.id !== selectedTask.id) return

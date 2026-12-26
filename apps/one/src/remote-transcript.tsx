@@ -78,6 +78,7 @@ export function RemoteTranscript({
   compact,
   onLand,
   findOpen,
+  findInput,
   closeFind,
   onFinderDraft,
   onWorkspaceFileLink,
@@ -97,6 +98,7 @@ export function RemoteTranscript({
   promptHandle?: React.RefObject<ComposerPromptHandle | null>
   onSubmittedPrompt?: React.ComponentProps<typeof Composer>['onSubmittedPrompt']
   findOpen: boolean
+  findInput: React.RefObject<HTMLInputElement | null>
   closeFind: () => void
   positionNamespace: string | null
   onWorkspaceFileLink: (target: string, resolvedReference?: boolean) => boolean
@@ -438,6 +440,7 @@ export function RemoteTranscript({
             client={client}
             taskId={sessionId}
             liveChange={activeLive}
+            inputRef={findInput}
             onClose={closeFind}
             onFind={({ entryId, live: liveMatch }) => {
               if (liveMatch) {
