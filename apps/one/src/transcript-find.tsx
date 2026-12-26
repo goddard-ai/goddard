@@ -11,6 +11,7 @@ import {
   type LiveFindSnapshot,
 } from './live-transcript-find'
 import styles from './transcript-find.style'
+import { outputFind, type OutputFind } from './transcript-output-find'
 
 /** Search the daemon's retained transcript without loading its full history. */
 export function TranscriptFind({
@@ -20,6 +21,7 @@ export function TranscriptFind({
   inputRef,
   liveChange,
   onFind,
+  onOutputFind,
   onClose,
 }: {
   client: WakuClient
@@ -28,6 +30,7 @@ export function TranscriptFind({
   inputRef: React.RefObject<HTMLInputElement | null>
   liveChange?: LiveTranscript | null
   onFind: (match: FindMatch) => void
+  onOutputFind: (find: OutputFind | null) => void
   onClose: () => void
 }) {
   const [query, setQuery] = useState(initialQuery)
@@ -36,6 +39,10 @@ export function TranscriptFind({
   }, [initialQuery, inputRef])
   const [matches, setMatches] = useState<FindMatch[]>([])
   const [selected, setSelected] = useState(0)
+  useEffect(() => {
+    onOutputFind(outputFind(query, matches, selected))
+  }, [query, matches, selected, onOutputFind])
+  useEffect(() => () => onOutputFind(null), [onOutputFind])
   const [loading, setLoading] = useState(false)
   const [complete, setComplete] = useState(false)
   const [error, setError] = useState<string | null>(null)

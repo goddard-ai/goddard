@@ -43,6 +43,7 @@ import { Composer, type ComposerPromptHandle } from './composer'
 import { pickMacAttachments } from './attachment-picker.macos'
 import { remoteComposerActions, remoteDraftStore } from './remote-composer'
 import { remoteQueueJournal } from './remote-queue-journal'
+import type { OutputFind } from './transcript-output-find'
 import { TranscriptFind } from './transcript-find'
 import { remoteFinderEditorOwner, type RemoteDraftFinder } from './remote-file-finder'
 import { transcriptLanding } from './transcript-landing'
@@ -132,6 +133,7 @@ export function RemoteTranscript({
   useEffect(() => () => search.clear(), [search])
   const result = useSnapshot(search)
   const [visit, setVisit] = useState(0)
+  const [outputFind, setOutputFind] = useState<OutputFind | null>(null)
   const [liveFindLanding, setLiveFindLanding] = useState<{
     taskId: string; key: string; rowKey: string; activityId?: string
   } | null>(null)
@@ -446,6 +448,7 @@ export function RemoteTranscript({
             liveChange={activeLive}
             inputRef={findInput}
             onClose={closeFind}
+            onOutputFind={setOutputFind}
             onFind={(match) => {
               const liveMatch = match.live
               if (liveMatch) {
@@ -541,6 +544,7 @@ export function RemoteTranscript({
             }}
             data={data}
             live={live ?? undefined}
+            outputFind={outputFind}
             liveFindLanding={liveFindLanding?.taskId === sessionId ? liveFindLanding : null}
             forking={!!forkState.pending[forkKey] || !forkRecovery.ready || !!forkRecovery.pending}
             forkNotice={forkRecoveryMessage ?? forkState.notices[forkKey]}

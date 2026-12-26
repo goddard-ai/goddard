@@ -1,6 +1,7 @@
 import { earlierTranscriptReference, resolveTranscriptReference, transcriptReferencePath } from './file-finder-links'
 import type { ReferenceContext } from '@waku/client'
 import styles from './transcript-view.style'
+import { outputFindRanges, type OutputFind } from './transcript-output-find'
 import {
   activityDisclosureSections,
   activityDisplayTitle,
@@ -144,6 +145,7 @@ export function TranscriptView({
   onRemovePreview,
   revealActivityId,
   revealActivityRow,
+  outputFind,
   liveFindLanding,
   workspacePath,
   referencePath,
@@ -198,6 +200,7 @@ export function TranscriptView({
   onRemovePreview?: (id: string) => Promise<void>
   revealActivityId?: string
   revealActivityRow?: string
+  outputFind?: OutputFind | null
   liveFindLanding?: { key: string; rowKey: string; activityId?: string } | null
   workspacePath?: string | null
   referencePath?: string | null
@@ -478,6 +481,12 @@ export function TranscriptView({
           : [],
       ),
   )
+  // Row virtualization can remount an old result while the user scrolls away.
+  // Only an explicit visit should recenter it.
+  const outputReveal = useMemo(
+    () => ({ done: false }),
+    [outputFind?.entryId, outputFind?.active, outputFind?.query, liveFindLanding?.key],
+  )
   const lastLiveFindLanding = useRef<string | null>(null)
   const liveFindTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const liveFindRows = useRef(rows)
@@ -618,7 +627,16 @@ export function TranscriptView({
                           {sections.map((section) => (
                             <div className="activity-detail" key={section.kind}>
                               {section.label && <div>{section.label}</div>}
-                              <pre>{section.content}</pre>
+                              <pre>
+                                {section.kind === 'output' && outputFind?.entryId === activity.id ? (
+                                  <MatchedOutput
+                                    raw={activity.output ?? ''}
+                                    content={section.content}
+                                    find={outputFind}
+                                    reveal={outputReveal}
+                                  />
+                                ) : section.content}
+                              </pre>
                             </div>
                           ))}
                           {!!activity.file_changes?.length && (
@@ -933,6 +951,8 @@ export function TranscriptView({
       onMoreMessage,
       onMoreActivity,
       loadingPayload,
+      outputFind,
+      outputReveal,
       responseCopies,
       responseForks,
       data,
@@ -1086,4 +1106,49 @@ export function TranscriptView({
       />
     </div>
   )
+}
+
+
+function MatchedOutput({ raw, content, find, reveal }: {
+  raw: string
+  content: string
+  find: OutputFind
+  reveal: { done: boolean }
+}) {
+  const active = useRef<HTMLSpanElement>(null)
+  const ranges = useMemo(() => outputFindRanges(raw, find), [raw, find])
+  const selected = ranges.find((range) => range.active)
+  useEffect(() => {
+    if (!selected || reveal.done) return
+    // Wait for the virtual list to position the containing group first.
+    let frame: number | undefined
+    const timer = setTimeout(() => {
+      frame = requestAnimationFrame(() => {
+        if (!active.current || reveal.done) return
+        active.current.scrollIntoView({ block: 'center', inline: 'nearest' })
+        reveal.done = true
+      })
+    }, 0)
+    return () => {
+      clearTimeout(timer)
+      if (frame !== undefined) cancelAnimationFrame(frame)
+    }
+  }, [selected?.start, selected?.end, reveal])
+  const parts = []
+  let cursor = 0
+  for (const range of ranges) {
+    parts.push(content.slice(cursor, range.start))
+    parts.push(
+      <span
+        key={range.start}
+        ref={range.active ? active : undefined}
+        className={range.active ? styles.activeMatch : styles.match}
+      >
+        {content.slice(range.start, range.end)}
+      </span>,
+    )
+    cursor = range.end
+  }
+  parts.push(content.slice(cursor))
+  return <>{parts}</>
 }

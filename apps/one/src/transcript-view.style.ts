@@ -1,6 +1,14 @@
 import { css, cva } from '../styled-system/css/index.mjs'
 
 export default {
+  match: css({
+    backgroundColor: 'rgba(249, 206, 31, 0.20)',
+    '@media (prefers-color-scheme: dark)': { backgroundColor: 'rgba(239, 192, 6, 0.18)' },
+  }),
+  activeMatch: css({
+    backgroundColor: 'rgba(255, 138, 20, 0.70)',
+    '@media (prefers-color-scheme: dark)': { backgroundColor: 'rgba(255, 128, 0, 0.78)' },
+  }),
   attachments: css({ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '6px' }),
   attachment: css({
     display: 'flex',

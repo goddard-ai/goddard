@@ -107,6 +107,7 @@ import { remoteDraftStore } from './remote-composer'
 import { FinderProjectSwitcher, type FinderProject } from './finder-project-switcher'
 import type { DaemonOwner } from './daemon-routing'
 import type { FindMatch } from './live-transcript-find'
+import type { OutputFind } from './transcript-output-find'
 import { TranscriptFind } from './transcript-find'
 import { AnnotationOffer } from './annotation-offer'
 import {
@@ -559,6 +560,7 @@ function DesktopWorkspace() {
   const [openingParked, setOpeningParked] = useState(false)
   const positionEpoch = useRef(0)
   const [reopenLatest, setReopenLatest] = useState(0)
+  const [outputFind, setOutputFind] = useState<OutputFind | null>(null)
   const [liveFindLanding, setLiveFindLanding] = useState<{
     taskId: string; key: string; rowKey: string; activityId?: string
   } | null>(null)
@@ -5819,6 +5821,7 @@ function DesktopWorkspace() {
             liveChange={activeLive}
             inputRef={transcriptFindInput}
             onClose={closeTranscriptFind}
+            onOutputFind={setOutputFind}
             onFind={(match) => {
               if (match.live) {
                 if (activeLive?.session.id !== selectedTask.id) return
@@ -6014,6 +6017,7 @@ function DesktopWorkspace() {
                 : (transcript.data as SavedTranscript)
             }
             live={visibleLive ?? undefined}
+            outputFind={outputFind}
             liveFindLanding={liveFindLanding?.taskId === selectedTask.id ? liveFindLanding : null}
             revealActivityId={landingActivityId}
             revealActivityRow={landingActivityId ? landingRowKey : undefined}
