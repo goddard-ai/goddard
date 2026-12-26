@@ -2,7 +2,7 @@ import { DesktopSidePanel } from './desktop-side-panel'
 import { reviewNavigation } from './review-navigation'
 import { useCommitOverview } from './git-commit-overview'
 import { ReviewFiles } from './review-files'
-import { generateSubject } from './git-dialog-actions'
+import { commitShortcut, generateSubject } from './git-dialog-actions'
 import { replaceSyncRecord, runGitSync, syncDetails, syncResolutionPrompt } from './git-sync'
 import { verifyReviewedPatch, type ReviewedPatch } from './git-reviewed-patch'
 import type { AgentSession, WakuClient } from '@waku/client'
@@ -827,6 +827,21 @@ function ReadyGitPanel({
           overview.request.restore()
           return
         }
+        if (commitShortcut(event, event.nativeEvent.isComposing) === 'commit') {
+          const target = event.target as HTMLElement
+          if (event.defaultPrevented || !event.currentTarget.contains(target) ||
+              target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'))
+            return
+          event.preventDefault()
+          event.stopPropagation()
+          if (event.repeat || overview || discardTarget || confirmAll || busy.current ||
+              pending || landingBusy || loading || uncertain || syncState || !snapshot)
+            return
+          if (snapshot.upstream && snapshot.upstream.behind > 0) void sync()
+          else if (canCommit) submitCommit()
+          else if (!snapshot.staged.length && !snapshot.unstaged.length && snapshot.can_push) void push()
+          return
+        }
         if (
           event.key.toLowerCase() === 'f' &&
           event.metaKey &&
@@ -1216,20 +1231,10 @@ function ReadyGitPanel({
               readOnly={pending}
               onValueChange={setMessage}
               onKeyDown={(event) => {
-                if (
-                  (event.key !== 'Enter' && event.key.toLowerCase() !== 'g') ||
-                  !event.metaKey ||
-                  event.altKey ||
-                  event.ctrlKey ||
-                  event.shiftKey ||
-                  event.nativeEvent.isComposing
-                )
-                  return
+                if (commitShortcut(event, event.nativeEvent.isComposing) !== 'generate') return
                 event.preventDefault()
                 event.stopPropagation()
-                if (event.repeat || confirmAll) return
-                if (event.key.toLowerCase() === 'g') void generateMessage()
-                else submitCommit()
+                if (!event.repeat && !confirmAll) void generateMessage()
               }}
             />
             <button
