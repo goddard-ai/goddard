@@ -233,6 +233,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			},
 		}
 	}
+	exposure := &exposureService{ctx: ctx}
+	defer exposure.set(nil)
+	runtime.Fallback = backend.ExposureBackend{Set: exposure.set, Fallback: runtime.Fallback}
+	stats := &backend.DaemonStatsBackend{
+		Fallback: runtime.Fallback,
+		Counts:   func() (int, int) { return runtime.RuntimeCount(), state.Live.SessionCount() },
+		Report:   func(err error) { fmt.Fprintf(stderr, "daemon stats: %v\n", err) },
+	}
+	stopStats := backend.StartDaemonStats(ctx, root, stats)
+	runtime.Fallback = stats
+	cleanShutdown := false
+	defer func() { stopStats(cleanShutdown) }()
 	bossEnabled := *enableBoss
 	if !bossEnabled {
 		raw, err := readSettings()
@@ -257,9 +269,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		defer stop()
 	}
-	exposure := &exposureService{ctx: ctx}
-	defer exposure.set(nil)
-	runtime.Fallback = backend.ExposureBackend{Set: exposure.set, Fallback: runtime.Fallback}
 	if err := automations.RecoverRuns(runtimeCtx, state.DB); err != nil {
 		automations.Dispatch = nil
 		fmt.Fprintf(stderr, "automation dispatch disabled after recovery error: %v\n", err)
@@ -331,6 +340,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	cleanShutdown = true
 	return nil
 }
 

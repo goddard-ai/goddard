@@ -102,3 +102,10 @@ func LoadLiveSessions(ctx context.Context, db *sql.DB) (*LiveSessions, error) {
 	}
 	return state, nil
 }
+
+// SessionCount includes skeletons without reading their transcripts.
+func (s *LiveSessions) SessionCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.sessions)
+}

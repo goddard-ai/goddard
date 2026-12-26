@@ -159,6 +159,48 @@ func testCandidate(t *testing.T, host string) {
 		return ws, shutdown
 	}
 	ws, shutdown := connect()
+	checkStats := func(restarted bool) {
+		t.Helper()
+		const id = "20000000-0000-4000-8000-000000000801"
+		const nilUUID = "00000000-0000-0000-0000-000000000000"
+		if err := ws.WriteJSON(map[string]any{
+			"type": "request", "requestId": id, "sessionId": nilUUID, "runtimeId": nilUUID,
+			"command": map[string]string{"type": "getDaemonStats"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		type sample struct {
+			At          int64
+			DaemonRssMb *uint64
+		}
+		for {
+			var reply struct {
+				RequestID string
+				Outcome   struct {
+					Status  string
+					Payload struct {
+						Type                  string
+						Current, PreviousBoot *sample
+						PreviousBootClean     bool
+					}
+				}
+			}
+			if err := ws.ReadJSON(&reply); err != nil {
+				t.Fatal(err)
+			}
+			if reply.RequestID != id {
+				continue
+			}
+			payload := reply.Outcome.Payload
+			if reply.Outcome.Status != "ok" || payload.Type != "daemonStats" ||
+				payload.Current == nil || payload.Current.At == 0 || payload.Current.DaemonRssMb == nil ||
+				(payload.PreviousBoot != nil) != restarted || payload.PreviousBootClean {
+				t.Fatalf("getDaemonStats (restarted=%v): %+v", restarted, reply.Outcome)
+			}
+			return
+		}
+	}
+	checkStats(false)
 	const project = "20000000-0000-4000-8000-000000000013"
 	const task = "20000000-0000-4000-8000-000000000014"
 	const request = "20000000-0000-4000-8000-000000000015"
@@ -288,6 +330,7 @@ func testCandidate(t *testing.T, host string) {
 		waitOutput(task, "waiting")
 		shutdown()
 		ws, shutdown = connect()
+		checkStats(true)
 		runtime = "20000000-0000-4000-8000-000000000022"
 		send("20000000-0000-4000-8000-000000000023", startCommand)
 		send("20000000-0000-4000-8000-000000000027", map[string]any{"type": "cancel"})

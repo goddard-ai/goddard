@@ -356,3 +356,10 @@ func runtimeUUID() (string, error) {
 	value := hex.EncodeToString(data[:])
 	return value[:8] + "-" + value[8:12] + "-" + value[12:16] + "-" + value[16:20] + "-" + value[20:], nil
 }
+
+// RuntimeCount reports the number of live provider routes owned by the daemon.
+func (b *StableRuntimeBackend) RuntimeCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.routes)
+}
