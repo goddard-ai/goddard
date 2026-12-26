@@ -94,7 +94,7 @@ import { Composer, type ComposerPromptHandle } from './composer'
 import { PermissionCard, UserInputCard } from './attention-card'
 import { PromptDeliveryUncertainError, sendPrompt } from './send-prompt'
 import { restoreRewindDraft } from './restore-rewind-draft'
-import { CheckpointAlert, useQueuedCheckpointTurn } from './checkpoint-alert'
+import { CheckpointAlert, useTranscriptCheckpoint } from './checkpoint-alert'
 import { FollowUpList } from './follow-up-list'
 import { restoreQueuedFollowUp } from './queued-follow-up-edit'
 import { activateNewTask, newTask, prepareNewTask } from './new-task'
@@ -776,7 +776,7 @@ function DesktopWorkspace() {
   const live = useSnapshot(live$)
   const unseen = useSnapshot(unseen$)
   const followUps = useSnapshot(followUps$)
-  const pendingCheckpointTurn = useQueuedCheckpointTurn(
+  const transcriptCheckpoint = useTranscriptCheckpoint(
     checkpoints, selectedTaskId,
     selectedTaskId ? followUps.queues[selectedTaskId] as readonly QueuedMessage[] | undefined : undefined,
   )
@@ -5355,7 +5355,8 @@ function DesktopWorkspace() {
         !error ? (
           <TranscriptView
             onReviewTurn={openTurnReview}
-            pendingCheckpointTurn={pendingCheckpointTurn}
+            pendingCheckpointTurn={transcriptCheckpoint.pendingTurn}
+            capturedCheckpoint={transcriptCheckpoint.captured}
             client={connectedClient}
             revealLocalAttachments={daemonConfig.kind === 'unconfigured'}
             onLinkPress={(target, resolvedReference) => {

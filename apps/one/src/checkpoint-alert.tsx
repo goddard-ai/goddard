@@ -3,7 +3,7 @@ import { useCallback, useSyncExternalStore } from 'react'
 import type { QueuedMessage } from '@waku/client'
 import type { createCheckpointCoordinator } from './checkpoint-coordinator'
 
-export function useQueuedCheckpointTurn(
+export function useTranscriptCheckpoint(
   checkpoints: ReturnType<typeof createCheckpointCoordinator> | null | undefined,
   taskId: string | null,
   queue: readonly QueuedMessage[] | undefined,
@@ -12,7 +12,12 @@ export function useQueuedCheckpointTurn(
     checkpoints ? subscribe(checkpoints.state, change) : () => {}, [checkpoints])
   const turn = useSyncExternalStore(observe, () =>
     taskId ? checkpoints?.state.capturing[taskId] : undefined)
-  return queue?.some((message) => !message.source || message.source === 'user') ? turn : undefined
+  const captured = useSyncExternalStore(observe, () =>
+    taskId ? checkpoints?.state.captured[taskId] : undefined)
+  return {
+    pendingTurn: queue?.some((message) => !message.source || message.source === 'user') ? turn : undefined,
+    captured,
+  }
 }
 
 export function CheckpointAlert({

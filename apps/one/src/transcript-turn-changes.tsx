@@ -1,4 +1,5 @@
-import type { Checkpoint, WakuClient } from '@waku/client'
+import type { WakuClient } from '@waku/client'
+import type { CapturedTurnCheckpoint } from './checkpoint-coordinator'
 import { createButton } from 'onyxia/pandacss'
 import { useMemo, useState } from 'react'
 import { FileTypeIcon } from './file-type-icon-view'
@@ -29,7 +30,7 @@ export function TranscriptTurnChangesPending() {
 }
 
 export function TranscriptTurnChanges({ checkpoint, client, cwd, taskId, turnId, turnCount, open }: {
-  checkpoint: Checkpoint
+  checkpoint: CapturedTurnCheckpoint['checkpoint']
   client: WakuClient
   cwd: string
   taskId: string

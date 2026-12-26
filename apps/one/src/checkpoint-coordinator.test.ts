@@ -56,7 +56,11 @@ test('turn completion and queued dispatch share a single checkpoint in the owned
 
 test('the pending capture identifies the settled turn only while its checkpoint is in flight', async () => {
   const started = Promise.withResolvers<void>()
-  const captured = Promise.withResolvers<{ type: string; result: { type: string } }>()
+  const checkpoint = {
+    turn_count: 2, git_ref: 'refs/fixture', status: 'ready',
+    files: [{ path: 'file', additions: 1, deletions: 0 }], additions: 1, deletions: 0, created_at: 0,
+  }
+  const captured = Promise.withResolvers<{ type: string; result: { type: string; checkpoint: typeof checkpoint } }>()
   const coordinator = createCheckpointCoordinator()
   coordinator.setClient({
     async request(command: { type: string }) {
@@ -74,9 +78,14 @@ test('the pending capture identifies the settled turn only while its checkpoint 
   const pending = coordinator.ensure(task.id)
   await started.promise
   expect(coordinator.state.capturing.task).toBe('turn')
-  captured.resolve({ type: 'workspace', result: { type: 'checkpoint' } })
+  captured.resolve({ type: 'workspace', result: { type: 'checkpoint', checkpoint } })
   await pending
   expect(coordinator.state.capturing.task).toBeUndefined()
+  expect(coordinator.state.captured.task).toEqual({
+    turnId: 'turn', historyGeneration: 3, cwd: '/linked', checkpoint,
+  })
+  coordinator.setClient(null)
+  expect(coordinator.state.captured.task).toBeUndefined()
 })
 
 test('checkpoint capture rejects pending, transferred or stale task state before any workspace operation', async () => {

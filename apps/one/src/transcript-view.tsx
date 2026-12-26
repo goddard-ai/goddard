@@ -13,6 +13,7 @@ import { useCommitOverview } from './git-commit-overview'
 import type { CommitRequest } from './git-commit-overview-state'
 import type { TurnReviewRequest } from './workspace-review-data'
 import { TranscriptTurnChanges, TranscriptTurnChangesPending } from './transcript-turn-changes'
+import type { CapturedTurnCheckpoint } from './checkpoint-coordinator'
 import { VirtualList } from 'one/ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SavedTranscript } from './transcript-data'
@@ -102,6 +103,7 @@ export function TranscriptView({
   onRunCodeBlock,
   onReviewTurn,
   pendingCheckpointTurn,
+  capturedCheckpoint,
   onLinkPress,
   data,
   live,
@@ -153,6 +155,7 @@ export function TranscriptView({
   onRunCodeBlock?: (command: CustomCommand) => void
   onReviewTurn?: (request: TurnReviewRequest) => void
   pendingCheckpointTurn?: string
+  capturedCheckpoint?: CapturedTurnCheckpoint
   data: SavedTranscript
   live?: LiveTranscript
   disablePaging?: boolean
@@ -683,7 +686,12 @@ export function TranscriptView({
         ? rewindTurns.find((turn) => turn.id === row.message.turn_id)
         : undefined
       const reviewCwd = referencePath ?? workspacePath
-      const checkpoint = rewindTurn?.checkpoint
+      const checkpoint = rewindTurn?.checkpoint ?? (
+        capturedCheckpoint && rewindTurn && capturedCheckpoint.turnId === rewindTurn.id &&
+        capturedCheckpoint.checkpoint.turn_count === rewindTurn.turn_count &&
+        capturedCheckpoint.historyGeneration === rewindGeneration && capturedCheckpoint.cwd === reviewCwd
+          ? capturedCheckpoint.checkpoint : undefined
+      )
       return (
         <div
           data-testid="transcript-message"
@@ -931,6 +939,7 @@ export function TranscriptView({
       onRunCodeBlock,
       onReviewTurn,
       pendingCheckpointTurn,
+      capturedCheckpoint,
       openLink,
       previewError,
     ],

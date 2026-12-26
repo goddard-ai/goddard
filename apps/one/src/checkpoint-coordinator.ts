@@ -1,11 +1,19 @@
 import { proxy, readonly } from 'onyxia/valtio'
-import type { AgentSession, WakuClient } from '@waku/client'
+import type { AgentSession, Checkpoint, WakuClient } from '@waku/client'
+
+export type CapturedTurnCheckpoint = {
+  cwd: string
+  turnId: string
+  historyGeneration: number
+  checkpoint: Omit<Checkpoint, 'files'> & { files: readonly Readonly<Checkpoint['files'][number]>[] }
+}
 
 /** Capture endings observed by this connection before a queued turn starts. */
 export function createCheckpointCoordinator(onError?: (message: string) => void) {
   const state = proxy({
     errors: {} as Record<string, string | undefined>,
     capturing: {} as Record<string, string | undefined>,
+    captured: {} as Record<string, CapturedTurnCheckpoint | undefined>,
   })
   let client: WakuClient | null = null
   let generation = 0
@@ -19,6 +27,7 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
     generation++
     state.errors = {}
     state.capturing = {}
+    state.captured = {}
     observed.clear()
     pending.clear()
     statuses.clear()
@@ -155,6 +164,15 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
         if (generation !== request) throw new Error('The daemon connection changed.')
         if (captured.type !== 'workspace' || captured.result.type !== 'checkpoint')
           throw new Error('The daemon did not return the turn checkpoint.')
+        if (observed.get(taskId) === observedTurn && captured.result.checkpoint?.status === 'ready') {
+          delete state.captured[taskId]
+          state.captured[taskId] = {
+            cwd, turnId: turn.id, historyGeneration: task.history_generation ?? 0,
+            checkpoint: captured.result.checkpoint,
+          }
+          const tasks = Object.keys(state.captured)
+          if (tasks.length > 64) delete state.captured[tasks[0]!]
+        }
       }
       if (observed.get(taskId) !== observedTurn) throw new Error('The task started another turn.')
       delete state.errors[taskId]

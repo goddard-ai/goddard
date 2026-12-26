@@ -9,7 +9,7 @@ import type { DraftDirectory } from './saved-drafts'
 import { composerGoal } from './goal-command'
 import type { CompactTarget } from './compact-context'
 import { watchTaskRead } from './task-read.macos'
-import { CheckpointAlert, useQueuedCheckpointTurn } from './checkpoint-alert'
+import { CheckpointAlert, useTranscriptCheckpoint } from './checkpoint-alert'
 import { missingTranscriptEntry, transcriptPositionEntryId, type TranscriptPosition } from './transcript-position'
 import { readTranscriptPositions, rememberTranscriptPosition, writeTranscriptPositions } from './transcript-position-storage'
 import { desktopTaskCanRestore } from './desktop-task-selection'
@@ -244,7 +244,7 @@ export function RemoteTranscript({
   const [, changed] = useState(0)
   const queue = binding && binding.identity === identity ? binding.queue : null
   const checkpoints = hostId && identity ? workspace.catalogs.followUps.checkpointsFor(hostId, identity) : null
-  const pendingCheckpointTurn = useQueuedCheckpointTurn(
+  const transcriptCheckpoint = useTranscriptCheckpoint(
     checkpoints, sessionId,
     sessionId ? queue?.queues[sessionId] as readonly QueuedMessage[] | undefined : undefined,
   )
@@ -458,7 +458,8 @@ export function RemoteTranscript({
         ) : data && (searching || (positionsReady && !missing)) ? (
           <RemoteRewindTranscript
             workspace={workspace}
-            pendingCheckpointTurn={pendingCheckpointTurn}
+            pendingCheckpointTurn={transcriptCheckpoint.pendingTurn}
+            capturedCheckpoint={transcriptCheckpoint.captured}
             identity={identity}
             hostId={hostId}
             git={git}
