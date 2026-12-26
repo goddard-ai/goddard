@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -87,7 +88,7 @@ func testCandidate(t *testing.T, host string) {
 
 	}
 	t.Setenv("GODDARD_DAEMON_TOKEN", "isolated-test")
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	connect := func() (*websocket.Conn, func()) {
 		t.Helper()
@@ -644,6 +645,61 @@ func testCandidate(t *testing.T, host string) {
 			select {
 			case <-ctx.Done():
 				t.Fatal("manual automation run was not settled")
+			case <-ticker.C:
+			}
+		}
+
+		occurrence := time.Now().UTC().Truncate(time.Second).Add(3 * time.Second)
+		expression := fmt.Sprintf("%d %d %d %d %d * %d", occurrence.Second(), occurrence.Minute(),
+			occurrence.Hour(), occurrence.Day(), occurrence.Month(), occurrence.Year())
+		send("20000000-0000-4000-8000-000000000055", map[string]any{
+			"type": "upsertAutomation", "input": map[string]any{
+				"id": "20000000-0000-4000-8000-000000000099", "name": "Scheduled review", "prompt": "assistant-answer",
+				"provider": "codex", "model": "fixture", "projectPath": projectDir, "enabled": true, "workspace": "existing", "sessionId": task,
+				"schedule": map[string]any{"kind": "cron", "expression": expression}, "timezone": "UTC", "missedRunGraceMinutes": 1,
+			},
+		})
+		for {
+			raw, err := os.ReadFile(filepath.Join(root, "automations.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var document struct {
+				Runs []struct {
+					Trigger, Status, Error, TurnID string
+					ScheduledFor                   int64
+				}
+			}
+			if err := json.Unmarshal(raw, &document); err != nil {
+				t.Fatal(err)
+			}
+			done := false
+			for _, run := range document.Runs {
+				if run.Trigger != "scheduled" {
+					continue
+				}
+				if run.ScheduledFor != occurrence.Unix() || len(document.Runs) != 2 {
+					t.Fatal("scheduler recorded an unexpected or duplicate occurrence")
+				}
+				switch run.Status {
+				case "failed", "skippedMissed":
+					t.Fatalf("scheduled automation did not execute: %s", run.Error)
+				case "completed":
+					var count int
+					err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE session_id=? AND turn_id=?
+						AND role='assistant' AND content='assistant done'`, task, run.TurnID).Scan(&count)
+					if err != nil || count != 1 {
+						t.Fatalf("scheduled provider reply count = %d, error = %v", count, err)
+					}
+					done = true
+				}
+			}
+			if done {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("clock-triggered automation did not settle")
 			case <-ticker.C:
 			}
 		}
