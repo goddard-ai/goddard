@@ -6,6 +6,7 @@ import { createServer } from 'node:net'
 import { userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { AgentSession, Project } from '@waku/client'
+import { moveTaskToWorktree } from '../src/move-task-worktree'
 import { RemoteAuthCancelled } from '../src/remote-daemons'
 import { askpassRelay, createAskpassReader } from '../src/ssh-askpass'
 import { createBatchSshPlatform, type SshSystem } from '../src/ssh-batch-platform'
@@ -238,6 +239,8 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
     }
     const link = await open(host, interactive, controller)
     let pid: string
+    let movedPath: string | undefined
+    const fixtureProject = release === 'valid' ? { ...project, path: join(directory, 'repository') } : project
     try {
       checkReleaseRequests()
       if (
@@ -247,14 +250,37 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
       const catalog = await link.load()
       if (catalog.projects.length || catalog.sessions.length)
         throw new Error('The SSH fixture daemon did not start with an empty catalog.')
+      if (release === 'valid') {
+        const cloned = Bun.spawnSync(
+          ['/usr/bin/git', 'clone', '--no-hardlinks', project.path, fixtureProject.path],
+          { env },
+        )
+        if (cloned.exitCode !== 0) throw new Error('Could not clone the SSH worktree move fixture.')
+        await writeFile(join(fixtureProject.path, 'unstaged.txt'), 'dirty SSH checkout\n')
+        await writeFile(join(fixtureProject.path, 'untracked.txt'), 'untracked SSH file\n')
+      }
       const saved = await link.client.request({
         type: 'saveTaskState',
-        projects: [project],
+        projects: [fixtureProject],
         sessions: [task],
         liveSessionIds: [task.id],
         sessionTails: [],
       })
       if (saved.type !== 'taskStateSaved') throw new Error('Could not save a task over SSH.')
+      if (release === 'valid') {
+        const source = saved.sessions.find((row) => row.id === task.id)
+        if (!source) throw new Error('The SSH daemon did not return the task to move.')
+        await moveTaskToWorktree(link.client, source, fixtureProject.path, () => link.client.connected)
+        const moved = await link.client.request({ type: 'hydrateSession', sessionId: task.id })
+        if (moved.type !== 'session' || moved.session?.workspace?.kind !== 'worktree' ||
+            moved.session.workspace_moved_from !== fixtureProject.path)
+          throw new Error('The SSH daemon did not preserve the moved workspace metadata.')
+        movedPath = moved.session.workspace.path
+        if (await readFile(join(movedPath, 'unstaged.txt'), 'utf8') !== 'dirty SSH checkout\n' ||
+            await readFile(join(movedPath, 'untracked.txt'), 'utf8') !== 'untracked SSH file\n' ||
+            await readFile(join(fixtureProject.path, 'untracked.txt'), 'utf8') !== 'untracked SSH file\n')
+          throw new Error('The SSH worktree move did not preserve the checkout contents.')
+      }
       pid = await readFile(pidFile, 'utf8')
     } finally {
       await link.close()
@@ -266,6 +292,9 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
         result.type !== 'session' || result.session?.id !== task.id ||
         result.session.title !== task.title
       ) throw new Error('One could not hydrate the saved task after reconnecting over SSH.')
+      if (movedPath && (result.session.workspace?.kind !== 'worktree' ||
+          result.session.workspace.path !== movedPath))
+        throw new Error('The moved SSH worktree did not survive reconnect.')
       if (await readFile(pidFile, 'utf8') !== pid)
         throw new Error('The packaged bootstrap did not reuse the live daemon.')
     } finally {
