@@ -170,6 +170,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Scratch: scratch, Plans: plans,
 	}
 	resolveAutomationProvider := configuredProviderResolver(probe, readSettings)
+	automations.KnownTask = func(task string) bool {
+		row, err := state.Live.Get(task)
+		return err == nil && row != nil
+	}
 	automations.Dispatch = func(ctx context.Context, run storage.ExistingAutomationRun) error {
 		return runtime.DispatchExistingAutomation(ctx, run, resolveAutomationProvider)
 	}

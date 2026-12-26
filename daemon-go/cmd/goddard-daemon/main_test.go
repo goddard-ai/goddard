@@ -720,15 +720,19 @@ func testCandidate(t *testing.T, host string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		send("20000000-0000-4000-8000-000000000057", map[string]any{
+		freshDefinition := send("20000000-0000-4000-8000-000000000057", map[string]any{
 			"type": "upsertAutomation", "input": map[string]any{
-				"id": "20000000-0000-4000-8000-000000000099", "name": "Fresh review", "prompt": "assistant-answer",
-				"provider": "codex", "model": "fixture", "projectPath": freshProject, "enabled": true, "workspace": "local",
+				"name": "Fresh review", "prompt": "assistant-answer",
+				"provider": "codex", "model": "fixture", "projectPath": freshProject, "enabled": true, "workspace": "local", "reuseSession": true,
 				"schedule": map[string]any{"kind": "daily", "hour": 0, "minute": 0}, "timezone": "UTC",
 			},
 		})
+		var newAutomation struct{ Automation struct{ ID string } }
+		if err := json.Unmarshal(freshDefinition, &newAutomation); err != nil || newAutomation.Automation.ID == "" {
+			t.Fatalf("fresh automation definition was not saved: %v", err)
+		}
 		fresh := send("20000000-0000-4000-8000-000000000058", map[string]any{
-			"type": "runAutomationNow", "automationId": "20000000-0000-4000-8000-000000000099",
+			"type": "runAutomationNow", "automationId": newAutomation.Automation.ID,
 		})
 		var freshRun struct {
 			Run struct{ SessionID, Status, Error string }
@@ -741,6 +745,30 @@ func testCandidate(t *testing.T, host string) {
 		err = db.QueryRowContext(ctx, `SELECT p.path FROM projects p JOIN sessions s ON s.project_id=p.id WHERE s.id=? AND p.temporary=0`, freshRun.Run.SessionID).Scan(&savedProject)
 		if err != nil || savedProject != freshProject {
 			t.Fatalf("fresh automation did not register its project: %v", err)
+		}
+
+		for {
+			var idle bool
+			if err := db.QueryRowContext(ctx, "SELECT status='idle' FROM sessions WHERE id=?", freshRun.Run.SessionID).Scan(&idle); err != nil {
+				t.Fatal(err)
+			}
+			if idle {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("fresh automation task did not become idle")
+			case <-ticker.C:
+			}
+		}
+		reused := send("20000000-0000-4000-8000-000000000061", map[string]any{
+			"type": "runAutomationNow", "automationId": newAutomation.Automation.ID,
+		})
+		var repeat struct {
+			Run struct{ SessionID, Status, Error string }
+		}
+		if err := json.Unmarshal(reused, &repeat); err != nil || repeat.Run.Status != "running" || repeat.Run.SessionID != freshRun.Run.SessionID {
+			t.Fatalf("automation did not reuse its previous task: %+v, %v", repeat.Run, err)
 		}
 
 		for _, args := range [][]string{

@@ -33,7 +33,7 @@ type ExistingAutomationRun struct {
 
 // AcceptExistingAutomationRun records a manual or scheduled attempt and binds its
 // transcript identities before the provider can observe the prompt.
-func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID string, now time.Time, scheduled bool, publish func(json.RawMessage)) (ExistingAutomationRun, error) {
+func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID string, now time.Time, scheduled bool, knownTask func(string) bool, publish func(json.RawMessage)) (ExistingAutomationRun, error) {
 	var result ExistingAutomationRun
 	id, err := wireuuid.Normalize(automationID)
 	if err != nil {
@@ -50,6 +50,8 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 			NextRunAt                                                            *int64
 			MissedRunGraceMinutes                                                *uint32
 			BaseBranch                                                           *string
+			ReuseSession                                                         bool
+			LastSessionID                                                        string
 		}
 		if err := json.Unmarshal(doc["automations"], &definitions); err != nil {
 			return nil, err
@@ -74,6 +76,15 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 				task, err = wireuuid.Normalize(definition.SessionID)
 				if err != nil {
 					return nil, err
+				}
+			}
+			if workspace != "existing" && definition.ReuseSession && knownTask != nil && definition.LastSessionID != "" {
+				lastTask, err := wireuuid.Normalize(definition.LastSessionID)
+				if err != nil {
+					return nil, err
+				}
+				if knownTask(lastTask) {
+					task, workspace = lastTask, "existing"
 				}
 			}
 			occurrence, trigger, missed := now.Unix(), "manual", false
@@ -140,11 +151,15 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 var errAutomationNotDue = errors.New("automation has no unrecorded due occurrence")
 
 func UpdateStoredAutomationRun(path string, run StoredAutomationRun, publish func(json.RawMessage)) error {
-	return updateAutomationRuns(path, publish, func(_ map[string]json.RawMessage, rows []json.RawMessage) ([]json.RawMessage, error) {
+	return updateAutomationRuns(path, publish, func(doc map[string]json.RawMessage, rows []json.RawMessage) ([]json.RawMessage, error) {
+		newest := ""
 		for i, raw := range rows {
 			var existing StoredAutomationRun
 			if err := json.Unmarshal(raw, &existing); err != nil {
 				return nil, err
+			}
+			if newest == "" && existing.AutomationID == run.AutomationID {
+				newest = existing.ID
 			}
 			if existing.ID != run.ID {
 				continue
@@ -154,6 +169,28 @@ func UpdateStoredAutomationRun(path string, run StoredAutomationRun, publish fun
 			}
 			var err error
 			rows[i], err = json.Marshal(run)
+			if err != nil {
+				return nil, err
+			}
+			if newest != run.ID {
+				return rows, nil
+			}
+			var definitions []map[string]json.RawMessage
+			if err := json.Unmarshal(doc["automations"], &definitions); err != nil {
+				return nil, err
+			}
+			for _, definition := range definitions {
+				if jsonString(definition["id"]) != run.AutomationID {
+					continue
+				}
+				definition["lastRunStatus"], _ = json.Marshal(run.Status)
+				definition["lastRunAt"], _ = json.Marshal(run.ScheduledFor)
+				if run.Status == "running" || run.Status == "completed" {
+					definition["lastSessionId"], _ = json.Marshal(run.SessionID)
+				}
+				break
+			}
+			doc["automations"], err = json.Marshal(definitions)
 			return rows, err
 		}
 		return nil, errors.New("automation run is unavailable")

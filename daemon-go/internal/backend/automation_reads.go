@@ -14,10 +14,11 @@ import (
 // AutomationReads serves desktop definitions and history and applies edits
 // to the existing automation document.
 type AutomationReads struct {
-	Path     string
-	Publish  func(json.RawMessage)
-	Dispatch func(context.Context, storage.ExistingAutomationRun) error
-	Fallback transport.RequestBackend
+	Path      string
+	Publish   func(json.RawMessage)
+	Dispatch  func(context.Context, storage.ExistingAutomationRun) error
+	KnownTask func(string) bool
+	Fallback  transport.RequestBackend
 }
 
 type AutomationDocument struct {

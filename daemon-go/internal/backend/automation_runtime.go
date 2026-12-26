@@ -242,7 +242,7 @@ func (b AutomationReads) runExisting(ctx context.Context, id string, now time.Ti
 		}
 		ids[i] = id
 	}
-	accepted, err := storage.AcceptExistingAutomationRun(b.Path, id, ids[0], ids[1], ids[2], now, scheduled, b.Publish)
+	accepted, err := storage.AcceptExistingAutomationRun(b.Path, id, ids[0], ids[1], ids[2], now, scheduled, b.KnownTask, b.Publish)
 	if err != nil || accepted.ID == "" || accepted.Status != "pending" {
 		return accepted.StoredAutomationRun, err
 	}
