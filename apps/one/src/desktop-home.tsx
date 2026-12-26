@@ -2942,24 +2942,43 @@ function DesktopWorkspace() {
     })()
   }, [pendingDesktopLink, taskState, connectedClient, draftLoadStatus, projectlessPending])
 
-  function openDesktopTaskLink(link: { taskId?: string; messageId?: string }) {
+  async function openDesktopTaskLink(link: { taskId?: string; messageId?: string }) {
     if (!link.taskId || taskState?.sessions.some((task) => task.id === link.taskId)) {
       openLocalTranscriptTaskLink(link)
       return
     }
 
-    const catalogs = remoteWorkspace?.catalogs
-    if (!catalogs) {
+    if (!remoteWorkspace) {
       openLocalTranscriptTaskLink(link)
       return
     }
-    const matches = Object.entries(catalogs.hosts).flatMap(([hostId, host]) => {
+    const { catalogs, remotes } = remoteWorkspace
+    const remoteMatches = () => Object.entries(catalogs.hosts).flatMap(([hostId, host]) => {
       const identity = catalogs.identityFor(hostId)
       const catalog = host.catalog
       if (!identity || !catalog || !('type' in catalog)) return []
       const task = catalog.sessions.find((row) => row.id === link.taskId)
       return task ? [{ hostId, identity, projectId: task.project_id, sessionId: task.id }] : []
     })
+    let matches = remoteMatches()
+    const connecting = () => Object.values(catalogs.hosts).some((host) => host.phase === 'connecting')
+    if (!matches.length && connecting()) {
+      const visit = navigationVersion.current
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          unsubscribe()
+          clearTimeout(timeout)
+          resolve()
+        }
+        const unsubscribe = subscribe(remotes.state, () => {
+          if (!connecting()) finish()
+        })
+        const timeout = setTimeout(finish, 5000)
+      })
+      if (navigationVersion.current !== visit || workspaceCatalogs.current !== catalogs ||
+          connectedClientRef.current !== connectedClient) return
+      matches = remoteMatches()
+    }
     if (matches.length > 1) {
       setWorkspaceError('This task link matches tasks on multiple remote hosts.')
       return
