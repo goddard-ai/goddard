@@ -42,3 +42,20 @@ test('an imported native session is reused despite a different resume offset', a
   expect(providerSessionKey(cursor)).toBe(providerSessionKey(summary.cursor))
   expect((await importProviderSession(client, summary, () => true)).task.id).toBe('existing')
 })
+
+test('replacing the source while history loads prevents writes to its catalog', async () => {
+  const requests: string[] = []
+  let current = true
+  const client = {
+    connected: true,
+    async request(command: { type: string }) {
+      requests.push(command.type)
+      if (command.type === 'loadTaskState') return { type: 'taskState', sessions: [] }
+      current = false
+      return { type: 'providerSessionHistory', resolvedCwd: '/repo', history: { turns: [], messages: [] } }
+    },
+  } as unknown as WakuClient
+
+  await expect(importProviderSession(client, summary, () => current)).rejects.toThrow('no longer active')
+  expect(requests).toEqual(['loadTaskState', 'loadProviderSession'])
+})

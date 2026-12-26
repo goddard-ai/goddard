@@ -118,7 +118,7 @@ import type { GitFileTarget } from './git-file-content'
 import { NewTaskOptions } from './new-task-options'
 import { addProject, discoverTaskDirectories } from './projects'
 import { ProjectScriptPicker } from './project-script-picker'
-import { ProviderResumePicker } from './provider-resume-picker'
+import { ProviderResumePicker, type ProviderResumeSource } from './provider-resume-picker'
 import { projectScriptCommand, projectScriptLocations, type ProjectScript, type ScriptLocation } from './project-scripts'
 import { canMoveTaskToWorktree, copyCheckoutForWorktree, moveTaskToWorktree } from './move-task-worktree'
 import { hasUnseenReply } from './unseen-replies'
@@ -282,7 +282,7 @@ function DesktopWorkspace() {
   const [scriptPicker, setScriptPicker] = useState<{
     client: WakuClient; visit: number; focus: HTMLElement | null
   } | null>(null)
-  const [resumePicker, setResumePicker] = useState<{ client: WakuClient; visit: number } | null>(null)
+  const [resumePicker, setResumePicker] = useState<{ sources: ProviderResumeSource[]; visit: number } | null>(null)
   const [projectIncognitoDisclosure, setProjectIncognitoDisclosure] = useState<{
     client: WakuClient; visit: number; chooseProject: boolean
   } | null>(null)
@@ -2768,12 +2768,12 @@ function DesktopWorkspace() {
     }
   }
 
-  function reclaimOwners() {
-    const sources: ReclaimSource[] = []
+  function connectedTaskCatalogs() {
+    const sources: (ReclaimSource & { hostId?: string })[] = []
     if (connectedClient?.connected) sources.push({
       id: 'local', client: connectedClient, tasks: taskState?.sessions ?? [],
       selected: () => selectedTaskRef.current?.id ?? null,
-      current: () => connectedClientRef.current === connectedClient,
+      current: () => connectedClient.connected && connectedClientRef.current === connectedClient,
     })
     if (remoteWorkspace) {
       const { remotes, catalogs } = remoteWorkspace
@@ -2783,10 +2783,10 @@ function DesktopWorkspace() {
         if (!identity || !client?.connected || host.phase !== 'connected' ||
             !host.catalog || !('type' in host.catalog)) continue
         sources.push({
-          id: hostId, name: host.name, client, tasks: host.catalog.sessions as readonly AgentSession[],
+          id: hostId, hostId, name: host.name, client, tasks: host.catalog.sessions as readonly AgentSession[],
           selected: () => catalogs.selection.state.hostId === hostId ? catalogs.selection.state.sessionId : null,
           current: () => workspaceCatalogs.current === catalogs && remotes.identityFor(hostId) === identity &&
-            remotes.clientFor(hostId) === client,
+            remotes.clientFor(hostId) === client && client.connected,
         })
       }
     }
@@ -2794,7 +2794,7 @@ function DesktopWorkspace() {
   }
 
   function openReclaimSpace() {
-    setReclaimSources(reclaimOwners())
+    setReclaimSources(connectedTaskCatalogs())
   }
 
   function startRemoteDraftInSameWorktree(incognito = false, confirmed = false) {
@@ -4061,9 +4061,57 @@ function DesktopWorkspace() {
     })
   }
   useEffect(() => {
-    if (resumePicker && (resumePicker.client !== connectedClient ||
-        resumePicker.visit !== navigationVersion.current)) setResumePicker(null)
+    if (resumePicker && resumePicker.visit !== navigationVersion.current) setResumePicker(null)
   })
+
+  function openProviderResume() {
+    const visit = navigationVersion.current
+    const workspace = remoteWorkspace
+    const sources = connectedTaskCatalogs().map((source): ProviderResumeSource => {
+      if (source.hostId === undefined || !workspace) return {
+        ...source,
+        selected: selectedTask,
+        open(task, project) {
+          setResumePicker(null)
+          if (task.archived_at != null) {
+            void openPaletteTask(task.id)
+            return
+          }
+          setTaskState((current) => current && ({
+            ...current,
+            projects: project && !current.projects.some((row) => row.id === project.id)
+              ? [...current.projects, project] : current.projects,
+            sessions: current.sessions.some((row) => row.id === task.id)
+              ? current.sessions : [...current.sessions, task],
+          }))
+          navigationVersion.current++
+          setFocusedProjectId(null)
+          setSelectedTaskId(task.id)
+          setComposerFocus((current) => ({ taskId: task.id, sequence: (current?.sequence ?? 0) + 1 }))
+          refreshWorkspace.current?.()
+        },
+      }
+      const hostId = source.hostId
+      const identity = workspace.remotes.identityFor(hostId)
+      return {
+        ...source,
+        selected: remoteRow?.target.hostId === hostId ? remoteRow.task as AgentSession : undefined,
+        async open(task, _project, current) {
+          await workspace.remotes.connect(hostId)
+          if (!identity || !current()) return
+          setResumePicker(null)
+          setFocusedProjectId(null)
+          await openRemoteTask({
+            hostId, identity, projectId: task.project_id, sessionId: task.id,
+            archive: task.archived_at == null ? undefined
+              : { at: task.archived_at, revision: task.metadata_revision ?? 0 },
+          })
+          remoteFocus.current?.()
+        },
+      }
+    })
+    if (sources.length) setResumePicker({ sources, visit })
+  }
   useEffect(() => {
     if (scriptPicker && (scriptPicker.client !== connectedClient ||
         scriptPicker.visit !== navigationVersion.current)) setScriptPicker(null)
@@ -6877,10 +6925,8 @@ function DesktopWorkspace() {
           onOpenProject={connectedClient?.connected ? () => setProjectPickerOpen(true) : undefined}
           onRunProjectScript={daemonConfig.kind === 'unconfigured' && connectedClient?.connected
             ? openProjectScripts : undefined}
-          onResumeProvider={connectedClient?.connected ? () => setResumePicker({
-            client: connectedClient, visit: navigationVersion.current,
-          }) : undefined}
-          onReclaim={reclaimOwners().some((source) => {
+          onResumeProvider={connectedTaskCatalogs().length ? openProviderResume : undefined}
+          onReclaim={connectedTaskCatalogs().some((source) => {
             const selected = source.selected()
             return source.tasks.some((task) => reclaimCandidate(task, selected, Math.floor(sidebarNow / 1000)))
           }) ? openReclaimSpace : undefined}
@@ -6913,35 +6959,13 @@ function DesktopWorkspace() {
       {reclaimSources && (
         <ReclaimSpaceDialog sources={reclaimSources} close={() => setReclaimSources(null)} />
       )}
-      {resumePicker && resumePicker.client === connectedClient && (
+      {resumePicker && (
         <ProviderResumePicker
-          client={resumePicker.client}
+          sources={resumePicker.sources}
           initial={selectedTask?.provider ??
             readComposerPreferences(browserComposerPreferenceStorage(), desktopPreferencesOwner).lastProvider}
-          selected={selectedTask}
-          tasks={taskState?.sessions ?? []}
-          current={() => connectedClientRef.current === resumePicker.client &&
-            navigationVersion.current === resumePicker.visit}
+          current={() => navigationVersion.current === resumePicker.visit}
           close={() => setResumePicker(null)}
-          open={(task, project) => {
-            setResumePicker(null)
-            if (task.archived_at != null) {
-              void openPaletteTask(task.id)
-              return
-            }
-            setTaskState((current) => current && ({
-              ...current,
-              projects: project && !current.projects.some((row) => row.id === project.id)
-                ? [...current.projects, project] : current.projects,
-              sessions: current.sessions.some((row) => row.id === task.id)
-                ? current.sessions : [...current.sessions, task],
-            }))
-            navigationVersion.current++
-            setFocusedProjectId(null)
-            setSelectedTaskId(task.id)
-            setComposerFocus((current) => ({ taskId: task.id, sequence: (current?.sequence ?? 0) + 1 }))
-            refreshWorkspace.current?.()
-          }}
         />
       )}
       {scriptPicker && scriptPicker.client === connectedClient && scriptPicker.visit === navigationVersion.current && (
