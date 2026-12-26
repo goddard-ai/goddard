@@ -76,28 +76,9 @@ func (s *PartialSettingsOwner) DisconnectIntegration(id string, validate func(cu
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	current := s.store.Get()
-	var doc map[string]json.RawMessage
-	if json.Unmarshal(current, &doc) != nil || doc == nil {
-		return invalidSettings()
-	}
-	items, err := decodeIntegrationSettings(doc["integrations"])
+	proposed, err := removeIntegration(current, id)
 	if err != nil {
 		return err
-	}
-	filtered := make([]IntegrationSetting, 0, len(items))
-	for _, item := range items {
-		if item.ID != id {
-			filtered = append(filtered, item)
-		}
-	}
-	if len(filtered) > 0 {
-		doc["integrations"] = settingsRaw(filtered)
-	} else {
-		delete(doc, "integrations")
-	}
-	proposed, err := json.Marshal(doc)
-	if err != nil {
-		return invalidSettings()
 	}
 	if validate != nil {
 		if err = validate(current, proposed); err != nil {
@@ -114,6 +95,33 @@ func (s *PartialSettingsOwner) DisconnectIntegration(id string, validate func(cu
 		notify(s.store.Get())
 	}
 	return nil
+}
+
+func removeIntegration(current []byte, id string) ([]byte, error) {
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(current, &doc) != nil || doc == nil {
+		return nil, invalidSettings()
+	}
+	items, err := decodeIntegrationSettings(doc["integrations"])
+	if err != nil {
+		return nil, err
+	}
+	filtered := make([]IntegrationSetting, 0, len(items))
+	for _, item := range items {
+		if item.ID != id {
+			filtered = append(filtered, item)
+		}
+	}
+	if len(filtered) > 0 {
+		doc["integrations"] = settingsRaw(filtered)
+	} else {
+		delete(doc, "integrations")
+	}
+	proposed, err := json.Marshal(doc)
+	if err != nil {
+		return nil, invalidSettings()
+	}
+	return proposed, nil
 }
 
 func decodeIntegrationProviders(raw json.RawMessage) ([]string, error) {

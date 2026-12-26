@@ -18,6 +18,7 @@ type CandidateSettingsBackend struct {
 	Hub                     *transport.Hub
 	EvalLogPath             string
 	SetIntegrationProviders func(current []byte, id string, providers json.RawMessage) (json.RawMessage, error)
+	DisconnectIntegration   func(context.Context, []byte, string) (json.RawMessage, error)
 	mu                      sync.Mutex
 	Fallback                transport.RequestBackend
 }
@@ -31,7 +32,7 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	if err := json.Unmarshal(fields["type"], &kind); err != nil {
 		return nil, err
 	}
-	if kind != "getSettings" && kind != "updateSettings" && kind != "loadEvalUsage" && kind != "listIntegrations" && kind != "setIntegrationProviders" {
+	if kind != "getSettings" && kind != "updateSettings" && kind != "loadEvalUsage" && kind != "listIntegrations" && kind != "setIntegrationProviders" && kind != "disconnectIntegration" {
 		return b.Fallback.Handle(ctx, request, agent)
 	}
 	if agent != "" {
@@ -43,6 +44,9 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	}
 	if kind == "setIntegrationProviders" {
 		names = append(names, "id", "providers")
+	}
+	if kind == "disconnectIntegration" {
+		names = append(names, "id")
 	}
 	fields, err = exactObject(request.Command, names...)
 	if err != nil {
@@ -59,12 +63,13 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	if err != nil {
 		return nil, err
 	}
-	if kind == "updateSettings" || kind == "setIntegrationProviders" {
+	if kind == "updateSettings" || kind == "setIntegrationProviders" || kind == "disconnectIntegration" {
 		if b.Hub == nil {
 			return nil, errors.New("settings writes are unavailable")
 		}
 		var updated json.RawMessage
-		if kind == "setIntegrationProviders" {
+		switch kind {
+		case "setIntegrationProviders":
 			var id *string
 			if json.Unmarshal(fields["id"], &id) != nil || id == nil || len(fields["providers"]) == 0 {
 				return nil, errors.New("invalid integration provider request")
@@ -73,7 +78,16 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 				return nil, errors.New("integration provider delivery is unavailable")
 			}
 			updated, err = b.SetIntegrationProviders(raw, *id, fields["providers"])
-		} else {
+		case "disconnectIntegration":
+			var id *string
+			if json.Unmarshal(fields["id"], &id) != nil || id == nil {
+				return nil, errors.New("invalid integration disconnect request")
+			}
+			if b.DisconnectIntegration == nil {
+				return nil, errors.New("integration disconnect is unavailable")
+			}
+			updated, err = b.DisconnectIntegration(ctx, raw, *id)
+		default:
 			if b.Write == nil {
 				return nil, errors.New("settings writes are unavailable")
 			}

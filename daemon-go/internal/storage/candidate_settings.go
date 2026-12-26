@@ -76,12 +76,26 @@ func SaveCandidateSettings(path string, current, proposed []byte, validateMCP Ca
 // SaveCandidateIntegrationProviders changes the assignment without replacing
 // unrelated settings. The daemon serializes this operation with other writes.
 func SaveCandidateIntegrationProviders(path string, current []byte, id string, providers json.RawMessage, validate CandidateMCPSettingsValidator) (json.RawMessage, error) {
-	if validate == nil {
-		return nil, errors.New("integration provider delivery is unavailable")
-	}
 	proposed, err := updateIntegrationProviders(current, id, providers)
 	if err != nil {
 		return nil, err
+	}
+	return saveCandidateIntegration(path, current, proposed, validate)
+}
+
+// DisconnectCandidateIntegration commits removal before its caller removes
+// the saved credential.
+func DisconnectCandidateIntegration(path string, current []byte, id string, validate CandidateMCPSettingsValidator) (json.RawMessage, error) {
+	proposed, err := removeIntegration(current, id)
+	if err != nil {
+		return nil, err
+	}
+	return saveCandidateIntegration(path, current, proposed, validate)
+}
+
+func saveCandidateIntegration(path string, current, proposed []byte, validate CandidateMCPSettingsValidator) (json.RawMessage, error) {
+	if validate == nil {
+		return nil, errors.New("integration provider delivery is unavailable")
 	}
 	codec := PartialDaemonSettingsCodec{}
 	before, err := codec.PublicDocument(current)

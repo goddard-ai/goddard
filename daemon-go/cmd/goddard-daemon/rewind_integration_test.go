@@ -118,7 +118,10 @@ for line in sys.stdin:
 	}
 	settings, _ := json.Marshal(map[string]any{
 		"provider_binary_overrides": map[string]string{"codex": provider},
-		"integrations":              []map[string]string{{"id": "github", "variantId": "default", "auth": "needsAuth"}},
+		"integrations": []map[string]string{
+			{"id": "github", "variantId": "default", "auth": "needsAuth"},
+			{"id": "retired-fixture-integration", "variantId": "default", "auth": "needsAuth"},
+		},
 	})
 	if err := os.WriteFile(filepath.Join(home, ".goddard", "settings.json"), settings, 0600); err != nil {
 		t.Fatal(err)
@@ -197,12 +200,19 @@ for line in sys.stdin:
 			}
 		}
 	}
+	send(map[string]any{"type": "disconnectIntegration", "id": "retired-fixture-integration"})
+
 	var settingsReply struct {
 		Settings map[string]any
 	}
 	if err := json.Unmarshal(send(map[string]any{"type": "getSettings"}), &settingsReply); err != nil {
 		t.Fatal(err)
 	}
+	configured, _ := settingsReply.Settings["integrations"].([]any)
+	if len(configured) != 1 || configured[0].(map[string]any)["id"] != "github" {
+		t.Fatal("disconnection did not preserve the other integration")
+	}
+
 	settingsReply.Settings["integrations_enabled"] = true
 	settingsReply.Settings["mcp_servers"] = []map[string]any{{
 		"id": "remote", "transport": "http", "url": upstream.URL,

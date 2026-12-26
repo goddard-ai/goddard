@@ -231,6 +231,24 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if strings.Contains(capabilities.AdapterVersions["codex"], "+http-mcp.1") {
 			secretStore := storage.NewSecretStore(state.Owner.Root())
 			credentials := &integrations.CredentialManager{Store: secretStore}
+			settings.DisconnectIntegration = func(ctx context.Context, current []byte, id string) (json.RawMessage, error) {
+				updated, err := storage.DisconnectCandidateIntegration(settingsPath, current, id, validateMCP)
+				if err != nil {
+					return nil, err
+				}
+				// Only catalog IDs own integration credentials. Historical
+				// selections can be removed without touching other secrets.
+				if _, err := integrations.CatalogVariantID(id, ""); err != nil {
+					return updated, nil
+				}
+				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+				defer cancel()
+				if err := credentials.Remove(cleanup, id); err != nil {
+					fmt.Fprintln(stderr, "integration credential cleanup failed")
+				}
+				return updated, nil
+			}
+
 			resolve := integrations.SettingsResolver(func() []byte {
 				raw, _ := readSettings()
 				return raw
