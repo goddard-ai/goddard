@@ -159,13 +159,11 @@ func commitStableCheckpoint(ctx context.Context, conn *sql.Conn, applying Stable
 	if row.Status != "applying" || sequence <= row.AppliedSeq || sequence > math.MaxInt64 || write == nil || write.baseline.id != row.SessionID {
 		return nil, errors.New("invalid stable runtime checkpoint")
 	}
-	// An admitted Boss shell can receive startup events before its first
-	// prompt is recorded. Its runtime checkpoint still requires the
-	// controller epoch and the persisted session detail.
-	bossStartup := epoch != 0 && write.baseline.hasDetail &&
-		metadataBool(write.session, "boss_managed") && !metadataBool(write.session, "incognito") &&
-		!saveNonNull(write.session["archived_at"])
-	if !sessionDetailLoaded(write.session) || (!sessionStarted(write.session) && !bossStartup) {
+	// A daemon-admitted task can receive startup events before its first
+	// prompt. The live link and controller epoch are certified below.
+	admittedStartup := epoch != 0 && write.baseline.hasDetail &&
+		!metadataBool(write.session, "incognito") && !saveNonNull(write.session["archived_at"])
+	if !sessionDetailLoaded(write.session) || (!sessionStarted(write.session) && !admittedStartup) {
 		return nil, errors.New("stable runtime checkpoint requires a loaded, persistent session")
 	}
 	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {

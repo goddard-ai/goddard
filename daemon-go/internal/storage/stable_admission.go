@@ -21,9 +21,10 @@ type StableAdmissionOptions struct {
 	ProviderCursor, Sandbox, ComputerUse, MCPServers, Subagents, Agent, Ephemeral bool
 	AgentLaunch                                                                   *StableAgentLaunch
 	// BossAuthorize verifies the admitted generation in the launch fence transaction.
-	BossAuthorize   func(context.Context, *sql.Conn) error
-	BossCoordinator bool
-	agentPrepared   *runtimeipc.AgentProvisioning
+	BossAuthorize     func(context.Context, *sql.Conn) error
+	BossCoordinator   bool
+	AutomationNewTask bool
+	agentPrepared     *runtimeipc.AgentProvisioning
 }
 
 // StableAgentLaunch contains the caller-owned, non-secret provisioning inputs.
@@ -173,7 +174,7 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 		}
 	}
 	defer release()
-	if !sessionDetailLoaded(snapshot) || (!sessionStarted(snapshot) && opts.BossAuthorize == nil) || columns.ArchivedAt != nil {
+	if !sessionDetailLoaded(snapshot) || (!sessionStarted(snapshot) && opts.BossAuthorize == nil && !opts.AutomationNewTask) || columns.ArchivedAt != nil {
 		return nil, errors.New("stable runtime requires a saved active task")
 	}
 	if opts.AgentLaunch != nil {

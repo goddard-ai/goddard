@@ -27,7 +27,7 @@ type StoredAutomationRun struct {
 
 type ExistingAutomationRun struct {
 	StoredAutomationRun
-	Provider, Model, Prompt string
+	Provider, Model, Prompt, Workspace, ProjectPath, Name string
 }
 
 // AcceptExistingAutomationRun records a manual or scheduled attempt and binds its
@@ -40,14 +40,14 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 	}
 	err = updateAutomationRuns(path, publish, func(doc map[string]json.RawMessage, runs []json.RawMessage) ([]json.RawMessage, error) {
 		var definitions []struct {
-			ID, Workspace, SessionID, Provider, Model, Prompt string
-			Enabled                                           bool
-			Precheck                                          json.RawMessage
-			Schedule                                          json.RawMessage
-			Timezone                                          string
-			CreatedAt                                         int64
-			NextRunAt                                         *int64
-			MissedRunGraceMinutes                             *uint32
+			ID, Workspace, SessionID, Provider, Model, Prompt, ProjectPath, Name string
+			Enabled                                                              bool
+			Precheck                                                             json.RawMessage
+			Schedule                                                             json.RawMessage
+			Timezone                                                             string
+			CreatedAt                                                            int64
+			NextRunAt                                                            *int64
+			MissedRunGraceMinutes                                                *uint32
 		}
 		if err := json.Unmarshal(doc["automations"], &definitions); err != nil {
 			return nil, err
@@ -56,15 +56,23 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 			if definition.ID != id {
 				continue
 			}
-			if !definition.Enabled || definition.Workspace != "existing" || saveNonNull(definition.Precheck) {
+			workspace := definition.Workspace
+			if workspace == "" {
+				workspace = "local"
+			}
+			if !definition.Enabled || (workspace != "existing" && workspace != "local") || saveNonNull(definition.Precheck) {
 				if scheduled {
 					return nil, errAutomationNotDue
 				}
-				return nil, errors.New("manual runs require an enabled existing-task automation without a precheck")
+				return nil, errors.New("automation runs require an enabled local or existing-task definition without a precheck")
 			}
-			task, err := wireuuid.Normalize(definition.SessionID)
-			if err != nil {
-				return nil, err
+			task := runID
+			if workspace == "existing" {
+				var err error
+				task, err = wireuuid.Normalize(definition.SessionID)
+				if err != nil {
+					return nil, err
+				}
 			}
 			occurrence, trigger, missed := now.Unix(), "manual", false
 			if scheduled {
@@ -108,6 +116,7 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 				StoredAutomationRun: StoredAutomationRun{ID: runID, AutomationID: id, Trigger: trigger, Status: "pending",
 					ScheduledFor: occurrence, CreatedAt: now, UpdatedAt: now, SessionID: task, MessageID: messageID, TurnID: turnID},
 				Provider: definition.Provider, Model: definition.Model, Prompt: definition.Prompt,
+				Workspace: workspace, ProjectPath: definition.ProjectPath, Name: definition.Name,
 			}
 			if missed {
 				result.Status, result.FinishedAt, result.Error = "skippedMissed", &now, "scheduled occurrence expired"

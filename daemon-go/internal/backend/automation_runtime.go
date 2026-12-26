@@ -28,7 +28,12 @@ func (b *StableRuntimeBackend) DispatchExistingAutomation(ctx context.Context, r
 		route = b.routes[task]
 		b.mu.Unlock()
 		if route == nil {
-			err = b.startExistingAutomationRuntime(ctx, run, resolve)
+			if run.Workspace == "local" {
+				err = b.prepareLocalAutomationTask(ctx, run)
+			}
+			if err == nil {
+				err = b.startExistingAutomationRuntime(ctx, run, resolve)
+			}
 			b.mu.Lock()
 			route = b.routes[task]
 			b.mu.Unlock()
@@ -127,9 +132,35 @@ func (b *StableRuntimeBackend) startExistingAutomationRuntime(ctx context.Contex
 	}
 	_, err = b.startRuntime(ctx, run.SessionID, runtime, storage.StableAdmissionOptions{
 		Provider: columns.Provider, Model: columns.Model, ReasoningEffort: columns.ReasoningEffort,
-		Mode: mode, CWD: cwd, Binary: binary, ValidateConfiguration: true,
+		Mode: mode, CWD: cwd, Binary: binary, ValidateConfiguration: true, AutomationNewTask: run.Workspace == "local",
 	}, false)
 	return err
+}
+
+func (b *StableRuntimeBackend) prepareLocalAutomationTask(ctx context.Context, run storage.ExistingAutomationRun) error {
+	if !filepath.IsAbs(run.ProjectPath) {
+		return errors.New("automation project path is unavailable")
+	}
+	target, err := canonicalExisting(run.ProjectPath)
+	if err != nil {
+		return err
+	}
+	projects, _ := b.Sessions.CatalogSnapshot()
+	for _, project := range projects {
+		if project.FriendPeerID != nil || !filepath.IsAbs(project.Path) {
+			continue
+		}
+		path, err := canonicalExisting(project.Path)
+		if err != nil || path != target {
+			continue
+		}
+		if err := b.Sessions.CreateAutomationTask(ctx, run, project, uint64(time.Now().Unix())); err != nil {
+			return err
+		}
+		b.Hub.BroadcastTaskStateChanged(nil)
+		return nil
+	}
+	return errors.New("local automation requires a registered project")
 }
 
 // ReconcileRuns settles only runs with persisted terminal turn evidence.
@@ -226,7 +257,7 @@ func (b AutomationReads) DispatchDue(ctx context.Context, now time.Time) error {
 			result = errors.Join(result, err)
 			continue
 		}
-		if entry.Enabled && entry.Workspace == "existing" && len(entry.Schedule) != 0 &&
+		if entry.Enabled && (entry.Workspace == "existing" || entry.Workspace == "local" || entry.Workspace == "") && len(entry.Schedule) != 0 &&
 			(entry.NextRunAt == nil || *entry.NextRunAt <= now.Unix()) {
 			_, err := b.runExisting(ctx, entry.ID, now, true)
 			result = errors.Join(result, err)

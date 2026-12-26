@@ -65,7 +65,7 @@ func testCandidate(t *testing.T, host string) {
 		}
 		automation, err := json.Marshal(map[string]any{"automations": []map[string]any{{
 			"id": "20000000-0000-4000-8000-000000000099", "name": "Fixture review", "prompt": "Review", "provider": "codex",
-			"projectPath": projectDir, "createdAt": 1, "updatedAt": 1, "enabled": true, "nextRunAt": 2,
+			"projectPath": projectDir, "createdAt": 1, "updatedAt": 1, "enabled": true, "nextRunAt": 4102444800,
 			"schedule": map[string]any{"kind": "hourly", "minute": 15}, "timezone": "UTC",
 		}}, "runs": []any{}})
 		if err != nil {
@@ -656,7 +656,7 @@ func testCandidate(t *testing.T, host string) {
 			}
 			select {
 			case <-ctx.Done():
-				t.Fatal("manual automation run was not settled")
+				t.Fatalf("manual automation run was not settled: %+v", document.Runs)
 			case <-ticker.C:
 			}
 		}
@@ -715,6 +715,24 @@ func testCandidate(t *testing.T, host string) {
 			case <-ticker.C:
 			}
 		}
+
+		send("20000000-0000-4000-8000-000000000057", map[string]any{
+			"type": "upsertAutomation", "input": map[string]any{
+				"id": "20000000-0000-4000-8000-000000000099", "name": "Fresh review", "prompt": "assistant-answer",
+				"provider": "codex", "model": "fixture", "projectPath": projectDir, "enabled": true, "workspace": "local",
+				"schedule": map[string]any{"kind": "daily", "hour": 0, "minute": 0}, "timezone": "UTC",
+			},
+		})
+		fresh := send("20000000-0000-4000-8000-000000000058", map[string]any{
+			"type": "runAutomationNow", "automationId": "20000000-0000-4000-8000-000000000099",
+		})
+		var freshRun struct {
+			Run struct{ SessionID, Status, Error string }
+		}
+		if err := json.Unmarshal(fresh, &freshRun); err != nil || freshRun.Run.Status != "running" || freshRun.Run.SessionID == "" || freshRun.Run.SessionID == task {
+			t.Fatalf("local automation did not create a fresh task: %+v, %v", freshRun.Run, err)
+		}
+		waitOutput(freshRun.Run.SessionID, "assistant done")
 
 	}
 	shutdown()

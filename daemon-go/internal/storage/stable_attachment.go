@@ -105,8 +105,8 @@ func (s *LiveSessions) reattachStableRuntimeForRecovery(ctx context.Context, hos
 	snapshot, columns := cloneSession(s.sessions[row.SessionID]), cloneColumns(track.columns)
 	s.mu.Unlock()
 	if opts != nil {
-		allowEmptyBossChat := opts.BossCoordinator && opts.BossAuthorize != nil
-		if !sessionDetailLoaded(snapshot) || (!sessionStarted(snapshot) && !allowEmptyBossChat) || columns.ArchivedAt != nil {
+		allowEmptyTask := opts.AutomationNewTask || (opts.BossCoordinator && opts.BossAuthorize != nil)
+		if !sessionDetailLoaded(snapshot) || (!sessionStarted(snapshot) && !allowEmptyTask) || columns.ArchivedAt != nil {
 			return nil, errors.New("stable runtime requires a saved active task")
 		}
 		if _, err := stableLaunchPayload(*opts, snapshot, columns); err != nil {

@@ -14,6 +14,10 @@ import (
 // and installs its write baseline. It does not overwrite an existing live
 // session. The caller holds the task lifecycle gate.
 func (s *LiveSessions) PublishBossSession(ctx context.Context, task string) error {
+	return s.publishCommittedSession(ctx, task, true)
+}
+
+func (s *LiveSessions) publishCommittedSession(ctx context.Context, task string, bossManaged bool) error {
 	if s == nil || s.db == nil {
 		return errors.New("Boss session store is unavailable")
 	}
@@ -31,7 +35,7 @@ func (s *LiveSessions) PublishBossSession(ctx context.Context, task string) erro
 		return ErrSessionRemoved
 	}
 	if existing != nil {
-		if !metadataBool(existing, "boss_managed") {
+		if metadataBool(existing, "boss_managed") != bossManaged {
 			return ErrSessionWriteConflict
 		}
 		return nil
@@ -48,8 +52,8 @@ func (s *LiveSessions) PublishBossSession(ctx context.Context, task string) erro
 	if len(columns) != 1 {
 		return sql.ErrNoRows
 	}
-	if !columns[0].BossManaged {
-		return errors.New("saved session is not Boss managed")
+	if columns[0].BossManaged != bossManaged {
+		return errors.New("saved session authority differs from publication")
 	}
 	projection, err := ProjectSession(columns[0])
 	if err != nil {
