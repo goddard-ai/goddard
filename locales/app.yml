@@ -579,8 +579,8 @@ big_picture.loading:
   en: Loading…
 big_picture.empty_transcript:
   en: No messages yet
-project_switcher.recently_used:
-  en: Recently used
+project_switcher.recent_projects:
+  en: Recent projects
 file_finder.project_placeholder:
   en: Choose a project to search…
 file_finder.project_unavailable:

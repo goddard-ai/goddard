@@ -5,10 +5,9 @@
 //! another Cmd-N/Shift-Cmd-N enters cycling. Repeated presses move only the
 //! highlight, and releasing the platform modifier commits once — so the draft under the pointer never
 //! retargets mid-gesture. Over Big Picture the same overlay answers for the
-//! standing new-task draft instead. Recency is borrowed from the task
-//! switcher's session history: a project ranks by when one of its tasks was
-//! last activated. The snapshot is capped at ten projects; when recency
-//! leaves slots open, the most recently added projects fill them.
+//! standing new-task draft instead. New Task pickers use recorded project
+//! access order, while other switchers use task activation history. The
+//! snapshot is capped at ten projects; recently added projects fill open slots.
 
 use super::*;
 use crate::ui::style::{DesktopStyle, TextRole};
@@ -149,21 +148,6 @@ impl ProjectSwitcherUi {
         self.generation = self.generation.wrapping_add(1);
         self.previous_focus.take()
     }
-}
-
-fn recently_used_project_ids(recent: &[Uuid], projects: &[Project]) -> Vec<Uuid> {
-    let eligible: HashSet<_> = projects
-        .iter()
-        .filter(|project| !project.is_projectless())
-        .map(|project| project.id)
-        .collect();
-    let mut seen = HashSet::new();
-    recent
-        .iter()
-        .copied()
-        .filter(|id| eligible.contains(id) && seen.insert(*id))
-        .take(MAX_PROJECTS)
-        .collect()
 }
 
 pub(super) fn ordered_project_ids(
@@ -838,7 +822,7 @@ impl Waku {
     ) -> bool {
         let projects = self.project_switcher_pool(target, exclude_projectless);
         let project_ids = if target.is_new_task_picker() {
-            recently_used_project_ids(&self.state.recent_projects, &projects)
+            ordered_project_ids(None, &self.state.recent_projects, &projects)
         } else {
             let recent = self.task_switcher.recent_project_ids(&self.state.sessions);
             ordered_project_ids(current_project, &recent, &projects)
@@ -1524,7 +1508,7 @@ impl Waku {
         {
             tr!("command_palette.project")
         } else {
-            tr!("project_switcher.recently_used")
+            tr!("project_switcher.recent_projects")
         };
         let mut entries = self
             .project_switcher
@@ -1699,8 +1683,12 @@ mod tests {
         let alpha = projects[1].id;
         let beta = projects[2].id;
         projects[2].starred = true;
-        let recent = recently_used_project_ids(&[alpha, beta, alpha], &projects);
-        assert_eq!(recent, vec![alpha, beta]);
+        let recent = ordered_project_ids(None, &[alpha, beta, alpha], &projects);
+        let expected = [alpha, beta]
+            .into_iter()
+            .chain(projects[4..].iter().rev().map(|project| project.id))
+            .collect::<Vec<_>>();
+        assert_eq!(recent, expected);
         assert_eq!(filtered_project_ids(&recent, &projects, None, "  "), recent);
         assert_eq!(
             filtered_project_ids(&recent, &projects, None, "FORG ORCH"),

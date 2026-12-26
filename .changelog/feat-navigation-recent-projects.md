@@ -1,0 +1,1 @@
+- The New Task project switcher fills open slots with recently added projects, newest first.
