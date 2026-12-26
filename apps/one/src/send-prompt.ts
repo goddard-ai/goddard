@@ -184,7 +184,12 @@ async function submitPrompt(
   }
   const cwd = task.workspace?.kind === 'worktree' ? task.workspace.path : project.path
   const mentionCwd = selected.workspace?.kind === 'newWorktree' ? project.path : cwd
-  const providerPrompt = expandKnownComposerWorkItems(client, mentionCwd, prompt)
+  const moveFrom = task.workspace?.kind === 'worktree' && !task.workspace_move
+    ? task.workspace_moved_from : null
+  const expanded = expandKnownComposerWorkItems(client, mentionCwd, prompt)
+  const providerPrompt = moveFrom
+    ? `The working directory for this session moved to ${cwd}. The checkout it ran in before, ${moveFrom}, still exists but is now a stale copy — absolute paths recorded earlier in this conversation point there. Read and write files only under the new directory.\n\n${expanded}`
+    : expanded
   if (selected.workspace?.kind === 'newWorktree') copyComposerWorkItems(client, mentionCwd, cwd)
   const attached = await client.request({ type: 'attachSession' }, task.id)
   if (attached.type !== 'sessionRuntime') throw new Error('Could not attach to the task.')
@@ -287,5 +292,28 @@ async function submitPrompt(
         messageId,
       )
     throw new Error('The daemon did not acknowledge the message.')
+  }
+  if (moveFrom) {
+    // Keep the provider notice pending on uncertain delivery. Once acknowledged,
+    // consume it through the same detail-save path as the Rust desktop.
+    try {
+      const latest = await client.request({ type: 'hydrateSession', sessionId: task.id })
+      const current = latest.type === 'session' ? latest.session : null
+      if (current?.id === task.id && current.project_id === task.project_id &&
+          current.metadata_revision === task.metadata_revision &&
+          current.history_generation === task.history_generation &&
+          current.workspace?.kind === 'worktree' && current.workspace.path === cwd &&
+          !current.workspace_move && current.workspace_moved_from === moveFrom) {
+        await client.request({
+          type: 'saveTaskState',
+          projects: [],
+          liveSessionIds: [task.id],
+          sessions: [{ ...current, workspace_moved_from: null }],
+          sessionTails: [],
+        })
+      }
+    } catch {
+      // The prompt is already accepted. A later send can repeat the notice.
+    }
   }
 }

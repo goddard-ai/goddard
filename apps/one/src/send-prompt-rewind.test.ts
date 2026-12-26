@@ -41,7 +41,9 @@ function fixture(
         return { type: 'taskState', projects: [{ id: 'project', path: '/repo' }] }
       if (command.type === 'attachSession') return { type: 'sessionRuntime', runtimeId: 'runtime' }
       if (command.type === 'workspace') return { type: 'workspace', result: { type: 'ack' } }
-      if (command.type === 'rewindReplacementPrompt') return { type: 'ack' }
+      if (command.type === 'rewindReplacementPrompt' || command.type === 'promptWithConfiguration')
+        return { type: 'ack' }
+      if (command.type === 'saveTaskState') return { type: 'taskStateSaved' }
       throw new Error(`Unexpected ${command.type}`)
     },
   } as unknown as WakuClient
@@ -83,6 +85,29 @@ test('a stale composer cannot send into a changed project or checkout', async ()
       .rejects.toThrow('task workspace changed')
     expect(item.calls).toEqual(['hydrateSession'])
   }
+})
+
+test('the first prompt after a checkout move informs the provider without changing the transcript', async () => {
+  const item = fixture(null)
+  item.selected.workspace_moved_from = '/old'
+  await sendPrompt(item.client, item.selected, 'Continue', async () => {})
+  const sent = item.requests.find((request) => request.type === 'promptWithConfiguration')
+  expect(sent).toMatchObject({
+    prompt: expect.stringContaining('moved to /work. The checkout it ran in before, /old'),
+    presentation: { content: 'Continue', displayContent: 'Continue' },
+  })
+  expect(item.requests.at(-1)).toMatchObject({
+    type: 'saveTaskState',
+    sessions: [{ workspace_moved_from: null }],
+  })
+})
+
+test('an acknowledged prompt cannot clear a newer workspace move', async () => {
+  const item = fixture(2, (task) => ({ ...task, metadata_revision: 3, workspace_moved_from: '/newer' }))
+  item.selected.workspace_moved_from = '/old'
+  await sendPrompt(item.client, item.selected, 'Continue', async () => {})
+  expect(item.calls).toContain('promptWithConfiguration')
+  expect(item.calls).not.toContain('saveTaskState')
 })
 
 test('a replacement refuses changed checkout, cursor, settings or generation', async () => {
