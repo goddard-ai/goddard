@@ -283,10 +283,13 @@ export async function runGitSync(
     }
     // Once Git confirms the change, even an interrupted metadata save must never offer abort.
     update(JSON.stringify({ attempt, target: change, completedHead: null }))
-    const completedHead = await readCommitHead(client, cwd)
-    if (completedHead) update(JSON.stringify({ attempt, target: change, completedHead }))
     try {
-      await saveBase(client, cwd, change)
+      requireCurrent()
+      const completedHead = await readCommitHead(client, cwd)
+      requireCurrent()
+      if (!completedHead) throw new Error('Could not verify the rebased HEAD.')
+      update(JSON.stringify({ attempt, target: change, completedHead }))
+      await saveBase(client, cwd, change, requireCurrent)
     } catch (error) {
       throw new Error(
         'Git completed but task metadata may be stale. ' +

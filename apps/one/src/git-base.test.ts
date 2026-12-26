@@ -32,7 +32,10 @@ function fixture(destination = 'dev') {
   let stopped = false
   const operations: any[] = []
   const edits: any[] = []
-  const state = { dirty: false, conflict: false, blocked: false, head: 'abc', branch: 'topic' }
+  const state = {
+    dirty: false, conflict: false, blocked: false, head: 'abc', branch: 'topic',
+    active: true, leaveAfterRebase: false,
+  }
   const client = {
     connected: true,
     async request({ type, intent, operation }: any) {
@@ -78,6 +81,7 @@ function fixture(destination = 'dev') {
         case 'rebaseOnto':
           stopped = state.conflict
           operations.push(operation)
+          if (state.leaveAfterRebase) state.active = false
           return reply({
             type: 'rebase',
             outcome: state.conflict
@@ -97,7 +101,7 @@ function fixture(destination = 'dev') {
       retry ? { kind: 'merge', record: raw! } : { kind: 'base', target },
       storage,
       'key',
-      () => true,
+      () => state.active,
     )
   const recover = (kind: 'save' | 'abort') =>
     runGitSync(client, '/wt', 'main', { kind, record: raw! }, storage, 'key', () => true)
@@ -144,6 +148,16 @@ test('metadata rejection after Git succeeds keeps a warning without offering ano
   await expect(f.run()).rejects.toThrow('Git completed')
   expect(syncDetails(f.record())?.canMerge).toBe(false)
   await expect(f.run(true)).rejects.toThrow('stopped rebase')
+  expect(f.operations).toHaveLength(1)
+})
+
+test('leaving the checkout after the rebase keeps the receipt without writing metadata', async () => {
+  const f = fixture()
+  f.state.leaveAfterRebase = true
+  await expect(f.run()).rejects.toThrow('Git completed')
+  expect(f.edits).toHaveLength(0)
+  expect(syncDetails(f.record())).toMatchObject({ completed: true, canSave: false, canMerge: false })
+  await expect(f.recover('abort')).rejects.toThrow('already completed')
   expect(f.operations).toHaveLength(1)
 })
 
