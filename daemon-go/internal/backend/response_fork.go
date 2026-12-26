@@ -70,22 +70,12 @@ func (b *StableRuntimeBackend) forkSessionResponse(ctx context.Context, request 
 			omit++
 		}
 	}
+	cwd, err := b.responseWorkspace(source)
+	if err != nil {
+		return nil, err
+	}
 	projectID := forkString(source, "project_id")
-	projects, sessions := b.Sessions.CatalogSnapshot()
-	var cwd string
-	for _, project := range projects {
-		if project.ID == projectID {
-			cwd = project.Path
-			break
-		}
-	}
-	if cwd == "" {
-		return nil, errors.New("the source task project is unavailable")
-	}
-	var workspace struct{ Kind, Path string }
-	if json.Unmarshal(source["workspace"], &workspace) == nil && workspace.Kind == "worktree" && workspace.Path != "" {
-		cwd = workspace.Path
-	}
+	_, sessions := b.Sessions.CatalogSnapshot()
 	var titles []string
 	for _, session := range sessions {
 		if forkString(session.Projection, "project_id") == projectID {
@@ -196,16 +186,39 @@ func projectResponseFork(source map[string]json.RawMessage, count uint64, forkID
 	} {
 		candidate[key], _ = json.Marshal(value)
 	}
+	clearManagedResponseGoal(candidate)
+	if forkString(source, "phase") != "" {
+		candidate["phase"], _ = json.Marshal(responseForkPhase(blocks))
+	}
+	return candidate, nil
+}
+
+func (b *StableRuntimeBackend) responseWorkspace(source map[string]json.RawMessage) (string, error) {
+	projectID := forkString(source, "project_id")
+	projects, _ := b.Sessions.CatalogSnapshot()
+	for _, project := range projects {
+		if project.ID != projectID {
+			continue
+		}
+		var workspace struct{ Kind, Path string }
+		if json.Unmarshal(source["workspace"], &workspace) == nil && workspace.Kind == "worktree" && workspace.Path != "" {
+			return workspace.Path, nil
+		}
+		if project.Path != "" {
+			return project.Path, nil
+		}
+		break
+	}
+	return "", errors.New("the task project is unavailable")
+}
+
+func clearManagedResponseGoal(candidate map[string]json.RawMessage) {
 	var goal struct {
 		ManagedID *string `json:"managedId"`
 	}
 	if json.Unmarshal(candidate["thread_goal"], &goal) == nil && goal.ManagedID != nil {
 		delete(candidate, "thread_goal")
 	}
-	if forkString(source, "phase") != "" {
-		candidate["phase"], _ = json.Marshal(responseForkPhase(blocks))
-	}
-	return candidate, nil
 }
 
 func responseForkRows(raw json.RawMessage, remapped map[string]string) ([]map[string]json.RawMessage, error) {

@@ -130,7 +130,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Prepare:  func(context.Context) error { scratch.StartSweep(); return nil },
 		Snapshot: source.Snapshot, Fallback: metadata,
 	}
-	assets := backend.TaskAssets(state.DB, state.Live, root, scratch, metadata.Blobs, catalog)
+	workspaceFiles := &backend.WorkspaceFileBackend{}
+	assets := backend.TaskAssets(state.DB, state.Live, root, scratch, metadata.Blobs, catalog, workspaceFiles)
 	readSettings := func() ([]byte, error) { return readDaemonSettings(home, root) }
 	drafts := &backend.ComposerDraftBackend{
 		Store: storage.NewComposerDraftStore(root), Fallback: assets,
@@ -179,6 +180,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	resolveAutomationProvider := configuredProviderResolver(probe, readSettings)
 	runtime.ResolveForkBinary = resolveAutomationProvider
+	runtime.CheckpointWorkspace = workspaceFiles
 	automations.KnownTask = func(task string) bool {
 		row, err := state.Live.Get(task)
 		return err == nil && row != nil

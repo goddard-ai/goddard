@@ -229,7 +229,7 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 		}
 		*runtimeRoot, runtimeCredential = host.Root, host.Controller
 	}
-	assets := backend.TaskAssets(db, live, root, scratchStore, metadata.Blobs, catalog)
+	assets := backend.TaskAssets(db, live, root, scratchStore, metadata.Blobs, catalog, &backend.WorkspaceFileBackend{})
 	drafts := &backend.ComposerDraftBackend{Store: storage.NewComposerDraftStore(root), Enabled: func(context.Context) bool { return *draftsEnabled }, Fallback: assets}
 	var fallback transport.RequestBackend = drafts
 	if *partialProviderProbe {
