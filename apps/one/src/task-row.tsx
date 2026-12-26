@@ -321,6 +321,8 @@ export function TaskRow({
   onSelect,
   onRename,
   onCopyDirectory,
+  onMoveToWorktree,
+  moveCount = 0,
   onArchive,
   onMarkUnread,
   onTogglePin,
@@ -353,6 +355,8 @@ export function TaskRow({
   onSelect: () => void
   onRename: (title: string) => Promise<void>
   onCopyDirectory: () => void
+  onMoveToWorktree?: () => void
+  moveCount?: number
   onArchive?: () => void
   onMarkUnread?: () => void
   onTogglePin?: () => void
@@ -843,6 +847,15 @@ export function TaskRow({
           </svg>
           Copy working directory
         </ContextMenu.Item>
+        {moveCount > 0 && (
+          <ContextMenu.Item className={styles.taskMenuItem} onClick={onMoveToWorktree} disabled={!onMoveToWorktree}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M2 12h9L21 2M13 2h8v8m-8 4 8 8m-8 0h8v-8" />
+            </svg>
+            {moveCount > 1 ? `Move ${moveCount} tasks to worktree` : 'Move to worktree'}
+          </ContextMenu.Item>
+        )}
         {onArchive && (
           <ContextMenu.Item className={styles.taskMenuItem} onClick={onArchive}>
             <svg

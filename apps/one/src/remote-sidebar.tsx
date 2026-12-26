@@ -1,3 +1,4 @@
+import { canMoveTaskToWorktree } from './move-task-worktree'
 import { archivableTask } from './task-archive'
 import { hasUnseenReply } from './unseen-replies'
 import { sidebarTaskDormant } from './sidebar-tasks'
@@ -27,6 +28,7 @@ export function RemoteProjectSidebar({
   onSelect,
   onArchive,
   onSweep,
+  onMoveToWorktree,
   showDraft,
   draftColor,
   showPullRequests,
@@ -41,6 +43,7 @@ export function RemoteProjectSidebar({
   onReconnect: (hostId: string) => void
   onArchive?: (task: AgentSession, target: Row['target']) => void
   onSweep?: (task: AgentSession, target: Row['target']) => void
+  onMoveToWorktree?: (task: AgentSession, target: Row['target']) => void
   showDraft: boolean
   draftColor: 'subtle' | 'accent' | 'loud'
   showPullRequests: boolean
@@ -111,6 +114,7 @@ export function RemoteProjectSidebar({
                           onSelect,
                           onArchive,
                           onSweep,
+                          onMoveToWorktree,
                           showDraft,
                           draftColor,
                           showPullRequests,
@@ -152,6 +156,7 @@ export function RemoteDateRow({
   onSelect,
   onArchive,
   onSweep,
+  onMoveToWorktree,
   showDraft,
   draftColor,
   showPullRequests,
@@ -162,6 +167,7 @@ export function RemoteDateRow({
   row: Row
   onArchive?: (task: AgentSession, target: Row['target']) => void
   onSweep?: (task: AgentSession, target: Row['target']) => void
+  onMoveToWorktree?: (task: AgentSession, target: Row['target']) => void
   showDraft: boolean
   draftColor: 'subtle' | 'accent' | 'loud'
   showPullRequests: boolean
@@ -179,6 +185,7 @@ export function RemoteDateRow({
       selected={selected}
       onArchive={onArchive}
       onSweep={onSweep}
+      onMoveToWorktree={onMoveToWorktree}
       showDraft={showDraft}
       draftColor={draftColor}
       showPullRequests={showPullRequests}
@@ -200,6 +207,7 @@ function RemoteTaskRow({
   onSelect,
   onArchive,
   onSweep,
+  onMoveToWorktree,
   showDraft,
   draftColor,
   showPullRequests,
@@ -213,6 +221,7 @@ function RemoteTaskRow({
   selected: { hostId: string | null; sessionId: string | null }
   onArchive?: (task: AgentSession, target: Row['target']) => void
   onSweep?: (task: AgentSession, target: Row['target']) => void
+  onMoveToWorktree?: (task: AgentSession, target: Row['target']) => void
   showDraft: boolean
   draftColor: 'subtle' | 'accent' | 'loud'
   showPullRequests: boolean
@@ -229,16 +238,14 @@ function RemoteTaskRow({
   const [pinPending, setPinPending] = useState(false)
   const catalog = catalogs.hosts[target.hostId]?.catalog
   const project = catalog?.projects.find((item) => item.id === target.projectId)
+  const projectless = !!project && isProjectlessPath(project.path, catalog?.projectlessRoot)
   const detail = sidebarTaskDetail(
     task as AgentSession,
     project
       ? {
           name: project.name,
           branch,
-          projectless: isProjectlessPath(
-            project.path,
-            catalog && 'type' in catalog ? catalog.projectlessRoot : null,
-          ),
+          projectless,
         }
       : null,
     !showHost,
@@ -325,6 +332,8 @@ function RemoteTaskRow({
             : undefined
         }
         onRename={(title) => catalogs.renameRemoteTask(target, title)}
+        moveCount={project && !projectless && canMoveTaskToWorktree(task as AgentSession) ? 1 : 0}
+        onMoveToWorktree={!status && onMoveToWorktree ? () => onMoveToWorktree(task as AgentSession, target) : undefined}
         onCopyDirectory={() => void copyDirectory()}
       />
       {error && (

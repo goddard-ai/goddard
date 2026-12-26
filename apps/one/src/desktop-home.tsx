@@ -1787,6 +1787,7 @@ function DesktopWorkspace() {
         days={desktopPreferences.dormantAfterDays}
         onArchive={archive.working ? undefined : archiveRemoteTask}
         onSweep={archive.working ? undefined : sweepRemoteTask}
+        onMoveToWorktree={movingWorktree ? undefined : (task, owner) => void moveTasksToWorktrees([task], owner)}
         showDraft={desktopPreferences.sidebarComposerDrafts}
         draftColor={desktopPreferences.sidebarDraftPreviewColor}
         showPullRequests={desktopPreferences.sidebarPullRequests}
@@ -2680,31 +2681,42 @@ function DesktopWorkspace() {
     ? remoteRow.task.workspace : null
 
   const moveTask = remoteSelected ? remoteRow?.task as AgentSession | undefined : viewedTask
-  const moveProject = moveTask && (remoteSelected
-    ? remoteFinderCatalog?.projects.find((project) => project.id === moveTask.project_id &&
-      !isProjectlessPath(project.path, remoteFinderCatalog.projectlessRoot))
-    : projects.find((project) => project.id === moveTask.project_id &&
-      !isProjectlessPath(project.path, taskState?.projectlessRoot)))
+  const moveOwner = remoteRow?.target
+  const moveProject = moveTask && moveProjectFor(moveTask, moveOwner)
   const moveClient = remoteSelected ? remoteFinderClient : connectedClient
   const [movingWorktree, setMovingWorktree] = useState(false)
 
-  async function moveSelectedTaskToWorktree() {
-    if (!moveTask || !moveProject || !moveClient || movingWorktree) return
-    const owner = remoteRow?.target
+  function moveProjectFor(task: AgentSession, owner?: { hostId: string }) {
+    const catalog = owner ? remoteWorkspace?.catalogs.hosts[owner.hostId]?.catalog : taskState
+    return catalog?.projects.find((project) => project.id === task.project_id &&
+      !isProjectlessPath(project.path, catalog.projectlessRoot))
+  }
+
+  async function moveTasksToWorktrees(tasks: readonly AgentSession[], owner?: { hostId: string; identity: object }) {
+    if (movingWorktree) return
     const workspace = remoteWorkspace
+    const client = owner ? workspace?.remotes.clientFor(owner.hostId) : connectedClient
+    if (!client?.connected) return
     const current = owner && workspace
       ? () => workspaceCatalogs.current === workspace.catalogs &&
         workspace.remotes.identityFor(owner.hostId) === owner.identity &&
-        workspace.remotes.clientFor(owner.hostId) === moveClient
-      : () => connectedClientRef.current === moveClient
+        workspace.remotes.clientFor(owner.hostId) === client
+      : () => connectedClientRef.current === client
     setMovingWorktree(true)
+    const failures: string[] = []
     try {
-      await moveTaskToWorktree(moveClient, moveTask, moveProject.path, current)
-    } catch (cause) {
-      if (current())
-        setWorkspaceError(cause instanceof Error ? cause.message : 'Could not move the task to a worktree.')
+      for (const task of tasks) {
+        const project = moveProjectFor(task, owner)
+        if (!project || !canMoveTaskToWorktree(task)) continue
+        try {
+          await moveTaskToWorktree(client, task, project.path, current)
+        } catch (cause) {
+          failures.push(cause instanceof Error ? cause.message : 'Could not move the task to a worktree.')
+        }
+      }
     } finally {
       if (current()) {
+        if (failures.length) setWorkspaceError(failures.join('\n'))
         if (owner && workspace) void workspace.remotes.connect(owner.hostId)
         else refreshWorkspace.current?.()
       }
@@ -3584,6 +3596,9 @@ function DesktopWorkspace() {
         relatedBelow={connected(tasks[index + 1])}
         onRename={(title) => renameTask(task, title)}
         onCopyDirectory={() => copyTaskDirectory(task)}
+        moveCount={targets.filter((item) => canMoveTaskToWorktree(item) && moveProjectFor(item)).length}
+        onMoveToWorktree={!movingWorktree && connectedClient?.connected
+          ? () => void moveTasksToWorktrees(targets) : undefined}
         onArchive={
           !archive.working && targets.every(archivableTask) ? () => archive.archive(targets) : undefined
         }
@@ -5071,6 +5086,7 @@ function DesktopWorkspace() {
               }}
               onArchive={archive.working ? undefined : archiveRemoteTask}
               onSweep={archive.working ? undefined : sweepRemoteTask}
+              onMoveToWorktree={movingWorktree ? undefined : (task, owner) => void moveTasksToWorktrees([task], owner)}
               showDraft={desktopPreferences.sidebarComposerDrafts}
               draftColor={desktopPreferences.sidebarDraftPreviewColor}
               showPullRequests={desktopPreferences.sidebarPullRequests}
@@ -6731,7 +6747,8 @@ function DesktopWorkspace() {
             openIncognito: () => startRemoteDraftInSameWorktree(true),
           } : undefined}
           onMoveToWorktree={moveTask && moveProject && moveClient?.connected &&
-            !movingWorktree && canMoveTaskToWorktree(moveTask) ? moveSelectedTaskToWorktree : undefined}
+            !movingWorktree && canMoveTaskToWorktree(moveTask)
+            ? () => void moveTasksToWorktrees([moveTask], moveOwner) : undefined}
           onOpenProject={connectedClient?.connected ? () => setProjectPickerOpen(true) : undefined}
           onInsertPrompt={insertPalettePrompt}
           recentPrompts={remoteSelected
