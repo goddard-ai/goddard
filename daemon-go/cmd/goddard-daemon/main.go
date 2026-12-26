@@ -178,6 +178,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Scratch: scratch, Plans: plans,
 	}
 	resolveAutomationProvider := configuredProviderResolver(probe, readSettings)
+	runtime.ResolveForkBinary = resolveAutomationProvider
 	automations.KnownTask = func(task string) bool {
 		row, err := state.Live.Get(task)
 		return err == nil && row != nil

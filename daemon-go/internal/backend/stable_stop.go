@@ -46,10 +46,11 @@ type StableRuntimeBackend struct {
 	Start          *StableStartConfig
 	// ResourceManager coordinates removals with any separately attached owner.
 	// When Start is configured its manager supplies the same coordination.
-	ResourceManager *storage.StableRuntimeManager
-	Labels          storage.StopLabels
-	Fallback        transport.RequestBackend
-	RetireTerminals func(tasks []string, workspace string)
+	ResourceManager   *storage.StableRuntimeManager
+	Labels            storage.StopLabels
+	Fallback          transport.RequestBackend
+	RetireTerminals   func(tasks []string, workspace string)
+	ResolveForkBinary func(context.Context, string) (string, error)
 	// Experimental: caller must supply the agent-tools setting and lifecycle.
 	AgentAskEnabled func() bool
 	// ExperimentalAgentQueueDrain is only for an owner that provides queue
@@ -161,6 +162,12 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 	var kind string
 	if json.Unmarshal(fields["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
+	}
+	if kind == "forkSessionFromResponse" {
+		if agent != "" {
+			return nil, errors.New("an agent credential may only run agent commands")
+		}
+		return b.forkSessionResponse(ctx, request)
 	}
 	if kind == "agentAsk" {
 		return b.handleAgentAsk(ctx, request, agent)

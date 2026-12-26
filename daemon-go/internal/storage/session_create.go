@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
@@ -200,5 +201,54 @@ func (p *NewSessionWrite) Write(ctx context.Context, conn *sql.Conn) error {
 			return err
 		}
 	}
+	return nil
+}
+
+// CommitResponseFork records the detached transcript only while the source
+// turn and its project still match the snapshot used for the native fork.
+func (s *LiveSessions) CommitResponseFork(ctx context.Context, source, candidate map[string]json.RawMessage) error {
+	sourceID, err := sessionID(source)
+	if err != nil {
+		return err
+	}
+	columns, err := sessionColumnsForSave(candidate)
+	if err != nil {
+		return err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.mu.Lock()
+	_, removed := s.removed[columns.ID]
+	_, projectRemoved := s.removedProjects[columns.ProjectID]
+	matches := reflect.DeepEqual(s.sessions[sourceID], sessionFields(source)) && s.sessions[columns.ID] == nil
+	s.mu.Unlock()
+	if removed || projectRemoved || !matches {
+		return ErrSessionWriteConflict
+	}
+	if !metadataBool(candidate, "incognito") {
+		write, err := PrepareIndexedNewSessionWrite(columns, candidate)
+		if err != nil {
+			return err
+		}
+		conn, err := s.db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+			return err
+		}
+		defer conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+		if err := write.Write(ctx, conn); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessions[columns.ID] = cloneSession(candidate)
+	s.order = append(s.order, columns.ID)
 	return nil
 }
