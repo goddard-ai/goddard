@@ -46,7 +46,7 @@ func (b *projectSave) pruneUnusedProjectless(store *ProjectlessStore, sessions m
 		if now > project.CreatedAt {
 			age = now - project.CreatedAt
 		}
-		if store.isProjectlessCatalogPath(project.Path) && !inUse && age >= unusedProjectlessGraceSeconds {
+		if store.IsProjectlessCatalogPath(project.Path) && !inUse && age >= unusedProjectlessGraceSeconds {
 			pruned[project.ID] = struct{}{}
 			continue
 		}

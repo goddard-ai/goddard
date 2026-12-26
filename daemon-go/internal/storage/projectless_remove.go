@@ -120,9 +120,9 @@ func (s *ProjectlessStore) isProjectlessPath(path string) bool {
 	return false
 }
 
-// isProjectlessCatalogPath matches Rust Path component comparisons without
+// IsProjectlessCatalogPath matches Rust Path component comparisons without
 // resolving parent components. Deletion keeps the stricter path checks above.
-func (s *ProjectlessStore) isProjectlessCatalogPath(path string) bool {
+func (s *ProjectlessStore) IsProjectlessCatalogPath(path string) bool {
 	if s == nil || !filepath.IsAbs(s.root) || !filepath.IsAbs(path) {
 		return false
 	}

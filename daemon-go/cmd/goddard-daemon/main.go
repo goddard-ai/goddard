@@ -115,7 +115,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	projectless := storage.NewProjectlessStore(filepath.Join(home, ".goddard", "projects"))
+	projectlessRoot := filepath.Join(home, ".goddard", "projects")
+	source.ProjectlessRoot = &projectlessRoot
+	projectless := storage.NewProjectlessStore(projectlessRoot)
 	metadata := &backend.FixtureMetadataBackend{
 		Sessions: state.Live, Fallback: reads, Hub: hub, Projectless: projectless, AllowBossResidents: true,
 		Blobs: storage.NewBlobStore(state.Owner.Root()),
@@ -128,6 +130,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("sweep plan deliveries: %w", err)
 	}
 	catalog := &backend.CatalogBackend{
+		DB:       state.DB,
 		Prepare:  func(context.Context) error { scratch.StartSweep(); return nil },
 		Snapshot: source.Snapshot, Fallback: metadata,
 	}

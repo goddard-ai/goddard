@@ -3,8 +3,10 @@ package backend
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
@@ -28,6 +30,7 @@ type CatalogSnapshot struct {
 // sweeps. Snapshot must return detached, ordered live state after that work.
 // Neither the Go Boss service nor those maintenance operations exist yet.
 type CatalogBackend struct {
+	DB       *sql.DB
 	Prepare  func(context.Context) error
 	Snapshot func(context.Context) (CatalogSnapshot, error)
 	Fallback transport.RequestBackend
@@ -42,7 +45,7 @@ func (b *CatalogBackend) Handle(ctx context.Context, request transport.Request, 
 	if json.Unmarshal(fields["type"], &kind) != nil || bytes.Equal(bytes.TrimSpace(fields["type"]), []byte("null")) {
 		return nil, errors.New("invalid command type")
 	}
-	if kind != "loadTaskState" {
+	if kind != "loadTaskState" && (kind != "listSubmittedCommits" || b.DB == nil) {
 		if b.Fallback == nil {
 			return nil, errors.New("command is not implemented")
 		}
@@ -50,6 +53,23 @@ func (b *CatalogBackend) Handle(ctx context.Context, request transport.Request, 
 	}
 	if agent != "" {
 		return nil, errors.New("an agent credential may only run agent commands")
+	}
+	if kind == "listSubmittedCommits" {
+		if _, err := exactObject(request.Command, "type"); err != nil {
+			return nil, err
+		}
+		if b.Snapshot == nil {
+			return nil, errors.New("task catalog backend is not initialized")
+		}
+		snapshot, err := b.Snapshot(ctx)
+		if err != nil {
+			return nil, err
+		}
+		commits, err := readSubmittedCommits(ctx, b.DB, snapshot, time.Now().Unix())
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "submittedCommits", "commits": commits}})
 	}
 	if b.Prepare == nil || b.Snapshot == nil {
 		return nil, errors.New("task catalog backend is not initialized")
