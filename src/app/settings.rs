@@ -5135,6 +5135,7 @@ impl Waku {
         let mut rows = div().flex().flex_col();
         for (index, host) in self.state.remote_hosts.iter().enumerate() {
             let host_id = host.id;
+            let row_group = SharedString::from(format!("remote-host-row-{host_id}"));
             let error = self.remote_errors.get(&host_id).cloned();
             let status = match self
                 .daemons
@@ -5181,6 +5182,9 @@ impl Waku {
                 "icons/pencil.svg",
                 tr!("daemon.remote_host_edit"),
             )
+            .opacity(0.0)
+            .group_hover(row_group.clone(), |style| style.opacity(1.0))
+            .focus_visible(|style| style.opacity(1.0).bg(theme.focus_highlight()))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_remote_host_editor(Some(host_id), window, cx);
             }))
@@ -5233,6 +5237,7 @@ impl Waku {
             });
             rows = rows.child(
                 div()
+                    .group(row_group)
                     .when(index > 0, |element| {
                         element.border_t(hairline()).border_color(theme.separator)
                     })
