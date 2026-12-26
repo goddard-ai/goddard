@@ -19,11 +19,29 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler {
                 return
             }
             webView.evaluateJavaScript("""
-                window.terminalWrite(btoa('One terminal smoke'));
-                window.terminalScrollback().includes('One terminal smoke');
+                (() => {
+                    window.terminalWrite(btoa('One terminal smoke'));
+                    if (!window.terminalScrollback().includes('One terminal smoke'))
+                        return 'Terminal output was not present in scrollback.';
+                    window.terminalWrite(btoa('\\x1b[?2004h'));
+                    if (window.terminalMode() !== 'bracketed')
+                        return 'The renderer did not report bracketed paste mode.';
+                    window.terminalReset();
+                    if (window.terminalMode() !== 'plain')
+                        return 'Reset did not restore plain terminal mode.';
+                    window.terminalRestore('Recovered terminal output');
+                    const scrollback = window.terminalScrollback();
+                    if (!scrollback.includes('Recovered terminal output') || scrollback.includes('One terminal smoke'))
+                        return 'Reset and restore did not replace the previous terminal output.';
+                    return '';
+                })();
                 """) { value, error in
-                if error != nil || value as? Bool != true {
-                    self.failure = "Terminal output was not present in scrollback."
+                if let error {
+                    self.failure = error.localizedDescription
+                } else if let result = value as? String {
+                    self.failure = result.isEmpty ? nil : result
+                } else {
+                    self.failure = "The terminal check returned an invalid result."
                 }
                 self.finished = true
             }
@@ -48,5 +66,5 @@ try MainActor.assumeIsolated {
         FileHandle.standardError.write(Data(((smoke.failure ?? "Terminal did not become ready.") + "\n").utf8))
         exit(1)
     }
-    print("WebKit terminal initialized and retained output.")
+    print("WebKit terminal initialized, tracked paste mode, and restored output after reset.")
 }
