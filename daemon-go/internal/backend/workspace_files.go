@@ -54,6 +54,11 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 		return nil, errors.New("invalid workspace operation")
 	}
 	switch action {
+	case "captureRef", "captureCommittedRef", "restoreRef", "deleteRef":
+		if agent != "" {
+			return nil, errors.New("an agent credential may only run agent commands")
+		}
+		return b.workspaceSnapshotOperation(ctx, action, fields["operation"])
 	case "captureTurnStart", "captureTurn", "hasRef", "sessionTurnRefs", "copySessionRefs", "deleteTurnRefsAfter", "deleteSessionRefs":
 		if agent != "" {
 			return nil, errors.New("an agent credential may only run agent commands")
