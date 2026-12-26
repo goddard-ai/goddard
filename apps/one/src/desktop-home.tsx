@@ -247,6 +247,12 @@ function DesktopWorkspace() {
   const transcriptBody = useRef<HTMLDivElement>(null)
   const [annotationError, setAnnotationError] = useState<{ taskId: string; message: string } | null>(null)
   const [gitPanelOpen, setGitPanelOpen] = useState(false)
+  const gitShortcutFocus = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (gitPanelOpen && gitShortcutFocus.current)
+      (document.querySelector('aside[aria-label="Git"]') as HTMLElement | null)?.focus()
+    if (!gitPanelOpen) gitShortcutFocus.current = null
+  }, [gitPanelOpen])
   const [turnReview, setTurnReview] = useState<TurnReviewRequest | null>(null)
   const consumeTurnReview = useCallback((id: string) => {
     setTurnReview((current) => current?.id === id ? null : current)
@@ -4264,6 +4270,31 @@ function DesktopWorkspace() {
       }
       if (!event.metaKey || event.ctrlKey) return
       if (event.altKey) {
+        if (!event.shiftKey && (event.code === 'KeyG' || event.key.toLowerCase() === 'g')) {
+          if (selectedTerminalId || inboxOpen || daemonSettings || fileFinderOpen || remoteFinderOpen ||
+              document.querySelector('[role="dialog"], [role="menu"]')) return
+          const available = remoteSelected ? paletteRemoteTarget
+            : gitCwd && connectedClient && selectedTask && !projectFile && !standaloneFileCwd
+          if (!available) return
+          event.preventDefault()
+          if (event.repeat) return
+          if (gitPanelOpen) {
+            const panel = document.querySelector('aside[aria-label="Git"]')
+            if (panel?.contains(document.activeElement)) {
+              const previous = gitShortcutFocus.current
+              if (previous && document.body?.contains(previous)) previous.focus()
+              else if (remoteSelected) remoteFocus.current?.()
+              else if (selectedTask) setComposerFocus((current) => ({
+                taskId: selectedTask.id,
+                sequence: (current?.sequence ?? 0) + 1,
+              }))
+            }
+          } else {
+            gitShortcutFocus.current = document.activeElement as HTMLElement | null
+          }
+          setGitPanelOpen(!gitPanelOpen)
+          return
+        }
         if (!event.shiftKey && event.code === 'KeyT' && !focusedTerminalId &&
             !selectedTerminalId && !remoteSelected && daemonConfig.kind === 'unconfigured' && selectedTask) {
           event.preventDefault()

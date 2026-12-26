@@ -75,7 +75,7 @@ export function GitPanel(props: GitPanelProps) {
   }, [waiting, checkout])
   if (!waiting) return <ReadyGitPanel {...props} checkout={checkout} />
   return (
-    <DesktopSidePanel surface="git" aria-label="Git" className={styles.panel}>
+    <DesktopSidePanel surface="git" aria-label="Git" tabIndex={-1} className={styles.panel}>
       <div className={styles.header}>
         <strong>Git</strong>
         <button type="button" disabled>
@@ -733,7 +733,7 @@ function ReadyGitPanel({
 
   if (reviewOpen)
     return (
-      <DesktopSidePanel surface="review" aria-label="Git" className={styles.reviewPanel}>
+      <DesktopSidePanel surface="review" aria-label="Git" tabIndex={-1} className={styles.reviewPanel}>
         <WorkspaceReview
           key={JSON.stringify([treeOwner, task.id, cwd, !!task.incognito, reviewOpen.turn?.id])}
           tree={workspaceTreeState(treeOwner, task.id, cwd)}
@@ -755,7 +755,7 @@ function ReadyGitPanel({
 
   if (fileTarget)
     return (
-      <DesktopSidePanel aria-label="Git" className={styles.panel}>
+      <DesktopSidePanel aria-label="Git" tabIndex={-1} className={styles.panel}>
         <GitFilePreview
           client={client}
           cwd={cwd}
@@ -812,7 +812,7 @@ function ReadyGitPanel({
 
   return (
     <DesktopSidePanel surface="git"
-      aria-label="Git"
+      aria-label="Git" tabIndex={-1}
       className={styles.panel}
       onKeyDown={(event) => {
         if (

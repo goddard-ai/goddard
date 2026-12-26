@@ -82,7 +82,7 @@ export function RemoteGitPanel({
   const { hostId, task, client, target } = git
   if (owner.state !== 'ready' || !owner.current())
     return (
-      <DesktopSidePanel surface="git" aria-label="Git" className={styles.panel}>
+      <DesktopSidePanel surface="git" aria-label="Git" tabIndex={-1} className={styles.panel}>
         <div className={styles.header}>
           <strong>Git</strong>
           <button type="button" onClick={onClose}>
