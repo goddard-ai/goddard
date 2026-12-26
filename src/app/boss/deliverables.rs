@@ -1,7 +1,7 @@
 //! Deliverable lists, row actions, and preview activation.
 
 use super::*;
-use crate::ui::style::{DesktopStyle, NavigationRow, TextRole};
+use crate::ui::style::{DesktopStyle, NavigationRow, SidebarRowStyle, TextRole};
 
 pub(super) fn sidebar_deliverable_action_slot(group_name: SharedString) -> Div {
     div()
@@ -313,30 +313,7 @@ impl Waku {
             .cursor_default()
             .track_focus(&row_focus)
             .tab_index(0)
-            .focus_visible(|style| style.bg(theme.focus_highlight()))
-            // The multi-selection wears an accent wash so it never reads as
-            // the armed row's neutral highlight; hover and press deepen it
-            // instead of dropping back to the single-selection tint.
-            .when(multi_selected, |element| {
-                element.bg(theme.accent.opacity(0.14))
-            })
-            .when(!multi_selected && armed, |element| {
-                element.bg(theme.sidebar_item_background)
-            })
-            .hover(|element| {
-                element.bg(if multi_selected {
-                    theme.accent.opacity(0.2)
-                } else {
-                    theme.sidebar_item_background
-                })
-            })
-            .active(|element| {
-                element.bg(if multi_selected {
-                    theme.accent.opacity(0.26)
-                } else {
-                    theme.sidebar_item_background
-                })
-            })
+            .sidebar_selection(&theme, armed, multi_selected)
             .tooltip(Tooltip::text(
                 deliverable
                     .source_path

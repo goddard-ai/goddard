@@ -1,7 +1,7 @@
 //! Boss and employee rows for the sidebar and related surfaces.
 
 use super::*;
-use crate::ui::style::{Card, DesktopStyle, NavigationRow, TextRole};
+use crate::ui::style::{DesktopStyle, NavigationRow, SidebarRowStyle, TextRole};
 
 impl Waku {
     pub(in crate::app) fn render_boss_sidebar_row(
@@ -76,18 +76,12 @@ impl Waku {
             .w_full()
             .pl(px(6.))
             .pr(px(sidebar::BOSS_SIDEBAR_ROW_INSET))
-            .when(selected, |row| {
-                row.pl(px(6.) - hairline())
-                    .pr(px(sidebar::BOSS_SIDEBAR_ROW_INSET) - hairline())
-            })
             .flex()
             .items_center()
             .gap(px(NavigationRow::AVATAR_GAP))
             .rounded(px(6.0))
             .cursor_pointer()
-            .when(selected, |row| row.raised_card(&theme, Card::Selected))
-            .hover(|style| style.bg(theme.overlay))
-            .focus_visible(|style| style.bg(theme.focus_highlight()))
+            .sidebar_selection(&theme, selected, false)
             .on_activation(cx, move |this, _, cx| this.chat_with_boss(key, cx))
             .when_some(session_drag, |row, drag| {
                 row.on_drag(drag, |drag, _, _, cx| {
@@ -398,9 +392,7 @@ impl Waku {
             .gap(px(NavigationRow::AVATAR_GAP))
             .rounded(px(9.0))
             .cursor_pointer()
-            .when(selected, |row| row.bg(theme.sidebar_item_background))
-            .hover(|style| style.bg(theme.overlay))
-            .focus_visible(|style| style.bg(theme.focus_highlight()))
+            .sidebar_selection(&theme, selected, false)
             .on_activation(cx, move |this, _, cx| {
                 this.request_session_activation(id, SessionActivationTransition::Visit, cx)
             })
@@ -740,9 +732,7 @@ impl Waku {
             .gap(px(7.))
             .rounded(px(6.0))
             .cursor_pointer()
-            .when(selected, |row| row.bg(theme.sidebar_item_background))
-            .hover(|style| style.bg(theme.overlay))
-            .focus_visible(|style| style.bg(theme.focus_highlight()))
+            .sidebar_selection(&theme, selected, false)
             .on_activation(cx, move |this, window, cx| {
                 if reveal_on_activation {
                     this.reveal_sticky_sidebar_task(id, window, cx);
