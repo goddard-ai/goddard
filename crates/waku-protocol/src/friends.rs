@@ -63,6 +63,10 @@ pub struct FriendInfo {
     pub last_seen_ms: Option<u64>,
     /// The daemon's latest probe verdict; may be stale — Send still dials.
     pub online: bool,
+    #[serde(default)]
+    pub nearby: bool,
+    #[serde(default)]
+    pub connecting: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]

@@ -2399,7 +2399,7 @@ friends.show_in_finder: 在访达中显示
 friends.status_cancelled: 已取消
 friends.status_done: 已完成
 friends.status_failed: 失败
-friends.status_pending: 待处理
+friends.status_pending: 等待好友上线
 friends.status_transferring: 正在传输…
 friends.stop_watching: 停止观看
 friends.sync_alerts: 同步提醒
@@ -2428,7 +2428,9 @@ friends.transfer_more: "…以及另外 %{count} 个"
 friends.transfers: 传输
 friends.transfers_active: "%{count} 个传输进行中 — 打开“好友”"
 friends.trust: 信任文件
-friends.unreachable: 无法连接
+friends.nearby: 在附近
+friends.connecting: 正在连接…
+friends.no_contact: 近期未连接
 friends.unshare: 取消分享
 friends.untitled_session: 未命名会话
 friends.wants_to_add: 想添加你为好友

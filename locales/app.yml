@@ -5995,8 +5995,12 @@ friends.empty:
   en: No friends yet — share your code to get started.
 friends.online:
   en: Online
-friends.unreachable:
-  en: Unreachable
+friends.nearby:
+  en: Nearby
+friends.connecting:
+  en: Connecting…
+friends.no_contact:
+  en: No recent contact
 friends.last_seen:
   en: "last seen %{ago} ago"
 friends.send_file:
@@ -6026,7 +6030,7 @@ friends.confirm_remove_detail:
 friends.transfers:
   en: Transfers
 friends.status_pending:
-  en: Pending
+  en: Waiting for friend
 friends.status_transferring:
   en: Transferring…
 friends.status_done:

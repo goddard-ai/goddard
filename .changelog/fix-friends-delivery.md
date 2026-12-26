@@ -1,0 +1,1 @@
+- Files and folders sent to friends now retry for up to 24 hours, including after restarting Goddard. Update both devices to recover interrupted downloads without duplicates.

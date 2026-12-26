@@ -630,6 +630,7 @@ impl WakuBackend {
         {
             eprintln!("goddard-daemon: could not spawn runtime staging thread: {error:#}");
         }
+        backend.share.resume_friends();
         Ok(backend)
     }
 

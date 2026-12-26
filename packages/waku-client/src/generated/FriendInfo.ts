@@ -23,4 +23,4 @@ lastSeenMs?: number | null,
 /**
  * The daemon's latest probe verdict; may be stale — Send still dials.
  */
-online: boolean, };
+online: boolean, nearby: boolean, connecting: boolean, };

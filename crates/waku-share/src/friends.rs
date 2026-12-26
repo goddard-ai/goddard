@@ -45,8 +45,7 @@ pub struct Friend {
     pub name: String,
     pub node_id: EndpointId,
     pub added_at_ms: u64,
-    /// Last successful contact (probe, request, offer, or done). Presence is
-    /// derived from this — there is no heartbeat.
+    /// Last successful contact (probe, request, offer, or done).
     #[serde(default)]
     pub last_seen_ms: Option<u64>,
     /// Local-only override for `name` — never leaves this install. The
@@ -123,7 +122,6 @@ impl FriendStore {
     }
 
     /// Record a successful contact — probes, offers, done notifications.
-    /// Presence renders from this, never from a heartbeat.
     pub fn mark_seen(&mut self, node: &EndpointId) {
         if let Some(friend) = self.friends.get_mut(node) {
             friend.last_seen_ms = Some(now_ms());
@@ -171,6 +169,8 @@ pub enum FriendsMessage {
     /// File offer — filled in by the transfer step. `ticket` is a
     /// sendme-compatible blob ticket string; `note` is the sender's message.
     Offer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delivery_id: Option<Uuid>,
         /// Sender's display name.
         name: String,
         /// File or folder name being offered.
@@ -184,19 +184,22 @@ pub enum FriendsMessage {
         note: Option<String>,
         ticket: String,
     },
-    /// Receiver started the download. Carries the manifest so the sender's
-    /// UI can show what was accepted.
+    /// Legacy receiver started a download without replay protection.
     OfferAccept,
+    /// Repeating the same offer is safe, including after a restart.
+    DeliveryAccepted,
+    /// An earlier attempt already committed this delivery.
+    Delivered,
     OfferDecline,
     /// Download finished (hash verified). Sent on a second connection after
-    /// the blobs fetch completes.
+    /// export. The legacy ticket field carries the delivery ID when negotiated.
     TransferDone {
         ticket: String,
     },
     /// Generic acknowledgement for one-way messages; needed because closing
     /// the connection right after `finish()` can drop unflushed stream data.
     Ack,
-    /// Liveness probe — presence is lazy (dial on demand), never heartbeated.
+    /// Authenticated liveness probe.
     Ping,
     /// The authenticated peer can request only our locally selected scope.
     RequestStatus,
@@ -294,6 +297,7 @@ pub type RequestHandler = Arc<
 
 /// An incoming transfer offer, already parsed and sender-authenticated.
 pub struct OfferInfo {
+    pub delivery_id: Option<Uuid>,
     pub from: EndpointId,
     pub name: String,
     pub file_name: String,
@@ -380,6 +384,7 @@ pub type SessionSubscribeHandler = Arc<
 #[derive(Clone)]
 pub struct FriendsProtocol {
     on_request: RequestHandler,
+    delivered: Option<Arc<dyn Fn(EndpointId, Uuid) -> bool + Send + Sync>>,
     on_offer: OfferHandler,
     on_done: DoneHandler,
     on_chat: Option<ChatHandler>,
@@ -413,6 +418,7 @@ impl FriendsProtocol {
         Self {
             on_request,
             on_offer,
+            delivered: None,
             on_done,
             on_chat: None,
             on_status: None,
@@ -424,6 +430,16 @@ impl FriendsProtocol {
             on_session_subscribe: None,
             store,
         }
+    }
+
+    /// Opt into replay-safe offers. A lost receipt can be recovered on the
+    /// next offer without a second download or a reverse connection.
+    pub fn with_delivery_check(
+        mut self,
+        check: impl Fn(EndpointId, Uuid) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.delivered = Some(Arc::new(check));
+        self
     }
 
     /// Install the project-sharing handlers. Separate from `new` so the
@@ -527,6 +543,7 @@ impl ProtocolHandler for FriendsProtocol {
                 send.finish()?;
             }
             FriendsMessage::Offer {
+                delivery_id,
                 name,
                 file_name,
                 title,
@@ -534,17 +551,19 @@ impl ProtocolHandler for FriendsProtocol {
                 note,
                 ticket,
             } => {
-                let is_friend = {
-                    let mut store = self.store.lock();
-                    let is_friend = store.is_friend(&remote);
-                    if is_friend {
-                        store.mark_seen(&remote);
-                        let _ = store.save();
-                    }
-                    is_friend
-                };
-                if is_friend {
+                let is_friend = self.touch_friend(&remote);
+                let delivery_id = delivery_id.filter(|_| self.delivered.is_some());
+                if is_friend
+                    && delivery_id
+                        .zip(self.delivered.as_ref())
+                        .is_some_and(|(id, check)| check(remote, id))
+                {
+                    write_message(&mut send, &FriendsMessage::Delivered)
+                        .await
+                        .map_err(accept_err)?;
+                } else if is_friend {
                     (self.on_offer)(OfferInfo {
+                        delivery_id,
                         from: remote,
                         name,
                         file_name,
@@ -553,9 +572,16 @@ impl ProtocolHandler for FriendsProtocol {
                         note,
                         ticket,
                     });
-                    write_message(&mut send, &FriendsMessage::OfferAccept)
-                        .await
-                        .map_err(accept_err)?;
+                    write_message(
+                        &mut send,
+                        &if delivery_id.is_some() {
+                            FriendsMessage::DeliveryAccepted
+                        } else {
+                            FriendsMessage::OfferAccept
+                        },
+                    )
+                    .await
+                    .map_err(accept_err)?;
                 } else {
                     write_message(&mut send, &FriendsMessage::OfferDecline)
                         .await
@@ -746,6 +772,8 @@ impl ProtocolHandler for FriendsProtocol {
             | FriendsMessage::SessionDenied
             | FriendsMessage::FriendAccept { .. }
             | FriendsMessage::FriendDecline
+            | FriendsMessage::Delivered
+            | FriendsMessage::DeliveryAccepted
             | FriendsMessage::OfferAccept
             | FriendsMessage::OfferDecline
             | FriendsMessage::Ack => send.finish()?,
@@ -816,11 +844,41 @@ pub async fn send_offer(
     note: Option<String>,
     ticket: &str,
 ) -> anyhow::Result<()> {
+    match offer(
+        endpoint, addr, None, our_name, file_name, title, size, note, ticket,
+    )
+    .await?
+    {
+        OfferReply::Declined => bail!("offer declined"),
+        _ => Ok(()),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum OfferReply {
+    Accepted,
+    Legacy,
+    Delivered,
+    Declined,
+}
+
+pub async fn offer(
+    endpoint: &Endpoint,
+    addr: impl Into<EndpointAddr>,
+    delivery_id: Option<Uuid>,
+    our_name: &str,
+    file_name: &str,
+    title: Option<String>,
+    size: u64,
+    note: Option<String>,
+    ticket: &str,
+) -> anyhow::Result<OfferReply> {
     let conn = endpoint.connect(addr.into(), ALPN_FRIENDS).await?;
     let (mut send, mut recv) = conn.open_bi().await?;
     write_message(
         &mut send,
         &FriendsMessage::Offer {
+            delivery_id,
             name: our_name.to_string(),
             file_name: file_name.to_string(),
             title,
@@ -834,30 +892,43 @@ pub async fn send_offer(
     let reply = read_message(&mut recv).await;
     conn.close(0u32.into(), b"done");
     match reply? {
-        FriendsMessage::OfferAccept => Ok(()),
-        FriendsMessage::OfferDecline => bail!("offer declined"),
+        FriendsMessage::OfferAccept => Ok(OfferReply::Legacy),
+        FriendsMessage::DeliveryAccepted => Ok(OfferReply::Accepted),
+        FriendsMessage::Delivered => Ok(OfferReply::Delivered),
+        FriendsMessage::OfferDecline => Ok(OfferReply::Declined),
         _ => bail!("unexpected reply to offer"),
     }
 }
 
-/// Dial a friend to check liveness. This is the only presence mechanism —
-/// callers decide when a surface needs it (opening the Friends tab, Send),
-/// cache the result briefly, and render `last_seen` on miss.
+/// Return the authenticated direct address, or None for a relay.
 pub async fn probe(
     endpoint: &Endpoint,
     addr: impl Into<EndpointAddr>,
     timeout: std::time::Duration,
-) -> bool {
+) -> anyhow::Result<Option<std::net::SocketAddr>> {
     let fut = async {
         let conn = endpoint.connect(addr.into(), ALPN_FRIENDS).await?;
         let (mut send, mut recv) = conn.open_bi().await?;
         write_message(&mut send, &FriendsMessage::Ping).await?;
         send.finish()?;
         let reply = read_message(&mut recv).await;
+        let direct = conn
+            .paths()
+            .iter()
+            .find_map(|path| match path.remote_addr() {
+                iroh::TransportAddr::Ip(ip) if path.is_selected() => Some(*ip),
+                _ => None,
+            });
         conn.close(0u32.into(), b"done");
-        anyhow::Ok(matches!(reply?, FriendsMessage::Ack))
+        anyhow::ensure!(
+            matches!(reply?, FriendsMessage::Ack),
+            "unexpected ping reply"
+        );
+        anyhow::Ok(direct)
     };
-    matches!(tokio::time::timeout(timeout, fut).await, Ok(Ok(true)))
+    tokio::time::timeout(timeout, fut)
+        .await
+        .context("ping timed out")?
 }
 
 /// Tell the original sender the download finished and verified. Waits for

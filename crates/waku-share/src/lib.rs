@@ -12,14 +12,14 @@ pub mod identity;
 pub mod link;
 pub mod projects;
 
-pub use iroh::{EndpointId, RelayMode};
+pub use iroh::{EndpointAddr, EndpointId, RelayMode};
 pub use iroh_blobs::api::TempTag;
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, bail};
 use iroh::protocol::Router;
-use iroh::{Endpoint, EndpointAddr, SecretKey, endpoint::presets};
+use iroh::{Endpoint, SecretKey, endpoint::presets};
 use iroh_blobs::{
     BlobFormat, BlobsProtocol, Hash, HashAndFormat,
     api::Store,
@@ -29,8 +29,9 @@ use iroh_blobs::{
     store::fs::FsStore,
     ticket::BlobTicket,
 };
+pub use iroh_mdns_address_lookup::DiscoveryEvent;
 use iroh_mdns_address_lookup::MdnsAddressLookup;
-use n0_future::StreamExt;
+pub use n0_future::StreamExt;
 
 /// The blake3 hash of the shared content plus the sender's dialable address.
 /// Serializes to a sendme-compatible ticket string.
@@ -145,7 +146,7 @@ impl ShareNode {
     async fn import_file(&self, path: &Path) -> anyhow::Result<(TempTag, u64)> {
         let import = self.store.blobs().add_path_with_opts(AddPathOptions {
             path: path.to_path_buf(),
-            mode: ImportMode::TryReference,
+            mode: ImportMode::Copy,
             format: BlobFormat::Raw,
         });
         let mut stream = import.stream().await;
@@ -215,7 +216,11 @@ impl ShareNode {
         let get = self.store.remote().execute_get(connection, local.missing());
         let mut stream = get.stream();
         let mut completed = false;
-        while let Some(item) = stream.next().await {
+        // Release a stalled fetch so a replay can resume verified chunks.
+        while let Some(item) = tokio::time::timeout(CONNECT_TIMEOUT, stream.next())
+            .await
+            .context("download stalled")?
+        {
             match item {
                 GetProgressItem::Progress(done) => on_progress(done),
                 GetProgressItem::Done(stats) => {

@@ -460,10 +460,14 @@ impl Waku {
         for friend in &friends.friends {
             let node_id = friend.node_id.clone();
             let display = friend_display_name(friend).to_string();
-            let (dot_color, status) = if friend.online {
+            let (dot_color, status) = if friend.nearby {
+                (theme.success, tr!("friends.nearby"))
+            } else if friend.online {
                 (theme.success, tr!("friends.online"))
+            } else if friend.connecting {
+                (theme.text_tertiary, tr!("friends.connecting"))
             } else {
-                (theme.text_tertiary, tr!("friends.unreachable"))
+                (theme.text_tertiary, tr!("friends.no_contact"))
             };
             let mut meta = status.to_string();
             if friend.nickname.is_some() {
@@ -1058,7 +1062,7 @@ impl Waku {
         let status = match transfer.status {
             TransferStatus::Pending => tr!("friends.status_pending"),
             TransferStatus::Transferring => {
-                if transfer.bytes_total > 0 {
+                if transfer.direction == TransferDirection::Incoming && transfer.bytes_total > 0 {
                     format!(
                         "{} / {}",
                         format_bytes(transfer.bytes_done),

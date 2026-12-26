@@ -2447,7 +2447,7 @@ friends.show_in_finder: Finder に表示
 friends.status_cancelled: キャンセル済み
 friends.status_done: 完了
 friends.status_failed: 失敗
-friends.status_pending: 保留中
+friends.status_pending: フレンドの接続を待っています
 friends.status_transferring: 転送中…
 friends.stop_watching: ウォッチを停止
 friends.sync_alerts: 同期アラート
@@ -2476,7 +2476,9 @@ friends.transfer_more: "…他 %{count} 件"
 friends.transfers: 転送
 friends.transfers_active: "%{count} 件の転送が進行中 — フレンドを開く"
 friends.trust: ファイルを信頼
-friends.unreachable: 接続不可
+friends.nearby: 近くにいます
+friends.connecting: 接続中…
+friends.no_contact: 最近の接続なし
 friends.unshare: 共有を解除
 friends.untitled_session: 無題のセッション
 friends.wants_to_add: がフレンドに追加しようとしています
