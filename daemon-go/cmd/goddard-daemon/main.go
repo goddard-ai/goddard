@@ -236,10 +236,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				if err != nil {
 					return nil, err
 				}
-				return storage.ConnectCandidateIntegration(settingsPath, current, id, selected, providers, validateMCP, func() error {
+				if key == "" {
+					return storage.ConnectCandidateIntegration(settingsPath, current, id, selected, "needsAuth", providers, validateMCP, nil)
+				}
+				return storage.ConnectCandidateIntegration(settingsPath, current, id, selected, "connected", providers, validateMCP, func() error {
 					return credentials.StoreAPIKey(ctx, id, key)
 				})
 			}
+			oauth, err := installIntegrationOAuth(runtimeCtx, settings, settingsPath, credentials, stderr)
+			if err != nil {
+				return err
+			}
+			defer oauth.Close()
+
 			settings.DisconnectIntegration = func(ctx context.Context, current []byte, id string) (json.RawMessage, error) {
 				updated, err := storage.DisconnectCandidateIntegration(settingsPath, current, id, validateMCP)
 				if err != nil {

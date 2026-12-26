@@ -1,14 +1,18 @@
-package main
+package integrations
 
 import (
 	"errors"
+	"net/url"
 	"os/exec"
 	"runtime"
 )
 
-// Invoked only for a client-requested OAuth flow in the explicitly enabled
-// fixture. It does not log the authorization URL or invoke a shell.
-func openIntegrationBrowser(rawURL string) error {
+// OpenAuthorizationBrowser opens the browser for a client-requested flow.
+func OpenAuthorizationBrowser(rawURL string) error {
+	target, err := url.Parse(rawURL)
+	if err != nil || target.Host == "" || (target.Scheme != "https" && target.Scheme != "http") {
+		return errors.New("invalid integration authorization URL")
+	}
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":

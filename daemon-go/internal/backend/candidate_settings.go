@@ -19,6 +19,7 @@ type CandidateSettingsBackend struct {
 	Hub                     *transport.Hub
 	EvalLogPath             string
 	SetIntegrationProviders func(current []byte, id string, providers json.RawMessage) (json.RawMessage, error)
+	BeginIntegrationAuth    func(string) error
 	ConnectIntegration      func(context.Context, []byte, string, string, string, json.RawMessage) (json.RawMessage, error)
 	DisconnectIntegration   func(context.Context, []byte, string) (json.RawMessage, error)
 	mu                      sync.Mutex
@@ -34,7 +35,7 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	if err := json.Unmarshal(fields["type"], &kind); err != nil {
 		return nil, err
 	}
-	if kind != "getSettings" && kind != "updateSettings" && kind != "loadEvalUsage" && kind != "listIntegrations" && kind != "setIntegrationProviders" && kind != "disconnectIntegration" && kind != "connectIntegration" {
+	if kind != "getSettings" && kind != "updateSettings" && kind != "loadEvalUsage" && kind != "listIntegrations" && kind != "setIntegrationProviders" && kind != "disconnectIntegration" && kind != "connectIntegration" && kind != "startIntegrationAuth" {
 		return b.Fallback.Handle(ctx, request, agent)
 	}
 	if agent != "" {
@@ -47,7 +48,7 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	if kind == "setIntegrationProviders" {
 		names = append(names, "id", "providers")
 	}
-	if kind == "disconnectIntegration" {
+	if kind == "disconnectIntegration" || kind == "startIntegrationAuth" {
 		names = append(names, "id")
 	}
 	if kind == "connectIntegration" {
@@ -68,11 +69,12 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	if err != nil {
 		return nil, err
 	}
-	if kind == "updateSettings" || kind == "setIntegrationProviders" || kind == "disconnectIntegration" || kind == "connectIntegration" {
+	if kind == "updateSettings" || kind == "setIntegrationProviders" || kind == "disconnectIntegration" || kind == "connectIntegration" || kind == "startIntegrationAuth" {
 		if b.Hub == nil {
 			return nil, errors.New("settings writes are unavailable")
 		}
 		var updated json.RawMessage
+		var authorizeID *string
 		switch kind {
 		case "setIntegrationProviders":
 			var id *string
@@ -92,12 +94,28 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 				return nil, errors.New("invalid integration API key")
 			}
 			if key == nil || strings.TrimSpace(*key) == "" {
-				return nil, errors.New("integration browser authorization is unavailable")
+				if b.BeginIntegrationAuth == nil {
+					return nil, errors.New("integration browser authorization is unavailable")
+				}
+				empty := ""
+				key, authorizeID = &empty, id
 			}
 			if b.ConnectIntegration == nil {
 				return nil, errors.New("integration connect is unavailable")
 			}
 			updated, err = b.ConnectIntegration(ctx, raw, *id, *variant, *key, fields["providers"])
+		case "startIntegrationAuth":
+			var id *string
+			if json.Unmarshal(fields["id"], &id) != nil || id == nil {
+				return nil, errors.New("invalid integration authorization request")
+			}
+			if b.BeginIntegrationAuth == nil {
+				return nil, errors.New("integration browser authorization is unavailable")
+			}
+			if err := b.BeginIntegrationAuth(*id); err != nil {
+				return nil, err
+			}
+			return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
 		case "disconnectIntegration":
 			var id *string
 			if json.Unmarshal(fields["id"], &id) != nil || id == nil {
@@ -117,6 +135,11 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 			return nil, err
 		}
 		_ = b.Hub.BroadcastSettingsChanged(updated, transport.SubscriptionFromContext(ctx))
+		if authorizeID != nil {
+			if err := b.BeginIntegrationAuth(*authorizeID); err != nil {
+				return nil, err
+			}
+		}
 		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
 	}
 
@@ -129,4 +152,20 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 		return nil, err
 	}
 	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "settings", "settings": settings}})
+}
+
+// CompleteIntegrationAuth serializes a background authorization result with
+// the desktop's settings changes.
+func (b *CandidateSettingsBackend) CompleteIntegrationAuth(commit func([]byte) (json.RawMessage, error)) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	current, err := b.Read()
+	if err != nil {
+		return err
+	}
+	updated, err := commit(current)
+	if err != nil {
+		return err
+	}
+	return b.Hub.BroadcastSettingsChanged(updated, nil)
 }

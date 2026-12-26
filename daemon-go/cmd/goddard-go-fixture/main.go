@@ -321,7 +321,7 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 			if *integrationOAuth {
 				opener := deps.OAuthOpen
 				if opener == nil {
-					opener = openIntegrationBrowser
+					opener = integrations.OpenAuthorizationBrowser
 				}
 				targetResolver := deps.OAuthTarget
 				if targetResolver == nil {

@@ -93,13 +93,12 @@ func DisconnectCandidateIntegration(path string, current []byte, id string, vali
 	return saveCandidateIntegration(path, current, proposed, validate, nil)
 }
 
-// ConnectCandidateIntegration records an API-key connection after the
-// requested delivery is validated and the credential is stored.
-func ConnectCandidateIntegration(path string, current []byte, id, variant string, providers json.RawMessage, validate CandidateMCPSettingsValidator, storeCredential func() error) (json.RawMessage, error) {
-	if storeCredential == nil {
+// ConnectCandidateIntegration records a connected or pending selection after validating delivery.
+func ConnectCandidateIntegration(path string, current []byte, id, variant, auth string, providers json.RawMessage, validate CandidateMCPSettingsValidator, storeCredential func() error) (json.RawMessage, error) {
+	if auth == "connected" && storeCredential == nil {
 		return nil, errors.New("integration credential store is unavailable")
 	}
-	proposed, err := connectIntegrationSettings(current, id, variant, "connected", providers)
+	proposed, err := connectIntegrationSettings(current, id, variant, auth, providers)
 	if err != nil {
 		return nil, err
 	}
@@ -131,4 +130,33 @@ func saveCandidateIntegration(path string, current, proposed []byte, validate Ca
 		return nil, err
 	}
 	return after, nil
+}
+
+// CompleteCandidateIntegrationAuth applies an OAuth result only while the
+// original selection is still pending.
+func CompleteCandidateIntegrationAuth(path string, current []byte, id, variant string, storeCredential func() error) (json.RawMessage, error) {
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(current, &doc) != nil || doc == nil {
+		return nil, invalidSettings()
+	}
+	items, err := decodeIntegrationSettings(doc["integrations"])
+	if err != nil {
+		return nil, err
+	}
+	for i, item := range items {
+		if item.ID != id {
+			continue
+		}
+		if item.VariantID != variant || item.Auth != "needsAuth" {
+			break
+		}
+		items[i].Auth = "connected"
+		doc["integrations"] = settingsRaw(items)
+		proposed, err := json.Marshal(doc)
+		if err != nil {
+			return nil, err
+		}
+		return saveCandidateIntegration(path, current, proposed, func(_, _ []byte) error { return nil }, storeCredential)
+	}
+	return nil, errors.New("integration authorization selection changed")
 }
