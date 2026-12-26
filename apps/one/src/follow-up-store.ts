@@ -68,7 +68,7 @@ type State = {
   steer(taskId: string, id: string): Promise<void>
   retry(taskId: string): void
   allowsComposerSend(taskId: string, owner: WakuClient): boolean
-  beginExclusive(taskId: string): boolean
+  beginExclusive(taskId: string, operation?: 'rewind' | 'fork'): boolean
   endExclusive(taskId: string): void
 }
 
@@ -108,7 +108,7 @@ export function createFollowUpStore(
   let generation = 0
   const running = new Map<string, number>()
   const pending = new Set<string>()
-  const exclusive = new Set<string>()
+  const exclusive = new Map<string, 'rewind' | 'fork'>()
   const mutations = new Map<string, number>()
   const editing = new Set<string>()
   const signatures = new Map<string, string>()
@@ -488,7 +488,7 @@ export function createFollowUpStore(
     }
   }
 
-  function beginExclusive(taskId: string): boolean {
+  function beginExclusive(taskId: string, operation: 'rewind' | 'fork' = 'rewind'): boolean {
     if (
       exclusive.has(taskId) ||
       editing.has(taskId) ||
@@ -497,7 +497,7 @@ export function createFollowUpStore(
       [...steeringTasks.values()].includes(taskId)
     )
       return false
-    exclusive.add(taskId)
+    exclusive.set(taskId, operation)
     return true
   }
 
@@ -506,7 +506,9 @@ export function createFollowUpStore(
     action: () => Promise<T>,
     editingOwner = false,
   ): Promise<T> {
-    if (exclusive.has(taskId)) throw new Error('This task is being rewound.')
+    const operation = exclusive.get(taskId)
+    if (operation)
+      throw new Error(operation === 'fork' ? 'This task is being forked.' : 'This task is being rewound.')
     if (editing.has(taskId) && !editingOwner) throw new Error('This follow-up is being edited.')
     checkMutation(taskId)
     mutations.set(taskId, (mutations.get(taskId) ?? 0) + 1)

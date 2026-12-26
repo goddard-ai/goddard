@@ -96,7 +96,7 @@ export function createRemoteForks(
       }
       if (!current()) return
       const queue = followUps.watch(hostId, identity, taskId)
-      if (!queue || !queue.allowsComposerSend(taskId, client) || !queue.beginExclusive(taskId)) {
+      if (!queue || !queue.allowsComposerSend(taskId, client) || !queue.beginExclusive(taskId, 'fork')) {
         state.notices[source] = 'Wait for the current task operation before forking.'
         return
       }

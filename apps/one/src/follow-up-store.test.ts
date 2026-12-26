@@ -24,6 +24,20 @@ test('rewind exclusivity waits for an in-flight follow-up refresh and blocks mut
   store.endExclusive('task')
 })
 
+test('a fork holds the queue until completion and reports the active operation', async () => {
+  const store = createFollowUpStore(() => {}, async () => {}, async () => {})
+  const client = {} as WakuClient
+  store.setClient(client)
+  expect(store.beginExclusive('task', 'fork')).toBe(true)
+  expect(store.beginExclusive('task')).toBe(false)
+  expect(store.allowsComposerSend('task', client)).toBe(false)
+  await expect(store.remove('task', 'queued')).rejects.toThrow('being forked')
+  store.setClient(null)
+  store.endExclusive('task')
+  store.setClient(client)
+  expect(store.allowsComposerSend('task', client)).toBe(true)
+})
+
 test('editing holds the local queue until the draft and removal finish', async () => {
   let release!: () => void
   const waiting = new Promise<void>((resolve) => {

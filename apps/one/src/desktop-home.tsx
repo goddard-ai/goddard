@@ -3758,7 +3758,7 @@ function DesktopWorkspace() {
       setWorkspaceError(cause instanceof Error ? cause.message : 'Could not read rewind state.')
       return
     }
-    if (!followUps$.allowsComposerSend(task.id, client) || !followUps$.beginExclusive(task.id)) {
+    if (!followUps$.allowsComposerSend(task.id, client) || !followUps$.beginExclusive(task.id, 'fork')) {
       setForkNotices((current) => ({
         ...current,
         [task.id]: 'Wait for the current task operation before forking.',
