@@ -30,7 +30,7 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	if err := json.Unmarshal(fields["type"], &kind); err != nil {
 		return nil, err
 	}
-	if kind != "getSettings" && kind != "updateSettings" && kind != "loadEvalUsage" {
+	if kind != "getSettings" && kind != "updateSettings" && kind != "loadEvalUsage" && kind != "listIntegrations" {
 		return b.Fallback.Handle(ctx, request, agent)
 	}
 	if agent != "" {
@@ -65,6 +65,9 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 		}
 		_ = b.Hub.BroadcastSettingsChanged(updated, transport.SubscriptionFromContext(ctx))
 		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+	}
+	if kind == "listIntegrations" {
+		return integrationCatalogResponse(raw)
 	}
 	codec := storage.PartialDaemonSettingsCodec{}
 	settings, err := codec.PublicDocument(raw)

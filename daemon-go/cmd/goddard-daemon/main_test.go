@@ -155,6 +155,9 @@ func testCandidate(t *testing.T, host string) {
 		return ws, shutdown
 	}
 	ws, shutdown := connect()
+	if host == "" {
+		checkCandidateIntegrationCatalog(t, ws, home)
+	}
 	checkStats := func(restarted bool) {
 		t.Helper()
 		const id = "20000000-0000-4000-8000-000000000801"
@@ -1024,5 +1027,61 @@ func TestCandidateHonorsProviderIntegrationSettings(t *testing.T) {
 	}
 	if err := validateProviderSettings(home, data, "codex"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func checkCandidateIntegrationCatalog(t *testing.T, ws *websocket.Conn, home string) {
+	t.Helper()
+	path := filepath.Join(home, ".goddard", "settings.json")
+	doc := `{"agent_tools_enabled":true,"integrations_proxy_token":"fixture-secret","integrations":[{"id":"github","variantId":"default","providers":["openCode2"]}]}`
+	if err := os.WriteFile(path, []byte(doc), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const id = "20000000-0000-4000-8000-000000000802"
+	const nilID = "00000000-0000-0000-0000-000000000000"
+	if err := ws.WriteJSON(map[string]any{
+		"type": "request", "requestId": id, "sessionId": nilID, "runtimeId": nilID,
+		"command": map[string]string{"type": "listIntegrations"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var reply struct {
+			RequestID string
+			Outcome   json.RawMessage
+		}
+		if err := ws.ReadJSON(&reply); err != nil {
+			t.Fatal(err)
+		}
+		if reply.RequestID != id {
+			continue
+		}
+		var outcome struct {
+			Status  string
+			Payload struct {
+				Type      string
+				Snapshots []struct {
+					ID         string
+					Configured *struct {
+						VariantID string
+						Auth      string
+						Providers []string
+					}
+				}
+			}
+		}
+		if err := json.Unmarshal(reply.Outcome, &outcome); err != nil {
+			t.Fatal(err)
+		}
+		if outcome.Status != "ok" || outcome.Payload.Type != "integrations" || strings.Contains(string(reply.Outcome), "fixture-secret") {
+			t.Fatal("integration catalog failed or disclosed private settings")
+		}
+		for _, item := range outcome.Payload.Snapshots {
+			if item.ID == "github" && item.Configured != nil && item.Configured.VariantID == "default" &&
+				item.Configured.Auth == "needsAuth" && len(item.Configured.Providers) == 1 && item.Configured.Providers[0] == "openCode" {
+				return
+			}
+		}
+		t.Fatal("catalog did not report the saved GitHub configuration")
 	}
 }

@@ -68,11 +68,7 @@ func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.R
 		return nil, errors.New("settings service is unavailable")
 	}
 	if kind == "listIntegrations" {
-		snapshots, err := integrations.CatalogSnapshots(b.Owner.Get())
-		if err != nil {
-			return nil, err
-		}
-		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "integrations", "snapshots": snapshots}})
+		return integrationCatalogResponse(b.Owner.Get())
 	}
 	if kind == "startIntegrationAuth" {
 		if b.BeginIntegrationOAuth == nil {
@@ -249,4 +245,12 @@ func FixtureDraftsEnabled(owner *storage.PartialSettingsOwner) bool {
 		return false
 	}
 	return bytes.Equal(bytes.TrimSpace(fields["composer_drafts_experiment_enabled"]), []byte("true"))
+}
+
+func integrationCatalogResponse(settings []byte) (json.RawMessage, error) {
+	snapshots, err := integrations.CatalogSnapshots(settings)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "integrations", "snapshots": snapshots}})
 }

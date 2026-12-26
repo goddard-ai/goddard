@@ -11,6 +11,18 @@ type IntegrationSetting struct {
 	Auth      string   `json:"auth"`
 }
 
+// ReadIntegrationSettings decodes selections from a settings snapshot without
+// interpreting unrelated preferences or accessing credentials.
+func ReadIntegrationSettings(snapshot []byte) ([]IntegrationSetting, error) {
+	var document *struct {
+		Integrations json.RawMessage `json:"integrations"`
+	}
+	if json.Unmarshal(snapshot, &document) != nil || document == nil {
+		return nil, invalidSettings()
+	}
+	return decodeIntegrationSettings(document.Integrations)
+}
+
 func decodeIntegrationSettings(raw json.RawMessage) ([]IntegrationSetting, error) {
 	if len(raw) == 0 {
 		return nil, nil
