@@ -418,6 +418,12 @@ func testCandidate(t *testing.T, host string) {
 			if err != nil || !strings.Contains(string(catalog), projectDir) {
 				t.Fatalf("scoped Boss CLI did not discover the registered project: %v: %s", err, catalog)
 			}
+			digest := exec.CommandContext(ctx, helper, "boss", "context", "--output", "json")
+			digest.Dir, digest.Env = command.Dir, command.Env
+			contextOutput, err := digest.CombinedOutput()
+			if err != nil || !strings.Contains(string(contextOutput), projectDir) || !strings.Contains(string(contextOutput), "Candidate Boss Actor") {
+				t.Fatalf("scoped Boss context did not include the project and task: %v: %s", err, contextOutput)
+			}
 			resolve := exec.CommandContext(ctx, helper, "boss", "projects", "resolve", "--path", projectDir, "--output", "json")
 			resolve.Dir, resolve.Env = command.Dir, command.Env
 			resolved, err := resolve.CombinedOutput()

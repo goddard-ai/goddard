@@ -305,39 +305,54 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			return BossStartNow(ctx, db, runtime, gate, wake, caller, task)
 		},
 	}
+	readCoordinatorState := func(ctx context.Context, caller string) (json.RawMessage, error) {
+		if caller == "" {
+			return readState(ctx)
+		}
+		lease, err := gate.TryObserve()
+		if err != nil {
+			return nil, err
+		}
+		defer lease.Close()
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer conn.Close()
+		if _, err = conn.ExecContext(ctx, "BEGIN"); err != nil {
+			return nil, err
+		}
+		defer conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+		if err = lease.EnsureCoordinatorInTransaction(ctx, conn, caller); err != nil {
+			return nil, err
+		}
+		raw, _, err := boss.ReadSnapshotInTransaction(ctx, conn)
+		if err != nil {
+			return nil, err
+		}
+		var roster struct{ SessionID string }
+		if err = json.Unmarshal(raw, &roster); err != nil || roster.SessionID != caller {
+			return nil, errors.New("only the active Boss chat can read daemon-wide Boss context")
+		}
+		return raw, nil
+	}
 	runtime.Fallback = &backend.BossViewBackend{
 		Enabled:  func(context.Context) bool { return true },
 		Activate: func(context.Context) error { wake(); return nil },
 		ListProjects: func(ctx context.Context, caller string) ([]backend.CanonicalBossProject, error) {
-			if caller != "" {
-				lease, err := gate.TryObserve()
-				if err != nil {
-					return nil, err
-				}
-				defer lease.Close()
-				conn, err := db.Conn(ctx)
-				if err != nil {
-					return nil, err
-				}
-				defer conn.Close()
-				if _, err = conn.ExecContext(ctx, "BEGIN"); err != nil {
-					return nil, err
-				}
-				defer conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
-				if err = lease.EnsureCoordinatorInTransaction(ctx, conn, caller); err != nil {
-					return nil, err
-				}
-				raw, _, err := boss.ReadSnapshotInTransaction(ctx, conn)
-				if err != nil {
-					return nil, err
-				}
-				var roster struct{ SessionID string }
-				if err = json.Unmarshal(raw, &roster); err != nil || roster.SessionID != caller {
-					return nil, errors.New("only the active Boss chat can discover the project catalog")
-				}
+			if _, err := readCoordinatorState(ctx, caller); err != nil {
+				return nil, err
 			}
 			projects, _ := runtime.Sessions.CatalogSnapshot()
 			return backend.CanonicalBossProjects(projects), nil
+		},
+		Context: func(ctx context.Context, caller string) (string, error) {
+			raw, err := readCoordinatorState(ctx, caller)
+			if err != nil {
+				return "", err
+			}
+			projects, sessions := runtime.Sessions.CatalogSnapshot()
+			return boss.ProjectWorkDigest(raw, projects, sessions, uint64(time.Now().Unix()))
 		},
 		Open: func(ctx context.Context, provider string, model *string, mode string) (any, any, error) {
 			raw, err := readState(ctx)

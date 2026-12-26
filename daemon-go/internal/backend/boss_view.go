@@ -16,6 +16,7 @@ type BossViewBackend struct {
 	Enabled      func(context.Context) bool
 	Activate     func(context.Context) error
 	Snapshot     func(context.Context) (json.RawMessage, error)
+	Context      func(context.Context, string) (string, error)
 	ListProjects func(context.Context, string) ([]CanonicalBossProject, error)
 	Open         func(context.Context, string, *string, string) (any, any, error)
 	// FenceCaller checks the scoped runtime against retired Boss generations.
@@ -76,6 +77,21 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		}
 		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{
 			"type": "boss", "result": map[string]any{"type": "session", "session": session, "project": project},
+		}})
+	}
+	if kind == "context" && b.Context != nil {
+		if b.Enabled == nil || !b.Enabled(ctx) {
+			return nil, errors.New("Boss is disabled by the experiment setting")
+		}
+		if _, err := bossOperationFields(fields["operation"], "type"); err != nil {
+			return nil, err
+		}
+		digest, err := b.Context(ctx, agent)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{
+			"type": "boss", "result": map[string]any{"type": "context", "context": digest},
 		}})
 	}
 	if kind == "projects" && b.ListProjects != nil {
