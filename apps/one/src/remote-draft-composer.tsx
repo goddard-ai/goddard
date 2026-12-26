@@ -18,6 +18,7 @@ import { remoteComposerActions, remoteDraftStore } from './remote-composer'
 import { composerDraftTarget } from './composer-drafts'
 import { remoteDraftState, saveRemoteDraftState } from './remote-draft-state'
 import type { DraftWorktree } from './remote-task-selection'
+import { canMoveTaskToWorktree, copyCheckoutForWorktree } from './move-task-worktree'
 import { captureRemoteDraftFinder, type RemoteDraftFinder } from './remote-file-finder'
 import type { RemoteWorkspace } from './remote-workspace-mount'
 import type { DraftDirectory } from './saved-drafts'
@@ -90,21 +91,41 @@ export function RemoteDraftComposer({
   const scopeRevision = useRef({ key: scopeKey, value: 0 })
   if (scopeRevision.current.key !== scopeKey)
     scopeRevision.current = { key: scopeKey, value: scopeRevision.current.value + 1 }
+  const [moving, setMoving] = useState(false)
+  const operation = useRef<'move' | 'submit' | null>(null)
+  const submissionBusy = useRef(false)
   useEffect(() => {
     if (!client) return
-    onFinderDraft(
-      captureRemoteDraftFinder(
-        workspace,
-        hostId,
-        identity,
-        projectId,
-        path,
-        client,
-        draft,
-        () => latestDraft.current,
-        () => scopeRevision.current.value,
-      ),
+    const finder = captureRemoteDraftFinder(
+      workspace,
+      hostId,
+      identity,
+      projectId,
+      path,
+      client,
+      draft,
+      () => latestDraft.current,
+      () => scopeRevision.current.value,
     )
+    if (finder && canMoveTaskToWorktree(draft)) finder.moveToWorktree = async () => {
+      if (!finder.current() || operation.current || submissionBusy.current)
+        throw new Error('The remote draft or its workspace changed.')
+      operation.current = 'move'
+      setMoving(true)
+      try {
+        const checkout = await copyCheckoutForWorktree(client, path)
+        if (!finder.current())
+          throw new Error(`The worktree copy is at ${checkout.path}. The remote draft changed during the move.`)
+        setDraft((previous) => ({
+          ...previous,
+          workspace: { kind: 'worktree', path: checkout.path, name: checkout.name },
+        }))
+      } finally {
+        operation.current = null
+        setMoving(false)
+      }
+    }
+    onFinderDraft(finder)
     return () => onFinderDraft(null)
   }, [
     workspace,
@@ -146,6 +167,7 @@ export function RemoteDraftComposer({
       if (id) await reveal(id)
     },
   })
+  submissionBusy.current = busy
   return (
     <>
       <header className="task-header">{draft.title}</header>
@@ -155,7 +177,7 @@ export function RemoteDraftComposer({
         <NewTaskOptions
           draftTask={draft}
           connectedClient={client}
-          disabled={busy || !client}
+          disabled={busy || moving || !client}
           projectPath={path}
           setDraftTask={(change) =>
             setDraft((previous) =>
@@ -183,13 +205,13 @@ export function RemoteDraftComposer({
               !current() ||
               latestDraft.current.id !== id ||
               !!latestDraft.current.incognito !== previous ||
-              busy
+              busy || operation.current
             )
               return false
             setDraft((value) => ({ ...value, incognito: next }))
             return true
           }}
-          sendBlocked={busy}
+          sendBlocked={busy || moving}
           store={store}
           draftOwner={owner}
           draftDirectory={directory}
@@ -214,13 +236,15 @@ export function RemoteDraftComposer({
             pickMacAttachments,
           )}
           send={async (task, text, attachments, _steer, annotations) => {
-            if (!client || !current()) throw new Error('The remote connection changed.')
+            if (!client || !current() || operation.current)
+              throw new Error('The remote draft or its workspace changed.')
             const recovery = journal()
             const version = store.drafts[composerDraftTarget(task, projectId).id]?.version
             if (version === undefined || pending !== null)
               throw new Error('Check the remote draft before sending.')
             let record: PendingSubmission | undefined
             let acknowledged = false
+            operation.current = 'submit'
             try {
               await startRemoteTask(
                 client,
@@ -251,6 +275,7 @@ export function RemoteDraftComposer({
               }
               throw error
             } finally {
+              operation.current = null
               if (record) recovery.release(record)
               reload()
             }

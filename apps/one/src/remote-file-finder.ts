@@ -54,6 +54,7 @@ export type RemoteDraftFinder = {
   task: AgentSession
   scope: NonNullable<ReturnType<typeof remoteFileScope>>
   current: () => boolean
+  moveToWorktree?: () => Promise<void>
 }
 
 /** Capture a draft visit without publishing its composer contents. */

@@ -6785,7 +6785,11 @@ function DesktopWorkspace() {
             name: remoteSameWorktree.name, open: () => startRemoteDraftInSameWorktree(),
             openIncognito: () => startRemoteDraftInSameWorktree(true),
           } : undefined}
-          onMoveToWorktree={moveTask && moveProject && moveClient?.connected &&
+          onMoveToWorktree={activeRemoteDraft?.moveToWorktree && activeRemoteDraft.current()
+            ? () => void activeRemoteDraft.moveToWorktree?.().catch((error) =>
+              setWorkspaceError(error instanceof Error ? error.message : 'Could not move the remote draft.'),
+            )
+            : moveTask && moveProject && moveClient?.connected &&
             !movingWorktree && canMoveTaskToWorktree(moveTask)
             ? () => void moveTasksToWorktrees([moveTask], moveOwner) : undefined}
           onOpenProject={connectedClient?.connected ? () => setProjectPickerOpen(true) : undefined}
