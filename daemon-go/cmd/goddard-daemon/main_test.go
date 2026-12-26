@@ -65,6 +65,7 @@ func testCandidate(t *testing.T, host string) {
 		automation, err := json.Marshal(map[string]any{"automations": []map[string]any{{
 			"id": "20000000-0000-4000-8000-000000000099", "name": "Fixture review", "prompt": "Review", "provider": "codex",
 			"projectPath": projectDir, "createdAt": 1, "updatedAt": 1, "enabled": true, "nextRunAt": 2,
+			"schedule": map[string]any{"kind": "hourly", "minute": 15}, "timezone": "UTC",
 		}}, "runs": []any{}})
 		if err != nil {
 			t.Fatal(err)
@@ -547,6 +548,29 @@ func testCandidate(t *testing.T, host string) {
 		saved, err := os.ReadFile(filepath.Join(root, "automations.json"))
 		if err != nil || !strings.Contains(string(paused), `"enabled":false`) || !strings.Contains(string(saved), `"nextRunAt": null`) {
 			t.Fatalf("automation pause did not persist the disabled state: %v", err)
+		}
+		resumed := send("20000000-0000-4000-8000-000000000051", map[string]any{
+			"type": "boss", "operation": map[string]any{
+				"type": "automation", "action": map[string]any{"type": "resume", "automationId": "20000000-0000-4000-8000-000000000099"},
+			},
+		})
+		var result struct {
+			Result struct {
+				State struct {
+					Automations []struct {
+						Enabled   bool
+						NextRunAt int64
+					}
+				}
+			}
+		}
+		if err := json.Unmarshal(resumed, &result); err != nil {
+			t.Fatal(err)
+		}
+		entries := result.Result.State.Automations
+		if len(entries) != 1 || !entries[0].Enabled || entries[0].NextRunAt <= time.Now().Unix() ||
+			time.Unix(entries[0].NextRunAt, 0).UTC().Minute() != 15 {
+			t.Fatal("automation resume did not compute the next hourly occurrence")
 		}
 
 		var failedAnswers int

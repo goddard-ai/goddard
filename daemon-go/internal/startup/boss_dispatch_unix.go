@@ -349,13 +349,13 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			projects, _ := runtime.Sessions.CatalogSnapshot()
 			return backend.CanonicalBossProjects(projects), nil
 		},
-		PauseAutomation: func(ctx context.Context, id string) (backend.AutomationDocument, error) {
+		SetAutomationEnabled: func(ctx context.Context, id string, enabled bool) (backend.AutomationDocument, error) {
 			automationWrites.Lock()
 			defer automationWrites.Unlock()
 			if err := ctx.Err(); err != nil {
 				return backend.AutomationDocument{}, err
 			}
-			if err := storage.PauseStoredAutomation(automations.Path, id, uint64(time.Now().Unix())); err != nil {
+			if err := storage.SetStoredAutomationEnabled(automations.Path, id, enabled, time.Now()); err != nil {
 				return backend.AutomationDocument{}, err
 			}
 			return automations.Read()

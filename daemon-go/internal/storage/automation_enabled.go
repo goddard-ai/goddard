@@ -4,14 +4,15 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
-// PauseStoredAutomation persists the disabled state while preserving the
+// SetStoredAutomationEnabled persists pause or resume while preserving the
 // schedule, webhook configuration, and run history. The caller serializes
 // automation mutations under the data-directory owner.
-func PauseStoredAutomation(path, id string, now uint64) error {
+func SetStoredAutomationEnabled(path, id string, enabled bool, now time.Time) error {
 	id, err := wireuuid.Normalize(id)
 	if err != nil {
 		return err
@@ -41,9 +42,22 @@ func PauseStoredAutomation(path, id string, now uint64) error {
 	if target == nil {
 		return errors.New("unknown automation")
 	}
-	target["enabled"] = json.RawMessage("false")
-	target["nextRunAt"] = json.RawMessage("null")
-	target["updatedAt"], _ = json.Marshal(now)
+	var next *int64
+	if enabled {
+		if saveNonNull(target["schedule"]) {
+			occurrence, err := nextPresetAutomationRun(target["schedule"], jsonString(target["timezone"]), now)
+			if err != nil {
+				return err
+			}
+			stamp := occurrence.Unix()
+			next = &stamp
+		} else if jsonString(target["webhookSecret"]) == "" {
+			return errors.New("enabled automation requires a schedule or webhook")
+		}
+	}
+	target["enabled"], _ = json.Marshal(enabled)
+	target["nextRunAt"], _ = json.Marshal(next)
+	target["updatedAt"], _ = json.Marshal(now.Unix())
 	doc["automations"], err = json.Marshal(definitions)
 	if err != nil {
 		return err

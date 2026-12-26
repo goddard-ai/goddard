@@ -13,14 +13,14 @@ import (
 // service active, including waking the queue and chains on first activation.
 // Snapshot returns the service's current detached document after activation.
 type BossViewBackend struct {
-	Enabled         func(context.Context) bool
-	Activate        func(context.Context) error
-	Snapshot        func(context.Context) (json.RawMessage, error)
-	Context         func(context.Context, string) (string, error)
-	PauseAutomation func(context.Context, string) (AutomationDocument, error)
-	ListAutomations func(context.Context, string) (AutomationDocument, error)
-	ListProjects    func(context.Context, string) ([]CanonicalBossProject, error)
-	Open            func(context.Context, string, *string, string) (any, any, error)
+	Enabled              func(context.Context) bool
+	Activate             func(context.Context) error
+	Snapshot             func(context.Context) (json.RawMessage, error)
+	Context              func(context.Context, string) (string, error)
+	SetAutomationEnabled func(context.Context, string, bool) (AutomationDocument, error)
+	ListAutomations      func(context.Context, string) (AutomationDocument, error)
+	ListProjects         func(context.Context, string) ([]CanonicalBossProject, error)
+	Open                 func(context.Context, string, *string, string) (any, any, error)
 	// FenceCaller checks the scoped runtime against retired Boss generations.
 	FenceCaller func(context.Context, string) error
 	Fallback    transport.RequestBackend
@@ -100,15 +100,15 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 				return nil, errors.New("Boss automation list does not take an automation ID")
 			}
 			state, err = b.ListAutomations(ctx, agent)
-		case `"pause"`:
-			if agent != "" || b.PauseAutomation == nil {
-				return nil, errors.New("automation pause requires a human client")
+		case `"pause"`, `"resume"`:
+			if agent != "" || b.SetAutomationEnabled == nil {
+				return nil, errors.New("changing automation state requires a human client")
 			}
 			var id string
 			if err := json.Unmarshal(action["automationId"], &id); err != nil {
-				return nil, errors.New("automation pause requires an ID")
+				return nil, errors.New("changing automation state requires an ID")
 			}
-			state, err = b.PauseAutomation(ctx, id)
+			state, err = b.SetAutomationEnabled(ctx, id, string(action["type"]) == `"resume"`)
 		default:
 			return nil, errors.New("Boss automation operation is unavailable")
 		}
