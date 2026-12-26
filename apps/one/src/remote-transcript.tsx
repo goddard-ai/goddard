@@ -119,7 +119,7 @@ export function RemoteTranscript({
   const [forkRecoveryMessage, setForkRecoveryMessage] = useState<string | null>(null)
   const { selection, forks } = workspace.catalogs
   const forkState = useSnapshot(forks.state)
-  const { hostId, sessionId, draftProjectId, draftWorktree, offline, connecting, landing } = useSnapshot(
+  const { hostId, sessionId, draftProjectId, draftWorktree, draftIncognitoId, offline, connecting, landing } = useSnapshot(
     selection.state,
   )
   const client = hostId ? workspace.remotes.clientFor(hostId) : null
@@ -319,13 +319,14 @@ export function RemoteTranscript({
         promptHandle={promptHandle}
         onSubmittedPrompt={onSubmittedPrompt}
         openPastedTextPanel={openPastedTextPanel}
-        key={JSON.stringify([remoteFinderEditorOwner(identity), projectId, draftWorktree?.path])}
+        key={JSON.stringify([remoteFinderEditorOwner(identity), projectId, draftWorktree?.path, draftIncognitoId])}
         workspace={workspace}
         hostId={hostId}
         identity={identity}
         projectId={projectId}
         path={project.path}
         initialWorktree={draftWorktree ?? undefined}
+        incognitoId={draftIncognitoId ?? undefined}
         directory={directory}
         client={client}
         focus={focus}

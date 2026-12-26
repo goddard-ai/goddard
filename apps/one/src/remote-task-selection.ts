@@ -24,6 +24,7 @@ export function createRemoteTaskSelection(
     sessionId: null as string | null,
     draftProjectId: null as string | null,
     draftWorktree: null as DraftWorktree | null,
+    draftIncognitoId: null as string | null,
     landing: null as { visit: number; messageId: string } | null,
     connecting: false,
     offline: false,
@@ -43,6 +44,7 @@ export function createRemoteTaskSelection(
     draftCurrent = null
     state.draftProjectId = null
     state.draftWorktree = null
+    state.draftIncognitoId = null
     selected = null
     client = null
     status = undefined
@@ -84,13 +86,14 @@ export function createRemoteTaskSelection(
     transcript,
     live,
     clear,
-    beginDraft(hostId: string, projectId: string, current: () => boolean, worktree?: DraftWorktree) {
+    beginDraft(hostId: string, projectId: string, current: () => boolean, worktree?: DraftWorktree, incognito = false) {
       if (disposed || !current()) return false
       clear()
       draftCurrent = current
       state.hostId = hostId
       state.draftProjectId = projectId
       state.draftWorktree = worktree ?? null
+      state.draftIncognitoId = incognito ? crypto.randomUUID() : null
       return true
     },
     captureDraft() {
@@ -173,6 +176,7 @@ export function createRemoteTaskSelection(
         draftCurrent = null
         state.draftProjectId = null
         state.draftWorktree = null
+        state.draftIncognitoId = null
         selected = target
         state.hostId = target.hostId
         state.sessionId = target.sessionId

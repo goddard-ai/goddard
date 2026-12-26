@@ -31,6 +31,7 @@ export function RemoteDraftComposer({
   projectId,
   path,
   initialWorktree,
+  incognitoId,
   directory,
   client,
   focus,
@@ -46,6 +47,7 @@ export function RemoteDraftComposer({
   projectId: string
   path: string
   initialWorktree?: DraftWorktree
+  incognitoId?: string
   directory: DraftDirectory
   client: WakuClient | null
   promptHandle?: React.ComponentProps<typeof Composer>['promptHandle']
@@ -58,12 +60,13 @@ export function RemoteDraftComposer({
   const { selection } = workspace.catalogs
   const owner = JSON.stringify(['remote', hostId])
   const store = remoteDraftStore(identity)
-  const draftKey = initialWorktree ? JSON.stringify([projectId, initialWorktree.path]) : projectId
+  const draftKey = incognitoId ?? (initialWorktree ? JSON.stringify([projectId, initialWorktree.path]) : projectId)
   const [draft, setDraftValue] = useState(() => {
     const saved = remoteDraftState(identity, draftKey, () => {
       const prefs = readComposerPreferences(browserComposerPreferenceStorage(), owner)
       return {
         ...newTask(projectId, prefs.lastProvider),
+        ...(incognitoId ? { id: incognitoId, incognito: true } : {}),
         model: prefs.lastModel,
         reasoning_effort: prefs.lastReasoningEffort,
         service_tier: prefs.lastServiceTier,

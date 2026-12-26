@@ -254,6 +254,7 @@ export function createDesktopWorkspaceCatalogs(
     startRemoteDraft(hostId: string, identity: object, projectId: string, source?: {
       sessionId: string
       path: string
+      incognito?: boolean
     }) {
       const project = remotes.state.hosts[hostId]?.catalog?.projects.find(
         (row) => row.id === projectId,
@@ -278,6 +279,7 @@ export function createDesktopWorkspaceCatalogs(
             (row) => row.id === projectId && row.path === path && row.kind !== 'friends',
           ),
         worktree,
+        source?.incognito,
       )
     },
     async connectRemoteProject(hostId: string, projectId: string, path: string) {

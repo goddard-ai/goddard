@@ -2674,19 +2674,29 @@ function DesktopWorkspace() {
     remoteRow.task.workspace?.kind === 'worktree' && !remoteRow.task.workspace.adoptedBy
     ? remoteRow.task.workspace : null
 
-  function startRemoteDraftInSameWorktree() {
+  function startRemoteDraftInSameWorktree(incognito = false, confirmed = false) {
     if (!remoteSameWorktree || !remoteRow || !remoteWorkspace ||
         workspaceCatalogs.current !== remoteWorkspace.catalogs) return
     const { target } = remoteRow
     const selection = remoteWorkspace.catalogs.selection.state
     if (selection.hostId !== target.hostId || selection.sessionId !== target.sessionId) return
+    if (incognito && !confirmed && !incognitoDisclosureAcknowledged()) {
+      const client = remoteWorkspace.remotes.clientFor(target.hostId)
+      if (client?.connected)
+        setSameWorktreeDisclosure({
+          client, taskId: target.sessionId, path: remoteSameWorktree.path,
+          remote: { hostId: target.hostId, identity: target.identity },
+        })
+      return
+    }
     if (!startRemoteProjectDraft(target.hostId, target.identity, target.projectId, {
-      sessionId: target.sessionId, path: remoteSameWorktree.path,
+      sessionId: target.sessionId, path: remoteSameWorktree.path, incognito,
     })) setWorkspaceError('Could not start a task in this remote worktree.')
   }
 
   const [sameWorktreeDisclosure, setSameWorktreeDisclosure] = useState<{
     client: WakuClient; taskId: string; path: string
+    remote?: { hostId: string; identity: object }
   } | null>(null)
 
   function startDraftInSameWorktree(incognito = false, confirmed = false) {
@@ -3982,7 +3992,7 @@ function DesktopWorkspace() {
   }
 
   function startRemoteProjectDraft(hostId: string, identity: object, projectId: string, source?: {
-    sessionId: string; path: string
+    sessionId: string; path: string; incognito?: boolean
   }) {
     if (!remoteWorkspace?.catalogs.startRemoteDraft(hostId, identity, projectId, source)) return false
     navigationVersion.current++
@@ -6654,7 +6664,8 @@ function DesktopWorkspace() {
             name: sameWorktree.name, open: () => startDraftInSameWorktree(),
             openIncognito: () => startDraftInSameWorktree(true),
           } : remoteSameWorktree ? {
-            name: remoteSameWorktree.name, open: startRemoteDraftInSameWorktree,
+            name: remoteSameWorktree.name, open: () => startRemoteDraftInSameWorktree(),
+            openIncognito: () => startRemoteDraftInSameWorktree(true),
           } : undefined}
           onOpenProject={connectedClient?.connected ? () => setProjectPickerOpen(true) : undefined}
           onInsertPrompt={insertPalettePrompt}
@@ -6687,13 +6698,28 @@ function DesktopWorkspace() {
         <IncognitoDisclosure
           cancel={() => {
             setSameWorktreeDisclosure(null)
-            if (selectedTaskId === sameWorktreeDisclosure.taskId)
+            if (sameWorktreeDisclosure.remote) {
+              if (remoteRow?.target.hostId === sameWorktreeDisclosure.remote.hostId &&
+                  remoteRow.target.identity === sameWorktreeDisclosure.remote.identity &&
+                  remoteRow.target.sessionId === sameWorktreeDisclosure.taskId) remoteFocus.current?.()
+            } else if (selectedTaskId === sameWorktreeDisclosure.taskId)
               setComposerFocus((current) => ({
                 taskId: sameWorktreeDisclosure.taskId, sequence: (current?.sequence ?? 0) + 1,
               }))
           }}
           confirm={() => {
             setSameWorktreeDisclosure(null)
+            const remote = sameWorktreeDisclosure.remote
+            if (remote) {
+              if (remoteRow?.target.hostId !== remote.hostId ||
+                  remoteRow.target.identity !== remote.identity ||
+                  remoteRow.target.sessionId !== sameWorktreeDisclosure.taskId ||
+                  remoteSameWorktree?.path !== sameWorktreeDisclosure.path ||
+                  remoteWorkspace?.remotes.clientFor(remote.hostId) !== sameWorktreeDisclosure.client) return
+              acknowledgeIncognitoDisclosure()
+              startRemoteDraftInSameWorktree(true, true)
+              return
+            }
             if (connectedClient !== sameWorktreeDisclosure.client ||
                 selectedTaskId !== sameWorktreeDisclosure.taskId ||
                 sameWorktree?.path !== sameWorktreeDisclosure.path) return

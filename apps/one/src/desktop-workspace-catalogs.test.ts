@@ -614,11 +614,18 @@ test('a same-worktree remote draft expires if the source checkout is adopted awa
     expect(catalogs.startRemoteDraft('host', identity, 'project', { ...source, path: '/other' })).toBe(false)
     expect(catalogs.startRemoteDraft('host', identity, 'project', source)).toBe(true)
     expect(catalogs.selection.state.draftWorktree?.path).toBe(checkout.path)
+    expect(catalogs.selection.state.draftIncognitoId).toBeNull()
+    expect(catalogs.startRemoteDraft('host', identity, 'project', { ...source, incognito: true })).toBe(true)
+    const privateId = catalogs.selection.state.draftIncognitoId
+    expect(privateId).toBeTruthy()
+    expect(catalogs.startRemoteDraft('host', identity, 'project', { ...source, incognito: true })).toBe(true)
+    expect(catalogs.selection.state.draftIncognitoId).not.toBe(privateId)
     const visit = catalogs.selection.captureDraft()
     adoptedBy = 'new-owner'
     await remotes.connect('host')
     expect(visit()).toBe(false)
     expect(catalogs.selection.state.draftWorktree).toBeNull()
+    expect(catalogs.selection.state.draftIncognitoId).toBeNull()
   } finally {
     catalogs.dispose()
     await remotes.stop()
