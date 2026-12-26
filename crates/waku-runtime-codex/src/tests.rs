@@ -50,6 +50,8 @@ impl Rig {
             sandbox: "read-only".into(),
             developer_instructions: None,
             agent,
+            persistent: false,
+            resume_thread_id: None,
             dynamic_tools: vec![json!({"type":"function","name":"runtime_probe",
                 "description":"Return the stable-runtime probe token. Call exactly once when instructed.",
                 "inputSchema":{"type":"object","properties":{},"additionalProperties":false}})],

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -33,6 +34,7 @@ func (s *LiveSessions) CommitResponseRewind(ctx context.Context, source, candida
 	if !matches {
 		return ErrSessionWriteConflict
 	}
+	publication := sessionFields(candidate)
 	if !metadataBool(source, "incognito") {
 		prepared, err := PrepareIndexedNewSessionWrite(columns, candidate)
 		if err != nil {
@@ -82,13 +84,40 @@ func (s *LiveSessions) CommitResponseRewind(ctx context.Context, source, candida
 		if err := write.Write(ctx, conn); err != nil {
 			return err
 		}
+		// Publish the canonical stored list projection. The next start can
+		// hydrate it against the newly committed generation and index.
+		publication, err = persistedResponseProjection(ctx, conn, id)
+		if err != nil {
+			return err
+		}
 		if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
 			return err
 		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sessions[id] = cloneSession(candidate)
+	s.sessions[id] = cloneSession(publication)
 	delete(s.updates, id)
 	return nil
+}
+
+func persistedResponseProjection(ctx context.Context, conn *sql.Conn, id string) (sessionFields, error) {
+	columns, err := querySessionColumns(ctx, conn, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(columns) != 1 {
+		return nil, ErrSessionWriteConflict
+	}
+	projected, err := ProjectSession(columns[0])
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(projected)
+	if err != nil {
+		return nil, err
+	}
+	var result sessionFields
+	err = json.Unmarshal(raw, &result)
+	return result, err
 }

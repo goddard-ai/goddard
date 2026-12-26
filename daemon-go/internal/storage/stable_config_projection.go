@@ -47,3 +47,12 @@ func stableInventoryCodexThread(raw json.RawMessage) (*string, error) {
 	_, _, _, thread, err := stableEffectiveConfig(effective["config"])
 	return thread, err
 }
+
+func stablePersistentCodex(raw json.RawMessage) bool {
+	var effective struct {
+		Options struct {
+			Persistent bool `json:"codexPersistent"`
+		}
+	}
+	return json.Unmarshal(raw, &effective) == nil && effective.Options.Persistent
+}

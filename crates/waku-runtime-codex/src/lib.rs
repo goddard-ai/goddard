@@ -47,6 +47,10 @@ pub struct CodexLaunch {
     pub developer_instructions: Option<String>,
     #[serde(default)]
     pub dynamic_tools: Vec<Value>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub persistent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_thread_id: Option<String>,
     /// Session-scoped CLI ingress the controller provisioned for this
     /// launch — env pairs and the pinned helper directory applied to the
     /// spawned child after the inherited-credential scrub.
@@ -146,6 +150,10 @@ impl CodexAdapter {
             "read-only" | "workspace-write" | "danger-full-access"
         ) || requested.provider.as_deref().is_some_and(|p| p != "codex")
             || !requested.options.is_null()
+            || launch
+                .resume_thread_id
+                .as_ref()
+                .is_some_and(|id| !launch.persistent || id.is_empty())
         {
             return Err(SpawnError("unsupported Codex policy/configuration".into()));
         }
@@ -325,7 +333,7 @@ impl CodexAdapter {
         }
         let mut params = json!({
             "cwd":adapter.launch.cwd, "approvalPolicy":adapter.launch.approval_policy,
-            "sandbox":adapter.launch.sandbox, "ephemeral":true,
+            "sandbox":adapter.launch.sandbox,
         });
         if let Some(model) = &adapter.requested.model {
             params["model"] = json!(model);
@@ -336,15 +344,34 @@ impl CodexAdapter {
         if !adapter.launch.dynamic_tools.is_empty() {
             params["dynamicTools"] = json!(adapter.launch.dynamic_tools);
         }
+        let method = if let Some(thread) = &adapter.launch.resume_thread_id {
+            params["threadId"] = json!(thread);
+            params["excludeTurns"] = json!(true);
+            "thread/resume"
+        } else {
+            params["ephemeral"] = json!(!adapter.launch.persistent);
+            "thread/start"
+        };
         let result = adapter
-            .rpc("thread/start", params)
-            .map_err(|_| SpawnError("Codex thread/start failed or unconfirmed".into()))?;
+            .rpc(method, params)
+            .map_err(|_| SpawnError(format!("Codex {method} failed or unconfirmed")))?;
         let thread = result
             .pointer("/thread/id")
             .and_then(Value::as_str)
-            .ok_or_else(|| SpawnError("Codex thread/start omitted identity".into()))?;
+            .ok_or_else(|| SpawnError(format!("Codex {method} omitted identity")))?;
+        if adapter
+            .launch
+            .resume_thread_id
+            .as_deref()
+            .is_some_and(|id| id != thread)
+        {
+            return Err(SpawnError("Codex resumed an unexpected thread".into()));
+        }
         {
             let mut state = adapter.state.lock();
+            if adapter.launch.persistent {
+                state.identity["codexPersistent"] = json!(true);
+            }
             state.thread = Some(thread.to_owned());
             state.identity["codexThreadId"] = json!(thread);
         }

@@ -24,6 +24,7 @@ type StableStartConfig struct {
 	Context          context.Context
 	OnExit           func(taskID, runtimeID string, exit RuntimePumpExit)
 	ValidateLaunch   func(provider string) error
+	PersistentCodex  bool
 	// AuthorizeBossChat pins the active coordinator for a desktop launch.
 	AuthorizeBossChat func(context.Context, string, string) (func(context.Context, *sql.Conn) error, func(), error)
 	// AuthorizeBossPrompt pins the active coordinator through prompt submission.
@@ -78,10 +79,16 @@ func parseStableStart(raw json.RawMessage) (storage.StableAdmissionOptions, erro
 	if *computer || readTranscript {
 		return opts, errors.New("runtime start feature is not yet supported")
 	}
-	for _, name := range []string{"serviceTier", "contextWindow", "agentPreset", "providerCursor"} {
+	for _, name := range []string{"serviceTier", "contextWindow", "agentPreset"} {
 		if v, ok := fields[name]; ok && !bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 			return opts, errors.New("runtime start feature is not yet supported")
 		}
+	}
+	if v := bytes.TrimSpace(fields["providerCursor"]); len(v) != 0 && !bytes.Equal(v, []byte("null")) {
+		if opts.Provider != "codex" {
+			return opts, errors.New("runtime start feature is not yet supported")
+		}
+		opts.ResumeCursor = fields["providerCursor"]
 	}
 	opts.ValidateConfiguration = true
 	return opts, nil
@@ -157,6 +164,7 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 	if cfg.IngressBackend != nil && cfg.OnIngressExit == nil {
 		return nil, errors.New("stable runtime ingress supervision is not initialized")
 	}
+	opts.PersistentCodex = cfg.PersistentCodex && opts.Provider == "codex" && opts.BossAuthorize == nil
 	if err := cfg.Context.Err(); err != nil {
 		return nil, err
 	}

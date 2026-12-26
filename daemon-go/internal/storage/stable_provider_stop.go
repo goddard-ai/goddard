@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
@@ -20,7 +21,7 @@ var ErrProviderTerminationPending = errors.New("provider termination is not conf
 var ErrSwitchReplayPending = errors.New("stopped runtime has events requiring reconciliation")
 
 // StopProviderSessionForSwitch fences the attached host generation before a
-// provider switch. Only a terminal completed receipt permits link removal.
+// provider switch. A terminal receipt or requested termination event permits link removal.
 // The caller owns the task lifecycle gate and must finish the switch and route
 // retirement; this method does not alter the task or silently retry a new ID.
 // Agent leases are retired only after confirmed termination, with durable
@@ -131,15 +132,24 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 		code := jsonString(fields["code"])
 		validRejection = saveNonNull(fields["detail"]) && json.Unmarshal(fields["detail"], &detail) == nil && oneOf(code, "unknownSession", "generationMismatch", "fenced", "held", "providerRefused", "spawnFailed", "invalidAction", "requiresReplacement", "alreadyResolved", "unknownRequest", "interrupted", "capacity", "stale")
 	}
-	if idErr != nil || actual != commandID || parseErr != nil || !validTerminal || kind != "completed" {
+	if switchStopUncertain(&receipt, commandID) {
+		// A stop may return before its provider reader can publish the
+		// requested termination event. Reconcile this same command and
+		// generation using the event; never send another stop.
+		confirmed, err := waitRequestedStopEvent(ctx, attachment.host, attachment.epoch, *row)
+		if err != nil || !confirmed {
+			attachment.stopped = true
+			if err != nil {
+				return receipt, err
+			}
+			return receipt, ErrProviderTerminationPending
+		}
+	} else if idErr != nil || actual != commandID || parseErr != nil || !validTerminal || kind != "completed" {
 		if idErr != nil || actual != commandID || parseErr != nil || (!validRejection && !validTerminal) {
 			attachment.stopped = true
 		} else if err = clearRefusedSwitchStop(context.WithoutCancel(ctx), conn, *row, switchStopIntent{Command: commandID, Instance: row.RuntimeInstance, Session: row.RuntimeSessionID, Generation: row.Generation}); err != nil {
 			attachment.stopped = true
 			return receipt, err
-		}
-		if switchStopUncertain(&receipt, commandID) {
-			return receipt, ErrProviderTerminationPending
 		}
 		return receipt, errors.New("provider termination is not confirmed")
 	}
@@ -237,4 +247,22 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 		return receipt, err
 	}
 	return receipt, nil
+}
+
+func waitRequestedStopEvent(ctx context.Context, host StableRuntimeReader, epoch uint64, row StableLink) (bool, error) {
+	wait, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		confirmed, err := confirmRequestedStopEvent(wait, host, epoch, row)
+		if confirmed || err != nil {
+			return confirmed, err
+		}
+		select {
+		case <-wait.Done():
+			return false, ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }

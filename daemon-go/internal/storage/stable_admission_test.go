@@ -45,3 +45,22 @@ func TestStableLaunchRequiresRequestedConfigurationToMatchSavedTask(t *testing.T
 		t.Fatal("start silently replaced the requested model with the saved model")
 	}
 }
+
+func TestPersistentCodexLaunchUsesDurableCursor(t *testing.T) {
+	cursor := json.RawMessage(`{"provider":"codex","threadId":"durable"}`)
+	session := map[string]json.RawMessage{"runtime_mode": json.RawMessage(`"ask"`), "provider_cursor": cursor}
+	opts := StableAdmissionOptions{Provider: "codex", Mode: "ask", CWD: "/tmp/project", Binary: "/tmp/codex", PersistentCodex: true, ResumeCursor: cursor}
+	columns := SessionColumns{Provider: "codex"}
+	launch, err := stableLaunchPayload(opts, session, columns)
+	if err != nil || !strings.Contains(string(launch), `"persistent":true`) || !strings.Contains(string(launch), `"resumeThreadId":"durable"`) {
+		t.Fatalf("persistent launch = %s, err %v", launch, err)
+	}
+	opts.ResumeCursor = json.RawMessage(`{"provider":"codex","threadId":"different"}`)
+	if _, err := stableLaunchPayload(opts, session, columns); err == nil {
+		t.Fatal("client cursor overrode the durable thread identity")
+	}
+	opts.ResumeCursor, opts.PersistentCodex = nil, false
+	if _, err := stableLaunchPayload(opts, session, columns); err == nil {
+		t.Fatal("resume attempted with an adapter that lacks persistent threads")
+	}
+}

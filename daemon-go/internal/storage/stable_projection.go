@@ -836,8 +836,13 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			if err != nil {
 				return columns, nil, err
 			}
-			if projection != nil && columns.Provider == "codex" {
-				projection.CodexThread = thread
+			if columns.Provider == "codex" {
+				if projection != nil {
+					projection.CodexThread = thread
+				}
+				if thread != nil && *thread != "" && stablePersistentCodex(body["effective"]) {
+					candidate["provider_cursor"], _ = json.Marshal(map[string]string{"provider": "codex", "threadId": *thread})
+				}
 			}
 			previous := decodeActivation(string(candidate["config_activation"]))
 			if previous == nil || *generation > previous.Generation || (*generation == previous.Generation && *revision > previous.Revision) {

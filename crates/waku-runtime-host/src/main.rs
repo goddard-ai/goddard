@@ -119,7 +119,7 @@ mod unix {
                 let mut registry = AdapterRegistry::new();
                 registry.register_versioned(
                     "codex",
-                    env!("CARGO_PKG_VERSION"),
+                    concat!(env!("CARGO_PKG_VERSION"), "+persistent.1"),
                     Arc::new(waku_runtime_codex::CodexFactory),
                 );
                 if let Some(binary) = devin_binary {

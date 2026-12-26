@@ -18,6 +18,8 @@ type StableAdmissionOptions struct {
 	Provider, Mode, CWD, Binary                                                   string
 	Model, ReasoningEffort                                                        *string
 	ValidateConfiguration                                                         bool
+	PersistentCodex                                                               bool
+	ResumeCursor                                                                  json.RawMessage
 	ProviderCursor, Sandbox, ComputerUse, MCPServers, Subagents, Agent, Ephemeral bool
 	AgentLaunch                                                                   *StableAgentLaunch
 	// BossAuthorize verifies the admitted generation in the launch fence transaction.
@@ -49,10 +51,27 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	if columns.BossManaged != (opts.BossAuthorize != nil) || metadataBool(session, "boss_managed") != columns.BossManaged {
 		return nil, errors.New("runtime launch does not match the task's Boss authority")
 	}
-	for _, name := range []string{"provider_cursor", "agent_preset", "service_tier", "context_window"} {
+	for _, name := range []string{"agent_preset", "service_tier", "context_window"} {
 		if raw := bytes.TrimSpace(session[name]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
 			return nil, errors.New("stable runtime launch feature is not yet supported")
 		}
+	}
+	var resume string
+	if saveNonNull(session["provider_cursor"]) || saveNonNull(opts.ResumeCursor) {
+		if opts.Provider != "codex" || !opts.PersistentCodex {
+			return nil, errors.New("stable runtime launch feature is not yet supported")
+		}
+		var cursor struct{ Provider, ThreadID string }
+		if json.Unmarshal(session["provider_cursor"], &cursor) != nil || cursor.Provider != "codex" || cursor.ThreadID == "" {
+			return nil, errors.New("invalid durable Codex resume cursor")
+		}
+		if saveNonNull(opts.ResumeCursor) {
+			var requested struct{ Provider, ThreadID string }
+			if json.Unmarshal(opts.ResumeCursor, &requested) != nil || requested != cursor {
+				return nil, errors.New("runtime resume cursor does not match the task")
+			}
+		}
+		resume = cursor.ThreadID
 	}
 	if saveNonNull(session["pending_provider_context"]) {
 		_, switchHandoff, err := providerSwitchContext(session)
@@ -82,6 +101,12 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 			return nil, err
 		}
 		launch = map[string]any{"binary": opts.Binary, "cwd": opts.CWD, "approvalPolicy": approval, "sandbox": sandbox}
+		if opts.PersistentCodex {
+			launch["persistent"] = true
+			if resume != "" {
+				launch["resumeThreadId"] = resume
+			}
+		}
 	default:
 		return nil, errors.New("stable provider is not supported")
 	}

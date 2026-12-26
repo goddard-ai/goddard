@@ -214,13 +214,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("runtime host startup: %w", err)
 		}
 		hello := runtimeipc.CurrentHello()
+		probe, capabilities, err := runtimeipc.DialController(runtimeCtx, host.Root, host.Controller, hello)
+		if err != nil {
+			return fmt.Errorf("runtime host capabilities: %w", err)
+		}
+		_ = probe.Close()
+		persistentCodex := strings.Contains(capabilities.AdapterVersions["codex"], "+persistent.")
+
 		manager := storage.NewStableRuntimeManager(state.Live, &runtimeipc.ControllerRegistry{})
 		if _, err := manager.ClaimDaemonRouteEpoch(runtimeCtx, host.Root, host.Controller, hello); err != nil {
 			return fmt.Errorf("runtime route claim: %w", err)
 		}
 		runtime.Start = &backend.StableStartConfig{
 			Manager: manager, Root: host.Root, Credential: host.Controller, Hello: hello,
-			Context: runtimeCtx, IngressBackend: runtime,
+			Context: runtimeCtx, IngressBackend: runtime, PersistentCodex: persistentCodex,
 			ValidateLaunch: func(provider string) error {
 				return validateProviderSettings(home, state.Owner.Root(), provider)
 			},

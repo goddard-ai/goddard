@@ -1,0 +1,263 @@
+//go:build darwin || linux
+
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+	"github.com/gorilla/websocket"
+)
+
+func TestCandidateRewindsAttachedCodexAndResumesReplacement(t *testing.T) {
+	host := os.Getenv("GODDARD_RUNTIME_HOST_BINARY")
+	if host == "" {
+		t.Skip("set GODDARD_RUNTIME_HOST_BINARY to the Rust runtime host")
+	}
+	root, home, repo := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("GODDARD_DEV_DATA_DIR", root)
+	t.Setenv("GODDARD_DAEMON_TOKEN", "isolated-rewind")
+	t.Setenv("WAKU_RUNTIME_HOST_BIN", host)
+	runtimeRoot := filepath.Join(root, "host")
+	t.Setenv("WAKU_STABLE_RUNTIME_ROOT", runtimeRoot)
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	runGit := func(args ...string) {
+		t.Helper()
+		command := exec.Command("git", append([]string{"-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"}, args...)...)
+		if out, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	runGit("init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "base.txt"), []byte("baseline\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "base.txt")
+	runGit("commit", "-qm", "baseline")
+
+	provider := filepath.Join(root, "codex-fixture")
+	const fixture = `#!/usr/bin/env python3
+import json, pathlib, sys
+directory = pathlib.Path(__file__).parent
+thread = "source-thread"
+turns = 0
+def emit(v):
+    print(json.dumps(v), flush=True)
+def notice(method, params):
+    emit({"method": method, "params": params})
+for line in sys.stdin:
+    v = json.loads(line)
+    method = v.get("method")
+    params = v.get("params", {})
+    if method == "thread/start":
+        assert params["ephemeral"] is False
+    if method == "thread/resume":
+        thread = params["threadId"]
+        (directory / "resumed-thread").write_text(thread)
+    if method in ("thread/start", "thread/resume"):
+        result = {"thread":{"id":thread,"turns":[]}}
+    elif method == "thread/turns/list":
+        assert params["threadId"] == "source-thread"
+        result = {"data":[{"id":"turn-2"},{"id":"turn-1"}]}
+    elif method == "thread/fork":
+        assert params["threadId"] == "source-thread" and params["lastTurnId"] == "turn-1"
+        result = {"thread":{"id":"rewound-thread"}}
+    elif method == "turn/start":
+        assert params["threadId"] == thread
+        turns += 1
+        turn = "turn-" + str(turns)
+        emit({"id":v["id"],"result":{"turn":{"id":turn}}})
+        notice("turn/started", {"threadId":thread,"turn":{"id":turn,"status":"inProgress"}})
+        notice("item/agentMessage/delta", {"threadId":thread,"turnId":turn,"delta":"answer for " + thread})
+        notice("turn/completed", {"threadId":thread,"turn":{"id":turn,"status":"completed"}})
+        continue
+    else:
+        result = {}
+    if "id" in v:
+        emit({"id":v["id"],"result":result})
+`
+	if err := os.WriteFile(provider, []byte(fixture), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(home, ".goddard"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	settings, _ := json.Marshal(map[string]any{"provider_binary_overrides": map[string]string{"codex": provider}})
+	if err := os.WriteFile(filepath.Join(home, ".goddard", "settings.json"), settings, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
+	startOwnedRewindHost(t, ctx, host, runtimeRoot)
+
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCandidateChild$")
+	child.Env = append(os.Environ(), "GODDARD_CANDIDATE_TEST_CHILD=1")
+	child.Stderr = os.Stderr
+	stdout, err := child.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
+	var ready transport.DaemonReady
+	if err := json.NewDecoder(stdout).Decode(&ready); err != nil {
+		t.Fatal(err)
+	}
+	ws, _, err := websocket.DefaultDialer.DialContext(ctx, "ws://"+ready.Address+"/v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	deadline, _ := ctx.Deadline()
+	_ = ws.SetReadDeadline(deadline)
+	if err := ws.WriteJSON(map[string]any{"type": "hello", "protocolVersion": ready.ProtocolVersion,
+		"token": "isolated-rewind", "clientId": "30000000-0000-4000-8000-000000000001"}); err != nil {
+		t.Fatal(err)
+	}
+	var hello struct{ Type string }
+	if err := ws.ReadJSON(&hello); err != nil || hello.Type != "hello" {
+		t.Fatalf("hello response = %q, error = %v", hello.Type, err)
+	}
+
+	const project = "30000000-0000-4000-8000-000000000002"
+	const task = "30000000-0000-4000-8000-000000000003"
+	runtime := "30000000-0000-4000-8000-000000000004"
+	sequence, finished := 100, 0
+	read := func() (string, json.RawMessage, json.RawMessage) {
+		t.Helper()
+		var frame struct {
+			Type, RequestID string
+			Outcome         struct {
+				Status         string
+				Error, Payload json.RawMessage
+			}
+			Event struct{ Kind string }
+		}
+		if err := ws.ReadJSON(&frame); err != nil {
+			t.Fatal(err)
+		}
+		if frame.Event.Kind == "turnFinished" {
+			finished++
+		}
+		return frame.RequestID, frame.Outcome.Payload, frame.Outcome.Error
+	}
+	send := func(command map[string]any) json.RawMessage {
+		t.Helper()
+		sequence++
+		id := fmt.Sprintf("30000000-0000-4000-8000-%012d", sequence)
+		if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": task, "runtimeId": runtime, "command": command}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			got, payload, err := read()
+			if got == id {
+				if len(err) != 0 {
+					t.Fatalf("%v: %s", command, err)
+				}
+				return payload
+			}
+		}
+	}
+	send(map[string]any{
+		"type": "saveTaskState", "liveSessionIds": []string{},
+		"projects": []map[string]any{{"id": project, "name": "Fixture", "path": repo}},
+		"sessions": []map[string]any{{
+			"id": task, "project_id": project, "title": "Attached rewind", "provider": "codex",
+			"model": "fixture", "runtime_mode": "ask", "status": "idle", "created_at": 1, "updated_at": 2,
+			"messages": []map[string]any{{"id": "30000000-0000-4000-8000-000000000005", "role": "user", "content": "Fixture", "created_at": 2, "streaming": false}},
+			"turns":    []any{}, "transcript_blocks": []any{},
+		}},
+	})
+	start := map[string]any{"type": "start", "options": map[string]any{
+		"provider": "codex", "binary": provider, "cwd": repo, "mode": "ask", "computerUseEnabled": false, "model": "fixture",
+	}}
+	send(start)
+	prompt := func(turn, message, text string) {
+		t.Helper()
+		target := finished + 1
+		send(map[string]any{"type": "prompt", "prompt": text, "runtimeMode": "ask", "turnId": turn, "messageId": message})
+		for finished < target {
+			read()
+		}
+	}
+	const firstTurn = "30000000-0000-4000-8000-000000000006"
+	const secondTurn = "30000000-0000-4000-8000-000000000007"
+	prompt(firstTurn, "30000000-0000-4000-8000-000000000008", "first turn")
+	send(map[string]any{"type": "workspace", "operation": map[string]any{"type": "captureTurnStart", "cwd": repo, "session_id": task, "turn_count": 2}})
+	prompt(secondTurn, "30000000-0000-4000-8000-000000000009", "rewind this turn")
+	if err := os.WriteFile(filepath.Join(repo, "discarded.txt"), []byte("second turn edit"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	payload := send(map[string]any{"type": "rewindSessionToMessage", "turn_count": 2})
+	if !strings.Contains(string(payload), `"type":"sessionRewound"`) || !strings.Contains(string(payload), "rewound-thread") ||
+		strings.Contains(string(payload), secondTurn) {
+		t.Fatalf("rewind response: %s", payload)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "discarded.txt")); !os.IsNotExist(err) {
+		t.Fatalf("rewind left a post-checkpoint file: %v", err)
+	}
+	runtime = "30000000-0000-4000-8000-000000000010"
+	start["options"].(map[string]any)["providerCursor"] = map[string]string{"provider": "codex", "threadId": "rewound-thread"}
+	send(start)
+	prompt("30000000-0000-4000-8000-000000000011", "30000000-0000-4000-8000-000000000012", "replacement turn")
+	if data, err := os.ReadFile(filepath.Join(root, "resumed-thread")); err != nil || string(data) != "rewound-thread" {
+		t.Fatalf("provider resumed %q, err = %v", data, err)
+	}
+}
+
+func startOwnedRewindHost(t *testing.T, ctx context.Context, binary, root string) {
+	t.Helper()
+	data, err := os.ReadFile(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(data)
+	dir := filepath.Join(root, "artifacts", fmt.Sprintf("%x", digest))
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	pinned := filepath.Join(dir, "waku-runtime-host")
+	if err := os.WriteFile(pinned, data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(pinned, "serve", "--root", root, "--namespace", "goddard")
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		drain, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = exec.CommandContext(drain, binary, "drain", "--root", root, "--namespace", "goddard", "--policy", "forced").Run()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		endpoint, err := runtimeipc.ReadEndpoint(root)
+		if err == nil && int(endpoint.PID) == cmd.Process.Pid {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("owned runtime host did not publish an endpoint")
+		case <-ticker.C:
+		}
+	}
+}

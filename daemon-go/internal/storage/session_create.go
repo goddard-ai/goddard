@@ -225,6 +225,7 @@ func (s *LiveSessions) CommitResponseFork(ctx context.Context, source, candidate
 	if removed || projectRemoved || !matches {
 		return ErrSessionWriteConflict
 	}
+	publication := sessionFields(candidate)
 	if !metadataBool(candidate, "incognito") {
 		write, err := PrepareIndexedNewSessionWrite(columns, candidate)
 		if err != nil {
@@ -242,13 +243,17 @@ func (s *LiveSessions) CommitResponseFork(ctx context.Context, source, candidate
 		if err := write.Write(ctx, conn); err != nil {
 			return err
 		}
+		publication, err = persistedResponseProjection(ctx, conn, columns.ID)
+		if err != nil {
+			return err
+		}
 		if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
 			return err
 		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sessions[columns.ID] = cloneSession(candidate)
+	s.sessions[columns.ID] = cloneSession(publication)
 	s.order = append(s.order, columns.ID)
 	return nil
 }
