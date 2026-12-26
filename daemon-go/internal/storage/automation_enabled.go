@@ -45,7 +45,7 @@ func SetStoredAutomationEnabled(path, id string, enabled bool, now time.Time) er
 	var next *int64
 	if enabled {
 		if saveNonNull(target["schedule"]) {
-			occurrence, err := nextPresetAutomationRun(target["schedule"], jsonString(target["timezone"]), now)
+			occurrence, err := nextAutomationRun(target["schedule"], jsonString(target["timezone"]), now)
 			if err != nil {
 				return err
 			}

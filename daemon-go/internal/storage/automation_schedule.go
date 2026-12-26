@@ -7,16 +7,28 @@ import (
 	"time"
 )
 
-func nextPresetAutomationRun(raw json.RawMessage, timezone string, after time.Time) (time.Time, error) {
+func nextAutomationRun(raw json.RawMessage, timezone string, after time.Time) (time.Time, error) {
 	var schedule struct {
-		Kind                    string
+		Kind, Expression        string
 		Hour, Minute, DayOfWeek *int
 	}
 	if err := json.Unmarshal(raw, &schedule); err != nil {
 		return time.Time{}, err
 	}
+	zone := time.Local
+	if name := strings.TrimSpace(timezone); name != "" {
+		var err error
+		zone, err = time.LoadLocation(name)
+		if err != nil {
+			return time.Time{}, err
+		}
+	}
 	if schedule.Kind == "cron" {
-		return time.Time{}, errors.New("custom cron automation resume is unavailable")
+		cron, err := compileAutomationCron(schedule.Expression)
+		if err != nil {
+			return time.Time{}, err
+		}
+		return cron.next(zone, after)
 	}
 	valid := func(field *int, max int) bool { return field != nil && *field >= 0 && *field < max }
 	if !valid(schedule.Minute, 60) ||
@@ -28,14 +40,6 @@ func nextPresetAutomationRun(raw json.RawMessage, timezone string, after time.Ti
 	case "hourly", "daily", "weekdays", "weekly":
 	default:
 		return time.Time{}, errors.New("unknown automation schedule")
-	}
-	zone := time.Local
-	if name := strings.TrimSpace(timezone); name != "" {
-		var err error
-		zone, err = time.LoadLocation(name)
-		if err != nil {
-			return time.Time{}, err
-		}
 	}
 	// Iterate actual instants so nonexistent wall-clock times are skipped and
 	// both offsets of a repeated local time remain eligible.
