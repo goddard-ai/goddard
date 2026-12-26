@@ -56,6 +56,7 @@ export function WorkspaceTree({
   const scope = useMemo(() => ({ client, root, tree }), [client, root, tree])
   const treeId = useId()
   const treeElement = useRef<HTMLDivElement>(null)
+  const clickingRow = useRef(false)
   const viewport = useRef({ y: 0, height: 0 })
   const [cursorState, setCursorState] = useState<{ scope: typeof scope; path: string } | null>(null)
   const cursorPath = cursorState?.scope === scope ? cursorState.path : null
@@ -165,9 +166,14 @@ export function WorkspaceTree({
         aria-current={selected ? 'true' : undefined}
         aria-expanded={entry.isDir ? entry.expanded : undefined}
         style={{ paddingLeft: `${8 + entry.depth * 16}px` }}
+        onMouseDown={(event) => {
+          if (event.button === 0) event.preventDefault()
+        }}
         onClick={() => {
           setCursorState({ scope, path: entry.absolutePath })
+          clickingRow.current = true
           treeElement.current?.focus()
+          clickingRow.current = false
           activate(entry)
         }}
       >
@@ -256,6 +262,7 @@ export function WorkspaceTree({
         onFocus={(event) => {
           if (event.target !== event.currentTarget) return
           setFocused(true)
+          if (!clickingRow.current && !loading && !error) moveCursor(activeIndex)
         }}
         onBlur={() => setFocused(false)}
         onKeyDown={(event) => {
