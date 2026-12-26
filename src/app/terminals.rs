@@ -1,6 +1,7 @@
 use super::*;
 use crate::persistence::TerminalPaneLayout;
 use crate::ui::ActivationExt;
+use crate::ui::style::{DesktopStyle, NavigationRow, TextRole};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum TerminalCheckoutTarget {
@@ -373,13 +374,6 @@ fn join_terminal_groups(
     incoming
 }
 
-/// A terminal row is two lines — title and status over location and time —
-/// the same card rhythm a session row uses.
-const SIDEBAR_TERMINAL_CARD_HEIGHT: f32 = 51.0;
-const SIDEBAR_TERMINAL_ROW_GAP: f32 = 1.0;
-pub(super) const SIDEBAR_TERMINAL_ROW_HEIGHT: f32 =
-    SIDEBAR_TERMINAL_CARD_HEIGHT + SIDEBAR_TERMINAL_ROW_GAP;
-
 /// The nearest enclosing repository's root — `.git` may be a file in a
 /// linked worktree, so existence rather than `is_dir` is the test.
 pub(super) fn nearest_repo_root(directory: &Path) -> Option<PathBuf> {
@@ -650,7 +644,7 @@ impl Waku {
             .flex()
             .items_center()
             .gap(px(5.0))
-            .text_size(sp(12.0))
+            .ui_text(TextRole::Detail)
             .text_color(theme.text_tertiary);
         let mut package = None;
         for (index, (glyph, name)) in names.into_iter().enumerate() {
@@ -662,7 +656,7 @@ impl Waku {
                         .flex()
                         .items_center()
                         .gap(px(5.0))
-                        .text_size(sp(12.0))
+                        .ui_text(TextRole::Detail)
                         .text_color(theme.text_tertiary)
                         .whitespace_nowrap()
                         .child(icon(glyph, 12.0, theme.text_tertiary))
@@ -4537,7 +4531,7 @@ impl Waku {
             .tab_index(0)
             .flex_none()
             .w_0()
-            .h(px(18.0))
+            .h(sp(TextRole::RowTitle.metrics().1))
             .overflow_hidden()
             .rounded(px(4.0))
             .flex()
@@ -4585,7 +4579,7 @@ impl Waku {
             .tab_index(0)
             .flex_none()
             .w_0()
-            .h(px(18.0))
+            .h(sp(TextRole::RowTitle.metrics().1))
             .overflow_hidden()
             .rounded(px(4.0))
             .flex()
@@ -4626,13 +4620,13 @@ impl Waku {
             }))
             .w_full()
             .min_w_0()
-            .h(px(SIDEBAR_TERMINAL_CARD_HEIGHT))
+            .h(px(NavigationRow::STANDARD.height(self.state.ui_font_size)))
             .pl(px(8.0))
             .pr(px(8.0))
-            .py(px(7.0))
+            .py(px(NavigationRow::STANDARD.inset))
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(px(NavigationRow::STANDARD.line_gap))
             .rounded(px(9.0))
             .cursor_default()
             .when(selected, |element| {
@@ -4646,7 +4640,7 @@ impl Waku {
                     .items_center()
                     .gap(px(6.0))
                     .overflow_hidden()
-                    .line_height(sp(18.0))
+                    .ui_text(TextRole::RowTitle)
                     .child(if renaming {
                         div()
                             .id(SharedString::from(format!(
@@ -4656,7 +4650,7 @@ impl Waku {
                             .on_action(cx.listener(|this, _: &CancelSessionRename, window, cx| {
                                 this.cancel_terminal_rename(window, cx);
                             }))
-                            .h(px(18.0))
+                            .h(sp(TextRole::RowTitle.metrics().1))
                             .flex_1()
                             .min_w_0()
                             .px(px(4.0))
@@ -4666,7 +4660,7 @@ impl Waku {
                             .bg(theme.inset)
                             .flex()
                             .items_center()
-                            .text_size(sp(13.5))
+                            .ui_text(TextRole::RowTitle)
                             .text_color(theme.text)
                             .child(self.session_rename_input.clone())
                     } else {
@@ -4675,7 +4669,7 @@ impl Waku {
                             .min_w_0()
                             .flex_1()
                             .truncate()
-                            .text_size(sp(13.5))
+                            .ui_text(TextRole::RowTitle)
                             .text_color(theme.text)
                             .on_click(cx.listener(
                                 move |this, event: &gpui::ClickEvent, window, cx| {
@@ -4712,8 +4706,7 @@ impl Waku {
                     .flex()
                     .items_center()
                     .gap(px(5.0))
-                    .text_size(sp(13.0))
-                    .line_height(sp(15.0))
+                    .ui_text(TextRole::Detail)
                     .child(self.render_terminal_location(
                         terminal_id,
                         detail_icon,
@@ -4724,7 +4717,7 @@ impl Waku {
                     .child(
                         div()
                             .flex_none()
-                            .text_size(sp(12.5))
+                            .ui_text(TextRole::Detail)
                             .text_color(theme.text_tertiary)
                             .child(SharedString::from(time_label)),
                     ),
@@ -4842,7 +4835,7 @@ impl Waku {
 
         div()
             .w_full()
-            .pb(px(SIDEBAR_TERMINAL_ROW_GAP))
+            .pb(px(NavigationRow::STANDARD.after))
             .child(row)
             .into_any_element()
     }

@@ -12,6 +12,7 @@ use super::model_picker::{
 };
 use super::*;
 use crate::ui::ActivationExt;
+use crate::ui::style::{Card, DesktopStyle};
 use waku_client::friends::{TransferDirection, TransferInfo, TransferStatus};
 
 use anyhow::Context as _;
@@ -1736,13 +1737,13 @@ impl Waku {
 
         // Auto routes through Jev, not the provider the draft would land on —
         // brand the chip with the router's mark instead of that provider's.
-        let chip = MenuChip::new(controls.chip_id("composer-provider-model"));
+        let chip = MenuChip::new(controls.chip_id("composer-provider-model")).compact();
         let chip = if auto_route {
-            chip.icon("icons/provider-typesafe.svg", theme.text_tertiary)
+            chip.icon("icons/provider-typesafe.svg", theme.text_secondary)
                 .label(selected_model_name)
                 .suffix("Jev")
         } else {
-            chip.provider(provider, theme.text_tertiary)
+            chip.provider(provider, theme.text_secondary)
                 .label(selected_model_name)
         };
 
@@ -1840,6 +1841,7 @@ impl Waku {
         // state on their own, so the warning tint is never the only signal.
         let trigger = if no_providers {
             MenuChip::new(controls.chip_id("composer-provider-model"))
+                .compact()
                 .icon("icons/alert.svg", theme.warning)
                 .label(tr!("models.no_providers"))
         } else {
@@ -1852,7 +1854,7 @@ impl Waku {
         };
 
         popover(
-            trigger.caret(false).selected(handle.is_open()),
+            trigger.selected(handle.is_open()),
             &handle,
             MenuAlign::AboveLeft,
             move |popover, _window, cx| {
@@ -3561,10 +3563,12 @@ impl Waku {
         let surface = surface.clone();
         let focus_restore = controls.focus_restore.clone();
         dropdown_menu_on_hover(
-            icon_button(
+            crate::ui::icon_button_sized(
                 controls.chip_id("composer-attachment"),
-                "icons/paperclip.svg",
+                "icons/plus.svg",
                 theme,
+                theme.text_secondary,
+                14.,
             )
             .size(px(28.0))
             .tab_index(0)
@@ -6848,7 +6852,8 @@ impl Waku {
         } else {
             div()
                 .flex_none()
-                .px(px(COMPOSER_GUTTER))
+                .px(px(COMPOSER_GUTTER + 1.))
+                .py(px(1.))
                 .child(self.render_composer_card(&ComposerCard::Main, window, cx))
         };
         if save_draft_chip.is_none() && action_suggestion.is_none() {
@@ -7134,16 +7139,13 @@ impl Waku {
         div()
             .w_full()
             .when(interactive || self.panel_fullscreen_active(), |card| {
-                card.max_w(px(COMPOSER_MAX_WIDTH)).mx_auto()
+                card.max_w(px(COMPOSER_MAX_WIDTH - 2.)).mx_auto()
             })
-            .rounded(px(18.0))
-            .border(hairline())
-            .border_color(theme.border_subtle)
-            .bg(theme.composer)
+            .raised_card(&theme, Card::Composer)
             // Horizontal insets live on each row (and inside the field's
             // scroll viewport, via `padding_x`) rather than on the card,
             // so the field's overlay scrollbar can hug the card's edge.
-            .py(px(10.0))
+            .py(px(10.) - hairline())
             .drag_over::<SidebarSessionDrag>(move |style, _, _, _| {
                 style.bg(drop_wash).border_color(drop_ring)
             })
@@ -7336,8 +7338,8 @@ impl Waku {
             })
             .child(
                 div()
-                    .mt(px(8.0))
-                    .px(px(10.0))
+                    .mt(px(6.0))
+                    .px(px(9.) - hairline())
                     .flex()
                     .items_center()
                     .gap(px(4.0))
@@ -9193,6 +9195,19 @@ impl Waku {
 
         let usage_meter = self.render_usage_meter(cx);
         let briefing_controls = self.voice_briefing_playback_controls(&theme, cx);
+        let boss_chat = self.boss_chat_key().is_some();
+        let show_project = !counsel && managed.is_none() && !boss_chat;
+        // A Boss identity alone repeats the header. Never reclaim space
+        // from a selector, playback controls or the usage meter.
+        if !show_project
+            && (managed.is_none() || boss_chat)
+            && hide_workspace_selector
+            && branch_selector.is_none()
+            && briefing_controls.is_none()
+            && usage_meter.is_none()
+        {
+            return div().flex_none().h(px(18.));
+        }
         div()
             .flex_none()
             .px(px(COMPOSER_GUTTER))
@@ -9218,10 +9233,7 @@ impl Waku {
                             .tab_index(0)
                             .tab_group()
                             .tab_stop(false)
-                            .when(
-                                !counsel && managed.is_none() && self.boss_chat_key().is_none(),
-                                |row| row.child(project_selector),
-                            )
+                            .when(show_project, |row| row.child(project_selector))
                             .when_some(managed, |row, chip| row.child(chip))
                             .when(!hide_workspace_selector, |row| row.child(worktree_selector))
                             .children(branch_selector)

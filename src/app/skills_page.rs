@@ -16,6 +16,7 @@ use gpui::KeyBinding;
 use super::model_picker::next_picker_highlight;
 use crate::skills::{SkillEntry, SkillSource, SkillsCatalog};
 use crate::ui::ActivationExt;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 use super::*;
 
@@ -823,14 +824,13 @@ impl Waku {
                     .gap(px(6.0))
                     .child(
                         div()
-                            .text_size(sp(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .ui_text(TextRole::Section)
                             .text_color(theme.text_tertiary)
                             .child(SharedString::from(label.to_uppercase())),
                     )
                     .child(
                         div()
-                            .text_size(sp(12.5))
+                            .ui_text(TextRole::Detail)
                             .text_color(theme.text_ghost)
                             .child(SharedString::from(count.to_string())),
                     )
@@ -930,8 +930,7 @@ impl Waku {
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
-                                            .text_size(sp(12.5))
-                                            .font_weight(FontWeight::MEDIUM)
+                                            .ui_text(TextRole::FieldLabel)
                                             .text_color(if enabled {
                                                 theme.text
                                             } else {
@@ -952,7 +951,7 @@ impl Waku {
                                         element.child(
                                             div()
                                                 .flex_none()
-                                                .text_size(sp(12.5))
+                                                .ui_text(TextRole::Detail)
                                                 .text_color(theme.text_tertiary)
                                                 .child(badge),
                                         )
@@ -961,7 +960,7 @@ impl Waku {
                             .child(
                                 div()
                                     .mt(px(1.0))
-                                    .text_size(sp(12.5))
+                                    .ui_text(TextRole::Detail)
                                     .text_color(theme.text_tertiary)
                                     .truncate()
                                     .child(SharedString::from(if skill.description.is_empty() {
@@ -1512,7 +1511,7 @@ fn skill_info_row(theme: &Theme, label: String, value: AnyElement, last: bool) -
             div()
                 .w(px(84.0))
                 .flex_none()
-                .text_size(sp(12.5))
+                .ui_text(TextRole::Detail)
                 .text_color(theme.text_tertiary)
                 .child(SharedString::from(label)),
         )
@@ -1552,7 +1551,7 @@ fn skills_status_row(theme: &Theme, message: String) -> Div {
     div()
         .px(px(18.0))
         .py(px(16.0))
-        .text_size(sp(12.5))
+        .ui_text(TextRole::Detail)
         .text_color(theme.text_tertiary)
         .child(SharedString::from(message))
 }

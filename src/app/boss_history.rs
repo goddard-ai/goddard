@@ -2,6 +2,7 @@
 use super::transcript::{archived_response_footers, fold_transcript_rows};
 use super::*;
 use crate::ui::ActivationExt;
+use crate::ui::style::{DesktopStyle, TextRole};
 use waku_client::DaemonKey;
 use waku_client::persistence::ToolCallVisibility;
 
@@ -701,7 +702,7 @@ impl Waku {
                     .rounded(px(6.0))
                     .px(px(12.0))
                     .py(px(6.0))
-                    .text_size(sp(12.5))
+                    .ui_text(TextRole::Action)
                     .text_color(theme.text_secondary)
                     .focus_visible(|style| style.bg(theme.focus_highlight()))
                     .hover(|style| style.bg(theme.overlay))
@@ -714,7 +715,7 @@ impl Waku {
             )
             .children(error.map(|error| {
                 div()
-                    .text_size(sp(12.0))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_secondary)
                     .child(error.clone())
             }))

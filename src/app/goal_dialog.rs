@@ -18,6 +18,7 @@ use crate::model::{
 use crate::usage::format_tokens;
 
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 actions!(waku_goal_dialog, [ConfirmGoalDialog, DismissGoalDialog]);
 
@@ -739,7 +740,7 @@ impl Waku {
                     .flex()
                     .items_center()
                     .gap(px(9.0))
-                    .text_size(sp(14.0))
+                    .ui_text(TextRole::Header)
                     .text_color(theme.text)
                     .child(icon("icons/target.svg", 15.0, theme.text))
                     .child(div().child(tr!("goal.title")))
@@ -752,7 +753,7 @@ impl Waku {
                                     .py(px(2.0))
                                     .rounded(px(11.0))
                                     .bg(theme.overlay)
-                                    .text_size(sp(12.0))
+                                    .ui_text(TextRole::Detail)
                                     .text_color(color)
                                     .child(label),
                             )
@@ -761,7 +762,7 @@ impl Waku {
                                     div()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(sp(12.0))
+                                        .ui_text(TextRole::Detail)
                                         .text_color(theme.text_secondary)
                                         .child(usage),
                                 )

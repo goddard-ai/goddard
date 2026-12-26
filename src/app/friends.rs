@@ -7,6 +7,7 @@ use super::settings::{
     SettingSearch, settings_row_icon, settings_search_text, settings_title_jump,
 };
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 use waku_client::friends::{
     FriendInfo, FriendSyncAlertAction, IncomingShareInfo, SharedSessionSummary, StatusAction,
     StatusMode, StatusPolicy, SyncAlertInfo, SyncAlertKind, SyncLinkInfo, TransferDirection,
@@ -1101,7 +1102,7 @@ impl Waku {
                     .min_w_0()
                     .child(
                         div()
-                            .text_size(sp(13.0))
+                            .ui_text(TextRole::RowTitle)
                             .text_color(theme.text)
                             .overflow_hidden()
                             .text_ellipsis()
@@ -1109,7 +1110,7 @@ impl Waku {
                     )
                     .child(
                         div()
-                            .text_size(sp(11.5))
+                            .ui_text(TextRole::Detail)
                             .text_color(theme.text_tertiary)
                             .child(format!("{peer_name} · {status}")),
                     ),
@@ -2037,13 +2038,13 @@ impl Waku {
                 .min_w_0()
                 .child(
                     div()
-                        .text_size(sp(13.0))
+                        .ui_text(TextRole::RowTitle)
                         .text_color(theme.text)
                         .child(title),
                 )
                 .child(
                     div()
-                        .text_size(sp(11.5))
+                        .ui_text(TextRole::Detail)
                         .text_color(theme.text_tertiary)
                         .child(hint),
                 ),

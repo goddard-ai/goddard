@@ -18,6 +18,7 @@ mod merge_submit_backup;
 mod worktree_search;
 use crate::git_branch::BranchUpstreamSnapshot;
 use crate::ui::shortcut::ShortcutHint;
+use crate::ui::style::{DesktopStyle, TextRole};
 use worktree_search::WorktreeSearch;
 
 actions!(
@@ -7716,8 +7717,7 @@ impl Waku {
                     .child(
                         div()
                             .mt(px(12.0))
-                            .text_size(sp(13.0))
-                            .font_weight(FontWeight::MEDIUM)
+                            .ui_text(TextRole::RowTitle)
                             .text_color(theme.text_secondary)
                             .child(title),
                     )
@@ -7726,7 +7726,7 @@ impl Waku {
                             div()
                                 .max_w(px(540.0))
                                 .mt(px(5.0))
-                                .text_size(sp(12.5))
+                                .ui_text(TextRole::Detail)
                                 .text_color(theme.text_tertiary)
                                 .child(hint),
                         )
@@ -7746,7 +7746,7 @@ impl Waku {
                                 ))
                                 .child(
                                     div()
-                                        .text_size(sp(12.5))
+                                        .ui_text(TextRole::Detail)
                                         .text_color(theme.text_secondary)
                                         .child(provider.display_name().to_owned()),
                                 ),
@@ -7955,7 +7955,7 @@ impl Waku {
                                                 .when(is_script, |label| label.flex_initial())
                                                 .when(!is_script, |label| label.flex_1())
                                                 .truncate()
-                                                .text_size(sp(14.0))
+                                                .ui_text(TextRole::RowTitle)
                                                 .font_weight(if highlighted {
                                                     FontWeight::MEDIUM
                                                 } else {
@@ -7987,7 +7987,7 @@ impl Waku {
                                                         div()
                                                             .min_w_0()
                                                             .truncate()
-                                                            .text_size(sp(12.5))
+                                                            .ui_text(TextRole::Detail)
                                                             .text_color(theme.text_tertiary)
                                                             .child(job_title),
                                                     ),
@@ -8027,7 +8027,7 @@ impl Waku {
                                                         div()
                                                             .min_w_0()
                                                             .truncate()
-                                                            .text_size(sp(14.0))
+                                                            .ui_text(TextRole::Detail)
                                                             .text_color(theme.text_tertiary)
                                                             .child(project),
                                                     ),
@@ -8072,7 +8072,7 @@ impl Waku {
                                                     .flex()
                                                     .items_center()
                                                     .gap(px(2.0))
-                                                    .text_size(sp(12.0))
+                                                    .ui_text(TextRole::Detail)
                                                     .text_color(theme.text_tertiary)
                                                     .child(icon(
                                                         icon_path,
@@ -8098,7 +8098,7 @@ impl Waku {
                                     .items_center()
                                     .justify_center()
                                     .bg(theme.overlay_strong)
-                                    .text_size(sp(12.5))
+                                    .ui_text(TextRole::Detail)
                                     .text_color(theme.text_tertiary)
                                     .child(shortcut),
                             )

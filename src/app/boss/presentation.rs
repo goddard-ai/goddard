@@ -1,6 +1,7 @@
 //! Boss page layout and shared presentation helpers.
 
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 /// The source label heading one instruction layer — "Inherited —
 /// Employee", "Shipped — Researcher", or "Custom".
@@ -191,8 +192,7 @@ impl Waku {
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(sp(16.0))
-                .font_weight(FontWeight::MEDIUM)
+                .ui_text(TextRole::Header)
                 .text_color(theme.text)
                 .child(name)
                 .into_any_element()
@@ -235,7 +235,7 @@ impl Waku {
             .child(icon("icons/chevron-right.svg", 12.0, theme.text_tertiary))
             .child(
                 div()
-                    .text_size(sp(13.0))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_secondary)
                     .child(section),
             )
@@ -280,7 +280,7 @@ impl Waku {
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .text_size(sp(13.0))
+                    .ui_text(TextRole::Action)
                     .cursor_pointer()
                     .when(selected, |element| {
                         element

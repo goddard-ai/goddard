@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use crate::input::TextInput;
 use crate::ui::menu::{ContextMenuHandle, MenuItem, context_menu};
 use crate::ui::shortcut::ShortcutHint;
+use crate::ui::style::{DesktopStyle, TextRole};
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
 use alacritty_terminal::grid::{BidirectionalIterator, Dimensions, Scroll};
@@ -2090,7 +2091,7 @@ impl TerminalView {
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .text_size(sp(12.5))
+                    .ui_text(TextRole::RowTitle)
                     .text_color(theme.text_secondary)
                     .child(SharedString::from(title)),
             )
@@ -2099,7 +2100,7 @@ impl TerminalView {
                     .when(controls.is_none(), |directory| directory.flex_none())
                     .min_w_0()
                     .truncate()
-                    .text_size(sp(12.5))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_tertiary)
                     .child(directory),
             )

@@ -1,12 +1,13 @@
 //! Deliverable lists, row actions, and preview activation.
 
 use super::*;
+use crate::ui::style::{DesktopStyle, NavigationRow, TextRole};
 
 pub(super) fn sidebar_deliverable_action_slot(group_name: SharedString) -> Div {
     div()
         .flex_none()
         .w_0()
-        .h(px(18.0))
+        .h(sp(TextRole::RowTitle.metrics().1))
         .overflow_hidden()
         .rounded(px(4.0))
         .flex()
@@ -306,7 +307,8 @@ impl Waku {
             .min_w_0()
             .pl(px(8.0))
             .pr(px(8.0))
-            .py(px(7.0))
+            .h(px(NavigationRow::STANDARD.height(self.state.ui_font_size)))
+            .py(px(NavigationRow::STANDARD.inset))
             .rounded(px(9.0))
             .cursor_default()
             .track_focus(&row_focus)
@@ -388,21 +390,21 @@ impl Waku {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(px(NavigationRow::STANDARD.line_gap))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(6.0))
                             .overflow_hidden()
-                            .line_height(sp(18.0))
+                            .ui_text(TextRole::RowTitle)
                             .relative()
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(sp(13.5))
+                                    .ui_text(TextRole::RowTitle)
                                     .text_color(theme.text)
                                     .child(deliverable.name.clone()),
                             )
@@ -427,8 +429,7 @@ impl Waku {
                             .items_center()
                             .gap(px(5.0))
                             .min_h(sp(15.0))
-                            .text_size(sp(13.0))
-                            .line_height(sp(15.0))
+                            .ui_text(TextRole::Detail)
                             .child(icon(detail_icon, 12.5, theme.text_tertiary))
                             .child(
                                 div()
@@ -442,7 +443,7 @@ impl Waku {
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(sp(12.5))
+                                    .ui_text(TextRole::Detail)
                                     .text_color(theme.text_tertiary)
                                     .child(age),
                             ),

@@ -6,6 +6,7 @@ use gpui::{KeyBinding, actions};
 
 use super::provider_switch::{ProviderSwitchPick, provider_switch_estimate};
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 actions!(
     waku_provider_switch_dialog,
@@ -249,21 +250,19 @@ impl Waku {
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
-                    .child(div().text_size(sp(14.0)).text_color(theme.text).child(tr!(
+                    .child(div().ui_text(TextRole::Header).text_color(theme.text).child(tr!(
                         "provider_switch.title",
                         provider = dialog.pick.provider.display_name()
                     )))
                     .child(
                         div()
-                            .text_size(sp(12.5))
-                            .line_height(sp(17.0))
+                            .ui_text(TextRole::Description)
                             .text_color(theme.text_secondary)
                             .child(description),
                     )
                     .child(
                         div()
-                            .text_size(sp(12.5))
-                            .line_height(sp(17.0))
+                            .ui_text(TextRole::Description)
                             .text_color(theme.text_secondary)
                             .child(tr!("provider_switch.estimate", turns = turns)),
                     )
@@ -278,8 +277,7 @@ impl Waku {
                                     div()
                                         .min_w_0()
                                         .flex_1()
-                                        .text_size(sp(12.5))
-                                        .line_height(sp(17.0))
+                                        .ui_text(TextRole::Description)
                                         .text_color(theme.text_secondary)
                                         .child(if eval_missing_remote {
                                             tr!(
@@ -363,7 +361,7 @@ fn render_provider_switch_action_row(
         .items_center()
         .gap(px(10.0))
         .cursor_default()
-        .text_size(sp(14.0))
+        .ui_text(TextRole::Action)
         .text_color(theme.text)
         .focus_visible(|style| style.bg(theme.focus_highlight()))
         .hover(|style| style.bg(theme.overlay_strong))

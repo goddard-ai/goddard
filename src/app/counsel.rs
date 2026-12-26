@@ -1,6 +1,7 @@
 use super::boss::BossReply;
 use super::*;
 use crate::ui::ActivationExt;
+use crate::ui::style::{Card, DesktopStyle, NavigationRow};
 use gpui::{ElementId, Role};
 use waku_client::DaemonKey;
 use waku_protocol::boss::BossOperation;
@@ -137,24 +138,29 @@ impl Waku {
             .counsel
             .identity
             .as_ref()
-            .map(|identity| self.boss_avatar_animated(identity, 24.0, cx))
+            .map(|identity| self.boss_avatar_animated(identity, NavigationRow::AVATAR, cx))
             .unwrap_or_else(|| {
                 let mut identity = state.identity.clone();
                 identity.avatar_seed = format!("counsel-{}", identity.avatar_seed);
-                self.boss_avatar_animated(&identity, 24.0, cx)
+                self.boss_avatar_animated(&identity, NavigationRow::AVATAR, cx)
             });
         div()
             .id(format!("counsel-{key:?}"))
             .tab_index(0)
-            .h(px(42.0))
+            .h(px(NavigationRow::IDENTITY.height(self.state.ui_font_size)))
             .w_full()
-            .px(px(8.0))
+            .pl(px(6.))
+            .pr(px(sidebar::BOSS_SIDEBAR_ROW_INSET))
+            .when(selected, |row| {
+                row.pl(px(6.) - hairline())
+                    .pr(px(sidebar::BOSS_SIDEBAR_ROW_INSET) - hairline())
+            })
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(NavigationRow::AVATAR_GAP))
             .rounded(px(6.0))
             .cursor_pointer()
-            .when(selected, |row| row.bg(theme.sidebar_item_background))
+            .when(selected, |row| row.raised_card(&theme, Card::Selected))
             .hover(|style| style.bg(theme.overlay))
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .aria_label(name.clone())

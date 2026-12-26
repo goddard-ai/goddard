@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use super::settings::settings_button;
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 use crate::diagnostics::{DiagnosticEntry, DiagnosticSource};
 use crate::ui::ActivationExt;
 
@@ -61,8 +62,7 @@ impl Waku {
             .child(
                 div()
                     .flex_none()
-                    .text_size(sp(12.5))
-                    .line_height(sp(18.0))
+                    .ui_text(TextRole::Description)
                     .text_color(theme.text_secondary)
                     .child(tr!("settings.diagnostics_description")),
             );
@@ -110,7 +110,7 @@ impl Waku {
                 .child(
                     div()
                         .mt(px(12.0))
-                        .text_size(sp(13.0))
+                        .ui_text(TextRole::Description)
                         .text_color(theme.text_tertiary)
                         .child(tr!("diagnostics.loading")),
                 )
@@ -121,7 +121,7 @@ impl Waku {
                 .child(
                     div()
                         .mt(px(12.0))
-                        .text_size(sp(13.0))
+                        .ui_text(TextRole::Description)
                         .text_color(theme.text_tertiary)
                         .child(tr!("settings.diagnostics_empty")),
                 )

@@ -12,12 +12,14 @@ pub mod project_picker;
 pub mod scrollbar;
 pub mod shortcut;
 pub mod slider;
+pub mod style;
 pub mod text_field;
 pub mod thinking;
 pub mod tooltip;
 
 use crate::theme::{Theme, hairline, sp};
 use crate::ui::shortcut::ShortcutHint;
+use crate::ui::style::{DesktopStyle, TextRole};
 use waku_client::model::{ActivityKind, ProviderKind, SessionStatus};
 
 /// A small circular gauge: a ring whose arc fills clockwise from 12
@@ -151,6 +153,17 @@ pub fn icon_button_tinted(
     theme: Theme,
     color: Hsla,
 ) -> Stateful<Div> {
+    icon_button_sized(id, path, theme, color, 13.)
+}
+
+#[track_caller]
+pub fn icon_button_sized(
+    id: impl Into<ElementId>,
+    path: &'static str,
+    theme: Theme,
+    color: Hsla,
+    glyph_size: f32,
+) -> Stateful<Div> {
     div()
         .id(id)
         .size(px(22.0))
@@ -161,7 +174,7 @@ pub fn icon_button_tinted(
         .cursor_default()
         .hover(|element| element.bg(theme.overlay))
         .active(|element| element.bg(theme.overlay_strong))
-        .child(icon(path, 13.0, color))
+        .child(icon(path, glyph_size, color))
 }
 
 /// Keeps a wheel gesture in a nested scrollable while it can consume the
@@ -517,6 +530,7 @@ pub struct MenuChip {
     shortcut: Option<ShortcutHint>,
     caret: bool,
     outlined: bool,
+    compact: bool,
     selected: bool,
     disabled: bool,
     height: Option<Pixels>,
@@ -537,6 +551,7 @@ impl MenuChip {
             shortcut: None,
             caret: true,
             outlined: false,
+            compact: false,
             selected: false,
             disabled: false,
             height: None,
@@ -592,6 +607,13 @@ impl MenuChip {
     /// A dimmer tail rendered after the label.
     pub fn suffix(mut self, suffix: impl Into<SharedString>) -> Self {
         self.suffix = Some(suffix.into());
+        self
+    }
+
+    /// Compact model selector. Keep the same keyboard and pointer target.
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self.icon_size = 14.;
         self
     }
 
@@ -671,6 +693,7 @@ impl RenderOnce for MenuChip {
             .gap(px(6.0))
             .text_size(sp(13.0))
             .line_height(sp(16.0))
+            .when(self.compact, |chip| chip.ui_text(TextRole::Compact))
             .cursor_default()
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .when(self.outlined, |element| {
@@ -711,11 +734,15 @@ impl RenderOnce for MenuChip {
                     }),
             )
             .when(self.caret, |element| {
-                element.child(icon(
-                    "icons/chevron-down.svg",
-                    10.5,
-                    theme.affordance_icon(),
-                ))
+                let (size, tint) = if self.compact {
+                    (10., theme.text_secondary)
+                } else {
+                    (10.5, theme.affordance_icon())
+                };
+                element.child(
+                    icon("icons/chevron-down.svg", size, tint)
+                        .when(self.compact, |icon| icon.ml(px(-1.))),
+                )
             })
     }
 }
@@ -802,6 +829,18 @@ impl RenderOnce for ProjectNameSelector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_model_picker_is_opt_in_and_keeps_the_control_height() {
+        let regular = MenuChip::new("regular");
+        let settings = MenuChip::new("settings").outlined();
+        let model = MenuChip::new("model").height(px(28.)).compact();
+        assert!(!regular.compact && !settings.compact);
+        assert_eq!((regular.icon_size, settings.icon_size), (12., 12.));
+        assert!(model.compact && model.caret);
+        assert_eq!(model.icon_size, 14.);
+        assert_eq!(model.height, Some(px(28.)));
+    }
 
     #[test]
     fn nested_scroll_chains_only_after_reaching_a_boundary() {

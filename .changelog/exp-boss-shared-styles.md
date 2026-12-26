@@ -1,0 +1,1 @@
+- Find Boss in the sidebar by its raised selection and distinguish planning sessions by their blue badge.

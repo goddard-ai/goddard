@@ -1,5 +1,6 @@
 //! Revision-bound companion reads. All transport and parsing run off the UI thread.
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 use waku_client::boss::{BossOperation, BossResult};
 use waku_protocol::wireframe::Wireframe;
 use waku_protocol::wireframe_html::HtmlWireframe;
@@ -286,7 +287,7 @@ impl Waku {
                     .px(px(10.0))
                     .py(px(5.0))
                     .rounded(px(8.0))
-                    .text_size(sp(12.0))
+                    .ui_text(TextRole::Compact)
                     .text_color(theme.text)
                     .bg(if selected == value {
                         theme.overlay
@@ -391,7 +392,7 @@ impl Waku {
                             .px(px(8.0))
                             .py(px(5.0))
                             .rounded(px(8.0))
-                            .text_size(sp(12.0))
+                            .ui_text(TextRole::Compact)
                             .text_color(theme.text)
                             .focus_visible(|style| style.bg(theme.focus_highlight()))
                             .child(label)
@@ -407,7 +408,7 @@ impl Waku {
                 }
                 picker = picker.child(
                     div()
-                        .text_size(sp(12.0))
+                        .ui_text(TextRole::Detail)
                         .text_color(theme.text_secondary)
                         .child(format!("{} · {}/{}", screen_name, index + 1, count)),
                 );
@@ -459,7 +460,7 @@ impl Waku {
                     .items_center()
                     .justify_center()
                     .p(px(24.0))
-                    .text_size(sp(12.5))
+                    .ui_text(TextRole::Description)
                     .text_color(color)
                     .child(message);
             }

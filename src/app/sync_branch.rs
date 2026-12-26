@@ -31,6 +31,7 @@ use super::command_palette::{
 };
 use super::git_panel::GitPanelPending;
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 /// List navigation lives beneath the focused one-line input; Escape bubbles
 /// from the field to the card's dismiss action without clearing the query.
@@ -611,8 +612,7 @@ impl Waku {
                         div()
                             .mt(px(10.0))
                             .max_w(px(360.0))
-                            .text_size(sp(13.0))
-                            .font_weight(FontWeight::MEDIUM)
+                            .ui_text(TextRole::FieldLabel)
                             .text_color(theme.text_secondary)
                             .child(title),
                     )
@@ -621,7 +621,7 @@ impl Waku {
                             div()
                                 .mt(px(4.0))
                                 .max_w(px(360.0))
-                                .text_size(sp(12.5))
+                                .ui_text(TextRole::Detail)
                                 .text_color(theme.text_tertiary)
                                 .child(hint),
                         )
@@ -683,7 +683,7 @@ impl Waku {
                     .items_center()
                     .border_b(hairline())
                     .border_color(theme.separator)
-                    .text_size(sp(14.5))
+                    .ui_text(TextRole::Header)
                     .text_color(theme.text)
                     .child(
                         div()
@@ -771,7 +771,7 @@ impl Waku {
                     .flex_none()
                     .max_w(px(240.0))
                     .truncate()
-                    .text_size(sp(13.0))
+                    .ui_text(TextRole::Action)
                     .text_color(theme.text)
                     .child(label),
             )
@@ -780,7 +780,7 @@ impl Waku {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(sp(12.5))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_ghost)
                     .child(detail),
             )

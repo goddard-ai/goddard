@@ -302,6 +302,11 @@ mod implementation {
         vec![
             ("theme.canvas", theme.canvas),
             ("theme.sidebar", theme.sidebar),
+            ("theme.navigation_selection", theme.navigation_selection),
+            ("theme.card_edge", theme.card_edge),
+            ("theme.metadata_rule", theme.metadata_rule),
+            ("theme.event_background", theme.event_background),
+            ("theme.accent_text", theme.accent_text),
             (
                 "theme.sidebar_drag_background",
                 theme.sidebar_drag_background,

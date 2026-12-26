@@ -1,0 +1,1 @@
+- Scan Boss chat by event type, see where unread messages begin and open shared files from their cards.

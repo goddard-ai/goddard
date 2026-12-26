@@ -24,6 +24,7 @@
 //!
 //! [`Waku`]: crate::app::Waku
 
+use crate::ui::style::{DesktopStyle, TextRole};
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
@@ -36,7 +37,7 @@ use gpui::{AsyncApp, ForegroundExecutor, WeakEntity};
 use gpui::{HitboxBehavior, ObjectFit, canvas, img};
 
 use crate::input::{InputEvent, TextInput};
-use crate::theme::{Theme, hairline, sp};
+use crate::theme::{Theme, hairline};
 use crate::ui::icon;
 use crate::ui::motion;
 use crate::ui::text_field::TextField;
@@ -2347,7 +2348,7 @@ impl BrowserView {
             .child(
                 div()
                     .mt(px(14.0))
-                    .text_size(sp(13.0))
+                    .ui_text(TextRole::Action)
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.text)
                     .child(tr!("browser.browse_web")),
@@ -2357,8 +2358,7 @@ impl BrowserView {
                     .mt(px(6.0))
                     .max_w(px(310.0))
                     .text_center()
-                    .text_size(sp(12.5))
-                    .line_height(sp(17.0))
+                    .ui_text(TextRole::RowTitle)
                     .text_color(theme.text_tertiary)
                     .whitespace_normal()
                     .child(tr!(
@@ -2382,7 +2382,7 @@ impl BrowserView {
             .child(
                 div()
                     .mt(px(14.0))
-                    .text_size(sp(13.0))
+                    .ui_text(TextRole::Action)
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.text)
                     .child(tr!("browser.unavailable")),
@@ -2392,8 +2392,7 @@ impl BrowserView {
                     .mt(px(6.0))
                     .max_w(px(340.0))
                     .text_center()
-                    .text_size(sp(12.5))
-                    .line_height(sp(17.0))
+                    .ui_text(TextRole::RowTitle)
                     .text_color(theme.text_tertiary)
                     .whitespace_normal()
                     .child(message),

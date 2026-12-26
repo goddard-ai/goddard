@@ -25,6 +25,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::theme::{Theme, hairline, sp};
+use crate::ui::style::{DesktopStyle, TextRole};
 use crate::ui::tooltip::Tooltip;
 use crate::ui::{column_resize, icon, motion};
 
@@ -916,8 +917,7 @@ impl super::Waku {
                 .border_color(theme.border)
                 .child(
                     div()
-                        .text_size(sp(15.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .ui_text(TextRole::Header)
                         .text_color(theme.text)
                         .child(tr!("keybind.title")),
                 )
@@ -931,7 +931,7 @@ impl super::Waku {
                         .px(px(6.0))
                         .py(px(2.0))
                         .rounded(px(4.0))
-                        .text_size(sp(12.0))
+                        .ui_text(TextRole::Compact)
                         .text_color(theme.text_secondary)
                         .cursor_pointer()
                         .hover(|element| element.bg(theme.overlay))
@@ -1293,7 +1293,7 @@ fn render_column_header(
                 .flex()
                 .items_center()
                 .gap(px(COL_GAP))
-                .text_size(sp(11.0))
+                .ui_text(TextRole::Section)
                 .text_color(theme.text_tertiary)
                 .child(
                     div()
@@ -1481,7 +1481,7 @@ fn render_row(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(sp(12.5))
+                .ui_text(TextRole::RowTitle)
                 .text_color(theme.text)
                 .child(title),
         )
@@ -1496,7 +1496,7 @@ fn render_row(
                 .w(px(col_widths[1]))
                 .flex_none()
                 .truncate()
-                .text_size(sp(11.0))
+                .ui_text(TextRole::Detail)
                 .text_color(theme.text_secondary)
                 .child(
                     row.bindings

@@ -1,5 +1,6 @@
 //! A QA session composes the normal chat, commit review, and terminal surfaces.
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 use gpui::{TitlebarOptions, WindowOptions};
 use waku_client::persistence::QaSessionRecord;
 use waku_client::workspace::{QaConfig, WorkspaceOperation, WorkspaceResult};
@@ -996,10 +997,10 @@ impl Waku {
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
-                    .child(div().text_size(sp(14.0)).truncate().child(title))
+                    .child(div().ui_text(TextRole::Header).truncate().child(title))
                     .child(
                         div()
-                            .text_size(sp(12.0))
+                            .ui_text(TextRole::Detail)
                             .text_color(theme.text_secondary)
                             .child(detail)
                             .children((!qa.record.config.server_url.is_empty()).then(|| {

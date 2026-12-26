@@ -1,6 +1,7 @@
 //! Boss and employee rows for the sidebar and related surfaces.
 
 use super::*;
+use crate::ui::style::{Card, DesktopStyle, NavigationRow, TextRole};
 
 impl Waku {
     pub(in crate::app) fn render_boss_sidebar_row(
@@ -71,15 +72,20 @@ impl Waku {
             .id(format!("boss-{key:?}"))
             .group(row_group.clone())
             .tab_index(0)
-            .h(px(42.0))
+            .h(px(NavigationRow::IDENTITY.height(self.state.ui_font_size)))
             .w_full()
-            .px(px(sidebar::BOSS_SIDEBAR_ROW_INSET))
+            .pl(px(6.))
+            .pr(px(sidebar::BOSS_SIDEBAR_ROW_INSET))
+            .when(selected, |row| {
+                row.pl(px(6.) - hairline())
+                    .pr(px(sidebar::BOSS_SIDEBAR_ROW_INSET) - hairline())
+            })
             .flex()
             .items_center()
-            .gap(px(sidebar::BOSS_SIDEBAR_ROW_GAP))
+            .gap(px(NavigationRow::AVATAR_GAP))
             .rounded(px(6.0))
             .cursor_pointer()
-            .when(selected, |row| row.bg(theme.sidebar_item_background))
+            .when(selected, |row| row.raised_card(&theme, Card::Selected))
             .hover(|style| style.bg(theme.overlay))
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .on_activation(cx, move |this, _, cx| this.chat_with_boss(key, cx))
@@ -91,7 +97,7 @@ impl Waku {
                     })
                 })
             })
-            .child(self.boss_avatar_animated(&state.identity, 24.0, cx))
+            .child(self.boss_avatar_animated(&state.identity, NavigationRow::AVATAR, cx))
             .child(boss_sidebar_label(
                 state.identity.name.clone(),
                 subtitle,
@@ -341,7 +347,7 @@ impl Waku {
             div()
                 .flex_none()
                 .w(px(20.0))
-                .h(px(18.0))
+                .h(sp(TextRole::RowTitle.metrics().1))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -382,13 +388,13 @@ impl Waku {
             .debug_selector(|| format!("employee-row-{id}"))
             .when(archivable, |row| row.group(group_name.clone()))
             .tab_index(0)
-            .h(px(sidebar::SIDEBAR_SESSION_CARD_HEIGHT))
+            .h(px(NavigationRow::STANDARD.height(self.state.ui_font_size)))
             .w_full()
-            .pl(px(sidebar::SIDEBAR_GROUP_CHILD_PADDING))
+            .pl(px(sidebar::SIDEBAR_GROUP_CHILD_PADDING - 2.))
             .pr(px(8.0))
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(NavigationRow::AVATAR_GAP))
             .rounded(px(9.0))
             .cursor_pointer()
             .when(selected, |row| row.bg(theme.sidebar_item_background))
@@ -409,14 +415,14 @@ impl Waku {
                     })
                 },
             )
-            .child(self.boss_avatar_animated(identity, 24.0, cx))
+            .child(self.boss_avatar_animated(identity, NavigationRow::AVATAR, cx))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(px(NavigationRow::STANDARD.line_gap))
                     .justify_center()
                     .child(
                         div()
@@ -425,8 +431,7 @@ impl Waku {
                             .flex()
                             .items_center()
                             .gap(px(6.0))
-                            .text_size(sp(13.5))
-                            .line_height(sp(18.0))
+                            .ui_text(TextRole::RowTitle)
                             .child(
                                 div()
                                     .min_w_0()
@@ -441,7 +446,7 @@ impl Waku {
                                         .min_w_0()
                                         .flex_1()
                                         .truncate()
-                                        .text_size(sp(12.5))
+                                        .ui_text(TextRole::Detail)
                                         .text_color(theme.text_tertiary)
                                         .child(project_label),
                                 )
@@ -471,8 +476,7 @@ impl Waku {
                             .items_center()
                             .gap(px(5.0))
                             .min_h(sp(15.0))
-                            .text_size(sp(13.0))
-                            .line_height(sp(15.0))
+                            .ui_text(TextRole::Detail)
                             .text_color(theme.text_tertiary)
                             .when_some(detail_provider, |row, provider| {
                                 row.child(crate::ui::provider_mark(
@@ -511,7 +515,7 @@ impl Waku {
                                 row.child(
                                     div()
                                         .flex_none()
-                                        .text_size(sp(12.5))
+                                        .ui_text(TextRole::Detail)
                                         .child(SharedString::from(label)),
                                 )
                             }),
@@ -692,7 +696,7 @@ impl Waku {
                 .tab_index(0)
                 .flex_none()
                 .w_0()
-                .h(px(18.0))
+                .h(sp(TextRole::RowTitle.metrics().1))
                 .overflow_hidden()
                 .rounded(px(4.0))
                 .flex()
@@ -726,13 +730,13 @@ impl Waku {
             .group(group_name.clone())
             .track_focus(&row_focus)
             .tab_index(0)
-            .h(px(42.0))
+            .h(px(NavigationRow::STANDARD.height(self.state.ui_font_size)))
             .w_full()
-            .pl(px(sidebar::SIDEBAR_GROUP_CHILD_PADDING))
+            .pl(px(sidebar::SIDEBAR_GROUP_CHILD_PADDING - 1.))
             .pr(px(8.0))
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(7.))
             .rounded(px(6.0))
             .cursor_pointer()
             .when(selected, |row| row.bg(theme.sidebar_item_background))
@@ -763,17 +767,37 @@ impl Waku {
                     cx.stop_propagation();
                 }
             }))
-            .child(boss_sidebar_label(
-                planning.idea.clone(),
-                planning_project_label,
-                None,
-                Some(planning_project_icon),
-                true,
-                &theme,
-                None,
-                None,
-                None,
-            ))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(26.))
+                    .rounded_full()
+                    .bg(theme.accent)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        gpui::svg()
+                            .path("icons/planning-mark.svg")
+                            .w(px(10.))
+                            .h(px(12.))
+                            .text_color(theme.sidebar_drag_background),
+                    ),
+            )
+            .child(
+                boss_sidebar_label(
+                    planning.idea.clone(),
+                    planning_project_label,
+                    None,
+                    Some(planning_project_icon),
+                    true,
+                    &theme,
+                    None,
+                    None,
+                    None,
+                )
+                .gap(px(NavigationRow::STANDARD.line_gap)),
+            )
             .when_some(status_indicator, |row, indicator| {
                 row.child(
                     div()
@@ -796,7 +820,10 @@ impl Waku {
         // performs — an abandoned plan leaves the sidebar by the same flag
         // the post-finalization grace sweep sets.
         context_menu(
-            div().w_full().child(row),
+            div()
+                .w_full()
+                .pb(px(NavigationRow::STANDARD.after))
+                .child(row),
             SharedString::from(format!("boss-planning-menu-{id}")),
             &menu,
             move |_cx| {
@@ -1011,7 +1038,7 @@ pub(in crate::app) fn boss_employee_row_element(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(sp(14.0))
+                .ui_text(TextRole::RowTitle)
                 .text_color(theme.text)
                 .child(row.name.clone()),
         )
@@ -1022,7 +1049,7 @@ pub(in crate::app) fn boss_employee_row_element(
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .text_size(sp(13.0))
+                .ui_text(TextRole::Detail)
                 .text_color(theme.text_secondary)
                 .child(
                     div()
@@ -1036,7 +1063,7 @@ pub(in crate::app) fn boss_employee_row_element(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(sp(12.0))
+                .ui_text(TextRole::Detail)
                 .text_color(theme.text_tertiary)
                 .child(row.project.clone().unwrap_or_default()),
         )
@@ -1045,7 +1072,7 @@ pub(in crate::app) fn boss_employee_row_element(
                 .flex_none()
                 .w(px(72.0))
                 .text_right()
-                .text_size(sp(12.0))
+                .ui_text(TextRole::Detail)
                 .text_color(theme.text_ghost)
                 .children(
                     row.stamp
@@ -1140,8 +1167,7 @@ pub(in crate::app) fn boss_sidebar_label(
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .text_size(sp(14.0))
-                .line_height(sp(17.0))
+                .ui_text(TextRole::RowTitle)
                 .child(
                     div()
                         .when(revealed_project.is_some(), |name| name.flex_none())
@@ -1157,8 +1183,7 @@ pub(in crate::app) fn boss_sidebar_label(
                             .min_w_0()
                             .flex_1()
                             .truncate()
-                            .text_size(sp(12.0))
-                            .line_height(sp(15.0))
+                            .ui_text(TextRole::Detail)
                             .text_color(theme.text_tertiary)
                             .child(project),
                     )
@@ -1189,8 +1214,7 @@ pub(super) fn boss_sidebar_detail_line(
         .flex()
         .items_center()
         .gap(px(4.0))
-        .text_size(sp(13.0))
-        .line_height(sp(15.0))
+        .ui_text(TextRole::Detail)
         .text_color(theme.text_tertiary)
         .when_some(provider, |row, provider| {
             row.child(crate::ui::provider_mark(

@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 use futures::{StreamExt, stream::FuturesUnordered};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -2121,7 +2122,7 @@ impl ExistingWorktreePicker {
                         .child(
                             div()
                                 .flex_1()
-                                .text_size(sp(12.5))
+                                .ui_text(TextRole::Action)
                                 .child(tr!("workspace.local")),
                         )
                         .when(self.workspace.is_local(), |row| {
@@ -2157,7 +2158,7 @@ impl ExistingWorktreePicker {
                     div()
                         .px(px(14.0))
                         .py(px(16.0))
-                        .text_size(sp(12.5))
+                        .ui_text(TextRole::Detail)
                         .text_color(theme.text_tertiary)
                         .child(message),
                 )
@@ -2200,14 +2201,14 @@ impl ExistingWorktreePicker {
                                         .child(
                                             div()
                                                 .truncate()
-                                                .text_size(sp(12.5))
+                                                .ui_text(TextRole::RowTitle)
                                                 .text_color(theme.text)
                                                 .child(name.clone()),
                                         )
                                         .child(
                                             div()
                                                 .truncate()
-                                                .text_size(sp(11.0))
+                                                .ui_text(TextRole::Detail)
                                                 .text_color(theme.text_tertiary)
                                                 .child(path.display().to_string()),
                                         ),

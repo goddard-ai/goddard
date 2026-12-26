@@ -7,6 +7,7 @@
 use gpui::{KeyBinding, actions};
 
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 actions!(
     waku_reset_credit_dialog,
@@ -201,14 +202,13 @@ impl Waku {
                     .gap(px(4.0))
                     .child(
                         div()
-                            .text_size(sp(14.0))
+                            .ui_text(TextRole::Header)
                             .text_color(theme.text)
                             .child(tr!("usage.reset_credit_title")),
                     )
                     .child(
                         div()
-                            .text_size(sp(12.5))
-                            .line_height(sp(17.0))
+                            .ui_text(TextRole::Description)
                             .text_color(theme.text_secondary)
                             .child(tr!("usage.reset_credit_description")),
                     ),
@@ -274,7 +274,7 @@ fn render_reset_credit_action_row(
         .items_center()
         .gap(px(10.0))
         .cursor_default()
-        .text_size(sp(14.0))
+        .ui_text(TextRole::Action)
         .text_color(theme.text)
         .focus_visible(|style| style.bg(theme.focus_highlight()))
         .hover(|style| style.bg(theme.overlay_strong))

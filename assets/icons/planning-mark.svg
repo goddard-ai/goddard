@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="10px" height="12px" viewBox="0 0 10 12" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+    <g id="Page-1" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
+        <g id="Sidebar" transform="translate(-45, -354)" fill="#EEEEEE" fill-rule="nonzero">
+            <g id="01-·-Planning,-employees-and-tasks" transform="translate(10, 314)">
+                <g id="Planning" transform="translate(0, -6)">
+                    <g id="Chat-navigation" transform="translate(0, 28)">
+                        <g id="Group" transform="translate(26, 11)">
+                            <g id="P" transform="translate(12.5679, 10.6094) rotate(-8) translate(-12.5679, -10.6094)translate(7.0868, -0.3528)">
+                                <path d="M3.55977575,18.8377397 C4.31147386,18.8377397 4.67166254,18.4149095 4.67166254,17.6788717 L4.67166254,14.7347208 L7.34958707,14.7347208 C9.68298329,14.7347208 10.7165682,13.1217019 10.7165682,11.4303812 C10.7165682,9.98962647 9.79260593,8.22000382 7.34958707,8.22000382 L3.57543612,8.22000382 C2.83939839,8.22000382 2.4165682,8.62717364 2.4165682,9.37887175 L2.4165682,17.6788717 C2.4165682,18.4149095 2.83939839,18.8377397 3.55977575,18.8377397 Z M6.72317197,12.9494378 L4.67166254,12.9494378 L4.67166254,9.94264533 L6.72317197,9.94264533 C7.99166254,9.94264533 8.58675688,10.6160416 8.58675688,11.4303812 C8.58675688,12.4013246 8.00732292,12.9494378 6.72317197,12.9494378 Z" id="Shape"></path>
+                            </g>
+                        </g>
+                    </g>
+                </g>
+            </g>
+        </g>
+    </g>
+</svg>

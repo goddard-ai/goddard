@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::ui::ActivationExt;
+use crate::ui::style::{DesktopStyle, TextRole};
 use waku_client::{
     GitHubAvailability, NotificationPoll, NotificationReason, NotificationSubjectType,
     NotificationThread, PullRequestSummary, WorkspaceOperation, WorkspaceResult,
@@ -992,8 +993,7 @@ impl Waku {
             .border_color(theme.border)
             .child(
                 div()
-                    .text_size(sp(15.0))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .ui_text(TextRole::Header)
                     .text_color(theme.text)
                     .child(tr!("notifications.title")),
             )
@@ -1006,7 +1006,7 @@ impl Waku {
                         .bg(theme.inset)
                         .flex()
                         .items_center()
-                        .text_size(sp(11.5))
+                        .ui_text(TextRole::Detail)
                         .text_color(theme.info)
                         .child(unread.to_string()),
                 )
@@ -1079,7 +1079,7 @@ impl Waku {
                     ))
                     .child(
                         div()
-                            .text_size(sp(12.0))
+                            .ui_text(TextRole::Detail)
                             .text_color(theme.text_secondary)
                             .child(tr!("notifications.show_read")),
                     )
@@ -1205,8 +1205,7 @@ impl Waku {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(sp(12.5))
-                    .font_weight(FontWeight::MEDIUM)
+                    .ui_text(TextRole::Section)
                     .text_color(theme.text_secondary)
                     .child(repo.clone()),
             )
@@ -1214,7 +1213,7 @@ impl Waku {
                 element.child(
                     div()
                         .flex_none()
-                        .text_size(sp(11.5))
+                        .ui_text(TextRole::Detail)
                         .text_color(theme.info)
                         .child(unread.to_string()),
                 )
@@ -1240,7 +1239,7 @@ impl Waku {
                         .child(icon("icons/check.svg", 11.0, theme.text_tertiary))
                         .child(
                             div()
-                                .text_size(sp(11.5))
+                                .ui_text(TextRole::Detail)
                                 .text_color(theme.text_tertiary)
                                 .child(tr!("notifications.mark_repo_read")),
                         )
@@ -1377,7 +1376,7 @@ impl Waku {
                 element.child(
                     div()
                         .flex_none()
-                        .text_size(sp(12.0))
+                        .ui_text(TextRole::Detail)
                         .text_color(theme.text_tertiary)
                         .child(format!("#{number}")),
                 )
@@ -1387,7 +1386,7 @@ impl Waku {
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .text_size(sp(12.5))
+                    .ui_text(TextRole::RowTitle)
                     .text_color(theme.text)
                     .child(thread.title.clone()),
             )
@@ -1407,7 +1406,7 @@ impl Waku {
             .child(
                 div()
                     .flex_none()
-                    .text_size(sp(11.5))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_tertiary)
                     .child(age),
             )

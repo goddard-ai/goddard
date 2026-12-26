@@ -9,6 +9,7 @@ use gpui::{KeyBinding, actions};
 use waku_protocol::workspace::GitHubRepoRef;
 
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 use crate::OpenCreatedIssueInGitHub;
 
 actions!(waku_issue_dialog, [ConfirmIssueDialog, DismissIssueDialog]);
@@ -369,7 +370,7 @@ impl Waku {
                         div()
                             .flex_none()
                             .w(px(74.0))
-                            .text_size(sp(12.5))
+                            .ui_text(TextRole::FieldLabel)
                             .text_color(theme.text_tertiary)
                             .child(caption),
                     )
@@ -409,7 +410,7 @@ impl Waku {
                 .items_center()
                 .gap(px(10.0))
                 .cursor_default()
-                .text_size(sp(14.0))
+                .ui_text(TextRole::Action)
                 .text_color(foreground)
                 .focus_visible(|style| style.bg(theme.focus_highlight()))
                 .when(!submitting, |row| {
@@ -475,7 +476,7 @@ impl Waku {
                     .flex()
                     .items_center()
                     .gap(px(9.0))
-                    .text_size(sp(14.0))
+                    .ui_text(TextRole::Header)
                     .text_color(theme.text)
                     .child(icon("icons/github.svg", 15.0, theme.text))
                     .child(div().flex_none().child(tr!("issue.new")))
@@ -533,8 +534,7 @@ impl Waku {
                     div()
                         .px(px(20.0))
                         .pb(px(10.0))
-                        .text_size(sp(12.5))
-                        .line_height(sp(16.0))
+                        .ui_text(TextRole::Description)
                         .text_color(theme.danger)
                         .child(error),
                 )

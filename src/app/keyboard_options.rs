@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::ui::ActivationExt;
+use crate::ui::style::{DesktopStyle, TextRole};
 use std::sync::Arc;
 
 const MODAL_WIDTH: f32 = 480.0;
@@ -458,7 +459,7 @@ impl Waku {
                 .child(
                     div()
                         .mt(px(9.0))
-                        .text_size(sp(12.5))
+                        .ui_text(TextRole::Detail)
                         .text_color(theme.text_tertiary)
                         .child(tr!("branches.create_hint")),
                 )
@@ -475,7 +476,7 @@ impl Waku {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(sp(12.5))
+                    .ui_text(TextRole::Description)
                     .text_color(theme.text_ghost)
                     .child(tr!("branches.none_found"))
                     .into_any_element()
@@ -495,8 +496,7 @@ impl Waku {
                             .px(px(12.0))
                             .flex()
                             .items_center()
-                            .text_size(sp(11.5))
-                            .font_weight(FontWeight::MEDIUM)
+                            .ui_text(TextRole::Section)
                             .text_color(row_theme.text_tertiary)
                             .child(label)
                             .into_any_element(),
@@ -547,7 +547,7 @@ impl Waku {
                                             div()
                                                 .w_full()
                                                 .truncate()
-                                                .text_size(sp(13.0))
+                                                .ui_text(TextRole::RowTitle)
                                                 .font_weight(if choice.selected {
                                                     FontWeight::SEMIBOLD
                                                 } else {
@@ -566,7 +566,7 @@ impl Waku {
                                                     .w_full()
                                                     .truncate()
                                                     .mt(px(2.0))
-                                                    .text_size(sp(11.5))
+                                                    .ui_text(TextRole::Detail)
                                                     .text_color(row_theme.text_tertiary)
                                                     .child(detail),
                                             )
@@ -694,8 +694,7 @@ impl Waku {
                     .px(px(12.0))
                     .flex()
                     .items_center()
-                    .text_size(sp(12.5))
-                    .font_weight(FontWeight::MEDIUM)
+                    .ui_text(TextRole::Section)
                     .text_color(theme.text_tertiary)
                     .child(title),
             )
@@ -1162,7 +1161,7 @@ fn model_option_row(
                     div()
                         .flex_none()
                         .truncate()
-                        .text_size(sp(12.5))
+                        .ui_text(TextRole::Detail)
                         .text_color(theme.text_tertiary)
                         .child(SharedString::from(tr!("models.auto_hint")))
                         .into_any_element()
@@ -1322,7 +1321,7 @@ fn model_option_row(
                             div()
                                 .flex_none()
                                 .truncate()
-                                .text_size(sp(12.5))
+                                .ui_text(TextRole::Detail)
                                 .text_color(theme.text_tertiary)
                                 .child(SharedString::from(label)),
                         )
@@ -1342,7 +1341,7 @@ fn model_option_row(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(sp(12.5))
+                            .ui_text(TextRole::Detail)
                             .text_color(theme.text_tertiary)
                             .child(SharedString::from(detail)),
                     ),
