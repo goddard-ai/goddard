@@ -191,10 +191,10 @@ export async function runGitSync(
     })
     if (response.type !== 'workspace' || response.result.type !== 'ack')
       throw new Error('The daemon did not confirm that sync was aborted.')
-    if (action.kind === 'abort') {
-      update(null)
-      return 'Sync aborted.'
-    }
+    // The confirmed abort ends the previous attempt. Record a new one only
+    // after the merge retry passes its own preflight.
+    update(null)
+    if (action.kind === 'abort') return 'Sync aborted.'
   }
   requireCurrent()
   const target =
@@ -216,7 +216,6 @@ export async function runGitSync(
       (!target.upstream || snapshot.upstream?.name !== target.upstream)) ||
     (action.kind === 'sync' && snapshot.origin_url !== action.reviewed.origin_url)
   ) {
-    if (action.kind === 'merge') update(null)
     throw new Error('The branch or upstream changed. Review the checkout before syncing.')
   }
   const rebaseCurrent = change !== null && change.original === change.destination

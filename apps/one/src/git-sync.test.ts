@@ -121,6 +121,8 @@ test('abort failure, changed selection or changed upstream prevent the second pu
     expect(calls).not.toContain('merge')
     if (mode === 'journal') expect(state.raw).toBe('newer')
     if (mode === 'abort') expect(syncDetails(state.raw)?.canMerge).toBe(false)
+    if (mode === 'selection' || mode === 'branch' || mode === 'upstream')
+      expect(state.raw).toBeNull()
   }
 })
 test('stale dismissal cannot clear newer recovery state and abort alone never pulls', async () => {
