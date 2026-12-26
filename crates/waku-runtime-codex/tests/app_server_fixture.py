@@ -26,6 +26,8 @@ for line in sys.stdin:
             print('x'*1048577,flush=True)
         elif text=='cancel':
             notice('item/agentMessage/delta',{'threadId':thread,'turnId':turn,'delta':'waiting'})
+        elif text=='assistant-failure':
+            notice('turn/completed',{'threadId':thread,'turn':{'id':turn,'status':'failed','error':{'message':'fixture failure'}}})
         elif text=='assistant-answer':
             notice('item/agentMessage/delta',{'threadId':thread,'turnId':turn,'delta':'assistant done'})
             notice('turn/completed',{'threadId':thread,'turn':{'id':turn,'status':'completed'}})

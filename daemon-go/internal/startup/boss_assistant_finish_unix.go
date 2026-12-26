@@ -33,8 +33,8 @@ func deliverBossAssistantAnswers(ctx context.Context, db *sql.DB, runtime *backe
 		return err
 	}
 	for _, employee := range roster.Employees {
-		if employee.WorkGoal == "assistant" && employee.State == "finishing" && employee.Expiry.Cause == "finished" {
-			if err := retireBossAssistant(ctx, db, runtime, gate, broker, employee.SessionID); err != nil {
+		if employee.WorkGoal == "assistant" && employee.State == "finishing" && (employee.Expiry.Cause == "finished" || employee.Expiry.Cause == "failed") {
+			if err := retireBossAssistant(ctx, db, runtime, gate, broker, employee.SessionID, employee.Expiry.Cause); err != nil {
 				return err
 			}
 			continue
@@ -43,19 +43,23 @@ func deliverBossAssistantAnswers(ctx context.Context, db *sql.DB, runtime *backe
 			employee.Blocker != nil || employee.SupervisorID != roster.SessionID || employee.Ticket.AssistantPrompt == "" {
 			continue
 		}
-		const answerQuery = `
-			SELECT m.content FROM session_details d JOIN messages m ON m.session_id=d.session_id
-				AND m.turn_id=json_extract(d.data,'$.turns[#-1].id')
-			WHERE d.session_id=? AND json_extract(d.data,'$.turns[#-1].status')='completed'
-				AND m.role='assistant' AND m.hidden=0 AND m.streaming=0
-			ORDER BY m.position DESC LIMIT 1`
-		var answer string
-		err := db.QueryRowContext(ctx, answerQuery, employee.SessionID).Scan(&answer)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && strings.TrimSpace(answer) == "") {
+		var status, answer string
+		err := db.QueryRowContext(ctx, boss.AssistantTerminalResult, employee.SessionID).Scan(&status, &answer)
+		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
 		if err != nil {
 			return err
+		}
+		if status == "failed" || strings.TrimSpace(answer) == "" {
+			cause := "finished"
+			if status == "failed" {
+				cause = "failed"
+			}
+			if err := retireBossAssistant(ctx, db, runtime, gate, broker, employee.SessionID, cause); err != nil {
+				return err
+			}
+			continue
 		}
 		err = func() error {
 			lease, err := gate.TryObserve()
@@ -74,11 +78,11 @@ func deliverBossAssistantAnswers(ctx context.Context, db *sql.DB, runtime *backe
 				if current != revision {
 					return errors.New("Boss roster changed before Assistant answer delivery")
 				}
-				var currentAnswer string
-				if err := conn.QueryRowContext(ctx, answerQuery, employee.SessionID).Scan(&currentAnswer); err != nil {
+				var currentStatus, currentAnswer string
+				if err := conn.QueryRowContext(ctx, boss.AssistantTerminalResult, employee.SessionID).Scan(&currentStatus, &currentAnswer); err != nil {
 					return err
 				}
-				if currentAnswer != answer {
+				if currentStatus != "completed" || currentAnswer != answer {
 					return errors.New("Boss Assistant answer changed before delivery")
 				}
 				return nil
@@ -87,14 +91,14 @@ func deliverBossAssistantAnswers(ctx context.Context, db *sql.DB, runtime *backe
 		if err != nil {
 			return err
 		}
-		if err = retireBossAssistant(ctx, db, runtime, gate, broker, employee.SessionID); err != nil {
+		if err = retireBossAssistant(ctx, db, runtime, gate, broker, employee.SessionID, "finished"); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func retireBossAssistant(ctx context.Context, db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, broker *resourcebroker.Broker, task string) error {
+func retireBossAssistant(ctx context.Context, db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, broker *resourcebroker.Broker, task, cause string) error {
 	release, err := runtime.LockBossTaskLifecycles(ctx, task)
 	if err != nil {
 		return err
@@ -110,7 +114,7 @@ func retireBossAssistant(ctx context.Context, db *sql.DB, runtime *backend.Stabl
 		if err != nil {
 			return nil, err
 		}
-		row, err := lease.RetireAnsweredAssistant(ctx, conn, task, settle)
+		row, err := lease.RetireCompletedAssistant(ctx, conn, task, cause, settle)
 		return row, errors.Join(err, conn.Close())
 	}
 	raw, err := change(false)

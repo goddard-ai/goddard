@@ -432,39 +432,57 @@ func testCandidate(t *testing.T, host string) {
 		if err != nil || !strings.Contains(string(snapshot), `"assistantPrompt":"20000000-0000-4000-8000-000000000046"`) {
 			t.Fatalf("Boss Assistant origin was not recorded: %v", err)
 		}
-		for {
-			snapshot, _, err := boss.ReadSnapshot(ctx, db)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var roster struct {
-				Employees []struct {
-					SessionID, State string
-					Cancelled        bool
-					Expiry           struct{ Cause string }
-					Ticket           struct{ Reservation string }
+		waitRetired := func(task, cause string) {
+			for {
+				snapshot, _, err := boss.ReadSnapshot(ctx, db)
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-			if err := json.Unmarshal(snapshot, &roster); err != nil {
-				t.Fatal(err)
-			}
-			settled := false
-			for _, employee := range roster.Employees {
-				if employee.SessionID == bossReply.Result.SessionID && employee.State == "expired" {
-					if employee.Cancelled || employee.Expiry.Cause != "finished" || employee.Ticket.Reservation != "" {
-						t.Fatal("Assistant retirement did not release its admission as a clean finish")
+				var roster struct {
+					Employees []struct {
+						SessionID, State string
+						Cancelled        bool
+						Expiry           struct{ Cause string }
+						Ticket           struct{ Reservation string }
 					}
-					settled = true
+				}
+				if err := json.Unmarshal(snapshot, &roster); err != nil {
+					t.Fatal(err)
+				}
+				settled := false
+				for _, employee := range roster.Employees {
+					if employee.SessionID == task && employee.State == "expired" {
+						if employee.Cancelled || employee.Expiry.Cause != cause || employee.Ticket.Reservation != "" {
+							t.Fatal("Assistant retirement did not release its admission as a clean finish")
+						}
+						settled = true
+					}
+				}
+				if settled {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					t.Fatal("Assistant did not retire after answer delivery")
+				case <-ticker.C:
 				}
 			}
-			if settled {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				t.Fatal("Assistant did not retire after answer delivery")
-			case <-ticker.C:
-			}
+		}
+		waitRetired(bossReply.Result.SessionID, "finished")
+		failedReply := send("20000000-0000-4000-8000-000000000049", map[string]any{
+			"type": "boss", "operation": map[string]any{
+				"type": "summon", "jobTitle": "Failing Boss Assistant", "project": projectDir,
+				"provider": "codex", "model": "fixture", "workGoal": "assistant", "prompt": "assistant-failure",
+			},
+		})
+		bossReply.Result.SessionID = ""
+		if err := json.Unmarshal(failedReply, &bossReply); err != nil || bossReply.Result.SessionID == "" {
+			t.Fatalf("Failing Assistant summon produced no task: %s, %v", failedReply, err)
+		}
+		waitRetired(bossReply.Result.SessionID, "failed")
+		var failedAnswers int
+		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM messages WHERE id=?", bossReply.Result.SessionID).Scan(&failedAnswers); err != nil || failedAnswers != 0 {
+			t.Fatalf("Assistant failure appeared as a reply: count=%d, err=%v", failedAnswers, err)
 		}
 
 	}
