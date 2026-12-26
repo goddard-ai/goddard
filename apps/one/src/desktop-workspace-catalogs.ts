@@ -251,20 +251,33 @@ export function createDesktopWorkspaceCatalogs(
     },
     connectRemoteTask,
     selection,
-    startRemoteDraft(hostId: string, identity: object, projectId: string) {
+    startRemoteDraft(hostId: string, identity: object, projectId: string, source?: {
+      sessionId: string
+      path: string
+    }) {
       const project = remotes.state.hosts[hostId]?.catalog?.projects.find(
         (row) => row.id === projectId,
       )
       if (!project || project.kind === 'friends' || !remotes.clientFor(hostId)) return false
       const path = project.path
+      const worktreeFor = () => {
+        if (!source) return
+        const row = currentTask({ hostId, identity, projectId, sessionId: source.sessionId })
+        const checkout = row?.task.workspace
+        if (checkout?.kind === 'worktree' && checkout.path === source.path && !checkout.adoptedBy)
+          return checkout
+      }
+      const worktree = worktreeFor()
+      if (source && !worktree) return false
       return selection.beginDraft(
         hostId,
         projectId,
         () =>
-          remotes.identityFor(hostId) === identity &&
+          remotes.identityFor(hostId) === identity && (!source || !!worktreeFor()) &&
           !!remotes.state.hosts[hostId]?.catalog?.projects.some(
             (row) => row.id === projectId && row.path === path && row.kind !== 'friends',
           ),
+        worktree,
       )
     },
     async connectRemoteProject(hostId: string, projectId: string, path: string) {

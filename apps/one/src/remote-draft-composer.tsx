@@ -17,6 +17,7 @@ import { startRemoteTask } from './remote-new-task'
 import { remoteComposerActions, remoteDraftStore } from './remote-composer'
 import { composerDraftTarget } from './composer-drafts'
 import { remoteDraftState, saveRemoteDraftState } from './remote-draft-state'
+import type { DraftWorktree } from './remote-task-selection'
 import { captureRemoteDraftFinder, type RemoteDraftFinder } from './remote-file-finder'
 import type { RemoteWorkspace } from './remote-workspace-mount'
 import type { DraftDirectory } from './saved-drafts'
@@ -29,6 +30,7 @@ export function RemoteDraftComposer({
   identity,
   projectId,
   path,
+  initialWorktree,
   directory,
   client,
   focus,
@@ -43,6 +45,7 @@ export function RemoteDraftComposer({
   identity: object
   projectId: string
   path: string
+  initialWorktree?: DraftWorktree
   directory: DraftDirectory
   client: WakuClient | null
   promptHandle?: React.ComponentProps<typeof Composer>['promptHandle']
@@ -55,8 +58,9 @@ export function RemoteDraftComposer({
   const { selection } = workspace.catalogs
   const owner = JSON.stringify(['remote', hostId])
   const store = remoteDraftStore(identity)
-  const [draft, setDraftValue] = useState(() =>
-    remoteDraftState(identity, projectId, () => {
+  const draftKey = initialWorktree ? JSON.stringify([projectId, initialWorktree.path]) : projectId
+  const [draft, setDraftValue] = useState(() => {
+    const saved = remoteDraftState(identity, draftKey, () => {
       const prefs = readComposerPreferences(browserComposerPreferenceStorage(), owner)
       return {
         ...newTask(projectId, prefs.lastProvider),
@@ -65,8 +69,9 @@ export function RemoteDraftComposer({
         service_tier: prefs.lastServiceTier,
         context_window: prefs.lastContextWindow,
       } as AgentSession
-    }),
-  )
+    })
+    return initialWorktree ? { ...saved, workspace: initialWorktree } : saved
+  })
   const latestDraft = useRef(draft)
   latestDraft.current = draft
   function setDraft(change: AgentSession | ((previous: AgentSession) => AgentSession)) {
@@ -75,7 +80,7 @@ export function RemoteDraftComposer({
     const key = JSON.stringify([next.id, next.project_id, next.workspace, !!next.incognito])
     if (scopeRevision.current.key !== key)
       scopeRevision.current = { key, value: scopeRevision.current.value + 1 }
-    saveRemoteDraftState(identity, projectId, next)
+    saveRemoteDraftState(identity, draftKey, next)
     setDraftValue(next)
   }
   const scopeKey = JSON.stringify([draft.id, draft.project_id, draft.workspace, !!draft.incognito])
@@ -187,7 +192,10 @@ export function RemoteDraftComposer({
           draftDirectory={directory}
           draftProjectId={projectId}
           compact={null}
-          fileTarget={client ? { client, task: draft, cwd: path, draft: true, current } : null}
+          fileTarget={client ? {
+            client, task: draft, cwd: draft.workspace?.kind === 'worktree' ? draft.workspace.path : path,
+            draft: true, current,
+          } : null}
           client={client}
           focusRequest={focus ?? 0}
           onLand={onLand}

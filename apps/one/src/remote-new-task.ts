@@ -33,7 +33,10 @@ export async function startRemoteTask(
     throw new Error('The remote project or task changed.')
   annotations = commandPresentation(text, annotations)
   if (annotations)
-    annotations = await resolveAnnotatedCommand(client, draft, path, text, attachments, annotations)
+    annotations = await resolveAnnotatedCommand(
+      client, draft, draft.workspace?.kind === 'worktree' ? draft.workspace.path : path,
+      text, attachments, annotations,
+    )
   check()
   const prepared = prepareNewTask(draft, text, attachments, annotations)
   claimed({ taskId: draft.id, messageId: prepared.messageId, turnId: prepared.turnId })

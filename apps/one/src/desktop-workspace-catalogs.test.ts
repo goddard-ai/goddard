@@ -591,3 +591,36 @@ test('empty remote projects open unsent drafts without borrowing local IDs or fo
     await remotes.stop()
   }
 })
+
+test('a same-worktree remote draft expires if the source checkout is adopted away', async () => {
+  const checkout = { kind: 'worktree', path: '/checkout', name: 'checkout' } as const
+  let adoptedBy: string | undefined
+  const remotes = createRemoteDaemons(async () => ({
+    client: {} as WakuClient,
+    close() {},
+    subscribe: () => () => {},
+    load: async () => ({
+      type: 'taskState',
+      projects: [{ id: 'project', path: '/repo' }],
+      sessions: [{ id: 'source', project_id: 'project', status: 'idle', detail_loaded: false, workspace: { ...checkout, adoptedBy } }],
+    }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>,
+  }))
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  try {
+    remotes.setHosts([{ id: 'host', name: 'Box', transport: { kind: 'ssh', destination: 'box' } }])
+    await remotes.connect('host')
+    const identity = remotes.identityFor('host')!
+    const source = { sessionId: 'source', path: checkout.path }
+    expect(catalogs.startRemoteDraft('host', identity, 'project', { ...source, path: '/other' })).toBe(false)
+    expect(catalogs.startRemoteDraft('host', identity, 'project', source)).toBe(true)
+    expect(catalogs.selection.state.draftWorktree?.path).toBe(checkout.path)
+    const visit = catalogs.selection.captureDraft()
+    adoptedBy = 'new-owner'
+    await remotes.connect('host')
+    expect(visit()).toBe(false)
+    expect(catalogs.selection.state.draftWorktree).toBeNull()
+  } finally {
+    catalogs.dispose()
+    await remotes.stop()
+  }
+})

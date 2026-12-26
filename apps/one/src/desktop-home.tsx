@@ -2670,6 +2670,20 @@ function DesktopWorkspace() {
   const sameWorktree = !remoteSelected && selectedTask && draftTask?.id !== selectedTask.id &&
     selectedTask.workspace?.kind === 'worktree' && !selectedTask.workspace.adoptedBy
     ? selectedTask.workspace : null
+  const remoteSameWorktree = remoteRow && !remoteRow.status &&
+    remoteRow.task.workspace?.kind === 'worktree' && !remoteRow.task.workspace.adoptedBy
+    ? remoteRow.task.workspace : null
+
+  function startRemoteDraftInSameWorktree() {
+    if (!remoteSameWorktree || !remoteRow || !remoteWorkspace ||
+        workspaceCatalogs.current !== remoteWorkspace.catalogs) return
+    const { target } = remoteRow
+    const selection = remoteWorkspace.catalogs.selection.state
+    if (selection.hostId !== target.hostId || selection.sessionId !== target.sessionId) return
+    if (!startRemoteProjectDraft(target.hostId, target.identity, target.projectId, {
+      sessionId: target.sessionId, path: remoteSameWorktree.path,
+    })) setWorkspaceError('Could not start a task in this remote worktree.')
+  }
 
   const [sameWorktreeDisclosure, setSameWorktreeDisclosure] = useState<{
     client: WakuClient; taskId: string; path: string
@@ -3967,8 +3981,10 @@ function DesktopWorkspace() {
     setFinderProjectPickerOpen(purpose)
   }
 
-  function startRemoteProjectDraft(hostId: string, identity: object, projectId: string) {
-    if (!remoteWorkspace?.catalogs.startRemoteDraft(hostId, identity, projectId)) return false
+  function startRemoteProjectDraft(hostId: string, identity: object, projectId: string, source?: {
+    sessionId: string; path: string
+  }) {
+    if (!remoteWorkspace?.catalogs.startRemoteDraft(hostId, identity, projectId, source)) return false
     navigationVersion.current++
     setBatch(emptySelection)
     setSelectedTerminalId(null)
@@ -6637,6 +6653,8 @@ function DesktopWorkspace() {
           sameWorktree={connectedClient?.connected && sameWorktree ? {
             name: sameWorktree.name, open: () => startDraftInSameWorktree(),
             openIncognito: () => startDraftInSameWorktree(true),
+          } : remoteSameWorktree ? {
+            name: remoteSameWorktree.name, open: startRemoteDraftInSameWorktree,
           } : undefined}
           onOpenProject={connectedClient?.connected ? () => setProjectPickerOpen(true) : undefined}
           onInsertPrompt={insertPalettePrompt}
