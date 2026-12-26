@@ -56,7 +56,7 @@ import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
 import { watchTaskRead } from './task-read.macos'
 import { One } from 'one'
 import { AlertDialog, ContextMenu } from 'one/ui'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
 import { applyTerminalShellEvent, successfulTerminalCompletion } from './terminal-shell-state'
 import { TerminalSidebarRow } from './terminal-sidebar-row'
@@ -2904,30 +2904,41 @@ function DesktopWorkspace() {
     const project =
       focusedProject ?? projects.find((item) => item.id ===
         (selectedTask?.project_id ?? (remoteSelected ? null : lastDesktopProjectId)))
-    if (project && !isProjectlessPath(project.path, taskState?.projectlessRoot))
+    if (project && (!isProjectlessPath(project.path, taskState?.projectlessRoot) ||
+        (linkedPrompt && draftTask?.project_id === project.id &&
+          !preparedDrafts.current.has(draftTask.id) && !remoteSelected)))
       startDraft(project.id, true, undefined, undefined, linkedPrompt)
-    else void startProjectless(true, linkedPrompt)
+    else return startProjectless(true, linkedPrompt)
   }
 
   const [pendingDesktopLinks, setPendingDesktopLinks] = useState<
     NonNullable<ReturnType<typeof desktopDeepLink>>[]
   >([])
   const draftLoadStatus = useSnapshot(drafts$).status
-  useAppEvent('openURL', (target) => {
+  const handleDesktopURL = useCallback((target?: string) => {
     const link = target && desktopDeepLink(target)
     if (link) setPendingDesktopLinks((pending) => [...pending, link])
-  })
+  }, [])
+  useAppEvent('openURL', handleDesktopURL)
   const pendingDesktopLink = pendingDesktopLinks[0]
+  const processingDesktopLink = useRef<typeof pendingDesktopLink | null>(null)
   useEffect(() => {
-    if (!pendingDesktopLink || !taskState || !connectedClient || projectlessPending) return
+    if (!pendingDesktopLink || processingDesktopLink.current === pendingDesktopLink ||
+        !taskState || !connectedClient || projectlessPending) return
     if (pendingDesktopLink.kind === 'new-task' && pendingDesktopLink.prompt &&
         draftLoadStatus !== 'ready' && draftLoadStatus !== 'disabled') return
-    setPendingDesktopLinks((pending) => pending.slice(1))
-    if (pendingDesktopLink.kind === 'new-task') {
-      newTaskFromSelection(pendingDesktopLink.prompt)
-    } else {
-      openDesktopTaskLink(pendingDesktopLink)
-    }
+    processingDesktopLink.current = pendingDesktopLink
+    void (async () => {
+      try {
+        if (pendingDesktopLink.kind === 'new-task')
+          await newTaskFromSelection(pendingDesktopLink.prompt)
+        else await openDesktopTaskLink(pendingDesktopLink)
+      } catch (cause) {
+        setWorkspaceError(cause instanceof Error ? cause.message : 'Could not open the desktop link.')
+      } finally {
+        setPendingDesktopLinks((pending) => pending.slice(1))
+      }
+    })()
   }, [pendingDesktopLink, taskState, connectedClient, draftLoadStatus, projectlessPending])
 
   function openDesktopTaskLink(link: { taskId?: string; messageId?: string }) {
@@ -2958,7 +2969,7 @@ function DesktopWorkspace() {
       return
     }
     setFocusedProjectId(null)
-    selectRemoteTask(target, link.messageId)
+    return openRemoteTask(target, link.messageId)
   }
 
   function openLocalTranscriptTaskLink({ taskId, messageId }: {
