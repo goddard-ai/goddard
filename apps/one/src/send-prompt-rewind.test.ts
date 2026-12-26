@@ -69,6 +69,22 @@ test('a replacement is withheld when task history changes at any send handoff', 
   }
 })
 
+test('a stale composer cannot send into a changed project or checkout', async () => {
+  const changes: Array<(task: AgentSession) => AgentSession> = [
+    (task) => ({ ...task, project_id: 'another-project' }),
+    (task) => ({ ...task, workspace: { kind: 'local' } }),
+    (task) => ({ ...task, workspace: { kind: 'worktree', path: '/other', name: 'other' } }),
+    (task) => ({ ...task, workspace: { kind: 'worktree', path: '/work', name: 'work', branch: 'another' } }),
+    (task) => ({ ...task, incognito: true }),
+  ]
+  for (const change of changes) {
+    const item = fixture(1, change)
+    await expect(sendPrompt(item.client, item.selected, 'queued from the old checkout', async () => {}))
+      .rejects.toThrow('task workspace changed')
+    expect(item.calls).toEqual(['hydrateSession'])
+  }
+})
+
 test('a replacement refuses changed checkout, cursor, settings or generation', async () => {
   const changes: Array<(task: AgentSession) => AgentSession> = [
     (task) => ({ ...task, history_generation: 5 }),

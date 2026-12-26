@@ -104,6 +104,20 @@ async function submitPrompt(
   if (hydrated.type !== 'session' || !hydrated.session) throw new Error('Could not load the task.')
   let task = hydrated.session
   if (rewindReplacement) assertRewindSendMatches(selected, task, true)
+  const expectedWorkspace = selected.workspace ?? { kind: 'local' }
+  const currentWorkspace = task.workspace ?? { kind: 'local' }
+  if (
+    task.id !== selected.id ||
+    task.project_id !== selected.project_id ||
+    !!task.incognito !== !!selected.incognito ||
+    expectedWorkspace.kind !== currentWorkspace.kind ||
+    (expectedWorkspace.kind === 'worktree' && currentWorkspace.kind === 'worktree' &&
+      (expectedWorkspace.path !== currentWorkspace.path ||
+        (expectedWorkspace.branch ?? null) !== (currentWorkspace.branch ?? null))) ||
+    (expectedWorkspace.kind === 'newWorktree' && currentWorkspace.kind === 'newWorktree' &&
+      (expectedWorkspace.baseBranch ?? null) !== (currentWorkspace.baseBranch ?? null))
+  )
+    throw new Error('The task workspace changed. Reload the task before sending.')
   if (!sameSessionRuntimeOptions(selected, task))
     throw new Error('Task settings changed. Reload the task before sending.')
   if (task.archived_at || (task.workspace?.kind === 'worktree' && task.workspace.adoptedBy))
