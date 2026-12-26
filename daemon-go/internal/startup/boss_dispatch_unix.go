@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
@@ -336,6 +337,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		}
 		return raw, nil
 	}
+	var automationWrites sync.Mutex
 	automations := backend.AutomationReads{Path: filepath.Join(owner.Root(), "automations.json")}
 	runtime.Fallback = &backend.BossViewBackend{
 		Enabled:  func(context.Context) bool { return true },
@@ -346,6 +348,17 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			}
 			projects, _ := runtime.Sessions.CatalogSnapshot()
 			return backend.CanonicalBossProjects(projects), nil
+		},
+		PauseAutomation: func(ctx context.Context, id string) (backend.AutomationDocument, error) {
+			automationWrites.Lock()
+			defer automationWrites.Unlock()
+			if err := ctx.Err(); err != nil {
+				return backend.AutomationDocument{}, err
+			}
+			if err := storage.PauseStoredAutomation(automations.Path, id, uint64(time.Now().Unix())); err != nil {
+				return backend.AutomationDocument{}, err
+			}
+			return automations.Read()
 		},
 		ListAutomations: func(ctx context.Context, caller string) (backend.AutomationDocument, error) {
 			if _, err := readCoordinatorState(ctx, caller); err != nil {

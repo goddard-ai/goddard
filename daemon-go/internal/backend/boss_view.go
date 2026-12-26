@@ -17,6 +17,7 @@ type BossViewBackend struct {
 	Activate        func(context.Context) error
 	Snapshot        func(context.Context) (json.RawMessage, error)
 	Context         func(context.Context, string) (string, error)
+	PauseAutomation func(context.Context, string) (AutomationDocument, error)
 	ListAutomations func(context.Context, string) (AutomationDocument, error)
 	ListProjects    func(context.Context, string) ([]CanonicalBossProject, error)
 	Open            func(context.Context, string, *string, string) (any, any, error)
@@ -88,11 +89,29 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		if err != nil {
 			return nil, err
 		}
-		action, err := exactObject(operation["action"], "type")
-		if err != nil || string(action["type"]) != `"list"` {
+		action, err := exactObject(operation["action"], "type", "automationId")
+		if err != nil {
+			return nil, err
+		}
+		var state AutomationDocument
+		switch string(action["type"]) {
+		case `"list"`:
+			if _, supplied := action["automationId"]; supplied {
+				return nil, errors.New("Boss automation list does not take an automation ID")
+			}
+			state, err = b.ListAutomations(ctx, agent)
+		case `"pause"`:
+			if agent != "" || b.PauseAutomation == nil {
+				return nil, errors.New("automation pause requires a human client")
+			}
+			var id string
+			if err := json.Unmarshal(action["automationId"], &id); err != nil {
+				return nil, errors.New("automation pause requires an ID")
+			}
+			state, err = b.PauseAutomation(ctx, id)
+		default:
 			return nil, errors.New("Boss automation operation is unavailable")
 		}
-		state, err := b.ListAutomations(ctx, agent)
 		if err != nil {
 			return nil, err
 		}

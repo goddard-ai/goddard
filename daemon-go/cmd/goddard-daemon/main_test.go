@@ -64,7 +64,7 @@ func testCandidate(t *testing.T, host string) {
 		}
 		automation, err := json.Marshal(map[string]any{"automations": []map[string]any{{
 			"id": "20000000-0000-4000-8000-000000000099", "name": "Fixture review", "prompt": "Review", "provider": "codex",
-			"projectPath": projectDir, "createdAt": 1, "updatedAt": 1,
+			"projectPath": projectDir, "createdAt": 1, "updatedAt": 1, "enabled": true, "nextRunAt": 2,
 		}}, "runs": []any{}})
 		if err != nil {
 			t.Fatal(err)
@@ -539,6 +539,16 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatalf("Failing Assistant summon produced no task: %s, %v", failedReply, err)
 		}
 		waitRetired(bossReply.Result.SessionID, "failed")
+		paused := send("20000000-0000-4000-8000-000000000050", map[string]any{
+			"type": "boss", "operation": map[string]any{
+				"type": "automation", "action": map[string]any{"type": "pause", "automationId": "20000000-0000-4000-8000-000000000099"},
+			},
+		})
+		saved, err := os.ReadFile(filepath.Join(root, "automations.json"))
+		if err != nil || !strings.Contains(string(paused), `"enabled":false`) || !strings.Contains(string(saved), `"nextRunAt": null`) {
+			t.Fatalf("automation pause did not persist the disabled state: %v", err)
+		}
+
 		var failedAnswers int
 		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM messages WHERE id=?", bossReply.Result.SessionID).Scan(&failedAnswers); err != nil || failedAnswers != 0 {
 			t.Fatalf("Assistant failure appeared as a reply: count=%d, err=%v", failedAnswers, err)
