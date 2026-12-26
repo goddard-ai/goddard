@@ -99,6 +99,18 @@ async function connect(daemon: ReturnType<typeof makeDaemon>) {
   return client
 }
 
+async function enableFixtureDrafts(client: WakuClient) {
+  const settings = await client.request({ type: 'getSettings' })
+  if (settings.type !== 'settings') throw new Error('Could not read fixture daemon settings.')
+  if (!settings.settings.composer_drafts_experiment_enabled) {
+    const updated = await client.request({
+      type: 'updateSettings',
+      settings: { ...settings.settings, composer_drafts_experiment_enabled: true },
+    })
+    if (updated.type !== 'ack') throw new Error('Could not enable drafts in the fixture daemon.')
+  }
+}
+
 function git(cwd: string, ...args: string[]) {
   const result = Bun.spawnSync(['git', ...args], { cwd, env: fixtureEnvironment })
   if (result.exitCode !== 0) throw new Error(`Git fixture failed: ${args[0]}`)
@@ -713,6 +725,7 @@ async function checkDirectRemote(address: string, task: AgentSession, project: P
   await mkdir(peerData)
   const peerDaemon = makeDaemon(peerData)
   const peer = await connect(peerDaemon)
+  await enableFixtureDrafts(peer)
   const peerRepository = join(peerData, 'repository')
   const peerWorktree = join(peerData, 'worktree')
   await createRepository(peerRepository)
@@ -969,6 +982,7 @@ async function checkParkedTranscript(client: WakuClient, task: AgentSession) {
 try {
   const daemon = makeDaemon()
   const first = await connect(daemon)
+  await enableFixtureDrafts(first)
   const catalog = await first.request({ type: 'loadTaskState' }, undefined, undefined, { timeoutMs: 5000 })
   if (catalog.type !== 'taskState' || catalog.sessions.length)
     throw new Error('The bundled daemon did not return a fresh workspace.')
