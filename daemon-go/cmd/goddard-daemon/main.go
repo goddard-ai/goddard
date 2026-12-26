@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
+	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
 	"github.com/goddard-ai/goddard/daemon-go/internal/integrations"
 	"github.com/goddard-ai/goddard/daemon-go/internal/localization"
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
@@ -151,6 +152,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	settings := &backend.CandidateSettingsBackend{
 		Read: readSettings, Hub: hub, Fallback: drafts,
 		EvalLogPath: filepath.Join(home, ".goddard", "eval-decisions.jsonl"),
+		CustomCommands: &backend.CustomCommandBackend{
+			Owner: storage.CandidateCustomCommands{Path: settingsPath, Read: readSettings},
+			Hub:   hub,
+			Managed: func(ctx context.Context, task string) (bool, error) {
+				return boss.ReadManagedSettingsRole(ctx, state.DB, task)
+			},
+		},
 		Write: func(current, proposed []byte) (json.RawMessage, error) {
 			return storage.SaveCandidateSettings(settingsPath, current, proposed, validateMCP)
 		},

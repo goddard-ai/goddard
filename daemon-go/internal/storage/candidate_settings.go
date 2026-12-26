@@ -31,14 +31,20 @@ func SaveCandidateSettings(path string, current, proposed []byte, validateMCP Ca
 	if err := json.Unmarshal(after, &requested); err != nil {
 		return nil, err
 	}
-	changes := map[string]json.RawMessage{ComposerDraftsSetting: requested[ComposerDraftsSetting]}
+	changes := map[string]json.RawMessage{
+		ComposerDraftsSetting:    requested[ComposerDraftsSetting],
+		"agent_settings_enabled": requested["agent_settings_enabled"],
+		"custom_commands":        requested["custom_commands"],
+	}
 	if validateMCP != nil {
+		changedMCP := false
 		for _, key := range []string{"mcp_servers", "integrations_enabled"} {
 			if !reflect.DeepEqual(existing[key], requested[key]) {
 				changes[key] = requested[key]
+				changedMCP = true
 			}
 		}
-		if len(changes) > 1 {
+		if changedMCP {
 			if err := validateMCP(before, after); err != nil {
 				return nil, err
 			}

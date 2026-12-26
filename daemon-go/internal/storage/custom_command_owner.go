@@ -58,6 +58,11 @@ func (s *PartialSettingsOwner) ListCustomCommands(actor SettingsActor) ([]Custom
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	snapshot := s.store.Get()
+	return ListSnapshotCustomCommands(snapshot, actor)
+}
+
+// ListSnapshotCustomCommands applies the same authority rules to a settings snapshot.
+func ListSnapshotCustomCommands(snapshot []byte, actor SettingsActor) ([]CustomCommandSetting, error) {
 	if _, err := customCommandAuthority(snapshot, actor); err != nil {
 		return nil, err
 	}
@@ -71,24 +76,35 @@ func (s *PartialSettingsOwner) UpsertCustomCommand(actor SettingsActor, raw json
 	if s == nil || s.store == nil {
 		return nil, errors.New("settings owner is not initialized")
 	}
-	batch, err := json.Marshal([]json.RawMessage{raw})
-	if err != nil {
-		return nil, invalidSettings()
-	}
-	decoded, err := decodeCustomCommandSettings(batch)
-	if err != nil || len(decoded) != 1 {
-		return nil, invalidSettings()
-	}
-	command := decoded[0]
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	snapshot := s.store.Get()
-	task, err := customCommandAuthority(snapshot, actor)
+	proposed, commands, err := UpsertSnapshotCustomCommand(s.store.Get(), actor, raw, newID)
 	if err != nil {
 		return nil, err
 	}
+	if err := s.commitCustomCommands(proposed, notify); err != nil {
+		return nil, err
+	}
+	return commands, nil
+}
+
+// UpsertSnapshotCustomCommand returns an updated document without persisting it.
+func UpsertSnapshotCustomCommand(snapshot []byte, actor SettingsActor, raw json.RawMessage, newID func() (string, error)) ([]byte, []CustomCommandSetting, error) {
+	batch, err := json.Marshal([]json.RawMessage{raw})
+	if err != nil {
+		return nil, nil, invalidSettings()
+	}
+	decoded, err := decodeCustomCommandSettings(batch)
+	if err != nil || len(decoded) != 1 {
+		return nil, nil, invalidSettings()
+	}
+	command := decoded[0]
+	task, err := customCommandAuthority(snapshot, actor)
+	if err != nil {
+		return nil, nil, err
+	}
 	if strings.TrimSpace(command.Script) == "" {
-		return nil, errors.New("custom commands require a script")
+		return nil, nil, errors.New("custom commands require a script")
 	}
 	if task != "" {
 		command.CreatedByTask = &task
@@ -99,16 +115,16 @@ func (s *PartialSettingsOwner) UpsertCustomCommand(actor SettingsActor, raw json
 		}
 		id, err := newID()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		command.ID, err = wireuuid.Normalize(id)
 		if err != nil || command.ID == "00000000-0000-0000-0000-000000000000" {
-			return nil, errors.New("invalid custom command identity")
+			return nil, nil, errors.New("invalid custom command identity")
 		}
 	}
 	doc, commands, err := customCommandsFromSnapshot(snapshot)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	index := -1
 	for i, existing := range commands {
@@ -122,10 +138,7 @@ func (s *PartialSettingsOwner) UpsertCustomCommand(actor SettingsActor, raw json
 	} else {
 		commands = append(commands, command)
 	}
-	if err = s.commitCustomCommands(doc, commands, notify); err != nil {
-		return nil, err
-	}
-	return commands, nil
+	return encodeCustomCommands(doc, commands)
 }
 
 // RemoveCustomCommand removes every entry matching either identity or trimmed
@@ -134,11 +147,25 @@ func (s *PartialSettingsOwner) RemoveCustomCommand(actor SettingsActor, id, name
 	if s == nil || s.store == nil {
 		return nil, errors.New("settings owner is not initialized")
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	proposed, commands, err := RemoveSnapshotCustomCommand(s.store.Get(), actor, id, name)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.commitCustomCommands(proposed, notify); err != nil {
+		return nil, err
+	}
+	return commands, nil
+}
+
+// RemoveSnapshotCustomCommand returns an updated document without persisting it.
+func RemoveSnapshotCustomCommand(snapshot []byte, actor SettingsActor, id, name *string) ([]byte, []CustomCommandSetting, error) {
 	var normalized *string
 	if id != nil {
 		value, err := wireuuid.Normalize(*id)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		normalized = &value
 	}
@@ -149,18 +176,15 @@ func (s *PartialSettingsOwner) RemoveCustomCommand(actor SettingsActor, id, name
 			trimmed = &value
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	snapshot := s.store.Get()
 	if _, err := customCommandAuthority(snapshot, actor); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if normalized == nil && trimmed == nil {
-		return nil, errors.New("custom command removal needs an id or a name")
+		return nil, nil, errors.New("custom command removal needs an id or a name")
 	}
 	doc, commands, err := customCommandsFromSnapshot(snapshot)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	filtered := make([]CustomCommandSetting, 0, len(commands))
 	for _, command := range commands {
@@ -170,15 +194,12 @@ func (s *PartialSettingsOwner) RemoveCustomCommand(actor SettingsActor, id, name
 		filtered = append(filtered, command)
 	}
 	if len(filtered) == len(commands) {
-		return nil, errors.New("no custom command matches")
+		return nil, nil, errors.New("no custom command matches")
 	}
-	if err = s.commitCustomCommands(doc, filtered, notify); err != nil {
-		return nil, err
-	}
-	return filtered, nil
+	return encodeCustomCommands(doc, filtered)
 }
 
-func (s *PartialSettingsOwner) commitCustomCommands(doc map[string]json.RawMessage, commands []CustomCommandSetting, notify func([]byte)) error {
+func encodeCustomCommands(doc map[string]json.RawMessage, commands []CustomCommandSetting) ([]byte, []CustomCommandSetting, error) {
 	if len(commands) == 0 {
 		delete(doc, "custom_commands")
 	} else {
@@ -186,9 +207,13 @@ func (s *PartialSettingsOwner) commitCustomCommands(doc map[string]json.RawMessa
 	}
 	encoded, err := json.Marshal(doc)
 	if err != nil {
-		return invalidSettings()
+		return nil, nil, invalidSettings()
 	}
-	if err = s.store.Replace(encoded); err != nil {
+	return encoded, commands, nil
+}
+
+func (s *PartialSettingsOwner) commitCustomCommands(encoded []byte, notify func([]byte)) error {
+	if err := s.store.Replace(encoded); err != nil {
 		return err
 	}
 	if notify != nil {

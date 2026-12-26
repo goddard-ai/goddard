@@ -9,11 +9,21 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
 
+type customCommandOwner interface {
+	ListCustomCommands(storage.SettingsActor) ([]storage.CustomCommandSetting, error)
+	UpsertCustomCommand(storage.SettingsActor, json.RawMessage, func() (string, error), func([]byte)) ([]storage.CustomCommandSetting, error)
+	RemoveCustomCommand(storage.SettingsActor, *string, *string, func([]byte)) ([]storage.CustomCommandSetting, error)
+}
+
+func isCustomCommand(kind string) bool {
+	return kind == "listCustomCommands" || kind == "upsertCustomCommand" || kind == "removeCustomCommand"
+}
+
 // CustomCommandBackend connects the partial settings owner to the three
 // custom-command RPCs. Managed must resolve authenticated Boss ownership for
 // agent callers; a missing resolver refuses them rather than assuming authority.
 type CustomCommandBackend struct {
-	Owner    *storage.PartialSettingsOwner
+	Owner    customCommandOwner
 	Hub      *transport.Hub
 	Managed  func(context.Context, string) (bool, error)
 	Fallback transport.RequestBackend
@@ -28,7 +38,7 @@ func (b *CustomCommandBackend) Handle(ctx context.Context, request transport.Req
 	if json.Unmarshal(header["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
 	}
-	if kind != "listCustomCommands" && kind != "upsertCustomCommand" && kind != "removeCustomCommand" {
+	if !isCustomCommand(kind) {
 		if b.Fallback == nil {
 			return nil, errors.New("command is not implemented")
 		}

@@ -17,6 +17,7 @@ type CandidateSettingsBackend struct {
 	Read                    func() ([]byte, error)
 	Write                   func(current, proposed []byte) (json.RawMessage, error)
 	Hub                     *transport.Hub
+	CustomCommands          *CustomCommandBackend
 	EvalLogPath             string
 	SetIntegrationProviders func(current []byte, id string, providers json.RawMessage) (json.RawMessage, error)
 	BeginIntegrationAuth    func(string) error
@@ -34,6 +35,11 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	var kind string
 	if err := json.Unmarshal(fields["type"], &kind); err != nil {
 		return nil, err
+	}
+	if isCustomCommand(kind) && b.CustomCommands != nil {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return b.CustomCommands.Handle(ctx, request, agent)
 	}
 	if kind != "getSettings" && kind != "updateSettings" && kind != "loadEvalUsage" && kind != "listIntegrations" && kind != "setIntegrationProviders" && kind != "disconnectIntegration" && kind != "connectIntegration" && kind != "startIntegrationAuth" {
 		return b.Fallback.Handle(ctx, request, agent)

@@ -232,7 +232,19 @@ for line in sys.stdin:
 		"id": "fixture", "transport": "stdio", "command": "/usr/bin/true",
 		"args": []string{"hello world"}, "env": map[string]string{"EXAMPLE": "fixture value"}, "providers": []string{"codex"},
 	}}
+	settingsReply.Settings["agent_settings_enabled"] = true
+	settingsReply.Settings["custom_commands"] = []map[string]string{{
+		"id": "30000000-0000-4000-8000-000000000016", "name": "desktop fixture", "script": "printf desktop",
+	}}
+
 	send(map[string]any{"type": "updateSettings", "settings": settingsReply.Settings})
+	if list := send(map[string]any{"type": "listCustomCommands"}); !strings.Contains(string(list), "desktop fixture") {
+		t.Fatal("custom command list did not reflect the desktop settings update")
+	}
+	send(map[string]any{"type": "upsertCustomCommand", "command": map[string]string{
+		"id": "00000000-0000-0000-0000-000000000000", "name": "saved command", "script": "printf saved",
+	}})
+
 	send(map[string]any{"type": "setIntegrationProviders", "id": "github", "providers": []string{"codex"}})
 
 	send(map[string]any{
@@ -285,6 +297,13 @@ for line in sys.stdin:
 	}
 	stop()
 	ws, _ = connect()
+	if list := send(map[string]any{"type": "listCustomCommands"}); !strings.Contains(string(list), "saved command") {
+		t.Fatal("custom command was not retained across daemon restart")
+	}
+	if list := send(map[string]any{"type": "removeCustomCommand", "name": "saved command"}); strings.Contains(string(list), "saved command") || !strings.Contains(string(list), "desktop fixture") {
+		t.Fatal("custom command removal changed the wrong entries")
+	}
+
 	runtime = "30000000-0000-4000-8000-000000000013"
 	send(start)
 	prompt("30000000-0000-4000-8000-000000000014", "30000000-0000-4000-8000-000000000015", "use HTTP integration after crash")

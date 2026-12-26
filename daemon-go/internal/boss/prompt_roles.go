@@ -42,6 +42,26 @@ func ReadPromptRolesInTransaction(ctx context.Context, conn *sql.Conn, source, t
 	if len(raw) == 0 {
 		return roles[0], roles[1], errors.New("Boss state is unavailable")
 	}
+	return decodePromptRoles(raw, ids)
+}
+
+// ReadManagedSettingsRole checks the same active roles Rust excludes from
+// agent settings commands. An absent roster has no managed tasks.
+func ReadManagedSettingsRole(ctx context.Context, db *sql.DB, task string) (bool, error) {
+	id, err := wireuuid.Normalize(task)
+	if err != nil {
+		return false, err
+	}
+	raw, _, err := ReadSnapshot(ctx, db)
+	if err != nil || len(raw) == 0 {
+		return false, err
+	}
+	role, _, err := decodePromptRoles(raw, [2]string{id, id})
+	return role.Managed(), err
+}
+
+func decodePromptRoles(raw json.RawMessage, ids [2]string) (PromptRole, PromptRole, error) {
+	var roles [2]PromptRole
 	var state map[string]json.RawMessage
 	if json.Unmarshal(raw, &state) != nil || state == nil {
 		return roles[0], roles[1], errors.New("invalid Boss state")
