@@ -27,6 +27,10 @@ func (s *LiveSessions) publishCommittedSession(ctx context.Context, task string,
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	return s.publishCommittedSessionLocked(ctx, id, bossManaged)
+}
+
+func (s *LiveSessions) publishCommittedSessionLocked(ctx context.Context, id string, bossManaged bool) error {
 	s.mu.Lock()
 	_, removed := s.removed[id]
 	existing := s.sessions[id]

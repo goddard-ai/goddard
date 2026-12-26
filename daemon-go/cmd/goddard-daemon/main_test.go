@@ -716,10 +716,14 @@ func testCandidate(t *testing.T, host string) {
 			}
 		}
 
+		freshProject, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
 		send("20000000-0000-4000-8000-000000000057", map[string]any{
 			"type": "upsertAutomation", "input": map[string]any{
 				"id": "20000000-0000-4000-8000-000000000099", "name": "Fresh review", "prompt": "assistant-answer",
-				"provider": "codex", "model": "fixture", "projectPath": projectDir, "enabled": true, "workspace": "local",
+				"provider": "codex", "model": "fixture", "projectPath": freshProject, "enabled": true, "workspace": "local",
 				"schedule": map[string]any{"kind": "daily", "hour": 0, "minute": 0}, "timezone": "UTC",
 			},
 		})
@@ -733,6 +737,11 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatalf("local automation did not create a fresh task: %+v, %v", freshRun.Run, err)
 		}
 		waitOutput(freshRun.Run.SessionID, "assistant done")
+		var savedProject string
+		err = db.QueryRowContext(ctx, `SELECT p.path FROM projects p JOIN sessions s ON s.project_id=p.id WHERE s.id=? AND p.temporary=0`, freshRun.Run.SessionID).Scan(&savedProject)
+		if err != nil || savedProject != freshProject {
+			t.Fatalf("fresh automation did not register its project: %v", err)
+		}
 
 		for _, args := range [][]string{
 			{"init", "-b", "main"},

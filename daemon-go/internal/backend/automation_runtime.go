@@ -133,44 +133,61 @@ func (b *StableRuntimeBackend) prepareAutomationTask(ctx context.Context, run st
 	if err != nil {
 		return err
 	}
+	if err := validRepoCWD(target); err != nil {
+		return err
+	}
+	now := uint64(time.Now().Unix())
 	projects, _ := b.Sessions.CatalogSnapshot()
-	for _, project := range projects {
-		if project.FriendPeerID != nil || !filepath.IsAbs(project.Path) {
+	var project storage.Project
+	for _, candidate := range projects {
+		if candidate.FriendPeerID != nil || !filepath.IsAbs(candidate.Path) {
 			continue
 		}
-		path, err := canonicalExisting(project.Path)
-		if err != nil || path != target {
-			continue
+		path, err := canonicalExisting(candidate.Path)
+		if err == nil && path == target {
+			project = candidate
+			break
 		}
-		var workspace *string
-		var worktreePath string
-		if run.Workspace == "worktree" {
-			if run.BaseBranch == nil || strings.TrimSpace(*run.BaseBranch) == "" {
-				return errors.New("automation worktree requires a base branch")
-			}
-			name := "automation-" + run.ID
-			created, err := createWorkspaceWorktree(ctx, target, &name, run.BaseBranch, false, nil)
-			if err != nil {
-				return err
-			}
-			raw, err := json.Marshal(map[string]string{"kind": "worktree", "path": created.Path, "name": created.Name, "baseBranch": *run.BaseBranch})
-			if err != nil {
-				return err
-			}
-			saved := string(raw)
-			workspace = &saved
-			worktreePath = created.Path
-		}
-		if err := b.Sessions.CreateAutomationTask(ctx, run, project, workspace, uint64(time.Now().Unix())); err != nil {
-			if workspace != nil {
-				return fmt.Errorf("created automation worktree %q requires reconciliation: %w", worktreePath, err)
-			}
+	}
+	register := project.ID == ""
+	if register {
+		id, err := runtimeUUID()
+		if err != nil {
 			return err
 		}
-		b.Hub.BroadcastTaskStateChanged(nil)
-		return nil
+		name := filepath.Base(target)
+		if name == string(filepath.Separator) || name == "." {
+			name = "Project"
+		}
+		project = storage.Project{ID: id, Path: target, Name: name, CreatedAt: now}
 	}
-	return errors.New("automation requires a registered project")
+	var workspace *string
+	var worktreePath string
+	if run.Workspace == "worktree" {
+		if run.BaseBranch == nil || strings.TrimSpace(*run.BaseBranch) == "" {
+			return errors.New("automation worktree requires a base branch")
+		}
+		name := "automation-" + run.ID
+		created, err := createWorkspaceWorktree(ctx, target, &name, run.BaseBranch, false, nil)
+		if err != nil {
+			return err
+		}
+		raw, err := json.Marshal(map[string]string{"kind": "worktree", "path": created.Path, "name": created.Name, "baseBranch": *run.BaseBranch})
+		if err != nil {
+			return err
+		}
+		saved := string(raw)
+		workspace = &saved
+		worktreePath = created.Path
+	}
+	if err := b.Sessions.CreateAutomationTask(ctx, run, project, register, workspace, now); err != nil {
+		if workspace != nil {
+			return fmt.Errorf("created automation worktree %q requires reconciliation: %w", worktreePath, err)
+		}
+		return err
+	}
+	b.Hub.BroadcastTaskStateChanged(nil)
+	return nil
 }
 
 // ReconcileRuns settles only runs with persisted terminal turn evidence.
