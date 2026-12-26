@@ -30,9 +30,9 @@ type ExistingAutomationRun struct {
 	Provider, Model, Prompt string
 }
 
-// AcceptExistingAutomationRun records a manual attempt and binds its
+// AcceptExistingAutomationRun records a manual or scheduled attempt and binds its
 // transcript identities before the provider can observe the prompt.
-func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID string, now time.Time, publish func(json.RawMessage)) (ExistingAutomationRun, error) {
+func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID string, now time.Time, scheduled bool, publish func(json.RawMessage)) (ExistingAutomationRun, error) {
 	var result ExistingAutomationRun
 	id, err := wireuuid.Normalize(automationID)
 	if err != nil {
@@ -43,26 +43,74 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 			ID, Workspace, SessionID, Provider, Model, Prompt string
 			Enabled                                           bool
 			Precheck                                          json.RawMessage
+			Schedule                                          json.RawMessage
+			Timezone                                          string
+			CreatedAt                                         int64
+			NextRunAt                                         *int64
+			MissedRunGraceMinutes                             *uint32
 		}
 		if err := json.Unmarshal(doc["automations"], &definitions); err != nil {
 			return nil, err
 		}
-		for _, definition := range definitions {
+		for index, definition := range definitions {
 			if definition.ID != id {
 				continue
 			}
 			if !definition.Enabled || definition.Workspace != "existing" || saveNonNull(definition.Precheck) {
+				if scheduled {
+					return nil, errAutomationNotDue
+				}
 				return nil, errors.New("manual runs require an enabled existing-task automation without a precheck")
 			}
 			task, err := wireuuid.Normalize(definition.SessionID)
 			if err != nil {
 				return nil, err
 			}
+			occurrence, trigger, missed := now.Unix(), "manual", false
+			if scheduled {
+				if !saveNonNull(definition.Schedule) || (definition.NextRunAt != nil && *definition.NextRunAt > now.Unix()) {
+					return nil, errAutomationNotDue
+				}
+				cron, zone, err := compileAutomationSchedule(definition.Schedule, definition.Timezone)
+				if err != nil {
+					return nil, err
+				}
+				latest, ok := cron.latest(zone, now)
+				if !ok || latest.Unix() < definition.CreatedAt {
+					return nil, errAutomationNotDue
+				}
+				occurrence, trigger = latest.Unix(), "scheduled"
+				for _, raw := range runs {
+					var recorded StoredAutomationRun
+					if err := json.Unmarshal(raw, &recorded); err != nil {
+						return nil, err
+					}
+					if recorded.AutomationID == id && recorded.Trigger == trigger && recorded.ScheduledFor >= occurrence {
+						return nil, errAutomationNotDue
+					}
+				}
+				missed = definition.MissedRunGraceMinutes == nil || now.Unix()-occurrence > int64(*definition.MissedRunGraceMinutes)*60
+				var rows []map[string]json.RawMessage
+				if err := json.Unmarshal(doc["automations"], &rows); err != nil {
+					return nil, err
+				}
+				rows[index]["nextRunAt"] = json.RawMessage("null")
+				if next, err := cron.next(zone, now); err == nil {
+					rows[index]["nextRunAt"], _ = json.Marshal(next.Unix())
+				}
+				doc["automations"], err = json.Marshal(rows)
+				if err != nil {
+					return nil, err
+				}
+			}
 			now := now.Unix()
 			result = ExistingAutomationRun{
-				StoredAutomationRun: StoredAutomationRun{ID: runID, AutomationID: id, Trigger: "manual", Status: "pending",
-					ScheduledFor: now, CreatedAt: now, UpdatedAt: now, SessionID: task, MessageID: messageID, TurnID: turnID},
+				StoredAutomationRun: StoredAutomationRun{ID: runID, AutomationID: id, Trigger: trigger, Status: "pending",
+					ScheduledFor: occurrence, CreatedAt: now, UpdatedAt: now, SessionID: task, MessageID: messageID, TurnID: turnID},
 				Provider: definition.Provider, Model: definition.Model, Prompt: definition.Prompt,
+			}
+			if missed {
+				result.Status, result.FinishedAt, result.Error = "skippedMissed", &now, "scheduled occurrence expired"
 			}
 			entry, err := json.Marshal(result.StoredAutomationRun)
 			if err != nil {
@@ -72,8 +120,13 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 		}
 		return nil, errors.New("unknown automation")
 	})
+	if errors.Is(err, errAutomationNotDue) {
+		return ExistingAutomationRun{}, nil
+	}
 	return result, err
 }
+
+var errAutomationNotDue = errors.New("automation has no unrecorded due occurrence")
 
 func UpdateStoredAutomationRun(path string, run StoredAutomationRun, publish func(json.RawMessage)) error {
 	return updateAutomationRuns(path, publish, func(_ map[string]json.RawMessage, rows []json.RawMessage) ([]json.RawMessage, error) {

@@ -169,26 +169,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Scratch: scratch, Plans: plans,
 	}
 	automations.Dispatch = runtime.DispatchExistingAutomation
-	automationDone := make(chan struct{})
-	go func() {
-		defer close(automationDone)
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-runtimeCtx.Done():
-				return
-			case <-ticker.C:
-				if err := automations.ReconcileRuns(runtimeCtx, state.DB); err != nil && runtimeCtx.Err() == nil {
-					fmt.Fprintf(stderr, "automation runs: %v\n", err)
-				}
-			}
-		}
-	}()
-	defer func() {
-		stopRuntime()
-		<-automationDone
-	}()
 	metadata.Retire = runtime.RetireRuntimeSet
 	metadata.SaveGate = runtime.WithTaskStateSave
 	metadata.SwitchGate = runtime.WithProviderSwitch
@@ -261,6 +241,27 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		defer stop()
 	}
+	automationDone := make(chan struct{})
+	go func() {
+		defer close(automationDone)
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-runtimeCtx.Done():
+				return
+			case now := <-ticker.C:
+				err := errors.Join(automations.ReconcileRuns(runtimeCtx, state.DB), automations.DispatchDue(runtimeCtx, now))
+				if err != nil && runtimeCtx.Err() == nil {
+					fmt.Fprintf(stderr, "automation runs: %v\n", err)
+				}
+			}
+		}
+	}()
+	defer func() {
+		stopRuntime()
+		<-automationDone
+	}()
 	dispatch := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: runtime}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatch, Runtime: transport.NewRuntimeQueues(dispatch)}
 	handler := &transport.Server{

@@ -145,3 +145,47 @@ func (schedule automationCron) next(zone *time.Location, after time.Time) (time.
 	}
 	return time.Time{}, errors.New("no upcoming automation occurrence")
 }
+
+// latest returns the most recent matching instant, including the boundary.
+// Searching days in reverse collapses missed occurrences without iterating
+// every second the daemon was offline.
+func (schedule automationCron) latest(zone *time.Location, before time.Time) (time.Time, bool) {
+	y, m, d := before.In(zone).Date()
+	day := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	for ; day.Year() >= 1970; day = day.AddDate(0, 0, -1) {
+		if !slices.Contains(schedule.year, day.Year()) || !slices.Contains(schedule.month, int(day.Month())) ||
+			!slices.Contains(schedule.day, day.Day()) || !slices.Contains(schedule.weekday, int(day.Weekday())+1) {
+			continue
+		}
+		var latest time.Time
+		for interval, limit := day.Add(-24*time.Hour), day.Add(48*time.Hour); interval.Before(limit); {
+			local := interval.In(zone)
+			_, offset := local.Zone()
+			_, end := local.ZoneBounds()
+			origin := day.Add(-time.Duration(offset) * time.Second)
+			// The first hit in each interval is its latest matching instant.
+		search:
+			for _, hour := range slices.Backward(schedule.hour) {
+				for _, minute := range slices.Backward(schedule.minute) {
+					for _, second := range slices.Backward(schedule.second) {
+						candidate := origin.Add(time.Duration(hour*3600+minute*60+second) * time.Second)
+						if !candidate.After(before) && !candidate.Before(interval) && (end.IsZero() || candidate.Before(end)) {
+							if candidate.After(latest) {
+								latest = candidate
+							}
+							break search
+						}
+					}
+				}
+			}
+			if end.IsZero() {
+				break
+			}
+			interval = end
+		}
+		if !latest.IsZero() {
+			return latest, true
+		}
+	}
+	return time.Time{}, false
+}

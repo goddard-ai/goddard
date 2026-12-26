@@ -61,7 +61,7 @@ func (b AutomationReads) ReconcileRuns(ctx context.Context, db *sql.DB) error {
 		if err := json.Unmarshal(raw, &run); err != nil {
 			return err
 		}
-		if (run.Status != "running" && run.Status != "pending") || run.Trigger != "manual" || run.SessionID == "" || run.MessageID == "" || run.TurnID == "" {
+		if (run.Status != "running" && run.Status != "pending") || (run.Trigger != "manual" && run.Trigger != "scheduled") || run.SessionID == "" || run.MessageID == "" || run.TurnID == "" {
 			continue
 		}
 		var status string
@@ -89,4 +89,65 @@ func (b AutomationReads) ReconcileRuns(ctx context.Context, db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+func (b AutomationReads) runExisting(ctx context.Context, id string, now time.Time, scheduled bool) (storage.StoredAutomationRun, error) {
+	var empty storage.StoredAutomationRun
+	var ids [3]string
+	for i := range ids {
+		id, err := runtimeUUID()
+		if err != nil {
+			return empty, err
+		}
+		ids[i] = id
+	}
+	accepted, err := storage.AcceptExistingAutomationRun(b.Path, id, ids[0], ids[1], ids[2], now, scheduled, b.Publish)
+	if err != nil || accepted.ID == "" || accepted.Status != "pending" {
+		return accepted.StoredAutomationRun, err
+	}
+	run := accepted.StoredAutomationRun
+	err = b.Dispatch(ctx, accepted)
+	stamp := time.Now().Unix()
+	run.UpdatedAt = stamp
+	if err != nil {
+		run.Status, run.Error, run.FinishedAt = "failed", err.Error(), &stamp
+	} else {
+		run.Status, run.StartedAt = "running", &stamp
+	}
+	return run, storage.UpdateStoredAutomationRun(b.Path, run, b.Publish)
+}
+
+// DispatchDue reconciles schedule occurrences against durable run history.
+// It never dispatches a previously recorded occurrence.
+func (b AutomationReads) DispatchDue(ctx context.Context, now time.Time) error {
+	doc, err := b.Read()
+	if err != nil || b.Dispatch == nil {
+		return err
+	}
+	var result error
+	for _, raw := range doc.Definitions {
+		if ctx.Err() != nil {
+			break
+		}
+		var entry struct {
+			ID, Workspace string
+			Enabled       bool
+			NextRunAt     *int64
+			Schedule      json.RawMessage
+		}
+		encoded, err := json.Marshal(raw)
+		if err == nil {
+			err = json.Unmarshal(encoded, &entry)
+		}
+		if err != nil {
+			result = errors.Join(result, err)
+			continue
+		}
+		if entry.Enabled && entry.Workspace == "existing" && len(entry.Schedule) != 0 &&
+			(entry.NextRunAt == nil || *entry.NextRunAt <= now.Unix()) {
+			_, err := b.runExisting(ctx, entry.ID, now, true)
+			result = errors.Join(result, err)
+		}
+	}
+	return result
 }
