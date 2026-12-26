@@ -6,7 +6,7 @@ use super::boss_moods::AVATAR_SOURCE_SIZE;
 use super::sessions::session_archivable;
 use super::*;
 use crate::ui::ActivationExt;
-use crate::ui::style::{Card, DesktopStyle, NavigationRow, TextRole};
+use crate::ui::style::{DesktopStyle, NavigationRow, SidebarRowStyle, TextRole};
 use waku_client::DaemonKey;
 use waku_client::boss::{
     BossEmployee, BossFile, BossIdentity, BossOperation, BossPersona, BossPersonaUpsert,
@@ -5452,18 +5452,12 @@ impl Waku {
             .w_full()
             .pl(px(6.))
             .pr(px(sidebar::BOSS_SIDEBAR_ROW_INSET))
-            .when(selected, |row| {
-                row.pl(px(6.) - hairline())
-                    .pr(px(sidebar::BOSS_SIDEBAR_ROW_INSET) - hairline())
-            })
             .flex()
             .items_center()
             .gap(px(NavigationRow::AVATAR_GAP))
             .rounded(px(6.0))
             .cursor_pointer()
-            .when(selected, |row| row.raised_card(&theme, Card::Selected))
-            .hover(|style| style.bg(theme.overlay))
-            .focus_visible(|style| style.bg(theme.focus_highlight()))
+            .sidebar_selection(&theme, selected, false)
             .on_activation(cx, move |this, _, cx| this.chat_with_boss(key, cx))
             .when_some(session_drag, |row, drag| {
                 row.on_drag(drag, |drag, _, _, cx| {
@@ -5892,9 +5886,7 @@ impl Waku {
             .gap(px(NavigationRow::AVATAR_GAP))
             .rounded(px(9.0))
             .cursor_pointer()
-            .when(selected, |row| row.bg(theme.sidebar_item_background))
-            .hover(|style| style.bg(theme.overlay))
-            .focus_visible(|style| style.bg(theme.focus_highlight()))
+            .sidebar_selection(&theme, selected, false)
             .on_activation(cx, move |this, _, cx| {
                 this.request_session_activation(id, SessionActivationTransition::Visit, cx)
             })
@@ -6230,9 +6222,7 @@ impl Waku {
             .gap(px(7.))
             .rounded(px(6.0))
             .cursor_pointer()
-            .when(selected, |row| row.bg(theme.sidebar_item_background))
-            .hover(|style| style.bg(theme.overlay))
-            .focus_visible(|style| style.bg(theme.focus_highlight()))
+            .sidebar_selection(&theme, selected, false)
             .on_activation(cx, move |this, window, cx| {
                 if reveal_on_activation {
                     this.reveal_sticky_sidebar_task(id, window, cx);
@@ -6538,30 +6528,7 @@ impl Waku {
             .cursor_default()
             .track_focus(&row_focus)
             .tab_index(0)
-            .focus_visible(|style| style.bg(theme.focus_highlight()))
-            // The multi-selection wears an accent wash so it never reads as
-            // the armed row's neutral highlight; hover and press deepen it
-            // instead of dropping back to the single-selection tint.
-            .when(multi_selected, |element| {
-                element.bg(theme.accent.opacity(0.14))
-            })
-            .when(!multi_selected && armed, |element| {
-                element.bg(theme.sidebar_item_background)
-            })
-            .hover(|element| {
-                element.bg(if multi_selected {
-                    theme.accent.opacity(0.2)
-                } else {
-                    theme.sidebar_item_background
-                })
-            })
-            .active(|element| {
-                element.bg(if multi_selected {
-                    theme.accent.opacity(0.26)
-                } else {
-                    theme.sidebar_item_background
-                })
-            })
+            .sidebar_selection(&theme, armed, multi_selected)
             .tooltip(Tooltip::text(
                 deliverable
                     .source_path

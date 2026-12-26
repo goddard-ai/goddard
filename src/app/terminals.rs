@@ -1,7 +1,7 @@
 use super::*;
 use crate::persistence::TerminalPaneLayout;
 use crate::ui::ActivationExt;
-use crate::ui::style::{DesktopStyle, NavigationRow, TextRole};
+use crate::ui::style::{DesktopStyle, NavigationRow, SidebarRowStyle, TextRole};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum TerminalCheckoutTarget {
@@ -4629,11 +4629,7 @@ impl Waku {
             .gap(px(NavigationRow::STANDARD.line_gap))
             .rounded(px(9.0))
             .cursor_default()
-            .when(selected, |element| {
-                element.bg(theme.sidebar_item_background)
-            })
-            .hover(|element| element.bg(theme.sidebar_item_background))
-            .active(|element| element.bg(theme.sidebar_item_background))
+            .sidebar_selection(&theme, selected, false)
             .child(
                 div()
                     .flex()
@@ -4726,7 +4722,6 @@ impl Waku {
                 element
                     .track_focus(&row_focus)
                     .tab_index(0)
-                    .focus_visible(|style| style.bg(theme.focus_highlight()))
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                         let key = event.keystroke.key.as_str();
                         if matches!(key, "enter" | "space") {
