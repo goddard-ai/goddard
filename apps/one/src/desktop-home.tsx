@@ -271,7 +271,7 @@ function DesktopWorkspace() {
   const [remoteFileRequest, setRemoteFileRequest] = useState<RemoteFileRequest | null>(null)
   const [remoteDraftFinder, setRemoteDraftFinder] = useState<RemoteDraftFinder | null>(null)
   const [finderProjectPickerOpen, setFinderProjectPickerOpen] = useState<false | 'files' | 'terminal' | 'task'>(false)
-  const [taskDirectories, setTaskDirectories] = useState<string[]>([])
+  const [taskDirectories, setTaskDirectories] = useState<{ client: WakuClient; paths: string[] } | null>(null)
   const [finderProjectError, setFinderProjectError] = useState<string | null>(null)
   const [finderProjectConnecting, setFinderProjectConnecting] = useState(false)
   const finderProjectRequest = useRef(0)
@@ -1573,7 +1573,8 @@ function DesktopWorkspace() {
       !isProjectlessPath(project.path, state.projectlessRoot),
     ).map((project) => project.path) ?? []
     void discoverTaskDirectories(connectedClient, paths).then((directories) => {
-      if (active && connectedClientRef.current === connectedClient) setTaskDirectories(directories)
+      if (active && connectedClientRef.current === connectedClient)
+        setTaskDirectories({ client: connectedClient, paths: directories })
     }).catch(() => {
       if (active && connectedClientRef.current === connectedClient)
         setFinderProjectError('Could not discover folders for a new task.')
@@ -1587,16 +1588,17 @@ function DesktopWorkspace() {
       project.temporary && project.kind !== 'friends' &&
       !isProjectlessPath(project.path, taskState?.projectlessRoot),
     )
+    const discovered = taskDirectories?.client === connectedClient ? taskDirectories?.paths ?? [] : []
     return [
       { id: 'projectless', name: 'No project', path: '', owner: { kind: 'local' }, recent: 0, taskTarget: 'projectless' },
       ...finderProjects,
       ...temporary.map((project): FinderProject => ({ ...project, owner: { kind: 'local' }, recent: 0 })),
-      ...taskDirectories.filter((path) => !knownPaths.has(path)).map((path): FinderProject => ({
+      ...discovered.filter((path) => !knownPaths.has(path)).map((path): FinderProject => ({
         id: path, name: path.split(/[\\/]/).filter(Boolean).at(-1) ?? path, path,
         owner: { kind: 'local' }, recent: 0, taskTarget: 'directory',
       })),
     ]
-  }, [finderProjectPickerOpen, finderProjects, taskDirectories, taskState?.projects, taskState?.projectlessRoot])
+  }, [finderProjectPickerOpen, finderProjects, connectedClient, taskDirectories, taskState?.projects, taskState?.projectlessRoot])
   const ordinaryProjects = focusedProject
     ? allOrdinaryProjects.filter((project) => project.id === focusedProject.id)
     : allOrdinaryProjects
@@ -3905,7 +3907,7 @@ function DesktopWorkspace() {
 
   function openTaskProjectPicker() {
     if (!connectedClient?.connected) return
-    setTaskDirectories([])
+    setTaskDirectories(null)
     openFinderProjectPicker('task')
   }
 

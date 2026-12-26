@@ -12,6 +12,10 @@ export type FinderProject = Pick<Project, 'id' | 'name' | 'path'> & {
   taskTarget?: 'directory' | 'projectless'
 }
 
+function projectKey(project: FinderProject) {
+  return JSON.stringify([project.owner, project.id])
+}
+
 export function FinderProjectSwitcher({
   projects,
   purpose = 'files',
@@ -32,10 +36,14 @@ export function FinderProjectSwitcher({
   const label = purpose === 'task' ? 'New task in'
     : purpose === 'terminal' ? 'Search projects to open a terminal in' : 'Choose a project to search'
   const [query, setQuery] = useState('')
-  const [selected, setSelected] = useState(0)
+  const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const rows = useRef<Array<HTMLButtonElement | null>>([])
   const results = useMemo(() => rankFinderProjects(projects, query), [projects, query])
-  const index = Math.min(selected, Math.max(0, results.length - 1))
+  const index = Math.max(0, results.findIndex((project) => projectKey(project) === selectedKey))
+  const selected = results[index]
+  useEffect(() => {
+    if (selected && projectKey(selected) !== selectedKey) setSelectedKey(projectKey(selected))
+  }, [selected, selectedKey])
   useEffect(() => {
     if (results.length) rows.current[index]?.scrollIntoView({ block: 'nearest' })
   }, [index, results])
@@ -69,15 +77,16 @@ export function FinderProjectSwitcher({
           if (next !== null) {
             event.preventDefault()
             event.stopPropagation()
-            setSelected(next)
+            setSelectedKey(results[next] ? projectKey(results[next]) : null)
           } else if (
             !connecting &&
             event.key === 'Enter' &&
             !event.nativeEvent.isComposing &&
-            results[index]
+            !(event.target as HTMLElement | null)?.closest('button') &&
+            selected
           ) {
             event.preventDefault()
-            onSelect(results[index]!)
+            onSelect(selected)
           }
         }}
       >
@@ -89,7 +98,7 @@ export function FinderProjectSwitcher({
           value={query}
           onValueChange={(value) => {
             setQuery(value)
-            setSelected(0)
+            setSelectedKey(null)
           }}
         />
         <div role="listbox" aria-label="Projects" className={styles.list}>
@@ -101,13 +110,13 @@ export function FinderProjectSwitcher({
               ref={(element) => {
                 rows.current[position] = element
               }}
-              key={JSON.stringify([project.owner, project.id])}
+              key={projectKey(project)}
               type="button"
               disabled={connecting}
               role="option"
               aria-selected={position === index}
               className={styles.row}
-              onMouseEnter={() => setSelected(position)}
+              onMouseEnter={() => setSelectedKey(projectKey(project))}
               onClick={() => onSelect(project)}
             >
               <span className={styles.name}>{project.name}</span>
