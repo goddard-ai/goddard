@@ -20,7 +20,7 @@ type StableAdmissionOptions struct {
 	ValidateConfiguration                                                         bool
 	PersistentCodex                                                               bool
 	ResumeCursor                                                                  json.RawMessage
-	CodexStdioServers                                                             []CodexStdioServer
+	CodexMCP                                                                      CodexMCPLaunch
 	ProviderCursor, Sandbox, ComputerUse, MCPServers, Subagents, Agent, Ephemeral bool
 	AgentLaunch                                                                   *StableAgentLaunch
 	// BossAuthorize verifies the admitted generation in the launch fence transaction.
@@ -28,6 +28,17 @@ type StableAdmissionOptions struct {
 	BossCoordinator   bool
 	AutomationNewTask bool
 	agentPrepared     *runtimeipc.AgentProvisioning
+}
+
+// CodexMCPLaunch is the authorized per-launch integration configuration.
+type CodexMCPLaunch struct {
+	Stdio      []CodexStdioServer
+	HTTP       map[string]string
+	ProxyToken string
+}
+
+func (m CodexMCPLaunch) Configured() bool {
+	return len(m.Stdio) != 0 || len(m.HTTP) != 0
 }
 
 // CodexStdioServer is the controller-owned configuration sent to the host.
@@ -97,7 +108,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	var launch map[string]any
 	switch opts.Provider {
 	case "devin":
-		if len(opts.CodexStdioServers) != 0 {
+		if opts.CodexMCP.Configured() {
 			return nil, errors.New("Codex stdio servers require the Codex adapter")
 		}
 		if opts.Mode != "ask" {
@@ -113,8 +124,15 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 			return nil, err
 		}
 		launch = map[string]any{"binary": opts.Binary, "cwd": opts.CWD, "approvalPolicy": approval, "sandbox": sandbox}
-		if len(opts.CodexStdioServers) != 0 {
-			launch["stdioServers"] = opts.CodexStdioServers
+		if len(opts.CodexMCP.Stdio) != 0 {
+			launch["stdioServers"] = opts.CodexMCP.Stdio
+		}
+		if len(opts.CodexMCP.HTTP) != 0 {
+			if opts.CodexMCP.ProxyToken == "" {
+				return nil, errors.New("Codex HTTP integrations require a proxy credential")
+			}
+			launch["httpServers"] = opts.CodexMCP.HTTP
+			launch["proxyToken"] = opts.CodexMCP.ProxyToken
 		}
 		if opts.PersistentCodex {
 			launch["persistent"] = true

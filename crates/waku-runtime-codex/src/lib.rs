@@ -53,6 +53,10 @@ pub struct CodexLaunch {
     pub resume_thread_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     stdio_servers: Vec<CodexStdioServer>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    http_servers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proxy_token: Option<String>,
     /// Session-scoped CLI ingress the controller provisioned for this
     /// launch — env pairs and the pinned helper directory applied to the
     /// spawned child after the inherited-credential scrub.
@@ -217,6 +221,27 @@ impl CodexAdapter {
         for server in &launch.stdio_servers {
             server.apply(&mut command)?;
         }
+        for (id, url) in &launch.http_servers {
+            let port = url
+                .strip_prefix("http://127.0.0.1:")
+                .and_then(|suffix| suffix.strip_suffix(&format!("/mcp/{id}")))
+                .and_then(|port| port.parse::<u16>().ok());
+            if id.is_empty()
+                || !id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+                || !port.is_some_and(|port| port != 0)
+            {
+                return Err(SpawnError("invalid Codex HTTP integration endpoint".into()));
+            }
+            command.args([
+                "-c",
+                &format!(
+                    "mcp_servers.goddard_{id}={{url={},bearer_token_env_var=\"GODDARD_MCP_PROXY_TOKEN\"}}",
+                    json!(url),
+                ),
+            ]);
+        }
         for server in ["computer-use", "node_repl", "cua_repl"] {
             command
                 .arg("-c")
@@ -249,6 +274,14 @@ impl CodexAdapter {
             for (name, value) in agent_ingress_env(agent, std::env::var_os("PATH").as_deref()) {
                 command.env(name, value);
             }
+        }
+        if !launch.http_servers.is_empty() {
+            let token = launch
+                .proxy_token
+                .as_deref()
+                .filter(|token| !token.is_empty())
+                .ok_or_else(|| SpawnError("Codex HTTP integration credential is missing".into()))?;
+            command.env("GODDARD_MCP_PROXY_TOKEN", token);
         }
         let mut child = command
             .spawn()

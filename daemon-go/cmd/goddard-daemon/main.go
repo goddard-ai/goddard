@@ -222,6 +222,28 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		_ = probe.Close()
 		persistentCodex := strings.Contains(capabilities.AdapterVersions["codex"], "+persistent.")
 
+		var integrationAddress, integrationToken string
+		if strings.Contains(capabilities.AdapterVersions["codex"], "+http-mcp.1") {
+			secretStore := storage.NewSecretStore(state.Owner.Root())
+			credentials := &integrations.CredentialManager{Store: secretStore}
+			resolve := integrations.SettingsResolver(func() []byte {
+				raw, _ := readSettings()
+				return raw
+			}, integrations.CatalogResolver(credentials))
+			listener, proxy, token, err := integrations.ListenProxy(runtimeCtx, state.Owner.Root(), resolve)
+			if err != nil {
+				return fmt.Errorf("integration proxy startup: %w", err)
+			}
+			defer listener.Close()
+			defer proxy.Close()
+			integrationAddress, integrationToken = listener.Addr().String(), token
+			go func() {
+				if err := proxy.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					fmt.Fprintln(stderr, "integration proxy stopped")
+				}
+			}()
+		}
+
 		manager := storage.NewStableRuntimeManager(state.Live, &runtimeipc.ControllerRegistry{})
 		if _, err := manager.ClaimDaemonRouteEpoch(runtimeCtx, host.Root, host.Controller, hello); err != nil {
 			return fmt.Errorf("runtime route claim: %w", err)
@@ -229,8 +251,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		runtime.Start = &backend.StableStartConfig{
 			Manager: manager, Root: host.Root, Credential: host.Controller, Hello: hello,
 			Context: runtimeCtx, IngressBackend: runtime, PersistentCodex: persistentCodex,
-			LaunchMCP: func(provider string) ([]storage.CodexStdioServer, error) {
-				return providerLaunchMCP(home, state.Owner.Root(), provider, strings.Contains(capabilities.AdapterVersions["codex"], "+stdio-mcp.1"))
+			LaunchMCP: func(provider string) (storage.CodexMCPLaunch, error) {
+				return providerLaunchMCP(home, state.Owner.Root(), provider, strings.Contains(capabilities.AdapterVersions["codex"], "+stdio-mcp.1"), integrationAddress, integrationToken)
 			},
 			OnIngressExit: func(_, _ string, err error) {
 				if err != nil && runtimeCtx.Err() == nil {
@@ -359,12 +381,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 
 // Read the release settings first, following the Rust daemon's legacy
 // fallback. The candidate does not migrate settings or their credentials.
-func providerLaunchMCP(home, dataDir, provider string, codexStdio bool) ([]storage.CodexStdioServer, error) {
+func providerLaunchMCP(home, dataDir, provider string, codexStdio bool, proxyAddress, proxyToken string) (storage.CodexMCPLaunch, error) {
 	raw, err := readDaemonSettings(home, dataDir)
 	if err != nil {
-		return nil, err
+		return storage.CodexMCPLaunch{}, err
 	}
-	return integrations.StableRuntimeMCPServers(raw, provider, codexStdio)
+	return integrations.StableRuntimeMCPServers(raw, provider, codexStdio, proxyAddress, proxyToken)
 }
 
 func readDaemonSettings(home, dataDir string) ([]byte, error) {

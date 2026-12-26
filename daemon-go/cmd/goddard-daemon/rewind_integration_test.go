@@ -7,6 +7,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,9 +50,18 @@ func TestCandidateRewindsAttachedCodexAndResumesReplacement(t *testing.T) {
 	runGit("add", "base.txt")
 	runGit("commit", "-qm", "baseline")
 
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fixture-upstream" {
+			http.Error(w, "missing test authorization", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte("fixture HTTP integration"))
+	}))
+	t.Cleanup(upstream.Close)
+
 	provider := filepath.Join(root, "codex-fixture")
 	const fixture = `#!/usr/bin/env python3
-import json, pathlib, sys
+import json, os, pathlib, re, sys, urllib.request
 directory = pathlib.Path(__file__).parent
 thread = "source-thread"
 turns = 0
@@ -64,6 +75,13 @@ for line in sys.stdin:
     params = v.get("params", {})
     if method in ("thread/start", "thread/resume"):
         assert 'mcp_servers.goddard_fixture={command="/usr/bin/true",args=["hello world"],env={"EXAMPLE"="fixture value"}}' in sys.argv
+        setting = next(arg for arg in sys.argv if arg.startswith("mcp_servers.goddard_remote="))
+        url = re.search(r'url="([^"]+)"', setting).group(1)
+        token = os.environ["GODDARD_MCP_PROXY_TOKEN"]
+        assert token not in setting and "fixture-upstream" not in setting
+        request = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
+        with urllib.request.urlopen(request, timeout=5) as response:
+            assert response.read() == b"fixture HTTP integration"
     if method == "thread/start":
         assert params["ephemeral"] is False
     if method == "thread/resume":
@@ -101,6 +119,9 @@ for line in sys.stdin:
 		"provider_binary_overrides": map[string]string{"codex": provider},
 		"integrations_enabled":      true,
 		"mcp_servers": []map[string]any{{
+			"id": "remote", "transport": "http", "url": upstream.URL,
+			"headers": map[string]string{"Authorization": "Bearer fixture-upstream"}, "providers": []string{"codex"},
+		}, {
 			"id": "fixture", "transport": "stdio", "command": "/usr/bin/true",
 			"args": []string{"hello world"}, "env": map[string]string{"EXAMPLE": "fixture value"}, "providers": []string{"codex"},
 		}},

@@ -74,3 +74,8 @@ func decodeIntegrationSettings(raw json.RawMessage) ([]IntegrationSetting, error
 	}
 	return result, nil
 }
+
+// SaveIntegrationProxyEndpoint commits the private loopback endpoint rendezvous.
+func SaveIntegrationProxyEndpoint(path string, raw []byte) error {
+	return writeSettingsAtomic(path, raw)
+}
