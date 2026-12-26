@@ -17,7 +17,7 @@ type BossViewBackend struct {
 	Activate        func(context.Context) error
 	Snapshot        func(context.Context) (json.RawMessage, error)
 	Context         func(context.Context, string) (string, error)
-	WriteAutomation func(context.Context, string, string, json.RawMessage) (AutomationDocument, error)
+	WriteAutomation func(context.Context, string, string, string, json.RawMessage) (AutomationDocument, error)
 	ListAutomations func(context.Context, string) (AutomationDocument, error)
 	ListProjects    func(context.Context, string) ([]CanonicalBossProject, error)
 	Open            func(context.Context, string, *string, string) (any, any, error)
@@ -107,8 +107,11 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 			}
 			state, err = b.ListAutomations(ctx, agent)
 		case "create", "update", "pause", "resume", "delete":
-			if agent != "" || b.WriteAutomation == nil {
-				return nil, errors.New("editing automations requires a human client")
+			if b.WriteAutomation == nil {
+				return nil, errors.New("automation changes are unavailable")
+			}
+			if agent != "" && (!request.StableIngress || request.SessionID != agent) {
+				return nil, errors.New("Boss agent automation changes require scoped runtime ingress")
 			}
 			var id string
 			if kind == "create" || kind == "update" {
@@ -118,12 +121,17 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 			} else if hasInput || json.Unmarshal(action["automationId"], &id) != nil {
 				return nil, errors.New("automation pause, resume, and delete require an ID")
 			}
-			state, err = b.WriteAutomation(ctx, kind, id, action["input"])
+			state, err = b.WriteAutomation(ctx, agent, kind, id, action["input"])
 		default:
 			return nil, errors.New("Boss automation operation is unavailable")
 		}
 		if err != nil {
 			return nil, err
+		}
+		if agent != "" {
+			for _, definition := range state.Definitions {
+				delete(definition, "webhookSecret")
+			}
 		}
 		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{
 			"type": "boss", "result": map[string]any{"type": "automations", "state": state},

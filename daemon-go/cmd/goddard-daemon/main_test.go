@@ -443,6 +443,16 @@ func testCandidate(t *testing.T, host string) {
 			if err != nil || !strings.Contains(string(automationOutput), "Fixture review") {
 				t.Fatalf("scoped Boss CLI did not read the stored automation: %v: %s", err, automationOutput)
 			}
+			pause := exec.CommandContext(ctx, helper, "boss", "automation", "pause", "20000000-0000-4000-8000-000000000099", "--output", "json")
+			pause.Dir, pause.Env = command.Dir, command.Env
+			pauseOutput, err := pause.CombinedOutput()
+			if err != nil {
+				t.Fatalf("scoped Boss CLI could not pause the automation: %v: %s", err, pauseOutput)
+			}
+			savedAutomation, err := os.ReadFile(filepath.Join(root, "automations.json"))
+			if err != nil || !strings.Contains(string(savedAutomation), `"enabled": false`) {
+				t.Fatalf("scoped Boss CLI did not persist its pause: %v", err)
+			}
 			digest := exec.CommandContext(ctx, helper, "boss", "context", "--output", "json")
 			digest.Dir, digest.Env = command.Dir, command.Env
 			contextOutput, err := digest.CombinedOutput()

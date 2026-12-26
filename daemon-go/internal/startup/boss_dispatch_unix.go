@@ -305,36 +305,48 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			return BossStartNow(ctx, db, runtime, gate, wake, caller, task)
 		},
 	}
-	readCoordinatorState := func(ctx context.Context, caller string) (json.RawMessage, error) {
+	withCoordinatorState := func(ctx context.Context, caller string, use func(json.RawMessage) error) error {
 		if caller == "" {
-			return readState(ctx)
+			raw, err := readState(ctx)
+			if err != nil {
+				return err
+			}
+			return use(raw)
 		}
 		lease, err := gate.TryObserve()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		defer lease.Close()
 		conn, err := db.Conn(ctx)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		defer conn.Close()
 		if _, err = conn.ExecContext(ctx, "BEGIN"); err != nil {
-			return nil, err
+			return err
 		}
 		defer conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
 		if err = lease.EnsureCoordinatorInTransaction(ctx, conn, caller); err != nil {
-			return nil, err
+			return err
 		}
 		raw, _, err := boss.ReadSnapshotInTransaction(ctx, conn)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		var roster struct{ SessionID string }
 		if err = json.Unmarshal(raw, &roster); err != nil || roster.SessionID != caller {
-			return nil, errors.New("only the active Boss chat can read daemon-wide Boss context")
+			return errors.New("only the active Boss chat can read daemon-wide Boss context")
 		}
-		return raw, nil
+		return use(raw)
+	}
+	readCoordinatorState := func(ctx context.Context, caller string) (json.RawMessage, error) {
+		var state json.RawMessage
+		err := withCoordinatorState(ctx, caller, func(raw json.RawMessage) error {
+			state = raw
+			return nil
+		})
+		return state, err
 	}
 	automations := backend.AutomationReads{Path: filepath.Join(owner.Root(), "automations.json")}
 	runtime.Fallback = &backend.BossViewBackend{
@@ -347,32 +359,35 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			projects, _ := runtime.Sessions.CatalogSnapshot()
 			return backend.CanonicalBossProjects(projects), nil
 		},
-		WriteAutomation: func(ctx context.Context, action, id string, input json.RawMessage) (backend.AutomationDocument, error) {
+		WriteAutomation: func(ctx context.Context, caller, action, id string, input json.RawMessage) (backend.AutomationDocument, error) {
 			if err := ctx.Err(); err != nil {
 				return backend.AutomationDocument{}, err
 			}
-			var err error
-			publish := runtime.Hub.BroadcastAutomationsChanged
-			switch action {
-			case "pause", "resume":
-				err = storage.SetStoredAutomationEnabled(automations.Path, id, action == "resume", time.Now(), publish)
-			case "delete":
-				err = storage.RemoveStoredAutomation(automations.Path, id, publish)
-			case "create", "update":
-				var definition map[string]json.RawMessage
-				if err := json.Unmarshal(input, &definition); err != nil || definition == nil {
-					return backend.AutomationDocument{}, errors.New("invalid automation definition")
+			err := withCoordinatorState(ctx, caller, func(json.RawMessage) error {
+				var err error
+				publish := runtime.Hub.BroadcastAutomationsChanged
+				switch action {
+				case "pause", "resume":
+					err = storage.SetStoredAutomationEnabled(automations.Path, id, action == "resume", time.Now(), publish)
+				case "delete":
+					err = storage.RemoveStoredAutomation(automations.Path, id, publish)
+				case "create", "update":
+					var definition map[string]json.RawMessage
+					if err := json.Unmarshal(input, &definition); err != nil || definition == nil {
+						return errors.New("invalid automation definition")
+					}
+					if action == "create" {
+						delete(definition, "id")
+						input, err = json.Marshal(definition)
+					} else if len(definition["id"]) == 0 || string(definition["id"]) == "null" || string(definition["id"]) == `""` {
+						return errors.New("automation update requires an ID")
+					}
+					if err == nil {
+						_, err = storage.UpsertStoredAutomation(automations.Path, input, time.Now(), resourcebroker.NewReservationID, publish)
+					}
 				}
-				if action == "create" {
-					delete(definition, "id")
-					input, err = json.Marshal(definition)
-				} else if len(definition["id"]) == 0 || string(definition["id"]) == "null" || string(definition["id"]) == `""` {
-					return backend.AutomationDocument{}, errors.New("automation update requires an ID")
-				}
-				if err == nil {
-					_, err = storage.UpsertStoredAutomation(automations.Path, input, time.Now(), resourcebroker.NewReservationID, publish)
-				}
-			}
+				return err
+			})
 			if err != nil {
 				return backend.AutomationDocument{}, err
 			}
@@ -382,13 +397,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			if _, err := readCoordinatorState(ctx, caller); err != nil {
 				return backend.AutomationDocument{}, err
 			}
-			doc, err := automations.Read()
-			if caller != "" {
-				for _, definition := range doc.Definitions {
-					delete(definition, "webhookSecret")
-				}
-			}
-			return doc, err
+			return automations.Read()
 		},
 		Context: func(ctx context.Context, caller string) (string, error) {
 			raw, err := readCoordinatorState(ctx, caller)
