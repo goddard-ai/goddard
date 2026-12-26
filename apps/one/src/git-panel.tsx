@@ -219,6 +219,17 @@ function ReadyGitPanel({
     reviewed: NonNullable<GitSnapshot>
     push: boolean
   } | null>(null)
+  const confirmAllCancel = useRef<HTMLButtonElement | null>(null)
+  const confirmAllReturnFocus = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (confirmAll) {
+      confirmAllCancel.current?.focus()
+    } else {
+      confirmAllReturnFocus.current?.focus()
+      confirmAllReturnFocus.current = null
+    }
+  }, [confirmAll])
+
   const [discardTarget, setDiscardTarget] = useState<GitDiscardTarget | null>(null)
   const [files, setFiles] = useState<{ root: string; target: GitFileTarget } | null>(null)
   const revealRequest = useRef(0)
@@ -538,7 +549,7 @@ function ReadyGitPanel({
   }
 
   function commitWithMessage(includeUnstaged: boolean, pushAfter: boolean) {
-    setConfirmAll(null)
+    if (includeUnstaged) setConfirmAll(null)
     if (
       includeUnstaged &&
       (!confirmAll || !matchesCommitScope(confirmAll.reviewed, snapshot, true))
@@ -556,9 +567,10 @@ function ReadyGitPanel({
       void generateMessage()
       return
     }
-    if (includeWorking && snapshot.unstaged.length)
+    if (includeWorking && snapshot.unstaged.length) {
+      confirmAllReturnFocus.current = document.activeElement as HTMLElement | null
       setConfirmAll({ reviewed: snapshot, push: pushAfter })
-    else if (snapshot.staged.length) commitWithMessage(false, pushAfter)
+    } else if (snapshot.staged.length) commitWithMessage(false, pushAfter)
   }
 
   useEffect(() => {
@@ -815,6 +827,13 @@ function ReadyGitPanel({
       aria-label="Git" tabIndex={-1}
       className={styles.panel}
       onKeyDown={(event) => {
+        if (confirmAll && event.key === 'Escape' && !event.defaultPrevented &&
+            !event.nativeEvent.isComposing && event.currentTarget.contains(event.target as Node)) {
+          event.preventDefault()
+          event.stopPropagation()
+          setConfirmAll(null)
+          return
+        }
         if (
           overview &&
           event.key === 'Escape' &&
@@ -1300,9 +1319,6 @@ function ReadyGitPanel({
               <div
                 role="dialog"
                 aria-label={confirmAll.push ? 'Commit all changes and push' : 'Commit all changes'}
-                onKeyDown={(event) => {
-                  if (event.key === 'Escape') setConfirmAll(null)
-                }}
               >
                 <p>
                   {confirmAll.push
@@ -1311,12 +1327,12 @@ function ReadyGitPanel({
                 </p>
                 <button
                   type="button"
-                  disabled={pending || loading}
+                  disabled={pending || landingBusy || loading || uncertain || !!syncState}
                   onClick={() => commitWithMessage(true, confirmAll.push)}
                 >
                   {confirmAll.push ? 'Commit all changes and push' : 'Commit all changes'}
                 </button>
-                <button type="button" onClick={() => setConfirmAll(null)}>
+                <button ref={confirmAllCancel} type="button" onClick={() => setConfirmAll(null)}>
                   Cancel
                 </button>
               </div>
