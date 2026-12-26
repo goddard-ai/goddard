@@ -969,4 +969,31 @@ fn submission_check_returns_only_the_header_or_a_bounded_replacement_page() {
             assert_eq!(page.turns[0].id, last_turn_id);
         }
     }
+
+    // The indexed tail has settled but the saved status still says working.
+    {
+        let mut state = backend.task_state.lock();
+        let session = state.session_mut(session_id).unwrap();
+        session.finish_active_turn(TurnStatus::Completed);
+        session.status = SessionStatus::Working;
+        state.mark_session_dirty(session_id);
+        backend.task_store.save(&mut state).unwrap();
+    }
+    assert!(check(project_id, Uuid::nil(), Some(last_turn_id)).is_err());
+    {
+        let mut state = backend.task_state.lock();
+        let live = state.sessions.iter_mut().find(|s| s.id == session_id).unwrap();
+        live.status = SessionStatus::Idle;
+    }
+    assert!(matches!(
+        check(project_id, Uuid::nil(), Some(last_turn_id)).unwrap(),
+        ResponsePayload::SubmissionState { header, refresh: None, .. }
+            if header.status == SessionStatus::Idle
+    ));
+    {
+        let mut state = backend.task_state.lock();
+        let live = state.sessions.iter_mut().find(|s| s.id == session_id).unwrap();
+        live.begin_turn("another client");
+    }
+    assert!(check(project_id, Uuid::nil(), Some(last_turn_id)).is_err());
 }

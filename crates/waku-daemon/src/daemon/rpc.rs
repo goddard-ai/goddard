@@ -910,6 +910,31 @@ impl Backend for WakuBackend {
                     && latest.is_some_and(|turn| {
                         Some(turn.id) == last_turn_id && turn.turn_count == last_turn_count
                     });
+                // The saved status can lag a completed turn. Trust the resident
+                // task only for the same owner, history and settled tail.
+                if same_tail
+                    && header.is_busy()
+                    && actual == (!runtime_id.is_nil()).then_some(runtime_id)
+                    && latest.is_some_and(|turn| turn.status != TurnStatus::Running)
+                {
+                    let state = self.task_state.lock();
+                    if let Some(live) = state.sessions.iter().find(|s| s.id == session_id)
+                        && live.history_generation == history_generation
+                        && live.project_id == project_id
+                        && live.provider == provider
+                        && live.archived_at.is_none()
+                        && !live.quarantined
+                        && !live.boss_managed
+                        && live.status == SessionStatus::Idle
+                        && live.turns.last().is_some_and(|turn| {
+                            Some(turn.id) == last_turn_id
+                                && turn.turn_count == last_turn_count
+                                && turn.status != TurnStatus::Running
+                        })
+                    {
+                        header.status = SessionStatus::Idle;
+                    }
+                }
                 if let Some(turn) = latest.filter(|turn| turn.status == TurnStatus::Running) {
                     if actual.is_none()
                         && turn.provider_turn_started

@@ -1,0 +1,1 @@
+- Fixed follow-up messages being rejected when an idle task still appeared busy in its saved transcript.
