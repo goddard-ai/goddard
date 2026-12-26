@@ -11,6 +11,7 @@ import { RemoteAuthCancelled } from '../src/remote-daemons'
 import { askpassRelay, createAskpassReader } from '../src/ssh-askpass'
 import { createBatchSshPlatform, type SshSystem } from '../src/ssh-batch-platform'
 import { createSshRemoteFactory } from '../src/ssh-transport'
+import { checkReclaimSpace } from './smoke-reclaim-space'
 
 async function allocatePort(signal: AbortSignal): Promise<number> {
   signal.throwIfAborted()
@@ -295,6 +296,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
       if (movedPath && (result.session.workspace?.kind !== 'worktree' ||
           result.session.workspace.path !== movedPath))
         throw new Error('The moved SSH worktree did not survive reconnect.')
+      if (movedPath) await checkReclaimSpace(reconnected.client, project.id, movedPath, remote)
       if (await readFile(pidFile, 'utf8') !== pid)
         throw new Error('The packaged bootstrap did not reuse the live daemon.')
     } finally {
