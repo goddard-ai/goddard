@@ -82,7 +82,19 @@ try {
   if (bundleId.exitCode !== 0 || !identity || ['org.goddardai.app', 'org.goddardai.app.debug'].includes(identity))
     throw new Error('The preview must have a separate bundle identity from the Rust desktop.')
   await run('/usr/bin/codesign', '--verify', '--deep', '--strict', app)
-  for (const executable of ['MacOS/goddard-daemon', 'MacOS/waku-runtime-host', 'Resources/goddard-agent'])
+  const architecture = process.arch === 'x64' ? 'x86_64' : process.arch
+  const signedExecutables = [
+    'MacOS/One', 'MacOS/goddard-daemon', 'MacOS/waku-runtime-host', 'Resources/goddard-agent',
+  ]
+  const executables = [...signedExecutables]
+  if (existsSync(join(app, 'Contents/Resources/shuru'))) executables.push('Resources/shuru')
+  for (const executable of executables) {
+    const path = join(app, 'Contents', executable)
+    const result = Bun.spawnSync(['/usr/bin/lipo', '-verify_arch', architecture, path])
+    if (result.exitCode !== 0)
+      throw new Error(`The preview executable ${executable} is missing a ${architecture} slice.`)
+  }
+  for (const executable of signedExecutables)
     await run('/usr/bin/codesign', '--verify', '--strict', join(app, 'Contents', executable))
   const agent = Bun.spawnSync([join(app, 'Contents/Resources/goddard-agent'), '--help'], {
     env: { HOME: fixture, PATH: '/usr/bin:/bin' },
