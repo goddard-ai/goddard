@@ -96,6 +96,8 @@ func runWorkspaceGit(ctx context.Context, root string, records, outputLimit int,
 	return result.stdout, err == nil && result.exitCode == 0
 }
 
+var errWorkspaceGitOutputLimit = errors.New("Git output exceeds the response size limit")
+
 func captureWorkspaceGit(ctx context.Context, root string, records, outputLimit int, args ...string) (workspaceGitResult, error) {
 	var result workspaceGitResult
 	if records == 0 {
@@ -142,7 +144,7 @@ func captureWorkspaceGit(ctx context.Context, root string, records, outputLimit 
 				}
 			}
 			if len(result.stdout)+len(part) > outputLimit {
-				readErr = errors.New("Git output exceeds the response size limit")
+				readErr = errWorkspaceGitOutputLimit
 				break
 			}
 			result.stdout = append(result.stdout, part...)

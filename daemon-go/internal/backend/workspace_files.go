@@ -47,6 +47,11 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 		return nil, errors.New("invalid workspace operation")
 	}
 	switch action {
+	case "fileDiff", "commitDiff":
+		if agent != "" {
+			return nil, errors.New("an agent credential may only run agent commands")
+		}
+		return workspaceDiffOperation(ctx, action, fields["operation"])
 	case "listCommits", "listBaseCommits", "listUpstreamCommits", "searchCommits", "commitEntry":
 		if agent != "" {
 			return nil, errors.New("an agent credential may only run agent commands")
