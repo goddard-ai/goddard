@@ -28,7 +28,7 @@ type workspaceCheckpoint struct {
 	CreatedAt int64 `json:"created_at"`
 }
 
-func (b *WorkspaceFileBackend) captureTurnEndOperation(ctx context.Context, cwd, session string, count uint64, fields map[string]json.RawMessage) (json.RawMessage, error) {
+func (b *WorkspaceFileBackend) captureTurnEndOperation(ctx context.Context, cwd, session string, count uint64, encodedSize int, fields map[string]json.RawMessage) (json.RawMessage, error) {
 	var untouched bool
 	if raw := fields["untouched"]; raw != nil && (string(raw) == "null" || json.Unmarshal(raw, &untouched) != nil) {
 		return nil, errors.New("invalid untouched checkpoint flag")
@@ -64,6 +64,21 @@ func (b *WorkspaceFileBackend) captureTurnEndOperation(ctx context.Context, cwd,
 		return nil, storage.ErrObsoleteCheckpoint
 	}
 	if existing == nil {
+		cwd, release, err := b.checkpointCaptures.acquire(ctx, cwd, true, encodedSize)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		current, saved, err := b.Sessions.WorkspaceCheckpointTarget(ctx, session, count)
+		if err != nil {
+			return nil, err
+		}
+		if identity != current {
+			return nil, storage.ErrObsoleteCheckpoint
+		}
+		if saved != nil {
+			return workspaceResult(map[string]any{"type": "checkpoint", "checkpoint": saved})
+		}
 		checkpoint, commands, err := workspaceCaptureTurnEnd(ctx, cwd, session, count, untouched)
 		if err != nil {
 			return nil, err

@@ -23,9 +23,10 @@ const maxWorkspaceBinaryBytes int64 = 32 * 1024 * 1024
 // Like the Rust daemon, the root is client-selected and symlinks are followed;
 // these operations are not a sandbox and must remain unavailable to agents.
 type WorkspaceFileBackend struct {
-	Fallback transport.RequestBackend
-	DB       *sql.DB
-	Sessions *storage.LiveSessions
+	Fallback           transport.RequestBackend
+	DB                 *sql.DB
+	Sessions           *storage.LiveSessions
+	checkpointCaptures workspaceCheckpointAdmission
 }
 
 func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {

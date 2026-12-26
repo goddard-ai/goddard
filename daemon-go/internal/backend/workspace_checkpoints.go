@@ -67,7 +67,7 @@ func (b *WorkspaceFileBackend) workspaceCheckpointOperation(ctx context.Context,
 		return nil, errors.New("invalid checkpoint turn count")
 	}
 	if action == "captureTurn" {
-		return b.captureTurnEndOperation(ctx, cwd, session, *count, fields)
+		return b.captureTurnEndOperation(ctx, cwd, session, *count, len(raw), fields)
 	}
 	if raw := fields["history_generation"]; raw != nil && json.Unmarshal(raw, &generation) != nil {
 		return nil, errors.New("invalid checkpoint history generation")
@@ -76,6 +76,11 @@ func (b *WorkspaceFileBackend) workspaceCheckpointOperation(ctx context.Context,
 	if generation != nil {
 		expected = *generation
 	}
+	cwd, release, err := b.checkpointCaptures.acquire(ctx, cwd, false, len(raw))
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if err := b.captureWorkspaceTurnStart(ctx, cwd, session, *count, expected); err != nil {
 		return nil, err
 	}
