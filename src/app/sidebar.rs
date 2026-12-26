@@ -774,6 +774,10 @@ const SIDEBAR_DELIVERABLE_RECENT_SECS: u64 = 24 * 60 * 60;
 /// tighter cap than a project group's since the section is a jump rail, not
 /// a list to browse. Pinned rows lead and count toward the cap.
 const SIDEBAR_DELIVERABLE_DEFAULT_VISIBLE: usize = 5;
+const SIDEBAR_HISTORY_GUTTER: f32 = 8.0;
+// Task highlights extend past the other history rows by this amount per side.
+const SIDEBAR_TASK_HIGHLIGHT_OUTSET: f32 = 2.0;
+const SIDEBAR_TASK_RIGHT_PADDING: f32 = 8.0 + SIDEBAR_TASK_HIGHLIGHT_OUTSET;
 const SIDEBAR_GROUP_HEADER_INSET: f32 = 8.0;
 const SIDEBAR_FLAT_TASK_INSET: f32 = 8.0;
 pub(super) const BOSS_SIDEBAR_ROW_INSET: f32 = 8.0;
@@ -4150,8 +4154,8 @@ impl Waku {
         canvas(
             move |bounds, window, cx| {
                 let viewport = Bounds::from_corners(
-                    bounds.origin + point(px(10.0), Pixels::ZERO),
-                    bounds.bottom_right() - point(px(10.0), Pixels::ZERO),
+                    bounds.origin + point(px(SIDEBAR_HISTORY_GUTTER), Pixels::ZERO),
+                    bounds.bottom_right() - point(px(SIDEBAR_HISTORY_GUTTER), Pixels::ZERO),
                 );
                 let mut list = list(list_state.clone(), {
                     let rows = rows.clone();
@@ -5976,6 +5980,15 @@ impl Waku {
                 }))
                 .into_any_element(),
         };
+        let element = if matches!(row, SidebarRow::Session(_)) {
+            element
+        } else {
+            div()
+                .w_full()
+                .px(px(SIDEBAR_TASK_HIGHLIGHT_OUTSET))
+                .child(element)
+                .into_any_element()
+        };
         // While a mouse activation is live, any row outside the armed group ends it
         // on entry — the arm survives only inside the group's own header and
         // member rows. A keyboard engagement ignores the pointer entirely.
@@ -7697,8 +7710,8 @@ impl Waku {
             }))
             .w_full()
             .min_w_0()
-            .pl(px(left_padding))
-            .pr(px(8.0))
+            .pl(px(left_padding + SIDEBAR_TASK_HIGHLIGHT_OUTSET))
+            .pr(px(SIDEBAR_TASK_RIGHT_PADDING))
             .h(px(NavigationRow::STANDARD.height(self.state.ui_font_size)))
             .py(px(NavigationRow::STANDARD.inset))
             .rounded(px(9.0))
@@ -8116,7 +8129,7 @@ impl Waku {
                         .child(
                             div()
                                 .h_full()
-                                .pr(px(8.0))
+                                .pr(px(SIDEBAR_TASK_RIGHT_PADDING))
                                 .rounded_tr(px(9.0))
                                 .rounded_br(px(9.0))
                                 .bg(fade)
@@ -8147,7 +8160,7 @@ impl Waku {
                     div()
                         .debug_selector(|| format!("sidebar-related-task-line-{session_id}"))
                         .absolute()
-                        .left(px(left_padding / 2.0 - 1.0))
+                        .left(px(left_padding / 2.0 - 1.0 + SIDEBAR_TASK_HIGHLIGHT_OUTSET))
                         .top(px(if connects_above { 0.0 } else { 5.0 }))
                         .bottom(px(if connects_below { 0.0 } else { 5.0 }))
                         .w(px(1.5))
