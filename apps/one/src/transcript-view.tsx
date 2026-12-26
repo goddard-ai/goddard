@@ -872,7 +872,8 @@ export function TranscriptView({
           {onReviewTurn && client && reviewCwd && rewindTurn && rewindTurn.turn_count > 0 &&
             checkpoint?.status === 'ready' && checkpoint.files.length > 0 &&
             lastAssistantInTurn.get(rewindTurn.id) === row.message.id && (
-              <TranscriptTurnChanges checkpoint={checkpoint} open={(path) => {
+              <TranscriptTurnChanges checkpoint={checkpoint} client={client} cwd={reviewCwd}
+                taskId={task.id} turnId={rewindTurn.id} turnCount={rewindTurn.turn_count} open={(path) => {
                 onReviewTurn({
                   id: crypto.randomUUID(), client, cwd: reviewCwd, path,
                   source: { lastTurn: { session_id: task.id, turn_id: rewindTurn.id, turn_count: rewindTurn.turn_count } },

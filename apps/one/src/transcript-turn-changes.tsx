@@ -1,19 +1,47 @@
-import type { Checkpoint } from '@waku/client'
+import type { Checkpoint, WakuClient } from '@waku/client'
 import { createButton } from 'onyxia/pandacss'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { FileTypeIcon } from './file-type-icon-view'
+import { GitFileHover } from './git-file-hover'
+import { readWorkspaceReview, splitReviewPatch } from './workspace-review-data'
 import styles from './transcript-turn-changes.style'
 
 const Review = createButton(() => styles.review)
 const Row = createButton(() => styles.row)
 
-export function TranscriptTurnChanges({ checkpoint, open }: {
+export function TranscriptTurnChanges({ checkpoint, client, cwd, taskId, turnId, turnCount, open }: {
   checkpoint: Checkpoint
+  client: WakuClient
+  cwd: string
+  taskId: string
+  turnId: string
+  turnCount: number
   open: (path?: string) => void
 }) {
   const [expanded, setExpanded] = useState(false)
   const { files, additions, deletions } = checkpoint
   const count = files.length
+  const loadDiff = useMemo(() => {
+    let pending: Promise<{ files: NonNullable<Awaited<ReturnType<typeof splitReviewPatch>>>; completeContext: boolean }> | undefined
+    return async (path: string) => {
+      if (!pending) {
+        pending = (async () => {
+          const data = await readWorkspaceReview(client, cwd, {
+            lastTurn: { session_id: taskId, turn_id: turnId, turn_count: turnCount },
+          })
+          const files = await splitReviewPatch(data.patch, () => true)
+          return { files: files ?? [], completeContext: data.completeContext }
+        })().catch((error) => {
+          pending = undefined
+          throw error
+        })
+      }
+      const { files, completeContext } = await pending
+      const file = files.find((item) => item.label === path)
+      if (!file) throw new Error('This file is unavailable in the captured changes.')
+      return { patch: file.patch, completeContext }
+    }
+  }, [client, cwd, taskId, turnId, turnCount, checkpoint.git_ref])
   return (
     <section className={styles.card} aria-label="Changed files">
       <header className={styles.header}>
@@ -33,12 +61,15 @@ export function TranscriptTurnChanges({ checkpoint, open }: {
         <Review type="button" onClick={() => open()}>Review changes</Review>
       </header>
       {files.slice(0, expanded ? 12 : 3).map((file) => (
-        <Row key={file.path} type="button" onClick={() => open(file.path)}>
-          <FileTypeIcon name={file.path.split('/').at(-1) ?? file.path} />
-          <span className={styles.path}>{file.path}</span>
-          <span className={styles.added} aria-label={`${file.additions} additions`}>+{file.additions}</span>
-          <span className={styles.removed} aria-label={`${file.deletions} deletions`}>−{file.deletions}</span>
-        </Row>
+        <GitFileHover key={file.path} client={client} cwd={cwd} path={file.path}
+          additions={file.additions} deletions={file.deletions} loadDiff={loadDiff}>
+          <Row type="button" onClick={() => open(file.path)}>
+            <FileTypeIcon name={file.path.split('/').at(-1) ?? file.path} />
+            <span className={styles.path}>{file.path}</span>
+            <span className={styles.added} aria-label={`${file.additions} additions`}>+{file.additions}</span>
+            <span className={styles.removed} aria-label={`${file.deletions} deletions`}>−{file.deletions}</span>
+          </Row>
+        </GitFileHover>
       ))}
       {count > 3 && (
         <Row type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>

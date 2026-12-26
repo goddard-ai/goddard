@@ -17,15 +17,17 @@ export function GitFileHover({
   additions,
   deletions,
   revision,
+  loadDiff,
   children,
 }: {
   client: WakuClient
   cwd: string
   path: string
-  staged: boolean
+  staged?: boolean
   additions: number
   deletions: number
-  revision: number
+  revision?: number
+  loadDiff?: (path: string) => Promise<{ patch: string; completeContext: boolean }>
   children: ReactNode
 }) {
   const row = useRef<HTMLDivElement>(null)
@@ -33,15 +35,16 @@ export function GitFileHover({
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const opened = useRef(false)
   const [active, setActive] = useState(false)
-  const [position, setPosition] = useState<{ left: number; top: number; width: number } | null>(
+  const [position, setPosition] = useState<{ left: number; top?: number; bottom?: number; width: number } | null>(
     null,
   )
   const [result, setResult] = useState<{
     client: WakuClient
     cwd: string
     path: string
-    staged: boolean
-    revision: number
+    staged?: boolean
+    revision?: number
+    loadDiff?: typeof loadDiff
     rows: ReviewRow[]
     error: string | null
     raw?: string
@@ -64,14 +67,21 @@ export function GitFileHover({
       timer.current = null
       const bounds = row.current?.getBoundingClientRect()
       const panel = row.current?.closest('aside')?.getBoundingClientRect()
-      if (!bounds || !panel) return
-      const width = Math.min(560, Math.max(240, window.innerWidth - panel.width - 24))
+      if (!bounds || (!panel && !loadDiff)) return
+      const width = loadDiff
+        ? Math.min(560, bounds.width, window.innerWidth - 16)
+        : Math.min(560, Math.max(240, window.innerWidth - panel!.width - 24))
       opened.current = true
-      setPosition({
-        left: Math.max(8, panel.left - width + 8),
-        top: Math.max(8, Math.min(bounds.top, window.innerHeight - 376)),
-        width,
-      })
+      if (loadDiff) {
+        const below = window.innerHeight - bounds.bottom
+        const edge = below >= 376 || below >= bounds.top
+          ? { top: bounds.bottom }
+          : { bottom: window.innerHeight - bounds.top }
+        setPosition({ left: Math.max(8, bounds.right - width), width, ...edge })
+      } else if (panel) {
+        setPosition({ left: Math.max(8, panel.left - width + 8), width,
+          top: Math.max(8, Math.min(bounds.top, window.innerHeight - 376)) })
+      }
     }, 350)
   }
   function leave() {
@@ -83,24 +93,25 @@ export function GitFileHover({
     timer.current = setTimeout(close, 150)
   }
   useEffect(() => () => cancelTimer(), [])
+  const shouldLoad = loadDiff ? position !== null : active
   useEffect(() => {
-    if (!active) return
+    if (!shouldLoad) return
     let current = true
     setResult(null)
     void (async () => {
       try {
-        const data = await readSelectedFileReview(client, cwd, {
+        const data = await (loadDiff ? loadDiff(path) : readSelectedFileReview(client, cwd, {
           path,
           source: staged ? 'staged' : 'unstaged',
-        })
+        }))
         const lines = await parseGitReviewDiff(data.patch, () => current)
         if (!current || !lines) return
         if (!lines.length && data.patch) {
-          setResult({ client, cwd, path, staged, revision, rows: [], error: null, raw: data.patch })
+          setResult({ client, cwd, path, staged, revision, loadDiff, rows: [], error: null, raw: data.patch })
           return
         }
         const rows = await collapseReviewContext(lines, data.completeContext, () => current)
-        if (current && rows) setResult({ client, cwd, path, staged, revision, rows, error: null })
+        if (current && rows) setResult({ client, cwd, path, staged, revision, loadDiff, rows, error: null })
       } catch (cause) {
         if (current)
           setResult({
@@ -109,6 +120,7 @@ export function GitFileHover({
             path,
             staged,
             revision,
+            loadDiff,
             rows: [],
             error: cause instanceof Error ? cause.message : 'Could not load changes.',
           })
@@ -117,7 +129,7 @@ export function GitFileHover({
     return () => {
       current = false
     }
-  }, [active, client, cwd, path, staged, revision])
+  }, [shouldLoad, client, cwd, path, staged, revision, loadDiff])
   useEffect(() => {
     if (!position) return
     const scrolled = (event: Event) => {
@@ -136,7 +148,8 @@ export function GitFileHover({
     result.cwd === cwd &&
     result.path === path &&
     result.staged === staged &&
-    result.revision === revision
+    result.revision === revision &&
+    result.loadDiff === loadDiff
       ? result
       : null
   const popup =
@@ -207,6 +220,7 @@ export function GitFileHover({
         if (event.pointerType === 'mouse') enter()
       }}
       onPointerLeave={leave}
+      onClick={loadDiff ? close : undefined}
     >
       {children}
       {popup}
