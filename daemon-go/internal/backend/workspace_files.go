@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
 
@@ -24,6 +25,7 @@ const maxWorkspaceBinaryBytes int64 = 32 * 1024 * 1024
 type WorkspaceFileBackend struct {
 	Fallback transport.RequestBackend
 	DB       *sql.DB
+	Sessions *storage.LiveSessions
 }
 
 func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
@@ -51,7 +53,7 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 		return nil, errors.New("invalid workspace operation")
 	}
 	switch action {
-	case "captureTurnStart", "hasRef", "sessionTurnRefs":
+	case "captureTurnStart", "captureTurn", "hasRef", "sessionTurnRefs":
 		if agent != "" {
 			return nil, errors.New("an agent credential may only run agent commands")
 		}

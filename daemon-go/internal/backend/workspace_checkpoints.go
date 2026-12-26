@@ -26,7 +26,7 @@ func workspaceTurnRefPrefix(session string) string {
 }
 
 func (b *WorkspaceFileBackend) workspaceCheckpointOperation(ctx context.Context, action string, raw json.RawMessage) (json.RawMessage, error) {
-	fields, err := exactObject(raw, "type", "cwd", "session_id", "turn_count", "history_generation", "git_ref")
+	fields, err := exactObject(raw, "type", "cwd", "session_id", "turn_count", "history_generation", "git_ref", "untouched", "identity")
 	if err != nil {
 		return nil, err
 	}
@@ -65,6 +65,9 @@ func (b *WorkspaceFileBackend) workspaceCheckpointOperation(ctx context.Context,
 	var count, generation *uint64
 	if json.Unmarshal(fields["turn_count"], &count) != nil || count == nil {
 		return nil, errors.New("invalid checkpoint turn count")
+	}
+	if action == "captureTurn" {
+		return b.captureTurnEndOperation(ctx, cwd, session, *count, fields)
 	}
 	if raw := fields["history_generation"]; raw != nil && json.Unmarshal(raw, &generation) != nil {
 		return nil, errors.New("invalid checkpoint history generation")

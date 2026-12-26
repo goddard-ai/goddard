@@ -6,14 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
 // TurnCheckpointIdentity fences a capture against rewinds and replaced turns.
 type TurnCheckpointIdentity struct {
-	TurnID            string
-	HistoryGeneration uint64
+	TurnID            string `json:"turn_id"`
+	HistoryGeneration uint64 `json:"history_generation"`
 }
 
 var ErrObsoleteCheckpoint = errors.New("checkpoint belongs to obsolete task history or turn")
@@ -63,6 +64,10 @@ func LoadTurnCheckpoint(ctx context.Context, conn *sql.Conn, sessionKey string, 
 // disappeared. A previously terminal checkpoint wins over a later capture.
 // Detail validation remains limited to the schemas implemented by this port.
 func SaveTurnCheckpoint(ctx context.Context, conn *sql.Conn, sessionKey string, turnCount uint64, identity TurnCheckpointIdentity, checkpoint json.RawMessage) (json.RawMessage, error) {
+	return saveTurnCheckpoint(ctx, conn, sessionKey, turnCount, identity, checkpoint, nil)
+}
+
+func saveTurnCheckpoint(ctx context.Context, conn *sql.Conn, sessionKey string, turnCount uint64, identity TurnCheckpointIdentity, checkpoint json.RawMessage, publish func() error) (json.RawMessage, error) {
 	id, err := wireuuid.Normalize(sessionKey)
 	if err != nil {
 		return nil, err
@@ -166,10 +171,99 @@ func SaveTurnCheckpoint(ctx context.Context, conn *sql.Conn, sessionKey string, 
 		if n == 0 {
 			return nil, nil
 		}
+		if publish != nil {
+			if err := publish(); err != nil {
+				return nil, err
+			}
+		}
 		if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
 			return nil, err
 		}
 		return canonical, nil
 	}
 	return nil, ErrObsoleteCheckpoint
+}
+
+// WorkspaceCheckpointTarget resolves the persisted turn and its generation
+// without hydrating the task. Terminal checkpoints deduplicate repeated RPCs.
+func (s *LiveSessions) WorkspaceCheckpointTarget(ctx context.Context, session string, count uint64) (TurnCheckpointIdentity, json.RawMessage, error) {
+	var identity TurnCheckpointIdentity
+	var turns string
+	err := s.db.QueryRowContext(ctx, `SELECT s.history_generation, json_extract(d.data, '$.turns')
+		FROM sessions s JOIN session_details d ON s.id=d.session_id WHERE s.id=?`, session).
+		Scan(&identity.HistoryGeneration, &turns)
+	if errors.Is(err, sql.ErrNoRows) {
+		return identity, nil, ErrObsoleteCheckpoint
+	}
+	if err != nil {
+		return identity, nil, err
+	}
+	var rows []struct {
+		ID         string          `json:"id"`
+		Count      uint64          `json:"turn_count"`
+		Checkpoint json.RawMessage `json:"checkpoint"`
+	}
+	if err := json.Unmarshal([]byte(turns), &rows); err != nil {
+		return identity, nil, err
+	}
+	for _, row := range rows {
+		if row.Count == count {
+			identity.TurnID, err = wireuuid.Normalize(row.ID)
+			if err != nil {
+				return identity, nil, err
+			}
+			var checkpoint struct{ Status string }
+			_ = json.Unmarshal(row.Checkpoint, &checkpoint)
+			if checkpoint.Status == "ready" || checkpoint.Status == "unavailable" {
+				return identity, row.Checkpoint, nil
+			}
+			return identity, nil, nil
+		}
+	}
+	return identity, nil, ErrObsoleteCheckpoint
+}
+
+// SaveWorkspaceTurnCheckpoint fences the ref publication against turn
+// replacement and mirrors the winning checkpoint into resident state.
+func (s *LiveSessions) SaveWorkspaceTurnCheckpoint(ctx context.Context, session string, count uint64, identity TurnCheckpointIdentity, checkpoint json.RawMessage, publish func() error) (json.RawMessage, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	saved, err := saveTurnCheckpoint(ctx, conn, session, count, identity, checkpoint, publish)
+	if err != nil {
+		return nil, err
+	}
+	if saved == nil {
+		return nil, ErrObsoleteCheckpoint
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if live := s.sessions[session]; live != nil && sessionDetailLoaded(live) {
+		generation, err := metadataUint(live, "history_generation")
+		if err != nil || generation != identity.HistoryGeneration {
+			return saved, nil
+		}
+		var turns []map[string]json.RawMessage
+		if json.Unmarshal(live["turns"], &turns) == nil {
+			for _, turn := range turns {
+				var turnID string
+				if json.Unmarshal(turn["id"], &turnID) != nil {
+					continue
+				}
+				normalized, err := wireuuid.Normalize(turnID)
+				if err == nil && normalized == identity.TurnID {
+					turn["checkpoint"] = saved
+					next := maps.Clone(live)
+					next["turns"], _ = json.Marshal(turns)
+					s.sessions[session] = next
+					break
+				}
+			}
+		}
+	}
+	return saved, nil
 }

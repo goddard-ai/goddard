@@ -130,7 +130,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Prepare:  func(context.Context) error { scratch.StartSweep(); return nil },
 		Snapshot: source.Snapshot, Fallback: metadata,
 	}
-	assets := backend.TaskAssets(state.DB, root, scratch, metadata.Blobs, catalog)
+	assets := backend.TaskAssets(state.DB, state.Live, root, scratch, metadata.Blobs, catalog)
 	readSettings := func() ([]byte, error) { return readDaemonSettings(home, root) }
 	drafts := &backend.ComposerDraftBackend{
 		Store: storage.NewComposerDraftStore(root), Fallback: assets,

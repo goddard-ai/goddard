@@ -20,6 +20,11 @@ import (
 
 func worktreeOracleClients(t *testing.T) (*websocket.Conn, *websocket.Conn) {
 	t.Helper()
+	return worktreeOracleClientsWithBackend(t, &WorkspaceFileBackend{})
+}
+
+func worktreeOracleClientsWithBackend(t *testing.T, backend transport.RequestBackend) (*websocket.Conn, *websocket.Conn) {
+	t.Helper()
 	binary := os.Getenv("GODDARD_COMPAT_DAEMON")
 	if binary == "" {
 		t.Skip("set GODDARD_COMPAT_DAEMON to Rust daemon")
@@ -28,7 +33,7 @@ func worktreeOracleClients(t *testing.T) (*websocket.Conn, *websocket.Conn) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: &WorkspaceFileBackend{}}
+	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: backend}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatcher, Runtime: transport.NewRuntimeQueues(dispatcher)}
 	server := httptest.NewServer(&transport.Server{ProtocolVersion: 21, PrimaryToken: "fixture-token", Pair: func(context.Context, string) transport.PairDecision { return transport.PairDecision{} }, Handle: connection.Handle})
 	t.Cleanup(server.Close)
