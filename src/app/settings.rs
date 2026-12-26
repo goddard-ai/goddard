@@ -3563,6 +3563,7 @@ impl Waku {
         &self,
         key: waku_client::DaemonKey,
         role: &'static str,
+        row_group: SharedString,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -3583,8 +3584,10 @@ impl Waku {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
+                .opacity(0.0)
+                .group_hover(row_group, |style| style.opacity(1.0))
                 .hover(|element| element.bg(theme.overlay))
-                .focus_visible(|element| element.bg(theme.focus_highlight()))
+                .focus_visible(|style| style.opacity(1.0).bg(theme.focus_highlight()))
                 .aria_label(label.clone())
                 .tooltip(Tooltip::text(label))
                 .on_activation(cx, move |this, window, cx| {

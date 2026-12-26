@@ -144,8 +144,10 @@ impl Waku {
                 identity.avatar_seed = format!("counsel-{}", identity.avatar_seed);
                 self.boss_avatar_animated(&identity, NavigationRow::AVATAR, cx)
             });
+        let row_group = SharedString::from(format!("counsel-sidebar-row-{key:?}"));
         div()
             .id(format!("counsel-{key:?}"))
+            .group(row_group.clone())
             .tab_index(0)
             .h(px(NavigationRow::IDENTITY.height(self.state.ui_font_size)))
             .w_full()
@@ -163,7 +165,7 @@ impl Waku {
             .child(super::boss::boss_sidebar_label(
                 name, subtitle, None, None, false, &theme, None, None, None,
             ))
-            .children(self.remote_host_settings_button(key, "counsel", &theme, cx))
+            .children(self.remote_host_settings_button(key, "counsel", row_group, &theme, cx))
             .when_some(indicator, |row, indicator| {
                 row.child(Waku::sidebar_status_slot(indicator))
             })

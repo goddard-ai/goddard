@@ -144,7 +144,7 @@ impl Waku {
                         )),
                 )
             })
-            .children(self.remote_host_settings_button(key, "boss", &theme, cx))
+            .children(self.remote_host_settings_button(key, "boss", row_group.clone(), &theme, cx))
             .child(
                 div()
                     .id(format!("boss-brain-{key:?}"))
