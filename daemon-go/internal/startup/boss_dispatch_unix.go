@@ -124,7 +124,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			release()
 			return "", nil, nil, err
 		}
-		overview, err := boss.WorkOverview(raw, projects, sessions)
+		overview, err := boss.WorkOverview(raw, projects, sessions, uint64(time.Now().Unix()))
 		if err != nil {
 			release()
 			return "", nil, nil, err

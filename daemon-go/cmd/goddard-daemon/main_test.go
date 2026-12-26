@@ -421,7 +421,7 @@ func testCandidate(t *testing.T, host string) {
 			digest := exec.CommandContext(ctx, helper, "boss", "context", "--output", "json")
 			digest.Dir, digest.Env = command.Dir, command.Env
 			contextOutput, err := digest.CombinedOutput()
-			if err != nil || !strings.Contains(string(contextOutput), projectDir) || !strings.Contains(string(contextOutput), "Candidate Boss Actor") {
+			if err != nil || !strings.Contains(string(contextOutput), projectDir) || (!strings.Contains(string(contextOutput), "Candidate Boss Actor") || !strings.Contains(string(contextOutput), "Verify candidate dispatch")) {
 				t.Fatalf("scoped Boss context did not include the project and task: %v: %s", err, contextOutput)
 			}
 			resolve := exec.CommandContext(ctx, helper, "boss", "projects", "resolve", "--path", projectDir, "--output", "json")

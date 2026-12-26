@@ -87,18 +87,7 @@ func ProjectWorkDigest(raw json.RawMessage, projects []storage.Project, sessions
 					title = "New task"
 				}
 			}
-			runes := []rune(title)
-			if len(runes) > 80 {
-				title = string(runes[:80]) + " […]"
-			}
-			status := item.Status
-			switch status {
-			case "waiting":
-				status = "waiting for input"
-			case "background":
-				status = "working in background"
-			}
-			fmt.Fprintf(&section, "  - \"%s\" — %s · %s", title, status, item.Provider)
+			fmt.Fprintf(&section, "  - \"%s\" — %s · %s", clipWorkText(title, 80), workStatusLabel(item.Status), item.Provider)
 			if name := names[item.ID]; name != "" {
 				fmt.Fprintf(&section, " · employee %s", name)
 			}
@@ -119,7 +108,11 @@ func ProjectWorkDigest(raw json.RawMessage, projects []storage.Project, sessions
 	if omitted > 0 {
 		fmt.Fprintf(&digest, "## …%d more projects omitted — `goddard-agent boss projects list` returns the complete registered catalog\n", omitted)
 	}
-	return digest.String(), nil
+	brief, err := RosterWorkBrief(raw, sessions, now)
+	if err != nil {
+		return "", err
+	}
+	return boundWorkDigest(brief+digest.String(), 12000), nil
 }
 
 func workDigestAge(now, updated uint64) string {
@@ -133,5 +126,16 @@ func workDigestAge(now, updated uint64) string {
 		return fmt.Sprintf("%dh ago", seconds/3600)
 	default:
 		return fmt.Sprintf("%dd ago", seconds/86400)
+	}
+}
+
+func workStatusLabel(status string) string {
+	switch status {
+	case "waiting":
+		return "waiting for input"
+	case "background":
+		return "working in background"
+	default:
+		return status
 	}
 }

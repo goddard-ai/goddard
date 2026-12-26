@@ -10,7 +10,7 @@ import (
 )
 
 // WorkOverview renders the bounded project and fleet counts sent to Boss.
-func WorkOverview(raw json.RawMessage, projects []storage.Project, sessions []storage.SessionListEntry) (string, error) {
+func WorkOverview(raw json.RawMessage, projects []storage.Project, sessions []storage.SessionListEntry, now uint64) (string, error) {
 	var roster struct {
 		SessionID string
 		Identity  struct{ ID string }
@@ -142,10 +142,18 @@ func WorkOverview(raw json.RawMessage, projects []storage.Project, sessions []st
 	if open > 0 {
 		fmt.Fprintf(&body, "tasks: %d open (%s awaiting a decision)\n", open, workCount(pending, "handoff"))
 	}
-	if body.Len() == 0 {
+	brief, err := RosterWorkBrief(raw, sessions, now)
+	if err != nil {
+		return "", err
+	}
+	header := ""
+	if body.Len() != 0 {
+		header = heading + body.String()
+	}
+	if header == "" && brief == "" {
 		return "", nil
 	}
-	return "<goddard-boss-context>\n" + heading + body.String() + "\n</goddard-boss-context>\n\n", nil
+	return "<goddard-boss-context>\n" + header + boundWorkDigest(brief, 6000) + "\n</goddard-boss-context>\n\n", nil
 }
 
 func workCount(count int, unit string) string {

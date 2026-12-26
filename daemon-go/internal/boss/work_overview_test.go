@@ -26,7 +26,7 @@ func TestWorkOverviewCountsCurrentWork(t *testing.T) {
 		}
 		sessions = append(sessions, storage.SessionListEntry{Started: true, Projection: projection})
 	}
-	text, err := WorkOverview(raw, projects, sessions)
+	text, err := WorkOverview(raw, projects, sessions, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
