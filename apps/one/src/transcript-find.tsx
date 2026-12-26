@@ -186,11 +186,12 @@ export function TranscriptFind({
     liveRefresh.current?.schedule(250)
   }, [liveChange])
   function move(delta: number) {
-    if (!matches.length) return
-    const index = (selected + delta + matches.length) % matches.length
+    const current = currentMatches.current
+    if (!current.length) return
+    const index = (currentSelected.current + delta + current.length) % current.length
     currentSelected.current = index
     setSelected(index)
-    onFind(matches[index]!)
+    onFind(current[index]!)
   }
   return (
     <div
@@ -198,12 +199,17 @@ export function TranscriptFind({
       role="search"
       aria-label="Find in task"
       onKeyDown={(event) => {
+        if (event.defaultPrevented || event.nativeEvent.isComposing) return
         if (event.key === 'Escape') {
           event.preventDefault()
           event.stopPropagation()
           onClose()
-        } else if (event.key === 'Enter') {
+        } else if (
+          event.key === 'Enter' && !event.altKey && !event.metaKey && !event.ctrlKey &&
+          !(event.target as HTMLElement | null)?.closest('button')
+        ) {
           event.preventDefault()
+          event.stopPropagation()
           move(event.shiftKey ? -1 : 1)
         }
       }}
