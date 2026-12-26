@@ -20,6 +20,7 @@ import { useAppEvent } from 'one/desktop'
 import { appendDeepLinkPrompt, desktopDeepLink } from './desktop-deep-link'
 import type { ComposerDraft, CustomCommand } from '@waku/client'
 import { routeSaveShortcut } from './palette-save'
+import { paletteLineJump } from './palette-file'
 import { syncProjects } from './palette-sync'
 import { desktopFonts, installFontShortcuts } from './desktop-font-store'
 import { CommitOverviewProvider, TaskOrCommit } from './git-commit-overview'
@@ -4172,8 +4173,6 @@ function DesktopWorkspace() {
       const event = raw as unknown as KeyboardEvent
       if (
         event.defaultPrevented ||
-        !event.metaKey ||
-        event.ctrlKey ||
         event.isComposing ||
         commandPaletteOpen ||
         projectPickerOpen ||
@@ -4184,6 +4183,19 @@ function DesktopWorkspace() {
         terminalToClose
       )
         return
+      if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
+          event.key.toLowerCase() === 'g') {
+        if (focusedTerminalId || selectedTerminalId || remoteTerminalFocused.current ||
+            daemonSettings || fileFinderOpen || remoteFinderOpen ||
+            document.querySelector('[role="dialog"], [role="menu"]')) return
+        const goToLine = paletteLineJump()
+        if (goToLine) {
+          event.preventDefault()
+          if (!event.repeat) goToLine()
+        }
+        return
+      }
+      if (!event.metaKey || event.ctrlKey) return
       if (event.altKey) {
         if (!event.shiftKey && event.code === 'KeyT' && !focusedTerminalId &&
             !selectedTerminalId && !remoteSelected && daemonConfig.kind === 'unconfigured' && selectedTask) {

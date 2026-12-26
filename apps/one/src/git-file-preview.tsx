@@ -281,14 +281,6 @@ export function GitFilePreview({
           closeLineJump(true)
           return
         }
-        if (canJump && !event.defaultPrevented && !event.repeat &&
-            !event.nativeEvent.isComposing && event.ctrlKey && !event.metaKey &&
-            !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'g') {
-          event.preventDefault()
-          event.stopPropagation()
-          openLineJump()
-          return
-        }
         if (
           !event.metaKey ||
           event.ctrlKey ||
