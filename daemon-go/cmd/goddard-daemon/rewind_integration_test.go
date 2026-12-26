@@ -62,6 +62,8 @@ for line in sys.stdin:
     v = json.loads(line)
     method = v.get("method")
     params = v.get("params", {})
+    if method in ("thread/start", "thread/resume"):
+        assert 'mcp_servers.goddard_fixture={command="/usr/bin/true",args=["hello world"],env={"EXAMPLE"="fixture value"}}' in sys.argv
     if method == "thread/start":
         assert params["ephemeral"] is False
     if method == "thread/resume":
@@ -95,7 +97,14 @@ for line in sys.stdin:
 	if err := os.Mkdir(filepath.Join(home, ".goddard"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	settings, _ := json.Marshal(map[string]any{"provider_binary_overrides": map[string]string{"codex": provider}})
+	settings, _ := json.Marshal(map[string]any{
+		"provider_binary_overrides": map[string]string{"codex": provider},
+		"integrations_enabled":      true,
+		"mcp_servers": []map[string]any{{
+			"id": "fixture", "transport": "stdio", "command": "/usr/bin/true",
+			"args": []string{"hello world"}, "env": map[string]string{"EXAMPLE": "fixture value"}, "providers": []string{"codex"},
+		}},
+	})
 	if err := os.WriteFile(filepath.Join(home, ".goddard", "settings.json"), settings, 0600); err != nil {
 		t.Fatal(err)
 	}

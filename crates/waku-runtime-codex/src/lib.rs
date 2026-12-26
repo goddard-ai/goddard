@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -51,12 +51,62 @@ pub struct CodexLaunch {
     pub persistent: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    stdio_servers: Vec<CodexStdioServer>,
     /// Session-scoped CLI ingress the controller provisioned for this
     /// launch — env pairs and the pinned helper directory applied to the
     /// spawned child after the inherited-credential scrub.
     #[serde(default)]
     pub agent: Option<AgentIngress>,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CodexStdioServer {
+    id: String,
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+}
+
+impl CodexStdioServer {
+    fn apply(&self, command: &mut Command) -> Result<(), SpawnError> {
+        if self.id.is_empty()
+            || !self
+                .id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+            || self.command.is_empty()
+        {
+            return Err(SpawnError("invalid Codex stdio server".into()));
+        }
+        // JSON string escapes for these values also work in TOML basic strings.
+        let quote = |value: &str| json!(value).to_string().replace('\u{7f}', "\\u007F");
+        let args = self
+            .args
+            .iter()
+            .map(|arg| quote(arg))
+            .collect::<Vec<_>>()
+            .join(",");
+        let env = self
+            .env
+            .iter()
+            .map(|(key, value)| format!("{}={}", quote(key), quote(value)))
+            .collect::<Vec<_>>()
+            .join(",");
+        command.args([
+            "-c",
+            &format!(
+                "mcp_servers.goddard_{}={{command={},args=[{args}],env={{{env}}}}}",
+                self.id,
+                quote(&self.command),
+            ),
+        ]);
+        Ok(())
+    }
+}
+
 fn default_policy() -> String {
     "untrusted".into()
 }
@@ -164,6 +214,9 @@ impl CodexAdapter {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        for server in &launch.stdio_servers {
+            server.apply(&mut command)?;
+        }
         for server in ["computer-use", "node_repl", "cua_repl"] {
             command
                 .arg("-c")

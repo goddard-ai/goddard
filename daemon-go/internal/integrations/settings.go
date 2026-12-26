@@ -51,30 +51,46 @@ func SettingsResolver(snapshot func() []byte, catalog func(context.Context, stor
 	}
 }
 
-// ValidateStableRuntimeLaunch fences a provider whose enabled integration
-// settings require MCP delivery. The current stable adapters reject MCP launch
-// fields, so admission or reattachment cannot yet preserve those settings.
+// ValidateStableRuntimeLaunch is used by hosts without MCP launch support.
 func ValidateStableRuntimeLaunch(snapshot []byte, provider string) error {
+	_, err := StableRuntimeMCPServers(snapshot, provider, false)
+	return err
+}
+
+// StableRuntimeMCPServers selects daemon-owned stdio configuration for the
+// Codex launch. Providers and transports that still need delivery fail closed.
+func StableRuntimeMCPServers(snapshot []byte, provider string, codexStdio bool) ([]storage.CodexStdioServer, error) {
 	var settings *struct {
 		Enabled      bool                         `json:"integrations_enabled"`
 		Integrations []storage.IntegrationSetting `json:"integrations"`
 		Servers      []storage.MCPServerSetting   `json:"mcp_servers"`
 	}
 	if json.Unmarshal(snapshot, &settings) != nil || settings == nil {
-		return errors.New("invalid integration settings")
+		return nil, errors.New("invalid integration settings")
 	}
 	if !settings.Enabled {
-		return nil
+		return nil, nil
+	}
+	needsDelivery := func(providers []string) bool {
+		return slices.Contains(providers, provider) || (provider == "openCode" && slices.Contains(providers, "openCode2"))
 	}
 	for _, item := range settings.Integrations {
-		if slices.Contains(item.Providers, provider) {
-			return errors.New("stable runtime integration delivery is not yet supported")
+		if needsDelivery(item.Providers) {
+			return nil, errors.New("stable runtime integration delivery is not yet supported")
 		}
 	}
+	var selected []storage.CodexStdioServer
 	for _, server := range settings.Servers {
-		if slices.Contains(server.Providers, provider) {
-			return errors.New("stable runtime integration delivery is not yet supported")
+		if !needsDelivery(server.Providers) {
+			continue
 		}
+		if provider != "codex" || !codexStdio || server.Transport != "stdio" {
+			return nil, errors.New("stable runtime integration delivery is not yet supported")
+		}
+		if server.ID == "" || server.Command == nil || *server.Command == "" {
+			return nil, errors.New("invalid stdio integration settings")
+		}
+		selected = append(selected, storage.CodexStdioServer{ID: server.ID, Command: *server.Command, Args: server.Args, Env: server.Env})
 	}
-	return nil
+	return selected, nil
 }

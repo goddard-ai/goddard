@@ -20,6 +20,7 @@ type StableAdmissionOptions struct {
 	ValidateConfiguration                                                         bool
 	PersistentCodex                                                               bool
 	ResumeCursor                                                                  json.RawMessage
+	CodexStdioServers                                                             []CodexStdioServer
 	ProviderCursor, Sandbox, ComputerUse, MCPServers, Subagents, Agent, Ephemeral bool
 	AgentLaunch                                                                   *StableAgentLaunch
 	// BossAuthorize verifies the admitted generation in the launch fence transaction.
@@ -27,6 +28,14 @@ type StableAdmissionOptions struct {
 	BossCoordinator   bool
 	AutomationNewTask bool
 	agentPrepared     *runtimeipc.AgentProvisioning
+}
+
+// CodexStdioServer is the controller-owned configuration sent to the host.
+type CodexStdioServer struct {
+	ID      string            `json:"id"`
+	Command string            `json:"command"`
+	Args    []string          `json:"args,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
 }
 
 // StableAgentLaunch contains the caller-owned, non-secret provisioning inputs.
@@ -88,6 +97,9 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	var launch map[string]any
 	switch opts.Provider {
 	case "devin":
+		if len(opts.CodexStdioServers) != 0 {
+			return nil, errors.New("Codex stdio servers require the Codex adapter")
+		}
 		if opts.Mode != "ask" {
 			return nil, errors.New("stable Devin requires supervised mode")
 		}
@@ -101,6 +113,9 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 			return nil, err
 		}
 		launch = map[string]any{"binary": opts.Binary, "cwd": opts.CWD, "approvalPolicy": approval, "sandbox": sandbox}
+		if len(opts.CodexStdioServers) != 0 {
+			launch["stdioServers"] = opts.CodexStdioServers
+		}
 		if opts.PersistentCodex {
 			launch["persistent"] = true
 			if resume != "" {

@@ -229,8 +229,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		runtime.Start = &backend.StableStartConfig{
 			Manager: manager, Root: host.Root, Credential: host.Controller, Hello: hello,
 			Context: runtimeCtx, IngressBackend: runtime, PersistentCodex: persistentCodex,
-			ValidateLaunch: func(provider string) error {
-				return validateProviderSettings(home, state.Owner.Root(), provider)
+			LaunchMCP: func(provider string) ([]storage.CodexStdioServer, error) {
+				return providerLaunchMCP(home, state.Owner.Root(), provider, strings.Contains(capabilities.AdapterVersions["codex"], "+stdio-mcp.1"))
 			},
 			OnIngressExit: func(_, _ string, err error) {
 				if err != nil && runtimeCtx.Err() == nil {
@@ -359,12 +359,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 
 // Read the release settings first, following the Rust daemon's legacy
 // fallback. The candidate does not migrate settings or their credentials.
-func validateProviderSettings(home, dataDir, provider string) error {
+func providerLaunchMCP(home, dataDir, provider string, codexStdio bool) ([]storage.CodexStdioServer, error) {
 	raw, err := readDaemonSettings(home, dataDir)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return integrations.ValidateStableRuntimeLaunch(raw, provider)
+	return integrations.StableRuntimeMCPServers(raw, provider, codexStdio)
 }
 
 func readDaemonSettings(home, dataDir string) ([]byte, error) {

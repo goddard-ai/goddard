@@ -52,6 +52,7 @@ impl Rig {
             agent,
             persistent: false,
             resume_thread_id: None,
+            stdio_servers: Vec::new(),
             dynamic_tools: vec![json!({"type":"function","name":"runtime_probe",
                 "description":"Return the stable-runtime probe token. Call exactly once when instructed.",
                 "inputSchema":{"type":"object","properties":{},"additionalProperties":false}})],

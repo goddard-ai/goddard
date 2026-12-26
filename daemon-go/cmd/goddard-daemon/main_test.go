@@ -1016,16 +1016,16 @@ func TestCandidateHonorsProviderIntegrationSettings(t *testing.T) {
 	if err := os.WriteFile(legacy, []byte(`{"integrations_enabled":true,"mcp_servers":[{"providers":["codex"]}]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateProviderSettings(home, data, "codex"); err == nil {
+	if _, err := providerLaunchMCP(home, data, "codex", false); err == nil {
 		t.Fatal("launch ignored integrations in the legacy settings")
 	}
-	if err := validateProviderSettings(home, data, "devin"); err != nil {
+	if _, err := providerLaunchMCP(home, data, "devin", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(settings, "settings.json"), []byte(`{"integrations_enabled":false}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateProviderSettings(home, data, "codex"); err != nil {
+	if _, err := providerLaunchMCP(home, data, "codex", false); err != nil {
 		t.Fatal(err)
 	}
 }
