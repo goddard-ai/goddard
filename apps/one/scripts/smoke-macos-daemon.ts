@@ -1052,13 +1052,15 @@ async function checkRepairedCheckpoint(client: WakuClient, task: AgentSession, r
     throw new Error('The bundled daemon did not preserve the repaired checkpoint and revision.')
 }
 
+async function checkLegacyTask(client: WakuClient, legacy: ReturnType<typeof prepareNewTask>) {
+  const hydrated = await client.request({ type: 'hydrateSession', sessionId: legacy.task.id })
+  if (hydrated.type !== 'session' || hydrated.session?.project_id !== legacy.task.project_id ||
+      !hydrated.session.messages.some((message) =>
+        message.id === legacy.messageId && message.content === 'Task saved by the GPUI daemon'))
+    throw new Error('The legacy task or its saved message did not survive the daemon switch.')
+}
+
 try {
-  const daemon = makeDaemon()
-  const first = await connect(daemon)
-  await enableFixtureDrafts(first)
-  const catalog = await first.request({ type: 'loadTaskState' }, undefined, undefined, { timeoutMs: 5000 })
-  if (catalog.type !== 'taskState' || catalog.sessions.length)
-    throw new Error('The bundled daemon did not return a fresh workspace.')
   const repository = join(data, 'repository')
   await createRepository(repository)
   const project: Project = {
@@ -1069,6 +1071,41 @@ try {
     temporary: false,
     starred: false,
     submissions_enabled: false,
+  }
+  const rollbackApp = process.env.GODDARD_ONE_SMOKE_ROLLBACK_APP
+  const previousExecutable = rollbackApp && join(resolve(rollbackApp), 'Contents/MacOS/Goddard')
+  const legacy = previousExecutable
+    ? prepareNewTask(newTask(project.id), 'Task saved by the GPUI daemon')
+    : null
+  if (previousExecutable && legacy) {
+    legacy.task.status = 'idle'
+    legacy.task.turns = legacy.task.turns.map((turn) => ({
+      ...turn, status: 'completed', completed_at: project.created_at,
+    }))
+    const previousDaemon = makeDaemon(data, previousExecutable)
+    const previous = await connect(previousDaemon)
+    const saved = await previous.request({
+      type: 'saveTaskState',
+      projects: [project],
+      liveSessionIds: [legacy.task.id],
+      sessions: [legacy.task],
+      sessionTails: [],
+    })
+    if (saved.type !== 'taskStateSaved' || !saved.sessions.some((row) => row.id === legacy.task.id))
+      throw new Error('The GPUI daemon did not save the upgrade fixture.')
+    previous.disconnect()
+    await previousDaemon.stop()
+  }
+
+  const daemon = makeDaemon()
+  const first = await connect(daemon)
+  await enableFixtureDrafts(first)
+  const catalog = await first.request({ type: 'loadTaskState' }, undefined, undefined, { timeoutMs: 5000 })
+  if (catalog.type !== 'taskState' || (!legacy && catalog.sessions.length))
+    throw new Error('The bundled daemon did not return the expected initial workspace.')
+  if (legacy) {
+    await checkLegacyTask(first, legacy)
+    console.log('The One daemon read the task and message saved by the GPUI daemon.')
   }
   const { task, messageId } = prepareNewTask(newTask(project.id), 'Smoke test message')
   // A failed task can hold a follow-up without trying to start a provider.
@@ -1108,8 +1145,8 @@ try {
   })))
   const saved = await first.request({
     type: 'saveTaskState',
-    projects: [...catalog.projects, project],
-    liveSessionIds: [task.id, temporary.id, parkedTask.id],
+    projects: [...catalog.projects.filter((row) => row.id !== project.id), project],
+    liveSessionIds: [...catalog.sessions.map((row) => row.id), task.id, temporary.id, parkedTask.id],
     sessions: [task, temporary, parkedTask],
     sessionTails: [],
   })
@@ -1205,10 +1242,10 @@ try {
   ) throw new Error('The rewind did not survive daemon restart.')
   third.disconnect()
   await afterRewind.stop()
-  const rollbackApp = process.env.GODDARD_ONE_SMOKE_ROLLBACK_APP
-  if (rollbackApp) {
-    const rollback = makeDaemon(data, join(resolve(rollbackApp), 'Contents/MacOS/Goddard'))
+  if (previousExecutable && legacy) {
+    const rollback = makeDaemon(data, previousExecutable)
     const previous = await connect(rollback)
+    await checkLegacyTask(previous, legacy)
     const catalog = await previous.request({ type: 'loadTaskState' })
     const parked = await previous.request({ type: 'hydrateSession', sessionId: parkedTask.id })
     if (catalog.type !== 'taskState' ||
