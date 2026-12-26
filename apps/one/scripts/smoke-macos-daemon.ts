@@ -1302,8 +1302,33 @@ try {
           client, cwd: worktree, base: 'main', task: null, checkout: worktree,
           current: () => client.connected,
         })
+
+        const rewindBranch = 'smoke-rewind'
+        const rewindCheckout = join(directory, 'rewind-worktree')
+        git(repository, 'worktree', 'add', '-b', rewindBranch, rewindCheckout, 'main')
+        const rewindProject = { ...project, id: crypto.randomUUID(), path: repository }
+        const { task: prepared } = prepareNewTask(newTask(rewindProject.id), 'Rewind over SSH')
+        const rewindTask: AgentSession = {
+          ...prepared,
+          status: 'idle',
+          turns: prepared.turns.map((turn) => ({ ...turn, status: 'completed' })),
+          workspace: {
+            kind: 'worktree', path: rewindCheckout, name: rewindBranch,
+            branch: rewindBranch, baseBranch: 'main',
+          },
+        }
+        const seeded = await client.request({
+          type: 'saveTaskState', projects: [rewindProject], sessions: [rewindTask],
+          liveSessionIds: [rewindTask.id], sessionTails: [],
+        })
+        if (seeded.type !== 'taskStateSaved')
+          throw new Error('Could not seed the SSH rewind task.')
+        const siblingHead = git(worktree, 'rev-parse', 'HEAD')
+        await checkRewind(client, rewindTask, rewindCheckout)
+        if (git(worktree, 'rev-parse', 'HEAD') !== siblingHead || git(worktree, 'status', '--porcelain'))
+          throw new Error('SSH rewind changed the sibling worktree.')
       })
-    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, reconnect, linked worktree Git review, and cleanup checks.')
+    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, reconnect, linked worktree Git review, rewind, and cleanup checks.')
   }
   await checkWorktreeCommit(second, repository)
   await checkBaseChange(second, repository, project, task)
