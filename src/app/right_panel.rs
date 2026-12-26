@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use super::*;
 use crate::ui::ActivationExt;
+use crate::ui::style::{DesktopStyle, TextRole};
 use waku_client::DaemonKey;
 
 const TAB_SCROLL_FADE_WIDTH: f32 = 24.0;
@@ -2532,8 +2533,7 @@ fn boss_goal_section_header(
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(sp(12.0))
-                .font_weight(FontWeight::MEDIUM)
+                .ui_text(TextRole::Section)
                 .text_color(theme.text_secondary)
                 .child(label.to_owned()),
         )
@@ -2690,9 +2690,7 @@ fn boss_goal_panel_row_element(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(sp(12.5))
-                        .line_height(sp(16.0))
-                        .font_weight(FontWeight::MEDIUM)
+                        .ui_text(TextRole::FieldLabel)
                         .text_color(theme.text)
                         .child(row.title.clone()),
                 )
@@ -2723,8 +2721,7 @@ fn boss_goal_panel_row_element(
                                 .min_w_0()
                                 .max_w(px(160.0))
                                 .truncate()
-                                .text_size(sp(11.0))
-                                .line_height(sp(15.0))
+                                .ui_text(TextRole::Detail)
                                 .text_color(theme.text_tertiary)
                                 .child(project),
                         )
@@ -2734,8 +2731,7 @@ fn boss_goal_panel_row_element(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(sp(11.0))
-                            .line_height(sp(15.0))
+                            .ui_text(TextRole::Detail)
                             .text_color(theme.text_tertiary)
                             .child(detail),
                     )
@@ -2745,8 +2741,7 @@ fn boss_goal_panel_row_element(
                     element.child(
                         div()
                             .flex_none()
-                            .text_size(sp(11.0))
-                            .line_height(sp(15.0))
+                            .ui_text(TextRole::Detail)
                             .text_color(theme.text_tertiary)
                             .child(label),
                     )
@@ -2860,8 +2855,7 @@ fn boss_goal_entry_element(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(sp(11.5))
-                        .line_height(sp(15.0))
+                        .ui_text(TextRole::Detail)
                         .text_color(theme.text_secondary)
                         .child(entry.title.clone()),
                 ),
@@ -2871,8 +2865,7 @@ fn boss_goal_entry_element(
                 div()
                     .pl(px(17.0))
                     .truncate()
-                    .text_size(sp(11.0))
-                    .line_height(sp(15.0))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_tertiary)
                     .child(entry.detail.clone()),
             )
@@ -7259,9 +7252,11 @@ impl Waku {
             .items_center()
             .justify_center()
             .cursor_default()
+            .tab_index(0)
+            .focus_visible(|s| s.bg(theme.focus_highlight()))
             .hover(|element| element.bg(theme.overlay))
             .active(|element| element.bg(theme.overlay_strong))
-            .child(icon("icons/panel-right.svg", 14.0, theme.text_tertiary))
+            .child(icon("icons/panel-right.svg", 17.0, theme.text_secondary))
             .tooltip(|window, cx| {
                 Tooltip::new(tr!("right_panel.toggle"))
                     .action(&ToggleRightPanel)
@@ -7270,10 +7265,9 @@ impl Waku {
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
-            .on_click(cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
+            .on_activation(cx, |this, _, cx| {
                 this.set_right_panel_visible(!this.right_panel_visible, cx);
-            }))
+            })
     }
 
     // The toggles ride whichever header owns the window's top-right corner;
@@ -9291,7 +9285,7 @@ impl Waku {
                             .min_w_0()
                             .flex_1()
                             .truncate()
-                            .text_size(sp(12.5))
+                            .ui_text(TextRole::Action)
                             .text_color(if active {
                                 theme.text
                             } else {
@@ -14730,8 +14724,7 @@ impl Waku {
                                 .min_w_0()
                                 .flex_1()
                                 .truncate()
-                                .text_size(sp(12.5))
-                                .font_weight(FontWeight::MEDIUM)
+                                .ui_text(TextRole::Section)
                                 .text_color(theme.text_secondary)
                                 .child(name),
                         )
@@ -14792,7 +14785,7 @@ impl Waku {
                                     .min_w_0()
                                     .flex_1()
                                     .truncate()
-                                    .text_size(sp(12.5))
+                                    .ui_text(TextRole::RowTitle)
                                     .text_color(if selected {
                                         theme.text
                                     } else {

@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use super::*;
 use crate::ui::ActivationExt;
+use crate::ui::style::{DesktopStyle, TextRole};
 use waku_client::{
     GitHubAvailability, GitHubRepoRef, IssueDetail, IssueSummary, PullRequestCheck,
     PullRequestCommit, PullRequestDetail, PullRequestState, PullRequestSummary, WorkItemComment,
@@ -2135,7 +2136,7 @@ fn github_pull_request_row(pr: &PullRequestSummary, theme: &Theme) -> Div {
         .child(
             div()
                 .flex_none()
-                .text_size(sp(12.0))
+                .ui_text(TextRole::Detail)
                 .text_color(color)
                 .child(format!("#{}", pr.number)),
         )
@@ -2143,7 +2144,7 @@ fn github_pull_request_row(pr: &PullRequestSummary, theme: &Theme) -> Div {
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(sp(12.5))
+                .ui_text(TextRole::RowTitle)
                 .text_color(theme.text)
                 .child(pr.title.clone()),
         )
@@ -2173,7 +2174,7 @@ fn github_pull_request_row(pr: &PullRequestSummary, theme: &Theme) -> Div {
         .child(
             div()
                 .flex_none()
-                .text_size(sp(11.5))
+                .ui_text(TextRole::Detail)
                 .text_color(theme.text_secondary)
                 .child(meta.join(" · ")),
         )
@@ -2203,7 +2204,7 @@ fn github_issue_row(issue: &IssueSummary, theme: &Theme) -> Div {
         .child(
             div()
                 .flex_none()
-                .text_size(sp(12.0))
+                .ui_text(TextRole::Detail)
                 .text_color(color)
                 .child(format!("#{}", issue.number)),
         )
@@ -2211,7 +2212,7 @@ fn github_issue_row(issue: &IssueSummary, theme: &Theme) -> Div {
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(sp(12.5))
+                .ui_text(TextRole::RowTitle)
                 .text_color(theme.text)
                 .child(issue.title.clone()),
         )
@@ -2231,7 +2232,7 @@ fn github_issue_row(issue: &IssueSummary, theme: &Theme) -> Div {
         .child(
             div()
                 .flex_none()
-                .text_size(sp(11.5))
+                .ui_text(TextRole::Detail)
                 .text_color(theme.text_secondary)
                 .child(meta.join(" · ")),
         )
@@ -2594,7 +2595,7 @@ fn github_section_header(label: String, count: Option<usize>, theme: &Theme) -> 
         .gap(px(6.0))
         .child(
             div()
-                .text_size(sp(12.0))
+                .ui_text(TextRole::Section)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(theme.text_secondary)
                 .child(label),

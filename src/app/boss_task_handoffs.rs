@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::ui::ActivationExt;
+use crate::ui::style::{DesktopStyle, TextRole};
 use waku_client::{Command, DaemonKey, ResponsePayload};
 use waku_protocol::boss::{BossOperation, BossResult, BossTaskHandoff};
 
@@ -180,7 +181,7 @@ impl Waku {
                 } else {
                     theme.separator
                 })
-                .text_size(sp(12.0))
+                .ui_text(TextRole::Compact)
                 .when(active, |el| el.font_weight(FontWeight::SEMIBOLD))
                 .text_color(if active {
                     theme.text
@@ -316,7 +317,7 @@ impl Waku {
                 div()
                     .px(px(8.0))
                     .py(px(6.0))
-                    .text_size(sp(12.0))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_secondary)
                     .child(message),
             );
@@ -341,7 +342,7 @@ impl Waku {
                                 .px(px(8.0))
                                 .py(px(5.0))
                                 .bg(theme.inset)
-                                .text_size(sp(12.0))
+                                .ui_text(TextRole::Detail)
                                 .text_color(theme.text_secondary)
                                 .child(tr!("boss.handoff_unverified"))
                                 .into_any_element();
@@ -416,7 +417,7 @@ fn render_handoff_row(
         })
         .child(
             div()
-                .text_size(sp(13.0))
+                .ui_text(TextRole::RowTitle)
                 .text_color(theme.text)
                 .truncate()
                 .child(row.job_title.clone()),
@@ -426,7 +427,7 @@ fn render_handoff_row(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .text_size(sp(11.0))
+                .ui_text(TextRole::Detail)
                 .text_color(theme.text_secondary)
                 .child(
                     div()

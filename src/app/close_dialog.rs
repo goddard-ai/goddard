@@ -9,6 +9,7 @@ use gpui::{KeyBinding, actions};
 use crate::identity::APP_NAME;
 
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 actions!(waku_close_dialog, [ConfirmAppClose, DismissAppClose]);
 
@@ -282,14 +283,13 @@ impl Waku {
                     .gap(px(4.0))
                     .child(
                         div()
-                            .text_size(sp(14.0))
+                            .ui_text(TextRole::Header)
                             .text_color(theme.text)
                             .child(title),
                     )
                     .children(lines.into_iter().map(|line| {
                         div()
-                            .text_size(sp(12.5))
-                            .line_height(sp(17.0))
+                            .ui_text(TextRole::Description)
                             .text_color(theme.text_secondary)
                             .child(line)
                     })),
@@ -358,7 +358,7 @@ fn render_close_dialog_row(
         .items_center()
         .gap(px(10.0))
         .cursor_default()
-        .text_size(sp(14.0))
+        .ui_text(TextRole::Action)
         .text_color(theme.text)
         .focus_visible(|style| style.bg(theme.focus_highlight()))
         .hover(|style| style.bg(theme.overlay_strong))

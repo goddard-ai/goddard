@@ -14,6 +14,7 @@ use gpui::{ElementId, KeyBinding, actions};
 
 use super::*;
 use crate::ui::ActivationExt;
+use crate::ui::style::{DesktopStyle, TextRole};
 use waku_client::DaemonKey;
 use waku_client::automations::{
     Automation, AutomationInput, AutomationPrecheck, AutomationRun, AutomationRunStatus,
@@ -893,7 +894,7 @@ impl Waku {
                 .rounded(px(6.0))
                 .flex()
                 .items_center()
-                .text_size(sp(12.5))
+                .ui_text(TextRole::Action)
                 .text_color(if active {
                     theme.text
                 } else {
@@ -918,7 +919,7 @@ impl Waku {
             .flex()
             .items_center()
             .gap(px(5.0))
-            .text_size(sp(12.5))
+            .ui_text(TextRole::Action)
             .text_color(theme.text)
             .bg(theme.raised)
             .cursor_pointer()
@@ -949,8 +950,7 @@ impl Waku {
                     .child(
                         div()
                             .id("automations-title")
-                            .text_size(sp(15.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .ui_text(TextRole::Header)
                             .text_color(theme.text)
                             .when(in_detail, |element| {
                                 element
@@ -1219,7 +1219,7 @@ impl Waku {
                     .w(px(200.0))
                     .flex_none()
                     .truncate()
-                    .text_size(sp(13.0))
+                    .ui_text(TextRole::RowTitle)
                     .text_color(theme.text)
                     .child(automation.name.clone()),
             )
@@ -1228,7 +1228,7 @@ impl Waku {
                     .w(px(190.0))
                     .flex_none()
                     .truncate()
-                    .text_size(sp(12.0))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_secondary)
                     .child(schedule_label),
             )
@@ -1237,7 +1237,7 @@ impl Waku {
                     .w(px(110.0))
                     .flex_none()
                     .truncate()
-                    .text_size(sp(12.0))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_secondary)
                     .child(next_label),
             )
@@ -1252,7 +1252,7 @@ impl Waku {
                     .child(
                         div()
                             .truncate()
-                            .text_size(sp(12.0))
+                            .ui_text(TextRole::Detail)
                             .text_color(theme.text_secondary)
                             .child(last_label),
                     ),
@@ -1262,7 +1262,7 @@ impl Waku {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(sp(12.0))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_tertiary)
                     .child(automation.provider.display_name()),
             )
@@ -1329,7 +1329,7 @@ impl Waku {
                     .w(px(180.0))
                     .flex_none()
                     .truncate()
-                    .text_size(sp(12.5))
+                    .ui_text(TextRole::RowTitle)
                     .text_color(theme.text)
                     .child(row.automation_name.clone()),
             )
@@ -1337,7 +1337,7 @@ impl Waku {
                 div()
                     .w(px(90.0))
                     .flex_none()
-                    .text_size(sp(12.0))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_secondary)
                     .child(when),
             )
@@ -1345,7 +1345,7 @@ impl Waku {
                 div()
                     .w(px(110.0))
                     .flex_none()
-                    .text_size(sp(12.0))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_secondary)
                     .child(match run.trigger {
                         AutomationTrigger::Scheduled => tr!("automations.trigger_scheduled"),
@@ -1358,7 +1358,7 @@ impl Waku {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(sp(12.0))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_secondary)
                     .child(detail.unwrap_or_else(|| refusal.unwrap_or_else(|| "—".to_owned()))),
             )
@@ -1578,8 +1578,7 @@ impl Waku {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(sp(16.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .ui_text(TextRole::Header)
                             .text_color(theme.text)
                             .child(automation.name.clone()),
                     )
@@ -2776,13 +2775,13 @@ fn automations_status_row(theme: &Theme, title: String, hint: String) -> Div {
         .gap(px(8.0))
         .child(
             div()
-                .text_size(sp(14.0))
+                .ui_text(TextRole::RowTitle)
                 .text_color(theme.text)
                 .child(title),
         )
         .child(
             div()
-                .text_size(sp(12.5))
+                .ui_text(TextRole::Detail)
                 .text_color(theme.text_tertiary)
                 .child(hint),
         )

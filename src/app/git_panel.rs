@@ -18,6 +18,7 @@ use waku_client::git::{
 use waku_client::workspace::{CommitSearchScope, WorkspaceOperation, WorkspaceResult};
 
 use crate::ui::ActivationExt;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 use super::*;
 
@@ -4149,8 +4150,7 @@ impl Waku {
             .child(icon("icons/git-branch.svg", 13.0, theme.text_tertiary))
             .child(
                 div()
-                    .text_size(sp(13.0))
-                    .font_weight(FontWeight::MEDIUM)
+                    .ui_text(TextRole::Header)
                     .text_color(theme.text)
                     .child(tr!("git_panel.title")),
             )
@@ -5242,7 +5242,7 @@ impl Waku {
             .items_center()
             .gap(px(6.0))
             .cursor_default()
-            .text_size(sp(12.5))
+            .ui_text(TextRole::RowTitle)
             .hover(|style| style.bg(theme.overlay))
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .child(
@@ -6063,7 +6063,7 @@ impl Waku {
             .items_center()
             .gap(px(6.0))
             .cursor_default()
-            .text_size(sp(12.5))
+            .ui_text(TextRole::RowTitle)
             .hover(|style| style.bg(theme.overlay))
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .when(
@@ -6093,7 +6093,7 @@ impl Waku {
             .child(
                 div()
                     .flex_none()
-                    .text_size(sp(11.0))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_tertiary)
                     .child(format_time_ago(
                         unix_time().saturating_sub(entry.authored_at),

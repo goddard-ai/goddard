@@ -2,6 +2,7 @@
 //! each open panel owns its search, keyboard cursor, and virtualized list.
 use crate::input::{InputEvent, TextInput};
 use crate::theme::{Theme, hairline, sp};
+use crate::ui::style::{DesktopStyle, TextRole};
 use crate::ui::{
     icon,
     menu::{
@@ -11,7 +12,7 @@ use crate::ui::{
     tooltip::Tooltip,
 };
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, ListAlignment, ListState,
     MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, WeakEntity, Window, actions, div, list, prelude::FluentBuilder, px,
@@ -412,8 +413,7 @@ impl ProjectPicker {
             .items_center()
             .gap(px(8.0))
             .cursor_default()
-            .text_size(sp(12.5))
-            .line_height(sp(15.0))
+            .ui_text(TextRole::RowTitle)
             .text_color(theme.text)
             .when(highlighted, |row| row.bg(theme.overlay_strong))
             .hover(|row| row.bg(theme.overlay))
@@ -594,7 +594,7 @@ impl Render for ProjectPicker {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(sp(12.5))
+                .ui_text(TextRole::Description)
                 .text_color(theme.text_ghost)
                 .child(tr!("projects.none_found"))
                 .into_any_element()
@@ -700,8 +700,7 @@ impl Render for ProjectPicker {
                     .px(px(14.0))
                     .pt(px(3.0))
                     .pb(px(7.0))
-                    .text_size(sp(12.5))
-                    .font_weight(FontWeight::MEDIUM)
+                    .ui_text(TextRole::Section)
                     .text_color(theme.text_tertiary)
                     .child(tr!("projects.title")),
             )

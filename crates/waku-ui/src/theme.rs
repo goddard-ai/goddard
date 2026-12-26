@@ -1,9 +1,6 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use gpui::{
-    App, Global, Hsla, Pixels, Rems, Rgba, Window, WindowAppearance, hsla, px, rems, rgb,
-    transparent_black,
-};
+use gpui::{App, Global, Hsla, Pixels, Rems, Rgba, Window, WindowAppearance, hsla, px, rems, rgb};
 
 pub use waku_client::theme::{ThemeMode, ThemeName, ThemeSettings};
 
@@ -281,11 +278,7 @@ pub struct SyntaxColors {
     pub meta: Hsla,
 }
 
-/// Goddard's visual language, take two: neutral graphite surfaces in the spirit
-/// of Cursor — color is reserved for meaning. On macOS the sidebar's semantic
-/// tint is installed as a native layer above Sidebar vibrancy; keeping this
-/// GPUI surface clear avoids incorrectly accumulating the alpha of nested Metal
-/// backgrounds. Selected, hovered, and pressed rows remain a 6% neutral layer.
+/// Opaque sidebar surfaces keep the same contrast while docked, resizing or peeking.
 ///
 /// Named schemes (Gruvbox, Everforest, Kanagawa, Zenburn) keep the same
 /// semantic contract — the struct doesn't know which palette it carries.
@@ -296,6 +289,11 @@ pub struct Theme {
     pub sidebar: Hsla,
     pub sidebar_drag_background: Hsla,
     pub sidebar_item_background: Hsla,
+    pub navigation_selection: Hsla,
+    pub card_edge: Hsla,
+    pub event_background: Hsla,
+    pub metadata_rule: Hsla,
+    pub accent_text: Hsla,
     pub surface: Hsla,
     pub raised: Hsla,
     pub composer: Hsla,
@@ -361,6 +359,14 @@ pub struct Theme {
     pub ansi: [u32; 16],
 }
 
+/// Optional authored light surfaces. Other palettes derive these from their
+/// own foreground and background colors, including in high contrast.
+struct SurfaceAccents {
+    selected: u32,
+    card_edge: u32,
+    metadata_rule: u32,
+}
+
 /// The hand-picked part of a palette. [`Theme::from_spec`] derives the
 /// translucent layers — hover washes, borders, code wash, danger soft — from
 /// `neutral`, which must be the scheme's own gray so the tints land on-tint
@@ -368,9 +374,9 @@ pub struct Theme {
 struct ThemeSpec {
     is_dark: bool,
     canvas: u32,
-    /// Solid sidebar fill: non-macOS, transparency-off, and the native
-    /// vibrancy tint source.
+    /// Opaque backdrop shared by the docked pane and its overlay.
     sidebar_solid: u32,
+    accents: Option<SurfaceAccents>,
     surface: u32,
     raised: u32,
     composer: u32,
@@ -455,7 +461,10 @@ impl Theme {
         // Borders are solved rather than fixed: each palette gets the weakest
         // wash of its own neutral that clears the WCAG floor on every surface
         // a line can be painted on.
+        let selection = spec.accents.as_ref().map_or(spec.composer, |a| a.selected);
+        let accents = spec.accents.as_ref().filter(|_| !high_contrast());
         let surfaces = [
+            selection,
             spec.canvas,
             spec.surface,
             spec.raised,
@@ -471,8 +480,7 @@ impl Theme {
         let border_subtle = contrast_wash(neutral, spec.is_dark, &border_pairs, subtle_c);
         let border = contrast_wash(neutral, spec.is_dark, &border_pairs, border_c);
         let border_strong = contrast_wash(neutral, spec.is_dark, &border_pairs, strong_c);
-        // The sidebar divider is painted on the content column's `surface`
-        // edge and must read against the sidebar fill on the other side too.
+        // The divider must remain legible against both adjoining surfaces.
         let surface = rgb(spec.surface);
         let sidebar_pairs = [(surface, surface), (surface, rgb(spec.sidebar_solid))];
         let sidebar_border =
@@ -494,11 +502,12 @@ impl Theme {
         Self {
             is_dark: spec.is_dark,
             canvas: rgb(spec.canvas).into(),
-            sidebar: if cfg!(target_os = "macos") {
-                transparent_black()
-            } else {
-                rgb(spec.sidebar_solid).into()
-            },
+            sidebar: rgb(spec.sidebar_solid).into(),
+            navigation_selection: rgb(selection).into(),
+            accent_text: text_color(spec.accent, text_c),
+            card_edge: accents.map_or(border_subtle, |a| rgb(a.card_edge).into()),
+            metadata_rule: accents.map_or(border, |a| rgb(a.metadata_rule).into()),
+            event_background: Hsla::from(rgb(spec.text)).opacity(13. / 255.),
             sidebar_drag_background: rgb(spec.sidebar_solid).into(),
             sidebar_item_background: neutral.opacity(0.06),
             surface: rgb(spec.surface).into(),
@@ -553,6 +562,7 @@ impl Theme {
             is_dark: true,
             canvas: 0x1A1A1A,
             sidebar_solid: 0x181818,
+            accents: None,
             surface: 0x1A1A1A,
             raised: 0x232323,
             composer: 0x212121,
@@ -606,7 +616,12 @@ impl Theme {
         Self::from_spec(ThemeSpec {
             is_dark: false,
             canvas: 0xF6F5F6,
-            sidebar_solid: 0xF3F3F3,
+            sidebar_solid: 0xEEEEEE,
+            accents: Some(SurfaceAccents {
+                selected: 0xFBFAFB,
+                card_edge: 0xDBDBDB,
+                metadata_rule: 0xB7B7B7,
+            }),
             surface: 0xF6F5F6,
             raised: 0xECECEC,
             composer: 0xFFFFFF,
@@ -661,6 +676,7 @@ impl Theme {
             is_dark: true,
             canvas: 0x282828,
             sidebar_solid: 0x32302F,
+            accents: None,
             surface: 0x282828,
             raised: 0x3C3836,
             composer: 0x32302F,
@@ -713,6 +729,7 @@ impl Theme {
             is_dark: false,
             canvas: 0xF9F5D7,
             sidebar_solid: 0xF2E5BC,
+            accents: None,
             surface: 0xF9F5D7,
             raised: 0xF2E5BC,
             composer: 0xFBF1C7,
@@ -766,6 +783,7 @@ impl Theme {
             is_dark: true,
             canvas: 0x2D353B,
             sidebar_solid: 0x232A2E,
+            accents: None,
             surface: 0x2D353B,
             raised: 0x3D484D,
             composer: 0x343F44,
@@ -817,6 +835,7 @@ impl Theme {
             is_dark: false,
             canvas: 0xFDF6E3,
             sidebar_solid: 0xEFEBD4,
+            accents: None,
             surface: 0xFDF6E3,
             raised: 0xF4F0D9,
             composer: 0xFFFBEF,
@@ -870,6 +889,7 @@ impl Theme {
             is_dark: false,
             canvas: 0xF2ECBC,
             sidebar_solid: 0xE5DDB0,
+            accents: None,
             surface: 0xF2ECBC,
             raised: 0xE7DBA0,
             // Lotus has nothing lighter than its bg; the composer is a small
@@ -925,6 +945,7 @@ impl Theme {
             is_dark: true,
             canvas: 0x3F3F3F,
             sidebar_solid: 0x383838,
+            accents: None,
             surface: 0x3F3F3F,
             raised: 0x4F4F4F,
             composer: 0x494949,
@@ -982,6 +1003,7 @@ impl Theme {
             // Derived one step darker than the canvas; the scheme has no
             // darker surface of its own.
             sidebar_solid: 0x171A24,
+            accents: None,
             surface: 0x1B1E28,
             raised: 0x303340,
             composer: 0x232733,
@@ -1036,6 +1058,7 @@ impl Theme {
             is_dark: false,
             canvas: 0xFFFFFF,
             sidebar_solid: 0xF6F8FA,
+            accents: None,
             surface: 0xFFFFFF,
             raised: 0xF6F8FA,
             composer: 0xF6F8FA,
@@ -1088,6 +1111,7 @@ impl Theme {
             is_dark: true,
             canvas: 0x0D1117,
             sidebar_solid: 0x010409,
+            accents: None,
             surface: 0x0D1117,
             raised: 0x161B22,
             composer: 0x161B22,
@@ -1143,6 +1167,7 @@ impl Theme {
             is_dark: true,
             canvas: 0x282A36,
             sidebar_solid: 0x21222C,
+            accents: None,
             surface: 0x282A36,
             raised: 0x44475A,
             composer: 0x343746,
@@ -1199,6 +1224,7 @@ impl Theme {
             is_dark: false,
             canvas: 0xFAF4ED,
             sidebar_solid: 0xF8F0E7,
+            accents: None,
             surface: 0xFAF4ED,
             raised: 0xFFFAF3,
             composer: 0xFFFAF3,
@@ -1251,6 +1277,7 @@ impl Theme {
             is_dark: true,
             canvas: 0x232136,
             sidebar_solid: 0x1F1D30,
+            accents: None,
             surface: 0x232136,
             raised: 0x393552,
             composer: 0x2A273F,
@@ -1306,6 +1333,7 @@ impl Theme {
             canvas: 0x090E13,
             // The scheme's own bg_dim is a step *lighter* than its canvas.
             sidebar_solid: 0x1C1E25,
+            accents: None,
             surface: 0x090E13,
             raised: 0x22262D,
             composer: 0x1C1E25,
@@ -1358,6 +1386,7 @@ impl Theme {
             is_dark: false,
             canvas: 0xF2F1EF,
             sidebar_solid: 0xE2E1DF,
+            accents: None,
             surface: 0xF2F1EF,
             raised: 0xE2E1DF,
             // Pearl has nothing lighter than its bg; the composer is a small
@@ -1415,6 +1444,7 @@ impl Theme {
             is_dark: true,
             canvas: 0x1A1510,
             sidebar_solid: 0x14120F,
+            accents: None,
             surface: 0x1A1510,
             raised: 0x222018,
             composer: 0x1F1D17,
@@ -1470,6 +1500,7 @@ impl Theme {
             is_dark: false,
             canvas: 0xF5EDE0,
             sidebar_solid: 0xEDE6DA,
+            accents: None,
             surface: 0xF5EDE0,
             raised: 0xF0E8DC,
             composer: 0xFAF6F0,
@@ -1688,6 +1719,7 @@ mod tests {
                     theme.inset,
                     theme.terminal,
                     theme.sidebar_drag_background,
+                    theme.navigation_selection,
                 ]
                 .map(Hsla::to_rgb);
                 // f32 solve noise sits under the floor by ~1e-6; the epsilon
@@ -1746,11 +1778,13 @@ mod tests {
                     theme.inset,
                     theme.terminal,
                     theme.sidebar_drag_background,
+                    theme.navigation_selection,
                 ]
                 .map(Hsla::to_rgb)
                 .to_vec();
                 surfaces.push(sheen_top(theme.raised, theme.is_dark).to_rgb());
                 for (token, color, target) in [
+                    ("accent_text", theme.accent_text, primary),
                     ("text", theme.text, primary),
                     ("text_secondary", theme.text_secondary, secondary),
                     ("text_tertiary", theme.text_tertiary, tertiary),

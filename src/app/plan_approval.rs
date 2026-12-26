@@ -1,6 +1,7 @@
 use super::*;
 use crate::ui::ActivationExt;
 use crate::ui::shortcut::ShortcutHint;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 /// The canned-prompt id the approval chip sends — a CANNED_PROMPTS entry,
 /// so the text is localizable, user-editable under Settings' suggested
@@ -329,13 +330,13 @@ impl Waku {
                         .whitespace_normal()
                         .child(
                             div()
-                                .text_size(sp(12.5))
+                                .ui_text(TextRole::RowTitle)
                                 .text_color(theme.text_secondary)
                                 .child(title),
                         )
                         .child(
                             div()
-                                .text_size(sp(11.5))
+                                .ui_text(TextRole::Detail)
                                 .text_color(theme.text_tertiary)
                                 .child(hint),
                         ),

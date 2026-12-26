@@ -15,6 +15,7 @@ use super::command_palette::{
 use super::full_access_dialog::{ConfirmFullAccessDialog, DismissFullAccessDialog};
 use super::reclaim_dialog::ConfirmReclaimDialog;
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 use crate::{
     AdjustFontSize, BrowserAddressCancel, BrowserBack, BrowserDevtools, BrowserForward,
     BrowserHardReload, BrowserReload, BrowserStop, FocusBrowserAddress, FontSizeDirection,
@@ -1061,7 +1062,7 @@ impl Waku {
                         div()
                             .px(px(4.0))
                             .pb(px(4.0))
-                            .text_size(sp(11.5))
+                            .ui_text(TextRole::Section)
                             .text_color(theme.text_secondary)
                             .child(section.title.clone()),
                     )
@@ -1077,7 +1078,7 @@ impl Waku {
                                     .min_w_0()
                                     .flex_1()
                                     .truncate()
-                                    .text_size(sp(12.5))
+                                    .ui_text(TextRole::RowTitle)
                                     .text_color(theme.text)
                                     .child(label.clone()),
                             )
@@ -1163,7 +1164,7 @@ impl Waku {
                     .pt(px(14.0))
                     .pb(px(10.0))
                     .flex_none()
-                    .text_size(sp(14.0))
+                    .ui_text(TextRole::Header)
                     .text_color(theme.text)
                     .child(tr!("shortcuts.title")),
             )

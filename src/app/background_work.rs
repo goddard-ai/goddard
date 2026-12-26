@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 use crate::app::sessions::CANCEL_DRAIN_TIMEOUT;
 
 const MAX_BACKGROUND_OUTPUT_BYTES: usize = 512 * 1024;
@@ -1051,8 +1052,7 @@ impl Waku {
                     .items_center()
                     .gap(px(6.0))
                     .cursor_default()
-                    .text_size(sp(12.5))
-                    .font_weight(FontWeight::MEDIUM)
+                    .ui_text(TextRole::FieldLabel)
                     .focus_visible(|style| style.bg(theme.focus_highlight()))
                     .hover(|style| style.bg(theme.overlay))
                     .active(|style| style.bg(theme.overlay_strong))
@@ -1640,8 +1640,7 @@ impl Waku {
                     .child(
                         div()
                             .truncate()
-                            .text_size(sp(12.5))
-                            .font_weight(FontWeight::MEDIUM)
+                            .ui_text(TextRole::FieldLabel)
                             .text_color(theme.text)
                             .child(single_line_label(&item.display_title())),
                     )
@@ -1650,7 +1649,7 @@ impl Waku {
                             .flex()
                             .items_center()
                             .gap(px(5.0))
-                            .text_size(sp(12.5))
+                            .ui_text(TextRole::Detail)
                             .text_color(theme.text_tertiary)
                             .child(rendered_work_status_icon(item.status, 9.0, status_color))
                             .child(work_status_label(item.status))
@@ -1782,8 +1781,7 @@ impl Waku {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(sp(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .ui_text(TextRole::FieldLabel)
                                     .text_color(theme.text)
                                     .child(single_line_label(&item.display_title())),
                             )
@@ -1792,7 +1790,7 @@ impl Waku {
                                     .flex()
                                     .items_center()
                                     .gap(px(5.0))
-                                    .text_size(sp(12.5))
+                                    .ui_text(TextRole::Detail)
                                     .text_color(theme.text_tertiary)
                                     .child(rendered_work_status_icon(
                                         item.status,
@@ -2260,7 +2258,7 @@ fn render_environment_summary_section(
                 .px(px(8.0))
                 .flex()
                 .items_center()
-                .text_size(sp(13.5))
+                .ui_text(TextRole::Section)
                 .text_color(theme.text_tertiary)
                 .child(tr!("environment.title")),
         )
@@ -2320,7 +2318,7 @@ fn render_environment_action_row(
                 .min_w_0()
                 .flex_1()
                 .truncate()
-                .text_size(sp(13.5))
+                .ui_text(TextRole::Action)
                 .text_color(foreground)
                 .child(label),
         )
@@ -2362,7 +2360,7 @@ fn render_background_summary_section(
         .child(
             div()
                 .px(px(8.0))
-                .text_size(sp(13.0))
+                .ui_text(TextRole::Section)
                 .text_color(theme.text_tertiary)
                 .child(label),
         )

@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 use gpui::{Role, Task};
 use waku_client::DaemonKey;
 use waku_protocol::landing::SubmittedCommit;
@@ -433,8 +434,7 @@ fn render_commit_row(
         .focus_visible(|row| row.bg(theme.focus_highlight()))
         .child(
             div()
-                .text_size(sp(13.0))
-                .line_height(sp(17.0))
+                .ui_text(TextRole::RowTitle)
                 .child(commit.subject.clone()),
         )
         .child(
@@ -442,8 +442,7 @@ fn render_commit_row(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .text_size(sp(11.0))
-                .line_height(sp(14.0))
+                .ui_text(TextRole::Compact)
                 .text_color(theme.text_secondary)
                 .child(
                     div()

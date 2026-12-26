@@ -113,10 +113,11 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
-use crate::theme::{Theme, hairline, sheen_top, sp};
+use crate::theme::{Theme, hairline, sheen_top};
 use crate::ui::icon;
 use crate::ui::motion;
 use crate::ui::shortcut::ShortcutHint;
+use crate::ui::style::{DesktopStyle, TextRole};
 use crate::ui::tooltip::Tooltip;
 
 /// A trailing star toggle on an entry row — a picker's "favorite this
@@ -1525,7 +1526,7 @@ impl RenderOnce for MenuCard {
                 .min_w(px(176.0))
                 .max_w(px(320.0))
                 .py(px(4.0))
-                .rounded(px(11.0))
+                .rounded(px(12.))
                 .border(hairline())
                 .border_color(theme.border_subtle)
                 .bg(card_bg(&theme))
@@ -1570,7 +1571,7 @@ impl RenderOnce for MenuCard {
             .min_w(px(176.0))
             .max_w(px(320.0))
             .py(px(4.0))
-            .rounded(px(11.0))
+            .rounded(px(12.))
             .border(hairline())
             .border_color(theme.border_subtle)
             .bg(card_bg(&theme))
@@ -1669,9 +1670,7 @@ fn render_menu_item(
             .px(px(10.0))
             .pt(px(6.0))
             .pb(px(2.0))
-            .text_size(sp(12.5))
-            .line_height(sp(14.0))
-            .font_weight(FontWeight::MEDIUM)
+            .ui_text(TextRole::Section)
             .text_color(theme.text_tertiary)
             .child(label)
             .into_any_element(),
@@ -2022,8 +2021,7 @@ fn row(
         .flex()
         .items_center()
         .gap(px(8.0))
-        .text_size(sp(12.5))
-        .line_height(sp(15.0))
+        .ui_text(TextRole::Action)
         .when(highlighted, |element| element.bg(highlight))
         .when_some(on_click, |element, on_click| {
             let up_handle = handle.clone();

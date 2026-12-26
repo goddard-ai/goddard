@@ -4,6 +4,7 @@ use super::composer::ComposerCard;
 use gpui::{Anchor, KeyBinding, actions, anchored, deferred};
 
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 use crate::persistence::{ComposerDraft, ComposerDraftKey, SavedDraft};
 
 /// Cap on kept undo records — each holds a full draft payload.
@@ -825,8 +826,7 @@ impl Waku {
                 div()
                     .w_full()
                     .truncate()
-                    .text_size(sp(14.))
-                    .line_height(sp(19.))
+                    .ui_text(TextRole::RowTitle)
                     .text_color(theme.text)
                     .child(preview),
             )
@@ -836,8 +836,7 @@ impl Waku {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .text_size(sp(12.))
-                    .line_height(sp(16.))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_secondary)
                     .child(
                         div()

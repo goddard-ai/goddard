@@ -983,6 +983,7 @@ pub struct TextInput {
     annotation_ranges: Vec<(Range<usize>, bool)>,
     content: SharedString,
     placeholder: SharedString,
+    composer_hint: bool,
     accessibility_label: Option<SharedString>,
     selected_range: Range<usize>,
     selection_reversed: bool,
@@ -1083,6 +1084,7 @@ impl TextInput {
             annotation_ranges: Vec::new(),
             content: "".into(),
             placeholder: "".into(),
+            composer_hint: false,
             accessibility_label: None,
             selected_range: 0..0,
             selection_reversed: false,
@@ -4038,7 +4040,12 @@ impl Element for InputElement {
         let translate =
             |range: &Range<usize>| input.display_index(range.start)..input.display_index(range.end);
         let (display_text, text_color, selected_range, marked_range) = if content_is_empty {
-            (input.placeholder.clone(), theme.text_ghost, None, None)
+            let hint = if input.composer_hint {
+                theme.text_tertiary
+            } else {
+                theme.text_ghost
+            };
+            (input.placeholder.clone(), hint, None, None)
         } else if masked {
             (
                 SharedString::from(MASK_BULLET.repeat(content.chars().count())),
@@ -4686,7 +4693,9 @@ pub struct ComposerInput {
 impl ComposerInput {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
-            TextInput::new(window, cx)
+            let mut field = TextInput::new(window, cx);
+            field.composer_hint = true;
+            field
                 .multi_line()
                 .submit_on_enter()
                 .auto_height()

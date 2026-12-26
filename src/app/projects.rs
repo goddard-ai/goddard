@@ -15,6 +15,7 @@ use std::collections::HashSet;
 use super::*;
 
 use crate::ui::ActivationExt;
+use crate::ui::style::{DesktopStyle, TextRole};
 use waku_client::{
     GitHubAvailability, PullRequestSummary, RepoBranch, RepoWorktree, WorkItemQueryState,
 };
@@ -2065,8 +2066,7 @@ impl Waku {
                 .hover(|style| style.bg(theme.overlay))
                 .child(
                     div()
-                        .text_size(sp(16.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .ui_text(TextRole::Header)
                         .text_color(theme.text)
                         .max_w(px(240.0))
                         .truncate()
@@ -2177,7 +2177,7 @@ impl Waku {
             .rounded(px(5.0))
             .flex()
             .items_center()
-            .text_size(sp(15.0))
+            .ui_text(TextRole::Action)
             .when(!enabled, |element| element.text_color(theme.text_ghost))
             .when(enabled, |element| {
                 let element = element
@@ -2267,7 +2267,7 @@ impl Waku {
                     .hover(|style| style.bg(theme.overlay))
                     .child(
                         div()
-                            .text_size(sp(15.0))
+                            .ui_text(TextRole::Action)
                             .text_color(theme.text_secondary)
                             .child(state_label),
                     )
@@ -2856,14 +2856,14 @@ impl Waku {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(sp(14.5))
+                    .ui_text(TextRole::RowTitle)
                     .text_color(theme.text)
                     .child(subject),
             )
             .child(
                 div()
                     .flex_none()
-                    .text_size(sp(13.0))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_tertiary)
                     .child(format!("{author} · {age}")),
             )
@@ -2871,7 +2871,7 @@ impl Waku {
                 element.child(
                     div()
                         .flex_none()
-                        .text_size(sp(13.0))
+                        .ui_text(TextRole::Detail)
                         .text_color(theme.text_tertiary)
                         .child(reviewers),
                 )
@@ -2893,7 +2893,7 @@ impl Waku {
                         .flex()
                         .items_center()
                         .bg(theme.accent.opacity(0.12))
-                        .text_size(sp(11.5))
+                        .ui_text(TextRole::Detail)
                         .text_color(theme.accent)
                         .child(tr!("projects.review_frontier")),
                 )
@@ -3107,14 +3107,13 @@ impl Waku {
             .child(icon("icons/globe.svg", 12.0, theme.text_tertiary))
             .child(
                 div()
-                    .text_size(sp(14.5))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .ui_text(TextRole::Section)
                     .text_color(theme.text_secondary)
                     .child(remote.clone()),
             )
             .child(
                 div()
-                    .text_size(sp(14.0))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_tertiary)
                     .child(format!("{count}")),
             )
@@ -3267,7 +3266,7 @@ impl Waku {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(sp(15.5))
+                    .ui_text(TextRole::RowTitle)
                     .text_color(theme.text)
                     .child(name),
             );
@@ -3289,7 +3288,7 @@ impl Waku {
                 None => div()
                     .min_w_0()
                     .truncate()
-                    .text_size(sp(14.0))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_tertiary)
                     .child(format!("@{}", &entry.head[..entry.head.len().min(8)]))
                     .into_any_element(),
@@ -3307,7 +3306,7 @@ impl Waku {
                 .child(icon("icons/circle-dot.svg", 10.0, theme.warning))
                 .child(
                     div()
-                        .text_size(sp(14.0))
+                        .ui_text(TextRole::Detail)
                         .text_color(theme.warning)
                         .child(format!("{dirty}")),
                 );
@@ -3324,7 +3323,7 @@ impl Waku {
                 .child(icon("icons/message-square.svg", 10.0, theme.text_tertiary))
                 .child(
                     div()
-                        .text_size(sp(14.0))
+                        .ui_text(TextRole::Detail)
                         .text_color(theme.text_tertiary)
                         .child(format!("{sessions}")),
                 );
@@ -3335,7 +3334,7 @@ impl Waku {
             .w(px(state.worktree_col_widths[3]))
             .min_w_0()
             .truncate()
-            .text_size(sp(14.0))
+            .ui_text(TextRole::Detail)
             .text_color(theme.text_tertiary)
             .child(
                 entry
@@ -3401,7 +3400,7 @@ impl Waku {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(sp(15.5))
+                    .ui_text(TextRole::RowTitle)
                     .text_color(theme.text)
                     .child(match &remote {
                         Some(remote) => format!("{remote}/{name}"),
@@ -3438,7 +3437,7 @@ impl Waku {
                 div()
                     .id(SharedString::from(format!("projects-pr-{}", pr.number)))
                     .flex_none()
-                    .text_size(sp(14.0))
+                    .ui_text(TextRole::Detail)
                     .text_color(color)
                     .cursor_default()
                     .tooltip(Tooltip::text(tr!("projects.open_pull_request")))
@@ -3459,7 +3458,7 @@ impl Waku {
         if ahead.unwrap_or(0) > 0 || behind.unwrap_or(0) > 0 {
             divergence_cell = divergence_cell.child(
                 div()
-                    .text_size(sp(14.0))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_tertiary)
                     .child(format!("↑{} ↓{}", ahead.unwrap_or(0), behind.unwrap_or(0))),
             );
@@ -3469,7 +3468,7 @@ impl Waku {
             .flex_1()
             .min_w_0()
             .truncate()
-            .text_size(sp(14.5))
+            .ui_text(TextRole::Detail)
             .text_color(theme.text_tertiary)
             .child(subject.unwrap_or_default());
 
@@ -3478,7 +3477,7 @@ impl Waku {
             .w(px(state.branch_col_widths[2]))
             .min_w_0()
             .truncate()
-            .text_size(sp(14.0))
+            .ui_text(TextRole::Detail)
             .text_color(theme.text_tertiary)
             .child(
                 at.map(|at| sidebar::format_time_ago(unix_time().saturating_sub(at)))
@@ -3838,8 +3837,7 @@ impl Waku {
                 .bg(theme.raised)
                 .child(
                     div()
-                        .text_size(sp(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .ui_text(TextRole::Action)
                         .text_color(theme.text)
                         .child(tr!("projects.selected_count", count = count)),
                 )

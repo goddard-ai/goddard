@@ -1,12 +1,14 @@
 use super::*;
 use crate::ui::ActivationExt;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 use chrono::{Datelike, Days};
 use std::path::Path;
 use waku_client::git::CommitEntry;
 
+const USER_MESSAGE_PADDING_Y: f32 = 7.5;
 const USER_MESSAGE_MAX_HEIGHT: f32 = 400.0;
-const USER_MESSAGE_VIEWPORT_MAX_HEIGHT: f32 = USER_MESSAGE_MAX_HEIGHT - 16.0;
+const USER_MESSAGE_VIEWPORT_MAX_HEIGHT: f32 = USER_MESSAGE_MAX_HEIGHT - 2. * USER_MESSAGE_PADDING_Y;
 /// Room the "Show more" row takes inside a capped bubble; the clipped viewport
 /// yields it so the whole bubble stays within the cap.
 const USER_MESSAGE_EXPANDER_HEIGHT: f32 = 24.0;
@@ -240,8 +242,7 @@ pub(super) fn render_message_footer(
         .px(px(4.0))
         .flex()
         .items_center()
-        .text_size(sp(12.5))
-        .line_height(sp(14.0))
+        .ui_text(TextRole::Compact)
         .text_color(footer_color)
         .child(format_message_time(footer_time))
         .when_some(
@@ -1548,13 +1549,11 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                             .relative()
                             .overflow_hidden()
                             .rounded(px(15.0))
-                            .border(hairline())
-                            .border_color(theme.raised)
                             .bg(theme.raised)
-                            .px(px(11.0))
-                            .py(px(7.0))
+                            .px(px(12.0))
+                            .py(px(USER_MESSAGE_PADDING_Y))
                             .text_size(sp(14.0))
-                            .line_height(sp(20.0))
+                            .line_height(sp(21.0))
                             .child(
                                 div()
                                     .min_w_0()

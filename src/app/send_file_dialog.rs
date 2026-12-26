@@ -5,6 +5,7 @@
 use gpui::{KeyBinding, Subscription, actions};
 
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 actions!(
     waku_send_file_dialog,
@@ -223,7 +224,7 @@ impl Waku {
                     .flex()
                     .items_center()
                     .gap(px(9.0))
-                    .text_size(sp(14.0))
+                    .ui_text(TextRole::Header)
                     .text_color(theme.text)
                     .child(icon("icons/send.svg", 15.0, theme.text))
                     .child(div().min_w_0().truncate().child(title)),
@@ -245,7 +246,7 @@ impl Waku {
                             .min_w_0()
                             .flex_1()
                             .truncate()
-                            .text_size(sp(12.5))
+                            .ui_text(TextRole::RowTitle)
                             .text_color(theme.text_secondary)
                             .child(dialog.file_name.clone()),
                         &dialog.file_focus,
@@ -260,7 +261,7 @@ impl Waku {
                 div()
                     .h(px(38.0))
                     .px(px(16.0))
-                    .text_size(sp(13.0))
+                    .ui_text(TextRole::FieldLabel)
                     .text_color(theme.text)
                     .child(title_field),
             )
@@ -332,7 +333,7 @@ fn render_send_file_action_row(
         .items_center()
         .gap(px(10.0))
         .cursor_default()
-        .text_size(sp(14.0))
+        .ui_text(TextRole::Action)
         .text_color(theme.text)
         .focus_visible(|style| style.bg(theme.focus_highlight()))
         .hover(|style| style.bg(theme.overlay_strong))

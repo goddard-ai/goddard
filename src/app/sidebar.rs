@@ -4,6 +4,7 @@ use gpui::{AvailableSpace, ContentMask, DispatchPhase, KeyBinding, ScrollEvent, 
 use super::*;
 use crate::ui::ActivationExt;
 use crate::ui::shortcut::ShortcutHint;
+use crate::ui::style::{DesktopStyle, NavigationRow, TextRole};
 use waku_client::friends::TransferStatus;
 use waku_client::persistence::SidebarProjectOrderEntry;
 
@@ -398,8 +399,7 @@ fn session_group_header(theme: &Theme, height: f32) -> Div {
         .px(px(SIDEBAR_GROUP_HEADER_INSET))
         .flex()
         .items_center()
-        .text_size(sp(13.0))
-        .font_weight(FontWeight::MEDIUM)
+        .ui_text(TextRole::Section)
         .text_color(theme.text_secondary)
 }
 
@@ -493,7 +493,6 @@ fn append_sidebar_employee_group(
             });
         }
     }
-    rows.push(SidebarRow::CollapsibleGroupSpacer { collapsed });
 }
 
 /// How many finished employees an expanded group lists before its fold row:
@@ -516,7 +515,6 @@ fn append_sidebar_planning_group(rows: &mut Vec<SidebarRow>, sessions: &[Uuid], 
     if !collapsed {
         rows.extend(sessions.iter().copied().map(SidebarRow::Planning));
     }
-    rows.push(SidebarRow::CollapsibleGroupSpacer { collapsed });
 }
 
 /// Flat Boss lists keep planning first and expose every listed employee,
@@ -755,12 +753,9 @@ fn updater_button_available_content(
         )
 }
 
-/// Height of a session card plus the separation reserved beneath it in the
-/// virtualized sidebar list. Keep the gap inside the list row so measured and
-/// estimated heights stay identical for off-screen sessions.
-pub(super) const SIDEBAR_SESSION_CARD_HEIGHT: f32 = 51.0;
-pub(super) const SIDEBAR_SESSION_ROW_GAP: f32 = 1.0;
-const SIDEBAR_SESSION_ROW_HEIGHT: f32 = SIDEBAR_SESSION_CARD_HEIGHT + SIDEBAR_SESSION_ROW_GAP;
+pub(super) const SIDEBAR_SESSION_ROW_GAP: f32 = NavigationRow::STANDARD.after;
+/// Includes the gap above a roster label. Only task groups need a separate spacer.
+const SIDEBAR_ROSTER_HEADER_HEIGHT: f32 = 26.;
 const SIDEBAR_ACTION_ROW_HEIGHT: f32 = 30.0;
 /// Separation above each action button in the sidebar stack. Kept inside the
 /// list row — like the session row gap — so measured and estimated heights
@@ -770,7 +765,7 @@ const SIDEBAR_GROUP_HEADER_HEIGHT: f32 = 28.0;
 const SIDEBAR_GROUP_HEADER_BOTTOM_GAP: f32 = 2.0;
 const SIDEBAR_SHOW_MORE_ROW_HEIGHT: f32 = 30.0;
 /// The larger separation used after expanded groups and between sidebar blocks.
-const SIDEBAR_GROUP_SPACER_HEIGHT: f32 = 10.0;
+const SIDEBAR_GROUP_SPACER_HEIGHT: f32 = 11.0;
 
 /// How long a published deliverable keeps its row in the Recent deliverables group —
 /// measured from its last publish, so a re-published deliverable jumps back in.
@@ -782,7 +777,7 @@ const SIDEBAR_DELIVERABLE_DEFAULT_VISIBLE: usize = 5;
 const SIDEBAR_GROUP_HEADER_INSET: f32 = 8.0;
 const SIDEBAR_FLAT_TASK_INSET: f32 = 8.0;
 pub(super) const BOSS_SIDEBAR_ROW_INSET: f32 = 8.0;
-pub(super) const BOSS_SIDEBAR_ROW_GAP: f32 = 8.0;
+const BOSS_SIDEBAR_ROW_GAP: f32 = NavigationRow::AVATAR_GAP;
 const SIDEBAR_GROUP_ICON_WIDTH: f32 = 14.0;
 const SIDEBAR_GROUP_ICON_GAP: f32 = 5.0;
 /// A grouped row indents just far enough to align its title's first glyph
@@ -1888,20 +1883,42 @@ pub(super) fn sidebar_shortcut_chip_label(index: usize) -> String {
     }
 }
 
-fn sidebar_row_height(row: SidebarRow) -> Pixels {
+fn sidebar_header_height(group: SidebarGroup) -> f32 {
+    match group {
+        SidebarGroup::Terminals | SidebarGroup::Deliverables => SIDEBAR_ACTION_ROW_HEIGHT,
+        SidebarGroup::Planning
+        | SidebarGroup::Errands
+        | SidebarGroup::Outcomes
+        | SidebarGroup::Waiting
+        | SidebarGroup::Employees => SIDEBAR_ROSTER_HEADER_HEIGHT,
+        _ => SIDEBAR_GROUP_HEADER_HEIGHT,
+    }
+}
+
+fn sidebar_row_height(row: SidebarRow, font_size: f32) -> Pixels {
     px(match row {
         SidebarRow::Search | SidebarRow::Projects | SidebarRow::Inbox => {
             SIDEBAR_ACTION_ROW_HEIGHT + SIDEBAR_ACTION_ROW_GAP
         }
-        SidebarRow::Header(SidebarGroup::Terminals | SidebarGroup::Deliverables) => {
-            SIDEBAR_ACTION_ROW_HEIGHT + SIDEBAR_ACTION_ROW_GAP + SIDEBAR_GROUP_HEADER_BOTTOM_GAP
+        SidebarRow::Header(group) => {
+            let top = if matches!(group, SidebarGroup::Terminals | SidebarGroup::Deliverables) {
+                SIDEBAR_ACTION_ROW_GAP
+            } else {
+                0.
+            };
+            let bottom = if group == SidebarGroup::Deliverables {
+                SIDEBAR_GROUP_HEADER_BOTTOM_GAP
+            } else {
+                0.
+            };
+            top + sidebar_header_height(group) + bottom
         }
-        SidebarRow::Header(_) => SIDEBAR_GROUP_HEADER_HEIGHT + SIDEBAR_GROUP_HEADER_BOTTOM_GAP,
-        SidebarRow::Session(_) | SidebarRow::Deliverable(..) | SidebarRow::Employee(_) => {
-            SIDEBAR_SESSION_ROW_HEIGHT
-        }
-        SidebarRow::Boss(_) | SidebarRow::Counsel(_) | SidebarRow::Planning(_) => 42.0,
-        SidebarRow::Terminal(_) => terminals::SIDEBAR_TERMINAL_ROW_HEIGHT,
+        SidebarRow::Session(_)
+        | SidebarRow::Deliverable(..)
+        | SidebarRow::Employee(_)
+        | SidebarRow::Planning(_)
+        | SidebarRow::Terminal(_) => NavigationRow::STANDARD.step(font_size),
+        SidebarRow::Boss(_) | SidebarRow::Counsel(_) => NavigationRow::IDENTITY.step(font_size),
         SidebarRow::BossShowMore(_)
         | SidebarRow::ErrandsShowMore(_)
         | SidebarRow::EmployeesShowMore(_)
@@ -1928,19 +1945,26 @@ pub(super) struct SidebarStickyTask {
 }
 
 impl SidebarStickyTask {
-    fn height(self, rows: &[SidebarRow]) -> Pixels {
-        sidebar_row_height(rows[self.header]) + sidebar_row_height(rows[self.task])
+    fn height(self, font_size: f32, rows: &[SidebarRow]) -> Pixels {
+        sidebar_row_height(rows[self.header], font_size)
+            + sidebar_row_height(rows[self.task], font_size)
     }
 
-    fn needs_sticky(self, rows: &[SidebarRow], top: ListOffset, height: Pixels) -> bool {
-        let mut space = height - self.height(rows);
+    fn needs_sticky(
+        self,
+        font_size: f32,
+        rows: &[SidebarRow],
+        top: ListOffset,
+        height: Pixels,
+    ) -> bool {
+        let mut space = height - self.height(font_size, rows);
         if space <= Pixels::ZERO || top.item_ix >= self.pinned_end {
             return false;
         }
         space += top.offset_in_item;
         // Stop at the viewport edge even if there are thousands of pinned tasks.
         for (offset, row) in rows[top.item_ix..self.pinned_end].iter().enumerate() {
-            space -= sidebar_row_height(*row);
+            space -= sidebar_row_height(*row, font_size);
             if space < Pixels::ZERO {
                 return top.item_ix + offset >= self.pinned_start;
             }
@@ -1970,15 +1994,16 @@ fn sidebar_offscreen_edge(list: &ListState, index: usize) -> Option<SidebarEdge>
 }
 
 fn sidebar_bottom_aligned_offset(
+    font_size: f32,
     rows: &[SidebarRow],
     target: usize,
     viewport_height: Pixels,
 ) -> ListOffset {
     let mut item_ix = target;
-    let mut height = sidebar_row_height(rows[target]);
+    let mut height = sidebar_row_height(rows[target], font_size);
     while item_ix > 0 && height < viewport_height {
         item_ix -= 1;
-        height += sidebar_row_height(rows[item_ix]);
+        height += sidebar_row_height(rows[item_ix], font_size);
     }
     ListOffset {
         item_ix,
@@ -1987,6 +2012,7 @@ fn sidebar_bottom_aligned_offset(
 }
 
 fn sidebar_reveal_offset(
+    font_size: f32,
     rows: &[SidebarRow],
     index: usize,
     top: ListOffset,
@@ -1999,14 +2025,14 @@ fn sidebar_reveal_offset(
         rows[top.item_ix..index]
             .iter()
             .copied()
-            .map(sidebar_row_height)
+            .map(|row| sidebar_row_height(row, font_size))
             .sum::<Pixels>()
             - top.offset_in_item
     } else {
         -rows[index..top.item_ix.min(rows.len())]
             .iter()
             .copied()
-            .map(sidebar_row_height)
+            .map(|row| sidebar_row_height(row, font_size))
             .sum::<Pixels>()
             - top.offset_in_item
     };
@@ -2015,14 +2041,20 @@ fn sidebar_reveal_offset(
             item_ix: index,
             offset_in_item: Pixels::ZERO,
         })
-    } else if item_top + sidebar_row_height(rows[index]) > viewport_height {
-        Some(sidebar_bottom_aligned_offset(rows, index, viewport_height))
+    } else if item_top + sidebar_row_height(rows[index], font_size) > viewport_height {
+        Some(sidebar_bottom_aligned_offset(
+            font_size,
+            rows,
+            index,
+            viewport_height,
+        ))
     } else {
         None
     }
 }
 
 fn reveal_sidebar_list_row(
+    font_size: f32,
     list: &ListState,
     rows: &[SidebarRow],
     index: usize,
@@ -2033,20 +2065,27 @@ fn reveal_sidebar_list_row(
     // let us check visibility without mistaking an unmeasured row for a hidden one.
     let top = list.logical_scroll_top();
     let mut height = history_height;
-    if let Some(sticky) = sticky_task.filter(|sticky| sticky.needs_sticky(rows, top, height)) {
+    if let Some(sticky) =
+        sticky_task.filter(|sticky| sticky.needs_sticky(font_size, rows, top, height))
+    {
         if index == sticky.task {
             return;
         }
         if index < sticky.pinned_end {
-            height -= sticky.height(rows);
+            height -= sticky.height(font_size, rows);
         }
     }
-    if let Some(offset) = sidebar_reveal_offset(rows, index, top, height) {
+    if let Some(offset) = sidebar_reveal_offset(font_size, rows, index, top, height) {
         list.scroll_to(offset);
     }
 }
 
-fn splice_sidebar_rows(list: &ListState, previous: &[SidebarRow], rows: &[SidebarRow]) {
+fn splice_sidebar_rows(
+    font_size: f32,
+    list: &ListState,
+    previous: &[SidebarRow],
+    rows: &[SidebarRow],
+) {
     let prefix = previous
         .iter()
         .zip(rows)
@@ -2073,7 +2112,7 @@ fn splice_sidebar_rows(list: &ListState, previous: &[SidebarRow], rows: &[Sideba
         rows.len() - prefix - suffix,
     );
     list.clone()
-        .with_uniform_item_height(px(SIDEBAR_SESSION_ROW_HEIGHT));
+        .with_uniform_item_height(px(NavigationRow::STANDARD.step(font_size)));
     list.scroll_to(ListOffset {
         item_ix: anchor
             .unwrap_or(top.item_ix)
@@ -2598,7 +2637,7 @@ impl Waku {
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .text_size(sp(14.0))
+                    .ui_text(TextRole::Action)
                     .text_color(theme.text_secondary)
                     .child(label),
             )
@@ -4007,6 +4046,8 @@ impl Waku {
             .flex_none()
             .flex()
             .flex_col()
+            .rounded_tr(px(12.))
+            .rounded_br(px(12.))
             .bg(if is_resizing {
                 theme.sidebar_drag_background
             } else {
@@ -4104,6 +4145,7 @@ impl Waku {
         let list_state = self.sidebar_list_state.clone();
         let scrollbar_state = self.sidebar_scrollbar.clone();
         let fallback = self.sidebar_sticky_task.get();
+        let font_size = self.state.ui_font_size;
 
         canvas(
             move |bounds, window, cx| {
@@ -4225,6 +4267,7 @@ impl Waku {
                 if below.is_none()
                     && let Some(task) = fallback.filter(|task| {
                         task.needs_sticky(
+                            font_size,
                             &rows,
                             list_state.logical_scroll_top(),
                             viewport.size.height,
@@ -4298,6 +4341,7 @@ impl Waku {
             return;
         };
         if let Some(offset) = sidebar_reveal_offset(
+            self.state.ui_font_size,
             &rows,
             index,
             self.sidebar_list_state.logical_scroll_top(),
@@ -4324,6 +4368,7 @@ impl Waku {
             .position(|row| *row == SidebarRow::Terminal(terminal_id))
         {
             reveal_sidebar_list_row(
+                self.state.ui_font_size,
                 &self.sidebar_list_state,
                 &rows,
                 index,
@@ -5193,9 +5238,6 @@ impl Waku {
                 rows.push(SidebarRow::Terminal(terminal_id));
             }
         }
-        rows.push(SidebarRow::CollapsibleGroupSpacer {
-            collapsed: terminals_collapsed,
-        });
         // Deliverables an employee produced and the boss published stay in the
         // utility cluster beside Terminals, above the spacer before the Boss
         // block. Under project grouping they keep this dedicated group rather
@@ -5256,7 +5298,6 @@ impl Waku {
                 );
                 rows.extend(fold.map(|fold| fold.row(SidebarGroup::Deliverables)));
             }
-            rows.push(SidebarRow::CollapsibleGroupSpacer { collapsed });
         }
         // Separate the whole utility cluster from the Boss block below.
         rows.push(SidebarRow::GroupSpacer);
@@ -5622,14 +5663,21 @@ impl Waku {
             return;
         }
         if cached.is_empty() {
-            self.sidebar_list_state
-                .reset_with_uniform_height(rows.len(), px(SIDEBAR_SESSION_ROW_HEIGHT));
+            self.sidebar_list_state.reset_with_uniform_height(
+                rows.len(),
+                px(NavigationRow::STANDARD.step(self.state.ui_font_size)),
+            );
             // The offset persisted at quit can only land once rows exist.
             if let Some(offset) = self.pending_sidebar_scroll.take() {
                 self.sidebar_list_state.scroll_to(offset);
             }
         } else {
-            splice_sidebar_rows(&self.sidebar_list_state, &cached, rows);
+            splice_sidebar_rows(
+                self.state.ui_font_size,
+                &self.sidebar_list_state,
+                &cached,
+                rows,
+            );
         }
         *cached = rows.to_vec();
         self.sidebar_active_row.set(None);
@@ -6157,7 +6205,7 @@ impl Waku {
             {
                 "icons/user-round.svg"
             }
-            SidebarGroup::Deliverables => "icons/gift.svg",
+            SidebarGroup::Deliverables => "icons/file-clip.svg",
             _ if collapsed => "icons/folder.svg",
             _ => "icons/folder-open.svg",
         };
@@ -6494,11 +6542,8 @@ impl Waku {
         let drop_highlight = theme.overlay_strong;
         let header = session_group_header(
             &theme,
-            if action_row {
-                SIDEBAR_ACTION_ROW_HEIGHT
-            } else {
-                SIDEBAR_GROUP_HEADER_HEIGHT
-            },
+            // Use the same height as the virtual list, including compact roster labels.
+            sidebar_header_height(group),
         )
         .id(SharedString::from(format!(
             "sidebar-group-toggle-{group_key}-{occurrence}"
@@ -6520,8 +6565,7 @@ impl Waku {
             element
                 .px(px(4.0))
                 .rounded(px(9.0))
-                .font_weight(FontWeight::NORMAL)
-                .text_size(sp(14.0))
+                .ui_text(TextRole::Action)
         })
         .when(
             employee_group || group == SidebarGroup::Deliverables,
@@ -6535,7 +6579,11 @@ impl Waku {
         // rows use — they read as nested under the boss block.
         .when(
             employee_group || group == SidebarGroup::Planning,
-            |element| element.pl(px(SIDEBAR_GROUP_CHILD_PADDING)),
+            |element| {
+                element
+                    .pl(px(SIDEBAR_GROUP_CHILD_PADDING))
+                    .ui_text(TextRole::Group)
+            },
         )
         .focus_visible(|style| style.bg(theme.focus_highlight()))
         .hover(|style| style.bg(theme.sidebar_item_background))
@@ -6547,6 +6595,10 @@ impl Waku {
                 .h(px(22.0))
                 .flex()
                 .items_center()
+                // Lower the label without moving the eye and status hit areas.
+                .when(employee_group || group == SidebarGroup::Planning, |label| {
+                    label.relative().top(px(3.5))
+                })
                 .gap(px(if action_row {
                     8.0
                 } else {
@@ -6600,7 +6652,9 @@ impl Waku {
                         .when(folder_missing, |element| {
                             element.child(
                                 div()
-                                    .id(SharedString::from(format!("sidebar-missing-{group_key}")))
+                                    .id(SharedString::from(format!(
+                                        "sidebar-missing-{group_key}"
+                                    )))
                                     .flex_none()
                                     .tooltip(Tooltip::text(tr!("project.folder_missing")))
                                     .child(icon("icons/alert.svg", 11.0, theme.warning)),
@@ -6669,11 +6723,9 @@ impl Waku {
         .when_some(alt_toggle, |element, alt_toggle| element.child(alt_toggle))
         .when_some(status_indicator, |element, indicator| {
             if employee_group || group == SidebarGroup::Deliverables {
-                element.child(
-                    Self::sidebar_status_slot(indicator).debug_selector(|| {
-                        format!("sidebar-group-status-{group_key}-{occurrence}")
-                    }),
-                )
+                element.child(Self::sidebar_status_slot(indicator).debug_selector(|| {
+                    format!("sidebar-group-status-{group_key}-{occurrence}")
+                }))
             } else {
                 element.child(
                     div()
@@ -6751,7 +6803,9 @@ impl Waku {
         div()
             .w_full()
             .when(action_row, |element| element.pt(px(SIDEBAR_ACTION_ROW_GAP)))
-            .pb(px(SIDEBAR_GROUP_HEADER_BOTTOM_GAP))
+            .when(group == SidebarGroup::Deliverables, |row| {
+                row.pb(px(SIDEBAR_GROUP_HEADER_BOTTOM_GAP))
+            })
             .child(header)
             .when_some(member_strip, |element, strip| {
                 element.child(
@@ -6824,7 +6878,7 @@ impl Waku {
             return true;
         };
         let cached = self
-            .boss_avatar_cached(identity, boss::BOSS_EMPLOYEE_AVATAR)
+            .boss_avatar_cached(identity, NavigationRow::AVATAR)
             .is_some();
         match sidebar_employee_avatar_gate(
             &mut self.sidebar_employee_avatar_waits.borrow_mut(),
@@ -6835,7 +6889,7 @@ impl Waku {
         ) {
             SidebarEmployeeAvatarGate::Ready => true,
             SidebarEmployeeAvatarGate::Waiting { fresh } => {
-                let _ = self.boss_avatar_image(identity, boss::BOSS_EMPLOYEE_AVATAR);
+                let _ = self.boss_avatar_image(identity, NavigationRow::AVATAR);
                 if fresh {
                     // An exhausted render keeps its dedup mark — no job
                     // would signal for it then — so a newly armed wait
@@ -7645,7 +7699,8 @@ impl Waku {
             .min_w_0()
             .pl(px(left_padding))
             .pr(px(8.0))
-            .py(px(7.0))
+            .h(px(NavigationRow::STANDARD.height(self.state.ui_font_size)))
+            .py(px(NavigationRow::STANDARD.inset))
             .rounded(px(9.0))
             .cursor_default()
             // The multi-selection wears an accent wash so it never reads as
@@ -8261,7 +8316,7 @@ impl Waku {
         div()
             .flex_none()
             .w(px(20.0))
-            .h(px(18.0))
+            .h(sp(TextRole::RowTitle.metrics().1))
             .flex()
             .items_center()
             .justify_center()
@@ -8395,7 +8450,7 @@ impl Waku {
                 .on_action(cx.listener(|this, _: &CancelSessionRename, window, cx| {
                     this.cancel_session_rename(window, cx);
                 }))
-                .h(px(18.0))
+                .h(sp(TextRole::RowTitle.metrics().1))
                 .flex_1()
                 .min_w_0()
                 .px(px(4.0))
@@ -8405,7 +8460,7 @@ impl Waku {
                 .bg(theme.inset)
                 .flex()
                 .items_center()
-                .text_size(sp(13.5))
+                .ui_text(TextRole::RowTitle)
                 .text_color(theme.text)
                 .when(has_indicator, |element| element.mr(indicator_margin))
                 .child(rename_input)
@@ -8418,7 +8473,7 @@ impl Waku {
                 .whitespace_normal()
                 .line_clamp(1)
                 .text_overflow(gpui::TextOverflow::Truncate("...".into()))
-                .text_size(sp(13.5))
+                .ui_text(TextRole::RowTitle)
                 .text_color(theme.text)
                 .on_click(
                     cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -8490,7 +8545,7 @@ impl Waku {
             .tab_index(0)
             .flex_none()
             .w_0()
-            .h(px(18.0))
+            .h(sp(TextRole::RowTitle.metrics().1))
             .overflow_hidden()
             .rounded(px(4.0))
             .flex()
@@ -8541,7 +8596,7 @@ impl Waku {
             .tab_index(0)
             .flex_none()
             .w_0()
-            .h(px(18.0))
+            .h(sp(TextRole::RowTitle.metrics().1))
             .overflow_hidden()
             .rounded(px(4.0))
             .flex()
@@ -8617,14 +8672,14 @@ impl Waku {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(px(NavigationRow::STANDARD.line_gap))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(6.0))
                     .overflow_hidden()
-                    .line_height(sp(18.0))
+                    .ui_text(TextRole::RowTitle)
                     .relative()
                     .child(title)
                     .child(pin_button)
@@ -8686,8 +8741,7 @@ impl Waku {
                         .flex()
                         .items_center()
                         .gap(px(4.0))
-                        .text_size(sp(12.5))
-                        .line_height(sp(15.0))
+                        .ui_text(TextRole::Detail)
                         .text_color(draft_color)
                         .child(icon("icons/pencil.svg", 12.0, draft_color))
                         .child(div().flex_1().min_w_0().truncate().child(preview)),
@@ -8699,8 +8753,7 @@ impl Waku {
                     .items_center()
                     .gap(px(5.0))
                     .min_h(sp(15.0))
-                    .text_size(sp(if grouped_by_project { 12.5 } else { 13.0 }))
-                    .line_height(sp(15.0))
+                    .ui_text(TextRole::Detail)
                     .when_some(model_detail, |element, label| {
                         element
                             .child(provider_mark(session.provider, 12.5, theme.text_tertiary))
@@ -8715,64 +8768,58 @@ impl Waku {
                                     .child(div().flex_1()),
                             )
                     })
-                    .when_some(
-                        detail_label.filter(|_| !alt_effective),
-                        |element, label| {
-                            element
-                                .child(icon(detail_icon, 12.5, theme.text_tertiary))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .flex()
-                                        .items_center()
-                                        .text_color(theme.text_tertiary)
-                                        .child(div().min_w_0().truncate().child(label))
-                                        .when(
-                                            !alt_effective
-                                                && checkout_status.is_some_and(|status| {
-                                                    status.uncommitted_changes
-                                                }),
-                                            |element| {
-                                                element.child(icon(
-                                                    "icons/asterisk.svg",
-                                                    12.0,
-                                                    theme.text_ghost,
-                                                ))
-                                            },
-                                        ),
-                                )
-                                .when_some(
-                                    (!alt_effective)
-                                        .then_some(checkout_status)
-                                        .flatten()
-                                        .map(|status| status.unpushed_commits)
-                                        .filter(|count| *count > 0),
-                                    |element, count| {
-                                        element.child(
-                                            div()
-                                                .flex_none()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(2.0))
-                                                .child(icon(
-                                                    "icons/arrow-up.svg",
-                                                    12.0,
-                                                    theme.text_tertiary,
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .text_size(sp(12.5))
-                                                        .text_color(theme.text_tertiary)
-                                                        .child(SharedString::from(
-                                                            count.to_string(),
-                                                        )),
-                                                ),
-                                        )
-                                    },
-                                )
-                                .child(div().flex_1())
-                        },
-                    )
+                    .when_some(detail_label.filter(|_| !alt_effective), |element, label| {
+                        element
+                            .child(icon(detail_icon, 12.5, theme.text_tertiary))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .text_color(theme.text_tertiary)
+                                    .child(div().min_w_0().truncate().child(label))
+                                    .when(
+                                        !alt_effective
+                                            && checkout_status
+                                                .is_some_and(|status| status.uncommitted_changes),
+                                        |element| {
+                                            element.child(icon(
+                                                "icons/asterisk.svg",
+                                                12.0,
+                                                theme.text_ghost,
+                                            ))
+                                        },
+                                    ),
+                            )
+                            .when_some(
+                                (!alt_effective)
+                                    .then_some(checkout_status)
+                                    .flatten()
+                                    .map(|status| status.unpushed_commits)
+                                    .filter(|count| *count > 0),
+                                |element, count| {
+                                    element.child(
+                                        div()
+                                            .flex_none()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(2.0))
+                                            .child(icon(
+                                                "icons/arrow-up.svg",
+                                                12.0,
+                                                theme.text_tertiary,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .ui_text(TextRole::Detail)
+                                                    .text_color(theme.text_tertiary)
+                                                    .child(SharedString::from(count.to_string())),
+                                            ),
+                                    )
+                                },
+                            )
+                            .child(div().flex_1())
+                    })
                     .when(!has_detail_label, |element| element.child(div().flex_1()))
                     .when(session.workspace.is_worktree(), |element| {
                         element.child(icon("icons/fork.svg", 11.0, theme.text_tertiary))
@@ -8790,7 +8837,7 @@ impl Waku {
                                     element.child(div().size(px(5.0)).rounded_full().bg(theme.info))
                                 })
                                 .child(icon(sidebar_pull_request_icon(badge.state), 12.0, color))
-                                .child(div().text_size(sp(12.5)).text_color(color).child(
+                                .child(div().ui_text(TextRole::Detail).text_color(color).child(
                                     if badge.others == 0 {
                                         format!("#{}", badge.number)
                                     } else {
@@ -8835,7 +8882,7 @@ impl Waku {
                                             if alt_effective { "date" } else { "age" }
                                         )
                                     })
-                                    .text_size(sp(12.5))
+                                    .ui_text(TextRole::Detail)
                                     .text_color(theme.text_tertiary)
                                     .child(SharedString::from(label)),
                             )
@@ -9093,8 +9140,7 @@ impl Waku {
                 (None, None) => div()
                     .min_w_0()
                     .truncate()
-                    .text_size(sp(13.0))
-                    .font_weight(FontWeight::MEDIUM)
+                    .ui_text(TextRole::Header)
                     .text_color(theme.text)
                     .child(SharedString::from(title.clone()))
                     .into_any_element(),
@@ -10118,13 +10164,7 @@ mod tests {
             folds.is_collapsed(group, &manual),
             0,
         );
-        assert_eq!(
-            rows,
-            vec![
-                SidebarRow::Header(group),
-                SidebarRow::CollapsibleGroupSpacer { collapsed: true },
-            ]
-        );
+        assert_eq!(rows, vec![SidebarRow::Header(group)]);
 
         // A live arrival clears only the automatic fold.
         folds.refresh([(group, true), (group, false)]);
@@ -10154,7 +10194,7 @@ mod tests {
         let active = [Uuid::from_u128(1), Uuid::from_u128(2)];
         let idle = [Uuid::from_u128(3), Uuid::from_u128(4), Uuid::from_u128(5)];
 
-        // A collapsed group renders only its header and trailing spacer —
+        // A collapsed group renders only its header —
         // every member hides behind the fold.
         let mut rows = Vec::new();
         append_sidebar_employee_group(
@@ -10166,13 +10206,7 @@ mod tests {
             true,
             0,
         );
-        assert_eq!(
-            rows,
-            vec![
-                SidebarRow::Header(SidebarGroup::Errands),
-                SidebarRow::CollapsibleGroupSpacer { collapsed: true }
-            ]
-        );
+        assert_eq!(rows, vec![SidebarRow::Header(SidebarGroup::Errands)]);
 
         // Expanded lists the working members, then the revealed finished
         // tail, then the fold row for what stays hidden.
@@ -10193,7 +10227,6 @@ mod tests {
                 SidebarRow::Employee(active[0]),
                 SidebarRow::Employee(active[1]),
                 SidebarRow::ErrandsShowMore(key),
-                SidebarRow::CollapsibleGroupSpacer { collapsed: false }
             ]
         );
 
@@ -10207,7 +10240,6 @@ mod tests {
                 SidebarRow::Header(SidebarGroup::Outcomes),
                 SidebarRow::Employee(idle[0]),
                 SidebarRow::BossShowMore(key),
-                SidebarRow::CollapsibleGroupSpacer { collapsed: false }
             ]
         );
 
@@ -10307,7 +10339,7 @@ mod tests {
         assert_eq!(omitted, 3);
 
         // The strip rides the header the fold already leaves behind: a
-        // collapsed employee group still emits only header and spacer.
+        // collapsed employee group still emits only its header.
         let mut rows = Vec::new();
         append_sidebar_employee_group(
             &mut rows,
@@ -10318,13 +10350,7 @@ mod tests {
             true,
             0,
         );
-        assert_eq!(
-            rows,
-            vec![
-                SidebarRow::Header(SidebarGroup::Employees),
-                SidebarRow::CollapsibleGroupSpacer { collapsed: true },
-            ]
-        );
+        assert_eq!(rows, vec![SidebarRow::Header(SidebarGroup::Employees)]);
     }
 
     #[test]
@@ -10346,7 +10372,7 @@ mod tests {
     }
 
     /// The boss's planning section folds like an employee group: the
-    /// header and trailing spacer survive a collapse, every draft row
+    /// header survives a collapse, every draft row
     /// hides behind the fold, and an empty roster emits nothing.
     #[test]
     fn planning_group_fold_hides_sessions_and_keeps_stable_order() {
@@ -10360,19 +10386,12 @@ mod tests {
                 SidebarRow::Header(SidebarGroup::Planning),
                 SidebarRow::Planning(sessions[0]),
                 SidebarRow::Planning(sessions[1]),
-                SidebarRow::CollapsibleGroupSpacer { collapsed: false },
             ]
         );
 
         rows.clear();
         append_sidebar_planning_group(&mut rows, &sessions, true);
-        assert_eq!(
-            rows,
-            vec![
-                SidebarRow::Header(SidebarGroup::Planning),
-                SidebarRow::CollapsibleGroupSpacer { collapsed: true }
-            ]
-        );
+        assert_eq!(rows, vec![SidebarRow::Header(SidebarGroup::Planning)]);
 
         rows.clear();
         append_sidebar_planning_group(&mut rows, &[], false);
@@ -10490,11 +10509,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            sidebar_row_height(SidebarRow::CollapsibleGroupSpacer { collapsed: true }),
+            sidebar_row_height(SidebarRow::CollapsibleGroupSpacer { collapsed: true }, 14.),
             px(SIDEBAR_GROUP_HEADER_BOTTOM_GAP),
         );
         assert_eq!(
-            sidebar_row_height(SidebarRow::CollapsibleGroupSpacer { collapsed: false }),
+            sidebar_row_height(SidebarRow::CollapsibleGroupSpacer { collapsed: false }, 14.),
             px(SIDEBAR_GROUP_SPACER_HEIGHT),
         );
     }
@@ -11241,7 +11260,7 @@ mod tests {
         let mut updated = rows.clone();
         updated.remove(5);
         updated[30] = SidebarRow::Session(Uuid::from_u128(100));
-        splice_sidebar_rows(&list, &rows, &updated);
+        splice_sidebar_rows(14., &list, &rows, &updated);
         let top = list.logical_scroll_top();
         assert_eq!(updated[top.item_ix], rows[20]);
         assert_eq!(top.offset_in_item, px(7.0));
@@ -11249,7 +11268,7 @@ mod tests {
         // Archiving the top row keeps its successor in the same slot.
         let mut archived_top = updated.clone();
         archived_top.remove(top.item_ix);
-        splice_sidebar_rows(&list, &updated, &archived_top);
+        splice_sidebar_rows(14., &list, &updated, &archived_top);
         assert_eq!(list.logical_scroll_top().item_ix, top.item_ix);
         assert_eq!(list.logical_scroll_top().offset_in_item, px(7.0));
     }
@@ -11263,13 +11282,13 @@ mod tests {
             item_ix: 20,
             offset_in_item: px(7.0),
         };
-        let height = sidebar_row_height(rows[20]);
+        let height = sidebar_row_height(rows[20], 14.);
         // This also holds immediately after splicing, before rows are measured.
-        assert!(sidebar_reveal_offset(&rows, 21, top, height * 4.0).is_none());
-        let above = sidebar_reveal_offset(&rows, 20, top, height * 4.0).unwrap();
+        assert!(sidebar_reveal_offset(14., &rows, 21, top, height * 4.0).is_none());
+        let above = sidebar_reveal_offset(14., &rows, 20, top, height * 4.0).unwrap();
         assert_eq!(above.item_ix, 20);
         assert_eq!(above.offset_in_item, px(0.0));
-        let below = sidebar_reveal_offset(&rows, 24, top, height * 4.0).unwrap();
+        let below = sidebar_reveal_offset(14., &rows, 24, top, height * 4.0).unwrap();
         assert_eq!(below.item_ix, 21);
         assert_eq!(below.offset_in_item, px(0.0));
     }
@@ -11392,6 +11411,40 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_layout_measures_mixed_groups_and_larger_type() {
+        use SidebarGroup::{Date, Deliverables, Outcomes, Terminals};
+        use SidebarRow::*;
+        let key = waku_client::DaemonKey::Local;
+        let id = Uuid::from_u128(1);
+        let height = |row| sidebar_row_height(row, 14.);
+        for row in [Search, Projects, Inbox, Header(Terminals)] {
+            assert_eq!(height(row), px(32.));
+        }
+        assert_eq!(height(Header(Deliverables)), px(34.));
+        assert_eq!(height(Header(Date(SessionDateGroup::Today))), px(28.));
+        assert_eq!(height(Deliverable(key, id)) + height(GroupSpacer), px(60.));
+        assert_eq!(height(Boss(key)), px(42.));
+        assert_eq!(height(Counsel(key)), px(42.));
+        let mut rows = Vec::new();
+        append_sidebar_planning_group(&mut rows, &[id], false);
+        append_sidebar_employee_group(&mut rows, Outcomes, key, &[id], &[], false, 0);
+        assert_eq!(rows.into_iter().map(height).sum::<Pixels>(), px(150.));
+        for row in [
+            Session(id),
+            Terminal(id),
+            Deliverable(key, id),
+            Employee(id),
+            Planning(id),
+        ] {
+            assert_eq!(height(row), px(49.));
+            assert_eq!(
+                sidebar_row_height(row, 18.),
+                px(NavigationRow::STANDARD.step(18.))
+            );
+        }
+    }
+
+    #[test]
     fn sidebar_reveal_uses_nearest_bottom_edge_for_an_unmeasured_lower_row() {
         let target = Uuid::from_u128(31);
         let group = SidebarGroup::Date(SessionDateGroup::Today);
@@ -11400,15 +11453,15 @@ mod tests {
         rows.push(SidebarRow::GroupSpacer);
 
         let index = sidebar_session_row_index(&rows, target).unwrap();
-        let offset = sidebar_bottom_aligned_offset(&rows, index, px(400.0));
+        let offset = sidebar_bottom_aligned_offset(14., &rows, index, px(400.0));
 
         assert_eq!(index, 32);
-        assert_eq!(offset.item_ix, 25);
-        assert_eq!(offset.offset_in_item, px(16.0));
+        assert_eq!(offset.item_ix, 24);
+        assert_eq!(offset.offset_in_item, px(41.0));
         let visible_height = rows[offset.item_ix..=index]
             .iter()
             .copied()
-            .map(sidebar_row_height)
+            .map(|row| sidebar_row_height(row, 14.))
             .fold(Pixels::ZERO, |height, row| height + row)
             - offset.offset_in_item;
         assert_eq!(visible_height, px(400.0));

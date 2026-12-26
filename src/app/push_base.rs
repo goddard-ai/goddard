@@ -15,6 +15,7 @@ use waku_client::workspace::{WorkspaceOperation, WorkspaceResult};
 
 use super::git_panel::{GitPanelOperation, GitPanelPending, SyncConflict};
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 actions!(
     waku_push_base_dialog,
@@ -854,15 +855,13 @@ impl Waku {
                     .gap(px(10.0))
                     .child(
                         div()
-                            .text_size(sp(13.0))
-                            .font_weight(FontWeight::MEDIUM)
+                            .ui_text(TextRole::Header)
                             .text_color(theme.text)
                             .child(tr!("push_base.failed_title", base = failure.base.clone())),
                     )
                     .child(
                         div()
-                            .text_size(sp(12.5))
-                            .line_height(sp(17.0))
+                            .ui_text(TextRole::Description)
                             .text_color(theme.text_secondary)
                             .child(description),
                     )
@@ -944,7 +943,7 @@ fn push_base_dialog_row(
         .items_center()
         .gap(px(10.0))
         .cursor_default()
-        .text_size(sp(13.0))
+        .ui_text(TextRole::Action)
         .text_color(theme.text)
         .focus_visible(|style| style.bg(theme.focus_highlight()))
         .hover(|style| style.bg(theme.overlay_strong))

@@ -9,8 +9,9 @@ use gpui::{
     Window, div, prelude::FluentBuilder, px,
 };
 
-use crate::theme::{Theme, hairline, sp};
+use crate::theme::{Theme, hairline};
 use crate::ui::shortcut::ShortcutHint;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 /// A single-line hint, optionally with the action's shortcut rendered dim
 /// after the label.
@@ -119,8 +120,7 @@ impl Render for Tooltip {
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .text_size(sp(12.5))
-                .line_height(sp(15.0))
+                .ui_text(TextRole::Detail)
                 .text_color(theme.text_secondary)
                 .when(self.wrap, |element| {
                     element.max_w(px(360.0)).line_clamp(10).text_ellipsis()

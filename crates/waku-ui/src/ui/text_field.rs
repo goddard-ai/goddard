@@ -1,10 +1,11 @@
+use crate::ui::style::{DesktopStyle, TextRole};
 use gpui::{
     AnyElement, App, Div, ElementId, InteractiveElement, Interactivity, ParentElement, RenderOnce,
     Stateful, StyleRefinement, Styled, Window, div, prelude::*, px,
 };
 
 use crate::input::TextInput;
-use crate::theme::{Theme, hairline, sp};
+use crate::theme::{Theme, hairline};
 
 use super::icon;
 
@@ -85,8 +86,7 @@ impl RenderOnce for TextField {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .text_size(sp(12.5))
-            .line_height(sp(16.0))
+            .ui_text(TextRole::Action)
             .when_some(self.icon, |element, (path, size)| {
                 element.child(icon(path, size, theme.text_tertiary))
             })

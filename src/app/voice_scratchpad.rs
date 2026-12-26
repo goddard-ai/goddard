@@ -3583,34 +3583,40 @@ impl Waku {
                 .mr(px(2.0))
                 .bg(color)
         };
-        // The frame's insets: label 12px in, mic 1px off the label, 9px pad
-        // right — and a 12px berth before send, the row's 4px gap plus the
-        // margin here.
+        // Preserve the VP label when both voice actions are available.
+        let compact = state == ScratchpadButtonState::Idle
+            && !(self.state.composer_dictation_experiment_enabled
+                && self.state.composer_dictation_enabled);
         let pill = div()
             .id(controls.chip_id("voice-scratchpad"))
-            .h(px(24.0))
             .flex_none()
-            .mr(px(8.0))
             .rounded(px(VP_PILL_RADIUS))
             .flex()
             .items_center()
-            .gap(px(1.0))
-            .pl(px(12.0))
-            .pr(px(9.0))
-            .bg(theme.inverse);
-        let pill = match state {
-            ScratchpadButtonState::Recording => pill.child(dot(rgb(RECORDING_RED).into())),
-            _ => pill,
+            .justify_center();
+        let pill = if compact {
+            pill.size(px(28.))
+                .mr(px(3.))
+                .child(icon("icons/mic.svg", 16., theme.text_secondary))
+        } else {
+            pill.h(px(24.))
+                .mr(px(8.))
+                .gap(px(1.))
+                .pl(px(12.))
+                .pr(px(9.))
+                .bg(theme.inverse)
+                .when(state == ScratchpadButtonState::Recording, |pill| {
+                    pill.child(dot(rgb(RECORDING_RED).into()))
+                })
+                .child(
+                    div()
+                        .text_size(sp(9.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.on_inverse)
+                        .child(tr!("voice_scratchpad.short_title")),
+                )
+                .child(icon("icons/mic.svg", 16., theme.on_inverse))
         };
-        let pill = pill
-            .child(
-                div()
-                    .text_size(sp(9.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(theme.on_inverse)
-                    .child(tr!("voice_scratchpad.short_title")),
-            )
-            .child(icon("icons/mic.svg", 16.0, theme.on_inverse));
         // The click's outcome decides the tooltip: a scratchpad on screen
         // discards, a hidden one resurfaces.
         let discards = owner
@@ -3628,15 +3634,26 @@ impl Waku {
             (ScratchpadButtonState::Idle, _) => tr!("voice_scratchpad.start"),
         };
         Some(
-            pill.tooltip(Tooltip::text(tooltip))
+            pill.aria_label(tooltip.clone())
+                .tooltip(Tooltip::text(tooltip))
                 .when(!enabled, |pill| pill.opacity(0.4))
                 .when(enabled, |pill| {
                     pill.cursor_default()
-                        .hover(|element| element.opacity(0.9))
+                        .tab_index(0)
+                        .focus_visible(|style| {
+                            style.border(hairline()).border_color(theme.accent_text)
+                        })
+                        .hover(|style| {
+                            if compact {
+                                style.bg(theme.overlay)
+                            } else {
+                                style.opacity(0.9)
+                            }
+                        })
                         .active(|element| element.opacity(0.8))
-                        .on_click(cx.listener(|this, _, window, cx| {
+                        .on_activation(cx, |this, window, cx| {
                             this.toggle_voice_scratchpad(window, cx);
-                        }))
+                        })
                 }),
         )
     }

@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use gpui::{KeyBinding, actions, relative};
 
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 actions!(waku_reclaim_dialog, [ConfirmReclaimDialog]);
 
@@ -759,7 +760,7 @@ fn render_reclaim_discovery_card(
             .px(px(10.0))
             .flex()
             .items_center()
-            .text_size(sp(12.5))
+            .ui_text(TextRole::Description)
             .text_color(theme.text_secondary)
             .child(if discovery.scanning {
                 tr!("reclaim.scanning")
@@ -824,14 +825,14 @@ fn render_reclaim_discovery_card(
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(sp(12.5))
+                                    .ui_text(TextRole::RowTitle)
                                     .text_color(theme.text)
                                     .child(row.title.clone()),
                             )
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(sp(11.0))
+                                    .ui_text(TextRole::Detail)
                                     .text_color(theme.text_ghost)
                                     .child(row.names.clone()),
                             ),
@@ -839,7 +840,7 @@ fn render_reclaim_discovery_card(
                     .child(
                         div()
                             .flex_none()
-                            .text_size(sp(12.5))
+                            .ui_text(TextRole::Detail)
                             .text_color(theme.text_secondary)
                             .child(format_reclaim_bytes(row.bytes)),
                     )
@@ -928,14 +929,13 @@ fn render_reclaim_discovery_card(
                 .gap(px(4.0))
                 .child(
                     div()
-                        .text_size(sp(14.0))
+                        .ui_text(TextRole::Header)
                         .text_color(theme.text)
                         .child(tr!("reclaim.title")),
                 )
                 .child(
                     div()
-                        .text_size(sp(12.5))
-                        .line_height(sp(17.0))
+                        .ui_text(TextRole::Description)
                         .text_color(theme.text_secondary)
                         .child(tr!("reclaim.description")),
                 ),
@@ -950,7 +950,7 @@ fn render_reclaim_discovery_card(
                     .gap(px(3.0))
                     .child(
                         div()
-                            .text_size(sp(12.5))
+                            .ui_text(TextRole::Description)
                             .text_color(theme.text_secondary)
                             .child(tr!(
                                 "reclaim.scan_progress",
@@ -974,7 +974,7 @@ fn render_reclaim_discovery_card(
                 div()
                     .px(px(16.0))
                     .pb(px(8.0))
-                    .text_size(sp(12.5))
+                    .ui_text(TextRole::Description)
                     .text_color(theme.text_secondary)
                     .child(tr!("reclaim.scan_failures", count = discovery.failed_scans)),
             )
@@ -1030,7 +1030,7 @@ fn render_reclaim_progress_card(
             .gap(px(6.0))
             .child(
                 div()
-                    .text_size(sp(12.5))
+                    .ui_text(TextRole::Description)
                     .text_color(theme.text)
                     .child(tr!("reclaim.running")),
             )
@@ -1072,7 +1072,7 @@ fn render_reclaim_progress_card(
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .child(div().text_size(sp(12.5)).text_color(theme.text).child(tr!(
+                    .child(div().ui_text(TextRole::Description).text_color(theme.text).child(tr!(
                         "reclaim.completed",
                         size = format_reclaim_bytes(reclaimed_bytes)
                     )))

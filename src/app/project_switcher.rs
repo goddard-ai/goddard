@@ -11,6 +11,7 @@
 //! leaves slots open, the most recently added projects fill them.
 
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Matcher, Utf32Str};
 
@@ -1314,14 +1315,14 @@ impl Waku {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(sp(13.0))
+                    .ui_text(TextRole::RowTitle)
                     .text_color(theme.text)
                     .child(state.identity.name.clone()),
             )
             .child(
                 div()
                     .flex_none()
-                    .text_size(sp(12.0))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_tertiary)
                     .child(tr!("boss.group")),
             )
@@ -1378,7 +1379,7 @@ impl Waku {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(sp(13.0))
+                    .ui_text(TextRole::RowTitle)
                     .text_color(theme.text)
                     .child(if project.is_projectless() {
                         tr!("project.new_chat")
@@ -1392,7 +1393,7 @@ impl Waku {
                         .flex_none()
                         .max_w(px(PATH_MAX_WIDTH))
                         .truncate()
-                        .text_size(sp(12.0))
+                        .ui_text(TextRole::Detail)
                         .text_color(theme.text_tertiary)
                         .child(path),
                 )
@@ -1445,7 +1446,7 @@ impl Waku {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(sp(13.0))
+                    .ui_text(TextRole::RowTitle)
                     .text_color(theme.text)
                     .child(tr!("project.temporary_chat")),
             )
@@ -1496,7 +1497,7 @@ impl Waku {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(sp(13.0))
+                    .ui_text(TextRole::RowTitle)
                     .text_color(theme.text)
                     .child(tr!("project.new_chat")),
             )
@@ -1563,8 +1564,7 @@ impl Waku {
                     .px(px(TITLE_INSET_X))
                     .flex()
                     .items_center()
-                    .text_size(sp(12.0))
-                    .font_weight(FontWeight::MEDIUM)
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_tertiary)
                     .child(group_label.clone())
                     .into_any_element(),

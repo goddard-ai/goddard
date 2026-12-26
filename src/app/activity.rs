@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::ui::ActivationExt;
+use crate::ui::style::{DesktopStyle, TextRole};
 use waku_client::{GitHubRelease, GitHubWorkflowRun};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -481,15 +482,13 @@ fn activity_section(label: String, count: Option<usize>, body: AnyElement, theme
         .flex()
         .items_center()
         .gap(px(7.0))
-        .text_size(sp(13.5))
-        .font_weight(FontWeight::SEMIBOLD)
+        .ui_text(TextRole::Section)
         .text_color(theme.text)
         .child(label);
     if let Some(count) = count {
         heading = heading.child(
             div()
-                .text_size(sp(11.0))
-                .font_weight(FontWeight::NORMAL)
+                .ui_text(TextRole::Detail)
                 .text_color(theme.text_tertiary)
                 .child(count.to_string()),
         );
@@ -505,15 +504,14 @@ fn activity_section(label: String, count: Option<usize>, body: AnyElement, theme
 
 fn activity_heading(label: String, theme: &Theme) -> Div {
     div()
-        .text_size(sp(14.0))
-        .font_weight(FontWeight::SEMIBOLD)
+        .ui_text(TextRole::Header)
         .text_color(theme.text)
         .child(label)
 }
 
 fn activity_note(label: String, theme: &Theme) -> Div {
     div()
-        .text_size(sp(13.0))
+        .ui_text(TextRole::Description)
         .text_color(theme.text_secondary)
         .child(label)
 }
@@ -554,7 +552,7 @@ fn activity_row(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(sp(13.0))
+                .ui_text(TextRole::RowTitle)
                 .text_color(theme.text)
                 .truncate()
                 .child(label),
@@ -565,7 +563,7 @@ fn activity_row(
                 .flex_none()
                 .min_w_0()
                 .max_w(px(320.0))
-                .text_size(sp(11.5))
+                .ui_text(TextRole::Detail)
                 .text_color(theme.text_tertiary)
                 .truncate()
                 .child(subtitle),
@@ -577,7 +575,7 @@ fn activity_row(
     row.child(
         div().w(px(82.0)).flex_none().flex().justify_end().child(
             div()
-                .text_size(sp(11.0))
+                .ui_text(TextRole::Detail)
                 .text_color(theme.text_tertiary)
                 .child(date.unwrap_or_default()),
         ),

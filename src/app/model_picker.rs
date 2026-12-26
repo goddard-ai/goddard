@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::ui::ActivationExt;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 /// Where the picker's keyboard cursor lands, wrapping at both ends.
 ///
@@ -1161,8 +1162,7 @@ pub(super) fn model_picker_row_body(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(sp(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .ui_text(TextRole::RowTitle)
                         .text_color(theme.text)
                         .child(SharedString::from(title)),
                 )
@@ -1179,7 +1179,7 @@ pub(super) fn model_picker_row_body(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(sp(12.5))
+                        .ui_text(TextRole::Detail)
                         .text_color(theme.text_tertiary)
                         .child(SharedString::from(subtitle)),
                 ),

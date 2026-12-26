@@ -6,6 +6,7 @@
 use gpui::{KeyBinding, WeakEntity, actions};
 
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 actions!(
     waku_daemon_restart_dialog,
@@ -115,8 +116,7 @@ impl Waku {
                 .flex_wrap()
                 .items_center()
                 .gap(px(8.0))
-                .text_size(sp(12.5))
-                .line_height(sp(16.0))
+                .ui_text(TextRole::FieldLabel)
                 .text_color(theme.text)
                 .child(div().min_w_0().whitespace_normal().child(message))
                 .child(
@@ -126,7 +126,7 @@ impl Waku {
                         .tab_index(0)
                         .px(px(8.0))
                         .rounded(px(6.0))
-                        .text_size(sp(11.5))
+                        .ui_text(TextRole::Description)
                         .text_color(theme.text)
                         .focus_visible(|style| style.bg(theme.focus_highlight()))
                         .hover(|style| style.bg(theme.overlay))
@@ -155,7 +155,7 @@ impl Waku {
                             .flex()
                             .items_center()
                             .cursor_default()
-                            .text_size(sp(11.5))
+                            .ui_text(TextRole::Compact)
                             .text_color(if pending {
                                 theme.text_tertiary
                             } else {
@@ -256,14 +256,13 @@ impl Waku {
                     .gap(px(4.0))
                     .child(
                         div()
-                            .text_size(sp(14.0))
+                            .ui_text(TextRole::Header)
                             .text_color(theme.text)
                             .child(tr!("daemon.restart_confirm_title")),
                     )
                     .child(
                         div()
-                            .text_size(sp(12.5))
-                            .line_height(sp(17.0))
+                            .ui_text(TextRole::Description)
                             .text_color(theme.text_secondary)
                             .child(tr!("daemon.restart_confirm_body")),
                     ),
@@ -332,7 +331,7 @@ fn render_daemon_restart_row(
         .items_center()
         .gap(px(10.0))
         .cursor_default()
-        .text_size(sp(14.0))
+        .ui_text(TextRole::Action)
         .text_color(theme.text)
         .focus_visible(|style| style.bg(theme.focus_highlight()))
         .hover(|style| style.bg(theme.overlay_strong))

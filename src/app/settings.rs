@@ -12,6 +12,7 @@ use super::*;
 use crate::theme::{ThemeName, ThemeSettings};
 use crate::ui::ActivationExt;
 use crate::ui::shortcut::ShortcutHint;
+use crate::ui::style::{DesktopStyle, NavigationRow, TextRole};
 use gpui::{ElementId, HighlightStyle, KeyBinding, StyledText, Svg, actions};
 use waku_client::persistence::ToolCallVisibility;
 use waku_protocol::auto_prompts::{AutoPromptQuestion, AutoPromptRule};
@@ -912,8 +913,7 @@ pub(super) fn settings_row_text(
     let title = title.into();
     let description = description.into();
     let title_element = div()
-        .text_size(sp(13.5))
-        .font_weight(FontWeight::MEDIUM)
+        .ui_text(TextRole::FieldLabel)
         .text_color(theme.text)
         .child(settings_search_text(
             title,
@@ -926,9 +926,8 @@ pub(super) fn settings_row_text(
         .child(settings_title_jump(title_element, &matched, theme))
         .child(
             div()
-                .mt(px(5.0))
-                .text_size(sp(12.5))
-                .line_height(sp(18.0))
+                .mt(px(4.))
+                .ui_text(TextRole::Description)
                 .text_color(theme.text_secondary)
                 .child(settings_search_text(
                     description,
@@ -1014,8 +1013,10 @@ fn setting_card(
             .min_h(px(60.0))
             .px(px(20.0))
             .py(px(12.0))
-            .rounded(px(16.0))
-            .bg(theme.raised)
+            .rounded(px(12.))
+            .border(hairline())
+            .border_color(theme.card_edge)
+            .bg(theme.surface)
             .flex()
             .items_center()
             .gap(px(24.0))
@@ -1040,9 +1041,11 @@ fn settings_row_card(rows: Vec<Option<AnyElement>>, theme: Theme) -> Option<Div>
         .w_full()
         .flex()
         .flex_col()
-        .rounded(px(16.0))
+        .rounded(px(12.))
+        .border(hairline())
+        .border_color(theme.card_edge)
         .overflow_hidden()
-        .bg(theme.raised);
+        .bg(theme.surface);
     while let Some(row) = rows.next() {
         card = card.child(row);
         if rows.peek().is_some() {
@@ -1071,7 +1074,7 @@ fn settings_group(
             .child(
                 div()
                     .px(px(4.0))
-                    .text_size(sp(11.5))
+                    .ui_text(TextRole::Section)
                     .text_color(theme.text_tertiary)
                     .child(title.into()),
             )
@@ -1660,8 +1663,7 @@ impl Waku {
                     .pt(px(2.0))
                     .pl(px(6.0))
                     .flex_none()
-                    .text_size(sp(18.0))
-                    .font_weight(FontWeight::MEDIUM)
+                    .ui_text(TextRole::Header)
                     .text_color(theme.text)
                     .child(match page {
                         SettingsPage::General => tr!("settings.general"),
@@ -1862,8 +1864,7 @@ impl Waku {
                                         .pl(px(6.0))
                                         .flex_none()
                                         .cursor_pointer()
-                                        .text_size(sp(18.0))
-                                        .font_weight(FontWeight::MEDIUM)
+                                        .ui_text(TextRole::Header)
                                         .text_color(theme.text)
                                         .hover(|element| element.text_color(theme.accent))
                                         .focus_visible(|element| {
@@ -13508,6 +13509,12 @@ impl Waku {
             return;
         }
         self.state.ui_font_size = size;
+        let anchor = self.sidebar_list_state.logical_scroll_top();
+        self.sidebar_list_state.reset_with_uniform_height(
+            self.sidebar_row_cache.borrow().len(),
+            px(NavigationRow::STANDARD.step(size)),
+        );
+        self.sidebar_list_state.scroll_to(anchor);
         // Chrome is authored in `sp` rems; the rem size is the setting.
         window.set_rem_size(px(size));
         self.remeasure_font_sized_surfaces();
@@ -18172,7 +18179,7 @@ where
         .items_center()
         .justify_center()
         .cursor_default()
-        .text_size(sp(12.5))
+        .ui_text(TextRole::Action)
         .text_color(theme.text_secondary)
         .when(!enabled, |element| element.opacity(0.55))
         .when(enabled, |element| {

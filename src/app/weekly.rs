@@ -1,5 +1,6 @@
 //! Device-local recap. Only task IDs and timings enter this file, never transcript content.
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 
@@ -431,7 +432,7 @@ impl Waku {
                                     .child(div().text_color(t.text_secondary).child(delta)),
                             )
                             .child(chart)
-                            .child(div().text_size(sp(13.)).text_color(t.text_secondary).child(
+                            .child(div().ui_text(TextRole::Description).text_color(t.text_secondary).child(
                                 format!(
                                     "From task idle to first view. {} viewed, {} still unseen.",
                                     p.views, p.unread
@@ -458,7 +459,7 @@ impl Waku {
                     .child(
                         div()
                             .text_color(t.text_secondary)
-                            .text_size(sp(13.))
+                            .ui_text(TextRole::Detail)
                             .child("Only on this device"),
                     )
                     .child(control(false)),

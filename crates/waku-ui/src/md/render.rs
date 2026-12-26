@@ -161,7 +161,7 @@ impl Metrics {
     /// Assistant response scale, matching the transcript's body text.
     pub const BODY: Self = Self {
         text_size: 14.0,
-        line_height: 21.0,
+        line_height: 22.0,
         code_text_size: 13.0,
         code_line_height: 19.5,
         block_gap: 10.0,
@@ -170,7 +170,7 @@ impl Metrics {
     /// User-message scale. Markdown blocks keep the bubble's established body
     /// geometry instead of making every existing plain prompt subtly reflow.
     pub const USER_MESSAGE: Self = Self {
-        text_size: 14.5,
+        text_size: 14.0,
         line_height: 21.0,
         code_text_size: 13.0,
         code_line_height: 19.5,

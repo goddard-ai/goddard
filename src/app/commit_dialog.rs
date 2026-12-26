@@ -6,6 +6,7 @@
 use gpui::{KeyBinding, actions};
 
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 actions!(
     waku_commit_dialog,
@@ -677,7 +678,7 @@ impl Waku {
                     div()
                         .min_w_0()
                         .flex_1()
-                        .text_size(sp(14.0))
+                        .ui_text(TextRole::Action)
                         .text_color(if include_enabled {
                             theme.text
                         } else {
@@ -847,7 +848,7 @@ impl Waku {
                     .flex()
                     .items_center()
                     .gap(px(9.0))
-                    .text_size(sp(14.0))
+                    .ui_text(TextRole::Header)
                     .text_color(theme.text)
                     .child(icon("icons/git-branch.svg", 15.0, theme.text))
                     .child(div().min_w_0().truncate().child(branch)),

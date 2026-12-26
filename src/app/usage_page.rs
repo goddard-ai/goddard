@@ -12,6 +12,7 @@ use gpui::{PathBuilder, relative};
 
 use super::*;
 use crate::ui::ActivationExt;
+use crate::ui::style::{DesktopStyle, TextRole};
 use crate::usage_history::{
     self, MONTHLY_WINDOW, MonthSlice, PricingStatus, ProjectSlice, ProviderDay, UsageHistory,
     UsageProvider, UsageWindow, WINDOW_CHOICES,
@@ -517,7 +518,7 @@ impl Waku {
                     .flex()
                     .items_center()
                     .cursor_default()
-                    .text_size(sp(12.5))
+                    .ui_text(TextRole::Action)
                     .text_color(if selected {
                         theme.text
                     } else {
@@ -626,7 +627,7 @@ impl Waku {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(sp(12.5))
+                    .ui_text(TextRole::Action)
                     .text_color(theme.text_secondary)
                     .child(SharedString::from(range_label)),
             )
@@ -1541,8 +1542,7 @@ impl Waku {
                     .gap(px(8.0))
                     .child(
                         div()
-                            .text_size(sp(13.0))
-                            .font_weight(FontWeight::MEDIUM)
+                            .ui_text(TextRole::FieldLabel)
                             .text_color(theme.text)
                             .child(SharedString::from(name)),
                     )
@@ -1552,7 +1552,7 @@ impl Waku {
                                 .id(SharedString::from(format!("usage-project-path-{index}")))
                                 .min_w_0()
                                 .truncate()
-                                .text_size(sp(12.5))
+                                .ui_text(TextRole::Detail)
                                 .text_color(theme.text_ghost)
                                 .child(SharedString::from(path)),
                             &self.transcript_control_focus(
@@ -1583,7 +1583,7 @@ impl Waku {
             .child(
                 div()
                     .mt(px(2.0))
-                    .text_size(sp(12.5))
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_tertiary)
                     .truncate()
                     .child(SharedString::from(caption_parts.join(" · "))),
@@ -1935,7 +1935,7 @@ fn usage_table_empty_row(theme: &Theme) -> Div {
         .py(px(24.0))
         .flex()
         .justify_center()
-        .text_size(sp(12.5))
+        .ui_text(TextRole::Detail)
         .text_color(theme.text_tertiary)
         .child(tr!("usage.no_activity_window"))
 }
@@ -2420,8 +2420,7 @@ fn usage_list_header(theme: &Theme, title: String, caption: String, total: Strin
                 .min_w_0()
                 .child(
                     div()
-                        .text_size(sp(13.5))
-                        .font_weight(FontWeight::MEDIUM)
+                        .ui_text(TextRole::FieldLabel)
                         .text_color(theme.text)
                         .child(title),
                 )
@@ -2429,7 +2428,7 @@ fn usage_list_header(theme: &Theme, title: String, caption: String, total: Strin
                     div()
                         .mt(px(3.0))
                         .truncate()
-                        .text_size(sp(12.5))
+                        .ui_text(TextRole::Detail)
                         .text_color(theme.text_tertiary)
                         .child(SharedString::from(caption)),
                 ),
@@ -2449,7 +2448,7 @@ fn usage_list_empty_row(theme: &Theme, message: String) -> Div {
         .py(px(24.0))
         .flex()
         .justify_center()
-        .text_size(sp(12.5))
+        .ui_text(TextRole::Detail)
         .text_color(theme.text_tertiary)
         .child(message)
 }

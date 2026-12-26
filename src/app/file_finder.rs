@@ -27,6 +27,7 @@ use super::command_palette::{
     SelectPrevious, next_selection_index,
 };
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 /// List navigation lives beneath the focused one-line input; Escape bubbles
 /// from the field to the card's dismiss action without clearing the query.
@@ -738,8 +739,7 @@ impl Waku {
                     .child(
                         div()
                             .mt(px(12.0))
-                            .text_size(sp(13.0))
-                            .font_weight(FontWeight::MEDIUM)
+                            .ui_text(TextRole::RowTitle)
                             .text_color(theme.text_secondary)
                             .child(title),
                     )
@@ -748,7 +748,7 @@ impl Waku {
                             div()
                                 .max_w(px(540.0))
                                 .mt(px(5.0))
-                                .text_size(sp(12.5))
+                                .ui_text(TextRole::Detail)
                                 .text_color(theme.text_tertiary)
                                 .child(hint),
                         )
@@ -914,7 +914,7 @@ impl Waku {
                     .flex_none()
                     .max_w(px(300.0))
                     .truncate()
-                    .text_size(sp(13.0))
+                    .ui_text(TextRole::RowTitle)
                     .child(matched_text(
                         name.to_owned(),
                         highlight_byte_ranges(name, &row.positions, name_char_offset),
@@ -929,7 +929,7 @@ impl Waku {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(sp(12.5))
+                        .ui_text(TextRole::Detail)
                         .child(matched_text(
                             parent.to_owned(),
                             highlight_byte_ranges(parent, &row.positions, 0),

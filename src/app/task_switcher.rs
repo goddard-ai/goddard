@@ -7,6 +7,7 @@
 //! visited first, with the most recently active tasks filling open slots.
 
 use super::*;
+use crate::ui::style::{DesktopStyle, TextRole};
 
 const MODAL_WIDTH: f32 = 400.0;
 const MODAL_RADIUS: f32 = 17.0;
@@ -507,7 +508,7 @@ impl Waku {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(sp(13.0))
+                    .ui_text(TextRole::RowTitle)
                     .text_color(theme.text)
                     .child(task_switcher_title(session)),
             )
@@ -517,7 +518,7 @@ impl Waku {
                         .flex_none()
                         .max_w(px(PROJECT_NAME_MAX_WIDTH))
                         .truncate()
-                        .text_size(sp(12.0))
+                        .ui_text(TextRole::Detail)
                         .text_color(theme.text_tertiary)
                         .child(project_name),
                 )
@@ -629,8 +630,7 @@ impl Waku {
                     .px(px(TITLE_INSET_X))
                     .flex()
                     .items_center()
-                    .text_size(sp(12.0))
-                    .font_weight(FontWeight::MEDIUM)
+                    .ui_text(TextRole::Detail)
                     .text_color(theme.text_tertiary)
                     .child(tr!("task_switcher.recently_viewed")),
             )

@@ -46,6 +46,19 @@ pub(super) enum MainScreen {
     Inbox,
 }
 
+/// A single outline over the docked or peeking sidebar. Keep its width out
+/// of the panel measurement so resizing never shifts the content column.
+#[track_caller]
+fn sidebar_seam(theme: &Theme) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .rounded_tr(px(12.))
+        .rounded_br(px(12.))
+        .border_r(hairline())
+        .border_color(theme.sidebar_border)
+}
+
 impl Waku {
     pub(super) fn main_screen(&self, deliverable_available: bool) -> MainScreen {
         if self.git_commit_overview_visible() {
@@ -1062,6 +1075,9 @@ impl Render for Waku {
                         .h_full()
                         .flex_none()
                         .w(px(panels.sidebar))
+                        // The opt-in glass setting needs the native backdrop.
+                        .when(theme.sidebar.a == 1., |pane| pane.bg(theme.surface))
+                        .relative()
                         .when(panels.sidebar_sliding, |element| element.overflow_hidden())
                         .child(
                             self.sidebar_pane.clone().cached(
@@ -1070,7 +1086,8 @@ impl Render for Waku {
                                     .h_full()
                                     .flex_none(),
                             ),
-                        ),
+                        )
+                        .child(sidebar_seam(&theme)),
                 )
             })
             .child(
@@ -1081,11 +1098,6 @@ impl Render for Waku {
                     .flex()
                     .flex_col()
                     .bg(theme.surface)
-                    .when(panels.sidebar > 0.0, |element| {
-                        element
-                            .border_l(hairline())
-                            .border_color(theme.sidebar_border)
-                    })
                     // The VoicePad margin gesture lives on the column, not
                     // the surface inside it: transcript rows end above the
                     // composer lane, and the scratchpad card underlaps it,
@@ -1358,10 +1370,6 @@ impl Render for Waku {
             // The peek overlay: the real sidebar pane — scroll position and
             // all — mounted over the content rather than in the layout. Once
             // up it covers the strip, so only leaving the panel dismisses it.
-            // On macOS the pane's own fill is transparent — it borrows the
-            // native vibrancy strip behind the window, which the opaque
-            // surface under this overlay hides — so the overlay carries the
-            // sidebar's solid color itself.
             .when_some(sidebar_peek, |root, (offset, opacity)| {
                 root.child(
                     div()
@@ -1373,14 +1381,24 @@ impl Render for Waku {
                         .left(px(offset))
                         .opacity(opacity)
                         .w(px(self.sidebar_peek_width(window)))
-                        .bg(theme.sidebar_drag_background)
-                        .border_r(hairline())
-                        .border_color(theme.sidebar_border)
+                        .bg(theme.surface)
+                        // Peeking covers the transcript, outside the native material.
+                        .when(theme.sidebar.a < 1., |pane| {
+                            pane.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .rounded_tr(px(12.))
+                                    .rounded_br(px(12.))
+                                    .bg(theme.sidebar_drag_background),
+                            )
+                        })
                         .child(
                             self.sidebar_pane
                                 .clone()
                                 .cached(StyleRefinement::default().size_full()),
                         )
+                        .child(sidebar_seam(&theme))
                         .when_some(
                             sidebar_peek_first_frame,
                             |overlay, (entered, render_started)| {

@@ -1,0 +1,1 @@
+- See more tasks in the sidebar with tighter rows and clearer labels. Chats, Settings, menus and search results now share more consistent text and spacing.
