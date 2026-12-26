@@ -263,7 +263,14 @@ export function FileFind({
   useEffect(() => {
     const navigate = (raw: Event) => {
       const event = raw as unknown as KeyboardEvent
-      if (event.target !== field.current) return
+      if (event.target !== field.current || event.defaultPrevented || event.isComposing) return
+      if (event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey &&
+          !event.shiftKey) {
+        event.preventDefault()
+        event.stopPropagation()
+        close()
+        return
+      }
       const option = fileFindOptionShortcut(event)
       if (option) {
         event.preventDefault()
@@ -272,7 +279,6 @@ export function FileFind({
         return
       }
       if (
-        event.isComposing ||
         !event.metaKey ||
         event.altKey ||
         event.ctrlKey ||
@@ -285,7 +291,7 @@ export function FileFind({
     }
     document.addEventListener('keydown', navigate)
     return () => document.removeEventListener('keydown', navigate)
-  }, [scan, index, text])
+  }, [scan, index, text, close])
 
   function replaceOne() {
     if (

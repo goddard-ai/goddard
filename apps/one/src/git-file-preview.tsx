@@ -220,6 +220,14 @@ export function GitFilePreview({
       aria-label="File preview"
       onKeyDown={(event) => {
         const field = input.current
+        if (activeJump && event.target === field && event.key === 'Escape' &&
+            !event.defaultPrevented && !event.nativeEvent.isComposing &&
+            !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+          event.preventDefault()
+          event.stopPropagation()
+          closeLineJump(true)
+          return
+        }
         if (field && state.base !== null && !event.defaultPrevented && !event.repeat &&
             !event.nativeEvent.isComposing && event.ctrlKey && !event.metaKey &&
             !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'g') {
