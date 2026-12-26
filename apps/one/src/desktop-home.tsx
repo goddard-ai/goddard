@@ -114,6 +114,7 @@ import { GitPanel } from './git-panel'
 import { GitFilePreview } from './git-file-preview'
 import gitPanelStyles from './git-panel.style'
 import { PastedTextPanel, type PastedTextTab } from './pasted-text-attachment'
+import { IncognitoDisclosure, acknowledgeIncognitoDisclosure, incognitoDisclosureAcknowledged } from './incognito-disclosure'
 import type { GitFileTarget } from './git-file-content'
 import { NewTaskOptions } from './new-task-options'
 import { addProject, discoverTaskDirectories } from './projects'
@@ -2592,15 +2593,16 @@ function DesktopWorkspace() {
   }[phase]
 
   function startDraft(projectId: string, focus = false, {
-    prompt, fixBranch, linkedPrompt, worktree,
+    prompt, fixBranch, linkedPrompt, worktree, incognito = false,
   }: {
     prompt?: string
     fixBranch?: string | null
     linkedPrompt?: string
     worktree?: Extract<NonNullable<AgentSession['workspace']>, { kind: 'worktree' }>
+    incognito?: boolean
   } = {}) {
-    const existing = Object.values(localCatalog.current.draftTasks).find(
-      (draft) => draft.project_id === projectId,
+    const existing = incognito ? undefined : Object.values(localCatalog.current.draftTasks).find(
+      (draft) => draft.project_id === projectId && !draft.incognito,
     )
     if ((fixBranch !== undefined || worktree) && existing && preparedDrafts.current.has(existing.id))
       throw new Error('The project draft has already started.')
@@ -2613,6 +2615,7 @@ function DesktopWorkspace() {
       reasoning_effort: preferences!.lastReasoningEffort,
       service_tier: preferences!.lastServiceTier,
       context_window: preferences!.lastContextWindow,
+      ...(incognito ? { incognito: true } : {}),
     }
     const workspace = worktree ?? (fixBranch
       ? { kind: 'newWorktree' as const, baseBranch: fixBranch }
@@ -2668,14 +2671,22 @@ function DesktopWorkspace() {
     selectedTask.workspace?.kind === 'worktree' && !selectedTask.workspace.adoptedBy
     ? selectedTask.workspace : null
 
-  function startDraftInSameWorktree() {
+  const [sameWorktreeDisclosure, setSameWorktreeDisclosure] = useState<{
+    client: WakuClient; taskId: string; path: string
+  } | null>(null)
+
+  function startDraftInSameWorktree(incognito = false, confirmed = false) {
     const current = selectedTaskRef.current
     if (!sameWorktree || !selectedTask || current?.id !== selectedTask.id ||
         current.workspace?.kind !== 'worktree' || current.workspace.adoptedBy ||
         current.workspace.path !== sameWorktree.path ||
         connectedClientRef.current !== connectedClient || !connectedClient?.connected) return
     try {
-      startDraft(current.project_id, true, { worktree: current.workspace })
+      if (incognito && !confirmed && !incognitoDisclosureAcknowledged()) {
+        setSameWorktreeDisclosure({ client: connectedClient, taskId: current.id, path: current.workspace.path })
+        return
+      }
+      startDraft(current.project_id, true, { worktree: current.workspace, incognito })
     } catch (cause) {
       setWorkspaceError(cause instanceof Error ? cause.message : 'Could not start a task in this worktree.')
     }
@@ -6624,7 +6635,8 @@ function DesktopWorkspace() {
           onNewTerminalIn={connectedClient?.connected ? openTerminalProjectPicker : undefined}
           onNewTaskIn={connectedClient?.connected ? openTaskProjectPicker : undefined}
           sameWorktree={connectedClient?.connected && sameWorktree ? {
-            name: sameWorktree.name, open: startDraftInSameWorktree,
+            name: sameWorktree.name, open: () => startDraftInSameWorktree(),
+            openIncognito: () => startDraftInSameWorktree(true),
           } : undefined}
           onOpenProject={connectedClient?.connected ? () => setProjectPickerOpen(true) : undefined}
           onInsertPrompt={insertPalettePrompt}
@@ -6651,6 +6663,25 @@ function DesktopWorkspace() {
           onRunCustomCommand={selectedTask && gitCwd && !remoteSelected
             ? (command) => void runSavedTerminalCommand(command)
             : undefined}
+        />
+      )}
+      {sameWorktreeDisclosure && (
+        <IncognitoDisclosure
+          cancel={() => {
+            setSameWorktreeDisclosure(null)
+            if (selectedTaskId === sameWorktreeDisclosure.taskId)
+              setComposerFocus((current) => ({
+                taskId: sameWorktreeDisclosure.taskId, sequence: (current?.sequence ?? 0) + 1,
+              }))
+          }}
+          confirm={() => {
+            setSameWorktreeDisclosure(null)
+            if (connectedClient !== sameWorktreeDisclosure.client ||
+                selectedTaskId !== sameWorktreeDisclosure.taskId ||
+                sameWorktree?.path !== sameWorktreeDisclosure.path) return
+            acknowledgeIncognitoDisclosure()
+            startDraftInSameWorktree(true, true)
+          }}
         />
       )}
       {projectPickerOpen && connectedClient && (
