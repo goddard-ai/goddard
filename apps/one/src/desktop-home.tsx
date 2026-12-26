@@ -3758,6 +3758,13 @@ function DesktopWorkspace() {
       setWorkspaceError(cause instanceof Error ? cause.message : 'Could not read rewind state.')
       return
     }
+    if (!followUps$.allowsComposerSend(task.id, client) || !followUps$.beginExclusive(task.id)) {
+      setForkNotices((current) => ({
+        ...current,
+        [task.id]: 'Wait for the current task operation before forking.',
+      }))
+      return
+    }
     forkingTasks.current.add(task.id)
     setForkingTaskIds(new Set(forkingTasks.current))
     setForkNotices((current) => {
@@ -3767,19 +3774,20 @@ function DesktopWorkspace() {
     })
     const navigation = navigationVersion.current
     const privateAtStart = Boolean(task.incognito)
+    const currentVisit = () =>
+      connectedClientRef.current === client &&
+      client.connected &&
+      navigationVersion.current === navigation &&
+      selectedTaskRef.current?.id === task.id &&
+      Boolean(selectedTaskRef.current?.incognito) === privateAtStart &&
+      !selectedTerminalRef.current
     let receipt: string | undefined
     try {
       const result = await forkResponse(
         client,
         task.id,
         { turnId, turnCount, historyGeneration },
-        () =>
-          connectedClientRef.current === client &&
-          client.connected &&
-          navigationVersion.current === navigation &&
-          selectedTaskRef.current?.id === task.id &&
-          Boolean(selectedTaskRef.current?.incognito) === privateAtStart &&
-          !selectedTerminalRef.current,
+        currentVisit,
         task.workspace?.kind === 'worktree'
           ? task.workspace.path
           : projects.find((project) => project.id === task.project_id)?.path,
@@ -3801,11 +3809,7 @@ function DesktopWorkspace() {
           [result.session.id]:
             `Task forked, but its checkpoints could not all be copied: ${result.warning}`,
         }))
-      if (
-        navigationVersion.current === navigation &&
-        selectedTaskRef.current?.id === task.id &&
-        !selectedTerminalRef.current
-      ) {
+      if (currentVisit()) {
         navigationVersion.current++
         setSelectedTaskId(result.session.id)
       }
@@ -3815,6 +3819,7 @@ function DesktopWorkspace() {
         [task.id]: `Could not confirm the fork. Check the task list before retrying. ${cause instanceof Error ? cause.message : ''}`,
       }))
     } finally {
+      followUps$.endExclusive(task.id)
       forkingTasks.current.delete(task.id)
       setForkingTaskIds(new Set(forkingTasks.current))
     }
