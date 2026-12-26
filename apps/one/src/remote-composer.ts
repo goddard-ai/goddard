@@ -7,8 +7,7 @@ import type { AnnotationSubmission } from './annotation-submission'
 import { commandPresentation, resolveAnnotatedCommand } from './command-submission'
 import { sendRemotePrompt } from './send-prompt'
 import { remoteQueueJournal } from './remote-queue-journal'
-import { stopTaskRecovery } from './recovery-stop'
-import { stopRecoveringTask } from './stop-recovering-task'
+import { stopOwnedTask } from './stop-recovering-task'
 
 const stores = new WeakMap<object, ReturnType<typeof createComposerDraftStore>>()
 
@@ -43,17 +42,7 @@ export function remoteComposerActions(
       return files
     },
     async stop(task: AgentSession) {
-      const stoppingRecovery = stopTaskRecovery(active(), task.id)
-      const attached = await active().request({ type: 'attachSession' }, task.id)
-      if (attached.type === 'sessionRuntime' && !attached.runtimeId && stoppingRecovery) {
-        await stopRecoveringTask(active(), task.id, current)
-        if (current()) refresh()
-        return
-      }
-      if (attached.type !== 'sessionRuntime' || !attached.runtimeId)
-        throw new Error('The task has no active runtime.')
-      const response = await active().request({ type: 'cancel' }, task.id, attached.runtimeId)
-      if (response.type !== 'ack') throw new Error('The daemon did not acknowledge stop.')
+      await stopOwnedTask(active(), task.id, current)
       if (current()) refresh()
     },
     async send(

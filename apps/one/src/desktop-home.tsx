@@ -65,10 +65,9 @@ import { TerminalSidebarRow } from './terminal-sidebar-row'
 import { confirmedTerminalRow, moveTerminalGroupAfter, terminalRows, withoutTerminal } from './terminal-sidebar'
 import { createDaemonConnection } from './daemon-connection'
 import { createIncognitoContinuity } from './incognito-continuity'
-import { stopTaskRecovery } from './recovery-stop'
 import { createLostRuntimeRecovery } from './lost-runtime-recovery'
 import { createRecoveryDispatchJournal } from './recovery-dispatch-journal'
-import { stopRecoveringTask } from './stop-recovering-task'
+import { stopOwnedTask } from './stop-recovering-task'
 import { daemonTreeScope, desktopPreferencesIdentity, externalDaemonConfig } from './daemon-config'
 import { useRemoteTreeScope } from './workspace-tree-persistence'
 import { useForkRecovery } from './use-fork-recovery'
@@ -6191,26 +6190,11 @@ function DesktopWorkspace() {
             }}
             stop={async (task) => {
               if (!connectedClient) throw new Error('The daemon is disconnected.')
-              const stoppingRecovery = stopTaskRecovery(connectedClient, task.id)
-              const attached = await connectedClient.request({ type: 'attachSession' }, task.id)
-              if (attached.type === 'sessionRuntime' && !attached.runtimeId && stoppingRecovery) {
-                await stopRecoveringTask(
-                  connectedClient,
-                  task.id,
-                  () => connectedClientRef.current === connectedClient,
-                )
-                refreshWorkspace.current?.()
-                return
-              }
-              if (attached.type !== 'sessionRuntime' || !attached.runtimeId)
-                throw new Error('The task has no active runtime.')
-              const response = await connectedClient.request(
-                { type: 'cancel' },
-                task.id,
-                attached.runtimeId,
-              )
-              if (response.type !== 'ack') throw new Error('The daemon did not acknowledge stop.')
-              refreshWorkspace.current?.()
+              const visit = navigationVersion.current
+              const current = () => connectedClientRef.current === connectedClient &&
+                selectedTaskRef.current?.id === task.id && navigationVersion.current === visit
+              await stopOwnedTask(connectedClient, task.id, current)
+              if (current()) refreshWorkspace.current?.()
             }}
             retryQueuedSave={(taskId, message, steerTurnId) =>
               followUps$.retryUncertainSave(taskId, message, steerTurnId)

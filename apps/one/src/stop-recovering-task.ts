@@ -1,4 +1,22 @@
 import type { AgentSession, WakuClient } from '@waku/client'
+import { stopTaskRecovery } from './recovery-stop'
+
+/** A delayed attach must never cancel a task after its owning view changes. */
+export async function stopOwnedTask(client: WakuClient, taskId: string, current: () => boolean) {
+  const check = () => {
+    if (!client.connected || !current()) throw new Error('The daemon connection changed before Stop.')
+  }
+  check()
+  const recovering = stopTaskRecovery(client, taskId)
+  const attached = await client.request({ type: 'attachSession' }, taskId)
+  check()
+  if (attached.type === 'sessionRuntime' && !attached.runtimeId && recovering)
+    return stopRecoveringTask(client, taskId, current)
+  if (attached.type !== 'sessionRuntime' || !attached.runtimeId)
+    throw new Error('The task has no active runtime.')
+  const result = await client.request({ type: 'cancel' }, taskId, attached.runtimeId)
+  if (result.type !== 'ack') throw new Error('The daemon did not acknowledge stop.')
+}
 
 /** Record Stop before acknowledging a recovery with no attached runtime. */
 export async function stopRecoveringTask(
