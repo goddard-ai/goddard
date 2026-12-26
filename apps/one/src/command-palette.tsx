@@ -59,6 +59,7 @@ export function CommandPalette({
   onMarkAllRead,
   onNewTask,
   onToggleSidebar,
+  onOpenProject,
   onNewTerminalIn,
   onRunCustomCommand,
   onNewCustomCommand,
@@ -92,6 +93,7 @@ export function CommandPalette({
   onMarkAllRead?: () => void
   onNewTask: () => void
   onToggleSidebar: () => void
+  onOpenProject?: () => void
   onNewTerminalIn?: () => void
   onRunCustomCommand?: (command: CustomCommand) => void
   onNewCustomCommand?: () => void
@@ -461,6 +463,11 @@ export function CommandPalette({
         onClose()
         onToggleSidebar()
       }, 'show hide workspace navigation sidebar')
+      if (onOpenProject)
+        add('open-project', 'Open project…', '⌘O', 0, () => {
+          onClose()
+          onOpenProject()
+        }, 'add project directory folder')
       if (onNewTerminalIn)
         add(
           'new-terminal-in',
@@ -774,6 +781,7 @@ export function CommandPalette({
     onMarkAllRead,
     onNewTask,
     onToggleSidebar,
+    onOpenProject,
     onNewTerminalIn,
     onRunCustomCommand,
     onNewCustomCommand,

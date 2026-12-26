@@ -3260,6 +3260,11 @@ function DesktopWorkspace() {
       )
         return
       const key = event.key.toLowerCase()
+      if (!event.altKey && !event.shiftKey && key === 'o') {
+        event.preventDefault()
+        if (!event.repeat) setProjectPickerOpen(true)
+        return
+      }
       if (remoteSelected && !selectedTerminalId) {
         const action = remoteTaskShortcut(event, !!remoteTerminalFocused.current)
         if (action) {
@@ -6499,6 +6504,7 @@ function DesktopWorkspace() {
           onNewTask={newTaskFromSelection}
           onToggleSidebar={toggleSidebar}
           onNewTerminalIn={connectedClient?.connected ? openTerminalProjectPicker : undefined}
+          onOpenProject={connectedClient?.connected ? () => setProjectPickerOpen(true) : undefined}
           onInsertPrompt={insertPalettePrompt}
           recentPrompts={remoteSelected
             ? (remoteHistoryPrivate ? undefined : currentRemoteHistory?.rows)
