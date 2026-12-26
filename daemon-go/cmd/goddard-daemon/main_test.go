@@ -412,6 +412,12 @@ func testCandidate(t *testing.T, host string) {
 				"HOME=" + home, "PATH=" + os.Getenv("PATH"), "GODDARD_TASK_ID=" + firstChat,
 				"GODDARD_RUNTIME_INGRESS=" + filepath.Join(root, "boss", "agent-ingress", firstChat, "ingress.json"),
 			}
+			list := exec.CommandContext(ctx, helper, "boss", "projects", "list", "--output", "json")
+			list.Dir, list.Env = command.Dir, command.Env
+			catalog, err := list.CombinedOutput()
+			if err != nil || !strings.Contains(string(catalog), projectDir) {
+				t.Fatalf("scoped Boss CLI did not discover the registered project: %v: %s", err, catalog)
+			}
 			out, err := command.CombinedOutput()
 			if err != nil {
 				t.Fatalf("scoped Boss CLI summon failed: %v: %s", err, out)
