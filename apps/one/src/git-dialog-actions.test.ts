@@ -32,8 +32,14 @@ function fixture() {
     setItem: (key: string, v: string) => values.set(key, v),
     removeItem: (key: string) => values.delete(key),
   } as unknown as Storage
+  let connection: ((state: 'connected' | 'disconnected') => void) | undefined
   const client = {
     connected: true,
+    subscribeConnectionState(listener: NonNullable<typeof connection>) {
+      connection = listener
+      listener('connected')
+      return () => { connection = undefined }
+    },
     async request({ type, operation }: any) {
       if (type === 'getSettings') return { type: 'settings', settings: {} }
       if (type === 'probeProvider') {
@@ -78,8 +84,22 @@ function fixture() {
   }
   const run = (action: CommitAction, message = 'subject') =>
     runCommitAction(context, reviewed, action, message, false, storage)
-  return { context, state, run, calls, values }
+  return {
+    context, state, run, calls, values,
+    reconnect() {
+      connection?.('disconnected')
+      connection?.('connected')
+    },
+  }
 }
+
+test('commit dialog does not dispatch or journal after a same-client reconnect', async () => {
+  const f = fixture()
+  f.state.afterHead = f.reconnect
+  await expect(f.run('commit')).rejects.toThrow('checkout changed')
+  expect(f.calls.map((operation) => operation.type)).not.toContain('commit')
+  expect(f.values.size).toBe(0)
+})
 
 test('commit dialog rejects a summary captured for a different checkout state', async () => {
   const f = fixture()

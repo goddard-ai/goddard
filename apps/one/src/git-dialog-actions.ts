@@ -1,3 +1,4 @@
+import { watchGitCheckout } from './git-operation'
 import type { AgentSession, GitPanelSnapshot, WakuClient } from '@waku/client'
 import { readCommitHead, saveCommitIntent, clearCommitIntent } from './git-commit-journal'
 import { matchesCommitScope } from './git-commit-scope'
@@ -102,48 +103,54 @@ export async function runCommitAction(
   storage: Storage,
 ) {
   const { client, cwd, task, base, checkout } = context
-  const current = () =>
+  const visit = watchGitCheckout(client, () =>
     client.connected &&
     context.current() &&
     storage.getItem('goddard.one.pending-sync:' + checkout) === null
-  const key = 'goddard.one.pending-commit:' + checkout
-  if (!current() || storage.getItem(key) !== null)
-    throw new Error('Check the checkout and pending Git operations.')
-  const action = commitAction(requested, message)
-  if (action === 'push') {
-    await pushReviewedBranch(client, cwd, base, reviewed, current)
-    return { notice: 'Pushed changes' }
-  }
-  const head = action === 'generate' ? undefined : await readCommitHead(client, cwd)
-  const next = await panel(context)
-  if (!current() || !matchesCommitScope(reviewed, next, include))
-    throw new Error('The checkout changed after review. Reopen the dialog before committing.')
-  if (action === 'generate') {
-    const subject = await generateSubject(client, cwd, task, include, current)
-    return { subject }
-  }
-  const push = action === 'both'
-  if (push && !samePushTarget(reviewed, next))
-    throw new Error('The push target changed. Review the branch and remote.')
-  if (!current()) throw new Error('The selected checkout changed.')
-  const receipt = saveCommitIntent(
-    storage,
-    key,
-    message.trim(),
-    include,
-    !task || !!task.incognito,
-    head,
-    push,
   )
-  const reply = await client.request({
-    type: 'workspace',
-    operation: { type: 'commit', cwd, message: message.trim(), include_unstaged: include, push },
-  })
-  if (reply.type !== 'workspace' || reply.result.type !== 'ack')
-    throw new Error('The daemon did not confirm the commit.')
-  if (!clearCommitIntent(storage, key, receipt))
-    throw new Error('Commit confirmed. Another pending commit needs review.')
-  return { notice: push ? 'Committed and pushed changes' : 'Committed changes' }
+  const { current } = visit
+  try {
+    const key = 'goddard.one.pending-commit:' + checkout
+    if (!current() || storage.getItem(key) !== null)
+      throw new Error('Check the checkout and pending Git operations.')
+    const action = commitAction(requested, message)
+    if (action === 'push') {
+      await pushReviewedBranch(client, cwd, base, reviewed, current)
+      return { notice: 'Pushed changes' }
+    }
+    const head = action === 'generate' ? undefined : await readCommitHead(client, cwd)
+    const next = await panel(context)
+    if (!current() || !matchesCommitScope(reviewed, next, include))
+      throw new Error('The checkout changed after review. Reopen the dialog before committing.')
+    if (action === 'generate') {
+      const subject = await generateSubject(client, cwd, task, include, current)
+      return { subject }
+    }
+    const push = action === 'both'
+    if (push && !samePushTarget(reviewed, next))
+      throw new Error('The push target changed. Review the branch and remote.')
+    if (!current()) throw new Error('The selected checkout changed.')
+    const receipt = saveCommitIntent(
+      storage,
+      key,
+      message.trim(),
+      include,
+      !task || !!task.incognito,
+      head,
+      push,
+    )
+    const reply = await client.request({
+      type: 'workspace',
+      operation: { type: 'commit', cwd, message: message.trim(), include_unstaged: include, push },
+    })
+    if (reply.type !== 'workspace' || reply.result.type !== 'ack')
+      throw new Error('The daemon did not confirm the commit.')
+    if (!clearCommitIntent(storage, key, receipt))
+      throw new Error('Commit confirmed. Another pending commit needs review.')
+    return { notice: push ? 'Committed and pushed changes' : 'Committed changes' }
+  } finally {
+    visit.stop()
+  }
 }
 
 // Mirrors ProviderKind::display_name and commit_generation_model in waku-protocol.
