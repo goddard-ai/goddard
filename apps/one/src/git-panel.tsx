@@ -152,6 +152,17 @@ function ReadyGitPanel({
     panelScope.current.cwd === cwd &&
     panelScope.current.daemon === daemon &&
     (checkoutCurrent?.() ?? true)
+  function watchCheckout() {
+    let interrupted = false
+    const stop = client.subscribeConnectionState((state) => {
+      if (state !== 'connected') interrupted = true
+    })
+    return {
+      current: () => !interrupted && activeCheckout(),
+      interrupted: () => interrupted,
+      stop,
+    }
+  }
   const incognito = useRef(Boolean(task.incognito))
   incognito.current = Boolean(task.incognito)
   useEffect(() => {
@@ -298,6 +309,7 @@ function ReadyGitPanel({
     setPending(true)
     setActionError(null)
     setNotice(null)
+    const visit = watchCheckout()
     try {
       const result = await runGitSync(
         client,
@@ -306,7 +318,7 @@ function ReadyGitPanel({
         action,
         localStorage,
         syncKey,
-        activeCheckout,
+        visit.current,
       )
       setNotice(result)
       if (result && (kind === 'merge' || kind === 'save') && conflict?.destination)
@@ -316,6 +328,7 @@ function ReadyGitPanel({
         `${cause instanceof Error ? cause.message : 'Could not confirm sync.'} Check the checkout before continuing.`,
       )
     } finally {
+      visit.stop()
       setSyncState(readSyncState())
       finish()
       busy.current = false
@@ -365,8 +378,9 @@ function ReadyGitPanel({
     setPending(true)
     setActionError(null)
     setNotice(null)
+    const visit = watchCheckout()
     try {
-      await pushReviewedBranch(client, cwd, base, snapshot, activeCheckout)
+      await pushReviewedBranch(client, cwd, base, snapshot, visit.current)
       setNotice('Push completed.')
     } catch (cause) {
       setActionError(
@@ -375,6 +389,7 @@ function ReadyGitPanel({
           : 'Could not confirm the push. Check the remote before retrying.',
       )
     } finally {
+      visit.stop()
       finish()
       busy.current = false
       setPending(false)
@@ -432,12 +447,9 @@ function ReadyGitPanel({
     setActionError(null)
     let receipt: string | undefined
     const patch = lastReview.current
-    let interrupted = false
-    const unsubscribe = client.subscribeConnectionState((state) => {
-      if (state !== 'connected') interrupted = true
-    })
+    const visit = watchCheckout()
     const confirmCheckout = () => {
-      if (interrupted)
+      if (visit.interrupted())
         throw new Error('The daemon connection changed. Review the changes before committing.')
       if (!activeCheckout())
         throw new Error('The selected checkout changed. Review the changes before committing.')
@@ -512,7 +524,7 @@ function ReadyGitPanel({
       if (receipt) setPendingCommit(readPendingCommit() ?? receipt)
       setActionError(cause instanceof Error ? cause.message : 'Could not confirm the commit.')
     } finally {
-      unsubscribe()
+      visit.stop()
       finish()
       busy.current = false
       setPending(false)
