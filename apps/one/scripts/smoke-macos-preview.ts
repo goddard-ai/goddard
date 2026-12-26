@@ -101,13 +101,15 @@ try {
   })
   if (agent.exitCode !== 0 || !agent.stdout.toString().includes('goddard-agent'))
     throw new Error('The relocated agent did not return its CLI help.')
-  const terminal = await readFile(join(app, 'Contents/Resources/terminal/index.html'), 'utf8')
+  const terminalPath = join(app, 'Contents/Resources/terminal/index.html')
+  const terminal = await readFile(terminalPath, 'utf8')
   if (!terminal.includes('terminalWrite') || !terminal.includes('terminalRestore'))
     throw new Error('The relocated preview is missing its terminal renderer.')
   const embeddedWasm = terminal.match(/window\.terminalWasm='data:application\/wasm;base64,([A-Za-z0-9+/=]+)'/)?.[1]
   const expectedWasm = await readFile(fileURLToPath(import.meta.resolve('@wterm/ghostty/ghostty-vt.wasm')))
   if (!embeddedWasm || !Buffer.from(embeddedWasm, 'base64').equals(expectedWasm))
     throw new Error('The relocated terminal renderer does not contain the pinned Ghostty module.')
+  await run('/usr/bin/swift', fileURLToPath(new URL('smoke-terminal-webkit.swift', import.meta.url)), terminalPath)
   const bootstrapPath = join(app, 'Contents/Resources/ssh/bootstrap.json')
   const bootstrap = JSON.parse(await readFile(bootstrapPath, 'utf8'))
   if (!bootstrap.version || typeof bootstrap.script !== 'string' ||
