@@ -12,7 +12,7 @@ import { TranscriptMarkdown } from './transcript-code-block'
 import { useCommitOverview } from './git-commit-overview'
 import type { CommitRequest } from './git-commit-overview-state'
 import type { TurnReviewRequest } from './workspace-review-data'
-import { TranscriptTurnChanges } from './transcript-turn-changes'
+import { TranscriptTurnChanges, TranscriptTurnChangesPending } from './transcript-turn-changes'
 import { VirtualList } from 'one/ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SavedTranscript } from './transcript-data'
@@ -101,6 +101,7 @@ export function TranscriptView({
   revealLocalAttachments = false,
   onRunCodeBlock,
   onReviewTurn,
+  pendingCheckpointTurn,
   onLinkPress,
   data,
   live,
@@ -151,6 +152,7 @@ export function TranscriptView({
   onLinkPress?: (target: string, resolvedReference?: boolean) => void
   onRunCodeBlock?: (command: CustomCommand) => void
   onReviewTurn?: (request: TurnReviewRequest) => void
+  pendingCheckpointTurn?: string
   data: SavedTranscript
   live?: LiveTranscript
   disablePaging?: boolean
@@ -880,6 +882,8 @@ export function TranscriptView({
                 })
               }} />
             )}
+          {pendingCheckpointTurn && checkpoint?.status !== 'ready' &&
+            lastAssistantInTurn.get(pendingCheckpointTurn) === row.message.id && <TranscriptTurnChangesPending />}
         </div>
       )
     },
@@ -926,6 +930,7 @@ export function TranscriptView({
       onLinkPress,
       onRunCodeBlock,
       onReviewTurn,
+      pendingCheckpointTurn,
       openLink,
       previewError,
     ],

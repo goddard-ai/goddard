@@ -54,6 +54,31 @@ test('turn completion and queued dispatch share a single checkpoint in the owned
   }
 })
 
+test('the pending capture identifies the settled turn only while its checkpoint is in flight', async () => {
+  const started = Promise.withResolvers<void>()
+  const captured = Promise.withResolvers<{ type: string; result: { type: string } }>()
+  const coordinator = createCheckpointCoordinator()
+  coordinator.setClient({
+    async request(command: { type: string }) {
+      if (command.type === 'hydrateSession') return { type: 'session', session: task }
+      if (command.type === 'loadTaskState') return {
+        type: 'taskState', projects: [{ id: 'project', path: '/primary' }], sessions: [task],
+      }
+      started.resolve()
+      return captured.promise
+    },
+  } as unknown as WakuClient)
+  coordinator.observe([{ ...task, status: 'working' } as unknown as AgentSession])
+  expect(coordinator.state.capturing.task).toBeUndefined()
+  coordinator.observe([task as unknown as AgentSession])
+  const pending = coordinator.ensure(task.id)
+  await started.promise
+  expect(coordinator.state.capturing.task).toBe('turn')
+  captured.resolve({ type: 'workspace', result: { type: 'checkpoint' } })
+  await pending
+  expect(coordinator.state.capturing.task).toBeUndefined()
+})
+
 test('checkpoint capture rejects pending, transferred or stale task state before any workspace operation', async () => {
   for (const change of [
     { workspace: { kind: 'newWorktree' } },

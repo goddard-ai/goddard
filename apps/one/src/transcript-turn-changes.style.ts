@@ -28,4 +28,8 @@ export default {
   }),
   path: css({ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left' }),
   hint: css({ color: 'var(--text-tertiary)' }),
+  spinner: css({
+    animation: 'spin 1.5s linear infinite',
+    '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
+  }),
 }

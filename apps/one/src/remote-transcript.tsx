@@ -9,7 +9,7 @@ import type { DraftDirectory } from './saved-drafts'
 import { composerGoal } from './goal-command'
 import type { CompactTarget } from './compact-context'
 import { watchTaskRead } from './task-read.macos'
-import { CheckpointAlert } from './checkpoint-alert'
+import { CheckpointAlert, useQueuedCheckpointTurn } from './checkpoint-alert'
 import { missingTranscriptEntry, transcriptPositionEntryId, type TranscriptPosition } from './transcript-position'
 import { readTranscriptPositions, rememberTranscriptPosition, writeTranscriptPositions } from './transcript-position-storage'
 import { desktopTaskCanRestore } from './desktop-task-selection'
@@ -243,6 +243,11 @@ export function RemoteTranscript({
   const [binding, setBinding] = useState<{ identity: object; queue: RemoteQueue } | null>(null)
   const [, changed] = useState(0)
   const queue = binding && binding.identity === identity ? binding.queue : null
+  const checkpoints = hostId && identity ? workspace.catalogs.followUps.checkpointsFor(hostId, identity) : null
+  const pendingCheckpointTurn = useQueuedCheckpointTurn(
+    checkpoints, sessionId,
+    sessionId ? queue?.queues[sessionId] as readonly QueuedMessage[] | undefined : undefined,
+  )
   useEffect(() => {
     if (!hostId || !identity || !sessionId) return
     const queue = workspace.catalogs.followUps.watch(hostId, identity, sessionId)
@@ -348,7 +353,6 @@ export function RemoteTranscript({
     true,
   )
   const TaskComposer = task.incognito ? Composer : RemoteSessionComposer
-  const checkpoints = workspace.catalogs.followUps.checkpointsFor(hostId, identity)
   const messages = (queue?.queues[sessionId] ?? []) as readonly QueuedMessage[]
   const previews = (queue?.previews[sessionId] ?? []) as readonly QueuedMessage[]
   const visibleIds = new Set(
@@ -454,6 +458,7 @@ export function RemoteTranscript({
         ) : data && (searching || (positionsReady && !missing)) ? (
           <RemoteRewindTranscript
             workspace={workspace}
+            pendingCheckpointTurn={pendingCheckpointTurn}
             identity={identity}
             hostId={hostId}
             git={git}

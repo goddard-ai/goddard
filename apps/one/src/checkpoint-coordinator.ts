@@ -3,7 +3,10 @@ import type { AgentSession, WakuClient } from '@waku/client'
 
 /** Capture endings observed by this connection before a queued turn starts. */
 export function createCheckpointCoordinator(onError?: (message: string) => void) {
-  const state = proxy({ errors: {} as Record<string, string | undefined> })
+  const state = proxy({
+    errors: {} as Record<string, string | undefined>,
+    capturing: {} as Record<string, string | undefined>,
+  })
   let client: WakuClient | null = null
   let generation = 0
   const observed = new Map<string, { turn?: string; cwd?: string }>()
@@ -15,6 +18,7 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
     client = next
     generation++
     state.errors = {}
+    state.capturing = {}
     observed.clear()
     pending.clear()
     statuses.clear()
@@ -29,6 +33,7 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
         (!previous || !['connecting', 'working', 'waiting', 'background'].includes(previous))
       ) {
         delete state.errors[task.id]
+        delete state.capturing[task.id]
         pending.delete(task.id)
         observed.set(task.id, {})
       }
@@ -91,6 +96,9 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
       }
       observedTurn.turn = identity
       if (!turn.checkpoint) {
+        if (observed.get(taskId) !== observedTurn)
+          throw new Error('The task started another turn.')
+        state.capturing[taskId] = turn.id
         const catalog = await current.request({ type: 'loadTaskState' })
         if (generation !== request) throw new Error('The daemon connection changed.')
         if (catalog.type !== 'taskState') throw new Error('Could not load the task project.')
@@ -155,7 +163,10 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
     pending.set(taskId, operation)
     void operation
       .finally(() => {
-        if (pending.get(taskId) === operation) pending.delete(taskId)
+        if (pending.get(taskId) === operation) {
+          pending.delete(taskId)
+          delete state.capturing[taskId]
+        }
       })
       .catch(() => {})
     return operation

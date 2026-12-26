@@ -1,5 +1,19 @@
-import { useSnapshot } from 'onyxia/valtio'
+import { subscribe, useSnapshot } from 'onyxia/valtio'
+import { useCallback, useSyncExternalStore } from 'react'
+import type { QueuedMessage } from '@waku/client'
 import type { createCheckpointCoordinator } from './checkpoint-coordinator'
+
+export function useQueuedCheckpointTurn(
+  checkpoints: ReturnType<typeof createCheckpointCoordinator> | null | undefined,
+  taskId: string | null,
+  queue: readonly QueuedMessage[] | undefined,
+) {
+  const observe = useCallback((change: () => void) =>
+    checkpoints ? subscribe(checkpoints.state, change) : () => {}, [checkpoints])
+  const turn = useSyncExternalStore(observe, () =>
+    taskId ? checkpoints?.state.capturing[taskId] : undefined)
+  return queue?.some((message) => !message.source || message.source === 'user') ? turn : undefined
+}
 
 export function CheckpointAlert({
   checkpoints,
