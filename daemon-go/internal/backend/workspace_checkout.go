@@ -1,0 +1,246 @@
+package backend
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+)
+
+type checkoutStatus struct {
+	UncommittedChanges bool   `json:"uncommitted_changes"`
+	UnpushedCommits    uint64 `json:"unpushed_commits"`
+}
+
+func workspaceCheckoutOperation(ctx context.Context, action string, raw json.RawMessage) (json.RawMessage, error) {
+	fields, err := exactObject(raw, "type", "cwd", "base", "path", "git_ref")
+	if err != nil {
+		return nil, err
+	}
+	var cwd string
+	if err := requiredWorkspaceString(fields, "cwd", &cwd); err != nil {
+		return nil, err
+	}
+	ctx, cancel := branchContext(ctx)
+	defer cancel()
+
+	if action == "inspectCheckoutStatus" {
+		var base *string
+		if value := fields["base"]; value != nil && json.Unmarshal(value, &base) != nil {
+			return nil, errors.New("invalid workspace base branch")
+		}
+		status, err := readCheckoutStatus(ctx, cwd, base)
+		if err != nil {
+			return nil, err
+		}
+		return workspaceResult(map[string]any{"type": "checkoutStatus", "status": status})
+	}
+	var path string
+	if err := requiredWorkspaceString(fields, "path", &path); err != nil {
+		return nil, err
+	}
+	if path == "" {
+		return nil, errors.New("workspace path must not be empty")
+	}
+	if action == "readFileAtRef" {
+		var ref string
+		if err := requiredWorkspaceString(fields, "git_ref", &ref); err != nil {
+			return nil, err
+		}
+		// Explicit blob mode and the option terminator preserve the literal
+		// ref:path operand and prevent falling back to filesystem content.
+		result, err := captureWorkspaceGit(ctx, cwd, -1, int(maxWorkspaceBinaryBytes), "cat-file", "blob", "--", ref+":"+path)
+		if err != nil {
+			return nil, err
+		}
+		if result.exitCode != 0 {
+			return nil, branchGitFailure(result)
+		}
+		if !utf8.Valid(result.stdout) {
+			return nil, errors.New("Git file is not UTF-8 text")
+		}
+		return workspaceResult(map[string]any{"type": "textFile", "content": string(result.stdout)})
+	}
+	if err := updateWorkspaceIndex(ctx, cwd, path, action == "stageFile"); err != nil {
+		return nil, err
+	}
+	return workspaceResult(map[string]any{"type": "ack"})
+}
+
+func updateWorkspaceIndex(ctx context.Context, cwd, path string, stage bool) error {
+	args := []string{"add"}
+	if stage {
+		_, tracked, err := branchGitResult(ctx, cwd, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", path)
+		if err != nil {
+			return err
+		}
+		switch tracked.exitCode {
+		case 0:
+			args = append(args, "-u")
+		case 1:
+		default:
+			return branchGitFailure(tracked)
+		}
+	} else {
+		head, err := branchOptional(ctx, cwd, "rev-parse", "--verify", "--quiet", "HEAD")
+		if err != nil {
+			return err
+		}
+		args = []string{"rm", "-q", "--cached"}
+		if head != nil {
+			args = []string{"reset", "-q", "HEAD"}
+		}
+	}
+	result, err := mutateWorkspaceGit(ctx, cwd, append(append([]string{"--literal-pathspecs"}, args...), "--", path)...)
+	if err != nil {
+		return err
+	}
+	if result.exitCode != 0 {
+		return branchGitFailure(result)
+	}
+	return nil
+}
+
+func readCheckoutStatus(ctx context.Context, cwd string, base *string) (*checkoutStatus, error) {
+	info, err := os.Stat(cwd)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && !info.IsDir()) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	inside, result, err := branchGitResult(ctx, cwd, "rev-parse", "--is-inside-work-tree")
+	if err != nil {
+		return nil, err
+	}
+	if result.exitCode != 0 {
+		if result.exitCode == 128 && strings.HasPrefix(string(result.stderr), "fatal: not a git repository (or any") {
+			absolute, err := filepath.Abs(cwd)
+			if err != nil {
+				return nil, err
+			}
+			for dir := absolute; ; dir = filepath.Dir(dir) {
+				if _, err := os.Lstat(filepath.Join(dir, ".git")); !errors.Is(err, os.ErrNotExist) {
+					return nil, branchGitFailure(result)
+				}
+				if filepath.Dir(dir) == dir {
+					return nil, nil
+				}
+			}
+		}
+		return nil, branchGitFailure(result)
+	}
+	if inside != "true" {
+		return nil, nil
+	}
+	dirty, err := branchRequired(ctx, cwd, "status", "--porcelain=v1", "--untracked-files=normal")
+	if err != nil {
+		return nil, err
+	}
+	count, err := checkoutOnlyCount(ctx, cwd, base)
+	if err != nil {
+		return nil, err
+	}
+	return &checkoutStatus{UncommittedChanges: dirty != "", UnpushedCommits: count}, nil
+}
+
+func checkoutOnlyCount(ctx context.Context, cwd string, base *string) (uint64, error) {
+	remotes, err := branchRequired(ctx, cwd, "remote")
+	if err != nil || remotes == "" {
+		return 0, err
+	}
+	head, err := branchOptional(ctx, cwd, "rev-parse", "--verify", "--quiet", "HEAD")
+	if err != nil || head == nil {
+		return 0, err
+	}
+	current, err := branchOptional(ctx, cwd, "symbolic-ref", "-q", "HEAD")
+	if err != nil {
+		return 0, err
+	}
+	args := []string{"log", "--format=%H%x00%s", *head, "--not"}
+	if current != nil {
+		if name, ok := strings.CutPrefix(*current, "refs/heads/"); ok {
+			args = append(args, "--exclude="+name)
+		}
+	}
+	log, err := branchRequired(ctx, cwd, append(args, "--branches", "--tags", "--remotes", "--")...)
+	if err != nil {
+		return 0, err
+	}
+	commits := make(map[string]struct{})
+	for _, line := range strings.Split(log, "\n") {
+		if sha, subject, ok := strings.Cut(line, "\x00"); ok && strings.TrimSpace(subject) != "" {
+			commits[sha] = struct{}{}
+		}
+	}
+	if len(commits) == 0 {
+		return 0, nil
+	}
+	land, err := checkoutLandBase(ctx, cwd, current, base)
+	if err != nil {
+		return 0, err
+	}
+	if land != "" {
+		log, err := branchRequired(ctx, cwd, "cherry", land, *head)
+		if err != nil {
+			return 0, err
+		}
+		for _, line := range strings.Split(log, "\n") {
+			if sha, ok := strings.CutPrefix(line, "- "); ok {
+				delete(commits, sha)
+			}
+		}
+	}
+	return uint64(len(commits)), nil
+}
+
+func checkoutLandBase(ctx context.Context, cwd string, current, recorded *string) (string, error) {
+	usable := func(name string) (string, error) {
+		if name == "" {
+			return "", nil
+		}
+		ref := "refs/heads/" + name
+		if current != nil && *current == ref {
+			return "", nil
+		}
+		found, err := branchOptional(ctx, cwd, "show-ref", "--verify", "--quiet", ref)
+		if err != nil || found == nil {
+			return "", err
+		}
+		return branchRequired(ctx, cwd, "rev-parse", "--verify", ref)
+	}
+	if recorded != nil {
+		if value, err := usable(*recorded); value != "" || err != nil {
+			return value, err
+		}
+	}
+	remote, err := branchOptional(ctx, cwd, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
+	if err != nil {
+		return "", err
+	}
+	if remote != nil {
+		if name, ok := strings.CutPrefix(*remote, "origin/"); ok {
+			if value, err := usable(name); value != "" || err != nil {
+				return value, err
+			}
+		}
+	}
+	worktrees, err := listRepoWorktrees(ctx, cwd, true)
+	if err != nil {
+		return "", err
+	}
+	if worktrees != nil && len(*worktrees) > 0 && (*worktrees)[0].Branch != nil {
+		if value, err := usable(*(*worktrees)[0].Branch); value != "" || err != nil {
+			return value, err
+		}
+	}
+	for _, name := range []string{"main", "master"} {
+		if value, err := usable(name); value != "" || err != nil {
+			return value, err
+		}
+	}
+	return "", nil
+}

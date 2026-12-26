@@ -46,6 +46,13 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 	if json.Unmarshal(op["type"], &action) != nil {
 		return nil, errors.New("invalid workspace operation")
 	}
+	switch action {
+	case "inspectCheckoutStatus", "readFileAtRef", "stageFile", "unstageFile":
+		if agent != "" {
+			return nil, errors.New("an agent credential may only run agent commands")
+		}
+		return workspaceCheckoutOperation(ctx, action, fields["operation"])
+	}
 	if action != "resolveReferenceWorkspace" && action != "resolveReferenceFile" && action != "readTextFile" && action != "readBinaryFile" && action != "writeTextFile" && action != "listTree" && action != "browseDirectory" && action != "listProjectFiles" && action != "searchDirectories" && action != "inspectBranchMetadata" && action != "inspectUpstreamStatus" && action != "inspectBranches" && action != "gitCommonDir" && action != "listWorktrees" && action != "listRepoBranches" && action != "checkoutBranch" && action != "createWorktree" {
 		return b.fallback(ctx, request, agent)
 	}
