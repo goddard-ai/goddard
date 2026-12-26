@@ -12,7 +12,7 @@ import { codeBlockCommand } from '../src/code-block-command'
 import { remoteDock } from '../src/remote-terminals'
 import { changeCustomCommand, loadCustomCommands } from '../src/custom-commands'
 import { classifyComposerPaste } from '../src/composer-paste'
-import { saveTaskDraft } from '../src/composer-drafts'
+import { loadTaskDrafts, saveTaskDraft } from '../src/composer-drafts'
 import { importComposerAttachments } from '../src/composer-attachment-import'
 import { createComposerDraftStore } from '../src/composer-draft-store'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
@@ -1168,6 +1168,18 @@ async function checkRepairedCheckpoint(client: WakuClient, task: AgentSession, r
     throw new Error('The bundled daemon did not preserve the repaired checkpoint and revision.')
 }
 
+const legacyTaskDraft = 'Unsent GPUI follow-up\nKeep the café example.'
+const legacyProjectDraft = 'Unsent GPUI new task'
+const updatedTaskDraft = legacyTaskDraft + '\nEdited in One.'
+
+async function checkUpgradeDrafts(client: WakuClient, task: AgentSession, expected: string) {
+  const result = await loadTaskDrafts(client)
+  if (!result.enabled) throw new Error('The composer drafts setting did not survive the daemon switch.')
+  if (result.drafts.get(task.id)?.text !== expected ||
+      result.drafts.get('new:' + task.project_id)?.text !== legacyProjectDraft)
+    throw new Error('The task or new-task draft changed across the daemon switch.')
+}
+
 async function checkLegacyTask(client: WakuClient, legacy: ReturnType<typeof prepareNewTask>) {
   const hydrated = await client.request({ type: 'hydrateSession', sessionId: legacy.task.id })
   if (hydrated.type !== 'session' || hydrated.session?.project_id !== legacy.task.project_id ||
@@ -1209,13 +1221,22 @@ try {
     })
     if (saved.type !== 'taskStateSaved' || !saved.sessions.some((row) => row.id === legacy.task.id))
       throw new Error('The GPUI daemon did not save the upgrade fixture.')
+    await enableFixtureDrafts(previous)
+    await saveTaskDraft(previous, legacy.task, { text: legacyTaskDraft })
+    await saveTaskDraft(previous, { id: 'new:' + project.id, draftProjectId: project.id }, {
+      text: legacyProjectDraft,
+    })
+    await checkUpgradeDrafts(previous, legacy.task, legacyTaskDraft)
     previous.disconnect()
     await previousDaemon.stop()
   }
 
   const daemon = makeDaemon()
   const first = await connect(daemon)
-  await enableFixtureDrafts(first)
+  if (legacy) {
+    await checkUpgradeDrafts(first, legacy.task, legacyTaskDraft)
+    await saveTaskDraft(first, legacy.task, { text: updatedTaskDraft })
+  } else await enableFixtureDrafts(first)
   const catalog = await first.request({ type: 'loadTaskState' }, undefined, undefined, { timeoutMs: 5000 })
   if (catalog.type !== 'taskState' || (!legacy && catalog.sessions.length))
     throw new Error('The bundled daemon did not return the expected initial workspace.')
@@ -1296,6 +1317,7 @@ try {
   const checkpointRevision = simulateMissingIndexedCheckpoint(parkedTask) + 1
   const restarted = makeDaemon()
   const second = await connect(restarted)
+  if (legacy) await checkUpgradeDrafts(second, legacy.task, updatedTaskDraft)
   await checkRepairedCheckpoint(second, parkedTask, checkpointRevision)
   await checkParkedTranscript(second, parkedTask)
   await checkRetainedSearch(second, parkedTask)
@@ -1458,6 +1480,7 @@ try {
     const rollback = makeDaemon(data, previousExecutable)
     const previous = await connect(rollback)
     await checkLegacyTask(previous, legacy)
+    await checkUpgradeDrafts(previous, legacy.task, updatedTaskDraft)
     const catalog = await previous.request({ type: 'loadTaskState' })
     const parked = await previous.request({ type: 'hydrateSession', sessionId: parkedTask.id })
     if (catalog.type !== 'taskState' ||
@@ -1468,7 +1491,7 @@ try {
       throw new Error('The GPUI daemon could not read the workspace after preview rollback.')
     previous.disconnect()
     await rollback.stop()
-    console.log('The GPUI daemon read the upgraded project, tasks, and parked transcript.')
+    console.log('The GPUI daemon read the upgraded project, tasks, parked transcript, draft setting, edited task draft and untouched new-task draft.')
   }
   console.log('Bundled daemon passed restart, legacy checkpoint repair, parked transcript restoration, follow-up queue, direct remote, remote attachments and code-block reattachment, local and remote worktree Git and transcript commit review, rewind, and terminal checks.')
 } finally {
