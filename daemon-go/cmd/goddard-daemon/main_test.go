@@ -810,6 +810,7 @@ func testCandidate(t *testing.T, host string) {
 			"type": "upsertAutomation", "input": map[string]any{
 				"name": "Webhook review", "prompt": "assistant-answer", "provider": "codex", "model": "fixture",
 				"projectPath": freshProject, "enabled": true, "workspace": "local", "webhook": true,
+				"precheck": map[string]any{"command": "exit 0"},
 			},
 		})
 		var webhook struct {
@@ -848,6 +849,58 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatalf("authorized webhook returned status %d", status)
 		}
 		waitOutput(run, "assistant done")
+
+		send("20000000-0000-4000-8000-000000000063", map[string]any{
+			"type": "upsertAutomation", "input": map[string]any{
+				"id": webhook.Automation.ID, "name": "Blocked review", "prompt": "assistant-answer",
+				"provider": "codex", "model": "fixture", "projectPath": freshProject, "enabled": true, "workspace": "local", "webhook": true,
+				"precheck": map[string]any{"command": "printf 'fixture precheck'; exit 7"},
+			},
+		})
+		status, skipped := postWebhook(webhook.Automation.WebhookSecret)
+		if status != http.StatusOK || skipped == "" {
+			t.Fatalf("webhook with a precheck returned status %d", status)
+		}
+		for {
+			raw, err := os.ReadFile(filepath.Join(root, "automations.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var document struct {
+				Runs []struct {
+					ID, Status string
+					Precheck   *struct {
+						Passed   bool
+						ExitCode int
+						Detail   string
+					}
+				}
+			}
+			if err := json.Unmarshal(raw, &document); err != nil {
+				t.Fatal(err)
+			}
+			done := false
+			for _, result := range document.Runs {
+				if result.ID == skipped && result.Status == "skippedPrecheck" {
+					if result.Precheck == nil || result.Precheck.Passed || result.Precheck.ExitCode != 7 || result.Precheck.Detail != "fixture precheck" {
+						t.Fatal("automation did not save its failing precheck result")
+					}
+					done = true
+				}
+			}
+			if done {
+				var count int
+				if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM sessions WHERE id=?", skipped).Scan(&count); err != nil || count != 0 {
+					t.Fatalf("automation created a task after a failed precheck: %v", err)
+				}
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("automation did not settle its failed precheck")
+			case <-ticker.C:
+			}
+		}
 
 	}
 	shutdown()

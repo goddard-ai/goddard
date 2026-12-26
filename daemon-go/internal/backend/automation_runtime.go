@@ -269,6 +269,16 @@ func (b AutomationReads) acceptRun(id string, now time.Time, trigger, webhookKey
 func (b AutomationReads) dispatchRun(ctx context.Context, accepted storage.ExistingAutomationRun) error {
 	run := accepted.StoredAutomationRun
 	err := ctx.Err()
+	if err == nil && accepted.Check != nil {
+		result := runAutomationPrecheck(ctx, *accepted.Check)
+		run.Precheck = &result
+		if !result.Passed {
+			now := time.Now().Unix()
+			run.Status, run.Error = "skippedPrecheck", "automation precheck failed"
+			run.UpdatedAt, run.FinishedAt = now, &now
+			return storage.UpdateStoredAutomationRun(b.Path, run, b.Publish)
+		}
+	}
 	if err == nil {
 		err = b.Dispatch(ctx, accepted)
 	}

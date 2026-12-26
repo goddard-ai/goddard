@@ -11,26 +11,39 @@ import (
 )
 
 type StoredAutomationRun struct {
-	ID           string `json:"id"`
-	AutomationID string `json:"automationId"`
-	Trigger      string `json:"trigger"`
-	Status       string `json:"status"`
-	ScheduledFor int64  `json:"scheduledFor"`
-	CreatedAt    int64  `json:"createdAt"`
-	UpdatedAt    int64  `json:"updatedAt"`
-	SessionID    string `json:"sessionId,omitempty"`
-	MessageID    string `json:"messageId,omitempty"`
-	TurnID       string `json:"turnId,omitempty"`
-	StartedAt    *int64 `json:"startedAt,omitempty"`
-	FinishedAt   *int64 `json:"finishedAt,omitempty"`
-	Error        string `json:"error,omitempty"`
-	RefusalKey   string `json:"refusalKey,omitempty"`
+	ID           string                    `json:"id"`
+	AutomationID string                    `json:"automationId"`
+	Trigger      string                    `json:"trigger"`
+	Status       string                    `json:"status"`
+	ScheduledFor int64                     `json:"scheduledFor"`
+	CreatedAt    int64                     `json:"createdAt"`
+	UpdatedAt    int64                     `json:"updatedAt"`
+	SessionID    string                    `json:"sessionId,omitempty"`
+	MessageID    string                    `json:"messageId,omitempty"`
+	TurnID       string                    `json:"turnId,omitempty"`
+	StartedAt    *int64                    `json:"startedAt,omitempty"`
+	FinishedAt   *int64                    `json:"finishedAt,omitempty"`
+	Error        string                    `json:"error,omitempty"`
+	RefusalKey   string                    `json:"refusalKey,omitempty"`
+	Precheck     *AutomationPrecheckResult `json:"precheck,omitempty"`
+}
+
+type AutomationPrecheck struct {
+	Command        string
+	TimeoutSeconds *uint64
+}
+
+type AutomationPrecheckResult struct {
+	Passed   bool   `json:"passed"`
+	ExitCode *int   `json:"exitCode"`
+	Detail   string `json:"detail,omitempty"`
 }
 
 type ExistingAutomationRun struct {
 	StoredAutomationRun
 	Provider, Model, Prompt, Workspace, ProjectPath, Name string
 	BaseBranch                                            *string
+	Check                                                 *AutomationPrecheck
 }
 
 // AcceptExistingAutomationRun records a manual or scheduled attempt and binds its
@@ -46,7 +59,7 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 		var definitions []struct {
 			ID, Workspace, SessionID, Provider, Model, Prompt, ProjectPath, Name string
 			Enabled                                                              bool
-			Precheck                                                             json.RawMessage
+			Precheck                                                             *AutomationPrecheck
 			Schedule                                                             json.RawMessage
 			Timezone                                                             string
 			CreatedAt                                                            int64
@@ -72,11 +85,11 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 			if workspace == "" {
 				workspace = "local"
 			}
-			if !definition.Enabled || (workspace != "existing" && workspace != "local" && workspace != "worktree") || saveNonNull(definition.Precheck) {
+			if !definition.Enabled || (workspace != "existing" && workspace != "local" && workspace != "worktree") {
 				if scheduled {
 					return nil, errAutomationNotDue
 				}
-				return nil, errors.New("automation runs require an enabled local, worktree, or existing-task definition without a precheck")
+				return nil, errors.New("automation runs require an enabled local, worktree, or existing-task definition")
 			}
 			task := runID
 			if workspace == "existing" {
@@ -137,7 +150,7 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 				StoredAutomationRun: StoredAutomationRun{ID: runID, AutomationID: id, Trigger: trigger, Status: "pending",
 					ScheduledFor: occurrence, CreatedAt: now, UpdatedAt: now, SessionID: task, MessageID: messageID, TurnID: turnID},
 				Provider: definition.Provider, Model: definition.Model, Prompt: definition.Prompt,
-				Workspace: workspace, ProjectPath: definition.ProjectPath, Name: definition.Name, BaseBranch: definition.BaseBranch,
+				Workspace: workspace, ProjectPath: definition.ProjectPath, Name: definition.Name, BaseBranch: definition.BaseBranch, Check: definition.Precheck,
 			}
 			if missed {
 				result.Status, result.FinishedAt, result.Error = "skippedMissed", &now, "scheduled occurrence expired"
