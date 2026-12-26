@@ -49,6 +49,7 @@ type StableRuntimeBackend struct {
 	ResourceManager *storage.StableRuntimeManager
 	Labels          storage.StopLabels
 	Fallback        transport.RequestBackend
+	RetireTerminals func(tasks []string, workspace string)
 	// Experimental: caller must supply the agent-tools setting and lifecycle.
 	AgentAskEnabled func() bool
 	// ExperimentalAgentQueueDrain is only for an owner that provides queue

@@ -119,6 +119,17 @@ func (s *LiveSessions) Remove(id string) error {
 	return nil
 }
 
+// HasSession checks membership without cloning the transcript.
+func (s *LiveSessions) HasSession(id string) bool {
+	id, err := wireuuid.Normalize(id)
+	if err != nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sessions[id] != nil
+}
+
 // Get returns a detached snapshot, or nil if the session is absent.
 func (s *LiveSessions) Get(id string) (map[string]json.RawMessage, error) {
 	id, err := wireuuid.Normalize(id)

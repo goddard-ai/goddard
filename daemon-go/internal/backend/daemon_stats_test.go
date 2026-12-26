@@ -19,7 +19,7 @@ func TestDaemonStatsReadsPreviousBootAndWritesCleanMarker(t *testing.T) {
 	start := func() (*DaemonStatsBackend, func(bool)) {
 		t.Helper()
 		stats := &DaemonStatsBackend{
-			Counts: func() (int, int) { return 1, 2 },
+			Counts: func() (int, int, int) { return 1, 0, 2 },
 			Report: func(err error) { t.Error(err) },
 		}
 		return stats, StartDaemonStats(t.Context(), root, stats)

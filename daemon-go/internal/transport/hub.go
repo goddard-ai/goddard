@@ -848,3 +848,29 @@ func (h *Hub) Unsubscribe(subscription *Subscription) {
 	defer h.mu.Unlock()
 	h.removeSubscriber(subscription.id)
 }
+
+// TerminalOwnedBy reports whether a reconnecting subscriber already owns the PTY stream.
+func (h *Hub) TerminalOwnedBy(session string, target *Subscription) bool {
+	if target == nil || target.owner != h {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	owner, ok := h.terminalOwners[session]
+	return ok && owner == target.id
+}
+
+// EmitTerminal only delivers to the current owner. A disconnected PTY keeps
+// running, but its output must never fall back to the general event stream.
+func (h *Hub) EmitTerminal(session, runtime string, event DriverEvent) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	owner, claimed := h.terminalOwners[session]
+	if active, ok := h.active[session]; !claimed || !ok || active != runtime {
+		return
+	}
+	key := eventKey{session, runtime}
+	item := h.sequenceEvent(key, event)
+	h.recordUnreplayed(key, item.Sequence)
+	h.deliver(owner, item)
+}

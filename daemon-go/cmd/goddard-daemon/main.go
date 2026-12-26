@@ -236,9 +236,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	exposure := &exposureService{ctx: ctx}
 	defer exposure.set(nil)
 	runtime.Fallback = backend.ExposureBackend{Set: exposure.set, Fallback: runtime.Fallback}
+	terminalCount, stopTerminals := installTerminals(runtime, root)
+	defer stopTerminals()
 	stats := &backend.DaemonStatsBackend{
 		Fallback: runtime.Fallback,
-		Counts:   func() (int, int) { return runtime.RuntimeCount(), state.Live.SessionCount() },
+		Counts:   func() (int, int, int) { return runtime.RuntimeCount(), terminalCount(), state.Live.SessionCount() },
 		Report:   func(err error) { fmt.Fprintf(stderr, "daemon stats: %v\n", err) },
 	}
 	stopStats := backend.StartDaemonStats(ctx, root, stats)
@@ -299,7 +301,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			<-automationDone
 		}()
 	}
-	dispatch := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: runtime}
+	dispatch := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: runtime, ManagesTerminalStart: true}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatch, Runtime: transport.NewRuntimeQueues(dispatch)}
 	handler := &transport.Server{
 		ProtocolVersion: transport.CurrentProtocolVersion, PrimaryToken: token,

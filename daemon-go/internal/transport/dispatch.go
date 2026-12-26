@@ -33,6 +33,7 @@ type Dispatcher struct {
 	Hub                     *Hub
 	Cache                   *ResponseCache
 	Backend                 RequestBackend
+	ManagesTerminalStart    bool
 	agentAskMu              sync.Mutex
 	agentAskPending         map[string]*pendingAgentAskDispatch
 	agentAskCompleted       map[string]*list.Element
@@ -123,7 +124,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, request Request, admission Ad
 			return DispatchResult{Outcome: cached, Respond: true}, nil
 		}
 	}
-	starts := kind == "start" || kind == "openTerminal" || kind == "openCommandTerminal"
+	starts := kind == "start" || (!d.ManagesTerminalStart && (kind == "openTerminal" || kind == "openCommandTerminal"))
 	if kind == "start" {
 		if owner, ok := d.Backend.(interface{ ManagesRuntimeStart() bool }); ok && owner.ManagesRuntimeStart() {
 			starts = false

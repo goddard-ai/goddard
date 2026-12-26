@@ -108,7 +108,11 @@ func (b *StableRuntimeBackend) WithTaskStateSave(run func(map[string]string, fun
 // the controller; stopping a host session is a separate explicit operation.
 // commit must not call back into the runtime backend.
 func (b *StableRuntimeBackend) RetireRuntimeSet(tasks []string, commit func() error) error {
-	return b.retireRuntimeSet(tasks, func() error { return b.commitTaskRemoval(tasks, commit) }, false)
+	err := b.retireRuntimeSet(tasks, func() error { return b.commitTaskRemoval(tasks, commit) }, false)
+	if err == nil && b.RetireTerminals != nil {
+		b.RetireTerminals(tasks, "")
+	}
+	return err
 }
 
 // commitTaskRemoval runs under the route/lifecycle gates. A manager may also
@@ -270,6 +274,9 @@ func (b *StableRuntimeBackend) RemoveSessionTreeAndDetachRuntimes(ctx context.Co
 		return err
 	}); err != nil {
 		return err
+	}
+	if workspace != "" && b.RetireTerminals != nil {
+		b.RetireTerminals(nil, workspace)
 	}
 	if workspace != "" {
 		_ = b.Projectless.RemoveWorkspace(workspace)

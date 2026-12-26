@@ -46,7 +46,7 @@ type daemonStatsChild struct {
 
 type DaemonStatsBackend struct {
 	Fallback transport.RequestBackend
-	Counts   func() (runtimes, sessions int)
+	Counts   func() (runtimes, terminals, sessions int)
 	Report   func(error)
 
 	path          string
@@ -122,9 +122,9 @@ func (b *DaemonStatsBackend) Handle(ctx context.Context, request transport.Reque
 }
 
 func (b *DaemonStatsBackend) sample(ctx context.Context, shutdown bool) {
-	runtimes, sessions := b.Counts()
+	runtimes, terminals, sessions := b.Counts()
 	sample := daemonStatsSample{
-		At: time.Now().Unix(), Runtimes: runtimes, SessionsTotal: sessions,
+		At: time.Now().Unix(), Runtimes: runtimes, Terminals: terminals, SessionsTotal: sessions,
 		Children: []daemonStatsChild{}, Sessions: []json.RawMessage{},
 		Subprocesses: map[string]any{}, RequestPools: map[string]any{},
 	}
