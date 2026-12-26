@@ -1293,8 +1293,17 @@ try {
   await checkDirectRemote(address, task, project)
   if (process.env.GODDARD_ONE_SMOKE_SSH === '1') {
     for (const release of ['missing', 'valid', 'bad-checksum'] as const)
-      await checkSshRemote(resolve(bundle), task, project, release)
-    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, reconnect, and cleanup checks.')
+      await checkSshRemote(resolve(bundle), task, project, release, async (client, directory) => {
+        const repository = join(directory, 'git-review')
+        const worktree = join(directory, 'git-review-worktree')
+        await createRepository(repository)
+        git(repository, 'worktree', 'add', '-b', 'smoke-worktree', worktree)
+        await checkWorktreeCommit(client, repository, {
+          client, cwd: worktree, base: 'main', task: null, checkout: worktree,
+          current: () => client.connected,
+        })
+      })
+    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, reconnect, linked worktree Git review, and cleanup checks.')
   }
   await checkWorktreeCommit(second, repository)
   await checkBaseChange(second, repository, project, task)
