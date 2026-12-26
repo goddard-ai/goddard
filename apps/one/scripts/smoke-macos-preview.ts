@@ -104,6 +104,10 @@ try {
   const terminal = await readFile(join(app, 'Contents/Resources/terminal/index.html'), 'utf8')
   if (!terminal.includes('terminalWrite') || !terminal.includes('terminalRestore'))
     throw new Error('The relocated preview is missing its terminal renderer.')
+  const embeddedWasm = terminal.match(/window\.terminalWasm='data:application\/wasm;base64,([A-Za-z0-9+/=]+)'/)?.[1]
+  const expectedWasm = await readFile(fileURLToPath(import.meta.resolve('@wterm/ghostty/ghostty-vt.wasm')))
+  if (!embeddedWasm || !Buffer.from(embeddedWasm, 'base64').equals(expectedWasm))
+    throw new Error('The relocated terminal renderer does not contain the pinned Ghostty module.')
   const bootstrapPath = join(app, 'Contents/Resources/ssh/bootstrap.json')
   const bootstrap = JSON.parse(await readFile(bootstrapPath, 'utf8'))
   if (!bootstrap.version || typeof bootstrap.script !== 'string' ||
