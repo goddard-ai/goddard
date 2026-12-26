@@ -163,6 +163,26 @@ func TestCandidateTerminalOwnershipAndResize(t *testing.T) {
 	if !strings.Contains(bEvents.output.String(), "cmd-success") || !strings.Contains(bEvents.output.String(), "goddard-command-exit:0") {
 		t.Fatalf("custom command output or status missing: %q", bEvents.output.String())
 	}
+	bEvents.output.Reset()
+	bEvents.exited = false
+	request(b, bEvents, runtime, "ok", map[string]any{
+		"type": "openCommandTerminal", "cwd": cwd, "cols": 80, "rows": 24,
+		"command": map[string]any{
+			"id": "60000000-0000-4000-8000-000000000010", "shell": "/bin/sh",
+			"script": "false", "close_on_success": true,
+		},
+	})
+	for !strings.Contains(bEvents.output.String(), "goddard-command-exit:1") {
+		read(b, bEvents)
+		if bEvents.exited {
+			t.Fatal("a failed custom command closed its terminal")
+		}
+	}
+	request(b, bEvents, runtime, "ok", input("printf 'still-%s\\n' open\n"))
+	for !strings.Contains(bEvents.output.String(), "still-open") {
+		read(b, bEvents)
+	}
+	request(b, bEvents, runtime, "ok", map[string]any{"type": "closeTerminal"})
 	open := map[string]any{"type": "openTerminal", "cwd": cwd, "cols": 80, "rows": 24}
 	request(b, bEvents, runtime, "ok", open)
 	request(b, bEvents, runtime, "ok", map[string]any{"type": "closeTerminal"})

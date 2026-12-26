@@ -7,12 +7,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -233,7 +233,7 @@ func (b *TerminalBackend) open(raw json.RawMessage, kind, session, runtime strin
 			return err
 		}
 	}
-	entry.cmd = exec.Command(shell, "-l")
+	entry.cmd = exec.Command(shell, terminalShellArgs(shell)...)
 	entry.cmd.Dir = cwd
 	entry.cmd.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor")
 	entry.file, err = pty.StartWithSize(entry.cmd, size)
@@ -291,14 +291,17 @@ func terminalShell(command *storage.CustomCommandSetting) string {
 }
 
 func (b *TerminalBackend) commandScript(shell string, command *storage.CustomCommandSetting) (string, string, error) {
-	base := filepath.Base(shell)
-	if base == "nu" || strings.HasPrefix(base, "pwsh") || strings.HasPrefix(base, "powershell") {
-		return "", "", fmt.Errorf("custom terminal commands are unsupported for shell %s", base)
+	pattern := "terminal-command-*"
+	switch terminalShellFamily(shell) {
+	case "nu":
+		pattern += ".nu"
+	case "powershell":
+		pattern += ".ps1"
 	}
 	if err := os.MkdirAll(b.Scripts, 0700); err != nil {
 		return "", "", err
 	}
-	file, err := os.CreateTemp(b.Scripts, "terminal-command-*")
+	file, err := os.CreateTemp(b.Scripts, pattern)
 	if err != nil {
 		return "", "", err
 	}
@@ -308,16 +311,69 @@ func (b *TerminalBackend) commandScript(shell string, command *storage.CustomCom
 		_ = os.Remove(path)
 		return "", "", err
 	}
+	return path, terminalSourceLine(shell, path, command.CloseOnSuccess), nil
+}
+
+func terminalShellFamily(shell string) string {
+	name := strings.ToLower(filepath.Base(shell))
+	switch {
+	case name == "nu" || name == "nu.exe":
+		return "nu"
+	case strings.HasPrefix(name, "pwsh") || strings.HasPrefix(name, "powershell"):
+		return "powershell"
+	case strings.HasPrefix(name, "fish"):
+		return "fish"
+	default:
+		return "posix"
+	}
+}
+
+func terminalShellArgs(shell string) []string {
+	if terminalShellFamily(shell) == "powershell" {
+		return []string{"-Login", "-NoLogo"}
+	}
+	return []string{"-l"}
+}
+
+// Keep the launch interactive so sourced functions and directories stay in
+// the shell. The client consumes the OSC 2 title as the command result.
+func terminalSourceLine(shell, path string, closeOnSuccess bool) string {
+	const title = "goddard-command-exit:"
 	quoted := "'" + strings.ReplaceAll(path, "'", "'\\''") + "'"
-	report := "printf '\\033]2;goddard-command-exit:%s\\033\\\\' "
-	line := "cat " + quoted + "; . " + quoted + "; term_status=$?; " + report + "\"$term_status\""
-	if strings.HasPrefix(base, "fish") {
-		line = "cat " + quoted + "; source " + quoted + "; set term_status $status; " + report + "$term_status"
+	report := `printf '\033]2;` + title + `%s\033\\' `
+	switch terminalShellFamily(shell) {
+	case "nu":
+		quoted := strconv.Quote(path)
+		line := "open --raw " + quoted + "; source " + quoted
+		prefix := `print --no-newline $"(char esc)]2;` + title
+		suffix := `(char esc)\\"`
+		if closeOnSuccess {
+			return line + "; let term_status = $env.LAST_EXIT_CODE; " + prefix + "($term_status)" + suffix + "; if $term_status == 0 { exit }"
+		}
+		return line + "; " + prefix + "($env.LAST_EXIT_CODE)" + suffix
+	case "powershell":
+		quoted := "'" + strings.ReplaceAll(path, "'", "''") + "'"
+		line := "Get-Content -LiteralPath " + quoted + "; . " + quoted
+		prefix := `[Console]::Write("$([char]27)]2;` + title
+		suffix := `$([char]27)\")`
+		if closeOnSuccess {
+			return line + "; $term_ok = $?; " + prefix + "$([int](-not $term_ok))" + suffix + "; if ($term_ok) { exit }"
+		}
+		return line + "; " + prefix + "$([int](-not $?))" + suffix
+	case "fish":
+		quoted := "'" + strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(path) + "'"
+		line := "cat " + quoted + "; source " + quoted
+		if closeOnSuccess {
+			return line + "; set term_status $status; " + report + "$term_status; [ $term_status -eq 0 ] && exit"
+		}
+		return line + "; " + report + "$status"
+	default:
+		line := "cat " + quoted + "; . " + quoted
+		if closeOnSuccess {
+			return line + `; term_status=$?; ` + report + `"$term_status"; [ "$term_status" -eq 0 ] && exit`
+		}
+		return line + "; " + report + `"$?"`
 	}
-	if command.CloseOnSuccess {
-		line += "; [ \"$term_status\" -eq 0 ] && exit"
-	}
-	return path, line, nil
 }
 
 func (b *TerminalBackend) read(session string, entry *terminalEntry) {
