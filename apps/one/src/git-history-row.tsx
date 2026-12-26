@@ -1,8 +1,11 @@
 import type { CommitEntry } from '@waku/client'
+import { One } from 'one'
+import { ContextMenu } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { commitAuthorAvatar } from './commit-author-avatar'
 import styles from './git-history-row.style'
+import gitStyles from './git-panel.style'
 
 export type CommitLane = 'head' | 'worktree' | 'baseHead' | 'firstBase' | 'base'
 
@@ -53,7 +56,9 @@ export function GitHistoryRow({
   const [above, setAbove] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const wrapper = useRef<HTMLDivElement>(null)
+  const row = useRef<HTMLButtonElement>(null)
   const card = useRef<HTMLDivElement>(null)
+  const [copyError, setCopyError] = useState(false)
   useEffect(() => {
     if (highlighted) wrapper.current?.scrollIntoView({ block: 'nearest' })
   }, [highlighted])
@@ -85,6 +90,20 @@ export function GitHistoryRow({
     .map((paragraph) => paragraph.split('\n').join(' '))
     .join('\n\n')
   const avatar = open ? commitAuthorAvatar(commit.author_email) : null
+  function openDiff(element: HTMLElement) {
+    if (timer.current) clearTimeout(timer.current)
+    timer.current = null
+    setOpen(false)
+    onOpen(element)
+  }
+  async function copy(text: string) {
+    setCopyError(false)
+    try {
+      if (!await One.Clipboard.setString(text)) setCopyError(true)
+    } catch {
+      setCopyError(true)
+    }
+  }
   return (
     <div
       className={styles.wrapper}
@@ -104,51 +123,68 @@ export function GitHistoryRow({
         setOpen(false)
       }}
     >
-      <Row
-        type="button"
-        aria-current={selected ? 'true' : undefined}
-        onClick={(event) => {
-          if (timer.current) clearTimeout(timer.current)
-          timer.current = null
-          setOpen(false)
-          onOpen(event.currentTarget)
-        }}
-      >
-        {lane && <Graph lane={lane} />}
-        <span className={styles.subject}>{commit.subject}</span>
-        {unpushed && (
-          <svg
-            className={styles.unpushed}
-            width="10"
-            height="10"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-label="Unpushed commit"
+      <ContextMenu.Root>
+        <ContextMenu.Trigger>
+          <Row
+            ref={row}
+            type="button"
+            aria-current={selected ? 'true' : undefined}
+            onClick={(event) => openDiff(event.currentTarget)}
           >
-            <path d="M12 19V5M5 12l7-7 7 7" />
-          </svg>
-        )}
-        <span className={styles.age}>{age(commit.authored_at)}</span>
-        {highlighted && (
-          <svg
-            width="10"
-            height="10"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="m9 6 6 6-6 6" />
-          </svg>
-        )}
-      </Row>
+            {lane && <Graph lane={lane} />}
+            <span className={styles.subject}>{commit.subject}</span>
+            {unpushed && (
+              <svg
+                className={styles.unpushed}
+                width="10"
+                height="10"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-label="Unpushed commit"
+              >
+                <path d="M12 19V5M5 12l7-7 7 7" />
+              </svg>
+            )}
+            <span className={styles.age}>{age(commit.authored_at)}</span>
+            {highlighted && (
+              <svg
+                width="10"
+                height="10"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="m9 6 6 6-6 6" />
+              </svg>
+            )}
+          </Row>
+        </ContextMenu.Trigger>
+        <ContextMenu.Popup className={gitStyles.fileMenu}>
+          <ContextMenu.Item className={gitStyles.fileMenuItem}
+            onClick={() => void copy(commit.sha)}>
+            Copy commit hash
+          </ContextMenu.Item>
+          <ContextMenu.Item className={gitStyles.fileMenuItem}
+            onClick={() => void copy(commit.body.trim()
+              ? `${commit.subject}\n\n${commit.body.trim()}`
+              : commit.subject)}>
+            Copy commit message
+          </ContextMenu.Item>
+          <ContextMenu.Item className={gitStyles.fileMenuItem}
+            onClick={() => { if (row.current) openDiff(row.current) }}>
+            Open commit diff
+          </ContextMenu.Item>
+        </ContextMenu.Popup>
+      </ContextMenu.Root>
+      {copyError && <p role="alert">Could not copy to clipboard.</p>}
       {open && (
         <div
           ref={card}
