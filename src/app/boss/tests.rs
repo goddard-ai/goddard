@@ -933,6 +933,7 @@ fn outcome_attention_outlives_the_roster_record() {
     let mut failed_member = member;
     failed_member.employee.expiry = Some(waku_protocol::boss::EmployeeExpiry {
         completion_report_id: None,
+            failure_reason: None,
         cause: waku_protocol::boss::ExpiryCause::Failed,
         resumable: true,
         parked_prompts: 0,

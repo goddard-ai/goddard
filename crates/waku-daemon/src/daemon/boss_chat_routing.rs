@@ -643,22 +643,22 @@ impl WakuBackend {
             if self.runtime_id_for(coordinator).is_some() {
                 continue;
             }
-            for prompt in document.chat_prompts.iter().filter(|prompt| {
-                request.coordinator_turns.get(&prompt.id) == Some(&None)
-                    && !request.unconfirmed_turns.contains(&prompt.id)
+            let inputs = document.chat_prompts.iter().map(|p| (p.id, Some(p)))
+                .chain(request.recovery_prompts.keys().map(|id| (*id, None)));
+            for (id, prompt) in inputs.filter(|(id, _)| {
+                request.coordinator_turns.get(id) == Some(&None)
+                    && !request.unconfirmed_turns.contains(id)
             }) {
                 let _guard = self.boss.chat_delivery_guard();
-                let status = self
-                    .boss
-                    .chat_prompt_status(prompt.id)
-                    .unwrap_or(request.status);
+                // Until the queue owns the report, its durable outbox retries delivery.
+                if prompt.is_none() && self.boss.pending_completion_reports().iter().any(|r| r.id == id) {
+                    continue;
+                }
+                let status = self.boss.chat_coordinator_status(coordinator).unwrap_or(request.status);
                 if let Err(error) =
-                    self.recover_chat_coordinator_prompt(request.id, coordinator, status, prompt)
+                    self.recover_chat_coordinator_prompt(request.id, coordinator, status, id, prompt)
                 {
-                    eprintln!(
-                        "could not reconcile Boss Chat delivery {}: {error:#}",
-                        prompt.id
-                    );
+                    eprintln!("could not reconcile Boss Chat delivery {id}: {error:#}");
                     failure.get_or_insert(error);
                 }
             }
@@ -820,7 +820,8 @@ impl WakuBackend {
         request_id: Uuid,
         coordinator: Uuid,
         status: RequestStatus,
-        prompt: &Prompt,
+        id: Uuid,
+        prompt: Option<&Prompt>,
     ) -> anyhow::Result<()> {
         use super::prompt_delivery::unmirror_agent_queued_prompt;
         use crate::model::TurnStatus;
@@ -830,7 +831,7 @@ impl WakuBackend {
                 &self.task_state,
                 &self.task_store,
                 coordinator,
-                prompt.id,
+                id,
             )
             .map(|_| ());
         }
@@ -851,7 +852,7 @@ impl WakuBackend {
                 drop(state);
                 return self.boss.record_unconfirmed_chat_turn(
                     coordinator,
-                    prompt.id,
+                    id,
                     waku_protocol::model::unix_time(),
                 );
             };
@@ -859,7 +860,7 @@ impl WakuBackend {
             if let Some(message) = session
                 .messages
                 .iter()
-                .find(|message| message.id == prompt.id)
+                .find(|message| message.id == id)
             {
                 if let Some(turn) = message
                     .turn_id
@@ -880,27 +881,27 @@ impl WakuBackend {
             } else if session
                 .queued_messages
                 .iter()
-                .any(|message| message.id == prompt.id)
+                .any(|message| message.id == id)
             {
                 Recovery::Queued
             } else {
                 Recovery::Missing
             }
         };
-        match recovery {
-            Recovery::Queued => Ok(()),
-            Recovery::Missing => {
+        match (recovery, prompt) {
+            (Recovery::Queued, _) => Ok(()),
+            (Recovery::Missing, Some(prompt)) => {
                 let Some(saved) = self
                     .boss
                     .identity_and_session()
                     .1
-                    .map(|source| self.saved_chat_submission(source, prompt.id))
+                    .map(|source| self.saved_chat_submission(source, id))
                     .transpose()?
                     .flatten()
                 else {
                     return self.boss.record_unconfirmed_chat_turn(
                         coordinator,
-                        prompt.id,
+                        id,
                         waku_protocol::model::unix_time(),
                     );
                 };
@@ -911,20 +912,15 @@ impl WakuBackend {
                 self.stage_chat_delivery(coordinator, prompt, request_id, true, saved.attachments)
                     .map(|_| ())
             }
-            Recovery::Unconfirmed => self.boss.record_unconfirmed_chat_turn(
+            (Recovery::Missing | Recovery::Unconfirmed, _) => self.boss.record_unconfirmed_chat_turn(
                 coordinator,
-                prompt.id,
+                id,
                 waku_protocol::model::unix_time(),
             ),
-            Recovery::Settled {
-                turn,
-                at,
-                success,
-                text,
-            } => self.boss.settle_chat_coordinator_turn(
+            (Recovery::Settled { turn, at, success, text }, _) => self.boss.settle_chat_coordinator_turn(
                 coordinator,
                 turn,
-                prompt.id,
+                id,
                 at,
                 success,
                 text,

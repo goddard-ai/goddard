@@ -10,7 +10,13 @@ use waku_protocol::boss_chat::{
 
 use crate::BossService;
 
+pub(crate) fn recovery_origin(state: &BossState, coordinator: Uuid, id: Uuid) -> Option<Uuid> {
+    state.chat_requests.iter().find(|request| request.coordinator_session == Some(coordinator))?
+        .recovery_prompts.get(&id).copied()
+}
+
 impl BossService {
+
     /// Keep the presentation of quiet Boss cards even if the session mirror
     /// goes away. Some handoff and chain cards have no associated request.
     pub fn record_chat_card(
@@ -724,6 +730,7 @@ impl BossService {
                     "Boss Chat request has already ended"
                 );
                 request.current_employees_from = request.employees.len();
+                request.recovery_prompts.clear();
                 request.resumed_prompts.insert(prompt_id);
                 set_request_status(request, RequestStatus::Active)?;
             }
@@ -789,7 +796,7 @@ impl BossService {
             let event = Event {
                 id: Uuid::new_v4(),
                 request_id,
-                parent_id: Some(prompt_id),
+                parent_id: Some(request.recovery_prompts.get(&prompt_id).copied().unwrap_or(prompt_id)),
                 task_id: Some(coordinator),
                 project_id: request.project_id,
                 outcome_id: None,
@@ -850,7 +857,9 @@ impl BossService {
     ) -> anyhow::Result<()> {
         let viewport = self.live_chat_viewport();
         self.update_with_answer(turn_id, |state| {
-            let Some(prompt) = state.chat_prompts.iter().find(|row| row.id == prompt_id) else {
+            let origin = recovery_origin(state, coordinator, prompt_id);
+            let parent = origin.unwrap_or(prompt_id);
+            let Some(prompt) = state.chat_prompts.iter().find(|row| row.id == parent) else {
                 return Ok(());
             };
             let Some(request_id) = prompt.routing.request_id() else {
@@ -861,11 +870,13 @@ impl BossService {
             }) else {
                 return Ok(());
             };
+            if request.status == RequestStatus::Cancelled {
+                return Ok(());
+            }
             let previous = request.coordinator_turn(prompt_id);
             if matches!(previous, Some(CoordinatorTurn::Settled(_))) {
                 return Ok(());
             }
-            request.set_coordinator_turn(prompt_id, CoordinatorTurn::Settled(success));
             if previous == Some(CoordinatorTurn::Unconfirmed)
                 && request.status == RequestStatus::Failed
                 && state
@@ -884,6 +895,9 @@ impl BossService {
                             ticket.assistant_prompt == Some(prompt_id)
                         })
                 });
+            let success = success && (origin.is_none() || delegated
+                || text.as_ref().is_some_and(|answer| !answer.trim().is_empty()));
+            request.set_coordinator_turn(prompt_id, CoordinatorTurn::Settled(success));
             let text = if success {
                 text.filter(|_| !delegated)
             } else {
@@ -897,7 +911,7 @@ impl BossService {
                 let event = Event {
                     id: turn_id,
                     request_id,
-                    parent_id: Some(prompt_id),
+                    parent_id: Some(parent),
                     task_id: Some(coordinator),
                     project_id: prompt.project_id,
                     outcome_id: None,
@@ -972,6 +986,7 @@ fn new_chat_request(id: Uuid, project_id: Option<Uuid>, session: Option<Uuid>) -
         },
         boss_sessions: session.into_iter().collect(),
         coordinator_session: None,
+        recovery_prompts: Default::default(),
         coordinator_turns: Default::default(),
         resumed_prompts: Default::default(),
         delegated_prompts: Default::default(),
@@ -1050,6 +1065,37 @@ pub(crate) fn reconcile_chat_outcome(state: &mut BossState, outcome: Uuid) -> an
     Ok(())
 }
 
+/// Reserve a turn in the same transaction as expiry. Otherwise the last
+/// failed employee can close the request before its report is delivered.
+pub(crate) fn reserve_chat_recovery(state: &mut BossState, employee: &BossEmployee, launch: bool) {
+    use waku_protocol::boss::ExpiryCause;
+    let Some(expiry) = &employee.expiry else { return };
+    let Some(id) = expiry.completion_report_id else { return };
+    if expiry.cause != ExpiryCause::Failed || employee.cancelled
+        || expiry.pending_question.is_some() || (!launch && employee.blocker.is_some())
+        || state.chains.iter().flat_map(|chain| &chain.steps).flat_map(|step| &step.attempts)
+            .any(|attempt| attempt.employee_id == Some(employee.session_id))
+        || employee.assignment.as_ref().is_some_and(|link| state.outcomes.iter()
+            .any(|outcome| outcome.id == link.outcome_id && outcome.terminal()))
+    {
+        return;
+    }
+    let Some(request) = state.chat_requests.iter_mut().find(|request| {
+        request.coordinator_session == Some(employee.supervisor_id)
+            && matches!(request.status, RequestStatus::Active | RequestStatus::Blocked)
+            && request.employees.get(request.current_employees_from..)
+                .is_some_and(|current| current.contains(&employee.session_id))
+    }) else { return };
+    // Bound the whole request even if each retry creates a fresh employee.
+    if request.recovery_prompts.len() >= 2 {
+        return;
+    }
+    let origin = employee.ticket.as_ref().and_then(|ticket| ticket.assistant_prompt)
+        .unwrap_or(request.id);
+    request.recovery_prompts.insert(id, origin);
+    request.set_coordinator_turn(id, CoordinatorTurn::Pending);
+}
+
 fn reconcile_chat_request(state: &mut BossState, id: Uuid) -> anyhow::Result<()> {
     let Some(request) = state
         .chat_requests
@@ -1092,6 +1138,15 @@ fn reconcile_chat_request(state: &mut BossState, id: Uuid) -> anyhow::Result<()>
             && outcome.terminal()
         {
             failed |= outcome.state == waku_protocol::boss::OutcomeState::Cancelled;
+            continue;
+        }
+        // Pending recovery owns this failure. A successful coordinator turn
+        // supersedes it without hiding failures from sibling assignments.
+        if let Some(id) = employee.expiry.as_ref().and_then(|expiry| expiry.completion_report_id)
+            && request.recovery_prompts.contains_key(&id)
+        {
+            failed |= !matches!(request.coordinator_turn(id),
+                Some(CoordinatorTurn::Pending | CoordinatorTurn::Settled(true)));
             continue;
         }
         blocked |= employee.blocker.is_some()

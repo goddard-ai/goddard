@@ -104,6 +104,11 @@ pub struct Request {
     /// An admitted coordinator turn remains pending until the runtime settles it.
     #[serde(default)]
     pub coordinator_turns: std::collections::BTreeMap<Uuid, Option<bool>>,
+    /// Hidden coordinator turns keyed by employee report ID, pointing to the
+    /// human prompt a replacement Assistant must answer. Reset on reopen.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[ts(skip)]
+    pub recovery_prompts: std::collections::BTreeMap<Uuid, Uuid>,
     /// Follow-ups admitted after the request had completed or failed.
     #[serde(default)]
     pub resumed_prompts: std::collections::BTreeSet<Uuid>,

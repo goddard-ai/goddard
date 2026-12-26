@@ -1823,8 +1823,8 @@ impl WakuBackend {
                     .find(|message| {
                         message.turn_id == Some(turn)
                             && message.role == crate::model::MessageRole::User
-                            && !message.hidden
-                            && message.sent_by_task.is_none()
+                            && ((!message.hidden && message.sent_by_task.is_none())
+                                || self.boss.chat_recovery_origin(supervisor.id, message.id).is_some())
                     })
                     .map(|message| message.id)
             })
@@ -1832,7 +1832,8 @@ impl WakuBackend {
             None
         };
         let assistant_prompt = if assistant {
-            Some(chat_prompt.context("an Assistant needs an originating user prompt")?)
+            let id = chat_prompt.context("an Assistant needs an originating user prompt")?;
+            Some(self.boss.chat_recovery_origin(supervisor, id).unwrap_or(id))
         } else {
             None
         };

@@ -10516,7 +10516,7 @@ fn a_summon_at_capacity_admits_a_durable_queued_ticket() {
 
 #[cfg(unix)]
 #[test]
-fn boss_chat_launch_failure_is_a_visible_outcome_without_a_supervisor_turn() {
+fn boss_chat_launch_failure_wakes_the_coordinator_once() {
     assert_queued_summon_launch_failure(true);
 }
 
@@ -10626,6 +10626,17 @@ fn assert_queued_summon_launch_failure(routed: bool) {
         1
     );
 
+    if let Some(id) = request {
+        let mut tasks = backend.task_state.lock();
+        let session = tasks.session_mut(boss).unwrap();
+        session.finish_active_turn(crate::model::TurnStatus::Completed);
+        session.status = SessionStatus::Idle;
+        tasks.mark_session_dirty(boss);
+        backend.task_store.save(&mut tasks).unwrap();
+        drop(tasks);
+        backend.boss.settle_chat_coordinator_turn(boss, Uuid::new_v4(), id, 2, true, None).unwrap();
+    }
+
     // Freeing the pool dispatches the head — here the launch fails on
     // the missing binary and the employee expires with the blocker the
     // finish report carries.
@@ -10661,19 +10672,20 @@ fn assert_queued_summon_launch_failure(routed: bool) {
     );
     let reports = supervisor_capture.prompts.lock();
     if let Some(request) = request {
-        assert!(reports.is_empty());
+        assert_eq!(reports.len(), 1);
+        assert!(reports[0].contains("Employee launch failed"));
+        assert!(reports[0].contains("gpt-5.5"));
         let state = backend.boss.document();
-        let [event] = state.chat_events.as_slice() else { panic!("expected one failure outcome"); };
-        assert_eq!(event.request_id, request);
-        assert_eq!(event.task_id, Some(session_id));
-        assert!(matches!(&event.content, waku_protocol::boss_chat::EventContent::Outcome { text }
-            if text.contains("could not start") && text.contains("Employee launch failed")));
+        let row = &state.chat_requests[0];
+        assert_eq!(row.status, waku_protocol::boss_chat::RequestStatus::Active);
+        let report = employee.expiry.unwrap().completion_report_id.unwrap();
+        assert_eq!(row.recovery_prompts.get(&report), Some(&request));
+        assert!(state.chat_events.is_empty());
         assert!(state.completion_reports.is_empty());
         let mut tasks = backend.task_state.lock();
         let transcript = tasks.session_mut(boss).unwrap();
         backend.task_store.hydrate(transcript).unwrap();
-        assert!(transcript.messages.iter().all(|message| message.id != event.id));
-        assert!(state.chat_timeline.events.contains(&event.id));
+        assert!(transcript.messages.iter().any(|message| message.id == report && message.hidden));
     } else {
         assert_eq!(reports.len(), 1);
         assert!(reports[0].contains("Employee launch failed"));
@@ -21875,6 +21887,176 @@ fn boss_submission_rejects_legacy_employee_kinds() {
     assert!(error.to_string().contains("Use boss assist or boss act."));
     assert!(backend.boss.document().employees.is_empty());
     remove_tree(root);
+}
+
+#[test]
+fn boss_chat_failed_assistant_recovery_preserves_the_question_and_is_bounded() {
+    use crate::model::{AgentSession, TurnStatus};
+    use waku_protocol::boss::{BossOperation, BossResult, EmployeeGoal, EmployeeSettle};
+    use waku_protocol::boss_chat::{EventContent, Prompt, RequestStatus, Routing};
+
+    for terminal in [
+        RequestStatus::Completed,
+        RequestStatus::Failed,
+        RequestStatus::Cancelled,
+    ] {
+        let root = std::env::temp_dir().join(format!("assistant-recovery-{}", Uuid::new_v4()));
+        let (backend, boss, _) = chain_backend(&root);
+        assert_eq!(rotation_boss(&backend), boss);
+        let mut session = AgentSession::new(
+            backend.boss.identity_and_session().0.id,
+            ProviderKind::Codex,
+        );
+        session.boss_managed = true;
+        let owner = session.id;
+        session.begin_turn("Find the earlier card design");
+        let question = session.messages.last().unwrap().id;
+        {
+            let mut tasks = backend.task_state.lock();
+            tasks.push_session(session);
+            backend.task_store.save(&mut tasks).unwrap();
+        }
+        backend
+            .boss
+            .record_live_chat_prompt(
+                Prompt {
+                    id: question,
+                    text: "Find the earlier card design".into(),
+                    submitted_at: 1,
+                    project_id: None,
+                    reply_to: None,
+                    reply_appearance: None,
+                    routing: Routing::Pending,
+                },
+                boss,
+            )
+            .unwrap();
+        backend
+            .boss
+            .bind_chat_coordinator(question, owner, None)
+            .unwrap();
+
+        backend
+            .summon_scheduler_started
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let mut input = question;
+        for attempt in 0..3 {
+            let mut operation = summon_op(
+                &backend,
+                &root,
+                "Find the design",
+                ProviderKind::Codex,
+                Some("gpt-5.5"),
+            );
+            let BossOperation::Summon { work_goal, .. } = &mut operation else {
+                unreachable!()
+            };
+            *work_goal = EmployeeGoal::Assistant;
+            let BossResult::Summoned { session_id, .. } = backend
+                .submit_boss_operation(Some(owner), operation, &EventSink::detached())
+                .unwrap()
+            else {
+                panic!("expected an Assistant")
+            };
+            assert_eq!(
+                backend
+                    .boss
+                    .employee(session_id)
+                    .unwrap()
+                    .ticket
+                    .unwrap()
+                    .assistant_prompt,
+                Some(question)
+            );
+            let turn = {
+                let mut tasks = backend.task_state.lock();
+                let session = tasks.session_mut(owner).unwrap();
+                let turn = session.active_turn_id().unwrap();
+                session.finish_active_turn(TurnStatus::Completed);
+                session.status = SessionStatus::Idle;
+                tasks.mark_session_dirty(owner);
+                backend.task_store.save(&mut tasks).unwrap();
+                turn
+            };
+            backend.agent.note_driver_event(
+                owner,
+                &DriverEvent::TurnFinished {
+                    success: true,
+                    summary: None,
+                    summary_i18n: None,
+                },
+            );
+            backend
+                .boss
+                .settle_chat_coordinator_turn(owner, turn, input, 2, true, None)
+                .unwrap();
+            if terminal == RequestStatus::Cancelled {
+                let version = backend.boss.document().chat_requests[0].version;
+                backend
+                    .boss
+                    .transition_chat_request(question, version, RequestStatus::Cancelled)
+                    .unwrap();
+            }
+            let success = attempt == 1 && terminal == RequestStatus::Completed;
+            if success {
+                write_employee_final(&backend, session_id, "Found the design.");
+            } else {
+                super::events::record_boss_event(
+                    &backend.task_state,
+                    &backend.task_store,
+                    session_id,
+                    &DriverEvent::TurnFinished {
+                        success: false,
+                        summary: Some(
+                            "Model not supported with a ChatGPT account. api_key=fixture-secret"
+                                .into(),
+                        ),
+                        summary_i18n: None,
+                    },
+                )
+                .unwrap();
+            }
+            backend
+                .finish_boss_employee(session_id, false, EmployeeSettle::TurnFinished)
+                .unwrap();
+            let state = backend.boss.document();
+            let request = &state.chat_requests[0];
+            if terminal == RequestStatus::Cancelled {
+                assert_eq!(request.status, RequestStatus::Cancelled);
+                assert!(request.recovery_prompts.is_empty());
+                assert!(state.chat_events.is_empty());
+                break;
+            }
+            if success {
+                assert_eq!(request.status, RequestStatus::Completed);
+                assert_eq!(state.chat_events.len(), 1);
+                assert_eq!(state.chat_events[0].parent_id, Some(question));
+                assert!(matches!(
+                    state.chat_events[0].content,
+                    EventContent::Answer { .. }
+                ));
+                break;
+            }
+            if attempt == 2 {
+                assert_eq!(request.status, RequestStatus::Failed);
+                assert_eq!(request.recovery_prompts.len(), 2);
+                assert_eq!(state.chat_events.len(), 1);
+                break;
+            }
+            assert_eq!(request.status, RequestStatus::Active);
+            assert!(state.chat_events.is_empty());
+            let mut tasks = backend.task_state.lock();
+            let session = tasks.session_mut(owner).unwrap();
+            backend.task_store.hydrate(session).unwrap();
+            let report = session.messages.last().unwrap();
+            assert!(report.hidden && report.content.contains("Model not supported"));
+            assert!(!report.content.contains("fixture-secret"));
+            assert_eq!(session.active_turn_id(), report.turn_id);
+            assert_eq!(request.recovery_prompts.len(), attempt + 1);
+            input = report.id;
+        }
+        remove_tree(root);
+    }
 }
 
 #[test]

@@ -450,7 +450,7 @@ fn leaf_schema(path: &str) -> serde_json::Value {
         ),
         "boss roster" => (
             json!({"--all":"include finished employees"}),
-            json!({"default":{"type":"roster","roster":"compact active employee roster"},"--all":{"employees":"employee IDs, names, titles, lifecycle, and work goal"}}),
+            json!({"default":{"type":"roster","roster":"compact active employee roster"},"--all":{"employees":"employee and supervisor IDs, names, titles, icons, lifecycle, work goal, project, provider, model and failure reason"}}),
             "goddard-agent boss roster".to_owned(),
         ),
         "boss projects list" => (
@@ -1798,7 +1798,17 @@ fn boss_everyday(action: &str, args: Vec<String>) -> anyhow::Result<()> {
                     else {
                         bail!("unexpected Boss view result")
                     };
-                    let employees = state.employees.into_iter().map(|e| json!({"id":e.session_id,"name":e.identity.name,"jobTitle":e.job_title,"lifecycle":e.state,"workGoal":e.work_goal,"purpose":e.purpose})).collect::<Vec<_>>();
+                    let employees = state.employees.iter().chain(state.retired_employees.iter()).map(|e| {
+                        let ticket = e.ticket.as_ref();
+                        json!({
+                            "id": e.session_id, "supervisorId": e.supervisor_id, "icon": e.icon,
+                            "name": e.identity.name, "jobTitle": e.job_title,
+                            "lifecycle": e.state, "workGoal": e.work_goal, "purpose": e.purpose,
+                            "project": ticket.map(|t| &t.project), "provider": ticket.map(|t| t.provider),
+                            "model": ticket.map(|t| &t.model),
+                            "failureReason": e.expiry.as_ref().and_then(|expiry| expiry.failure_reason.as_deref()),
+                        })
+                    }).collect::<Vec<_>>();
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&json!({"employees":employees}))?

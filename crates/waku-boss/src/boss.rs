@@ -691,10 +691,17 @@ impl BossService {
         self.chat_delivery_lock.lock()
     }
 
+    pub fn chat_recovery_origin(&self, coordinator: Uuid, id: Uuid) -> Option<Uuid> {
+        crate::boss_chat::recovery_origin(&self.state.lock(), coordinator, id)
+    }
+
     pub fn chat_prompt_status(&self, id: Uuid) -> Option<waku_protocol::boss_chat::RequestStatus> {
         let state = self.state.lock();
-        let request = state.chat_prompts.iter().find(|prompt| prompt.id == id)?.routing.request_id()?;
-        state.chat_requests.iter().find(|row| row.id == request).map(|row| row.status)
+        let request = state.chat_prompts.iter().find(|prompt| prompt.id == id)
+            .and_then(|prompt| prompt.routing.request_id());
+        state.chat_requests.iter().find(|row| {
+            Some(row.id) == request || row.recovery_prompts.contains_key(&id)
+        }).map(|row| row.status)
     }
 
     pub fn chat_coordinator_status(&self, session: Uuid) -> Option<waku_protocol::boss_chat::RequestStatus> {

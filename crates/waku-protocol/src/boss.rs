@@ -1070,6 +1070,10 @@ pub struct EmployeeExpiry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub completion_report_id: Option<Uuid>,
+    /// Bounded provider diagnostic from the failed turn, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub failure_reason: Option<String>,
     pub cause: ExpiryCause,
     /// Whether reviving the job makes sense — `cause.resumable()`
     /// copied onto the wire so clients never re-derive it.
@@ -1095,6 +1099,7 @@ impl EmployeeExpiry {
             parked_prompts: 0,
             pending_question: None,
             completion_report_id: None,
+            failure_reason: None,
         }
     }
 

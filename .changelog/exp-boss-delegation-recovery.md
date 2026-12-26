@@ -1,0 +1,1 @@
+- Boss Chat now sends failed delegations back to the responsible coordinator so it can correct the problem and continue your request.

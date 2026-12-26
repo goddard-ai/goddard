@@ -461,6 +461,12 @@ impl BossService {
             let employee = entry.clone();
             record_assignment_settle(state, &employee, now);
             completion.assignment = Self::finish_assignment(state, &employee, now);
+            if let Some((_, _, _, settle)) = &report
+                && matches!(completion.assignment, AssignmentFinish::Quiet)
+            {
+                crate::boss_chat::reserve_chat_recovery(state, &employee,
+                    matches!(settle, EmployeeSettle::LaunchFailed));
+            }
             crate::boss_chat::reconcile_chat_employee(state, session)?;
             if let Some((body, failed, final_message, settle)) = &report {
                 let id = report_id.expect("report identity created with payload");
