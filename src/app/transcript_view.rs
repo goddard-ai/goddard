@@ -1951,7 +1951,7 @@ impl Waku {
             return;
         }
         if self.transcript_session_id() != Some(session_id) {
-            let row_kind = self.activity_disclosure_row_kind(session_id, block_index);
+            let row_kind = TranscriptRowKind::TurnBlock(block_index);
             let Some(view) = self.side_chat_views.get_mut(&session_id) else {
                 return;
             };
@@ -1968,29 +1968,6 @@ impl Waku {
         self.toggle_block_disclosure(block_index, cx, |this| {
             this.activities_expanded.insert(member, !current);
         });
-    }
-
-    pub(super) fn activity_disclosure_row_kind(
-        &self,
-        session_id: Uuid,
-        block_index: usize,
-    ) -> TranscriptRowKind {
-        let live = self
-            .state
-            .sessions
-            .iter()
-            .find(|session| session.id == session_id)
-            .and_then(|session| {
-                live_activity_row_block(session, self.transcript_tool_call_visibility())
-            });
-        if live == Some(block_index)
-            && (self.transcript_session_id() != Some(session_id)
-                || !self.transcript_prompt_is_sending(session_id))
-        {
-            TranscriptRowKind::WorkingIndicator
-        } else {
-            TranscriptRowKind::TurnBlock(block_index)
-        }
     }
 
     pub(super) fn toggle_activity_item(
@@ -2047,7 +2024,7 @@ impl Waku {
             return;
         }
         if self.transcript_session_id() != Some(session_id) {
-            let row_kind = self.activity_disclosure_row_kind(session_id, block_index);
+            let row_kind = TranscriptRowKind::TurnBlock(block_index);
             self.expanded_activity_items.insert(id, !current);
             if current {
                 self.activity_diffs.borrow_mut().remove(&id);
@@ -3044,11 +3021,7 @@ impl Waku {
             TranscriptRowKind::ChangedFiles(turn_id) => self
                 .render_changed_files_row(turn_id, &theme, window, cx)
                 .unwrap_or_else(|| div().into_any_element()),
-            TranscriptRowKind::WorkingIndicator => self
-                .transcript_session()
-                .filter(|session| !self.transcript_prompt_is_sending(session.id))
-                .and_then(|session| self.render_live_activity_row(session, &theme, window, cx))
-                .unwrap_or_else(|| self.render_working_indicator_row(&theme)),
+            TranscriptRowKind::WorkingIndicator => self.render_working_indicator_row(&theme),
             TranscriptRowKind::QueuedEmployee => self.render_queued_employee_row(&theme, cx),
             TranscriptRowKind::BossTrigger(anchor) => {
                 self.render_boss_trigger_row(anchor, &theme, cx)
@@ -4896,24 +4869,6 @@ impl Waku {
             });
         })
         .detach();
-    }
-
-    pub(super) fn render_live_activity_row(
-        &self,
-        session: &AgentSession,
-        theme: &Theme,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let block_index = live_activity_row_block(session, self.transcript_tool_call_visibility())?;
-        Some(self.render_activities_row(
-            session.id,
-            &session.transcript_blocks[block_index].activities,
-            block_index,
-            theme,
-            window,
-            cx,
-        ))
     }
 
     pub(super) fn render_activities_row(

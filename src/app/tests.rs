@@ -40,7 +40,7 @@ use super::{
     boss_trigger_entry_tooltip, boss_trigger_group, compact_driver_error, disclosure_leading_space,
     fenced_code, fitted_file_tree_width, fitted_panel_widths, folded_transcript_row_kinds,
     folded_transcript_rows_with_visibility, format_worked_duration, format_working_elapsed,
-    live_activity_row_block, maintain_transcript_anchor, message_opens_turn,
+    maintain_transcript_anchor, message_opens_turn,
     message_starts_followup_turn, navigation_preview_snippet, navigation_rail_fade_visibility,
     navigation_rail_height, navigation_rail_scale, next_navigation_turn_index,
     paused_toast_duration, pop_stream_batch, previous_navigation_turn_index, prompt_answer_index,
@@ -5514,11 +5514,6 @@ fn tool_call_visibility_keeps_failures_and_show_all_restores_work() {
     assert_eq!(blocks(Visibility::HideAll), vec![1]);
     assert_eq!(blocks(Visibility::Zen), vec![1]);
     assert_eq!(blocks(Visibility::ShowAll), vec![0, 1, 2]);
-    assert_eq!(
-        live_activity_row_block(&session, Visibility::HideSuccessful),
-        Some(2)
-    );
-    assert_eq!(live_activity_row_block(&session, Visibility::HideAll), None);
 }
 
 #[test]
@@ -13461,6 +13456,32 @@ mod live_employee_approvals {
             waku.runtimes.insert(session_id, runtime);
         });
         (env, daemon, supervisor, view, vcx, session_id, runtime_id)
+    }
+
+    #[gpui::test]
+    fn working_indicator_follows_live_and_finished_tool_calls(cx: &mut gpui::TestAppContext) {
+        use waku_client::persistence::ToolCallVisibility;
+
+        let (_env, _daemon, _supervisor, view, vcx, session_id, _) = model_selection_app(cx, true);
+        update_app(vcx, &view, |waku, _, _| {
+            waku.state.tool_call_visibility = ToolCallVisibility::ShowAll;
+            let session = waku.state.session_mut(session_id).unwrap();
+            session.begin_turn("Check status");
+            session.status = SessionStatus::Working;
+            push_transcript_activity(
+                session,
+                ActivityItem::new(None, ActivityKind::Command, "git status", None, false),
+                true,
+            );
+            for complete in [false, true] {
+                let session = waku.state.session_mut(session_id).unwrap();
+                session.transcript_blocks[0].activities[0].complete = complete;
+                assert!(waku.selected_transcript_row_kinds().ends_with(&[
+                    TranscriptRowKind::TurnBlock(0),
+                    TranscriptRowKind::WorkingIndicator,
+                ]));
+            }
+        });
     }
 
     #[gpui::test]

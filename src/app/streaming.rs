@@ -171,7 +171,7 @@ impl Waku {
                         if self.transcript_session_id() == Some(session_id) {
                             self.remeasure_transcript_block(index);
                         } else {
-                            let kind = self.activity_disclosure_row_kind(session_id, index);
+                            let kind = TranscriptRowKind::TurnBlock(index);
                             if let Some(view) = self.side_chat_views.get_mut(&session_id)
                                 && let Some(row) = view.kinds.1.iter().position(|row| *row == kind)
                             {

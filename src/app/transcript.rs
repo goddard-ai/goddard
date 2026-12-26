@@ -505,11 +505,6 @@ impl Waku {
             {
                 rows.push(TranscriptRowKind::FutureBoundary);
             }
-            if let Some(index) = live_activity_row_block(session, visibility)
-                .filter(|_| !self.transcript_prompt_is_sending(session.id))
-            {
-                rows.retain(|row| *row != TranscriptRowKind::TurnBlock(index));
-            }
             if !view.is_some_and(|view| view.has_more_after)
                 && let Some(state) = self.boss_ui.states.get(&key)
             {
@@ -538,11 +533,6 @@ impl Waku {
             pending,
             visibility,
         );
-        if let Some(index) = live_activity_row_block(session, visibility)
-            .filter(|_| !self.transcript_prompt_is_sending(session.id))
-        {
-            rows.retain(|row| *row != TranscriptRowKind::TurnBlock(index));
-        }
         // Counsel's recommendations splice into the folded flow at their
         // originating positions — content and status stay live reads.
         if let Some((_, state)) = self.counsel_state_for_session(session.id) {
@@ -1565,13 +1555,7 @@ impl Waku {
                     let kinds = self.transcript_row_kinds.borrow();
                     kinds.iter().position(|&kind| {
                         transcript_row_entry(session, kind) == Some(entry_id)
-                            || matches!(if kind == TranscriptRowKind::WorkingIndicator {
-                                live_activity_row_block(session, self.transcript_tool_call_visibility())
-                                    .map(TranscriptRowKind::TurnBlock)
-                                    .unwrap_or(kind)
-                            } else {
-                                kind
-                            }, TranscriptRowKind::TurnBlock(index)
+                            || matches!(kind, TranscriptRowKind::TurnBlock(index)
                                 if session.transcript_blocks.get(index).is_some_and(|block|
                                     block.activities.iter().any(|activity| activity.id == entry_id)))
                     })
@@ -1792,15 +1776,7 @@ impl Waku {
     }
 
     pub(super) fn remeasure_transcript_block(&self, block_index: usize) {
-        let live = self.transcript_session().and_then(|session| {
-            live_activity_row_block(session, self.transcript_tool_call_visibility())
-                .filter(|_| !self.transcript_prompt_is_sending(session.id))
-        });
-        self.remeasure_transcript_row(if live == Some(block_index) {
-            TranscriptRowKind::WorkingIndicator
-        } else {
-            TranscriptRowKind::TurnBlock(block_index)
-        });
+        self.remeasure_transcript_row(TranscriptRowKind::TurnBlock(block_index));
     }
 
     pub(super) fn remeasure_transcript_message(&self, message_index: usize) {
@@ -2913,34 +2889,6 @@ pub(super) fn activity_visible(
         ToolCallVisibility::HideAll => activity.reasoning.is_some() && !running_turn,
         ToolCallVisibility::Zen => false,
     }
-}
-
-/// The compact lane keeps the WorkingIndicator row identity as ordinary
-/// activity starts and completes. Mixed blocks retain their own row for the
-/// standalone cards embedded in them.
-pub(super) fn live_activity_row_block(
-    session: &AgentSession,
-    visibility: ToolCallVisibility,
-) -> Option<usize> {
-    if !session.status.is_busy()
-        || matches!(visibility, ToolCallVisibility::HideAll | ToolCallVisibility::Zen)
-    {
-        return None;
-    }
-    let active = session.active_turn_id()?;
-    let index = session.transcript_blocks.len().checked_sub(1)?;
-    let block = &session.transcript_blocks[index];
-    (block.turn_id == Some(active)
-        && block.after_message == session.messages.len()
-        && block
-            .activities
-            .iter()
-            .any(|item| activity_visible(item, visibility, true))
-        && !block
-            .activities
-            .iter()
-            .any(is_standalone_transcript_activity))
-    .then_some(index)
 }
 
 pub(super) fn transcript_activity_visibility_fingerprint(

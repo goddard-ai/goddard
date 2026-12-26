@@ -7773,7 +7773,6 @@ impl Waku {
         self.append_pending_prompt_rows(session_id, &mut pending_rows);
         let pending_fingerprint = self.pending_prompt_fingerprint(session_id);
         let visibility = self.transcript_tool_call_visibility();
-        let live_block = live_activity_row_block(&session, visibility);
         let view = self
             .side_chat_views
             .entry(session_id)
@@ -7812,9 +7811,6 @@ impl Waku {
                 pending_turn,
                 visibility,
             );
-            if let Some(block) = live_block {
-                folded.retain(|row| *row != TranscriptRowKind::TurnBlock(block));
-            }
             view.response_footers = folded
                 .iter()
                 .filter_map(|kind| {
@@ -7838,9 +7834,7 @@ impl Waku {
                 folded.push(TranscriptRowKind::ChangedFiles(turn_id));
             }
             if !pending_rows.is_empty() {
-                if live_block.is_none() {
-                    folded.retain(|kind| *kind != TranscriptRowKind::WorkingIndicator);
-                }
+                folded.retain(|kind| *kind != TranscriptRowKind::WorkingIndicator);
                 folded.extend(pending_rows);
             }
             let kinds = Rc::new(folded);
@@ -8584,9 +8578,9 @@ impl Waku {
             | TranscriptRowKind::QueuedEmployee => {
                 div().into_any_element()
             }
-            TranscriptRowKind::WorkingIndicator => self
-                .render_live_activity_row(session, &theme, window, cx)
-                .unwrap_or_else(|| self.render_card_working_indicator_row(session, &theme)),
+            TranscriptRowKind::WorkingIndicator => {
+                self.render_card_working_indicator_row(session, &theme)
+            }
             // The side chat keeps the wake marker to one quiet line.
             TranscriptRowKind::BossTrigger(anchor) => {
                 let line = boss_trigger_group(session, anchor)

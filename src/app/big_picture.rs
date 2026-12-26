@@ -1548,9 +1548,6 @@ impl Waku {
                     pending_turn,
                     visibility,
                 );
-                if let Some(block) = live_activity_row_block(session, visibility) {
-                    folded.retain(|row| *row != TranscriptRowKind::TurnBlock(block));
-                }
                 if let Some(counsel) = counsel {
                     super::transcript::splice_counsel_rows(
                         &mut folded,
@@ -1856,9 +1853,7 @@ impl Waku {
                 div().into_any_element()
             }
             TranscriptRowKind::WorkingIndicator => {
-                live_activity_row_block(session, self.transcript_tool_call_visibility())
-                    .map(|index| self.render_card_activities_row(session, index, &theme))
-                    .unwrap_or_else(|| self.render_card_working_indicator_row(session, &theme))
+                self.render_card_working_indicator_row(session, &theme)
             }
             // The wake marker reads as one quiet line in the overview.
             TranscriptRowKind::BossTrigger(anchor) => {

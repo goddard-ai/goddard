@@ -622,7 +622,7 @@ impl Waku {
             self.expanded_turns.insert(turn_id);
         }
         self.sync_transcript_rows();
-        let row_kind = self.activity_disclosure_row_kind(session_id, block_index);
+        let row_kind = TranscriptRowKind::TurnBlock(block_index);
         let row = self
             .transcript_row_kinds
             .borrow()
