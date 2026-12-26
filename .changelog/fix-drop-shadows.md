@@ -1,0 +1,1 @@
+- Restored shadows around menus and tooltips and the keyboard focus ring on selected sidebar rows.

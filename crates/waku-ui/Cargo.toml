@@ -8,7 +8,7 @@ license = "GPL-3.0-only"
 [dependencies]
 anyhow = "1.0"
 base64 = "0.22"
-gpui = { git = "https://github.com/goddard-ai/gpui", rev = "f78a2aa3f536c8cc4479e68aec78a53e4e4218bb" }
+gpui = { git = "https://github.com/goddard-ai/gpui", rev = "6831a96ee2b7d342552fb321a8a139655bac4827" }
 # Native Mermaid SVG rendering; GPUI handles rasterization.
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 parking_lot = "0.12"
@@ -38,6 +38,6 @@ waku-protocol = { path = "../waku-protocol" }
 # feature on a shipping build every notify pays a full frame the moment it
 # happens instead of coalescing into the display link's next one.
 [dev-dependencies]
-gpui = { git = "https://github.com/goddard-ai/gpui", rev = "f78a2aa3f536c8cc4479e68aec78a53e4e4218bb", features = [
+gpui = { git = "https://github.com/goddard-ai/gpui", rev = "6831a96ee2b7d342552fb321a8a139655bac4827", features = [
   "test-support",
 ] }
