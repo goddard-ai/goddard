@@ -67,7 +67,7 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatal(err)
 		}
 		settings, _ := json.Marshal(map[string]any{
-			"agent_tools_enabled": true, "integrations_proxy_token": "fixture-proxy-token",
+			"agent_tools_enabled": true, "integrations_proxy_token": "fixture-proxy-token", "boss_experiment_enabled": true,
 			"provider_binary_overrides": map[string]string{"codex": provider},
 		})
 		if err := os.WriteFile(filepath.Join(home, ".goddard", "settings.json"), settings, 0600); err != nil {
@@ -519,7 +519,7 @@ func TestCandidateChild(t *testing.T) {
 	if os.Getenv("GODDARD_CANDIDATE_TEST_CHILD") != "1" {
 		return
 	}
-	args := []string{"--enable-boss-dispatch"}
+	var args []string
 	if helper := os.Getenv("GODDARD_TEST_BOSS_AGENT_HELPER"); helper != "" {
 		args = append(args, "--boss-agent-helper", helper)
 	}

@@ -214,7 +214,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			},
 		}
 	}
-	if *enableBoss {
+	bossEnabled := *enableBoss
+	if !bossEnabled {
+		raw, err := readSettings()
+		if err != nil {
+			return err
+		}
+		var doc struct {
+			Enabled bool `json:"boss_experiment_enabled"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return fmt.Errorf("read Boss experiment setting: %w", err)
+		}
+		bossEnabled = doc.Enabled
+	}
+	if bossEnabled {
 		if runtime.Start == nil {
 			return errors.New("Boss dispatch requires the stable runtime host")
 		}
