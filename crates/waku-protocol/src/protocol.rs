@@ -2181,6 +2181,8 @@ pub enum RpcErrorCode {
     AdmissionBusy,
     /// The prompt did not execute under its required configuration.
     ConfigurationRejected,
+    /// The serialized response exceeded the wire limit. Retrying cannot help.
+    ResponseTooLarge,
     /// A newer daemon supplied a code this client does not recognize.
     #[serde(other)]
     Unknown,

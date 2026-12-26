@@ -9830,6 +9830,49 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn oversized_hydration_keeps_the_task_without_automatic_retries(cx: &mut gpui::TestAppContext) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let session = AgentSession::new(project.id, ProviderKind::Codex);
+        let id = session.id;
+        let daemon = FakeDaemon::start_with_capabilities(
+            dir,
+            project,
+            vec![session],
+            boss_state(None, Vec::new()),
+            true,
+            false,
+        );
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| match command {
+            Command::HydrateSession { session_id } if *session_id == id => {
+                Some(ResponseOutcome::Error {
+                    error: waku_protocol::RpcError {
+                        message: "response too large".into(),
+                        code: Some(waku_protocol::RpcErrorCode::ResponseTooLarge),
+                        i18n: None,
+                    },
+                })
+            }
+            _ => None,
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, _, cx| waku.select_session(id, cx));
+        wait_for(vcx, &view, |waku| {
+            daemon.commands.lock().iter().any(|request| {
+                matches!(
+                    request.command, Command::HydrateSession { session_id } if session_id == id
+                )
+            }) && !waku.session_hydrations.contains(id)
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            assert!(waku.state.sessions.iter().any(|session| session.id == id));
+            waku.ensure_session_loaded(id, cx);
+            assert!(!waku.session_hydrations.contains(id));
+        });
+    }
+
+    #[gpui::test]
     fn cold_task_open_uses_a_page_with_saved_settings(cx: &mut gpui::TestAppContext) {
         let (_env, dir) = isolated_env();
         let project = Project::from_path(dir.clone());
@@ -9938,6 +9981,15 @@ mod live_employee_approvals {
             ));
         });
         wait_for(vcx, &view, |waku| waku.runtimes.contains_key(&session_id));
+        // A stale page used to promote the task to a full history read.
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.stale_task_details.insert(session_id);
+            waku.ensure_session_loaded(session_id, cx);
+        });
+        wait_for(vcx, &view, |waku| {
+            !waku.session_hydrations.contains(session_id)
+                && waku.transcript_views.contains_key(&session_id)
+        });
         update_app(vcx, &view, |waku, _, cx| {
             waku.submit_composer_submission(ComposerSubmission::plain("Follow up".into()), cx);
         });
@@ -9951,6 +10003,15 @@ mod live_employee_approvals {
             assert_eq!(session.turns.last().unwrap().turn_count, 501);
             assert!(waku.transcript_views[&session_id].has_more_before);
         });
+        update_app(vcx, &view, |waku, _, _| {
+            waku.state.mark_session_dirty(session_id);
+            waku.save();
+        });
+        assert!(!daemon.commands.lock().iter().any(|record| matches!(
+            &record.command,
+            Command::SaveTaskState { sessions, .. }
+                if sessions.iter().any(|row| row.id == session_id && !row.messages.is_empty())
+        )), "saving a page must not replace the stored history");
         assert!(!daemon.commands.lock().iter().any(|command| matches!(
             command.command,
             Command::HydrateSession { session_id: id } if id == session_id

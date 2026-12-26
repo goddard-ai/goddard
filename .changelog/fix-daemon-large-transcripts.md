@@ -1,0 +1,1 @@
+- Opening a task with a long transcript no longer disconnects the desktop from the daemon when the history exceeds the message limit.

@@ -4545,9 +4545,10 @@ fn wire_session(
     cursor: Option<SaveCursor>,
     tails: &mut Vec<SessionDetailTail>,
 ) -> (AgentSession, Option<SaveCursor>) {
-    // Skeletons ship list columns only; they own no detail baseline.
+    // Paged sessions temporarily clear detail_loaded during save but still
+    // hold rows locally. Only list columns belong on the wire.
     if !session.detail_loaded {
-        return (session.clone(), None);
+        return (session.list_projection(), None);
     }
     let cursor = cursor.filter(|cursor| {
         cursor.tail_sends < FULL_DETAIL_INTERVAL
@@ -5422,6 +5423,23 @@ impl StateStore {
     }
 }
 
+/// Preserve permanent wire failures across the session store's I/O boundary.
+pub fn hydration_error(error: anyhow::Error) -> io::Error {
+    if error
+        .downcast_ref::<waku_protocol::RpcError>()
+        .is_some_and(|rpc| {
+            matches!(
+                rpc.code,
+                Some(waku_protocol::RpcErrorCode::ResponseTooLarge)
+            )
+        })
+    {
+        io::Error::new(io::ErrorKind::FileTooLarge, error)
+    } else {
+        io::Error::other(error)
+    }
+}
+
 /// Fetches one daemon-owned session. Remote image materialization is kept
 /// separate so presentation code can show the transcript before large blobs
 /// finish crossing the daemon boundary.
@@ -5436,7 +5454,7 @@ pub fn hydrate_session(
             Uuid::nil(),
             Command::HydrateSession { session_id },
         )
-        .map_err(to_io_error)?
+        .map_err(hydration_error)?
     {
         ResponsePayload::Session { session } => Ok(session),
         _ => Err(io::Error::other(
@@ -5593,9 +5611,13 @@ mod tests {
 
     #[test]
     fn wire_session_leaves_skeletons_without_a_cursor() {
-        let session = detailed_session().list_projection();
+        let mut session = detailed_session();
+        session.detail_loaded = false;
         let mut tails = Vec::new();
         let (wire, sent) = wire_session(&session, None, &mut tails);
+        assert_eq!(wire.id, session.id);
+        assert_eq!(wire.title, session.title);
+        assert!(wire.messages.is_empty() && wire.transcript_blocks.is_empty());
         assert!(tails.is_empty());
         assert!(!wire.detail_loaded);
         assert!(sent.is_none());

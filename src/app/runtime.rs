@@ -160,6 +160,8 @@ pub(super) enum PendingRuntimeOperation {
     Compact,
 }
 
+pub(super) const MAX_RUNTIME_ATTACH_MISSES: u8 = 4;
+
 /// Consecutive automatic resumptions one session gets across daemon
 /// restarts. The count clears when a turn completes, so a daemon that keeps
 /// dying on the resumed prompt is what stops the loop — not steady work.
@@ -531,18 +533,40 @@ fn attach_driver(
     event_wake: smol::channel::Sender<()>,
 ) -> anyhow::Result<Option<PreparedDriver>> {
     let client = daemon.client();
-    // A transcript window cannot replace session hydration: its skeleton
-    // carries placeholder permissions and omits the saved provider settings.
-    let hydrated_session = if hydrate || !client.task_views_available() {
+    // Current windows carry the saved configuration and replay baseline.
+    // Older indexes without a header still require a complete snapshot.
+    let needs_detail = hydrate || !client.task_views_available();
+    let transcript_window = if needs_detail && client.transcript_windows_available() {
+        Some(super::transcript_preload::read_latest_window(
+            &client, session_id, None,
+        )?)
+        .filter(|window| {
+            window
+                .session_header
+                .as_ref()
+                .is_some_and(|header| header.id == session_id)
+                && !window.entries.is_empty()
+        })
+    } else {
+        None
+    };
+    let hydrated_session = if needs_detail && transcript_window.is_none() {
         waku_client::persistence::hydrate_session(&daemon, session_id)?
     } else {
         None
     };
-    // Stored cursor beats the skeleton's list cursor: it is the baseline the
-    // arriving events will actually extend.
-    let replay_cursor = hydrated_session
+    let replay_cursor = transcript_window
         .as_ref()
-        .and_then(|session| session.runtime_event_cursor)
+        .and_then(|window| {
+            window
+                .event_cursor
+                .or_else(|| window.session_header.as_ref()?.runtime_event_cursor)
+        })
+        .or_else(|| {
+            hydrated_session
+                .as_ref()
+                .and_then(|session| session.runtime_event_cursor)
+        })
         .or(replay_cursor);
     let response = client.request(session_id, Uuid::nil(), waku_client::Command::AttachSession)?;
     let waku_client::ResponsePayload::SessionRuntime {
@@ -572,7 +596,7 @@ fn attach_driver(
         events,
         registered_session: None,
         hydrated_session,
-        transcript_window: None,
+        transcript_window,
     }))
 }
 
@@ -4513,7 +4537,7 @@ impl Waku {
                 }
                 let misses = self.runtime_attach_misses.entry(session_id).or_default();
                 *misses = misses.saturating_add(1);
-                if *misses < 4 {
+                if *misses < MAX_RUNTIME_ATTACH_MISSES {
                     cx.spawn(async move |waku, cx| {
                         cx.background_executor()
                             .timer(Duration::from_millis(250))
@@ -4524,12 +4548,12 @@ impl Waku {
                     })
                     .detach();
                 } else {
-                    self.runtime_attach_misses.remove(&session_id);
                     if self.transcript_views.contains_key(&session_id) {
                         self.stale_task_details.insert(session_id);
                         self.ensure_session_loaded(session_id, cx);
                         return;
                     }
+                    self.runtime_attach_misses.remove(&session_id);
                     if !self.resume_lost_runtime(session_id, cx) {
                         self.interrupt_orphaned_runtime(session_id, cx);
                     }
@@ -7331,10 +7355,13 @@ impl Waku {
             *existing = hydrated;
             self.transcript_views.remove(&session_id);
         }
-        if let Some(window) = prepared.transcript_window
+        if let Some(mut window) = prepared.transcript_window
             && let Some(existing) = self.state.session_mut(session_id)
             && !existing.detail_loaded
         {
+            if let Some(header) = window.session_header.take() {
+                *existing = *header;
+            }
             let view = transcript_window::materialize_session(existing, &window);
             self.transcript_views.insert(session_id, view);
         }
@@ -11117,13 +11144,23 @@ mod computer_use_launch_tests {
                             waku_protocol::Command::GetSettings => ResponsePayload::Settings {
                                 settings: waku_client::DaemonSettings::default(),
                             },
-                            waku_protocol::Command::HydrateSession {
-                                session_id: requested,
-                            } => {
-                                assert_eq!(requested, session_id);
+                            waku_protocol::Command::ReadTranscriptWindow { request } => {
+                                assert_eq!(request.session_id, session_id);
                                 hydrated = true;
-                                ResponsePayload::Session {
-                                    session: Some(stored.clone()),
+                                let mut task = stored.clone();
+                                task.begin_turn("prompt");
+                                let message = &task.messages[0];
+                                ResponsePayload::TranscriptWindow {
+                                    window: serde_json::from_value(serde_json::json!({
+                                        "sessionId": session_id, "revision": 1,
+                                        "sessionHeader": stored,
+                                        "messageCount": 500, "entryCount": 500,
+                                        "hasMoreBefore": true, "messageBase": 499,
+                                        "entries": [{
+                                            "seq": 499, "afterMessage": 499, "revision": 1,
+                                            "data": {"kind": "message", "message": message, "payloads": []}
+                                        }]
+                                    })).unwrap(),
                                 }
                             }
                             waku_protocol::Command::AttachSession => {

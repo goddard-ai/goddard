@@ -3955,7 +3955,7 @@ fn handle_connection(
                     })
                     .or_else(|| navigation_rx.try_recv().ok());
                 let Some(message) = message else { break };
-                if write_json(&mut socket, &message).is_err() {
+                if write_server_message(&mut socket, &message).is_err() {
                     break 'connection;
                 }
                 if let ServerMessage::Response { request_id, .. } = &message
@@ -5235,6 +5235,33 @@ fn read_client_message(socket: &mut WebSocket<TcpStream>) -> anyhow::Result<Clie
     }
 }
 
+// Check the complete JSON envelope, including escaping, before writing a
+// frame. A response can fail independently of the shared connection.
+fn write_server_message<S: io::Read + io::Write>(
+    socket: &mut WebSocket<S>,
+    message: &ServerMessage,
+) -> anyhow::Result<()> {
+    let text = serde_json::to_string(message)?;
+    if text.len() > MAX_WIRE_MESSAGE_BYTES
+        && let ServerMessage::Response { request_id, .. } = message
+    {
+        let error = RpcError {
+            message: format!("Daemon response exceeds the {MAX_WIRE_MESSAGE_BYTES} byte limit"),
+            code: Some(waku_protocol::RpcErrorCode::ResponseTooLarge),
+            i18n: None,
+        };
+        return write_json(
+            socket,
+            &ServerMessage::Response {
+                request_id: *request_id,
+                outcome: ResponseOutcome::Error { error },
+            },
+        );
+    }
+    socket.send(Message::Text(text.into()))?;
+    Ok(())
+}
+
 fn write_json<S: io::Read + io::Write, T: serde::Serialize>(
     socket: &mut WebSocket<S>,
     value: &T,
@@ -6134,6 +6161,50 @@ mod tests {
         assert_eq!(client.daemon_version(), env!("CARGO_PKG_VERSION"));
 
         client.shutdown();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn oversized_response_fails_only_its_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let server = std::thread::spawn(move || {
+            let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            for (request_id, cursor) in [
+                (
+                    first,
+                    Some(serde_json::Value::String(
+                        "\n".repeat(MAX_WIRE_MESSAGE_BYTES / 2),
+                    )),
+                ),
+                (second, None),
+            ] {
+                write_server_message(
+                    &mut socket,
+                    &ServerMessage::Response {
+                        request_id,
+                        outcome: ResponseOutcome::Ok {
+                            payload: ResponsePayload::Cursor { cursor },
+                        },
+                    },
+                )
+                .unwrap();
+            }
+        });
+        let stream = TcpStream::connect(address).unwrap();
+        let (mut socket, _) = tungstenite::client(format!("ws://{address}/v1"), stream).unwrap();
+        let mut receive = || {
+            serde_json::from_str::<ServerMessage>(socket.read().unwrap().to_text().unwrap())
+                .unwrap()
+        };
+        assert!(matches!(receive(), ServerMessage::Response {
+            request_id, outcome: ResponseOutcome::Error { error }
+        } if request_id == first && matches!(error.code, Some(waku_protocol::RpcErrorCode::ResponseTooLarge))));
+        assert!(matches!(receive(), ServerMessage::Response {
+            request_id, outcome: ResponseOutcome::Ok { .. }
+        } if request_id == second));
         server.join().unwrap();
     }
 

@@ -16,6 +16,7 @@ pub(super) struct SessionHydrations {
     provider_refreshes: HashSet<Uuid>,
     retrying: HashSet<Uuid>,
     retry_attempts: HashMap<Uuid, u32>,
+    oversized: HashSet<Uuid>,
 }
 
 impl SessionHydrations {
@@ -32,7 +33,10 @@ impl SessionHydrations {
     }
 
     fn enqueue(&mut self, session_id: Uuid) {
-        if self.running.contains(&session_id) || self.retrying.contains(&session_id) {
+        if self.running.contains(&session_id)
+            || self.retrying.contains(&session_id)
+            || self.oversized.contains(&session_id)
+        {
             return;
         }
         self.started.entry(session_id).or_insert_with(Instant::now);
@@ -47,6 +51,7 @@ impl SessionHydrations {
         self.started.remove(&session_id);
         self.retrying.remove(&session_id);
         self.retry_attempts.remove(&session_id);
+        self.oversized.remove(&session_id);
     }
 
     /// Keep the facade and its reveal clock while freeing the read slot.
@@ -113,7 +118,7 @@ pub(super) fn open_transcript_page(
                 Some(Ok(_)) => eprintln!("unusable transcript anchor page for {session_id}"),
                 None => {}
             }
-            latest().map_err(std::io::Error::other)?
+            latest().map_err(waku_client::persistence::hydration_error)?
         }
     };
     // Empty or unindexed tasks still need the legacy detail lookup.
@@ -1001,6 +1006,7 @@ impl Waku {
         cx: &mut Context<Self>,
     ) {
         self.pending_session_activation = None;
+        self.session_hydrations.oversized.remove(&session_id);
         let can_wait = self.state.selected_session != Some(session_id)
             && self.live_boss_chat_target(session_id).is_none()
             && self.employee_panel_boss(session_id).is_none()
@@ -1242,7 +1248,8 @@ impl Waku {
     pub(super) fn session_detail_is_ready(&self, session: &AgentSession) -> bool {
         session.detail_loaded
             && !(self.stale_task_details.contains(&session.id)
-                && self.session_hydrations.contains(session.id))
+                && (self.session_hydrations.contains(session.id)
+                    || self.session_hydrations.oversized.contains(&session.id)))
     }
 
     /// Queue detail reads off the UI thread. The selected task overtakes
@@ -1285,11 +1292,15 @@ impl Waku {
                 Some(TranscriptLanding::EntryPosition { entry_id, .. }) => Some(entry_id),
                 _ => None,
             };
-            let windowed = visible == Some(session_id)
-                && client.transcript_windows_available()
+            // Warmups and refreshes need the same bounded read as cold opens.
+            let windowed = client.transcript_windows_available()
+                // Recovery after repeated attach misses needs the complete
+                // baseline before it can resume an orphaned turn.
+                && self.runtime_attach_misses.get(&session_id).is_none_or(|misses| {
+                    *misses < super::runtime::MAX_RUNTIME_ATTACH_MISSES
+                })
                 && self.state.sessions.iter().any(|session| {
                     session.id == session_id
-                        && !session.detail_loaded
                         && !session.boss_managed
                         && !session.incognito
                         && session.side_chat_of.is_none()
@@ -1502,7 +1513,21 @@ impl Waku {
                             }
                         }
                         Err(error) => {
-                            if error.kind() == std::io::ErrorKind::NotFound {
+                            if error.kind() == std::io::ErrorKind::FileTooLarge {
+                                // The same read cannot succeed on a timer. Keep the
+                                // catalog row and let a later selection try again.
+                                waku.session_hydrations.complete(session_id);
+                                waku.session_hydrations.oversized.insert(session_id);
+                                let opening = waku
+                                    .pending_session_activation
+                                    .is_some_and(|pending| pending.session_id == session_id);
+                                if opening {
+                                    waku.pending_session_activation = None;
+                                }
+                                if opening || waku.state.selected_session == Some(session_id) {
+                                    waku.show_toast(tr!("errors.open_session", error = error));
+                                }
+                            } else if error.kind() == std::io::ErrorKind::NotFound {
                                 // The owning daemon answered without the row:
                                 // the task is gone, not still loading — a retry
                                 // loop would hold the facade open forever.
