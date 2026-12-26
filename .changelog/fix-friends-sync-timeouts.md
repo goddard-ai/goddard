@@ -1,0 +1,1 @@
+- When a friend is offline, the daemon logs the first repository sync timeout and reports when the connection recovers. Retries continue quietly.

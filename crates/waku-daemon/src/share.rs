@@ -2066,6 +2066,43 @@ impl SyncWorker {
     }
 }
 
+// Several repositories can retry the same offline peer in one fetch cycle.
+#[derive(Default)]
+struct SyncStateLog {
+    failures: HashMap<EndpointId, String>,
+}
+
+impl SyncStateLog {
+    fn record(
+        &mut self,
+        peer: EndpointId,
+        enabled: bool,
+        result: anyhow::Result<()>,
+    ) -> Option<String> {
+        match result {
+            Ok(()) => self
+                .failures
+                .remove(&peer)
+                .map(|_| format!("share: sync-state to {peer} recovered")),
+            Err(error) => {
+                let mut causes = error.chain().map(ToString::to_string).collect::<Vec<_>>();
+                causes.dedup();
+                let reason = causes.join(": ");
+                // Disable is a one-shot action. Always report a failed delivery.
+                if enabled {
+                    if self.failures.get(&peer) == Some(&reason) {
+                        return None;
+                    }
+                    self.failures.insert(peer, reason.clone());
+                } else {
+                    self.failures.remove(&peer);
+                }
+                Some(format!("share: sync-state to {peer} failed: {reason}"))
+            }
+        }
+    }
+}
+
 fn run_runtime(
     dir: PathBuf,
     our_name: String,
@@ -2573,6 +2610,7 @@ fn run_runtime(
         let watches: Arc<Mutex<HashMap<Uuid, tokio::task::AbortHandle>>> =
             Arc::new(Mutex::new(HashMap::new()));
 
+        let sync_log = Arc::new(Mutex::new(SyncStateLog::default()));
         let mut poll_tick = tokio::time::interval(SYNC_POLL_INTERVAL);
         poll_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut fetch_tick = tokio::time::interval(SYNC_FETCH_INTERVAL);
@@ -2598,12 +2636,14 @@ fn run_runtime(
                         }
                         Some(RuntimeEffect::SyncState { peer, origin_url, enabled }) => {
                             let endpoint = share_node.endpoint().clone();
+                            let sync_log = Arc::clone(&sync_log);
                             tokio::spawn(async move {
-                                if let Err(error) =
+                                let result =
                                     friends::send_sync_state(&endpoint, peer, &origin_url, enabled)
-                                        .await
-                                {
-                                    eprintln!("share: sync-state to {peer} failed: {error:#}");
+                                        .await;
+                                let message = sync_log.lock().record(peer, enabled, result);
+                                if let Some(message) = message {
+                                    eprintln!("{message}");
                                 }
                             });
                         }
@@ -3382,6 +3422,35 @@ fn run_runtime(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_state_log_reports_changes_and_recovery_once_per_peer() {
+        let peer = "5866666666666666666666666666666666666666666666666666666666666666"
+            .parse()
+            .unwrap();
+        let other = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+            .parse()
+            .unwrap();
+        let mut log = SyncStateLog::default();
+        let timeout = || Err(anyhow::anyhow!("timed out").context("timed out"));
+        assert_eq!(
+            log.record(peer, true, timeout()),
+            Some(format!("share: sync-state to {peer} failed: timed out"))
+        );
+        assert!(log.record(other, true, timeout()).is_some());
+        assert!(log.record(peer, true, timeout()).is_none());
+        assert!(
+            log.record(peer, true, Err(anyhow::anyhow!("refused")))
+                .is_some()
+        );
+        assert_eq!(
+            log.record(peer, true, Ok(())),
+            Some(format!("share: sync-state to {peer} recovered"))
+        );
+        assert!(log.record(peer, true, Ok(())).is_none());
+        assert!(log.record(peer, true, timeout()).is_some());
+        assert!(log.record(peer, false, timeout()).is_some());
+    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("goddard-share-{tag}-{}", Uuid::new_v4()));
