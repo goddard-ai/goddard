@@ -7243,11 +7243,15 @@ impl Waku {
         } else {
             tr!("sidebar.show_older_tasks", count = count)
         };
+        let theme = Theme::current(cx);
         let content = div()
             .flex()
             .items_center()
             .gap(px(5.0))
-            .child(icon("icons/eye.svg", 12.0, Theme::current(cx).text_tertiary).flex_none())
+            .child(
+                icon("icons/eye.svg", 12.0, theme.text_tertiary)
+                    .group_hover("sidebar-fold-button", |style| style.text_color(theme.text)),
+            )
             .child(label);
         self.render_sidebar_fold_button(
             group,
@@ -7303,6 +7307,7 @@ impl Waku {
             .clone();
         let button = div()
             .id(SharedString::from(format!("sidebar-show-more-{group_key}")))
+            .group("sidebar-fold-button")
             .track_focus(&focus)
             .tab_index(0)
             .tab_stop(true)
