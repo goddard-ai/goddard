@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
 
-// AutomationReads exposes stored definitions and history without starting a
-// scheduler or applying migrations to the automation document.
+// AutomationReads serves desktop definitions and history and applies edits
+// to the existing automation document.
 type AutomationReads struct {
 	Path     string
 	Fallback transport.RequestBackend
@@ -40,6 +43,20 @@ func (b AutomationReads) Handle(ctx context.Context, request transport.Request, 
 	fields, err := commandFields(request.Command, false)
 	if err != nil {
 		return nil, err
+	}
+	if string(fields["type"]) == `"upsertAutomation"` {
+		if agent != "" {
+			return nil, errors.New("only the human can edit desktop automations")
+		}
+		fields, err := exactObject(request.Command, "type", "input")
+		if err != nil {
+			return nil, err
+		}
+		definition, err := storage.UpsertStoredAutomation(b.Path, fields["input"], time.Now(), runtimeUUID)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "automation", "automation": definition}})
 	}
 	if string(fields["type"]) != `"getAutomations"` {
 		return b.Fallback.Handle(ctx, request, agent)

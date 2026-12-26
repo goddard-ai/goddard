@@ -572,6 +572,23 @@ func testCandidate(t *testing.T, host string) {
 			time.Unix(entries[0].NextRunAt, 0).UTC().Minute() != 15 {
 			t.Fatal("automation resume did not compute the next hourly occurrence")
 		}
+		edited := send("20000000-0000-4000-8000-000000000052", map[string]any{
+			"type": "upsertAutomation", "input": map[string]any{
+				"id": "20000000-0000-4000-8000-000000000099", "name": "Edited review", "prompt": "Review changes", "provider": "codex",
+				"projectPath": projectDir, "enabled": true, "timezone": "UTC",
+				"schedule": map[string]any{"kind": "cron", "expression": "30 * * * *"},
+			},
+		})
+		var edit struct {
+			Automation struct {
+				Name                 string
+				CreatedAt, NextRunAt int64
+			}
+		}
+		if err := json.Unmarshal(edited, &edit); err != nil || edit.Automation.Name != "Edited review" ||
+			edit.Automation.CreatedAt != 1 || time.Unix(edit.Automation.NextRunAt, 0).UTC().Minute() != 30 {
+			t.Fatalf("desktop automation edit did not preserve identity and calculate the next cron run: %v", err)
+		}
 
 		var failedAnswers int
 		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM messages WHERE id=?", bossReply.Result.SessionID).Scan(&failedAnswers); err != nil || failedAnswers != 0 {

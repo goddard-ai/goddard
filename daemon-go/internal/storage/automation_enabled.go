@@ -4,15 +4,20 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
+var automationDocumentWrite sync.Mutex
+
 // SetStoredAutomationEnabled persists pause or resume while preserving the
-// schedule, webhook configuration, and run history. The caller serializes
-// automation mutations under the data-directory owner.
+// schedule, webhook configuration, and run history. The daemon must own
+// the data directory when applying the change.
 func SetStoredAutomationEnabled(path, id string, enabled bool, now time.Time) error {
+	automationDocumentWrite.Lock()
+	defer automationDocumentWrite.Unlock()
 	id, err := wireuuid.Normalize(id)
 	if err != nil {
 		return err
