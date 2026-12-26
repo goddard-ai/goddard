@@ -9,6 +9,7 @@ import { createGitFileEditor } from './git-file-editor-store'
 import type { GitFileTarget } from './git-file-content'
 import { filePositionOffset, goToFileLine, markdownHeadingLine } from './file-position'
 import { markdownPreviewWorkspaceFile } from './file-finder-links'
+import { initialMarkdownPreviewPreference } from './markdown-preview-preference.macos'
 import { FileFind } from './file-find'
 import { FileFindIcon } from './file-find-icons'
 import { fileFindMemory } from './file-find-memory'
@@ -27,7 +28,6 @@ import findStyles from './file-find.style'
 
 const editors = new Map<string, ReturnType<typeof createGitFileEditor>>()
 const LineJumpButton = createButton(findStyles.button)
-const markdownPreviewPreference = 'goddard.one.file-markdown-preview'
 
 export function GitFilePreview({
   client,
@@ -89,17 +89,16 @@ export function GitFilePreview({
     return existing
   }, [key])
   const state = useSyncExternalStore(editor.subscribe, editor.getSnapshot, editor.getSnapshot)
-  const [preferMarkdown, setPreferMarkdown] = useState(() => {
-    try {
-      return localStorage.getItem(markdownPreviewPreference) === 'true'
-    } catch {
-      return false
-    }
+  const [markdownPreference, setMarkdownPreference] = useState({
+    key: null as string | null, enabled: false,
   })
   const markdownFile = /\.(?:md|markdown|mdx|mdown)$/i.test(target.path)
+  useEffect(() => {
+    if (markdownFile) setMarkdownPreference(initialMarkdownPreviewPreference())
+  }, [markdownFile])
   const [previewPosition, setPreviewPosition] = useState<string | undefined>()
   const [previewError, setPreviewError] = useState<string | null>(null)
-  const showMarkdown = markdownFile && preferMarkdown &&
+  const showMarkdown = markdownFile && markdownPreference.enabled &&
     (!target.position || target.position.id === previewPosition)
   const owner = treeOwner ?? treeScope ?? daemon
   const tree = useMemo(() => workspaceTreeState(owner, taskId, cwd), [owner, taskId, cwd])
@@ -319,12 +318,14 @@ export function GitFilePreview({
                 aria-pressed={showMarkdown}
                 onClick={() => {
                   const next = !showMarkdown
-                  setPreferMarkdown(next)
+                  setMarkdownPreference({ ...markdownPreference, enabled: next })
                   setPreviewPosition(target.position?.id)
                   setPreviewError(null)
                   setFindOpen(false)
                   setLineJump(null)
-                  try { localStorage.setItem(markdownPreviewPreference, String(next)) } catch {}
+                  if (markdownPreference.key) {
+                    try { localStorage.setItem(markdownPreference.key, String(next)) } catch {}
+                  }
                 }}
               >
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
