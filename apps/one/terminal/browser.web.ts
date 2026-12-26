@@ -25,7 +25,7 @@ declare global {
     terminalScrollback?: () => string
     terminalWrite?: (base64: string) => void
     terminalFocus?: () => void
-    terminalConfigureEscape?: (docked: boolean, running: boolean, deadline: number) => void
+    terminalConfigureEscape?: (docked: boolean, running: boolean, deadline: number, taskOwned: boolean) => void
     terminalReset?: () => void
     terminalWasm: string
     terminalSetFontSize?: (size: number) => void
@@ -37,6 +37,7 @@ declare global {
 
 const send = (value: unknown) => window.webkit.messageHandlers.terminal.postMessage(value)
 const escape = createTerminalEscape()
+let taskOwned = false
 let escapeTimer: ReturnType<typeof setTimeout> | undefined
 function scheduleEscapeExpiry(deadline: number) {
   if (escapeTimer !== undefined) clearTimeout(escapeTimer)
@@ -50,7 +51,8 @@ function scheduleEscapeExpiry(deadline: number) {
     Math.max(0, deadline - Date.now()),
   )
 }
-window.terminalConfigureEscape = (docked, running, deadline) => {
+window.terminalConfigureEscape = (docked, running, deadline, owned) => {
+  taskOwned = owned
   escape.configure(docked, running, deadline)
   scheduleEscapeExpiry(escape.deadline())
   if (deadline && (!docked || !running)) send({ type: 'escape', action: 'clear', deadline })
@@ -100,6 +102,13 @@ document.addEventListener('focusout', () => send({ type: 'focus', focused: false
 document.addEventListener(
   'keydown',
   (event) => {
+    if (taskOwned && event.key === 'Escape' && event.altKey && !event.metaKey &&
+        !event.ctrlKey && !event.shiftKey && !event.isComposing) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      if (!event.repeat) send({ type: 'shortcut', shortcut: 'stop-task' })
+      return
+    }
     if (
       event.key === 'Escape' &&
       !event.repeat &&

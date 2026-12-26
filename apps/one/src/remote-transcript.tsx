@@ -423,6 +423,11 @@ export function RemoteTranscript({
           dock={dock}
           git={git}
           {...terminal}
+          stopTaskFromTerminal={() => {
+            if (findOpen) return
+            const composer = promptHandle?.current
+            if (composer?.taskId === sessionId && composer.client === client) composer.stopFromTerminal()
+          }}
           focusComposer={() => focusComposer.current?.()}
         />
       )}

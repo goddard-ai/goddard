@@ -78,7 +78,7 @@ export function TerminalView({
   onExit: () => void
   onError: (message: string) => void
   onShortcut: (
-    shortcut: 'close' | 'cycle' | 'focus' | 'palette' | 'maximize' | 'split' | 'split-down' | 'new',
+    shortcut: 'close' | 'cycle' | 'focus' | 'palette' | 'maximize' | 'split' | 'split-down' | 'new' | 'stop-task',
   ) => void
   onFocusChange: (focused: boolean) => void
   onEscape: (action: 'arm' | 'clear' | 'hide', deadline?: number) => void
@@ -173,10 +173,10 @@ export function TerminalView({
     if (!view || !rendererReady) return
     void view
       .evaluateJavaScript(
-        `window.terminalConfigureEscape?.(${docked && active}, ${running}, ${escapeDeadline})`,
+        `window.terminalConfigureEscape?.(${docked && active}, ${running}, ${escapeDeadline}, ${!!owner && docked && active})`,
       )
       .catch(() => {})
-  }, [view, rendererReady, docked, active, running, escapeDeadline])
+  }, [view, rendererReady, docked, active, running, escapeDeadline, owner])
 
   useEffect(() => {
     if (!view || !active || !focusPane || finding) return

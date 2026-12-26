@@ -23,6 +23,7 @@ export type RemoteTerminalProps = {
   cardHeight: number
   terminalActions: Map<string, TerminalActions>
   openPalette: (id: string) => void
+  stopTaskFromTerminal?: () => void
 }
 
 export function RemoteTerminalToggle({
@@ -159,6 +160,7 @@ export function RemoteTerminalDock({
   cardHeight,
   terminalActions,
   openPalette,
+  stopTaskFromTerminal,
   focusComposer,
   closeState,
 }: RemoteTerminalProps & {
@@ -384,6 +386,7 @@ export function RemoteTerminalDock({
                   onShortcut={(shortcut) => {
                     if (!active || !git.current() || closing) return
                     if (shortcut === 'close') requestClose()
+                    else if (shortcut === 'stop-task') stopTaskFromTerminal?.()
                     else if (shortcut === 'new') dock.newTerminal(id)
                     else if (shortcut === 'split' || shortcut === 'split-down')
                       dock.open(id, shortcut === 'split-down')

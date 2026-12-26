@@ -5641,6 +5641,12 @@ function DesktopWorkspace() {
                   onShortcut={(shortcut) => {
                     if (!terminalIsVisible(terminal) || terminalToClose) return
                     if (shortcut === 'close') requestCloseTerminal(terminal.id)
+                    else if (shortcut === 'stop-task') {
+                      const composer = localPrompt.current
+                      if (!selectedTerminalId && terminalIsVisible(terminal) &&
+                          !transcriptFindOpen && terminal.owner && composer?.taskId === terminal.owner &&
+                          composer.client === connectedClient) composer.stopFromTerminal()
+                    }
                     else if (shortcut === 'new' && selectedTerminalId && !zoomed)
                       createTerminal(terminal.shell.workingDirectory || terminal.cwd, undefined, true)
                     else if (shortcut === 'new' && !selectedTerminalId && !standaloneDock && terminal.owner)

@@ -47,6 +47,7 @@ export type ComposerPromptHandle = {
   read(): string
   restore(draft: ComposerDraft): boolean
   insert(text: string): boolean
+  stopFromTerminal(): void
 }
 
 export function Composer({
@@ -191,6 +192,10 @@ export function Composer({
     const handle: ComposerPromptHandle = {
       taskId: task.id,
       client,
+      stopFromTerminal() {
+        if (busy && !document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]'))
+          void stopAction.current()
+      },
       read: () => store.drafts[draftTarget.id]?.draft.text ?? '',
       restore(draft) {
         if (!editable || task.incognito) return false
