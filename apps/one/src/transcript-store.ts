@@ -157,10 +157,12 @@ export function createTranscriptStore() {
     const missing = missingTranscriptEntry(position, state$.data.window)
     if (!missing) return
     onAround(missing)
+    let fallback: Promise<void> | undefined
     await open(client, taskId, missing, () => {
       onMissing()
-      void open(client, taskId)
+      fallback = open(client, taskId)
     })
+    await fallback
   }
 
   async function moreMessage(client: WakuClient, messageId: string) {

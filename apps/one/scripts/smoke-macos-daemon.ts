@@ -28,6 +28,7 @@ import { remoteCheckoutCurrent, remoteGitTarget } from '../src/remote-git'
 import { inspectMessageRewind } from '../src/rewind-preflight'
 import { checkSshRemote } from './smoke-macos-ssh'
 import { TerminalSession } from '../src/terminal-session'
+import { createTranscriptStore } from '../src/transcript-store'
 import { readSelectedFileReview, reviewTarget } from '../src/workspace-review-data'
 
 if (process.platform !== 'darwin') throw new Error('The bundle smoke test requires macOS.')
@@ -934,6 +935,37 @@ async function checkCommandTerminal(client: WakuClient, owner: string) {
   }
 }
 
+async function checkParkedTranscript(client: WakuClient, task: AgentSession) {
+  const store = createTranscriptStore()
+  const recent = task.messages.at(-1)!
+  const older = task.messages[0]!
+  let around: string | undefined
+  let missing = false
+  async function restore(entryId: string) {
+    around = undefined
+    missing = false
+    await store.openParked(client, task.id, { kind: 'row', key: '', entryId, viewOffset: -18 },
+      (id) => { around = id },
+      () => { missing = true },
+    )
+    const data = store.data
+    if (data?.kind !== 'window' || data.window.entries.length > 64 || store.error)
+      throw new Error('Parked transcript did not load a bounded window.')
+    return data.window
+  }
+  const latest = await restore(recent.id)
+  if (around || missing || !latest.hasMoreBefore ||
+      !latest.entries.some((entry) => entry.data.kind === 'message' && entry.data.message.id === recent.id))
+    throw new Error('The recent anchor did not retain the latest transcript window.')
+  const historical = await restore(older.id)
+  if (around !== older.id || missing || store.targetMessage !== older.id ||
+      !historical.entries.some((entry) => entry.data.kind === 'message' && entry.data.message.id === older.id))
+    throw new Error('The older anchor did not restore its historical transcript window.')
+  await restore(crypto.randomUUID())
+  if (!missing || store.targetMessage !== null || store.loading)
+    throw new Error('A deleted anchor did not finish falling back to the latest transcript.')
+}
+
 try {
   const daemon = makeDaemon()
   const first = await connect(daemon)
@@ -965,11 +997,24 @@ try {
   temporary.turns = temporary.turns.map((turn) => ({
     ...turn, status: 'completed', completed_at: project.created_at,
   }))
+  const parkedTask = prepareNewTask(newTask(project.id), 'Beginning of a parked transcript').task
+  parkedTask.status = 'idle'
+  parkedTask.turns = parkedTask.turns.map((turn) => ({
+    ...turn, status: 'completed', completed_at: project.created_at,
+  }))
+  parkedTask.messages.push(...Array.from({ length: 100 }, (_, index) => ({
+    id: crypto.randomUUID(),
+    turn_id: parkedTask.turns[0]!.id,
+    role: 'assistant' as const,
+    content: `Saved response ${index + 1}`,
+    created_at: project.created_at + index + 1,
+    streaming: false,
+  })))
   const saved = await first.request({
     type: 'saveTaskState',
     projects: [...catalog.projects, project],
-    liveSessionIds: [task.id, temporary.id],
-    sessions: [task, temporary],
+    liveSessionIds: [task.id, temporary.id, parkedTask.id],
+    sessions: [task, temporary, parkedTask],
     sessionTails: [],
   })
   if (saved.type !== 'taskStateSaved' || !saved.sessions.some((entry) => entry.id === task.id))
@@ -996,6 +1041,7 @@ try {
   await daemon.stop()
   const restarted = makeDaemon()
   const second = await connect(restarted)
+  await checkParkedTranscript(second, parkedTask)
   const restored = await second.request({ type: 'loadTaskState' })
   const hydrated = await second.request({ type: 'hydrateSession', sessionId: task.id })
   const drafts = await loadComposerDrafts(second)
@@ -1060,7 +1106,7 @@ try {
   ) throw new Error('The rewind did not survive daemon restart.')
   third.disconnect()
   await afterRewind.stop()
-  console.log('Bundled daemon passed restart, follow-up queue, direct remote, remote attachments and code-block reattachment, local and remote worktree Git, rewind, and terminal checks.')
+  console.log('Bundled daemon passed restart, parked transcript restoration, follow-up queue, direct remote, remote attachments and code-block reattachment, local and remote worktree Git, rewind, and terminal checks.')
 } finally {
   for (const client of clients) client.disconnect()
   await Promise.all([...children].map(async (child) => {
