@@ -33,7 +33,7 @@ import { fileTreeParents } from './workspace-tree-data'
 import { gitRoot, type GitFileTarget } from './git-file-content'
 import { invalidateTaskWorkspace, subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { WorkspaceReview } from './workspace-review'
-import { reviewTarget, type ReviewTarget, type TurnReviewRequest } from './workspace-review-data'
+import { readWorkspaceReview, reviewTarget, type ReviewTarget, type TurnReviewRequest } from './workspace-review-data'
 
 type Snapshot = Extract<Awaited<ReturnType<WakuClient['request']>>, { type: 'workspace' }>['result']
 type GitSnapshot = Extract<Snapshot, { type: 'gitPanel' }>['snapshot']
@@ -217,6 +217,7 @@ function ReadyGitPanel({
     snapshot && (snapshot.staged.length > 0 || (includeWorking && snapshot.unstaged.length > 0))
   const [confirmAll, setConfirmAll] = useState<{
     reviewed: NonNullable<GitSnapshot>
+    workingPatch: ReviewedPatch
     push: boolean
   } | null>(null)
   const confirmAllCancel = useRef<HTMLButtonElement | null>(null)
@@ -473,6 +474,10 @@ function ReadyGitPanel({
     try {
       const headBefore = await readCommitHead(client, cwd)
       confirmCheckout()
+      if (includeUnstaged && confirmAll) {
+        await verifyReviewedPatch(client, cwd, confirmAll.workingPatch, true, true)
+        confirmCheckout()
+      }
       if (patch) {
         await verifyReviewedPatch(client, cwd, patch, includeUnstaged, reviewed.unstaged.length > 0)
         confirmCheckout()
@@ -560,16 +565,32 @@ function ReadyGitPanel({
     void commit(includeUnstaged, pushAfter)
   }
 
-  function submitCommit(pushAfter = false) {
-    if (pending || landingBusy || loading || uncertain || syncState || confirmAll || !snapshot)
+  async function submitCommit(pushAfter = false) {
+    if (busy.current || !activeCheckout() || pending || landingBusy || loading || uncertain || syncState || confirmAll || !snapshot)
       return
     if (!message.trim()) {
       void generateMessage()
       return
     }
     if (includeWorking && snapshot.unstaged.length) {
-      confirmAllReturnFocus.current = document.activeElement as HTMLElement | null
-      setConfirmAll({ reviewed: snapshot, push: pushAfter })
+      const focus = document.activeElement as HTMLElement | null
+      const visit = watchGitCheckout(client, activeCheckout)
+      busy.current = true
+      setPending(true)
+      setActionError(null)
+      try {
+        const data = await readWorkspaceReview(client, cwd, 'unstaged')
+        if (!visit.current()) return
+        confirmAllReturnFocus.current = focus
+        setConfirmAll({ reviewed: snapshot, workingPatch: { data }, push: pushAfter })
+      } catch (cause) {
+        if (activeCheckout())
+          setActionError(cause instanceof Error ? cause.message : 'Could not review working changes.')
+      } finally {
+        visit.stop()
+        busy.current = false
+        setPending(false)
+      }
     } else if (snapshot.staged.length) commitWithMessage(false, pushAfter)
   }
 
@@ -857,7 +878,7 @@ function ReadyGitPanel({
               pending || landingBusy || loading || uncertain || syncState || !snapshot)
             return
           if (snapshot.upstream && snapshot.upstream.behind > 0) void sync()
-          else if (canCommit) submitCommit()
+          else if (canCommit) void submitCommit()
           else if (!snapshot.staged.length && !snapshot.unstaged.length && snapshot.can_push) void push()
           return
         }
@@ -1295,7 +1316,7 @@ function ReadyGitPanel({
                 !message.trim() ||
                 !canCommit
               }
-              onClick={() => submitCommit()}
+              onClick={() => void submitCommit()}
             >
               {includeWorking && snapshot.unstaged.length
                 ? 'Commit changes'
@@ -1313,7 +1334,7 @@ function ReadyGitPanel({
                 !message.trim() ||
                 !canCommit
               }
-              onClick={() => submitCommit(true)}
+              onClick={() => void submitCommit(true)}
             >
               Commit and push
             </button>
