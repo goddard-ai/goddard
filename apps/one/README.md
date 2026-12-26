@@ -46,6 +46,19 @@ a test project, task, transcript, and draft, then verifies that they survive
 a daemon restart. It also checks staged-only commits in a disposable
 worktree, checkpoint rewind of a fixture turn, and terminal reconnect.
 The check runs without opening the app or starting a provider session.
+It also simulates an older checkpoint index and checks that the bundled
+daemon repairs it on startup and preserves it on the next restart.
+
+To test the relocated archive locally with OpenSSH enabled, choose a
+new zip path and run from the repository root:
+
+```sh
+GODDARD_ONE_SMOKE_SSH=1 bun apps/one/scripts/smoke-macos-preview.ts ./Goddard-One-preview.zip
+```
+
+This starts a temporary loopback SSH server with fixture keys and data.
+It checks release installation, checksum rejection, bundled-daemon upload
+fallback, passphrase prompts, reconnect, and cleanup.
 
 To obtain a CI preview, run the **One desktop** workflow manually and
 download its macOS artifact. The workflow verifies and smoke tests the app
