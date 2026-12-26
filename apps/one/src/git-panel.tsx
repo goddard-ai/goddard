@@ -432,12 +432,22 @@ function ReadyGitPanel({
     setActionError(null)
     let receipt: string | undefined
     const patch = lastReview.current
+    let interrupted = false
+    const unsubscribe = client.subscribeConnectionState((state) => {
+      if (state !== 'connected') interrupted = true
+    })
+    const confirmCheckout = () => {
+      if (interrupted)
+        throw new Error('The daemon connection changed. Review the changes before committing.')
+      if (!activeCheckout())
+        throw new Error('The selected checkout changed. Review the changes before committing.')
+    }
     try {
       const headBefore = await readCommitHead(client, cwd)
-      if (!activeCheckout()) return
+      confirmCheckout()
       if (patch) {
         await verifyReviewedPatch(client, cwd, patch, includeUnstaged, reviewed.unstaged.length > 0)
-        if (!activeCheckout()) return
+        confirmCheckout()
       }
       const status = await client.request({
         type: 'workspace',
@@ -455,8 +465,7 @@ function ReadyGitPanel({
       }
       if (lastReview.current !== patch)
         throw new Error('The review changed. Check the changes before committing.')
-      if (!activeCheckout())
-        throw new Error('The selected checkout changed. Review the changes before committing.')
+      confirmCheckout()
       if (
         pushAfter &&
         (!status.result.snapshot || !samePushTarget(reviewed, status.result.snapshot))
@@ -503,6 +512,7 @@ function ReadyGitPanel({
       if (receipt) setPendingCommit(readPendingCommit() ?? receipt)
       setActionError(cause instanceof Error ? cause.message : 'Could not confirm the commit.')
     } finally {
+      unsubscribe()
       finish()
       busy.current = false
       setPending(false)
