@@ -102,7 +102,9 @@ export function ProviderResumePicker({ sources, initial, current, close }: {
     }
   }
 
-  const visibleEntries = entries.filter(({ source }) => source.current())
+  const visibleEntries = entries
+    .filter(({ source }) => source.current())
+    .sort((a, b) => b.summary.updated_at - a.summary.updated_at || a.id.localeCompare(b.id))
   const owner = { kind: 'local' } as const
   return <FinderProjectSwitcher
     key={chooseProvider ? 'provider' : provider}
