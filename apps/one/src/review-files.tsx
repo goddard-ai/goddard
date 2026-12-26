@@ -97,6 +97,7 @@ export function ReviewFiles({
   })
   const list = useRef<VirtualListHandle>(null)
   const viewport = useRef({ y: 0, height: 0 })
+  const revealInitialPath = useRef(initialPath)
   const rowHeight = commit ? 26 : 30
   const clicking = useRef(false)
   const tree = useRef<HTMLDivElement>(null)
@@ -247,6 +248,14 @@ export function ReviewFiles({
             estimatedRowHeight={rowHeight}
             onViewportLayout={(size) => {
               viewport.current.height = size.height
+              const path = revealInitialPath.current
+              if (!path || size.height <= 0 || !list.current) return
+              const index = rows.findIndex((row) =>
+                row.kind === 'file' && files[row.index]?.label === path,
+              )
+              if (index < 0) return
+              revealInitialPath.current = null
+              focusRow(index)
             }}
             onScroll={(event) => {
               viewport.current.y = event.offset.y
