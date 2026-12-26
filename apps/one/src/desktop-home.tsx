@@ -152,7 +152,7 @@ import { DaemonSettingsPage } from './daemon-settings-page'
 import type { WorkspaceCatalogs } from './remote-host-settings'
 import { SshPrompt } from './ssh-prompt'
 import { ArchiveDialog } from './archive-dialog'
-import { ReclaimSpaceDialog } from './reclaim-space-dialog'
+import { ReclaimSpaceDialog, type ReclaimSource } from './reclaim-space-dialog'
 import { reclaimCandidate } from './reclaim-space'
 import { archivableTask, undoTaskArchive } from './task-archive'
 import { useArchiveCleanup } from './use-archive-cleanup'
@@ -249,7 +249,7 @@ function DesktopWorkspace() {
   const remoteTerminal = useRef<((action: RemoteTerminalCommand) => void) | null>(null)
   const remoteFocus = useRef<(() => void) | null>(null)
   const [inboxOpen, setInboxOpen] = useState(false)
-  const [reclaimClient, setReclaimClient] = useState<WakuClient | null>(null)
+  const [reclaimSources, setReclaimSources] = useState<ReclaimSource[] | null>(null)
   const transcriptBody = useRef<HTMLDivElement>(null)
   const [annotationError, setAnnotationError] = useState<{ taskId: string; message: string } | null>(null)
   const [gitPanelOpen, setGitPanelOpen] = useState(false)
@@ -1795,6 +1795,7 @@ function DesktopWorkspace() {
         onArchive={archive.working ? undefined : archiveRemoteTask}
         onSweep={archive.working ? undefined : sweepRemoteTask}
         onMoveToWorktree={movingWorktree ? undefined : (task, owner) => void moveTasksToWorktrees([task], owner)}
+        onReclaim={openReclaimSpace}
         showDraft={desktopPreferences.sidebarComposerDrafts}
         draftColor={desktopPreferences.sidebarDraftPreviewColor}
         showPullRequests={desktopPreferences.sidebarPullRequests}
@@ -2765,6 +2766,35 @@ function DesktopWorkspace() {
     }
   }
 
+  function reclaimOwners() {
+    const sources: ReclaimSource[] = []
+    if (connectedClient?.connected) sources.push({
+      id: 'local', client: connectedClient, tasks: taskState?.sessions ?? [],
+      selected: () => selectedTaskRef.current?.id ?? null,
+      current: () => connectedClientRef.current === connectedClient,
+    })
+    if (remoteWorkspace) {
+      const { remotes, catalogs } = remoteWorkspace
+      for (const [hostId, host] of Object.entries(catalogs.hosts)) {
+        const identity = remotes.identityFor(hostId)
+        const client = remotes.clientFor(hostId)
+        if (!identity || !client?.connected || host.phase !== 'connected' ||
+            !host.catalog || !('type' in host.catalog)) continue
+        sources.push({
+          id: hostId, name: host.name, client, tasks: host.catalog.sessions as readonly AgentSession[],
+          selected: () => catalogs.selection.state.hostId === hostId ? catalogs.selection.state.sessionId : null,
+          current: () => workspaceCatalogs.current === catalogs && remotes.identityFor(hostId) === identity &&
+            remotes.clientFor(hostId) === client,
+        })
+      }
+    }
+    return sources
+  }
+
+  function openReclaimSpace() {
+    setReclaimSources(reclaimOwners())
+  }
+
   function startRemoteDraftInSameWorktree(incognito = false, confirmed = false) {
     if (!remoteSameWorktree || !remoteRow || !remoteWorkspace ||
         workspaceCatalogs.current !== remoteWorkspace.catalogs) return
@@ -3642,7 +3672,7 @@ function DesktopWorkspace() {
           ? () => void moveTasksToWorktrees(targets) : undefined}
         onReclaim={connectedClient?.connected && targets.some((item) =>
           reclaimCandidate(item, selectedTaskId, Math.floor(sidebarNow / 1000)))
-          ? () => setReclaimClient(connectedClient) : undefined}
+          ? openReclaimSpace : undefined}
         onArchive={
           !archive.working && targets.every(archivableTask) ? () => archive.archive(targets) : undefined
         }
@@ -5175,6 +5205,7 @@ function DesktopWorkspace() {
               onArchive={archive.working ? undefined : archiveRemoteTask}
               onSweep={archive.working ? undefined : sweepRemoteTask}
               onMoveToWorktree={movingWorktree ? undefined : (task, owner) => void moveTasksToWorktrees([task], owner)}
+              onReclaim={openReclaimSpace}
               showDraft={desktopPreferences.sidebarComposerDrafts}
               draftColor={desktopPreferences.sidebarDraftPreviewColor}
               showPullRequests={desktopPreferences.sidebarPullRequests}
@@ -6840,9 +6871,10 @@ function DesktopWorkspace() {
           onOpenProject={connectedClient?.connected ? () => setProjectPickerOpen(true) : undefined}
           onRunProjectScript={daemonConfig.kind === 'unconfigured' && connectedClient?.connected
             ? openProjectScripts : undefined}
-          onReclaim={connectedClient?.connected && taskState?.sessions.some((task) =>
-            reclaimCandidate(task, selectedTaskId, Math.floor(sidebarNow / 1000)))
-            ? () => setReclaimClient(connectedClient) : undefined}
+          onReclaim={reclaimOwners().some((source) => {
+            const selected = source.selected()
+            return source.tasks.some((task) => reclaimCandidate(task, selected, Math.floor(sidebarNow / 1000)))
+          }) ? openReclaimSpace : undefined}
           onInsertPrompt={insertPalettePrompt}
           recentPrompts={remoteSelected
             ? (remoteHistoryPrivate ? undefined : currentRemoteHistory?.rows)
@@ -6869,11 +6901,8 @@ function DesktopWorkspace() {
             : undefined}
         />
       )}
-      {reclaimClient && reclaimClient === connectedClient && (
-        <ReclaimSpaceDialog client={reclaimClient} tasks={taskState?.sessions ?? []}
-          selected={() => selectedTaskRef.current?.id ?? null}
-          current={() => connectedClientRef.current === reclaimClient}
-          close={() => setReclaimClient(null)} />
+      {reclaimSources && (
+        <ReclaimSpaceDialog sources={reclaimSources} close={() => setReclaimSources(null)} />
       )}
       {scriptPicker && scriptPicker.client === connectedClient && scriptPicker.visit === navigationVersion.current && (
         <ProjectScriptPicker

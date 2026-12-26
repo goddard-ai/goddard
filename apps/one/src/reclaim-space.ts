@@ -81,6 +81,7 @@ export async function reclaimSpace(
   const failures: string[] = []
   for (const row of rows) {
     try {
+      if (!current()) throw new Error('The daemon connection changed.')
       const catalog = await client.request({ type: 'loadTaskState' })
       const task = catalog.type === 'taskState' && catalog.sessions.find((entry) => entry.id === row.taskId)
       if (catalog.type !== 'taskState' || !task || !reclaimCandidate(task, selected(), Math.floor(Date.now() / 1000)))

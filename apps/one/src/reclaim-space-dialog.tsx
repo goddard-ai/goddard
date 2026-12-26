@@ -11,33 +11,53 @@ function sizeLabel(bytes: number) {
   return `${(bytes / 1024 ** 3).toFixed(1)} GB`
 }
 
-export function ReclaimSpaceDialog({ client, tasks, selected, current, close }: {
+export type ReclaimSource = {
+  id: string
+  name?: string
   client: WakuClient
   tasks: readonly AgentSession[]
   selected: () => string | null
   current: () => boolean
+}
+
+type ScannedRow = ReclaimRow & { source: ReclaimSource; key: string }
+
+export function ReclaimSpaceDialog({ sources, close }: {
+  sources: readonly ReclaimSource[]
   close(): void
 }) {
-  const [rows, setRows] = useState<ReclaimRow[] | null>(null)
+  const [rows, setRows] = useState<ScannedRow[] | null>(null)
   const [unchecked, setUnchecked] = useState<Set<string>>(new Set())
-  const [error, setError] = useState<string | null>(null)
+  const [scanErrors, setScanErrors] = useState<string[]>([])
   const [result, setResult] = useState<Awaited<ReturnType<typeof reclaimSpace>> | null>(null)
   const [working, setWorking] = useState(false)
   const workingRef = useRef(false)
   const active = useRef(false)
-  const latest = useRef({ tasks, selected, current })
-  latest.current = { tasks, selected, current }
   useEffect(() => {
     active.current = true
-    const running = () => active.current && latest.current.current() && client.connected
-    void inspectReclaimSpace(client, latest.current.tasks, latest.current.selected(), running)
-      .then((items) => { if (running()) setRows(items) })
-      .catch((cause) => {
-        if (active.current) setError(cause instanceof Error ? cause.message : 'Could not inspect reclaimable space.')
-      })
-    return () => { active.current = false }
-  }, [client])
-  const chosen = rows?.filter((row) => !unchecked.has(row.taskId)) ?? []
+    let cancelled = false
+    void (async () => {
+      const found: ScannedRow[] = []
+      const failures: string[] = []
+      for (const source of sources) {
+        if (cancelled) return
+        const current = () => !cancelled && source.current() && source.client.connected
+        try {
+          const items = await inspectReclaimSpace(source.client, source.tasks, source.selected(), current)
+          if (!current()) throw new Error('The daemon connection changed.')
+          found.push(...items.map((row) => ({ ...row, source, key: JSON.stringify([source.id, row.taskId]) })))
+        } catch (cause) {
+          failures.push(`${source.name ?? 'Local'}: ${cause instanceof Error ? cause.message : 'Could not scan.'}`)
+        }
+      }
+      if (!cancelled) {
+        setRows(found)
+        setScanErrors(failures)
+      }
+    })()
+    return () => { cancelled = true; active.current = false }
+  }, [sources])
+  const chosen = rows?.filter((row) => !unchecked.has(row.key)) ?? []
   const total = chosen.reduce((sum, row) =>
     sum + (row.scratch?.bytes ?? 0) + row.paths.reduce((bytes, path) => bytes + path.bytes, 0), 0)
 
@@ -45,8 +65,15 @@ export function ReclaimSpaceDialog({ client, tasks, selected, current, close }: 
     if (!chosen.length || workingRef.current) return
     workingRef.current = true
     setWorking(true)
-    const outcome = await reclaimSpace(client, chosen, () => latest.current.selected(),
-      () => active.current && latest.current.current() && client.connected)
+    const outcome = { bytes: 0, failures: [] as string[] }
+    for (const source of sources) {
+      const selectedRows = chosen.filter((row) => row.source === source)
+      if (!selectedRows.length) continue
+      const result = await reclaimSpace(source.client, selectedRows, source.selected,
+        () => active.current && source.current() && source.client.connected)
+      outcome.bytes += result.bytes
+      outcome.failures.push(...result.failures.map((failure) => `${source.name ?? 'Local'}: ${failure}`))
+    }
     if (active.current) {
       setResult(outcome)
       setWorking(false)
@@ -65,20 +92,21 @@ export function ReclaimSpaceDialog({ client, tasks, selected, current, close }: 
           </AlertDialog.Description>
         </div>
         <div className={styles.summary}>
-          {error ? <p role="alert">{error}</p> : result ? <>
+          {scanErrors.map((error, index) => <p role="alert" key={index}>{error}</p>)}
+          {result ? <>
             <p role="status">Reclaimed {sizeLabel(result.bytes)}.</p>
             {result.failures.map((failure, index) => <p role="alert" key={index}>{failure}</p>)}
           </> : rows === null ? <p role="status">Scanning idle tasks…</p> : !rows.length
             ? <p>No reclaimable files found.</p>
-            : rows.map((row) => <label key={row.taskId} className={styles.row}>
-              <input type="checkbox" checked={!unchecked.has(row.taskId)} disabled={working}
+            : rows.map((row) => <label key={row.key} className={styles.row}>
+              <input type="checkbox" checked={!unchecked.has(row.key)} disabled={working}
                 onChange={() => setUnchecked((current) => {
                   const next = new Set(current)
-                  if (next.has(row.taskId)) next.delete(row.taskId)
-                  else next.add(row.taskId)
+                  if (next.has(row.key)) next.delete(row.key)
+                  else next.add(row.key)
                   return next
                 })} />{' '}
-              {row.title || 'Task'} · {sizeLabel((row.scratch?.bytes ?? 0) + row.paths.reduce((sum, path) => sum + path.bytes, 0))}
+              {row.title || 'Task'}{row.source.name ? ` · ${row.source.name}` : ''} · {sizeLabel((row.scratch?.bytes ?? 0) + row.paths.reduce((sum, path) => sum + path.bytes, 0))}
               <div>{[...row.paths.map((path) => path.path), row.scratch?.path].filter(Boolean).join(', ')}</div>
             </label>)}
         </div>

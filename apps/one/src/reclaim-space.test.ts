@@ -30,3 +30,14 @@ test('reclaim scans shared checkouts once and rechecks a side chat before deleti
   expect(calls).not.toContain('reclaimPaths')
   expect(calls).not.toContain('reclaimTaskScratch')
 })
+
+test('a replaced daemon receives no requests from its old reclaim rows', async () => {
+  const client = {
+    async request() { throw new Error('Unexpected request to the retired daemon.') },
+  } as unknown as WakuClient
+  const result = await reclaimSpace(client, [{
+    taskId: 'same', title: 'Remote task', cwd: '/remote', paths: [{ path: '/remote/target', bytes: 10 }],
+    scratch: null,
+  }], () => null, () => false)
+  expect(result).toEqual({ bytes: 0, failures: ['Remote task: The daemon connection changed.'] })
+})
