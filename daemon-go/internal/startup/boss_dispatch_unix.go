@@ -347,20 +347,33 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			projects, _ := runtime.Sessions.CatalogSnapshot()
 			return backend.CanonicalBossProjects(projects), nil
 		},
-		SetAutomationEnabled: func(ctx context.Context, id string, enabled bool) (backend.AutomationDocument, error) {
+		WriteAutomation: func(ctx context.Context, action, id string, input json.RawMessage) (backend.AutomationDocument, error) {
 			if err := ctx.Err(); err != nil {
 				return backend.AutomationDocument{}, err
 			}
-			if err := storage.SetStoredAutomationEnabled(automations.Path, id, enabled, time.Now(), runtime.Hub.BroadcastAutomationsChanged); err != nil {
-				return backend.AutomationDocument{}, err
+			var err error
+			publish := runtime.Hub.BroadcastAutomationsChanged
+			switch action {
+			case "pause", "resume":
+				err = storage.SetStoredAutomationEnabled(automations.Path, id, action == "resume", time.Now(), publish)
+			case "delete":
+				err = storage.RemoveStoredAutomation(automations.Path, id, publish)
+			case "create", "update":
+				var definition map[string]json.RawMessage
+				if err := json.Unmarshal(input, &definition); err != nil || definition == nil {
+					return backend.AutomationDocument{}, errors.New("invalid automation definition")
+				}
+				if action == "create" {
+					delete(definition, "id")
+					input, err = json.Marshal(definition)
+				} else if len(definition["id"]) == 0 || string(definition["id"]) == "null" || string(definition["id"]) == `""` {
+					return backend.AutomationDocument{}, errors.New("automation update requires an ID")
+				}
+				if err == nil {
+					_, err = storage.UpsertStoredAutomation(automations.Path, input, time.Now(), resourcebroker.NewReservationID, publish)
+				}
 			}
-			return automations.Read()
-		},
-		RemoveAutomation: func(ctx context.Context, id string) (backend.AutomationDocument, error) {
-			if err := ctx.Err(); err != nil {
-				return backend.AutomationDocument{}, err
-			}
-			if err := storage.RemoveStoredAutomation(automations.Path, id, runtime.Hub.BroadcastAutomationsChanged); err != nil {
+			if err != nil {
 				return backend.AutomationDocument{}, err
 			}
 			return automations.Read()

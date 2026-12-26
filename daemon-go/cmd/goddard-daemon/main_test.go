@@ -723,18 +723,36 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatal(err)
 		}
 		freshDefinition := send("20000000-0000-4000-8000-000000000057", map[string]any{
-			"type": "upsertAutomation", "input": map[string]any{
-				"name": "Fresh review", "prompt": "assistant-answer",
-				"provider": "codex", "model": "fixture", "projectPath": freshProject, "enabled": true, "workspace": "local", "reuseSession": true,
-				"schedule": map[string]any{"kind": "daily", "hour": 0, "minute": 0}, "timezone": "UTC",
+			"type": "boss", "operation": map[string]any{
+				"type": "automation", "action": map[string]any{
+					"type": "create", "input": map[string]any{
+						"name": "Fresh review", "prompt": "assistant-answer",
+						"provider": "codex", "model": "fixture", "projectPath": freshProject, "enabled": true, "workspace": "local", "reuseSession": true,
+						"schedule": map[string]any{"kind": "daily", "hour": 0, "minute": 0}, "timezone": "UTC",
+					},
+				},
 			},
 		})
-		var newAutomation struct{ Automation struct{ ID string } }
-		if err := json.Unmarshal(freshDefinition, &newAutomation); err != nil || newAutomation.Automation.ID == "" {
-			t.Fatalf("fresh automation definition was not saved: %v", err)
+		var freshDefinitions struct {
+			Result struct {
+				State struct{ Automations []struct{ ID, Name string } }
+			}
 		}
+		if err := json.Unmarshal(freshDefinition, &freshDefinitions); err != nil {
+			t.Fatal(err)
+		}
+		freshAutomationID := ""
+		for _, definition := range freshDefinitions.Result.State.Automations {
+			if definition.Name == "Fresh review" {
+				freshAutomationID = definition.ID
+			}
+		}
+		if freshAutomationID == "" {
+			t.Fatal("Boss automation definition was not saved")
+		}
+
 		fresh := send("20000000-0000-4000-8000-000000000058", map[string]any{
-			"type": "runAutomationNow", "automationId": newAutomation.Automation.ID,
+			"type": "runAutomationNow", "automationId": freshAutomationID,
 		})
 		var freshRun struct {
 			Run struct{ SessionID, Status, Error string }
@@ -764,7 +782,7 @@ func testCandidate(t *testing.T, host string) {
 			}
 		}
 		reused := send("20000000-0000-4000-8000-000000000061", map[string]any{
-			"type": "runAutomationNow", "automationId": newAutomation.Automation.ID,
+			"type": "runAutomationNow", "automationId": freshAutomationID,
 		})
 		var repeat struct {
 			Run struct{ SessionID, Status, Error string }
@@ -851,10 +869,14 @@ func testCandidate(t *testing.T, host string) {
 		waitOutput(run, "assistant done")
 
 		send("20000000-0000-4000-8000-000000000063", map[string]any{
-			"type": "upsertAutomation", "input": map[string]any{
-				"id": webhook.Automation.ID, "name": "Blocked review", "prompt": "assistant-answer",
-				"provider": "codex", "model": "fixture", "projectPath": freshProject, "enabled": true, "workspace": "local", "webhook": true,
-				"precheck": map[string]any{"command": "printf 'fixture precheck'; exit 7"},
+			"type": "boss", "operation": map[string]any{
+				"type": "automation", "action": map[string]any{
+					"type": "update", "input": map[string]any{
+						"id": webhook.Automation.ID, "name": "Blocked review", "prompt": "assistant-answer",
+						"provider": "codex", "model": "fixture", "projectPath": freshProject, "enabled": true, "workspace": "local", "webhook": true,
+						"precheck": map[string]any{"command": "printf 'fixture precheck'; exit 7"},
+					},
+				},
 			},
 		})
 		status, skipped := postWebhook(webhook.Automation.WebhookSecret)

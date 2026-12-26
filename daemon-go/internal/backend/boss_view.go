@@ -13,15 +13,14 @@ import (
 // service active, including waking the queue and chains on first activation.
 // Snapshot returns the service's current detached document after activation.
 type BossViewBackend struct {
-	Enabled              func(context.Context) bool
-	Activate             func(context.Context) error
-	Snapshot             func(context.Context) (json.RawMessage, error)
-	Context              func(context.Context, string) (string, error)
-	SetAutomationEnabled func(context.Context, string, bool) (AutomationDocument, error)
-	RemoveAutomation     func(context.Context, string) (AutomationDocument, error)
-	ListAutomations      func(context.Context, string) (AutomationDocument, error)
-	ListProjects         func(context.Context, string) ([]CanonicalBossProject, error)
-	Open                 func(context.Context, string, *string, string) (any, any, error)
+	Enabled         func(context.Context) bool
+	Activate        func(context.Context) error
+	Snapshot        func(context.Context) (json.RawMessage, error)
+	Context         func(context.Context, string) (string, error)
+	WriteAutomation func(context.Context, string, string, json.RawMessage) (AutomationDocument, error)
+	ListAutomations func(context.Context, string) (AutomationDocument, error)
+	ListProjects    func(context.Context, string) ([]CanonicalBossProject, error)
+	Open            func(context.Context, string, *string, string) (any, any, error)
 	// FenceCaller checks the scoped runtime against retired Boss generations.
 	FenceCaller func(context.Context, string) error
 	Fallback    transport.RequestBackend
@@ -90,35 +89,36 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		if err != nil {
 			return nil, err
 		}
-		action, err := exactObject(operation["action"], "type", "automationId")
+		action, err := exactObject(operation["action"], "type", "automationId", "input")
 		if err != nil {
 			return nil, err
 		}
 		var state AutomationDocument
-		switch string(action["type"]) {
-		case `"list"`:
-			if _, supplied := action["automationId"]; supplied {
-				return nil, errors.New("Boss automation list does not take an automation ID")
+		var kind string
+		if err := json.Unmarshal(action["type"], &kind); err != nil {
+			return nil, err
+		}
+		_, hasID := action["automationId"]
+		_, hasInput := action["input"]
+		switch kind {
+		case "list":
+			if hasID || hasInput {
+				return nil, errors.New("Boss automation list takes no arguments")
 			}
 			state, err = b.ListAutomations(ctx, agent)
-		case `"pause"`, `"resume"`:
-			if agent != "" || b.SetAutomationEnabled == nil {
-				return nil, errors.New("changing automation state requires a human client")
+		case "create", "update", "pause", "resume", "delete":
+			if agent != "" || b.WriteAutomation == nil {
+				return nil, errors.New("editing automations requires a human client")
 			}
 			var id string
-			if err := json.Unmarshal(action["automationId"], &id); err != nil {
-				return nil, errors.New("changing automation state requires an ID")
+			if kind == "create" || kind == "update" {
+				if hasID || !hasInput {
+					return nil, errors.New("automation create and update require an input")
+				}
+			} else if hasInput || json.Unmarshal(action["automationId"], &id) != nil {
+				return nil, errors.New("automation pause, resume, and delete require an ID")
 			}
-			state, err = b.SetAutomationEnabled(ctx, id, string(action["type"]) == `"resume"`)
-		case `"delete"`:
-			if agent != "" || b.RemoveAutomation == nil {
-				return nil, errors.New("removing an automation requires a human client")
-			}
-			var id string
-			if err := json.Unmarshal(action["automationId"], &id); err != nil {
-				return nil, errors.New("removing an automation requires an ID")
-			}
-			state, err = b.RemoveAutomation(ctx, id)
+			state, err = b.WriteAutomation(ctx, kind, id, action["input"])
 		default:
 			return nil, errors.New("Boss automation operation is unavailable")
 		}
