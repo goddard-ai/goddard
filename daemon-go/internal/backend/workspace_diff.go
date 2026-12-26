@@ -16,14 +16,14 @@ const (
 )
 
 type reviewDiffData struct {
-	Source          string `json:"source"`
+	Source          any    `json:"source"`
 	Numstat         string `json:"numstat"`
 	Patch           string `json:"patch"`
 	CompleteContext bool   `json:"completeContext"`
 }
 
 func workspaceDiffOperation(ctx context.Context, action string, raw json.RawMessage) (json.RawMessage, error) {
-	fields, err := exactObject(raw, "type", "cwd", "path", "staged", "sha")
+	fields, err := exactObject(raw, "type", "cwd", "path", "staged", "sha", "source")
 	if err != nil {
 		return nil, err
 	}
@@ -37,10 +37,18 @@ func workspaceDiffOperation(ctx context.Context, action string, raw json.RawMess
 		return nil, err
 	}
 
-	source := "commit"
+	var source any = "commit"
 	noIndex := false
 	var tail []string
-	if action == "commitDiff" {
+	switch action {
+	case "collectReviewDiff":
+		var from, to string
+		source, from, to, err = workspaceReviewRange(ctx, cwd, fields["source"])
+		if err != nil {
+			return nil, err
+		}
+		tail = []string{"--no-renames", from, to, "--", "."}
+	case "commitDiff":
 		var sha string
 		if err := requiredWorkspaceString(fields, "sha", &sha); err != nil {
 			return nil, err
@@ -59,7 +67,7 @@ func workspaceDiffOperation(ctx context.Context, action string, raw json.RawMess
 		var from string
 		if parent == nil {
 			// Compute the repository's empty tree ID, including for SHA-256 repos.
-			from, err = branchRequired(ctx, cwd, "hash-object", "-t", "tree", "--stdin")
+			from, err = workspaceEmptyTree(ctx, cwd)
 			if err != nil {
 				return nil, err
 			}
@@ -67,7 +75,7 @@ func workspaceDiffOperation(ctx context.Context, action string, raw json.RawMess
 			from = *parent
 		}
 		tail = []string{"--no-renames", from, *to, "--", "."}
-	} else {
+	default:
 		var path string
 		if err := requiredWorkspaceString(fields, "path", &path); err != nil {
 			return nil, err
@@ -109,7 +117,7 @@ func workspaceDiffOperation(ctx context.Context, action string, raw json.RawMess
 	return boundedWorkspaceDiff(source, collect)
 }
 
-func boundedWorkspaceDiff(source string, collect func(string, int) (string, error)) (json.RawMessage, error) {
+func boundedWorkspaceDiff(source any, collect func(string, int) (string, error)) (json.RawMessage, error) {
 	numstat, err := collect("--numstat", branchMetadataLimit)
 	if err != nil {
 		return nil, err
