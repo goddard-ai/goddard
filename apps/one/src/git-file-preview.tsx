@@ -117,6 +117,8 @@ export function GitFilePreview({
     origin: { start: number; end: number; top: number; left: number }
   } | null>(null)
   const activeJump = lineJump?.key === lineJumpKey ? lineJump : null
+  const lineJumpOpen = activeJump !== null
+  const lineCount = useMemo(() => lineJumpOpen ? state.text.split('\n').length : 0, [lineJumpOpen, state.text])
   useLayoutEffect(() => {
     setLineJump(null)
   }, [lineJumpKey])
@@ -303,8 +305,12 @@ export function GitFilePreview({
             </button>
           </header>
           {activeJump && (
-            <div className={findStyles.bar}>
-              <div className={findStyles.inputBox}>
+            <div className={styles.lineJumpBar}>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M15 10l5 5-5 5M4 4v7a4 4 0 0 0 4 4h12" />
+              </svg>
+              <div className={styles.lineJumpInput} data-invalid={activeJump.invalid}>
                 <Input
                   ref={lineInput}
                   className={findStyles.input}
@@ -322,8 +328,11 @@ export function GitFilePreview({
                   }}
                 />
               </div>
-              {activeJump.invalid && <span role="status">Invalid line or column</span>}
-              <LineJumpButton type="button" aria-label="Close Go to Line" onClick={() => closeLineJump(true)}>
+              <span className={styles.lineJumpCount} data-invalid={activeJump.invalid} role="status">
+                {state.loading ? 'Loading…' : activeJump.invalid ? `Line 1–${lineCount}` : `of ${lineCount} lines`}
+              </span>
+              <span className={findStyles.spacer} />
+              <LineJumpButton type="button" aria-label="Close Go to Line" onClick={() => closeLineJump(false)}>
                 <FileFindIcon name="close" />
               </LineJumpButton>
             </div>
