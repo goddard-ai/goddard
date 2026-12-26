@@ -1,4 +1,5 @@
 import { discoverTaskCommands } from '../src/command-submission'
+import { Database } from 'bun:sqlite'
 import { rejects } from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -1014,6 +1015,43 @@ async function checkParkedTranscript(client: WakuClient, task: AgentSession) {
     throw new Error('A deleted anchor did not finish falling back to the latest transcript.')
 }
 
+function simulateMissingIndexedCheckpoint(task: AgentSession) {
+  // The fixture daemon is stopped. Keep session_details intact and undo only
+  // the migration marker and the indexed field that earlier builds omitted.
+  const db = new Database(join(data, 'app.db'), { create: false })
+  try {
+    return db.transaction(() => {
+      const repairedMigration = db.run("DELETE FROM migrations WHERE tag = '0043_repair_indexed_checkpoints'")
+      const removedCheckpoint = db.run(
+        "UPDATE transcript_turns SET data = json_remove(data, '$.checkpoint') WHERE session_id = ?",
+        [task.id],
+      )
+      const head = db.query<{ revision: number }, [string]>(
+        'SELECT revision FROM transcript_heads WHERE session_id = ?',
+      ).get(task.id)
+      if (repairedMigration.changes !== 1 || removedCheckpoint.changes !== 1 || !head)
+        throw new Error('Could not prepare the pre-repair checkpoint fixture.')
+      return head.revision
+    })()
+  } finally {
+    db.close()
+  }
+}
+
+async function checkRepairedCheckpoint(client: WakuClient, task: AgentSession, revision: number) {
+  const window = await client.request({
+    type: 'readTranscriptWindow',
+    request: { sessionId: task.id, target: { kind: 'latest' }, maxEntries: 8, maxBytes: 4096 },
+  })
+  const turn = task.turns[0]!
+  const indexed = window.type === 'transcriptWindow' &&
+    window.window.turns.find((entry) => entry.id === turn.id)
+  if (window.type !== 'transcriptWindow' || window.window.revision !== revision ||
+      !indexed || indexed.checkpoint?.git_ref !== turn.checkpoint?.git_ref ||
+      indexed.checkpoint?.files[0]?.path !== 'unstaged.txt')
+    throw new Error('The bundled daemon did not preserve the repaired checkpoint and revision.')
+}
+
 try {
   const daemon = makeDaemon()
   const first = await connect(daemon)
@@ -1050,6 +1088,15 @@ try {
   parkedTask.status = 'idle'
   parkedTask.turns = parkedTask.turns.map((turn) => ({
     ...turn, status: 'completed', completed_at: project.created_at,
+    checkpoint: {
+      turn_count: turn.turn_count,
+      git_ref: 'refs/waku/legacy-checkpoint-smoke',
+      status: 'ready',
+      files: [{ path: 'unstaged.txt', additions: 1, deletions: 1 }],
+      additions: 1,
+      deletions: 1,
+      created_at: project.created_at,
+    },
   }))
   parkedTask.messages.push(...Array.from({ length: 100 }, (_, index) => ({
     id: crypto.randomUUID(),
@@ -1088,8 +1135,10 @@ try {
   queue.setClient(null)
   first.disconnect()
   await daemon.stop()
+  const checkpointRevision = simulateMissingIndexedCheckpoint(parkedTask) + 1
   const restarted = makeDaemon()
   const second = await connect(restarted)
+  await checkRepairedCheckpoint(second, parkedTask, checkpointRevision)
   await checkParkedTranscript(second, parkedTask)
   const restored = await second.request({ type: 'loadTaskState' })
   const hydrated = await second.request({ type: 'hydrateSession', sessionId: task.id })
@@ -1147,6 +1196,7 @@ try {
   await restarted.stop()
   const afterRewind = makeDaemon()
   const third = await connect(afterRewind)
+  await checkRepairedCheckpoint(third, parkedTask, checkpointRevision)
   const rewound = await third.request({ type: 'hydrateSession', sessionId: task.id })
   if (
     rewound.type !== 'session' || rewound.session?.id !== task.id ||
@@ -1155,7 +1205,7 @@ try {
   ) throw new Error('The rewind did not survive daemon restart.')
   third.disconnect()
   await afterRewind.stop()
-  console.log('Bundled daemon passed restart, parked transcript restoration, follow-up queue, direct remote, remote attachments and code-block reattachment, local and remote worktree Git and transcript commit review, rewind, and terminal checks.')
+  console.log('Bundled daemon passed restart, legacy checkpoint repair, parked transcript restoration, follow-up queue, direct remote, remote attachments and code-block reattachment, local and remote worktree Git and transcript commit review, rewind, and terminal checks.')
 } finally {
   for (const client of clients) client.disconnect()
   await Promise.all([...children].map(async (child) => {
