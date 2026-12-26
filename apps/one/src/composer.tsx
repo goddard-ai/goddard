@@ -752,18 +752,22 @@ export function Composer({
               event.preventDefault()
               return
             }
-            const paths = clipboardFilePaths()
-            if (paths.length) {
-              event.preventDefault()
-              attachPasted((client, current) => importClipboardFiles(client, paths, current))
-              return
-            }
-            const files = Array.from(event.clipboardData.files)
             const text = event.clipboardData.getData('text/plain')
-            if (files.length && (!text || event.clipboardData.types[0] === 'Files')) {
-              event.preventDefault()
-              attachPasted((client, current) => importPastedFiles(client, files, current))
-              return
+            const filesFirst = event.clipboardData.types[0] === 'Files'
+            if (!text || filesFirst) {
+              // Finder folders need their paths so they can be imported as directories.
+              const paths = clipboardFilePaths()
+              if (paths.length) {
+                event.preventDefault()
+                attachPasted((client, current) => importClipboardFiles(client, paths, current))
+                return
+              }
+              const files = Array.from(event.clipboardData.files)
+              if (files.length) {
+                event.preventDefault()
+                attachPasted((client, current) => importPastedFiles(client, files, current))
+                return
+              }
             }
             if (!client?.connected || pickingRef.current) return
             if (
