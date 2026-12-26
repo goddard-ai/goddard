@@ -118,7 +118,7 @@ import { IncognitoDisclosure, acknowledgeIncognitoDisclosure, incognitoDisclosur
 import type { GitFileTarget } from './git-file-content'
 import { NewTaskOptions } from './new-task-options'
 import { addProject, discoverTaskDirectories } from './projects'
-import { canMoveTaskToWorktree, moveTaskToWorktree } from './move-task-worktree'
+import { canMoveTaskToWorktree, copyCheckoutForWorktree, moveTaskToWorktree } from './move-task-worktree'
 import { hasUnseenReply } from './unseen-replies'
 import { applyTaskPin } from './task-pin'
 import { TaskRow, taskTitle } from './task-row'
@@ -2680,16 +2680,48 @@ function DesktopWorkspace() {
     remoteRow.task.workspace?.kind === 'worktree' && !remoteRow.task.workspace.adoptedBy
     ? remoteRow.task.workspace : null
 
-  const moveTask = remoteSelected ? remoteRow?.task as AgentSession | undefined : viewedTask
+  const moveTask = remoteSelected ? remoteRow?.task as AgentSession | undefined : viewedTask ?? draftTask
   const moveOwner = remoteRow?.target
   const moveProject = moveTask && moveProjectFor(moveTask, moveOwner)
   const moveClient = remoteSelected ? remoteFinderClient : connectedClient
   const [movingWorktree, setMovingWorktree] = useState(false)
+  const movingDraft = useRef<string | null>(null)
 
   function moveProjectFor(task: AgentSession, owner?: { hostId: string }) {
     const catalog = owner ? remoteWorkspace?.catalogs.hosts[owner.hostId]?.catalog : taskState
     return catalog?.projects.find((project) => project.id === task.project_id &&
       !isProjectlessPath(project.path, catalog.projectlessRoot))
+  }
+
+  async function moveDraftToWorktree(client: WakuClient, task: AgentSession, projectPath: string) {
+    const current = () => {
+      const draft = localCatalog.current.draftTasks[task.id]
+      const project = localCatalog.current.taskState?.projects.find((row) => row.id === task.project_id)
+      return connectedClientRef.current === client && client.connected &&
+        draft?.project_id === task.project_id && !!draft.incognito === !!task.incognito &&
+        (!draft.workspace || draft.workspace.kind === 'local') &&
+        !preparedDrafts.current.has(task.id) && project?.path === projectPath
+    }
+    if (!current()) throw new Error('The draft or its checkout changed.')
+    movingDraft.current = task.id
+    try {
+      const { path, name } = await copyCheckoutForWorktree(client, projectPath)
+      if (!current()) throw new Error(`The worktree copy is at ${path}. The draft changed during the move.`)
+      const workspace = { kind: 'worktree' as const, path, name }
+      const draft = localCatalog.current.draftTasks[task.id]!
+      // Fence submission immediately; the selected composer can still hold the
+      // old draft object until React commits the next render.
+      localCatalog.current = {
+        ...localCatalog.current,
+        draftTasks: { ...localCatalog.current.draftTasks, [task.id]: { ...draft, workspace } },
+      }
+      setDraftTasks((rows) => {
+        const previous = rows[task.id]
+        return previous ? { ...rows, [task.id]: { ...previous, workspace } } : rows
+      })
+    } finally {
+      movingDraft.current = null
+    }
   }
 
   async function moveTasksToWorktrees(tasks: readonly AgentSession[], owner?: { hostId: string; identity: object }) {
@@ -2709,7 +2741,9 @@ function DesktopWorkspace() {
         const project = moveProjectFor(task, owner)
         if (!project || !canMoveTaskToWorktree(task)) continue
         try {
-          await moveTaskToWorktree(client, task, project.path, current)
+          if (!owner && localCatalog.current.draftTasks[task.id])
+            await moveDraftToWorktree(client, task, project.path)
+          else await moveTaskToWorktree(client, task, project.path, current)
         } catch (cause) {
           failures.push(cause instanceof Error ? cause.message : 'Could not move the task to a worktree.')
         }
@@ -5997,7 +6031,7 @@ function DesktopWorkspace() {
             setDraftTask={setDraftTask}
             connectedClient={connectedClient}
             projectPath={projects.find((project) => project.id === draftTask.project_id)?.path}
-            disabled={preparedDrafts.current.has(draftTask.id)}
+            disabled={preparedDrafts.current.has(draftTask.id) || movingDraft.current === draftTask.id}
           />
         )}
         {selectedTask && connectedClient && (
@@ -6036,6 +6070,7 @@ function DesktopWorkspace() {
               restoreFocus,
             ) : undefined}
             capturePasteAdvance={draftTask?.id === selectedTask.id ? undefined : capturePasteAdvance}
+            sendBlocked={movingDraft.current === selectedTask.id}
             onSetIncognito={draftTask?.id === selectedTask.id ? (id, previous, next) => {
               const current = selectedTaskRef.current
               if (!connectedClient || connectedClientRef.current !== connectedClient || current?.id !== id ||
@@ -6155,6 +6190,10 @@ function DesktopWorkspace() {
                 )
               }
               if (draftTask?.id === task.id) {
+                const current = localCatalog.current.draftTasks[task.id]
+                if (movingDraft.current === task.id ||
+                    JSON.stringify(current?.workspace ?? null) !== JSON.stringify(task.workspace ?? null))
+                  throw new Error('The draft workspace changed. Check it before sending.')
                 let prepared = preparedDrafts.current.get(task.id)
                 if (
                   prepared &&

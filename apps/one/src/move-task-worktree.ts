@@ -7,6 +7,16 @@ export function canMoveTaskToWorktree(task: AgentSession) {
     !task.boss_managed && !task.incognito && task.archived_at == null
 }
 
+export async function copyCheckoutForWorktree(client: WakuClient, projectPath: string) {
+  const response = await client.request({
+    type: 'workspace',
+    operation: { type: 'createWorktreeFromCheckout', project_path: projectPath, name: null },
+  })
+  if (response.type !== 'workspace' || response.result.type !== 'worktreeCreated')
+    throw new Error('The daemon did not confirm the worktree copy.')
+  return response.result.worktree
+}
+
 export async function moveTaskToWorktree(
   client: WakuClient,
   target: AgentSession,
@@ -28,13 +38,7 @@ export async function moveTaskToWorktree(
 
   const reserved = await retireWorkspace([target.id], async () => {
     await reload()
-    const response = await client.request({
-      type: 'workspace',
-      operation: { type: 'createWorktreeFromCheckout', project_path: projectPath, name: null },
-    })
-    if (response.type !== 'workspace' || response.result.type !== 'worktreeCreated')
-      throw new Error('The daemon did not confirm the worktree copy.')
-    const { path, name } = response.result.worktree
+    const { path, name } = await copyCheckoutForWorktree(client, projectPath)
     try {
       const task = await reload()
       const attached = await client.request({ type: 'attachSession' }, task.id)
