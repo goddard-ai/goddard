@@ -3,7 +3,7 @@ import type { WakuClient, WorkingTreeEntry } from '@waku/client'
 import { createButton } from 'onyxia/pandacss'
 import type { VirtualListHandle } from 'one'
 import { VirtualList } from 'one/ui'
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { fileFinderTarget, isWindowsWorkspacePath } from './file-finder-search'
 import type { GitFileTarget } from './git-file-content'
 import { readWorkspaceTree } from './workspace-tree-data'
@@ -16,6 +16,7 @@ import { useWorkspaceTreePersistence } from './workspace-tree-persistence'
 import { reviewRowAlignment } from './review-tree'
 
 const TreeRow = createButton(() => styles.row)
+const emptyEntries: WorkingTreeEntry[] = []
 
 export function WorkspaceTree({
   client,
@@ -52,44 +53,60 @@ export function WorkspaceTree({
     persistence?.privateTask ?? true,
   )
   const list = useRef<VirtualListHandle>(null)
+  const scope = useMemo(() => ({ client, root, tree }), [client, root, tree])
   const treeId = useId()
   const treeElement = useRef<HTMLDivElement>(null)
   const viewport = useRef({ y: 0, height: 0 })
-  const [cursorPath, setCursorPath] = useState<string | null>(null)
+  const [cursorState, setCursorState] = useState<{ scope: typeof scope; path: string } | null>(null)
+  const cursorPath = cursorState?.scope === scope ? cursorState.path : null
   const [focused, setFocused] = useState(false)
-  const revealed = useRef<string | null>(null)
+  const revealed = useRef<{ scope: typeof scope; selection: string } | null>(null)
   const { expanded, width } = useSyncExternalStore(
     tree.subscribe,
     tree.getSnapshot,
     tree.getSnapshot,
   )
   const displayedWidth = fittedTreeWidth(panelWidth, width)
-  const [entries, setEntries] = useState<WorkingTreeEntry[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [result, setResult] = useState<{
+    scope: typeof scope
+    entries: WorkingTreeEntry[]
+    loading: boolean
+    error: string | null
+  } | null>(null)
+  const current = result?.scope === scope ? result : null
+  const entries = current?.entries ?? emptyEntries
+  const loading = current?.loading ?? true
+  const error = current?.error ?? null
   const [revision, setRevision] = useState(0)
   const { menu, actionMessage } = useWorkspaceMenu(client, root, local)
   useEffect(() => {
     let active = true
-    setLoading(true)
-    setError(null)
+    setResult((previous) => ({
+      scope,
+      entries: previous?.scope === scope ? previous.entries : emptyEntries,
+      loading: true,
+      error: null,
+    }))
     void readWorkspaceTree(client, root, expanded)
       .then((value) => {
-        if (active) setEntries(value)
+        if (active) setResult({ scope, entries: value, loading: false, error: null })
       })
       .catch((cause) => {
         if (active)
-          setError(cause instanceof Error ? cause.message : 'Could not load the file tree.')
-      })
-      .finally(() => {
-        if (active) setLoading(false)
+          setResult({
+            scope,
+            entries: emptyEntries,
+            loading: false,
+            error: cause instanceof Error ? cause.message : 'Could not load the file tree.',
+          })
       })
     return () => {
       active = false
     }
-  }, [client, root, expanded, revision, workspaceRevision])
+  }, [scope, client, root, expanded, revision, workspaceRevision])
   useEffect(() => {
-    if (!revealSelection || loading || error || revealed.current === revealSelection) return
+    if (!revealSelection || loading || error ||
+        (revealed.current?.scope === scope && revealed.current.selection === revealSelection)) return
     const index = entries.findIndex((entry) => {
       if (entry.isDir) return false
       const path = isWindowsWorkspacePath(root)
@@ -100,8 +117,8 @@ export function WorkspaceTree({
     })
     if (index < 0) return
     list.current?.scrollToIndex({ index, animated: false })
-    revealed.current = revealSelection
-  }, [entries, error, loading, revealSelection, repository, root, target.path, target.root])
+    revealed.current = { scope, selection: revealSelection }
+  }, [entries, error, loading, revealSelection, repository, root, scope, target.path, target.root])
   const name =
     root
       .replace(/[\\/]+$/, '')
@@ -125,7 +142,7 @@ export function WorkspaceTree({
   function moveCursor(index: number) {
     const entry = entries[index]
     if (!entry) return
-    setCursorPath(entry.absolutePath)
+    setCursorState({ scope, path: entry.absolutePath })
     const viewPosition = reviewRowAlignment(index, 30, viewport.current)
     if (viewPosition !== null) list.current?.scrollToIndex({ index, animated: false, viewPosition })
   }
@@ -149,7 +166,7 @@ export function WorkspaceTree({
         aria-expanded={entry.isDir ? entry.expanded : undefined}
         style={{ paddingLeft: `${8 + entry.depth * 16}px` }}
         onClick={() => {
-          setCursorPath(entry.absolutePath)
+          setCursorState({ scope, path: entry.absolutePath })
           treeElement.current?.focus()
           activate(entry)
         }}
