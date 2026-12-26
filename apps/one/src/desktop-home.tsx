@@ -2974,9 +2974,12 @@ function DesktopWorkspace() {
     const remoteMatches = () => Object.entries(catalogs.hosts).flatMap(([hostId, host]) => {
       const identity = catalogs.identityFor(hostId)
       const catalog = host.catalog
-      if (!identity || !catalog || !('type' in catalog)) return []
+      if (!identity || !catalog) return []
       const task = catalog.sessions.find((row) => row.id === link.taskId)
-      return task ? [{ hostId, identity, projectId: task.project_id, sessionId: task.id }] : []
+      return task ? [{
+        hostId, identity, projectId: task.project_id, sessionId: task.id,
+        cached: !('type' in catalog),
+      }] : []
     })
     let matches = remoteMatches()
     const connecting = () => Object.values(catalogs.hosts).some((host) => host.phase === 'connecting')
@@ -3001,10 +3004,37 @@ function DesktopWorkspace() {
       setWorkspaceError('This task link matches tasks on multiple remote hosts.')
       return
     }
-    const target = matches[0]
+    let target = matches[0]
     if (!target) {
       openLocalTranscriptTaskLink(link)
       return
+    }
+    if (target.cached) {
+      const { hostId, identity } = target
+      const visit = navigationVersion.current
+      const current = () => navigationVersion.current === visit &&
+        workspaceCatalogs.current === catalogs && connectedClientRef.current === connectedClient &&
+        catalogs.identityFor(hostId) === identity
+      try {
+        await remotes.connect(hostId, true)
+      } catch {
+        if (current()) setWorkspaceError('Could not connect to this remote task.')
+        return
+      }
+      if (!current()) return
+      const confirmed = remoteMatches()
+      if (confirmed.length > 1) {
+        setWorkspaceError('This task link matches tasks on multiple remote hosts.')
+        return
+      }
+      const match = confirmed[0]
+      if (!match || match.cached || match.identity !== identity) {
+        setWorkspaceError(remotes.clientFor(hostId)
+          ? 'This task link points to an unknown task.'
+          : 'Could not connect to this remote task.')
+        return
+      }
+      target = match
     }
     setFocusedProjectId(null)
     return openRemoteTask(target, link.messageId)
