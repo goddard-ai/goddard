@@ -67,11 +67,16 @@ export function ReviewFiles({
   const panel = useRef<HTMLDivElement>(null)
   const directories = useMemo(() => reviewDirectories(files), [files])
   const previousDirectories = useRef(directories)
-  const [expanded, setExpanded] = useState(() =>
-    initialTree
+  const [expanded, setExpanded] = useState(() => {
+    const open = initialTree
       ? reconcileReviewDirectories(initialTree.directories, initialTree.expanded, directories)
-      : new Set(directories),
-  )
+      : new Set(directories)
+    const target = initialPath && files.find((file) => file.label === initialPath)
+    if (target) {
+      for (const directory of reviewDirectories([target])) open.add(directory)
+    }
+    return open
+  })
   const expandedRef = useRef(expanded)
   const commit = !!onSelectFile
   const [anchor] = useState(() => {
@@ -84,7 +89,12 @@ export function ReviewFiles({
     initialReviewSelection(files, initialPath, anchor ?? initialSelection),
   )
   const [jump, setJump] = useState(0)
-  const [filter, setFilter] = useState(initialFilter ?? '')
+  const [filter, setFilter] = useState(() => {
+    const savedFilter = initialFilter ?? ''
+    if (initialPath && files.some((file) => file.label === initialPath) &&
+        !initialPath.toLowerCase().includes(savedFilter.trim().toLowerCase())) return ''
+    return savedFilter
+  })
   const list = useRef<VirtualListHandle>(null)
   const viewport = useRef({ y: 0, height: 0 })
   const rowHeight = commit ? 26 : 30
