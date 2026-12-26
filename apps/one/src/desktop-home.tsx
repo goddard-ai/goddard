@@ -276,7 +276,9 @@ function DesktopWorkspace() {
   const [remoteDraftFinder, setRemoteDraftFinder] = useState<RemoteDraftFinder | null>(null)
   const [finderProjectPickerOpen, setFinderProjectPickerOpen] = useState<false | 'files' | 'terminal' | 'task'>(false)
   const [taskPickerIncognito, setTaskPickerIncognito] = useState(false)
-  const [scriptPickerClient, setScriptPickerClient] = useState<WakuClient | null>(null)
+  const [scriptPicker, setScriptPicker] = useState<{
+    client: WakuClient; visit: number; focus: HTMLElement | null
+  } | null>(null)
   const [projectIncognitoDisclosure, setProjectIncognitoDisclosure] = useState<{
     client: WakuClient; visit: number; chooseProject: boolean
   } | null>(null)
@@ -4014,17 +4016,22 @@ function DesktopWorkspace() {
 
   function openProjectScripts() {
     if (daemonConfig.kind !== 'unconfigured' || !connectedClient?.connected) return
-    setScriptPickerClient(connectedClient)
+    const focus = document.activeElement as HTMLElement | null
+    setScriptPicker({
+      client: connectedClient,
+      visit: navigationVersion.current,
+      focus: focus?.closest('[role="dialog"]') ? null : focus,
+    })
   }
   useEffect(() => {
-    if (scriptPickerClient && scriptPickerClient !== connectedClient) setScriptPickerClient(null)
-  }, [scriptPickerClient, connectedClient])
+    if (scriptPicker && (scriptPicker.client !== connectedClient ||
+        scriptPicker.visit !== navigationVersion.current)) setScriptPicker(null)
+  })
 
   async function runProjectScript(project: FinderProject, script: ProjectScript, location: ScriptLocation) {
-    const client = scriptPickerClient
-    if (!client) return
-    setScriptPickerClient(null)
-    const visit = navigationVersion.current
+    if (!scriptPicker) return
+    const { client, visit } = scriptPicker
+    setScriptPicker(null)
     const current = () => connectedClientRef.current === client && client.connected &&
       navigationVersion.current === visit &&
       localCatalog.current.taskState?.projects.some((row) => row.id === project.id && row.path === project.path)
@@ -4517,7 +4524,7 @@ function DesktopWorkspace() {
         event.defaultPrevented ||
         event.isComposing ||
         commandPaletteOpen ||
-        scriptPickerClient ||
+        scriptPicker ||
         projectPickerOpen ||
         customCommandsPage ||
         promptTemplateBody !== null ||
@@ -6863,14 +6870,17 @@ function DesktopWorkspace() {
             : undefined}
         />
       )}
-      {scriptPickerClient && scriptPickerClient === connectedClient && (
+      {scriptPicker && scriptPicker.client === connectedClient && scriptPicker.visit === navigationVersion.current && (
         <ProjectScriptPicker
-          client={scriptPickerClient}
+          client={scriptPicker.client}
           projects={finderProjects.filter((project) => project.owner.kind === 'local').sort((left, right) =>
             Number(right.id === selectedTask?.project_id) - Number(left.id === selectedTask?.project_id))}
           selected={viewedTask ?? undefined}
           sessions={taskState?.sessions ?? []}
-          close={() => setScriptPickerClient(null)}
+          close={() => {
+            setScriptPicker(null)
+            if (scriptPicker.focus && document.body?.contains(scriptPicker.focus)) scriptPicker.focus.focus()
+          }}
           run={(project, script, location) => void runProjectScript(project, script, location)}
         />
       )}
