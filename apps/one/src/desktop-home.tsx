@@ -274,7 +274,7 @@ function DesktopWorkspace() {
   const [finderProjectPickerOpen, setFinderProjectPickerOpen] = useState<false | 'files' | 'terminal' | 'task'>(false)
   const [taskPickerIncognito, setTaskPickerIncognito] = useState(false)
   const [projectIncognitoDisclosure, setProjectIncognitoDisclosure] = useState<{
-    client: WakuClient; visit: number
+    client: WakuClient; visit: number; chooseProject: boolean
   } | null>(null)
   const [taskDirectories, setTaskDirectories] = useState<{ client: WakuClient; paths: string[] } | null>(null)
   const [finderProjectError, setFinderProjectError] = useState<string | null>(null)
@@ -3025,15 +3025,30 @@ function DesktopWorkspace() {
     remoteFinderClient,
   ])
 
-  function newTaskFromSelection(linkedPrompt?: string) {
+  function newTaskFromSelection(linkedPrompt?: string, incognito = false) {
     const project =
       focusedProject ?? projects.find((item) => item.id ===
         (selectedTask?.project_id ?? (remoteSelected ? null : lastDesktopProjectId)))
     if (project && (!isProjectlessPath(project.path, taskState?.projectlessRoot) ||
         (linkedPrompt && draftTask?.project_id === project.id &&
           !preparedDrafts.current.has(draftTask.id) && !remoteSelected)))
-      startDraft(project.id, true, { linkedPrompt })
-    else return startProjectless(true, linkedPrompt)
+      startDraft(project.id, true, { linkedPrompt, incognito })
+    else return startProjectless(true, linkedPrompt, incognito)
+  }
+
+  function newIncognitoTaskFromSelection(confirmed = false) {
+    if (!connectedClient?.connected) return
+    if (!confirmed && !incognitoDisclosureAcknowledged()) {
+      setProjectIncognitoDisclosure({ client: connectedClient, visit: navigationVersion.current, chooseProject: false })
+      return
+    }
+    const remote = remoteRow?.target ?? activeRemoteDraft
+    if (remote) {
+      if (!startRemoteProjectDraft(remote.hostId, remote.identity, remote.projectId, { incognito: true }))
+        setWorkspaceError('Could not start a temporary task in the remote project.')
+      return
+    }
+    return newTaskFromSelection(undefined, true)
   }
 
   const [pendingDesktopLinks, setPendingDesktopLinks] = useState<
@@ -3973,7 +3988,7 @@ function DesktopWorkspace() {
   function openTaskProjectPicker(incognito = false, confirmed = false) {
     if (!connectedClient?.connected) return
     if (incognito && !confirmed && !incognitoDisclosureAcknowledged()) {
-      setProjectIncognitoDisclosure({ client: connectedClient, visit: navigationVersion.current })
+      setProjectIncognitoDisclosure({ client: connectedClient, visit: navigationVersion.current, chooseProject: true })
       return
     }
     setTaskPickerIncognito(incognito)
@@ -6669,6 +6684,7 @@ function DesktopWorkspace() {
               : undefined
           }
           onNewTask={newTaskFromSelection}
+          onNewIncognitoTask={connectedClient?.connected ? () => newIncognitoTaskFromSelection() : undefined}
           onToggleSidebar={toggleSidebar}
           onNewTerminalIn={connectedClient?.connected ? openTerminalProjectPicker : undefined}
           onNewTaskIn={connectedClient?.connected ? () => openTaskProjectPicker() : undefined}
@@ -6715,7 +6731,8 @@ function DesktopWorkspace() {
             if (connectedClient !== projectIncognitoDisclosure.client ||
                 navigationVersion.current !== projectIncognitoDisclosure.visit) return
             acknowledgeIncognitoDisclosure()
-            openTaskProjectPicker(true, true)
+            if (projectIncognitoDisclosure.chooseProject) openTaskProjectPicker(true, true)
+            else void newIncognitoTaskFromSelection(true)
           }}
         />
       )}

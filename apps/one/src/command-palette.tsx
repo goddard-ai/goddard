@@ -58,6 +58,7 @@ export function CommandPalette({
   onNextUnread,
   onMarkAllRead,
   onNewTask,
+  onNewIncognitoTask,
   onNewTaskIn,
   onNewIncognitoTaskIn,
   sameWorktree,
@@ -95,6 +96,7 @@ export function CommandPalette({
   onNextUnread?: () => void
   onMarkAllRead?: () => void
   onNewTask: () => void
+  onNewIncognitoTask?: () => void
   onNewTaskIn?: () => void
   onNewIncognitoTaskIn?: () => void
   sameWorktree?: { name: string; open(): void; openIncognito?(): void }
@@ -465,6 +467,11 @@ export function CommandPalette({
         onClose()
         onNewTask()
       })
+      if (onNewIncognitoTask)
+        add('new-incognito-task', 'New incognito task', undefined, 0, () => {
+          onClose()
+          onNewIncognitoTask()
+        }, 'temporary chat private off the record')
       if (onNewTaskIn)
         add('new-task-in', 'New task in…', '⇧⌘N', 0, () => {
           onClose()
@@ -808,6 +815,7 @@ export function CommandPalette({
     onNextUnread,
     onMarkAllRead,
     onNewTask,
+    onNewIncognitoTask,
     onNewTaskIn,
     onNewIncognitoTaskIn,
     sameWorktree,
