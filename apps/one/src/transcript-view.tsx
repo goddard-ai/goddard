@@ -9,6 +9,8 @@ import {
 } from '@waku/client'
 import { One, type VirtualListHandle } from 'one'
 import { TranscriptMarkdown } from './transcript-code-block'
+import { useCommitOverview } from './git-commit-overview'
+import type { CommitRequest } from './git-commit-overview-state'
 import { VirtualList } from 'one/ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SavedTranscript } from './transcript-data'
@@ -390,6 +392,12 @@ export function TranscriptView({
     return references
   }, [data, live])
   const linkRequest = useRef(0)
+  const { dispatch: commitDispatch } = useCommitOverview()
+  const openedCommit = useRef<CommitRequest | null>(null)
+  useEffect(() => () => {
+    if (openedCommit.current) commitDispatch({ type: 'close', request: openedCommit.current })
+    openedCommit.current = null
+  }, [client, task.id, referencePath, workspacePath, commitDispatch])
   const [linkError, setLinkError] = useState<string | null>(null)
   useEffect(() => () => { linkRequest.current++ }, [client, task.id])
   const openLink = useCallback((target: string, turnId?: string | null) => {
@@ -676,6 +684,19 @@ export function TranscriptView({
               <TranscriptMarkdown
                 source={content}
                 run={onRunCodeBlock}
+                commitClient={row.message.role === 'assistant' || row.message.notice ? client ?? undefined : undefined}
+                commitCwd={referencePath ?? workspacePath ?? undefined}
+                commitContext={row.message.turn_id ? turnReferences.get(row.message.turn_id) : undefined}
+                onCommit={(cwd, commit) => {
+                  if (!client?.connected) return
+                  const focus = document.activeElement as HTMLElement | null
+                  const request: CommitRequest = {
+                    client, cwd, commit, local: revealLocalAttachments, githubBase: null,
+                    restore: () => focus?.focus(),
+                  }
+                  openedCommit.current = request
+                  commitDispatch({ type: 'open', request })
+                }}
                 onLinkPress={onLinkPress && ((target) => {
                   openLink(target, row.message.role === 'assistant' ? row.message.turn_id : undefined)
                 })}
@@ -836,6 +857,9 @@ export function TranscriptView({
       client,
       workspacePath,
       referencePath,
+      commitDispatch,
+      revealLocalAttachments,
+      turnReferences,
       referenceRevision,
       landingPath,
       landingCurrent,
