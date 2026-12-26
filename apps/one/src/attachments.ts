@@ -7,6 +7,26 @@ const maxBytes = Math.min(
   Math.floor((MAX_WIRE_MESSAGE_BYTES * 3) / 4) - 1024 * 1024,
 )
 
+const imageMimeTypes: Readonly<Record<string, string>> = {
+  avif: 'image/avif',
+  bmp: 'image/bmp',
+  gif: 'image/gif',
+  heic: 'image/heic',
+  ico: 'image/x-icon',
+  jpeg: 'image/jpeg',
+  jpg: 'image/jpeg',
+  png: 'image/png',
+  svg: 'image/svg+xml',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
+  webp: 'image/webp',
+}
+
+export function attachmentImageMimeType(name: string): string | undefined {
+  const extension = name.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase()
+  return extension && Object.hasOwn(imageMimeTypes, extension) ? imageMimeTypes[extension] : undefined
+}
+
 function encodeBytes(bytes: Uint8Array): string {
   let binary = ''
   for (let index = 0; index < bytes.length; index += 32768)
@@ -87,7 +107,7 @@ async function importEncoded(
     is_dir: stored.attachment.isDir,
     is_image:
       mimeType?.startsWith('image/') === true ||
-      /\.(avif|gif|heic|jpe?g|png|svg|webp)$/i.test(name),
+      attachmentImageMimeType(name) !== undefined,
     blob_reference: stored.attachment.reference,
   }
 }

@@ -1,5 +1,6 @@
 import type { MessageAttachment, WakuClient } from '@waku/client'
 import { useEffect, useState } from 'react'
+import { attachmentImageMimeType } from './attachments'
 import styles from './attachment-preview.style'
 import { ImagePreviewTrigger } from './image-viewer'
 
@@ -8,19 +9,7 @@ const caches = new WeakMap<WakuClient, Cache>()
 const maxCacheBytes = 8 * 1024 * 1024
 
 function mimeType(name: string, bytes: string) {
-  const extension = name.split('.').at(-1)?.toLowerCase()
-  const known = (
-    {
-      avif: 'image/avif',
-      gif: 'image/gif',
-      heic: 'image/heic',
-      jpeg: 'image/jpeg',
-      jpg: 'image/jpeg',
-      png: 'image/png',
-      svg: 'image/svg+xml',
-      webp: 'image/webp',
-    } as Record<string, string>
-  )[extension ?? '']
+  const known = attachmentImageMimeType(name)
   if (known) return known
   if (bytes.startsWith('iVBOR')) return 'image/png'
   if (bytes.startsWith('/9j/')) return 'image/jpeg'
