@@ -784,27 +784,31 @@ async function checkRemoteCodeBlock(
     if (failure || !existsSync(path)) throw new Error(failure ?? 'The remote terminal did not write its fixture.')
   }
   const terminal = new TerminalSession(client, pane.id, owner, pane.cwd, events, pane.started, pane.command)
-  let resumed: TerminalSession | undefined
+  let active: TerminalSession | undefined = terminal
   try {
     pane.started = true
     await terminal.open(80, 24)
     const marker = join(cwd, 'remote-code-block')
     await waitForFile(marker)
     terminal.detach()
+    // The old client is disconnected by reconnect. A close on that client
+    // would mask the original failure if acquiring its replacement fails.
+    active = undefined
     const replacement = await reconnect()
     if (replacement === client) throw new Error('The remote connection was not replaced.')
     const retained = remoteDock(identity, owner, cwd).state.panes.find((item) => item.id === pane.id)
     if (!retained?.started) throw new Error('The command pane lost its reattachment state.')
-    resumed = new TerminalSession(
+    const resumed = new TerminalSession(
       replacement, retained.id, owner, retained.cwd, events, retained.started, retained.command,
     )
+    active = resumed
     await resumed.open(80, 24)
     await resumed.write(new TextEncoder().encode('touch remote-code-block-resumed\n'))
     await waitForFile(join(cwd, 'remote-code-block-resumed'))
     if (await readFile(marker, 'utf8') !== 'ran\n')
       throw new Error('Reattachment replayed the remote code block.')
   } finally {
-    await (resumed ?? terminal).close()
+    await active?.close()
   }
 }
 

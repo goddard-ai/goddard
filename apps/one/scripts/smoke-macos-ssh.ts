@@ -40,7 +40,10 @@ export async function checkSshRemote(
 ) {
   // Use a short path for OpenSSH control sockets.
   const directory = await mkdtemp('/tmp/goddard-one-ssh-')
-  const controller = AbortSignal.timeout(45_000)
+  // The fixture server spans multiple connections plus Git, rewind and PTY
+  // checks. An individual connection deadline must not kill the next one.
+  const fixtureDeadline = AbortSignal.timeout(180_000)
+  const connectionDeadline = () => AbortSignal.any([fixtureDeadline, AbortSignal.timeout(45_000)])
   const env = { PATH: '/usr/bin:/bin', HOME: directory }
   let server: ReturnType<typeof Bun.spawn> | undefined
   const remote = join(directory, '.goddard')
@@ -94,7 +97,7 @@ export async function checkSshRemote(
     await writeFile(runner, `#!/bin/sh
 exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${remote} GODDARD_DEV_DATA_DIR=${remote} GODDARD_RELEASES_URL=http://127.0.0.1:${releases.port} /bin/sh -c "$SSH_ORIGINAL_COMMAND"
 `, { mode: 0o700 })
-    const port = await allocatePort(controller)
+    const port = await allocatePort(connectionDeadline())
     const hostKey = join(directory, 'host')
     const clientKey = join(directory, 'client')
     for (const key of [hostKey, clientKey]) {
@@ -134,7 +137,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
       `ForceCommand ${runner}`,
     ].join('\n') + '\n')
     server = Bun.spawn(['/usr/sbin/sshd', '-D', '-e', '-f', config], {
-      env, signal: controller, stdout: 'ignore', stderr: 'pipe',
+      env, signal: fixtureDeadline, stdout: 'ignore', stderr: 'pipe',
     })
     const reader = (server.stderr as ReadableStream<Uint8Array>).getReader()
     const decoder = new TextDecoder()
@@ -228,7 +231,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
         throw new Error('Bootstrap took the wrong upload fallback path.')
     }
     if (release === 'bad-checksum') {
-      await rejects(() => open(host, false, controller), /Could not connect to the remote host over SSH/)
+      await rejects(() => open(host, false, connectionDeadline()), /Could not connect to the remote host over SSH/)
       checkReleaseRequests()
       if (existsSync(bin) || existsSync(pidFile) || existsSync(control) || forwardPort)
         throw new Error('A rejected release archive left an installation, daemon, or SSH connection.')
@@ -236,12 +239,12 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
     }
     const interactive = Boolean(passphrase)
     if (interactive) {
-      await rejects(() => open(host, true, controller), RemoteAuthCancelled)
+      await rejects(() => open(host, true, connectionDeadline()), RemoteAuthCancelled)
       if (promptCount !== 1 || requestedArtifacts.length || existsSync(control))
         throw new Error('Cancelling SSH authentication left provisioning or a control connection.')
       cancelPrompt = false
     }
-    const link = await open(host, interactive, controller)
+    const link = await open(host, interactive, connectionDeadline())
     let pid: string
     let movedPath: string | undefined
     const fixtureProject = release === 'valid' ? { ...project, path: join(directory, 'repository') } : project
@@ -289,7 +292,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
     } finally {
       await link.close()
     }
-    let reconnected = await open(host, interactive, controller)
+    let reconnected = await open(host, interactive, connectionDeadline())
     let extraConnections = 0
     try {
       const result = await reconnected.client.request({ type: 'hydrateSession', sessionId: task.id })
@@ -304,7 +307,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
         await checkReclaimSpace(reconnected.client, project.id, movedPath, remote)
         await checkWorktree?.(reconnected.client, directory, async () => {
           await reconnected.close()
-          reconnected = await open(host, interactive, AbortSignal.timeout(45_000))
+          reconnected = await open(host, interactive, connectionDeadline())
           extraConnections++
           return reconnected.client
         })
