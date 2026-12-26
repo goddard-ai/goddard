@@ -198,3 +198,9 @@ func writeSettingsAtomic(path string, raw []byte) error {
 	}
 	return os.Rename(temp, path)
 }
+
+// SavePairedClientDocument writes Rust-compatible pairing credentials with
+// owner-only permissions. The pairing service serializes store mutations.
+func SavePairedClientDocument(path string, document []byte) error {
+	return writeSettingsAtomic(path, document)
+}

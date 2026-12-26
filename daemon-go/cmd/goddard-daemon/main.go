@@ -156,12 +156,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("provider discovery: %w", err)
 	}
 	automations := &backend.AutomationReads{Path: filepath.Join(root, "automations.json"), Publish: hub.BroadcastAutomationsChanged, Fallback: settings}
+	daemonName := strings.TrimSpace(os.Getenv("USER"))
+	if daemonName == "" {
+		daemonName = "Goddard"
+	}
+	pairing, err := backend.OpenPairing(filepath.Join(root, "paired-clients.json"), daemonName, hub, automations)
+	if err != nil {
+		return fmt.Errorf("load paired clients: %w", err)
+	}
 	probe := &backend.FixtureProviderProbeBackend{
 		Config: providers.FastProbeConfig{
 			Environment: providers.CurrentSearchEnvironment(),
 			CacheDir:    filepath.Join(root, "model-cache"), Translate: localization.Translate,
 		},
-		Shell: shell, Fallback: automations,
+		Shell: shell, Fallback: pairing,
 	}
 	runtimeCtx, stopRuntime := context.WithCancel(ctx)
 	defer stopRuntime()
@@ -284,9 +292,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	handler := &transport.Server{
 		ProtocolVersion: transport.CurrentProtocolVersion, PrimaryToken: token,
 		AllowedOrigins: origins, Handle: connection.Handle,
-		Pair: func(context.Context, string) transport.PairDecision {
-			return transport.PairDecision{DeclineMessage: "daemon pairing is unavailable"}
-		},
+		Pair: pairing.Pair, Credentials: pairing,
 	}
 	server := &http.Server{Handler: automations.WithWebhookRoute(handler), BaseContext: func(net.Listener) context.Context { return ctx }}
 	ready := transport.DaemonReady{

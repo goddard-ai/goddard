@@ -39,6 +39,7 @@ type HubMessage struct {
 	Revoked     bool
 	Settings    json.RawMessage
 	Automations json.RawMessage
+	Pairing     json.RawMessage
 	Revision    uint64
 }
 
@@ -68,6 +69,11 @@ func (m HubMessage) MarshalJSON() ([]byte, error) {
 			Type  string          `json:"type"`
 			State json.RawMessage `json:"state"`
 		}{m.Type, m.Automations})
+	case "pairingChanged":
+		return json.Marshal(struct {
+			Type  string          `json:"type"`
+			State json.RawMessage `json:"state"`
+		}{m.Type, m.Pairing})
 	case "friendSessionClosed":
 		return json.Marshal(struct {
 			Type      string `json:"type"`
@@ -223,6 +229,24 @@ func (h *Hub) BroadcastAutomationsChanged(state json.RawMessage) {
 		}
 		select {
 		case sub.messages <- HubMessage{Type: "automationsChanged", Automations: payload}:
+		default:
+			h.removeSubscriber(id)
+			close(sub.kicked)
+		}
+	}
+}
+
+// BroadcastPairingChanged sends a credential-free pairing snapshot to desktop feeds.
+func (h *Hub) BroadcastPairingChanged(state json.RawMessage) {
+	payload := append(json.RawMessage(nil), state...)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, sub := range h.subscribers {
+		if sub.filter != "" {
+			continue
+		}
+		select {
+		case sub.messages <- HubMessage{Type: "pairingChanged", Pairing: payload}:
 		default:
 			h.removeSubscriber(id)
 			close(sub.kicked)
