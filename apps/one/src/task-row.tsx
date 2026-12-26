@@ -323,6 +323,7 @@ export function TaskRow({
   onCopyDirectory,
   onMoveToWorktree,
   moveCount = 0,
+  onReclaim,
   onArchive,
   onMarkUnread,
   onTogglePin,
@@ -357,6 +358,7 @@ export function TaskRow({
   onCopyDirectory: () => void
   onMoveToWorktree?: () => void
   moveCount?: number
+  onReclaim?: () => void
   onArchive?: () => void
   onMarkUnread?: () => void
   onTogglePin?: () => void
@@ -854,6 +856,15 @@ export function TaskRow({
               <path d="M2 12h9L21 2M13 2h8v8m-8 4 8 8m-8 0h8v-8" />
             </svg>
             {moveCount > 1 ? `Move ${moveCount} tasks to worktree` : 'Move to worktree'}
+          </ContextMenu.Item>
+        )}
+        {onReclaim && (
+          <ContextMenu.Item className={styles.taskMenuItem} onClick={onReclaim}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4 7h16v13H4zM3 4h18v3H3zM9 12h6" />
+            </svg>
+            Reclaim space
           </ContextMenu.Item>
         )}
         {onArchive && (

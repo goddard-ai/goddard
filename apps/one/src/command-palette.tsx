@@ -66,6 +66,7 @@ export function CommandPalette({
   onToggleSidebar,
   onOpenProject,
   onRunProjectScript,
+  onReclaim,
   onNewTerminalIn,
   onRunCustomCommand,
   onNewCustomCommand,
@@ -106,6 +107,7 @@ export function CommandPalette({
   onToggleSidebar: () => void
   onOpenProject?: () => void
   onRunProjectScript?: () => void
+  onReclaim?: () => void
   onNewTerminalIn?: () => void
   onRunCustomCommand?: (command: CustomCommand) => void
   onNewCustomCommand?: () => void
@@ -517,6 +519,11 @@ export function CommandPalette({
           onClose()
           onRunProjectScript()
         }, 'package make just terminal')
+      if (onReclaim)
+        add('reclaim-space', 'Reclaim space', undefined, 0, () => {
+          onClose()
+          onReclaim()
+        }, 'disk build artifacts dependencies scratch')
       if (onNewTerminalIn)
         add(
           'new-terminal-in',
@@ -837,6 +844,7 @@ export function CommandPalette({
     onToggleSidebar,
     onOpenProject,
     onRunProjectScript,
+    onReclaim,
     onNewTerminalIn,
     onRunCustomCommand,
     onNewCustomCommand,

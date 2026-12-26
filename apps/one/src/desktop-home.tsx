@@ -152,6 +152,8 @@ import { DaemonSettingsPage } from './daemon-settings-page'
 import type { WorkspaceCatalogs } from './remote-host-settings'
 import { SshPrompt } from './ssh-prompt'
 import { ArchiveDialog } from './archive-dialog'
+import { ReclaimSpaceDialog } from './reclaim-space-dialog'
+import { reclaimCandidate } from './reclaim-space'
 import { archivableTask, undoTaskArchive } from './task-archive'
 import { useArchiveCleanup } from './use-archive-cleanup'
 import { useTaskArchive } from './use-task-archive'
@@ -247,6 +249,7 @@ function DesktopWorkspace() {
   const remoteTerminal = useRef<((action: RemoteTerminalCommand) => void) | null>(null)
   const remoteFocus = useRef<(() => void) | null>(null)
   const [inboxOpen, setInboxOpen] = useState(false)
+  const [reclaimClient, setReclaimClient] = useState<WakuClient | null>(null)
   const transcriptBody = useRef<HTMLDivElement>(null)
   const [annotationError, setAnnotationError] = useState<{ taskId: string; message: string } | null>(null)
   const [gitPanelOpen, setGitPanelOpen] = useState(false)
@@ -3637,6 +3640,9 @@ function DesktopWorkspace() {
         moveCount={targets.filter((item) => canMoveTaskToWorktree(item) && moveProjectFor(item)).length}
         onMoveToWorktree={!movingWorktree && connectedClient?.connected
           ? () => void moveTasksToWorktrees(targets) : undefined}
+        onReclaim={connectedClient?.connected && targets.some((item) =>
+          reclaimCandidate(item, selectedTaskId, Math.floor(sidebarNow / 1000)))
+          ? () => setReclaimClient(connectedClient) : undefined}
         onArchive={
           !archive.working && targets.every(archivableTask) ? () => archive.archive(targets) : undefined
         }
@@ -6834,6 +6840,9 @@ function DesktopWorkspace() {
           onOpenProject={connectedClient?.connected ? () => setProjectPickerOpen(true) : undefined}
           onRunProjectScript={daemonConfig.kind === 'unconfigured' && connectedClient?.connected
             ? openProjectScripts : undefined}
+          onReclaim={connectedClient?.connected && taskState?.sessions.some((task) =>
+            reclaimCandidate(task, selectedTaskId, Math.floor(sidebarNow / 1000)))
+            ? () => setReclaimClient(connectedClient) : undefined}
           onInsertPrompt={insertPalettePrompt}
           recentPrompts={remoteSelected
             ? (remoteHistoryPrivate ? undefined : currentRemoteHistory?.rows)
@@ -6859,6 +6868,12 @@ function DesktopWorkspace() {
             ? (command) => void runSavedTerminalCommand(command)
             : undefined}
         />
+      )}
+      {reclaimClient && reclaimClient === connectedClient && (
+        <ReclaimSpaceDialog client={reclaimClient} tasks={taskState?.sessions ?? []}
+          selected={() => selectedTaskRef.current?.id ?? null}
+          current={() => connectedClientRef.current === reclaimClient}
+          close={() => setReclaimClient(null)} />
       )}
       {scriptPicker && scriptPicker.client === connectedClient && scriptPicker.visit === navigationVersion.current && (
         <ProjectScriptPicker
