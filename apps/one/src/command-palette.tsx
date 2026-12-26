@@ -65,6 +65,7 @@ export function CommandPalette({
   onMoveToWorktree,
   onToggleSidebar,
   onOpenProject,
+  onRunProjectScript,
   onNewTerminalIn,
   onRunCustomCommand,
   onNewCustomCommand,
@@ -104,6 +105,7 @@ export function CommandPalette({
   onMoveToWorktree?: () => void
   onToggleSidebar: () => void
   onOpenProject?: () => void
+  onRunProjectScript?: () => void
   onNewTerminalIn?: () => void
   onRunCustomCommand?: (command: CustomCommand) => void
   onNewCustomCommand?: () => void
@@ -510,6 +512,11 @@ export function CommandPalette({
           onClose()
           onOpenProject()
         }, 'add project directory folder')
+      if (onRunProjectScript)
+        add('run-project-script', 'Run project script…', '⌘R', 0, () => {
+          onClose()
+          onRunProjectScript()
+        }, 'package make just terminal')
       if (onNewTerminalIn)
         add(
           'new-terminal-in',
@@ -829,6 +836,7 @@ export function CommandPalette({
     onMoveToWorktree,
     onToggleSidebar,
     onOpenProject,
+    onRunProjectScript,
     onNewTerminalIn,
     onRunCustomCommand,
     onNewCustomCommand,

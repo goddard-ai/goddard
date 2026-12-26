@@ -118,6 +118,8 @@ import { IncognitoDisclosure, acknowledgeIncognitoDisclosure, incognitoDisclosur
 import type { GitFileTarget } from './git-file-content'
 import { NewTaskOptions } from './new-task-options'
 import { addProject, discoverTaskDirectories } from './projects'
+import { ProjectScriptPicker } from './project-script-picker'
+import { projectScriptLocations, type ProjectScript, type ScriptLocation } from './project-scripts'
 import { canMoveTaskToWorktree, copyCheckoutForWorktree, moveTaskToWorktree } from './move-task-worktree'
 import { hasUnseenReply } from './unseen-replies'
 import { applyTaskPin } from './task-pin'
@@ -274,6 +276,7 @@ function DesktopWorkspace() {
   const [remoteDraftFinder, setRemoteDraftFinder] = useState<RemoteDraftFinder | null>(null)
   const [finderProjectPickerOpen, setFinderProjectPickerOpen] = useState<false | 'files' | 'terminal' | 'task'>(false)
   const [taskPickerIncognito, setTaskPickerIncognito] = useState(false)
+  const [scriptPickerClient, setScriptPickerClient] = useState<WakuClient | null>(null)
   const [projectIncognitoDisclosure, setProjectIncognitoDisclosure] = useState<{
     client: WakuClient; visit: number; chooseProject: boolean
   } | null>(null)
@@ -4009,6 +4012,43 @@ function DesktopWorkspace() {
     setTerminalFocusRequest((current) => current + 1)
   }
 
+  function openProjectScripts() {
+    if (daemonConfig.kind !== 'unconfigured' || !connectedClient?.connected) return
+    setScriptPickerClient(connectedClient)
+  }
+  useEffect(() => {
+    if (scriptPickerClient && scriptPickerClient !== connectedClient) setScriptPickerClient(null)
+  }, [scriptPickerClient, connectedClient])
+
+  async function runProjectScript(project: FinderProject, script: ProjectScript, location: ScriptLocation) {
+    const client = scriptPickerClient
+    if (!client) return
+    setScriptPickerClient(null)
+    const visit = navigationVersion.current
+    const current = () => connectedClientRef.current === client && client.connected &&
+      navigationVersion.current === visit &&
+      localCatalog.current.taskState?.projects.some((row) => row.id === project.id && row.path === project.path)
+    if (!current()) return
+    try {
+      const locations = await projectScriptLocations(
+        client, project, selectedTaskRef.current, localCatalog.current.taskState?.sessions ?? [],
+      )
+      if (!current()) return
+      if (!locations.some((row) => row.path === location.path && row.owner === location.owner))
+        throw new Error('The script checkout changed. Choose its location again.')
+      createTerminal(location.path, location.owner, false, { command: {
+        id: crypto.randomUUID(),
+        name: script.name,
+        icon: script.source === 'package.json' ? 'package' : script.source === 'Makefile' ? 'wrench' : 'terminal',
+        script: script.command,
+        close_on_success: false,
+      } })
+      setTerminalFocusRequest((generation) => generation + 1)
+    } catch (cause) {
+      if (current()) setWorkspaceError(cause instanceof Error ? cause.message : 'Could not run the script.')
+    }
+  }
+
   function selectTerminal(terminal: (typeof terminals)[number]) {
     setInboxOpen(false)
     workspaceCatalogs.current?.selection.clear()
@@ -4483,6 +4523,7 @@ function DesktopWorkspace() {
         event.defaultPrevented ||
         event.isComposing ||
         commandPaletteOpen ||
+        scriptPickerClient ||
         projectPickerOpen ||
         customCommandsPage ||
         promptTemplateBody !== null ||
@@ -4504,6 +4545,13 @@ function DesktopWorkspace() {
         return
       }
       if (!event.metaKey || event.ctrlKey) return
+      if (!event.altKey && !event.shiftKey && event.key.toLowerCase() === 'r' &&
+          daemonConfig.kind === 'unconfigured' && connectedClient?.connected &&
+          !document.querySelector('[role="dialog"], [role="menu"]')) {
+        event.preventDefault()
+        if (!event.repeat) openProjectScripts()
+        return
+      }
       if (event.altKey) {
         if (!event.shiftKey && (event.code === 'KeyG' || event.key.toLowerCase() === 'g')) {
           if (selectedTerminalId || inboxOpen || daemonSettings || fileFinderOpen || remoteFinderOpen ||
@@ -6793,6 +6841,8 @@ function DesktopWorkspace() {
             !movingWorktree && canMoveTaskToWorktree(moveTask)
             ? () => void moveTasksToWorktrees([moveTask], moveOwner) : undefined}
           onOpenProject={connectedClient?.connected ? () => setProjectPickerOpen(true) : undefined}
+          onRunProjectScript={daemonConfig.kind === 'unconfigured' && connectedClient?.connected
+            ? openProjectScripts : undefined}
           onInsertPrompt={insertPalettePrompt}
           recentPrompts={remoteSelected
             ? (remoteHistoryPrivate ? undefined : currentRemoteHistory?.rows)
@@ -6817,6 +6867,17 @@ function DesktopWorkspace() {
           onRunCustomCommand={selectedTask && gitCwd && !remoteSelected
             ? (command) => void runSavedTerminalCommand(command)
             : undefined}
+        />
+      )}
+      {scriptPickerClient && scriptPickerClient === connectedClient && (
+        <ProjectScriptPicker
+          client={scriptPickerClient}
+          projects={finderProjects.filter((project) => project.owner.kind === 'local').sort((left, right) =>
+            Number(right.id === selectedTask?.project_id) - Number(left.id === selectedTask?.project_id))}
+          selected={viewedTask ?? undefined}
+          sessions={taskState?.sessions ?? []}
+          close={() => setScriptPickerClient(null)}
+          run={(project, script, location) => void runProjectScript(project, script, location)}
         />
       )}
       {projectIncognitoDisclosure && (
