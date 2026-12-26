@@ -30,3 +30,38 @@ export function desktopDeepLink(target: string) {
 export function appendDeepLinkPrompt(existing: string, prompt: string) {
   return existing.trim() ? `${existing.trimEnd()}\n\n${prompt}` : prompt
 }
+
+type NativeLinks = {
+  initialURL(): Promise<string | null>
+  subscribe(receive: (url: string) => void): () => void
+}
+
+// macOS retains the first Apple event, even when it arrived after startup.
+// Read it once per runtime so remounting the workspace never reopens a draft.
+export function createDesktopLinkListener() {
+  let initialized = false
+  return (links: NativeLinks, receive: (url: string) => void) => {
+    if (initialized) return links.subscribe(receive)
+
+    let active = true
+    const pending: string[] = []
+    const unsubscribe = links.subscribe((url) => {
+      if (initialized) receive(url)
+      else pending.push(url)
+    })
+    function ready(initial: string | null) {
+      if (!active) return
+      initialized = true
+      if (initial && initial !== pending[0]) receive(initial)
+      for (const url of pending) receive(url)
+      pending.length = 0
+    }
+    void links.initialURL().then(ready, () => ready(null))
+    return () => {
+      active = false
+      unsubscribe()
+    }
+  }
+}
+
+export const listenForDesktopLinks = createDesktopLinkListener()

@@ -18,7 +18,7 @@ import { transcriptFilePath, transcriptStandaloneFile, transcriptWorkspaceFile }
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
 import { composerDraftTarget } from './composer-drafts'
 import { useAppEvent } from 'one/desktop'
-import { appendDeepLinkPrompt, desktopDeepLink } from './desktop-deep-link'
+import { appendDeepLinkPrompt, desktopDeepLink, listenForDesktopLinks } from './desktop-deep-link'
 import type { ComposerDraft, CustomCommand } from '@waku/client'
 import { routeSaveShortcut } from './palette-save'
 import { paletteLineJump } from './palette-file'
@@ -3244,6 +3244,7 @@ function DesktopWorkspace() {
     if (link) setPendingDesktopLinks((pending) => [...pending, link])
   }, [])
   useAppEvent('openURL', handleDesktopURL)
+  useEffect(() => listenForDesktopLinks(One.Linking, handleDesktopURL), [handleDesktopURL])
   const pendingDesktopLink = pendingDesktopLinks[0]
   const processingDesktopLink = useRef<typeof pendingDesktopLink | null>(null)
   useEffect(() => {
