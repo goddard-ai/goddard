@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
 	"github.com/goddard-ai/goddard/daemon-go/internal/integrations"
@@ -153,12 +154,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("provider discovery: %w", err)
 	}
+	automations := &backend.AutomationReads{Path: filepath.Join(root, "automations.json"), Publish: hub.BroadcastAutomationsChanged, Fallback: settings}
 	probe := &backend.FixtureProviderProbeBackend{
 		Config: providers.FastProbeConfig{
 			Environment: providers.CurrentSearchEnvironment(),
 			CacheDir:    filepath.Join(root, "model-cache"), Translate: localization.Translate,
 		},
-		Shell: shell, Fallback: backend.AutomationReads{Path: filepath.Join(root, "automations.json"), Publish: hub.BroadcastAutomationsChanged, Fallback: settings},
+		Shell: shell, Fallback: automations,
 	}
 	runtimeCtx, stopRuntime := context.WithCancel(ctx)
 	defer stopRuntime()
@@ -166,6 +168,27 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Hub: hub, Sessions: state.Live, Projectless: projectless, RecoveryWindow: windows.ReadWindow, Fallback: probe,
 		Scratch: scratch, Plans: plans,
 	}
+	automations.Dispatch = runtime.DispatchExistingAutomation
+	automationDone := make(chan struct{})
+	go func() {
+		defer close(automationDone)
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-runtimeCtx.Done():
+				return
+			case <-ticker.C:
+				if err := automations.ReconcileRuns(runtimeCtx, state.DB); err != nil && runtimeCtx.Err() == nil {
+					fmt.Fprintf(stderr, "automation runs: %v\n", err)
+				}
+			}
+		}
+	}()
+	defer func() {
+		stopRuntime()
+		<-automationDone
+	}()
 	metadata.Retire = runtime.RetireRuntimeSet
 	metadata.SaveGate = runtime.WithTaskStateSave
 	metadata.SwitchGate = runtime.WithProviderSwitch

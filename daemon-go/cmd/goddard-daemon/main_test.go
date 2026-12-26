@@ -612,6 +612,42 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatalf("Assistant failure appeared as a reply: count=%d, err=%v", failedAnswers, err)
 		}
 
+		send("20000000-0000-4000-8000-000000000053", map[string]any{
+			"type": "upsertAutomation", "input": map[string]any{
+				"id": "20000000-0000-4000-8000-000000000099", "name": "Manual review", "prompt": "assistant-answer",
+				"provider": "codex", "model": "fixture", "projectPath": projectDir, "enabled": true, "workspace": "existing", "sessionId": task,
+				"schedule": map[string]any{"kind": "hourly", "minute": 15}, "timezone": "UTC",
+			},
+		})
+		manual := send("20000000-0000-4000-8000-000000000054", map[string]any{
+			"type": "runAutomationNow", "automationId": "20000000-0000-4000-8000-000000000099",
+		})
+		var accepted struct {
+			Run struct{ ID, Status, Error string }
+		}
+		if err := json.Unmarshal(manual, &accepted); err != nil || accepted.Run.Status != "running" {
+			t.Fatalf("manual automation did not dispatch: %+v, %v", accepted.Run, err)
+		}
+		waitOutput(task, "assistant done")
+		for {
+			raw, err := os.ReadFile(filepath.Join(root, "automations.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var document struct{ Runs []struct{ ID, Status string } }
+			if err := json.Unmarshal(raw, &document); err != nil {
+				t.Fatal(err)
+			}
+			if len(document.Runs) == 1 && document.Runs[0].ID == accepted.Run.ID && document.Runs[0].Status == "completed" {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("manual automation run was not settled")
+			case <-ticker.C:
+			}
+		}
+
 	}
 	shutdown()
 }
