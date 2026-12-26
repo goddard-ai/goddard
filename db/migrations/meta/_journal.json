@@ -302,6 +302,13 @@
       "when": 1796582420953,
       "tag": "0042_transcript_session_header",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "6",
+      "when": 1798247302391,
+      "tag": "0043_repair_indexed_checkpoints",
+      "breakpoints": true
     }
   ]
 }

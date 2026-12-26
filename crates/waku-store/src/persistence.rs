@@ -6142,6 +6142,58 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_backfill_restores_old_bounded_turns_and_advances_the_revision_once() {
+        let directory = temporary_directory();
+        fs::create_dir_all(&directory).unwrap();
+        let store = store_in(&directory);
+        let mut state = PersistedState::fresh(PathBuf::from("/tmp/project"));
+        let session = &mut state.sessions[0];
+        let session_id = session.id;
+        session.begin_turn("Ask");
+        session.push_message(MessageRole::Assistant, "Answer");
+        session.finish_active_turn(crate::model::TurnStatus::Completed);
+        let checkpoint = test_checkpoint(1, "refs/waku/checkpoint-from-an-older-build");
+        session.turns[0].checkpoint = Some(checkpoint.clone());
+        state.mark_session_dirty(session_id);
+        store.save(&mut state).unwrap();
+
+        let connection = store.open().unwrap();
+        connection
+            .execute(
+                "UPDATE transcript_turns SET data = json_remove(data, '$.checkpoint') WHERE session_id = ?1",
+                params![session_id.to_string()],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "DELETE FROM migrations WHERE tag = '0043_repair_indexed_checkpoints'",
+                [],
+            )
+            .unwrap();
+        let old = store
+            .read_transcript_window(session_id, &TranscriptWindowTarget::Latest, 8, 4096, None)
+            .unwrap()
+            .unwrap();
+        assert!(old.turns[0].checkpoint.is_none());
+
+        assert_eq!(apply_migrations(&connection).unwrap(), 1);
+        assert_eq!(apply_migrations(&connection).unwrap(), 0);
+        let repaired = store
+            .read_transcript_window(
+                session_id,
+                &TranscriptWindowTarget::Latest,
+                8,
+                4096,
+                Some(old.revision),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(repaired.revision, old.revision + 1);
+        assert_eq!(repaired.turns[0].checkpoint.as_ref(), Some(&checkpoint));
+        fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
     fn a_stale_full_save_preserves_a_checkpoint_written_to_the_detail_row() {
         let directory = temporary_directory();
         fs::create_dir_all(&directory).unwrap();
