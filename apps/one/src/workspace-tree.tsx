@@ -3,7 +3,7 @@ import type { WakuClient, WorkingTreeEntry } from '@waku/client'
 import { createButton } from 'onyxia/pandacss'
 import type { VirtualListHandle } from 'one'
 import { VirtualList } from 'one/ui'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { fileFinderTarget, isWindowsWorkspacePath } from './file-finder-search'
 import type { GitFileTarget } from './git-file-content'
 import { readWorkspaceTree } from './workspace-tree-data'
@@ -13,6 +13,7 @@ import { useWorkspaceMenu } from './workspace-menu'
 import { FileTypeIcon } from './file-type-icon-view'
 import styles from './workspace-tree.style'
 import { useWorkspaceTreePersistence } from './workspace-tree-persistence'
+import { reviewRowAlignment } from './review-tree'
 
 const TreeRow = createButton(() => styles.row)
 
@@ -51,6 +52,11 @@ export function WorkspaceTree({
     persistence?.privateTask ?? true,
   )
   const list = useRef<VirtualListHandle>(null)
+  const treeId = useId()
+  const treeElement = useRef<HTMLDivElement>(null)
+  const viewport = useRef({ y: 0, height: 0 })
+  const [cursorPath, setCursorPath] = useState<string | null>(null)
+  const [focused, setFocused] = useState(false)
   const revealed = useRef<string | null>(null)
   const { expanded, width } = useSyncExternalStore(
     tree.subscribe,
@@ -101,22 +107,51 @@ export function WorkspaceTree({
       .replace(/[\\/]+$/, '')
       .split(/[\\/]/)
       .pop() || root
-  function renderRow(entry: WorkingTreeEntry) {
+  function entryTarget(entry: WorkingTreeEntry) {
     const path = isWindowsWorkspacePath(root)
       ? entry.relativePath.replace(/\\/g, '/')
       : entry.relativePath
-    const file = fileFinderTarget(root, repository, path)
-    const selected = !entry.isDir && file.path === target.path && file.root === target.root
+    return fileFinderTarget(root, repository, path)
+  }
+  function isSelected(entry: WorkingTreeEntry) {
+    if (entry.isDir) return false
+    const file = entryTarget(entry)
+    return file.path === target.path && file.root === target.root
+  }
+  const cursor = entries.findIndex((entry) => entry.absolutePath === cursorPath)
+  const activeIndex = cursor >= 0 ? cursor : Math.max(0, entries.findIndex(isSelected))
+  const activeEntry = entries[activeIndex]
+  const rowId = (index: number) => `${treeId}-${index}`
+  function moveCursor(index: number) {
+    const entry = entries[index]
+    if (!entry) return
+    setCursorPath(entry.absolutePath)
+    const viewPosition = reviewRowAlignment(index, 30, viewport.current)
+    if (viewPosition !== null) list.current?.scrollToIndex({ index, animated: false, viewPosition })
+  }
+  function activate(entry: WorkingTreeEntry) {
+    if (entry.isDir) tree.toggle(entry.absolutePath)
+    else onOpen(entryTarget(entry))
+  }
+  function renderRow(entry: WorkingTreeEntry, index: number) {
+    const selected = isSelected(entry)
     const row = (
       <TreeRow
         type="button"
+        id={rowId(index)}
+        role="treeitem"
+        tabIndex={-1}
+        aria-level={entry.depth + 1}
+        aria-selected={entry.isDir ? undefined : selected}
+        data-cursor={focused && index === activeIndex ? 'true' : undefined}
         disabled={loading || Boolean(error)}
         aria-current={selected ? 'true' : undefined}
         aria-expanded={entry.isDir ? entry.expanded : undefined}
         style={{ paddingLeft: `${8 + entry.depth * 16}px` }}
         onClick={() => {
-          if (!entry.isDir) return onOpen(file)
-          tree.toggle(entry.absolutePath)
+          setCursorPath(entry.absolutePath)
+          treeElement.current?.focus()
+          activate(entry)
         }}
       >
         {entry.isDir ? (
@@ -194,14 +229,74 @@ export function WorkspaceTree({
           Loading files…
         </p>
       )}
-      <VirtualList
-        ref={list}
-        items={entries}
-        itemKey={(entry) => entry.absolutePath}
-        renderItem={renderRow}
-        estimatedRowHeight={30}
-        style={{ flex: 1, minHeight: 0 }}
-      />
+      <div
+        ref={treeElement}
+        className={styles.tree}
+        role="tree"
+        aria-label="Files"
+        tabIndex={0}
+        aria-activedescendant={activeEntry ? rowId(activeIndex) : undefined}
+        onFocus={(event) => {
+          if (event.target !== event.currentTarget) return
+          setFocused(true)
+        }}
+        onBlur={() => setFocused(false)}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget || event.defaultPrevented ||
+              event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.altKey ||
+              !activeEntry || loading || error) return
+          switch (event.key) {
+            case 'ArrowUp':
+              moveCursor(Math.max(0, activeIndex - 1))
+              break
+            case 'ArrowDown':
+              moveCursor(Math.min(entries.length - 1, activeIndex + 1))
+              break
+            case 'Home':
+              moveCursor(0)
+              break
+            case 'End':
+              moveCursor(entries.length - 1)
+              break
+            case 'ArrowRight':
+              if (activeEntry.isDir) {
+                if (!activeEntry.expanded) activate(activeEntry)
+                else if ((entries[activeIndex + 1]?.depth ?? 0) > activeEntry.depth)
+                  moveCursor(activeIndex + 1)
+              }
+              break
+            case 'ArrowLeft':
+              if (activeEntry.isDir && activeEntry.expanded) activate(activeEntry)
+              else {
+                for (let index = activeIndex - 1; index >= 0; index--) {
+                  if (entries[index]!.depth < activeEntry.depth) {
+                    moveCursor(index)
+                    break
+                  }
+                }
+              }
+              break
+            case 'Enter':
+            case ' ':
+              activate(activeEntry)
+              break
+            default: return
+          }
+          event.preventDefault()
+          event.stopPropagation()
+        }}
+      >
+        <VirtualList
+          ref={list}
+          items={entries}
+          itemKey={(entry) => entry.absolutePath}
+          renderItem={renderRow}
+          estimatedRowHeight={30}
+          onViewportLayout={(size) => { viewport.current.height = size.height }}
+          onScroll={(event) => { viewport.current.y = event.offset.y }}
+          style={{ flex: 1, minHeight: 0 }}
+        />
+      </div>
     </aside>
   )
 }

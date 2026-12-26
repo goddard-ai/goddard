@@ -26,6 +26,7 @@ export default {
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   }),
+  tree: css({ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }),
   row: css({
     height: '30px',
     width: '100%',
@@ -42,6 +43,7 @@ export default {
     fontSize: '12.5px',
     _hover: { background: 'var(--selected)' },
     _focusVisible: { outline: '2px solid var(--accent)' },
+    '&[data-cursor=true]': { outline: '2px solid var(--accent)', outlineOffset: '-2px' },
     '&[aria-current=true]': { background: 'var(--selected)' },
   }),
   name: css({
