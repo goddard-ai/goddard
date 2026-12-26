@@ -83,19 +83,30 @@ try {
     throw new Error('The preview must have a separate bundle identity from the Rust desktop.')
   await run('/usr/bin/codesign', '--verify', '--deep', '--strict', app)
   const architecture = process.arch === 'x64' ? 'x86_64' : process.arch
-  const signedExecutables = [
+  const executables = [
     'MacOS/One', 'MacOS/goddard-daemon', 'MacOS/waku-runtime-host', 'Resources/goddard-agent',
   ]
-  const executables = [...signedExecutables]
-  if (existsSync(join(app, 'Contents/Resources/shuru'))) executables.push('Resources/shuru')
+  const sandbox = join(app, 'Contents/Resources/shuru')
+  if (existsSync(sandbox)) executables.push('Resources/shuru')
   for (const executable of executables) {
     const path = join(app, 'Contents', executable)
     const result = Bun.spawnSync(['/usr/bin/lipo', '-verify_arch', architecture, path])
     if (result.exitCode !== 0)
       throw new Error(`The preview executable ${executable} is missing a ${architecture} slice.`)
+    await run('/usr/bin/codesign', '--verify', '--strict', path)
   }
-  for (const executable of signedExecutables)
-    await run('/usr/bin/codesign', '--verify', '--strict', join(app, 'Contents', executable))
+  if (existsSync(sandbox)) {
+    const signature = Bun.spawnSync([
+      '/usr/bin/codesign', '--display', '--entitlements', '-', '--xml', sandbox,
+    ])
+    const entitlements = Bun.spawnSync(
+      ['/usr/bin/plutil', '-convert', 'json', '-o', '-', '-'],
+      { stdin: signature.stdout },
+    )
+    if (signature.exitCode !== 0 || entitlements.exitCode !== 0 ||
+        JSON.parse(entitlements.stdout.toString())?.['com.apple.security.virtualization'] !== true)
+      throw new Error('The bundled sandbox runner is missing its virtualization entitlement.')
+  }
   const agent = Bun.spawnSync([join(app, 'Contents/Resources/goddard-agent'), '--help'], {
     env: { HOME: fixture, PATH: '/usr/bin:/bin' },
   })
