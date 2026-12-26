@@ -27,6 +27,7 @@ export function RemoteRewindTranscript({
   drafts,
   queue,
   observe,
+  onRewound,
   focusComposer,
   ...props
 }: TranscriptProps & {
@@ -37,6 +38,7 @@ export function RemoteRewindTranscript({
   drafts: ReturnType<typeof createComposerDraftStore>
   queue: RemoteQueue | null
   observe: (task: AgentSession) => Promise<void>
+  onRewound: (warning: string | null) => void
   focusComposer: () => void
 }) {
   const [coordinator, setCoordinator] = useState<ReturnType<typeof createRemoteRewind> | null>(null)
@@ -155,9 +157,7 @@ export function RemoteRewindTranscript({
           .then((result) => {
             if (result.kind === 'complete') {
               setEdit(undefined)
-              if (result.warning) setNotice(result.warning)
-              void workspace.catalogs.selection.transcript.retry(client)
-              void workspace.remotes.connect(hostId).catch(() => {})
+              onRewound(result.warning)
             } else {
               setPending(coordinator.flow.pending(task.id))
               setEdit({
@@ -203,7 +203,7 @@ export function RemoteRewindTranscript({
           setPending(null)
           setEdit(undefined)
           setRecorded(false)
-          void workspace.catalogs.selection.transcript.retry(client)
+          onRewound(null)
         } catch (error) {
           report(error)
         }

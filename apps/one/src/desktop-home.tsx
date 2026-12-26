@@ -557,6 +557,8 @@ function DesktopWorkspace() {
     taskId: string; messageId: string; key: string; viewOffset: number
   } | null>(null)
   const activeLanding = explicitLanding ?? (parkedLanding?.taskId === selectedTaskId ? parkedLanding : null)
+  const latestLanding = useRef(activeLanding)
+  latestLanding.current = activeLanding
   const [openingParked, setOpeningParked] = useState(false)
   const positionEpoch = useRef(0)
   const [reopenLatest, setReopenLatest] = useState(0)
@@ -1279,6 +1281,21 @@ function DesktopWorkspace() {
       transcript$.clear()
     }
   }, [connectedClient, selectedTaskId, phase, transcript$, draftTask?.id, explicitLanding?.key, selectionScope, reopenLatest])
+
+  function returnToLatest(taskId: string) {
+    positionEpoch.current++
+    saveDesktopTranscriptPosition(taskId, { kind: 'tail' })
+    setParkedLanding(null)
+    setSearchLanding(null)
+    setReopenLatest(positionEpoch.current)
+  }
+
+  function refreshAfterRewind(client: WakuClient, taskId: string) {
+    if (latestLanding.current !== activeLanding) return
+    setTranscriptFind((open) => open === transcriptFind ? null : open)
+    if (activeLanding) returnToLatest(taskId)
+    else void transcript$.retry(client)
+  }
 
   function saveDesktopTranscriptPosition(taskId: string, position: TranscriptPosition) {
     rememberTranscriptPosition(positions.current, taskId, position)
@@ -3977,8 +3994,8 @@ function DesktopWorkspace() {
         current,
       )
       refreshWorkspace.current?.()
-      if (selectedTaskRef.current?.id === taskId) void transcript$.retry(client)
       if (result.kind === 'complete') {
+        if (current()) refreshAfterRewind(client, taskId)
         setRewindEdits((current) => {
           const next = { ...current }
           delete next[taskId]
@@ -3990,6 +4007,7 @@ function DesktopWorkspace() {
             [taskId]: `Rewind completed with a checkpoint cleanup warning: ${result.warning}`,
           }))
       } else {
+        if (current() && !activeLanding && !latestLanding.current) void transcript$.retry(client)
         setRewindEdits((current) => ({
           ...current,
           [taskId]: {
@@ -5491,6 +5509,7 @@ function DesktopWorkspace() {
             findRequest={transcriptFindOpen ? transcriptFind : null}
             findInput={transcriptFindInput}
             closeFind={closeTranscriptFind}
+            resetFind={() => setTranscriptFind((open) => open === transcriptFind ? null : open)}
           />
         )}
         <header className={selectedTerminalId || remoteSelected ? styles.hiddenTerminalSurface : 'task-header'}>
@@ -5520,13 +5539,7 @@ function DesktopWorkspace() {
             <button
               type="button"
               className="retry-button"
-              onClick={() => {
-                positionEpoch.current++
-                saveDesktopTranscriptPosition(selectedTaskId!, { kind: 'tail' })
-                setParkedLanding(null)
-                setSearchLanding(null)
-                setReopenLatest(positionEpoch.current)
-              }}
+              onClick={() => returnToLatest(selectedTaskId!)}
             >
               Return to latest
             </button>
@@ -6002,7 +6015,7 @@ function DesktopWorkspace() {
                   return next
                 })
                 refreshWorkspace.current?.()
-                void transcript$.retry(connectedClient)
+                refreshAfterRewind(connectedClient, selectedTask.id)
               } catch (cause) {
                 setWorkspaceError(
                   cause instanceof Error ? cause.message : 'Could not clear rewind state.',

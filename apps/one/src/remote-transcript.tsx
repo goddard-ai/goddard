@@ -82,6 +82,7 @@ export function RemoteTranscript({
   findRequest,
   findInput,
   closeFind,
+  resetFind,
   onFinderDraft,
   onWorkspaceFileLink,
   onReviewTurn,
@@ -103,6 +104,7 @@ export function RemoteTranscript({
   findRequest: { initialQuery: string; revision: number } | null
   findInput: React.RefObject<HTMLInputElement | null>
   closeFind: () => void
+  resetFind: () => void
   positionNamespace: string | null
   onWorkspaceFileLink: (target: string, resolvedReference?: boolean) => boolean
   onReviewTurn: (request: TurnReviewRequest) => void
@@ -133,6 +135,10 @@ export function RemoteTranscript({
   useEffect(() => () => search.clear(), [search])
   const result = useSnapshot(search)
   const [visit, setVisit] = useState(0)
+  const latestVisit = useRef(visit)
+  latestVisit.current = visit
+  const [rewindWarning, setRewindWarning] = useState<string | null>(null)
+  useEffect(() => setRewindWarning(null), [search])
   const [outputFind, setOutputFind] = useState<OutputFind | null>(null)
   const [liveFindLanding, setLiveFindLanding] = useState<{
     taskId: string; key: string; rowKey: string; activityId?: string
@@ -393,6 +399,10 @@ export function RemoteTranscript({
   )
   const dock = git && !task.boss_managed ? remoteDock(identity, task.id, git.target.cwd) : null
   const title = task.title.trim()
+  const returnToLatest = () => {
+    saveRemotePosition(hostId, identity, sessionId, { kind: 'tail' })
+    search.clear()
+  }
   const rewindDisabled = {
     rewindReplacementRecorded: false,
     onBeginRewind() {},
@@ -412,10 +422,7 @@ export function RemoteTranscript({
           <button
             type="button"
             className="retry-button"
-            onClick={() => {
-              saveRemotePosition(hostId, identity, sessionId, { kind: 'tail' })
-              search.clear()
-            }}
+            onClick={returnToLatest}
           >
             Return to latest
           </button>
@@ -486,6 +493,16 @@ export function RemoteTranscript({
             observe={async (session) => {
               await selection.live.open(client, session)
             }}
+            onRewound={(warning) => {
+              if (!current()) return
+              setRewindWarning(warning)
+              if (latestVisit.current === visit && search.targetMessage === result.targetMessage) {
+                resetFind()
+                if (searching) returnToLatest()
+              }
+              void selection.transcript.retry(client)
+              void workspace.remotes.connect(hostId).catch(() => {})
+            }}
             focusComposer={() => focusComposer.current?.()}
             key={searching ? key + ':match:' + visit : key}
             revealActivityId={landingActivityId}
@@ -547,7 +564,8 @@ export function RemoteTranscript({
             outputFind={outputFind}
             liveFindLanding={liveFindLanding?.taskId === sessionId ? liveFindLanding : null}
             forking={!!forkState.pending[forkKey] || !forkRecovery.ready || !!forkRecovery.pending}
-            forkNotice={forkRecoveryMessage ?? forkState.notices[forkKey]}
+            forkNotice={[forkRecoveryMessage ?? forkState.notices[forkKey], rewindWarning]
+              .filter(Boolean).join(' ') || undefined}
             forkRecoveryPending={!!forkRecovery.pending}
             forkRecoveryError={forkRecovery.error}
             forkRecoveryBusy={!!forkState.pending[forkKey]}
