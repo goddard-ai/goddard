@@ -171,7 +171,8 @@ function CommitStack({
       if (current()) setError('Could not open ' + path + ' in the editor.')
     }
   }
-  const handled = useRef(0)
+  const [initialIndex] = useState(() => headers[selected])
+  const handled = useRef(jump)
   useEffect(() => {
     if (handled.current === jump) return
     handled.current = jump
@@ -186,6 +187,7 @@ function CommitStack({
         ref={list}
         style={diff.virtualList}
         items={items}
+        initialIndex={initialIndex}
         itemKey={(item) => item.key}
         estimatedRowHeight={18}
         renderItem={({ row, index, raw }) => {
