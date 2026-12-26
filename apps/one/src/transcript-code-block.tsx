@@ -5,7 +5,7 @@ import { Markdown } from 'one/markdown'
 import { useEffect, useMemo, useState } from 'react'
 import { isRunnableCodeLanguage, codeBlockCommand } from './code-block-command'
 import { transcriptCodeBlocks } from './transcript-code-blocks'
-import { transcriptCommitCandidates, transcriptCommitCheckout, transcriptCommitLinks, transcriptCommitScheme } from './transcript-commit-reference'
+import { readTranscriptCommit, transcriptCommitCandidates, transcriptCommitCheckout, transcriptCommitLinks, transcriptCommitScheme } from './transcript-commit-reference'
 import styles from './transcript-code-block.style'
 
 export function TranscriptMarkdown({ source, run, onLinkPress, commitClient, commitCwd, commitContext, onCommit }: {
@@ -41,12 +41,8 @@ export function TranscriptMarkdown({ source, run, onLinkPress, commitClient, com
       for (const sha of hashes) {
         if (!active) return
         try {
-          const result = await lookup.client.request({
-            type: 'workspace', operation: { type: 'commitEntry', cwd, sha },
-          })
-          if (result.type === 'workspace' && result.result.type === 'commitEntry' &&
-              result.result.entry.sha.toLowerCase().startsWith(sha))
-            entries.set(sha, result.result.entry)
+          const entry = await readTranscriptCommit(lookup.client, cwd, sha)
+          if (entry) entries.set(sha, entry)
         } catch {
           // Git may not know this hexadecimal token.
         }

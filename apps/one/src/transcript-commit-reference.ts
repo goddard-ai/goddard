@@ -64,3 +64,13 @@ export async function transcriptCommitCheckout(client: WakuClient, cwd: string, 
     throw new Error('Could not resolve the commit workspace.')
   return reply.result.path
 }
+
+export async function readTranscriptCommit(client: WakuClient, cwd: string, sha: string) {
+  if (!/^[a-f\d]{7,40}$/i.test(sha)) return null
+  const result = await client.request({
+    type: 'workspace', operation: { type: 'commitEntry', cwd, sha },
+  })
+  if (result.type !== 'workspace' || result.result.type !== 'commitEntry' ||
+      !result.result.entry.sha.toLowerCase().startsWith(sha.toLowerCase())) return null
+  return result.result.entry
+}

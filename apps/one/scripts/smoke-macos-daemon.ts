@@ -29,7 +29,8 @@ import { inspectMessageRewind } from '../src/rewind-preflight'
 import { checkSshRemote } from './smoke-macos-ssh'
 import { TerminalSession } from '../src/terminal-session'
 import { createTranscriptStore } from '../src/transcript-store'
-import { readSelectedFileReview, reviewTarget } from '../src/workspace-review-data'
+import { readCommitReview, readSelectedFileReview, reviewTarget } from '../src/workspace-review-data'
+import { readTranscriptCommit, transcriptCommitCheckout } from '../src/transcript-commit-reference'
 
 if (process.platform !== 'darwin') throw new Error('The bundle smoke test requires macOS.')
 const data = await mkdtemp(join(tmpdir(), 'goddard-one-smoke-'))
@@ -223,6 +224,16 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     !git(worktree, 'diff', '--name-only').includes('unstaged.txt') ||
     git(repository, 'rev-parse', 'HEAD') !== base
   ) throw new Error('One did not commit only the reviewed staged change on the intended worktree.')
+
+  const commitSha = git(worktree, 'rev-parse', 'HEAD').trim()
+  const referenceCwd = await transcriptCommitCheckout(client, repository, { projectRoot: repository, worktree })
+  const entry = await readTranscriptCommit(client, referenceCwd, commitSha.slice(0, 10))
+  if (referenceCwd !== worktree || entry?.sha !== commitSha || entry.subject !== 'Review fixture change')
+    throw new Error('Transcript commit lookup did not resolve the abbreviated SHA in its turn workspace.')
+  const commitDiff = await readCommitReview(client, referenceCwd, entry.sha)
+  if (!commitDiff.patch.includes('-original\n+reviewed change\n') ||
+      commitDiff.patch.includes('working copy change'))
+    throw new Error('Transcript commit review did not show the confirmed commit patch.')
 
   const beforeDiscard = await loadCommitReview(context)
   const originalDiscard = await prepareDiscard(client, worktree, beforeDiscard.reviewed, 'staged.txt')
@@ -1120,7 +1131,7 @@ try {
   ) throw new Error('The rewind did not survive daemon restart.')
   third.disconnect()
   await afterRewind.stop()
-  console.log('Bundled daemon passed restart, parked transcript restoration, follow-up queue, direct remote, remote attachments and code-block reattachment, local and remote worktree Git, rewind, and terminal checks.')
+  console.log('Bundled daemon passed restart, parked transcript restoration, follow-up queue, direct remote, remote attachments and code-block reattachment, local and remote worktree Git and transcript commit review, rewind, and terminal checks.')
 } finally {
   for (const client of clients) client.disconnect()
   await Promise.all([...children].map(async (child) => {
