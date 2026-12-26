@@ -28,6 +28,7 @@ type WorkspaceFileBackend struct {
 	Sessions           *storage.LiveSessions
 	checkpointCaptures workspaceCheckpointAdmission
 	integrations       repositoryIntegrationGate
+	OnLandingActivity  func(error)
 }
 
 func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
@@ -60,7 +61,7 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 			return nil, errors.New("an agent credential may only run agent commands")
 		}
 		if action == "land" {
-			return b.workspaceLandOperation(ctx, fields["operation"])
+			return b.workspaceLandOperation(ctx, request.SessionID, fields["operation"])
 		}
 		return b.workspaceIntegrationOperation(ctx, action, fields["operation"])
 	case "captureRef", "captureCommittedRef", "restoreRef", "deleteRef":

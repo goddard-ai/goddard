@@ -51,7 +51,7 @@ func (g *repositoryIntegrationGate) acquire(ctx context.Context, repository stri
 	}
 }
 
-func (b *WorkspaceFileBackend) workspaceLandOperation(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (b *WorkspaceFileBackend) workspaceLandOperation(ctx context.Context, task string, raw json.RawMessage) (json.RawMessage, error) {
 	fields, err := exactObject(raw, "type", "cwd", "base", "strategy")
 	if err != nil {
 		return nil, err
@@ -90,7 +90,7 @@ func (b *WorkspaceFileBackend) workspaceLandOperation(ctx context.Context, raw j
 		return nil, err
 	}
 	if progress != "" {
-		return workspaceIntegrationConflict(ctx, cwd, "land", base, progress)
+		return b.workspaceLandConflict(ctx, task, cwd, base, progress)
 	}
 	ref := "refs/heads/" + base
 	baseCommit, err := branchRequired(ctx, cwd, "rev-parse", "--verify", ref)
@@ -102,6 +102,7 @@ func (b *WorkspaceFileBackend) workspaceLandOperation(ctx context.Context, raw j
 		return nil, err
 	}
 	if already {
+		b.recordWorkspaceLand(ctx, task, cwd, "alreadyLanded")
 		return workspaceResult(map[string]any{"type": "land", "outcome": map[string]any{
 			"alreadyLanded": map[string]string{"base": base},
 		}})
@@ -116,7 +117,7 @@ func (b *WorkspaceFileBackend) workspaceLandOperation(ctx context.Context, raw j
 			return nil, err
 		}
 		if progress != "" {
-			return workspaceIntegrationConflict(ctx, cwd, "land", base, progress)
+			return b.workspaceLandConflict(ctx, task, cwd, base, progress)
 		}
 	}
 	head, err := branchRequired(ctx, cwd, "rev-parse", "HEAD")
@@ -142,9 +143,30 @@ func (b *WorkspaceFileBackend) workspaceLandOperation(ctx context.Context, raw j
 	if err := fastForwardWorkspaceBase(ctx, cwd, base, ref, baseCommit, head); err != nil {
 		return nil, err
 	}
+	b.recordWorkspaceLand(ctx, task, cwd, "landed")
 	return workspaceResult(map[string]any{"type": "land", "outcome": map[string]any{
 		"landed": map[string]any{"base": base, "commits": commits, "ahead": total},
 	}})
+}
+
+func (b *WorkspaceFileBackend) workspaceLandConflict(ctx context.Context, task, cwd, base, progress string) (json.RawMessage, error) {
+	payload, err := workspaceIntegrationConflict(ctx, cwd, "land", base, progress)
+	if err == nil && progress == "rebase" {
+		b.recordWorkspaceLand(ctx, task, cwd, "rebaseConflict")
+	}
+	return payload, err
+}
+
+func (b *WorkspaceFileBackend) recordWorkspaceLand(ctx context.Context, task, cwd, outcome string) {
+	if b.Sessions == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	changed, err := b.Sessions.RecordWorkspaceLanding(ctx, task, cwd, outcome, time.Now())
+	if b.OnLandingActivity != nil && (changed || err != nil) {
+		b.OnLandingActivity(err)
+	}
 }
 
 func (b *WorkspaceFileBackend) lockWorkspaceIntegration(ctx context.Context, cwd string) (func(), error) {

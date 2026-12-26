@@ -136,6 +136,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	workspaceFiles := &backend.WorkspaceFileBackend{}
 	assets := backend.TaskAssets(state.DB, state.Live, root, scratch, metadata.Blobs, catalog, workspaceFiles)
+	workspaceFiles.OnLandingActivity = func(err error) {
+		if err != nil {
+			fmt.Fprintf(stderr, "could not save task landing status: %v\n", err)
+			return
+		}
+		hub.BroadcastTaskStateChanged(nil)
+	}
+
 	readSettings := func() ([]byte, error) { return readDaemonSettings(home, root) }
 	drafts := &backend.ComposerDraftBackend{
 		Store: storage.NewComposerDraftStore(root), Fallback: assets,
