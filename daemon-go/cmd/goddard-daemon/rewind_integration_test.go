@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,8 +82,8 @@ for line in sys.stdin:
         token = os.environ["GODDARD_MCP_PROXY_TOKEN"]
         assert token not in setting and "fixture-upstream" not in setting
         request = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
-        with urllib.request.urlopen(request, timeout=5) as response:
-            assert response.read() == b"fixture HTTP integration"
+        with (directory / "attached-starts").open("a") as file:
+            file.write(str(os.getpid()) + "\n")
     if method == "thread/start":
         assert params["ephemeral"] is False
     if method == "thread/resume":
@@ -97,6 +98,10 @@ for line in sys.stdin:
         assert params["threadId"] == "source-thread" and params["lastTurnId"] == "turn-1"
         result = {"thread":{"id":"rewound-thread"}}
     elif method == "turn/start":
+        with urllib.request.urlopen(request, timeout=5) as response:
+            assert response.read() == b"fixture HTTP integration"
+        with (directory / "http-request-processes").open("a") as file:
+            file.write(str(os.getpid()) + "\n")
         assert params["threadId"] == thread
         turns += 1
         turn = "turn-" + str(turns)
@@ -130,36 +135,42 @@ for line in sys.stdin:
 	defer cancel()
 	startOwnedRuntimeHost(t, ctx, host, runtimeRoot)
 
-	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCandidateChild$")
-	child.Env = append(os.Environ(), "GODDARD_CANDIDATE_TEST_CHILD=1")
-	child.Stderr = os.Stderr
-	stdout, err := child.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
+	connect := func() (*websocket.Conn, func()) {
+		t.Helper()
+		child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCandidateChild$")
+		child.Env = append(os.Environ(), "GODDARD_CANDIDATE_TEST_CHILD=1")
+		child.Stderr = os.Stderr
+		stdout, err := child.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		stop := sync.OnceFunc(func() { _ = child.Process.Kill(); _ = child.Wait() })
+		t.Cleanup(stop)
+		var ready transport.DaemonReady
+		if err := json.NewDecoder(stdout).Decode(&ready); err != nil {
+			t.Fatal(err)
+		}
+		ws, _, err := websocket.DefaultDialer.DialContext(ctx, "ws://"+ready.Address+"/v1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ws.Close() })
+		deadline, _ := ctx.Deadline()
+		_ = ws.SetReadDeadline(deadline)
+		if err := ws.WriteJSON(map[string]any{"type": "hello", "protocolVersion": ready.ProtocolVersion,
+			"token": "isolated-rewind", "clientId": "30000000-0000-4000-8000-000000000001"}); err != nil {
+			t.Fatal(err)
+		}
+		var hello struct{ Type string }
+		if err := ws.ReadJSON(&hello); err != nil || hello.Type != "hello" {
+			t.Fatalf("hello response = %q, error = %v", hello.Type, err)
+		}
+		return ws, stop
 	}
-	if err := child.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
-	var ready transport.DaemonReady
-	if err := json.NewDecoder(stdout).Decode(&ready); err != nil {
-		t.Fatal(err)
-	}
-	ws, _, err := websocket.DefaultDialer.DialContext(ctx, "ws://"+ready.Address+"/v1", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ws.Close()
-	deadline, _ := ctx.Deadline()
-	_ = ws.SetReadDeadline(deadline)
-	if err := ws.WriteJSON(map[string]any{"type": "hello", "protocolVersion": ready.ProtocolVersion,
-		"token": "isolated-rewind", "clientId": "30000000-0000-4000-8000-000000000001"}); err != nil {
-		t.Fatal(err)
-	}
-	var hello struct{ Type string }
-	if err := ws.ReadJSON(&hello); err != nil || hello.Type != "hello" {
-		t.Fatalf("hello response = %q, error = %v", hello.Type, err)
-	}
+	ws, stop := connect()
 
 	const project = "30000000-0000-4000-8000-000000000002"
 	const task = "30000000-0000-4000-8000-000000000003"
@@ -268,6 +279,25 @@ for line in sys.stdin:
 	prompt("30000000-0000-4000-8000-000000000011", "30000000-0000-4000-8000-000000000012", "replacement turn")
 	if data, err := os.ReadFile(filepath.Join(root, "resumed-thread")); err != nil || string(data) != "rewound-thread" {
 		t.Fatalf("provider resumed %q, err = %v", data, err)
+	}
+	if err := ws.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	ws, _ = connect()
+	runtime = "30000000-0000-4000-8000-000000000013"
+	send(start)
+	prompt("30000000-0000-4000-8000-000000000014", "30000000-0000-4000-8000-000000000015", "use HTTP integration after crash")
+	startLog, err := os.ReadFile(filepath.Join(root, "attached-starts"))
+	starts := strings.Fields(string(startLog))
+	if err != nil || len(starts) != 2 || starts[0] == starts[1] {
+		t.Fatal("the replacement Codex process did not survive the daemon crash")
+	}
+	requestLog, err := os.ReadFile(filepath.Join(root, "http-request-processes"))
+	requests := strings.Fields(string(requestLog))
+	if err != nil || len(requests) != 4 || requests[0] != starts[0] || requests[1] != starts[0] ||
+		requests[2] != starts[1] || requests[3] != starts[1] {
+		t.Fatal("the original replacement process did not reach the HTTP integration after restart")
 	}
 }
 
