@@ -86,6 +86,9 @@ export function GitHistory({
   const searchKey = JSON.stringify([historyKey, query.trim(), allRefs])
   const activeSearch = query.trim().length > 0
   const currentSearch = search?.key === searchKey ? search : null
+  const selectedResult = currentSearch?.entries[
+    Math.min(selectedIndex, currentSearch.entries.length - 1)
+  ]
   const searchRequest = page.key === searchKey ? page : { key: searchKey, offset: 0, retry: 0 }
 
   useEffect(() => {
@@ -337,8 +340,7 @@ export function GitHistory({
                 setQuery('')
               } else if (action === 'retry') requestSearchPage()
               else if (action === 'open') {
-                const entry = entries[Math.min(selectedIndex, entries.length - 1)]
-                if (entry) toggleCommit(entry)
+                if (selectedResult) toggleCommit(selectedResult)
               } else setSelectedIndex((index) => historySelection(index, entries.length, action))
             }}
           />
@@ -483,8 +485,8 @@ export function GitHistory({
             key={commit.sha}
             commit={commit}
             lane={activeSearch ? undefined : laneFor(index)}
-            highlighted={activeSearch && selectedIndex === index}
-            selected={activeSearch ? selectedIndex === index : selectedCommit?.sha === commit.sha}
+            highlighted={activeSearch && selectedResult === commit}
+            selected={activeSearch ? selectedResult === commit : selectedCommit?.sha === commit.sha}
             unpushed={!activeSearch && !searchBase && index < (upstream?.ahead ?? 0)}
             onOpen={(row) => toggleCommit(commit, row)}
           />

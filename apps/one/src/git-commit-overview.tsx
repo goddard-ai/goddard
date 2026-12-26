@@ -104,8 +104,8 @@ export function TaskOrCommit({ children, hidden = false }: { children: ReactNode
   const { view, dispatch } = useCommitOverview()
   const pane = useRef<HTMLElement>(null)
   useEffect(() => {
-    if (view) pane.current?.focus()
-  }, [view?.request])
+    if (view && !hidden) pane.current?.focus()
+  }, [view?.request, hidden])
   const base = view?.request.githubBase ?? null
   const commit = view?.request.commit
   function close() {
