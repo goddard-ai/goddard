@@ -27,10 +27,17 @@ func workspaceCheckoutOperation(ctx context.Context, action string, raw json.Raw
 	ctx, cancel := branchContext(ctx)
 	defer cancel()
 
-	if action == "inspectCheckoutStatus" {
+	if action == "inspectCheckoutStatus" || action == "inspectGitPanel" {
 		var base *string
 		if value := fields["base"]; value != nil && json.Unmarshal(value, &base) != nil {
 			return nil, errors.New("invalid workspace base branch")
+		}
+		if action == "inspectGitPanel" {
+			snapshot, err := inspectWorkspaceGitPanel(ctx, cwd, base)
+			if err != nil {
+				return nil, err
+			}
+			return workspaceResult(map[string]any{"type": "gitPanel", "snapshot": snapshot})
 		}
 		status, err := readCheckoutStatus(ctx, cwd, base)
 		if err != nil {
@@ -184,7 +191,7 @@ func checkoutOnlyCount(ctx context.Context, cwd string, base *string) (uint64, e
 		return 0, err
 	}
 	if land != "" {
-		log, err := branchRequired(ctx, cwd, "cherry", land, *head)
+		log, err := branchRequired(ctx, cwd, "cherry", "refs/heads/"+land, *head)
 		if err != nil {
 			return 0, err
 		}
@@ -210,7 +217,7 @@ func checkoutLandBase(ctx context.Context, cwd string, current, recorded *string
 		if err != nil || found == nil {
 			return "", err
 		}
-		return branchRequired(ctx, cwd, "rev-parse", "--verify", ref)
+		return name, nil
 	}
 	if recorded != nil {
 		if value, err := usable(*recorded); value != "" || err != nil {
