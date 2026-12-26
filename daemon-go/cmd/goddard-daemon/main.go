@@ -257,6 +257,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		defer stop()
 	}
+	exposure := &exposureService{ctx: ctx}
+	defer exposure.set(nil)
+	runtime.Fallback = backend.ExposureBackend{Set: exposure.set, Fallback: runtime.Fallback}
 	if err := automations.RecoverRuns(runtimeCtx, state.DB); err != nil {
 		automations.Dispatch = nil
 		fmt.Fprintf(stderr, "automation dispatch disabled after recovery error: %v\n", err)
@@ -293,6 +296,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		ProtocolVersion: transport.CurrentProtocolVersion, PrimaryToken: token,
 		AllowedOrigins: origins, Handle: connection.Handle,
 		Pair: pairing.Pair, Credentials: pairing,
+	}
+	exposure.handler = func(config *backend.ExposureConfig) http.Handler {
+		copy := *handler
+		copy.PrimaryToken = config.Token
+		copy.AllowedOrigins = make(map[string]struct{}, len(config.AllowedOrigins))
+		for _, origin := range config.AllowedOrigins {
+			copy.AllowedOrigins[origin] = struct{}{}
+		}
+		return automations.WithWebhookRoute(&copy)
+	}
+	exposure.advert = func(addr *net.TCPAddr) func() {
+		stop, err := startup.StartLANAdvert(ctx, root, daemonName, addr, transport.CurrentProtocolVersion, stderr)
+		if err != nil {
+			fmt.Fprintf(stderr, "could not advertise the daemon on the LAN: %v\n", err)
+		}
+		return stop
 	}
 	server := &http.Server{Handler: automations.WithWebhookRoute(handler), BaseContext: func(net.Listener) context.Context { return ctx }}
 	stopAdvert, advertErr := startup.StartLANAdvert(ctx, root, daemonName, listener.Addr().(*net.TCPAddr), transport.CurrentProtocolVersion, stderr)
