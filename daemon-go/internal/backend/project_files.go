@@ -99,10 +99,15 @@ func runWorkspaceGit(ctx context.Context, root string, records, outputLimit int,
 var errWorkspaceGitOutputLimit = errors.New("Git output exceeds the response size limit")
 
 func captureWorkspaceGit(ctx context.Context, root string, records, outputLimit int, args ...string) (workspaceGitResult, error) {
-	return captureWorkspaceGitWithIndex(ctx, root, "", records, outputLimit, args...)
+	return captureWorkspaceGitWithOptions(ctx, root, workspaceGitOptions{}, records, outputLimit, args...)
 }
 
-func captureWorkspaceGitWithIndex(ctx context.Context, root, index string, records, outputLimit int, args ...string) (workspaceGitResult, error) {
+type workspaceGitOptions struct {
+	env   []string
+	stdin io.Reader
+}
+
+func captureWorkspaceGitWithOptions(ctx context.Context, root string, options workspaceGitOptions, records, outputLimit int, args ...string) (workspaceGitResult, error) {
 	var result workspaceGitResult
 	if records == 0 {
 		result.stdout = []byte{}
@@ -117,9 +122,8 @@ func captureWorkspaceGitWithIndex(ctx context.Context, root, index string, recor
 	args = append([]string{"-C", root}, args...)
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
-	if index != "" {
-		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
-	}
+	cmd.Env = append(cmd.Env, options.env...)
+	cmd.Stdin = options.stdin
 	diagnostic := &gitDiagnostic{}
 	cmd.Stderr = diagnostic
 	cmd.WaitDelay = time.Second

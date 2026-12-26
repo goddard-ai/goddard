@@ -87,7 +87,7 @@ func workspaceReviewTurnRange(ctx context.Context, cwd string, raw json.RawMessa
 	if count == 0 {
 		return nil, "", "", errors.New("the first checkpoint is a baseline, not a completed turn")
 	}
-	prefix := "refs/waku/session-" + turn.SessionID + "-turn-"
+	prefix := workspaceTurnRefPrefix(turn.SessionID)
 	var from *string
 	for _, ref := range []string{fmt.Sprintf("%sdiff-%d", prefix, count), fmt.Sprintf("%sstart-%d", prefix, count), fmt.Sprintf("%s%d", prefix, count-1)} {
 		from, err = resolveHistoryCommit(ctx, cwd, ref)
@@ -139,7 +139,7 @@ func workspaceWorkingTree(ctx context.Context, cwd string, head *string) (string
 	defer os.RemoveAll(dir)
 	index := filepath.Join(dir, "index")
 	git := func(args ...string) (string, error) {
-		result, err := captureWorkspaceGitWithIndex(ctx, cwd, index, -1, branchMetadataLimit, args...)
+		result, err := captureWorkspaceGitWithOptions(ctx, cwd, workspaceGitOptions{env: []string{"GIT_INDEX_FILE=" + index}}, -1, branchMetadataLimit, args...)
 		if err != nil {
 			return "", err
 		}

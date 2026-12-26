@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,7 +21,10 @@ const maxWorkspaceBinaryBytes int64 = 32 * 1024 * 1024
 // WorkspaceFileBackend implements workspace file and directory RPCs.
 // Like the Rust daemon, the root is client-selected and symlinks are followed;
 // these operations are not a sandbox and must remain unavailable to agents.
-type WorkspaceFileBackend struct{ Fallback transport.RequestBackend }
+type WorkspaceFileBackend struct {
+	Fallback transport.RequestBackend
+	DB       *sql.DB
+}
 
 func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
 	fields, err := commandFields(request.Command, false)
@@ -47,6 +51,11 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 		return nil, errors.New("invalid workspace operation")
 	}
 	switch action {
+	case "captureTurnStart", "hasRef", "sessionTurnRefs":
+		if agent != "" {
+			return nil, errors.New("an agent credential may only run agent commands")
+		}
+		return b.workspaceCheckpointOperation(ctx, action, fields["operation"])
 	case "fileDiff", "commitDiff", "collectReviewDiff":
 		if agent != "" {
 			return nil, errors.New("an agent credential may only run agent commands")

@@ -12,7 +12,7 @@ import (
 // TaskAssets serves workspace files, scratch files, attachments, and blobs
 // using the stores owned by this daemon's data directory.
 func TaskAssets(db *sql.DB, root string, scratch *storage.ScratchStore, blobs *storage.BlobStore, fallback transport.RequestBackend) transport.RequestBackend {
-	workspaceFiles := &WorkspaceFileBackend{Fallback: fallback}
+	workspaceFiles := &WorkspaceFileBackend{DB: db, Fallback: fallback}
 	scratchFiles := &ScratchBackend{Store: scratch, Fallback: workspaceFiles}
 	attachments := &AttachmentBackend{Store: storage.NewAttachmentStore(root), Fallback: scratchFiles}
 	return &BlobBackend{Store: blobs, Sweep: func(ctx context.Context) {
