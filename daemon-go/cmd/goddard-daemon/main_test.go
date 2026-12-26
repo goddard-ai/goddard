@@ -212,6 +212,7 @@ func testCandidate(t *testing.T, host string) {
 
 	if host != "" {
 		runtime := "20000000-0000-4000-8000-000000000017"
+		var automationEvent json.RawMessage
 		send := func(id string, command map[string]any, target ...string) json.RawMessage {
 			t.Helper()
 			session := task
@@ -226,6 +227,7 @@ func testCandidate(t *testing.T, host string) {
 			for {
 				var reply struct {
 					Type, RequestID string
+					State           json.RawMessage
 					Outcome         struct {
 						Status  string
 						Error   struct{ Message string }
@@ -234,6 +236,9 @@ func testCandidate(t *testing.T, host string) {
 				}
 				if err := ws.ReadJSON(&reply); err != nil {
 					t.Fatal(err)
+				}
+				if reply.Type == "automationsChanged" {
+					automationEvent = reply.State
 				}
 				if reply.Type == "response" && reply.RequestID == id {
 					if reply.Outcome.Status != "ok" {
@@ -588,6 +593,18 @@ func testCandidate(t *testing.T, host string) {
 		if err := json.Unmarshal(edited, &edit); err != nil || edit.Automation.Name != "Edited review" ||
 			edit.Automation.CreatedAt != 1 || time.Unix(edit.Automation.NextRunAt, 0).UTC().Minute() != 30 {
 			t.Fatalf("desktop automation edit did not preserve identity and calculate the next cron run: %v", err)
+		}
+		for !strings.Contains(string(automationEvent), "Edited review") {
+			var event struct {
+				Type  string
+				State json.RawMessage
+			}
+			if err := ws.ReadJSON(&event); err != nil {
+				t.Fatalf("automation edit did not reach the desktop event stream: %v", err)
+			}
+			if event.Type == "automationsChanged" {
+				automationEvent = event.State
+			}
 		}
 
 		var failedAnswers int

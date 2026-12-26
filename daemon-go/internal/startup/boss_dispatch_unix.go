@@ -351,7 +351,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			if err := ctx.Err(); err != nil {
 				return backend.AutomationDocument{}, err
 			}
-			if err := storage.SetStoredAutomationEnabled(automations.Path, id, enabled, time.Now()); err != nil {
+			if err := storage.SetStoredAutomationEnabled(automations.Path, id, enabled, time.Now(), runtime.Hub.BroadcastAutomationsChanged); err != nil {
 				return backend.AutomationDocument{}, err
 			}
 			return automations.Read()

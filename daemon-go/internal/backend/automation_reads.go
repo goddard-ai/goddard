@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
-
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
 
@@ -16,6 +15,7 @@ import (
 // to the existing automation document.
 type AutomationReads struct {
 	Path     string
+	Publish  func(json.RawMessage)
 	Fallback transport.RequestBackend
 }
 
@@ -52,7 +52,7 @@ func (b AutomationReads) Handle(ctx context.Context, request transport.Request, 
 		if err != nil {
 			return nil, err
 		}
-		definition, err := storage.UpsertStoredAutomation(b.Path, fields["input"], time.Now(), runtimeUUID)
+		definition, err := storage.UpsertStoredAutomation(b.Path, fields["input"], time.Now(), runtimeUUID, b.Publish)
 		if err != nil {
 			return nil, err
 		}

@@ -15,7 +15,7 @@ var automationDocumentWrite sync.Mutex
 // SetStoredAutomationEnabled persists pause or resume while preserving the
 // schedule, webhook configuration, and run history. The daemon must own
 // the data directory when applying the change.
-func SetStoredAutomationEnabled(path, id string, enabled bool, now time.Time) error {
+func SetStoredAutomationEnabled(path, id string, enabled bool, now time.Time, publish func(json.RawMessage)) error {
 	automationDocumentWrite.Lock()
 	defer automationDocumentWrite.Unlock()
 	id, err := wireuuid.Normalize(id)
@@ -71,5 +71,11 @@ func SetStoredAutomationEnabled(path, id string, enabled bool, now time.Time) er
 	if err != nil {
 		return err
 	}
-	return writeSettingsAtomic(path, updated)
+	if err := writeSettingsAtomic(path, updated); err != nil {
+		return err
+	}
+	if publish != nil {
+		publish(updated)
+	}
+	return nil
 }

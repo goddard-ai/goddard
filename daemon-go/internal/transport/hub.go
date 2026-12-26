@@ -36,9 +36,10 @@ type SequencedEvent struct {
 type HubMessage struct {
 	Type string
 	SequencedEvent
-	Revoked  bool
-	Settings json.RawMessage
-	Revision uint64
+	Revoked     bool
+	Settings    json.RawMessage
+	Automations json.RawMessage
+	Revision    uint64
 }
 
 func (m HubMessage) MarshalJSON() ([]byte, error) {
@@ -62,6 +63,11 @@ func (m HubMessage) MarshalJSON() ([]byte, error) {
 			Type     string          `json:"type"`
 			Settings json.RawMessage `json:"settings"`
 		}{m.Type, m.Settings})
+	case "automationsChanged":
+		return json.Marshal(struct {
+			Type  string          `json:"type"`
+			State json.RawMessage `json:"state"`
+		}{m.Type, m.Automations})
 	case "friendSessionClosed":
 		return json.Marshal(struct {
 			Type      string `json:"type"`
@@ -204,6 +210,24 @@ func (h *Hub) BroadcastSettingsChanged(settings json.RawMessage, source *Subscri
 		}
 	}
 	return nil
+}
+
+// BroadcastAutomationsChanged sends a committed document to desktop feeds.
+func (h *Hub) BroadcastAutomationsChanged(state json.RawMessage) {
+	payload := append(json.RawMessage(nil), state...)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, sub := range h.subscribers {
+		if sub.filter != "" {
+			continue
+		}
+		select {
+		case sub.messages <- HubMessage{Type: "automationsChanged", Automations: payload}:
+		default:
+			h.removeSubscriber(id)
+			close(sub.kicked)
+		}
+	}
 }
 
 // FriendSessionClosed retires the borrowed runtime and broadcasts its reason

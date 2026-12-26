@@ -14,7 +14,7 @@ import (
 
 // UpsertStoredAutomation replaces editable fields in the Rust document,
 // preserving the existing run history and unknown persisted fields.
-func UpsertStoredAutomation(path string, raw json.RawMessage, now time.Time, newID func() (string, error)) (json.RawMessage, error) {
+func UpsertStoredAutomation(path string, raw json.RawMessage, now time.Time, newID func() (string, error), publish func(json.RawMessage)) (json.RawMessage, error) {
 	var input map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &input); err != nil || input == nil {
 		return nil, errors.New("invalid automation definition")
@@ -151,6 +151,9 @@ func UpsertStoredAutomation(path string, raw json.RawMessage, now time.Time, new
 	}
 	if err := writeSettingsAtomic(path, encoded); err != nil {
 		return nil, err
+	}
+	if publish != nil {
+		publish(encoded)
 	}
 	return json.Marshal(target)
 }
