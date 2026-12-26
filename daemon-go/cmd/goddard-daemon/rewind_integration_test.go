@@ -164,8 +164,11 @@ for line in sys.stdin:
 			"token": "isolated-rewind", "clientId": "30000000-0000-4000-8000-000000000001"}); err != nil {
 			t.Fatal(err)
 		}
-		var hello struct{ Type string }
-		if err := ws.ReadJSON(&hello); err != nil || hello.Type != "hello" {
+		var hello struct {
+			Type                     string
+			LandingReceiptsAvailable bool
+		}
+		if err := ws.ReadJSON(&hello); err != nil || hello.Type != "hello" || !hello.LandingReceiptsAvailable {
 			t.Fatalf("hello response = %q, error = %v", hello.Type, err)
 		}
 		return ws, stop
@@ -318,6 +321,21 @@ for line in sys.stdin:
 		requests[2] != starts[1] || requests[3] != starts[1] {
 		t.Fatal("the original replacement process did not reach the HTTP integration after restart")
 	}
+	receipt := map[string]any{
+		"id": "30000000-0000-4000-8000-000000000017", "role": "system",
+		"content": "Requesting landing", "created_at": 7, "streaming": false,
+	}
+	command := map[string]any{"type": "saveLandingReceipt", "historyGeneration": 1, "receipt": receipt, "settled": false}
+	send(command)
+	receipt["content"] = "Landed on dev"
+	receipt["notice"] = map[string]any{"type": "landed", "base": "dev", "ahead": 1, "commits": []any{}}
+	command["settled"] = true
+	send(command)
+	detail := send(map[string]any{"type": "hydrateSession", "sessionId": task})
+	if !strings.Contains(string(detail), "Landed on dev") || strings.Contains(string(detail), "Requesting landing") {
+		t.Fatal("attached task did not retain its settled landing receipt")
+	}
+
 }
 
 func startOwnedRuntimeHost(t *testing.T, ctx context.Context, binary, root string) {

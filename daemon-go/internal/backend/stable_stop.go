@@ -164,6 +164,28 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 	if json.Unmarshal(fields["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
 	}
+	if kind == "saveLandingReceipt" {
+		if agent != "" {
+			return nil, errors.New("landing receipts require user authority")
+		}
+		fields, err := exactObject(request.Command, "type", "historyGeneration", "receipt", "settled")
+		if err != nil {
+			return nil, err
+		}
+		var generation *uint64
+		var settled *bool
+		if json.Unmarshal(fields["historyGeneration"], &generation) != nil || generation == nil ||
+			json.Unmarshal(fields["settled"], &settled) != nil || settled == nil {
+			return nil, errors.New("invalid landing receipt request")
+		}
+		if b.Sessions == nil {
+			return nil, errors.New("landing receipt store is unavailable")
+		}
+		if err := b.Sessions.SaveLandingReceipt(ctx, request.SessionID, *generation, fields["receipt"], *settled); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+	}
 	if kind == "rewindSessionToMessage" {
 		if agent != "" {
 			return nil, errors.New("an agent credential may only run agent commands")

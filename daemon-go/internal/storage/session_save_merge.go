@@ -204,6 +204,9 @@ func mergeExistingSessionSaveWithHydration(existing, incoming sessionFields, con
 	if err != nil {
 		return nil, false, err
 	}
+	if err := preserveSettledLandingReceipts(existing, candidate); err != nil {
+		return nil, false, err
+	}
 	candidate, err = honorSavedPruning(existing, candidate)
 	if err != nil {
 		return nil, false, err

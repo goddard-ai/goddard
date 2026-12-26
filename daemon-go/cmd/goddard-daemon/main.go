@@ -397,6 +397,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		ProtocolVersion: transport.CurrentProtocolVersion, PrimaryToken: token,
 		AllowedOrigins: origins, Handle: connection.Handle,
 		Pair: pairing.Pair, Credentials: pairing,
+		Capabilities: transport.HelloCapabilities{LandingReceiptsAvailable: true},
 	}
 	exposure.handler = func(config *backend.ExposureConfig) http.Handler {
 		copy := *handler
