@@ -1,0 +1,1 @@
+- Intermediate turns no longer play the “Turn finished” sound or add an unread dot while a provider-managed goal is active, including in Codex.

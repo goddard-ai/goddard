@@ -14561,19 +14561,23 @@ mod live_employee_approvals {
             waku.toggle_rush(ids.second, cx);
             let mut runtime = attach_runtime(waku, &supervisor, ids.second, ids.second_runtime);
             for step in 0..3 {
+                waku.state.unseen_completions.remove(&ids.second);
                 let session = waku.state.session_mut(ids.second).unwrap();
                 if session.active_turn_id().is_none() {
                     session.begin_turn("Work");
                 }
                 session.status = SessionStatus::Working;
                 session.queued_messages.clear();
-                session.thread_goal = None;
                 if step == 0 {
                     session.queued_messages.push(QueuedMessage::new("Follow up"));
-                } else if step == 1 {
+                } else {
                     session.thread_goal = Some(crate::model::ThreadGoal {
                         objective: "Finish the work".into(),
-                        status: crate::model::ThreadGoalStatus::Active,
+                        status: if step == 1 {
+                            crate::model::ThreadGoalStatus::Active
+                        } else {
+                            crate::model::ThreadGoalStatus::Complete
+                        },
                         managed_since_message: None,
                         managed_id: None,
                         managed_last_turn: None,
@@ -14593,6 +14597,12 @@ mod live_employee_approvals {
                     true,
                     cx,
                 ));
+                if step != 0 {
+                    assert_eq!(
+                        waku.state.unseen_completions.contains_key(&ids.second),
+                        step == 2
+                    );
+                }
                 waku.show_pending_rush(window, cx);
                 assert_eq!(waku.big_picture.rush_session_id(), (step == 2).then_some(ids.second));
             }

@@ -1531,21 +1531,18 @@ impl Waku {
                 let inside_focus = self.focused_project_id().is_none_or(|focused| {
                     finished.is_some_and(|session| session.project_id == focused)
                 });
-                let managed_goal_turn = finished.is_some_and(|session| {
-                    session.thread_goal.as_ref().is_some_and(|goal| {
-                        goal.managed_id.is_some()
-                            && (goal.status == crate::model::ThreadGoalStatus::Active
-                                || finished_turn_id
-                                    .is_some_and(|turn_id| Some(turn_id) == goal.managed_last_turn))
-                    })
+                let goal = finished.and_then(|session| session.thread_goal.as_ref());
+                let active_goal =
+                    goal.is_some_and(|goal| goal.status == crate::model::ThreadGoalStatus::Active);
+                // A managed goal may have stopped while settling this very turn.
+                let managed_last_turn = goal.is_some_and(|goal| {
+                    goal.managed_id.is_some()
+                        && finished_turn_id.is_some_and(|id| Some(id) == goal.managed_last_turn)
                 });
-                let continuing = success && finished.is_some_and(|session| {
-                    !session.queued_messages.is_empty()
-                        || session.thread_goal.as_ref().is_some_and(|goal| {
-                            goal.status == crate::model::ThreadGoalStatus::Active
-                        })
-                });
-                if !managed_goal_turn {
+                let continuing = success
+                    && (active_goal
+                        || finished.is_some_and(|session| !session.queued_messages.is_empty()));
+                if !active_goal && !managed_last_turn {
                     self.play_attention_sound(session_id);
                 }
                 // A turn settling off screen is an away-completion

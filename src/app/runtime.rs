@@ -4895,8 +4895,7 @@ impl Waku {
             .find(|session| session.id == session_id)
             .is_some_and(|session| {
                 session.thread_goal.as_ref().is_some_and(|goal| {
-                    goal.managed_id.is_some()
-                        && goal.status == crate::model::ThreadGoalStatus::Active
+                    goal.status == crate::model::ThreadGoalStatus::Active
                 })
             })
         {
