@@ -1,6 +1,21 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, TranscriptWindow, WakuClient } from '@waku/client'
-import { earlierTranscriptReference, resolveTranscriptReference, transcriptReferencePath, transcriptFilePath, transcriptFinderLinks, transcriptStandaloneFile, transcriptWorkspaceFile } from './file-finder-links'
+import { earlierTranscriptReference, markdownPreviewWorkspaceFile, resolveTranscriptReference, transcriptReferencePath, transcriptFilePath, transcriptFinderLinks, transcriptStandaloneFile, transcriptWorkspaceFile } from './file-finder-links'
+
+test('Markdown preview links resolve relative to the displayed file inside its workspace', () => {
+  const resolve = (link: string) => markdownPreviewWorkspaceFile('/repo', 'docs/guide.md', link)
+  expect(resolve('../src/main.ts#L8C4')).toEqual({
+    path: 'src/main.ts', position: { line: 8, column: 4 },
+  })
+  expect(resolve('#a-heading')).toEqual({ path: 'docs/guide.md', position: { heading: 'a-heading' } })
+  expect(resolve('other%20file.md')).toEqual({ path: 'docs/other file.md', position: undefined })
+  expect(markdownPreviewWorkspaceFile('C:\\repo', 'docs\\guide.md', '../README.md')?.path)
+    .toBe('README.md')
+  for (const link of ['../%2e%2e/outside.md', '/outside.md', '//other/docs.md',
+    'file://other/repo/docs.md', 'https://example.com/', 'javascript:alert(1)']) {
+    expect(resolve(link)).toBeNull()
+  }
+})
 
 test('collects only visible in-workspace transcript links and file activities', async () => {
   const task = {

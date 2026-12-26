@@ -18,6 +18,7 @@ export default {
     gap: '8px',
   }),
   title: css({ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }),
+  markdown: css({ flex: 1, minHeight: 0, minWidth: 0, overflow: 'auto' }),
   lineJumpBar: css({
     display: 'flex',
     alignItems: 'center',

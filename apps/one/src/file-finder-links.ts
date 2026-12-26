@@ -97,6 +97,18 @@ export function transcriptWorkspaceFile(root: string, target: string) {
   }
 }
 
+export function markdownPreviewWorkspaceFile(root: string, source: string, target: string) {
+  const raw = target.trim()
+  if (!raw || raw.startsWith('//') || raw.startsWith('\\\\')) return null
+  if (transcriptFilePath(raw)) return transcriptWorkspaceFile(root, raw)
+  if (/^[a-z][a-z\d+.-]*:/i.test(raw) && !/^[^/:]+:[1-9]\d*(?::[1-9]\d*)?$/.test(raw))
+    return null
+  const path = isWindowsWorkspacePath(root) ? source.replace(/\\/g, '/') : source
+  const directory = path.slice(0, path.lastIndexOf('/') + 1)
+  const base = root.replace(/[\\/]+$/, '')
+  return transcriptWorkspaceFile(base || '/', `${base}/${raw.startsWith('#') ? path : directory}${raw}`)
+}
+
 /** Standalone Markdown documents use the containing directory as their file root. */
 export function transcriptStandaloneFile(target: string, markdownOnly = true) {
   const path = transcriptFilePath(target)

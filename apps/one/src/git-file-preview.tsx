@@ -1,11 +1,14 @@
 import { registerSavePreview } from './palette-save'
 import type { WakuClient } from '@waku/client'
 import { Input, TextArea } from 'one/ui'
+import { Markdown } from 'one/markdown'
+import { One } from 'one'
 import { createButton } from 'onyxia/pandacss'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createGitFileEditor } from './git-file-editor-store'
 import type { GitFileTarget } from './git-file-content'
 import { filePositionOffset, goToFileLine, markdownHeadingLine } from './file-position'
+import { markdownPreviewWorkspaceFile } from './file-finder-links'
 import { FileFind } from './file-find'
 import { FileFindIcon } from './file-find-icons'
 import { fileFindMemory } from './file-find-memory'
@@ -24,6 +27,7 @@ import findStyles from './file-find.style'
 
 const editors = new Map<string, ReturnType<typeof createGitFileEditor>>()
 const LineJumpButton = createButton(findStyles.button)
+const markdownPreviewPreference = 'goddard.one.file-markdown-preview'
 
 export function GitFilePreview({
   client,
@@ -85,6 +89,18 @@ export function GitFilePreview({
     return existing
   }, [key])
   const state = useSyncExternalStore(editor.subscribe, editor.getSnapshot, editor.getSnapshot)
+  const [preferMarkdown, setPreferMarkdown] = useState(() => {
+    try {
+      return localStorage.getItem(markdownPreviewPreference) === 'true'
+    } catch {
+      return false
+    }
+  })
+  const markdownFile = /\.(?:md|markdown|mdx|mdown)$/i.test(target.path)
+  const [previewPosition, setPreviewPosition] = useState<string | undefined>()
+  const [previewError, setPreviewError] = useState<string | null>(null)
+  const showMarkdown = markdownFile && preferMarkdown &&
+    (!target.position || target.position.id === previewPosition)
   const owner = treeOwner ?? treeScope ?? daemon
   const tree = useMemo(() => workspaceTreeState(owner, taskId, cwd), [owner, taskId, cwd])
   useWorkspaceTreePersistence(tree, treeScope ?? null, taskId, cwd, privateTask)
@@ -214,6 +230,19 @@ export function GitFilePreview({
   )
   const dirty = state.base !== null && state.text !== state.base
   const annotationPath = state.root ? annotationWorkspacePath(cwd, state.root, target.path) : null
+  function openMarkdownLink(url: string) {
+    setPreviewError(null)
+    const file = state.root && markdownPreviewWorkspaceFile(state.root, target.path, url)
+    if (file) {
+      onOpen({
+        ...target,
+        path: file.path,
+        position: file.position && { ...file.position, id: crypto.randomUUID() },
+      })
+    } else if (/^(?:https?:\/\/|mailto:)/i.test(url)) {
+      void One.Linking.open(url).catch(() => setPreviewError('Could not open the link.'))
+    } else setPreviewError('This link does not point to a file in this workspace.')
+  }
   return (
     <section
       className={styles.panel}
@@ -284,6 +313,28 @@ export function GitFilePreview({
                     : ''}
             </strong>
             {target.source === 'worktree' && dirty && <span>Unsaved</span>}
+            {markdownFile && (
+              <button type="button" className={styles.treeToggle}
+                aria-label={showMarkdown ? 'Show source' : 'Preview Markdown'}
+                aria-pressed={showMarkdown}
+                onClick={() => {
+                  const next = !showMarkdown
+                  setPreferMarkdown(next)
+                  setPreviewPosition(target.position?.id)
+                  setPreviewError(null)
+                  setFindOpen(false)
+                  setLineJump(null)
+                  try { localStorage.setItem(markdownPreviewPreference, String(next)) } catch {}
+                }}
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  {showMarkdown
+                    ? <path d="m8 6-6 6 6 6m8-12 6 6-6 6" />
+                    : <path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Zm10-3a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z" />}
+                </svg>
+              </button>
+            )}
             {target.source !== 'base' && (
               <button
                 type="button"
@@ -436,6 +487,11 @@ export function GitFilePreview({
             <button type="button" onClick={() => editor.retryLoad()}>
               Retry
             </button>
+          ) : showMarkdown ? (
+            <div className={styles.markdown} aria-label="Markdown preview">
+              {previewError && <p role="alert">{previewError}</p>}
+              <Markdown source={state.text} onLinkPress={openMarkdownLink} />
+            </div>
           ) : target.source !== 'worktree' ? (
             <TextArea
               ref={input}
