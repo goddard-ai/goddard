@@ -31,6 +31,8 @@ type landingJob struct {
 type landingRequest struct {
 	repository, cwd, task, base, strategy string
 	hasBase                               bool
+	submission                            bool
+	projectID, projectPath, recordedBase  string
 }
 
 type landingSource struct{ head, branch string }
@@ -238,7 +240,7 @@ func (q *landingQueue) enqueue(id string, request landingRequest, source landing
 	for _, entry := range q.entries {
 		other := entry.request
 		other.task = request.task
-		if other != request || (entry.job.State != "running" && (entry.job.State != "queued" || entry.source != source)) {
+		if request.submission || other != request || (entry.job.State != "running" && (entry.job.State != "queued" || entry.source != source)) {
 			continue
 		}
 		if len(q.aliases) >= 2048 {
@@ -256,6 +258,9 @@ func (q *landingQueue) enqueue(id string, request landingRequest, source landing
 		return nil, nil, err
 	}
 	job := landingJob{ID: id, Sequence: q.revision + 1, QueueID: queue, CWD: request.cwd, Kind: "land", Strategy: request.strategy, State: "queued"}
+	if request.submission {
+		job.Kind = "submit"
+	}
 	if request.task != "" {
 		job.TaskID = &request.task
 	}

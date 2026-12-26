@@ -151,6 +151,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	defer stopLanding()
 
 	readSettings := func() ([]byte, error) { return readDaemonSettings(home, root) }
+	workspaceFiles.ReadSubmissionSettings = readSettings
+	workspaceFiles.SubmissionDataRoot = root
 	drafts := &backend.ComposerDraftBackend{
 		Store: storage.NewComposerDraftStore(root), Fallback: assets,
 		Enabled: func(context.Context) bool {

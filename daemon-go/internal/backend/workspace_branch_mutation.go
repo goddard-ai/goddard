@@ -13,6 +13,10 @@ import (
 // successful mutation for verbose output. A timeout is never retried: Git may
 // already have changed the checkout when its outcome becomes uncertain.
 func mutateWorkspaceGit(ctx context.Context, cwd string, args ...string) (workspaceGitResult, error) {
+	return runWorkspaceMutation(ctx, cwd, exec.CommandContext(ctx, "git", args...))
+}
+
+func runWorkspaceMutation(ctx context.Context, cwd string, cmd *exec.Cmd) (workspaceGitResult, error) {
 	var result workspaceGitResult
 	select {
 	case projectGitSlots <- struct{}{}:
@@ -20,7 +24,6 @@ func mutateWorkspaceGit(ctx context.Context, cwd string, args ...string) (worksp
 	case <-ctx.Done():
 		return result, ctx.Err()
 	}
-	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = cwd
 	cmd.Env = os.Environ()
 	cmd.WaitDelay = time.Second

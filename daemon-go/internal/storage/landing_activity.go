@@ -16,7 +16,7 @@ import (
 // unchanged. The Git outcome is already authoritative when this runs.
 func (s *LiveSessions) RecordWorkspaceLanding(ctx context.Context, task, checkout, outcome string, now time.Time) (bool, error) {
 	switch outcome {
-	case "landed", "alreadyLanded", "rebaseConflict":
+	case "landed", "alreadyLanded", "rebaseConflict", "submitted":
 	default:
 		return false, nil
 	}
@@ -61,7 +61,7 @@ func (s *LiveSessions) applyWorkspaceLanding(ctx context.Context, task, checkout
 			return false, false
 		}
 		record = outcome != "alreadyLanded" && (task == id || task == "" && hasCheckout)
-		mark = outcome != "rebaseConflict" && !saveNonNull(snapshot["landed_at"])
+		mark = (outcome == "landed" || outcome == "alreadyLanded") && !saveNonNull(snapshot["landed_at"])
 		return record, mark
 	}
 	var changes []LiveSessionChange
@@ -88,7 +88,7 @@ func (s *LiveSessions) applyWorkspaceLanding(ctx context.Context, task, checkout
 			if old := decodeWorkActivity(string(snapshot["work_activity"])); old != nil {
 				at = max(at, min(old.At, math.MaxUint64-1)+1)
 			}
-			activity := taskWorkActivity{At: at, Landed: outcome == "landed"}
+			activity := taskWorkActivity{At: at, Landed: outcome == "landed" || outcome == "submitted"}
 			if outcome == "rebaseConflict" {
 				pending := "pending"
 				activity.LandConflict = &pending

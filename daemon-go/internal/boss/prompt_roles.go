@@ -48,16 +48,22 @@ func ReadPromptRolesInTransaction(ctx context.Context, conn *sql.Conn, source, t
 // ReadManagedSettingsRole checks the same active roles Rust excludes from
 // agent settings commands. An absent roster has no managed tasks.
 func ReadManagedSettingsRole(ctx context.Context, db *sql.DB, task string) (bool, error) {
+	role, err := ReadProjectSubmissionRole(ctx, db, task)
+	return role.Managed(), err
+}
+
+// ReadProjectSubmissionRole resolves the current task against the durable roster.
+func ReadProjectSubmissionRole(ctx context.Context, db *sql.DB, task string) (PromptRole, error) {
 	id, err := wireuuid.Normalize(task)
 	if err != nil {
-		return false, err
+		return PromptRole{}, err
 	}
 	raw, _, err := ReadSnapshot(ctx, db)
 	if err != nil || len(raw) == 0 {
-		return false, err
+		return PromptRole{}, err
 	}
 	role, _, err := decodePromptRoles(raw, [2]string{id, id})
-	return role.Managed(), err
+	return role, err
 }
 
 func decodePromptRoles(raw json.RawMessage, ids [2]string) (PromptRole, PromptRole, error) {

@@ -14,6 +14,9 @@ import (
 func (b *WorkspaceFileBackend) StartLandingQueue(ctx context.Context, hub *transport.Hub) (func(), error) {
 	q, err := newLandingQueue(ctx, hub, func(ctx context.Context, entry *landingEntry) (json.RawMessage, error) {
 		request := entry.request
+		if request.submission {
+			return b.executeAgentSubmission(ctx, entry)
+		}
 		fields := map[string]any{"type": "land", "cwd": request.cwd, "strategy": request.strategy}
 		if request.hasBase {
 			fields["base"] = request.base
