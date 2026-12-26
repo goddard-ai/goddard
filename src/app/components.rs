@@ -893,13 +893,14 @@ fn render_sent_message_attachments(
             continue;
         }
         let attachment_image = attachment_images.get(index).and_then(|image| image.clone());
+        let tile_radius = px(11.0);
         let mut tile = div()
             .id(SharedString::from(format!(
                 "message-{message_id}-attachment-{index}"
             )))
             .w(px(96.0))
             .h(px(80.0))
-            .rounded(px(11.0))
+            .rounded(tile_radius)
             .overflow_hidden()
             .border(hairline())
             .border_color(theme.border)
@@ -941,6 +942,7 @@ fn render_sent_message_attachments(
                         .child(
                             img(attachment_image.clone())
                                 .size_full()
+                                .rounded(tile_radius - hairline())
                                 .object_fit(ObjectFit::Cover),
                         ),
                 );

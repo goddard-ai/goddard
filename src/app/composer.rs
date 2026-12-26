@@ -5617,10 +5617,11 @@ impl Waku {
             } else {
                 super::right_panel::file_icon_for_path(&attachment.mention)
             };
+            let tile_radius = px(10.0);
             let mut tile = div()
                 .id(controls.chip_id(&format!("composer-attachment-{index}")))
                 .relative()
-                .rounded(px(10.0))
+                .rounded(tile_radius)
                 .overflow_hidden()
                 .border(hairline())
                 .border_color(theme.border_subtle)
@@ -5686,6 +5687,7 @@ impl Waku {
                             .child(
                                 img(attachment_image.clone())
                                     .size_full()
+                                    .rounded(tile_radius - hairline())
                                     .object_fit(ObjectFit::Cover),
                             ),
                     );
