@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { writeSshResource } from './ssh-resource'
 
@@ -19,7 +19,8 @@ const cliPrefix =
   process.env.ONE_CLI_PREFIX ??
   (existsSync(join(localPrefix, 'bin', 'one')) ? localPrefix : undefined)
 const env = cliPrefix ? { ...process.env, ONE_CLI_PREFIX: cliPrefix } : process.env
-const versionResult = spawnSync('one', ['version'], { encoding: 'utf8', env })
+const cli = cliPrefix ? resolve(cliPrefix, 'bin', 'one') : 'one'
+const versionResult = spawnSync(cli, ['version'], { encoding: 'utf8', env })
 const installedVersion = versionResult.stdout?.trim()
 
 if (
@@ -64,7 +65,7 @@ if (command === 'dev') {
     GODDARD_ONE_DEBUG_COMMIT: commit ?? '',
   })
 }
-const result = spawnSync('one', [command, ...args], { stdio: 'inherit', env: runtimeEnv })
+const result = spawnSync(cli, [command, ...args], { stdio: 'inherit', env: runtimeEnv })
 if (result.error) {
   console.error(result.error.message)
   process.exitCode = 1
