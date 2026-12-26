@@ -25,7 +25,17 @@ func TestBossSummonRoutesCallerAndReturnsAdmission(t *testing.T) {
 			return BossSummonResult{SessionID: task, State: "queued", Admission: &BossSummonAdmission{Provider: "codex", Model: "fixture", QueuePosition: &position}}, nil
 		},
 	}
-	request := transport.Request{Command: json.RawMessage(`{"type":"boss","operation":{"type":"summon","name":"Research","prompt":"Start","project":"/fixture","workGoal":"actor","requestId":"` + task + `"}}`)}
+	request := transport.Request{RequestID: task, SessionID: caller, StableIngress: true, Command: json.RawMessage(`{"type":"boss","operation":{"type":"summon","name":"Research","prompt":"Start","project":"/fixture","workGoal":"actor"}}`)}
+	direct := request
+	direct.StableIngress = false
+	if _, err := b.Handle(ctx, direct, caller); err == nil {
+		t.Fatal("accepted a Boss summon outside scoped runtime ingress")
+	}
+	wrongScope := request
+	wrongScope.SessionID = task
+	if _, err := b.Handle(ctx, wrongScope, caller); err == nil {
+		t.Fatal("accepted a Boss summon with a mismatched agent scope")
+	}
 	body, err := b.Handle(ctx, request, caller)
 	if err != nil || !strings.Contains(string(body), `"status":"ok"`) || !strings.Contains(string(body), `"type":"summoned"`) || !strings.Contains(string(body), `"queuePosition":2`) {
 		t.Fatalf("summon outcome=%s err=%v", body, err)

@@ -42,9 +42,6 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 	var mu sync.Mutex
 	return &backend.BossSummonBackend{Enabled: func(context.Context) bool { return true }, Submit: func(ctx context.Context, caller string, input backend.BossSummonRequest) (backend.BossSummonResult, error) {
 		var result backend.BossSummonResult
-		if caller != "" {
-			return result, errors.New("Boss summon requires a human client")
-		}
 		assistant := input.WorkGoal == "assistant"
 		if (!assistant && input.WorkGoal != "actor") || input.Provider == nil || input.Model == nil || strings.TrimSpace(*input.Model) == "" ||
 			(*input.Provider != "codex" && *input.Provider != "devin") || input.GroupID != nil || input.BaseBranch != nil || input.AdoptWorktree != nil ||
@@ -69,6 +66,9 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		var state bossSummonState
 		if len(raw) == 0 || json.Unmarshal(raw, &state) != nil || state.SessionID == "" {
 			return result, errors.New("open the boss before summoning employees")
+		}
+		if caller != "" && caller != state.SessionID {
+			return result, errors.New("only the active Boss chat can summon through agent ingress")
 		}
 		fingerprint, legacyFingerprint, err := backend.BossSummonFingerprints(input)
 		if err != nil {
@@ -258,7 +258,7 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		if err = json.Unmarshal(shellJSON, &shell); err != nil {
 			return result, err
 		}
-		_, err = runtime.EnqueueBossEmployee(ctx, db, gate, wake, employeeJSON, ticketJSON, newOutcome, columns, shell, func(ctx context.Context, conn *sql.Conn, current, _ json.RawMessage) error {
+		_, err = runtime.EnqueueBossEmployee(ctx, db, gate, wake, caller, employeeJSON, ticketJSON, newOutcome, columns, shell, func(ctx context.Context, conn *sql.Conn, current, _ json.RawMessage) error {
 			if !bytes.Equal(current, raw) {
 				return errors.New("fixture Boss state changed before summon")
 			}

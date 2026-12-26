@@ -81,6 +81,18 @@ func (b *BossSummonBackend) Handle(ctx context.Context, request transport.Reques
 	if err != nil {
 		return nil, err
 	}
+	if agent != "" {
+		if !request.StableIngress || request.SessionID != agent {
+			return nil, errors.New("Boss agent summon requires scoped runtime ingress")
+		}
+		if input.RequestID == nil {
+			id, err := wireuuid.Normalize(request.RequestID)
+			if err != nil || id == "" || id == "00000000-0000-0000-0000-000000000000" {
+				return nil, errors.New("Boss agent summon requires an ingress request ID")
+			}
+			input.RequestID = &id
+		}
+	}
 	result, err := b.Submit(ctx, agent, input)
 	if err != nil {
 		return nil, err

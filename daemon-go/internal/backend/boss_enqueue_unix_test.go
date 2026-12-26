@@ -85,7 +85,7 @@ func TestBossEnqueuePublishesCommittedShellBeforeWake(t *testing.T) {
 	}
 	employee := json.RawMessage(`{"sessionId":"` + task + `","supervisorId":"` + supervisor + `","identity":{"id":"` + task + `","name":"Worker"},"jobTitle":"Fixture worker"}`)
 	ticket := json.RawMessage(`{"generation":1,"provider":"codex","model":"fixture","project":"/fixture","prompt":"Start"}`)
-	record, err := b.EnqueueBossEmployee(ctx, db, gate, worker.Wake, employee, ticket, nil, columns, shell, func(context.Context, *sql.Conn, json.RawMessage, json.RawMessage) error { return nil })
+	record, err := b.EnqueueBossEmployee(ctx, db, gate, worker.Wake, "", employee, ticket, nil, columns, shell, func(context.Context, *sql.Conn, json.RawMessage, json.RawMessage) error { return nil })
 	if err != nil || !strings.Contains(string(record), `"state":"queued"`) {
 		t.Fatalf("enqueue=%s err=%v", record, err)
 	}

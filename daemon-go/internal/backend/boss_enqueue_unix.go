@@ -19,7 +19,7 @@ import (
 // live publication needs reconciliation.
 func (b *StableRuntimeBackend) EnqueueBossEmployee(
 	ctx context.Context, db *sql.DB, gate *boss.PromptAuthorityGate, wake func(),
-	employee, ticket json.RawMessage, newOutcome *boss.NewSummonOutcome, columns storage.SessionColumns, shell map[string]json.RawMessage,
+	coordinator string, employee, ticket json.RawMessage, newOutcome *boss.NewSummonOutcome, columns storage.SessionColumns, shell map[string]json.RawMessage,
 	validate func(context.Context, *sql.Conn, json.RawMessage, json.RawMessage) error,
 ) (json.RawMessage, error) {
 	if b == nil || b.Sessions == nil || ctx == nil || db == nil || gate == nil || wake == nil || !columns.BossManaged || validate == nil {
@@ -57,7 +57,14 @@ func (b *StableRuntimeBackend) EnqueueBossEmployee(
 	if err != nil {
 		return nil, err
 	}
-	accepted, err := lease.EnqueueEmployee(ctx, conn, employee, ticket, newOutcome, prepared.Write, validate)
+	accepted, err := lease.EnqueueEmployee(ctx, conn, employee, ticket, newOutcome, prepared.Write, func(ctx context.Context, conn *sql.Conn, state, record json.RawMessage) error {
+		if coordinator != "" {
+			if err := lease.EnsureCoordinatorInTransaction(ctx, conn, coordinator); err != nil {
+				return err
+			}
+		}
+		return validate(ctx, conn, state, record)
+	})
 	closeErr := conn.Close()
 	if err != nil {
 		return nil, errors.Join(err, closeErr)
