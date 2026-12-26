@@ -6018,13 +6018,20 @@ impl Waku {
         else {
             return Some(header.into_any_element());
         };
-        let origin = reader
-            .prompts
-            .get(&request.id)
-            .and_then(|&i| state.chat_prompts.get(i))
-            .unwrap_or(prompt);
-        let title =
-            crate::model::truncate_chars(origin.text.trim(), 100).replace(['\r', '\n'], " ");
+        let title = self
+            .state
+            .sessions
+            .iter()
+            .find(|task| task.id == session)
+            .map(super::sidebar::localized_session_title)
+            .unwrap_or_else(|| {
+                let origin = reader
+                    .prompts
+                    .get(&request.id)
+                    .and_then(|&i| state.chat_prompts.get(i))
+                    .unwrap_or(prompt);
+                crate::model::truncate_chars(origin.text.trim(), 100).replace(['\r', '\n'], " ")
+            });
         let status = match request.status {
             RequestStatus::Received => tr!("sidebar.status_waiting"),
             RequestStatus::Active => tr!("background.status.running"),
