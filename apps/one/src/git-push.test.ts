@@ -5,6 +5,7 @@ import { pushReviewedBranch, samePushTarget } from './git-push'
 test('push checks branch ownership and never stages edits or retries an uncertain push', async () => {
   const reviewed = {
     branch: 'topic',
+    head: 'original',
     origin_url: 'fixture',
     can_push: true,
     staged: [{ path: 'a' }],
@@ -25,7 +26,11 @@ test('push checks branch ownership and never stages edits or retries an uncertai
     snapshot = { ...reviewed, ...change }
     await expect(push()).rejects.toThrow('push target')
   }
-  snapshot = reviewed
+  for (const head of ['replacement', undefined]) {
+    snapshot = { ...reviewed, head }
+    await expect(push()).rejects.toThrow('commit')
+  }
+  snapshot = { ...reviewed, staged: [], unstaged: [] }
   await expect(push(false)).rejects.toThrow('push target')
   await expect(push()).rejects.toThrow('Check the remote')
   expect(calls.filter((type) => type !== 'inspectGitPanel')).toEqual(['push'])

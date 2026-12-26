@@ -27,6 +27,8 @@ export async function pushReviewedBranch(
     result.type === 'workspace' && result.result.type === 'gitPanel' ? result.result.snapshot : null
   if (!current() || !next?.can_push || !samePushTarget(reviewed, next))
     throw new Error('Could not confirm the same push target. Review the branch and remote.')
+  if (next.head !== reviewed.head)
+    throw new Error('The branch commit changed after review. Review the latest commit before pushing.')
   try {
     const response = await client.request({ type: 'workspace', operation: { type: 'push', cwd } })
     if (response.type !== 'workspace' || response.result.type !== 'ack')

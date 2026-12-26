@@ -267,8 +267,16 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   git(worktree, 'push', 'origin', `${base.trim()}:refs/heads/smoke-worktree`)
   git(worktree, 'branch', '--set-upstream-to=origin/smoke-worktree')
   const pushReview = await loadCommitReview(context)
+  git(worktree, 'commit', '--allow-empty', '--only', '-m', 'Moved HEAD after push review')
   const expectedHead = git(worktree, 'rev-parse', 'HEAD')
-  await pushReviewedBranch(client, worktree, 'main', pushReview.reviewed, context.current)
+  await rejects(
+    pushReviewedBranch(client, worktree, 'main', pushReview.reviewed, context.current),
+    /commit changed after review/,
+  )
+  if (git(upstream, 'rev-parse', 'refs/heads/smoke-worktree') !== base)
+    throw new Error('A stale push review published the new commit.')
+  const readyToPush = await loadCommitReview(context)
+  await pushReviewedBranch(client, worktree, 'main', readyToPush.reviewed, context.current)
   if (
     git(upstream, 'rev-parse', 'refs/heads/smoke-worktree') !== expectedHead ||
     git(worktree, 'diff', '--cached', '--name-only') ||
