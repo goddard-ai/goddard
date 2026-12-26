@@ -22,13 +22,13 @@ func TestSavedBossWorkspaceRequiresAdmittedProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := savedBossWorkspace(ctx, nil, project, project); err != nil || got != project {
+	if got, err := savedRegisteredWorkspace(ctx, nil, project, project); err != nil || got != project {
 		t.Fatalf("local workspace=%q err=%v", got, err)
 	}
-	if _, err = savedBossWorkspace(ctx, nil, project, t.TempDir()); err == nil {
+	if _, err = savedRegisteredWorkspace(ctx, nil, project, t.TempDir()); err == nil {
 		t.Fatal("accepted a different project")
 	}
-	if _, err = savedBossWorkspace(ctx, json.RawMessage(`{"kind":"newWorktree"}`), project, project); err == nil {
+	if _, err = savedRegisteredWorkspace(ctx, json.RawMessage(`{"kind":"newWorktree"}`), project, project); err == nil {
 		t.Fatal("accepted a worktree that had not been prepared")
 	}
 }
@@ -46,7 +46,7 @@ func TestSavedBossWorkspaceAcceptsRegisteredNestedWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := savedBossWorkspace(ctx, raw, project, project); err != nil || got != canonicalBranchPath(created.Path) {
+	if got, err := savedRegisteredWorkspace(ctx, raw, project, project); err != nil || got != canonicalBranchPath(created.Path) {
 		t.Fatalf("prepared nested worktree=%q err=%v", got, err)
 	}
 	workspace["adoptedBy"] = "20000000-0000-4000-8000-000000000001"
@@ -54,7 +54,7 @@ func TestSavedBossWorkspaceAcceptsRegisteredNestedWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = savedBossWorkspace(ctx, raw, project, project); err == nil {
+	if _, err = savedRegisteredWorkspace(ctx, raw, project, project); err == nil {
 		t.Fatal("accepted a worktree already transferred to another employee")
 	}
 }

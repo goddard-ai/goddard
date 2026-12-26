@@ -8,7 +8,7 @@ import (
 
 // CreateAutomationTask installs an ordinary task shell before provider launch.
 // The caller owns the task lifecycle gate.
-func (s *LiveSessions) CreateAutomationTask(ctx context.Context, run ExistingAutomationRun, project Project, now uint64) error {
+func (s *LiveSessions) CreateAutomationTask(ctx context.Context, run ExistingAutomationRun, project Project, workspace *string, now uint64) error {
 	var model *string
 	if run.Model != "" {
 		model = &run.Model
@@ -21,7 +21,7 @@ func (s *LiveSessions) CreateAutomationTask(ctx context.Context, run ExistingAut
 	}
 	configText := string(config)
 	columns := SessionColumns{ID: run.SessionID, ProjectID: project.ID, Title: run.Name, Provider: run.Provider, Model: model,
-		Status: "idle", CreatedAt: now, UpdatedAt: now, TaskConfiguration: &configText}
+		Status: "idle", CreatedAt: now, UpdatedAt: now, TaskConfiguration: &configText, Workspace: workspace}
 	shell, err := ProjectSession(columns)
 	if err != nil {
 		return err

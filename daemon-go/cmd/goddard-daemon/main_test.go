@@ -88,7 +88,7 @@ func testCandidate(t *testing.T, host string) {
 
 	}
 	t.Setenv("GODDARD_DAEMON_TOKEN", "isolated-test")
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 	connect := func() (*websocket.Conn, func()) {
 		t.Helper()
@@ -733,6 +733,39 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatalf("local automation did not create a fresh task: %+v, %v", freshRun.Run, err)
 		}
 		waitOutput(freshRun.Run.SessionID, "assistant done")
+
+		for _, args := range [][]string{
+			{"init", "-b", "main"},
+			{"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "fixture"},
+		} {
+			git := exec.CommandContext(ctx, "git", args...)
+			git.Dir = projectDir
+			if out, err := git.CombinedOutput(); err != nil {
+				t.Fatalf("prepare automation worktree fixture: %v: %s", err, out)
+			}
+		}
+		send("20000000-0000-4000-8000-000000000059", map[string]any{
+			"type": "upsertAutomation", "input": map[string]any{
+				"id": "20000000-0000-4000-8000-000000000099", "name": "Worktree review", "prompt": "assistant-answer",
+				"provider": "codex", "model": "fixture", "projectPath": projectDir, "enabled": true, "workspace": "worktree", "baseBranch": "main",
+				"schedule": map[string]any{"kind": "daily", "hour": 0, "minute": 0}, "timezone": "UTC",
+			},
+		})
+		worktree := send("20000000-0000-4000-8000-000000000060", map[string]any{
+			"type": "runAutomationNow", "automationId": "20000000-0000-4000-8000-000000000099",
+		})
+		if err := json.Unmarshal(worktree, &freshRun); err != nil || freshRun.Run.Status != "running" || freshRun.Run.SessionID == "" {
+			t.Fatalf("worktree automation did not dispatch: %+v, %v", freshRun.Run, err)
+		}
+		waitOutput(freshRun.Run.SessionID, "assistant done")
+		var worktreePath string
+		err = db.QueryRowContext(ctx, `SELECT json_extract(workspace,'$.path') FROM sessions WHERE id=? AND json_extract(workspace,'$.kind')='worktree'`, freshRun.Run.SessionID).Scan(&worktreePath)
+		if err != nil || worktreePath == projectDir || !filepath.IsAbs(worktreePath) {
+			t.Fatalf("worktree automation did not save a separate checkout: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(worktreePath, "provider-starts.txt")); err != nil {
+			t.Fatalf("automation provider did not launch in the saved worktree: %v", err)
+		}
 
 	}
 	shutdown()

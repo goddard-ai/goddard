@@ -28,6 +28,7 @@ type StoredAutomationRun struct {
 type ExistingAutomationRun struct {
 	StoredAutomationRun
 	Provider, Model, Prompt, Workspace, ProjectPath, Name string
+	BaseBranch                                            *string
 }
 
 // AcceptExistingAutomationRun records a manual or scheduled attempt and binds its
@@ -48,6 +49,7 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 			CreatedAt                                                            int64
 			NextRunAt                                                            *int64
 			MissedRunGraceMinutes                                                *uint32
+			BaseBranch                                                           *string
 		}
 		if err := json.Unmarshal(doc["automations"], &definitions); err != nil {
 			return nil, err
@@ -60,11 +62,11 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 			if workspace == "" {
 				workspace = "local"
 			}
-			if !definition.Enabled || (workspace != "existing" && workspace != "local") || saveNonNull(definition.Precheck) {
+			if !definition.Enabled || (workspace != "existing" && workspace != "local" && workspace != "worktree") || saveNonNull(definition.Precheck) {
 				if scheduled {
 					return nil, errAutomationNotDue
 				}
-				return nil, errors.New("automation runs require an enabled local or existing-task definition without a precheck")
+				return nil, errors.New("automation runs require an enabled local, worktree, or existing-task definition without a precheck")
 			}
 			task := runID
 			if workspace == "existing" {
@@ -116,7 +118,7 @@ func AcceptExistingAutomationRun(path, automationID, runID, messageID, turnID st
 				StoredAutomationRun: StoredAutomationRun{ID: runID, AutomationID: id, Trigger: trigger, Status: "pending",
 					ScheduledFor: occurrence, CreatedAt: now, UpdatedAt: now, SessionID: task, MessageID: messageID, TurnID: turnID},
 				Provider: definition.Provider, Model: definition.Model, Prompt: definition.Prompt,
-				Workspace: workspace, ProjectPath: definition.ProjectPath, Name: definition.Name,
+				Workspace: workspace, ProjectPath: definition.ProjectPath, Name: definition.Name, BaseBranch: definition.BaseBranch,
 			}
 			if missed {
 				result.Status, result.FinishedAt, result.Error = "skippedMissed", &now, "scheduled occurrence expired"

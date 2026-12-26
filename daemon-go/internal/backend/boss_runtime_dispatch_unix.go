@@ -129,7 +129,7 @@ func (b *StableRuntimeBackend) BindSavedBossDispatchRuntime(session *boss.Queued
 			return "", nil, err
 		}
 		if !session.Revival && ticket.Workspace == "worktree" && saved.Kind != "worktree" {
-			project, err := savedBossWorkspace(ctx, nil, projectPath, ticket.Project)
+			project, err := savedRegisteredWorkspace(ctx, nil, projectPath, ticket.Project)
 			if err != nil {
 				return "", nil, err
 			}
@@ -149,7 +149,7 @@ func (b *StableRuntimeBackend) BindSavedBossDispatchRuntime(session *boss.Queued
 		} else if !session.Revival && ticket.Workspace == "adopt" && saved.Kind != "worktree" {
 			return "", nil, errors.New("Boss workspace adoption has not been persisted")
 		}
-		cwd, err := savedBossWorkspace(ctx, workspace, projectPath, ticket.Project)
+		cwd, err := savedRegisteredWorkspace(ctx, workspace, projectPath, ticket.Project)
 		if err != nil {
 			return "", nil, err
 		}
@@ -179,59 +179,6 @@ func (b *StableRuntimeBackend) BindSavedBossDispatchRuntime(session *boss.Queued
 	}
 	session.Adopt = adopt
 	return acceptance, nil
-}
-
-func savedBossWorkspace(ctx context.Context, raw json.RawMessage, projectPath, admittedPath string) (string, error) {
-	if !filepath.IsAbs(projectPath) || !filepath.IsAbs(admittedPath) {
-		return "", errors.New("Boss dispatch requires a registered local project")
-	}
-	project, err := canonicalExisting(projectPath)
-	if err != nil {
-		return "", err
-	}
-	admitted, err := canonicalExisting(admittedPath)
-	if err != nil {
-		return "", err
-	}
-	if admitted != project {
-		return "", errors.New("Boss task project differs from the admitted checkout")
-	}
-	if len(raw) == 0 || string(raw) == "null" {
-		return project, validRepoCWD(project)
-	}
-	var workspace struct {
-		Kind, Path string
-		AdoptedBy  *string
-	}
-	if err = json.Unmarshal(raw, &workspace); err != nil {
-		return "", err
-	}
-	if workspace.Kind == "local" {
-		return project, validRepoCWD(project)
-	}
-	if workspace.Kind != "worktree" || workspace.AdoptedBy != nil || !filepath.IsAbs(workspace.Path) {
-		return "", errors.New("Boss task has no usable prepared worktree")
-	}
-	cwd, err := canonicalExisting(workspace.Path)
-	if err != nil {
-		return "", err
-	}
-	_, relative, err := resolveWorktreeProject(ctx, project)
-	if err != nil {
-		return "", err
-	}
-	entries, err := listRepoWorktrees(ctx, project, true)
-	if err != nil {
-		return "", err
-	}
-	if entries != nil {
-		for _, entry := range *entries {
-			if !entry.IsMain && canonicalBranchPath(filepath.Join(entry.Path, relative)) == cwd {
-				return cwd, validRepoCWD(cwd)
-			}
-		}
-	}
-	return "", errors.New("Boss task worktree is not registered in the admitted project")
 }
 
 // ResolveBossAdoptionOwner finds the current owner or the predecessor that
@@ -334,7 +281,7 @@ func (b *StableRuntimeBackend) AdoptBossWorkspace(
 	if err != nil {
 		return "", err
 	}
-	cwd, err := savedBossWorkspace(ctx, raw, project, project)
+	cwd, err := savedRegisteredWorkspace(ctx, raw, project, project)
 	if err != nil {
 		return "", err
 	}
