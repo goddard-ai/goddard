@@ -151,9 +151,11 @@ install_daemon() {
     return 1
   fi
   mkdir -p "$bin_dir" || { rm -rf "$tmp"; return 1; }
-  if [ -f "$tmp/bin/waku-runtime-host" ]; then
-    install -m 755 "$tmp/bin/waku-runtime-host" "$bin_dir/waku-runtime-host" || { rm -rf "$tmp"; return 1; }
-  fi
+  for companion in waku-runtime-host goddard-agent; do
+    if [ -f "$tmp/bin/$companion" ]; then
+      install -m 755 "$tmp/bin/$companion" "$bin_dir/$companion" || { rm -rf "$tmp"; return 1; }
+    fi
+  done
   install -m 755 "$tmp/bin/goddard-daemon" "$bin_file" || { rm -rf "$tmp"; return 1; }
   printf '%s' "$app_version" >"$version_file" || { rm -rf "$tmp"; return 1; }
   rm -rf "$tmp"
@@ -564,8 +566,9 @@ impl SshTransport {
             .context("could not locate the bundled goddard-daemon to upload")?;
         let mut daemon = std::fs::File::open(&binary)
             .with_context(|| format!("could not open {}", binary.display()))?;
+        let mut companions = Vec::new();
         let runtime_path = binary.with_file_name("waku-runtime-host");
-        let mut runtime = match std::fs::File::open(&runtime_path) {
+        let runtime = match std::fs::File::open(&runtime_path) {
             Ok(file) => Some(file),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => {
@@ -573,6 +576,27 @@ impl SshTransport {
                     .with_context(|| format!("could not open {}", runtime_path.display()));
             }
         };
+        if let Some(runtime) = runtime {
+            companions.push(("waku-runtime-host", runtime));
+            let sibling = binary.with_file_name("goddard-agent");
+            let app_resource = binary
+                .parent()
+                .filter(|directory| directory.ends_with("MacOS"))
+                .map(|directory| directory.join("../Resources/goddard-agent"));
+            for path in std::iter::once(sibling).chain(app_resource) {
+                match std::fs::File::open(&path) {
+                    Ok(agent) => {
+                        companions.push(("goddard-agent", agent));
+                        break;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("could not open {}", path.display()));
+                    }
+                }
+            }
+        }
         let script = format!(
             r#"set -eu
 bin_dir="$HOME/.goddard/bin"
@@ -581,10 +605,12 @@ staging=$(mktemp -d "$bin_dir/.upload.XXXXXX")
 trap 'rm -rf "$staging"' EXIT
 tar -xf - -C "$staging"
 chmod 755 "$staging/goddard-daemon"
-if [ -f "$staging/waku-runtime-host" ]; then
-  chmod 755 "$staging/waku-runtime-host"
-  mv -f "$staging/waku-runtime-host" "$bin_dir/waku-runtime-host"
-fi
+for companion in waku-runtime-host goddard-agent; do
+  if [ -f "$staging/$companion" ]; then
+    chmod 755 "$staging/$companion"
+    mv -f "$staging/$companion" "$bin_dir/$companion"
+  fi
+done
 mv -f "$staging/goddard-daemon" "$bin_dir/goddard-daemon"
 printf '%s' '{}' >"$bin_dir/.version"
 "#,
@@ -601,8 +627,8 @@ printf '%s' '{}' >"$bin_dir/.version"
         let upload = (|| -> anyhow::Result<()> {
             let stdin = child.stdin.take().context("ssh stdin was not piped")?;
             let mut archive = tar::Builder::new(stdin);
-            if let Some(runtime) = &mut runtime {
-                archive.append_file("waku-runtime-host", runtime)?;
+            for (name, file) in &mut companions {
+                archive.append_file(*name, file)?;
             }
             archive.append_file("goddard-daemon", &mut daemon)?;
             archive.finish()?;
