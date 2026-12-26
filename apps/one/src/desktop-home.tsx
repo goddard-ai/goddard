@@ -106,6 +106,7 @@ import { remoteFileScope, remoteFinderCurrent, remoteFinderEditorOwner, type Rem
 import { remoteDraftStore } from './remote-composer'
 import { FinderProjectSwitcher, type FinderProject } from './finder-project-switcher'
 import type { DaemonOwner } from './daemon-routing'
+import type { FindMatch } from './live-transcript-find'
 import { TranscriptFind } from './transcript-find'
 import { AnnotationOffer } from './annotation-offer'
 import {
@@ -545,6 +546,7 @@ function DesktopWorkspace() {
     setSelectedTask(id)
   }
   const [searchLanding, setSearchLanding] = useState<{
+    match?: FindMatch
     taskId: string
     messageId: string
     key: string
@@ -1269,7 +1271,7 @@ function DesktopWorkspace() {
           setParkedLanding(null)
         },
       ).finally(() => { if (active) setOpeningParked(false) })
-    } else void transcript$.open(connectedClient, selectedTaskId, explicitLanding?.messageId)
+    } else void transcript$.open(connectedClient, selectedTaskId, explicitLanding?.match ?? explicitLanding?.messageId)
     return () => {
       active = false
       transcript$.clear()
@@ -5828,6 +5830,7 @@ function DesktopWorkspace() {
               setSearchLanding({
                 taskId: selectedTask.id,
                 messageId: match.entryId,
+                match,
                 key: crypto.randomUUID(),
               })
             }}

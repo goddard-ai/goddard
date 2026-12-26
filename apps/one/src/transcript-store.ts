@@ -1,4 +1,4 @@
-import type { WakuClient } from '@waku/client'
+import type { PayloadDescriptor, TranscriptWindow, WakuClient } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
 import {
   MissingTranscriptEntry,
@@ -10,6 +10,7 @@ import {
 import { utf8Length } from './utf8'
 import { missingTranscriptEntry, type TranscriptPosition } from './transcript-position'
 import { readActivityPatch } from './reasoning-payload'
+import type { FindMatch } from './live-transcript-find'
 
 type TranscriptState = {
   taskId: string | null
@@ -22,7 +23,7 @@ type TranscriptState = {
   open(
     client: WakuClient,
     taskId: string,
-    messageId?: string,
+    target?: string | FindMatch,
     onMissing?: () => void,
   ): Promise<void>
   openParked(
@@ -46,7 +47,7 @@ type TranscriptState = {
 export function createTranscriptStore() {
   let generation = 0
   let owner: WakuClient | null = null
-  let targetMessage: string | undefined
+  let targetMessage: string | FindMatch | undefined
   let missingHandler: (() => void) | undefined
   const cache = new Map<string, SavedTranscript>()
   const state$ = proxy<TranscriptState>({
@@ -94,7 +95,7 @@ export function createTranscriptStore() {
   async function open(
     client: WakuClient,
     taskId: string,
-    messageId?: string,
+    target?: string | FindMatch,
     onMissing?: () => void,
   ) {
     const request = ++generation
@@ -103,7 +104,8 @@ export function createTranscriptStore() {
       owner = client
     }
     missingHandler = onMissing
-    targetMessage = messageId
+    targetMessage = target
+    const messageId = typeof target === 'string' ? target : target?.entryId
     const saved = messageId ? null : (cache.get(taskId) ?? null)
     state$.taskId = taskId
     state$.targetMessage = messageId ?? null
@@ -120,6 +122,8 @@ export function createTranscriptStore() {
             taskId,
             saved?.kind === 'window' ? saved.window.revision : undefined,
           )
+      if (request === generation && data.kind === 'window' && typeof target === 'object')
+        await loadMatch(client, data.window, target, () => request === generation)
       if (request === generation) {
         if (data.kind === 'window' && data.window.unchanged && saved?.kind === 'window') {
           // Keep the cached pages and payloads; the latest response carries
@@ -183,39 +187,8 @@ export function createTranscriptStore() {
     state$.loadingPayload = messageId
     state$.error = null
     try {
-      const response = await client.request({
-        type: 'readTranscriptPayload',
-        request: {
-          sessionId: taskId,
-          entryId: messageId,
-          field,
-          expectedRevision: descriptor.revision,
-          offset,
-          limit: 65536,
-        },
-      })
+      const payload = await readTextChunk(client, taskId, messageId, descriptor, offset)
       if (request !== generation) return
-      if (response.type !== 'transcriptPayload')
-        throw new Error('The daemon returned an invalid message payload.')
-      const payload = response.payload
-      if (
-        payload.entryId !== messageId ||
-        payload.field !== field ||
-        payload.stale ||
-        payload.revision !== descriptor.revision
-      )
-        throw new Error('The message changed. Reload the task to continue.')
-      if (payload.unavailable)
-        throw new Error(`Message content is unavailable: ${payload.unavailable}`)
-      const end = payload.offset + utf8Length(payload.content)
-      if (
-        payload.offset !== offset ||
-        payload.totalBytes !== descriptor.bytes ||
-        !payload.content ||
-        end > payload.totalBytes ||
-        payload.complete !== (end === payload.totalBytes)
-      )
-        throw new Error('The daemon returned an incomplete message range.')
       const current = state$.data
       if (current?.kind !== 'window') return
       const target = current.window.entries.find(
@@ -292,39 +265,8 @@ export function createTranscriptStore() {
     state$.loadingPayload = activityId
     state$.error = null
     try {
-      const response = await client.request({
-        type: 'readTranscriptPayload',
-        request: {
-          sessionId: taskId,
-          entryId: activityId,
-          field,
-          expectedRevision: descriptor.revision,
-          offset,
-          limit: 65536,
-        },
-      })
+      const payload = await readTextChunk(client, taskId, activityId, descriptor, offset)
       if (request !== generation) return
-      if (response.type !== 'transcriptPayload')
-        throw new Error('The daemon returned an invalid activity payload.')
-      const payload = response.payload
-      if (
-        payload.entryId !== activityId ||
-        payload.field !== field ||
-        payload.stale ||
-        payload.revision !== descriptor.revision
-      )
-        throw new Error('The activity changed. Reload the task to continue.')
-      if (payload.unavailable)
-        throw new Error(`Activity content is unavailable: ${payload.unavailable}`)
-      const end = payload.offset + utf8Length(payload.content)
-      if (
-        payload.offset !== offset ||
-        payload.totalBytes !== descriptor.bytes ||
-        !payload.content ||
-        end > payload.totalBytes ||
-        payload.complete !== (end === payload.totalBytes)
-      )
-        throw new Error('The daemon returned an incomplete activity range.')
       const current = state$.data
       if (current?.kind !== 'window') return
       const target = current.window.entries.find(
@@ -370,4 +312,80 @@ export function createTranscriptStore() {
   }
 
   return readonly(state$)
+}
+
+async function readTextChunk(
+  client: WakuClient,
+  sessionId: string,
+  entryId: string,
+  descriptor: PayloadDescriptor,
+  offset: number,
+) {
+  const { field, revision, bytes } = descriptor
+  const kind = field === 'content' || field === 'displayContent' ? 'message' : 'activity'
+  const response = await client.request({
+    type: 'readTranscriptPayload',
+    request: { sessionId, entryId, field, expectedRevision: revision, offset, limit: 65536 },
+  })
+  if (response.type !== 'transcriptPayload')
+    throw new Error(`The daemon returned an invalid ${kind} payload.`)
+  const payload = response.payload
+  if (
+    payload.entryId !== entryId ||
+    payload.field !== field ||
+    payload.stale ||
+    payload.revision !== revision
+  )
+    throw new Error(`The ${kind} changed. Reload the task to continue.`)
+  if (payload.unavailable)
+    throw new Error(
+      `${kind === 'message' ? 'Message' : 'Activity'} content is unavailable: ${payload.unavailable}`,
+    )
+  const end = offset + utf8Length(payload.content)
+  if (
+    payload.offset !== offset ||
+    payload.totalBytes !== bytes ||
+    !payload.content ||
+    end > bytes ||
+    payload.complete !== (end === bytes)
+  )
+    throw new Error(`The daemon returned an incomplete ${kind} range.`)
+  return { content: payload.content, complete: payload.complete, end }
+}
+
+// Around windows carry only a prefix. Extend that prefix through the match before
+// publishing the row so subsequent manual paging still starts at the right byte.
+async function loadMatch(
+  client: WakuClient,
+  window: TranscriptWindow,
+  match: FindMatch,
+  current: () => boolean,
+) {
+  const { entryId, field, offset, len } = match
+  if (offset == null || len == null || (field !== 'content' && field !== 'output')) return
+  const entry = window.entries.find(({ data }) =>
+    data.kind === 'message' ? data.message.id === entryId : data.activity.id === entryId,
+  )?.data
+  if (!entry) return
+  // Raw content offsets cannot address a separate display string.
+  if (entry.kind === 'message' && (entry.message.hidden || entry.message.display_content != null))
+    return
+  const descriptor = entry.payloads.find((item) => item.field === field)
+  const end = offset + len
+  if (!descriptor?.available || !Number.isSafeInteger(end) || end > descriptor.bytes) return
+  const initial = entry.kind === 'message' ? entry.message.content : (entry.activity.output ?? '')
+  let cursor = utf8Length(initial)
+  if (cursor >= end) return
+  const parts = [initial]
+  while (cursor < end && current()) {
+    const payload = await readTextChunk(client, window.sessionId, entryId, descriptor, cursor)
+    if (!current()) return
+    parts.push(payload.content)
+    cursor = payload.end
+  }
+  if (entry.kind === 'message') entry.message.content = parts.join('')
+  else {
+    entry.activity.output = parts.join('')
+    if (cursor === descriptor.bytes && descriptor.truncated) entry.activity.output_truncated = true
+  }
 }

@@ -484,3 +484,115 @@ test('clearing a parked visit before its latest response prevents an older-windo
   expect(reads).toBe(1)
   expect(store.taskId).toBeNull()
 })
+
+test('search extends UTF-8 previews through the selected occurrence and leaves the rest for paging', async () => {
+  const store = createTranscriptStore()
+  const reads: number[] = []
+  const client = {
+    transcriptWindowsAvailable: true,
+    request: async ({ type, request }: any) => {
+      if (type === 'readTranscriptWindow')
+        return {
+          type: 'transcriptWindow',
+          window: {
+            sessionId: 'task',
+            entries: [
+              {
+                data: {
+                  kind: 'message',
+                  message: { id: 'm', content: 'é' },
+                  payloads: [{ field: 'content', revision: 2, bytes: 11, available: true }],
+                },
+              },
+            ],
+          },
+        }
+      reads.push(request.offset)
+      return {
+        type: 'transcriptPayload',
+        payload: {
+          entryId: 'm',
+          field: 'content',
+          revision: 2,
+          totalBytes: 11,
+          offset: request.offset,
+          complete: request.offset === 7,
+          content: request.offset === 2 ? 'a' : request.offset === 3 ? '😀' : 'tail',
+        },
+      }
+    },
+  } as unknown as WakuClient
+  await store.open(client, 'task', { entryId: 'm', field: 'content', offset: 3, len: 4 })
+  const data = store.data
+  if (data?.kind !== 'window') throw new Error('Missing result window')
+  const entry = data.window.entries[0]!.data
+  if (entry.kind !== 'message') throw new Error('Missing message')
+  expect(entry.message.content).toBe('éa😀')
+  expect(reads).toEqual([2, 3])
+  await store.moreMessage(client, 'm')
+  expect(entry.message.content).toBe('éa😀tail')
+  expect(reads).toEqual([2, 3, 7])
+})
+
+test('search stops reading a superseded activity and retries stale output at the same match', async () => {
+  const store = createTranscriptStore()
+  let reads = 0
+  let release!: () => void
+  const started = Promise.withResolvers<void>()
+  const client = {
+    transcriptWindowsAvailable: true,
+    request: async ({ type, request }: any) => {
+      if (type === 'readTranscriptWindow')
+        return {
+          type: 'transcriptWindow',
+          window: {
+            sessionId: request.sessionId,
+            entries: [
+              {
+                data: {
+                  kind: 'activity',
+                  activity: { id: 'a', output: null },
+                  payloads: [{ field: 'output', revision: 2, bytes: 6, available: true }],
+                },
+              },
+            ],
+          },
+        }
+      const call = ++reads
+      if (call === 1) {
+        started.resolve()
+        await new Promise<void>((resolve) => {
+          release = resolve
+        })
+      }
+      return {
+        type: 'transcriptPayload',
+        payload: {
+          entryId: 'a',
+          field: 'output',
+          revision: 2,
+          totalBytes: 6,
+          offset: request.offset,
+          complete: request.offset === 3,
+          stale: call === 2,
+          content: request.offset === 0 ? 'abc' : 'def',
+        },
+      }
+    },
+  } as unknown as WakuClient
+  const match = { entryId: 'a', field: 'output', offset: 4, len: 2 } as const
+  const pending = store.open(client, 'task', match)
+  await started.promise
+  await store.open(client, 'other')
+  release()
+  await pending
+  expect(reads).toBe(1)
+  expect(store.taskId).toBe('other')
+  await store.open(client, 'task', match)
+  expect(store.error).toContain('activity changed')
+  await store.retry(client)
+  const data = store.data
+  const entry = data?.kind === 'window' && data.window.entries[0]?.data
+  expect(entry && entry.kind === 'activity' && entry.activity.output).toBe('abcdef')
+  expect(store.error).toBeNull()
+})

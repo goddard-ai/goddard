@@ -129,6 +129,7 @@ export function RemoteTranscript({
   const client = hostId ? workspace.remotes.clientFor(hostId) : null
   // Keep the live view subscribed while the user reads an older match.
   const search = useMemo(() => createTranscriptStore(), [hostId, sessionId, client])
+  useEffect(() => () => search.clear(), [search])
   const result = useSnapshot(search)
   const [visit, setVisit] = useState(0)
   const [liveFindLanding, setLiveFindLanding] = useState<{
@@ -445,7 +446,8 @@ export function RemoteTranscript({
             liveChange={activeLive}
             inputRef={findInput}
             onClose={closeFind}
-            onFind={({ entryId, live: liveMatch }) => {
+            onFind={(match) => {
+              const liveMatch = match.live
               if (liveMatch) {
                 if (activeLive?.session.id !== sessionId) return
                 search.clear()
@@ -454,7 +456,7 @@ export function RemoteTranscript({
               }
               setLiveFindLanding(null)
               setVisit((n) => n + 1)
-              void search.open(client, sessionId, entryId)
+              void search.open(client, sessionId, match)
             }}
           />
         )}
