@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
@@ -13,13 +14,32 @@ import (
 
 // DispatchExistingAutomation uses the attached task's normal prompt path,
 // holding its route while verifying the task is idle and still matches.
-func (b *StableRuntimeBackend) DispatchExistingAutomation(ctx context.Context, run storage.ExistingAutomationRun) error {
+func (b *StableRuntimeBackend) DispatchExistingAutomation(ctx context.Context, run storage.ExistingAutomationRun, resolve func(context.Context, string) (string, error)) error {
 	task := run.SessionID
 	b.mu.Lock()
 	route := b.routes[task]
 	b.mu.Unlock()
 	if route == nil {
-		return errors.New("automation target has no attached runtime")
+		release, err := b.LockBossTaskLifecycles(ctx, task)
+		if err != nil {
+			return err
+		}
+		b.mu.Lock()
+		route = b.routes[task]
+		b.mu.Unlock()
+		if route == nil {
+			err = b.startExistingAutomationRuntime(ctx, run, resolve)
+			b.mu.Lock()
+			route = b.routes[task]
+			b.mu.Unlock()
+		}
+		release()
+		if err != nil {
+			return err
+		}
+		if route == nil {
+			return errors.New("automation target runtime did not attach")
+		}
 	}
 	route.mu.Lock()
 	defer route.mu.Unlock()
@@ -29,13 +49,9 @@ func (b *StableRuntimeBackend) DispatchExistingAutomation(ctx context.Context, r
 	if !current {
 		return errors.New("automation target runtime was replaced")
 	}
-	row, columns, err := b.Sessions.BeginSessionUpdate(ctx, task)
+	row, _, err := b.existingAutomationSession(ctx, run)
 	if err != nil {
 		return err
-	}
-	if columns.BossManaged || columns.ArchivedAt != nil || columns.Status != "idle" || columns.Provider != run.Provider ||
-		(run.Model != "" && (columns.Model == nil || *columns.Model != run.Model)) {
-		return errors.New("automation target is unavailable, busy, or configured differently")
 	}
 	var mode string
 	if err := json.Unmarshal(row["runtime_mode"], &mode); err != nil {
@@ -46,6 +62,73 @@ func (b *StableRuntimeBackend) DispatchExistingAutomation(ctx context.Context, r
 		return err
 	}
 	_, err = b.handlePrompt(ctx, task, route.runtime, route, transport.Request{Command: raw}, "prompt", nil, false, false)
+	return err
+}
+
+func (b *StableRuntimeBackend) existingAutomationSession(ctx context.Context, run storage.ExistingAutomationRun) (map[string]json.RawMessage, storage.SessionColumns, error) {
+	row, columns, err := b.Sessions.BeginSessionUpdate(ctx, run.SessionID)
+	if err != nil {
+		return nil, columns, err
+	}
+	if columns.BossManaged || columns.ArchivedAt != nil || columns.Status != "idle" || columns.Provider != run.Provider ||
+		(run.Model != "" && (columns.Model == nil || *columns.Model != run.Model)) {
+		return nil, columns, errors.New("automation target is unavailable, busy, or configured differently")
+	}
+	return row, columns, nil
+}
+
+func (b *StableRuntimeBackend) startExistingAutomationRuntime(ctx context.Context, run storage.ExistingAutomationRun, resolve func(context.Context, string) (string, error)) error {
+	if b.Start == nil || resolve == nil {
+		return errors.New("automation target requires a stable runtime host")
+	}
+	// Reattach and replay any surviving runtime through the normal start path.
+	row, columns, err := b.existingAutomationSession(ctx, run)
+	if err != nil {
+		return err
+	}
+	var workspace struct{ Kind string }
+	if raw := row["workspace"]; len(raw) > 0 {
+		if err := json.Unmarshal(raw, &workspace); err != nil {
+			return err
+		}
+	}
+	if workspace.Kind != "" && workspace.Kind != "local" {
+		return errors.New("unattached automation targets require a local workspace")
+	}
+	var cwd string
+	projects, _ := b.Sessions.CatalogSnapshot()
+	for _, project := range projects {
+		if project.ID == columns.ProjectID && project.FriendPeerID == nil {
+			cwd = project.Path
+			break
+		}
+	}
+	if !filepath.IsAbs(cwd) {
+		return errors.New("automation target project is unavailable")
+	}
+	cwd, err = canonicalExisting(cwd)
+	if err != nil {
+		return err
+	}
+	if err := validRepoCWD(cwd); err != nil {
+		return err
+	}
+	var mode string
+	if err := json.Unmarshal(row["runtime_mode"], &mode); err != nil {
+		return err
+	}
+	binary, err := resolve(ctx, columns.Provider)
+	if err != nil {
+		return err
+	}
+	runtime, err := runtimeUUID()
+	if err != nil {
+		return err
+	}
+	_, err = b.startRuntime(ctx, run.SessionID, runtime, storage.StableAdmissionOptions{
+		Provider: columns.Provider, Model: columns.Model, ReasoningEffort: columns.ReasoningEffort,
+		Mode: mode, CWD: cwd, Binary: binary, ValidateConfiguration: true,
+	}, false)
 	return err
 }
 

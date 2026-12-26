@@ -4,12 +4,10 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
@@ -34,27 +32,7 @@ func startBoss(ctx context.Context, state *startup.State, runtime *backend.Stabl
 	}
 	return startup.StartBossDispatch(ctx, state.DB, state.Owner, runtime, startup.BossDispatchConfig{
 		Broker: broker, ValidatePath: bossWorkspace, CoordinatorAgentHelper: helper,
-		ResolveBinary: func(ctx context.Context, provider string) (string, error) {
-			raw, err := readSettings()
-			if err != nil {
-				return "", err
-			}
-			var settings struct {
-				Disabled  []string          `json:"disabled_providers"`
-				Overrides map[string]string `json:"provider_binary_overrides"`
-			}
-			if err := json.Unmarshal(raw, &settings); err != nil {
-				return "", err
-			}
-			if slices.Contains(settings.Disabled, provider) {
-				return "", errors.New("Boss ticket provider is disabled")
-			}
-			var override *string
-			if binary, ok := settings.Overrides[provider]; ok {
-				override = &binary
-			}
-			return probe.ResolveProviderBinary(ctx, provider, override)
-		},
+		ResolveBinary: configuredProviderResolver(probe, readSettings),
 		Summon: func(gate *boss.PromptAuthorityGate, wake func()) *backend.BossSummonBackend {
 			return startup.BossSummon(state.DB, runtime, gate, wake, bossWorkspace)
 		},

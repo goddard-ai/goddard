@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -168,7 +169,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Hub: hub, Sessions: state.Live, Projectless: projectless, RecoveryWindow: windows.ReadWindow, Fallback: probe,
 		Scratch: scratch, Plans: plans,
 	}
-	automations.Dispatch = runtime.DispatchExistingAutomation
+	resolveAutomationProvider := configuredProviderResolver(probe, readSettings)
+	automations.Dispatch = func(ctx context.Context, run storage.ExistingAutomationRun) error {
+		return runtime.DispatchExistingAutomation(ctx, run, resolveAutomationProvider)
+	}
 	metadata.Retire = runtime.RetireRuntimeSet
 	metadata.SaveGate = runtime.WithTaskStateSave
 	metadata.SwitchGate = runtime.WithProviderSwitch
@@ -308,4 +312,28 @@ func readDaemonSettings(home, dataDir string) ([]byte, error) {
 		return raw, nil
 	}
 	return (storage.PartialDaemonSettingsCodec{}).DefaultDocument(), nil
+}
+
+func configuredProviderResolver(probe *backend.FixtureProviderProbeBackend, readSettings func() ([]byte, error)) func(context.Context, string) (string, error) {
+	return func(ctx context.Context, provider string) (string, error) {
+		raw, err := readSettings()
+		if err != nil {
+			return "", err
+		}
+		var settings struct {
+			Disabled  []string          `json:"disabled_providers"`
+			Overrides map[string]string `json:"provider_binary_overrides"`
+		}
+		if err := json.Unmarshal(raw, &settings); err != nil {
+			return "", err
+		}
+		if slices.Contains(settings.Disabled, provider) {
+			return "", errors.New("Boss ticket provider is disabled")
+		}
+		var override *string
+		if binary, ok := settings.Overrides[provider]; ok {
+			override = &binary
+		}
+		return probe.ResolveProviderBinary(ctx, provider, override)
+	}
 }

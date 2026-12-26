@@ -620,6 +620,14 @@ func testCandidate(t *testing.T, host string) {
 				"schedule": map[string]any{"kind": "hourly", "minute": 15}, "timezone": "UTC",
 			},
 		})
+		startsBeforeAutomation, err := os.ReadFile(filepath.Join(projectDir, "provider-starts.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bossRuntime := runtime
+		runtime = "20000000-0000-4000-8000-000000000022"
+		send("20000000-0000-4000-8000-000000000056", map[string]any{"type": "closeSession"})
+		runtime = bossRuntime
 		manual := send("20000000-0000-4000-8000-000000000054", map[string]any{
 			"type": "runAutomationNow", "automationId": "20000000-0000-4000-8000-000000000099",
 		})
@@ -628,6 +636,10 @@ func testCandidate(t *testing.T, host string) {
 		}
 		if err := json.Unmarshal(manual, &accepted); err != nil || accepted.Run.Status != "running" {
 			t.Fatalf("manual automation did not dispatch: %+v, %v", accepted.Run, err)
+		}
+		starts, err = os.ReadFile(filepath.Join(projectDir, "provider-starts.txt"))
+		if err != nil || string(starts) != string(startsBeforeAutomation) {
+			t.Fatalf("automation reattachment relaunched the provider: %v", err)
 		}
 		waitOutput(task, "assistant done")
 		for {
