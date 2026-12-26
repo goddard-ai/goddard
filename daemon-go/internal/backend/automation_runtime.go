@@ -190,9 +190,17 @@ func (b *StableRuntimeBackend) prepareAutomationTask(ctx context.Context, run st
 	return nil
 }
 
-// ReconcileRuns settles only runs with persisted terminal turn evidence.
-// Pending records are never replayed into the provider after interruption.
+// RecoverRuns settles runs left by a previous daemon before new dispatch can
+// begin. A saved terminal turn takes precedence over a restart failure.
+func (b AutomationReads) RecoverRuns(ctx context.Context, db *sql.DB) error {
+	return b.reconcileRuns(ctx, db, true)
+}
+
 func (b AutomationReads) ReconcileRuns(ctx context.Context, db *sql.DB) error {
+	return b.reconcileRuns(ctx, db, false)
+}
+
+func (b AutomationReads) reconcileRuns(ctx context.Context, db *sql.DB, restarting bool) error {
 	doc, err := b.Read()
 	if err != nil {
 		return err
@@ -202,28 +210,42 @@ func (b AutomationReads) ReconcileRuns(ctx context.Context, db *sql.DB) error {
 		if err := json.Unmarshal(raw, &run); err != nil {
 			return err
 		}
-		if (run.Status != "running" && run.Status != "pending") || (run.Trigger != "manual" && run.Trigger != "scheduled" && run.Trigger != "webhook") || run.SessionID == "" || run.MessageID == "" || run.TurnID == "" {
+		if run.Status != "running" && run.Status != "pending" {
 			continue
 		}
 		var status string
-		err := db.QueryRowContext(ctx, `SELECT json_extract(t.value,'$.status')
-			FROM session_details d JOIN json_each(d.data,'$.turns') t
-			JOIN messages m ON m.session_id=d.session_id AND m.turn_id=json_extract(t.value,'$.id')
-			WHERE d.session_id=? AND m.id=? AND m.role='user' AND m.turn_id=?
-				AND json_extract(t.value,'$.status') IN ('completed','failed','interrupted')`,
-			run.SessionID, run.MessageID, run.TurnID).Scan(&status)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return err
+		var completedAt sql.NullInt64
+		err := sql.ErrNoRows
+		if run.SessionID != "" && run.MessageID != "" && run.TurnID != "" {
+			err = db.QueryRowContext(ctx, `SELECT json_extract(t.value,'$.status'), json_extract(t.value,'$.completed_at')
+				FROM session_details d JOIN json_each(d.data,'$.turns') t
+				JOIN messages m ON m.session_id=d.session_id AND m.turn_id=json_extract(t.value,'$.id')
+				WHERE d.session_id=? AND m.id=? AND m.role='user' AND m.turn_id=?
+					AND json_extract(t.value,'$.status') IN ('completed','failed','interrupted')`,
+				run.SessionID, run.MessageID, run.TurnID).Scan(&status, &completedAt)
 		}
 		now := time.Now().Unix()
-		run.UpdatedAt, run.FinishedAt = now, &now
-		if status == "completed" {
-			run.Status = "completed"
-		} else {
+		switch {
+		case err == nil && status == "completed":
+			run.Status, run.Error = "completed", ""
+		case err == nil:
 			run.Status, run.Error = "failed", "automation provider turn "+status
+		case !errors.Is(err, sql.ErrNoRows):
+			return err
+		case restarting:
+			run.Status, run.Error = "failed", "the daemon restarted before the run finished; work will not be replayed"
+			run.RefusalKey = "restart:interrupted"
+		case run.Status == "running" && run.StartedAt != nil && now-*run.StartedAt > int64((24*time.Hour)/time.Second):
+			run.Status, run.Error = "failed", "the run timed out waiting for the task"
+			run.RefusalKey = "timeout"
+		default:
+			continue
+		}
+		run.UpdatedAt = now
+		if completedAt.Valid {
+			run.FinishedAt = &completedAt.Int64
+		} else {
+			run.FinishedAt = &now
 		}
 		if err := storage.UpdateStoredAutomationRun(b.Path, run, b.Publish); err != nil {
 			return err

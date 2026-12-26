@@ -249,31 +249,36 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		defer stop()
 	}
-	stopAutomationDispatch := automations.StartDispatchWorker(runtimeCtx, func(err error) {
-		fmt.Fprintf(stderr, "automation dispatch: %v\n", err)
-	})
-	defer stopAutomationDispatch()
-	automationDone := make(chan struct{})
-	go func() {
-		defer close(automationDone)
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-runtimeCtx.Done():
-				return
-			case now := <-ticker.C:
-				err := errors.Join(automations.ReconcileRuns(runtimeCtx, state.DB), automations.DispatchDue(runtimeCtx, now))
-				if err != nil && runtimeCtx.Err() == nil {
-					fmt.Fprintf(stderr, "automation runs: %v\n", err)
+	if err := automations.RecoverRuns(runtimeCtx, state.DB); err != nil {
+		automations.Dispatch = nil
+		fmt.Fprintf(stderr, "automation dispatch disabled after recovery error: %v\n", err)
+	} else {
+		stopAutomationDispatch := automations.StartDispatchWorker(runtimeCtx, func(err error) {
+			fmt.Fprintf(stderr, "automation dispatch: %v\n", err)
+		})
+		defer stopAutomationDispatch()
+		automationDone := make(chan struct{})
+		go func() {
+			defer close(automationDone)
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-runtimeCtx.Done():
+					return
+				case now := <-ticker.C:
+					err := errors.Join(automations.ReconcileRuns(runtimeCtx, state.DB), automations.DispatchDue(runtimeCtx, now))
+					if err != nil && runtimeCtx.Err() == nil {
+						fmt.Fprintf(stderr, "automation runs: %v\n", err)
+					}
 				}
 			}
-		}
-	}()
-	defer func() {
-		stopRuntime()
-		<-automationDone
-	}()
+		}()
+		defer func() {
+			stopRuntime()
+			<-automationDone
+		}()
+	}
 	dispatch := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: runtime}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatch, Runtime: transport.NewRuntimeQueues(dispatch)}
 	handler := &transport.Server{

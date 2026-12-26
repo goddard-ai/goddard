@@ -24,6 +24,7 @@ type StoredAutomationRun struct {
 	StartedAt    *int64 `json:"startedAt,omitempty"`
 	FinishedAt   *int64 `json:"finishedAt,omitempty"`
 	Error        string `json:"error,omitempty"`
+	RefusalKey   string `json:"refusalKey,omitempty"`
 }
 
 type ExistingAutomationRun struct {
@@ -176,8 +177,24 @@ func UpdateStoredAutomationRun(path string, run StoredAutomationRun, publish fun
 			if existing.Status != "pending" && existing.Status != "running" {
 				return rows, nil
 			}
-			var err error
-			rows[i], err = json.Marshal(run)
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &fields); err != nil {
+				return nil, err
+			}
+			updates, err := json.Marshal(run)
+			if err != nil {
+				return nil, err
+			}
+			var changed map[string]json.RawMessage
+			if err := json.Unmarshal(updates, &changed); err != nil {
+				return nil, err
+			}
+			delete(fields, "error")
+			delete(fields, "refusalKey")
+			for key, value := range changed {
+				fields[key] = value
+			}
+			rows[i], err = json.Marshal(fields)
 			if err != nil {
 				return nil, err
 			}
