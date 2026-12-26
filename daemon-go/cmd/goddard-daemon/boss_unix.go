@@ -17,13 +17,13 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/startup"
 )
 
-func startBoss(ctx context.Context, state *startup.State, runtime *backend.StableRuntimeBackend, probe *backend.FixtureProviderProbeBackend, home string, readSettings func() ([]byte, error), stderr io.Writer) (func(), error) {
+func startBoss(ctx context.Context, state *startup.State, runtime *backend.StableRuntimeBackend, probe *backend.FixtureProviderProbeBackend, home, helper string, readSettings func() ([]byte, error), stderr io.Writer) (func(), error) {
 	broker, err := resourcebroker.New(filepath.Join(home, ".goddard", "resource-broker"))
 	if err != nil {
 		return nil, err
 	}
 	return startup.StartBossDispatch(ctx, state.DB, state.Owner, runtime, startup.BossDispatchConfig{
-		Broker: broker, ValidatePath: bossWorkspace,
+		Broker: broker, ValidatePath: bossWorkspace, CoordinatorAgentHelper: helper,
 		ResolveBinary: func(ctx context.Context, provider string) (string, error) {
 			raw, err := readSettings()
 			if err != nil {

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -20,16 +21,27 @@ import (
 
 // BossDispatchConfig supplies the daemon's resource and provider authorities.
 type BossDispatchConfig struct {
-	Broker        *resourcebroker.Broker
-	ValidatePath  func(string) (string, error)
-	ResolveBinary func(context.Context, string) (string, error)
-	Summon        func(*boss.PromptAuthorityGate, func()) *backend.BossSummonBackend
+	CoordinatorAgentHelper string
+	Broker                 *resourcebroker.Broker
+	ValidatePath           func(string) (string, error)
+	ResolveBinary          func(context.Context, string) (string, error)
+	Summon                 func(*boss.PromptAuthorityGate, func()) *backend.BossSummonBackend
 }
 
 // StartBossDispatch owns queue recovery and the associated request handlers.
 func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirectoryOwner, runtime *backend.StableRuntimeBackend, cfg BossDispatchConfig, stderr io.Writer) (func(), error) {
 	if runtime == nil || runtime.Start == nil || cfg.Broker == nil || cfg.ValidatePath == nil || cfg.ResolveBinary == nil || cfg.Summon == nil {
 		return nil, errors.New("Boss dispatch configuration is incomplete")
+	}
+	helper := cfg.CoordinatorAgentHelper
+	if helper != "" {
+		info, err := os.Stat(helper)
+		if err != nil {
+			return nil, fmt.Errorf("Boss agent helper: %w", err)
+		}
+		if !filepath.IsAbs(helper) || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+			return nil, errors.New("Boss agent helper requires an absolute executable file")
+		}
 	}
 	gate, err := boss.NewPromptAuthorityGate(owner)
 	if err != nil {
@@ -141,6 +153,33 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			return nil, nil, errors.New("Boss chat runtime must use its owned workspace")
 		}
 		return validate, release, nil
+	}
+	if helper != "" {
+		runtime.Start.AgentLaunch = func(ctx context.Context, task string) (*storage.StableAgentLaunch, error) {
+			raw, _, err := boss.ReadSnapshot(ctx, db)
+			if err != nil {
+				return nil, err
+			}
+			var roster struct{ SessionID string }
+			if len(raw) == 0 {
+				return nil, nil
+			}
+			if err := json.Unmarshal(raw, &roster); err != nil {
+				return nil, err
+			}
+			if roster.SessionID != task {
+				return nil, nil
+			}
+			row, err := runtime.Sessions.Get(task)
+			if err != nil || string(row["provider"]) != `"codex"` {
+				return nil, err
+			}
+			return &storage.StableAgentLaunch{
+				HelperPath:            helper,
+				DescriptorDir:         filepath.Join(owner.Root(), "boss", "agent-ingress", task),
+				DeveloperInstructions: "Use the scoped goddard-agent CLI for Boss operations. Use goddard-agent boss --help to discover commands.",
+			}, nil
+		}
 	}
 	broker := cfg.Broker
 	type ticketOptions struct {

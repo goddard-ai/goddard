@@ -320,6 +320,12 @@ func testCandidate(t *testing.T, host string) {
 			},
 		}
 		send("20000000-0000-4000-8000-000000000036", startBossChat, firstChat)
+		if os.Getenv("GODDARD_TEST_BOSS_AGENT_HELPER") != "" {
+			env, err := os.ReadFile(filepath.Join(bossWorkspace, "provider-environment.json"))
+			if err != nil || !strings.Contains(string(env), `"GODDARD_RUNTIME_INGRESS"`) {
+				t.Fatalf("Boss provider did not receive scoped CLI provisioning: %v", err)
+			}
+		}
 		send("20000000-0000-4000-8000-000000000038", map[string]any{"type": "closeSession"}, firstChat)
 		runtime = "20000000-0000-4000-8000-000000000039"
 		send("20000000-0000-4000-8000-000000000040", startBossChat, firstChat)
@@ -494,7 +500,11 @@ func TestCandidateChild(t *testing.T) {
 	if os.Getenv("GODDARD_CANDIDATE_TEST_CHILD") != "1" {
 		return
 	}
-	if err := run(context.Background(), []string{"--enable-boss-dispatch"}, os.Stdout, os.Stderr); err != nil {
+	args := []string{"--enable-boss-dispatch"}
+	if helper := os.Getenv("GODDARD_TEST_BOSS_AGENT_HELPER"); helper != "" {
+		args = append(args, "--boss-agent-helper", helper)
+	}
+	if err := run(context.Background(), args, os.Stdout, os.Stderr); err != nil {
 		t.Fatal(err)
 	}
 }
