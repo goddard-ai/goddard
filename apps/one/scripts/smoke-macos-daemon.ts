@@ -31,6 +31,7 @@ import { createRemoteDaemons } from '../src/remote-daemons'
 import { remoteCheckoutCurrent, remoteGitTarget } from '../src/remote-git'
 import { inspectMessageRewind } from '../src/rewind-preflight'
 import { sendPrompt } from '../src/send-prompt'
+import { inspectReclaimSpace, reclaimSpace } from '../src/reclaim-space'
 import { checkSshRemote } from './smoke-macos-ssh'
 import { TerminalSession } from '../src/terminal-session'
 import { createTranscriptStore } from '../src/transcript-store'
@@ -968,6 +969,39 @@ async function checkProjectScriptTerminal(client: WakuClient, repository: string
   }
 }
 
+async function checkReclaimSpace(client: WakuClient, project: Project) {
+  const checkout = join(data, 'reclaim-worktree')
+  git(project.path, 'worktree', 'add', '-b', 'reclaim-fixture', checkout)
+  const generated = join(checkout, 'node_modules')
+  await mkdir(generated)
+  await writeFile(join(checkout, '.gitignore'), 'node_modules/\n')
+  await writeFile(join(generated, 'reproducible'), 'generated content\n')
+  const { task, messageId } = prepareNewTask(newTask(project.id), 'Retain this transcript')
+  const old = Math.floor(Date.now() / 1000) - 72 * 3600
+  task.status = 'idle'
+  task.created_at = task.updated_at = task.last_reply_at = old
+  task.turns = task.turns.map((turn) => ({ ...turn, status: 'completed', completed_at: old }))
+  task.workspace = { kind: 'worktree', path: checkout, name: 'reclaim-worktree' }
+  const saved = await client.request({
+    type: 'saveTaskState', projects: [], sessions: [task], liveSessionIds: [task.id], sessionTails: [],
+  })
+  if (saved.type !== 'taskStateSaved') throw new Error('Could not save the reclaim fixture task.')
+  const scratch = join(data, 'scratch', task.id, 'fixture')
+  await mkdir(scratch, { recursive: true })
+  await writeFile(join(scratch, 'reproducible'), 'scratch content\n')
+  const preview = await inspectReclaimSpace(client, [task], null, () => client.connected)
+  if (preview.length !== 1 ||
+      !preview[0]?.paths.some((row) => row.path === generated) || !preview[0]?.scratch?.bytes ||
+      !existsSync(generated) || !existsSync(scratch))
+    throw new Error('Reclaim inspection did not list both fixture locations without deleting them.')
+  const result = await reclaimSpace(client, preview, () => null, () => client.connected)
+  const hydrated = await client.request({ type: 'hydrateSession', sessionId: task.id })
+  if (!result.bytes || result.failures.length || existsSync(generated) || existsSync(scratch) ||
+      !existsSync(join(checkout, 'staged.txt')) || hydrated.type !== 'session' ||
+      !hydrated.session?.messages.some((message) => message.id === messageId))
+    throw new Error(`Reclaim did not preserve tracked files and history: ${result.failures.join(', ')}`)
+}
+
 async function checkCommandTerminal(client: WakuClient, owner: string) {
   const id = crypto.randomUUID()
   const cwd = join(data, 'runnable-code')
@@ -1315,6 +1349,7 @@ try {
   await sendPrompt(providerFixture, consumed.session, 'Next prompt', async () => {})
   if (!delivered[0]?.includes(`moved to ${moved.session.workspace.path}`) || delivered[1] !== 'Next prompt')
     throw new Error('The provider-facing move notice was missing or repeated.')
+  await checkReclaimSpace(third, project)
   third.disconnect()
   await afterRewind.stop()
   if (previousExecutable && legacy) {
