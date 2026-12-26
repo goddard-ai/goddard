@@ -47,6 +47,27 @@ import { composerWorkItemRevision } from './composer-work-items'
 
 const CopyButton = createButton(styles.copyButton)
 
+function CopyRewindPrompt({ prompt }: { prompt: string }) {
+  const [status, setStatus] = useState<string | null>(null)
+  return (
+    <>
+      <button
+        type="button"
+        className="retry-button"
+        onClick={() => {
+          void One.Clipboard.setString(prompt).then(
+            (copied) => setStatus(copied ? 'Copied edited message.' : 'Could not copy edited message.'),
+            () => setStatus('Could not copy edited message.'),
+          )
+        }}
+      >
+        Copy edited message
+      </button>
+      {status && <span role="status">{status}</span>}
+    </>
+  )
+}
+
 function CopyMessage({ content }: { content: string }) {
   const [state, setState] = useState<'idle' | 'copied' | 'error'>('idle')
   useEffect(() => {
@@ -956,13 +977,7 @@ export function TranscriptView({
             ' The replacement is recorded in the transcript; provider delivery may still be uncertain.'}
           {rewindPending.attachments.length > 0 &&
             ' The saved edit includes attachments; clearing this notice discards their recovery record.'}
-          <button
-            type="button"
-            className="retry-button"
-            onClick={() => void One.Clipboard.setString(rewindPending.prompt)}
-          >
-            Copy edited message
-          </button>
+          <CopyRewindPrompt key={rewindPending.prompt} prompt={rewindPending.prompt} />
           <button type="button" className="retry-button" onClick={onRestoreRewind}>
             Restore edit to composer
           </button>
