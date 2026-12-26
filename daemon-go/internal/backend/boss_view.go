@@ -16,7 +16,7 @@ type BossViewBackend struct {
 	Enabled      func(context.Context) bool
 	Activate     func(context.Context) error
 	Snapshot     func(context.Context) (json.RawMessage, error)
-	ListProjects func(context.Context, string) (any, error)
+	ListProjects func(context.Context, string) ([]CanonicalBossProject, error)
 	Open         func(context.Context, string, *string, string) (any, any, error)
 	// FenceCaller checks the scoped runtime against retired Boss generations.
 	FenceCaller func(context.Context, string) error
@@ -86,16 +86,32 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		if err != nil {
 			return nil, err
 		}
-		action, err := exactObject(operation["action"], "type")
-		if err != nil || string(action["type"]) != `"list"` {
-			return nil, errors.New("Boss project operation is unavailable")
+		action, err := exactObject(operation["action"], "type", "selector")
+		if err != nil {
+			return nil, err
 		}
 		projects, err := b.ListProjects(ctx, agent)
 		if err != nil {
 			return nil, err
 		}
+		var result any
+		switch string(action["type"]) {
+		case `"list"`:
+			if _, supplied := action["selector"]; supplied {
+				return nil, errors.New("Boss project list does not take a selector")
+			}
+			result = map[string]any{"type": "projects", "projects": projects}
+		case `"resolve"`:
+			project, err := ResolveBossProject(projects, action["selector"])
+			if err != nil {
+				return nil, err
+			}
+			result = map[string]any{"type": "project", "project": project}
+		default:
+			return nil, errors.New("Boss project operation is unavailable")
+		}
 		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{
-			"type": "boss", "result": map[string]any{"type": "projects", "projects": projects},
+			"type": "boss", "result": result,
 		}})
 	}
 	if kind != "view" || (agent != "" && b.FenceCaller == nil) {

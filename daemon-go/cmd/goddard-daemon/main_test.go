@@ -418,6 +418,12 @@ func testCandidate(t *testing.T, host string) {
 			if err != nil || !strings.Contains(string(catalog), projectDir) {
 				t.Fatalf("scoped Boss CLI did not discover the registered project: %v: %s", err, catalog)
 			}
+			resolve := exec.CommandContext(ctx, helper, "boss", "projects", "resolve", "--path", projectDir, "--output", "json")
+			resolve.Dir, resolve.Env = command.Dir, command.Env
+			resolved, err := resolve.CombinedOutput()
+			if err != nil || !strings.Contains(string(resolved), projectDir) {
+				t.Fatalf("scoped Boss CLI did not resolve the registered project: %v: %s", err, resolved)
+			}
 			out, err := command.CombinedOutput()
 			if err != nil {
 				t.Fatalf("scoped Boss CLI summon failed: %v: %s", err, out)

@@ -308,7 +308,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	runtime.Fallback = &backend.BossViewBackend{
 		Enabled:  func(context.Context) bool { return true },
 		Activate: func(context.Context) error { wake(); return nil },
-		ListProjects: func(ctx context.Context, caller string) (any, error) {
+		ListProjects: func(ctx context.Context, caller string) ([]backend.CanonicalBossProject, error) {
 			if caller != "" {
 				lease, err := gate.TryObserve()
 				if err != nil {
