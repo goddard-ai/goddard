@@ -34,7 +34,9 @@ export async function checkSshRemote(
   task: AgentSession,
   project: Project,
   release: 'missing' | 'valid' | 'bad-checksum',
-  checkWorktree?: (client: WakuClient, directory: string) => Promise<void>,
+  checkWorktree?: (
+    client: WakuClient, directory: string, reconnect: () => Promise<WakuClient>,
+  ) => Promise<void>,
 ) {
   // Use a short path for OpenSSH control sockets.
   const directory = await mkdtemp('/tmp/goddard-one-ssh-')
@@ -287,7 +289,8 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
     } finally {
       await link.close()
     }
-    const reconnected = await open(host, interactive, controller)
+    let reconnected = await open(host, interactive, controller)
+    let extraConnections = 0
     try {
       const result = await reconnected.client.request({ type: 'hydrateSession', sessionId: task.id })
       if (
@@ -299,7 +302,12 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
         throw new Error('The moved SSH worktree did not survive reconnect.')
       if (movedPath) {
         await checkReclaimSpace(reconnected.client, project.id, movedPath, remote)
-        await checkWorktree?.(reconnected.client, directory)
+        await checkWorktree?.(reconnected.client, directory, async () => {
+          await reconnected.close()
+          reconnected = await open(host, interactive, AbortSignal.timeout(45_000))
+          extraConnections++
+          return reconnected.client
+        })
       }
       if (await readFile(pidFile, 'utf8') !== pid)
         throw new Error('The packaged bootstrap did not reuse the live daemon.')
@@ -307,7 +315,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
       await reconnected.close()
     }
     checkReleaseRequests()
-    if (promptCount !== (interactive ? 3 : 0))
+    if (promptCount !== (interactive ? 3 + extraConnections : 0))
       throw new Error('OpenSSH issued the wrong number of key passphrase prompts.')
     if (existsSync(control)) throw new Error('One left behind the SSH control directory.')
     await rejects(() => Bun.connect({

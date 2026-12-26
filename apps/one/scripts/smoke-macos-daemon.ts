@@ -1293,7 +1293,7 @@ try {
   await checkDirectRemote(address, task, project)
   if (process.env.GODDARD_ONE_SMOKE_SSH === '1') {
     for (const release of ['missing', 'valid', 'bad-checksum'] as const)
-      await checkSshRemote(resolve(bundle), task, project, release, async (client, directory) => {
+      await checkSshRemote(resolve(bundle), task, project, release, async (client, directory, reconnect) => {
         const repository = join(directory, 'git-review')
         const worktree = join(directory, 'git-review-worktree')
         await createRepository(repository)
@@ -1327,8 +1327,10 @@ try {
         await checkRewind(client, rewindTask, rewindCheckout)
         if (git(worktree, 'rev-parse', 'HEAD') !== siblingHead || git(worktree, 'status', '--porcelain'))
           throw new Error('SSH rewind changed the sibling worktree.')
+
+        await checkRemoteCodeBlock(client, {}, rewindTask.id, rewindCheckout, reconnect)
       })
-    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, reconnect, linked worktree Git review, rewind, and cleanup checks.')
+    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, reconnect, linked worktree Git review, rewind, command terminal reattachment, and cleanup checks.')
   }
   await checkWorktreeCommit(second, repository)
   await checkBaseChange(second, repository, project, task)
