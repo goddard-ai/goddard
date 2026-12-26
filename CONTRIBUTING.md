@@ -144,6 +144,14 @@ release candidates through the [release PR process](RELEASING.md#cutting-a-relea
   preserving provider-native event order and session semantics.
 - Add or update tests for behavior that can be verified without the UI.
 
+### Updating GPUI
+
+Develop GPUI changes on [the fork’s dev branch](https://github.com/goddard-ai/gpui/tree/dev).
+Goddard pins a specific commit so builds stay reproducible as the branch
+advances. When adopting a new revision, set all GPUI `rev` entries in
+`Cargo.toml` to the same full commit SHA and commit the updated `Cargo.lock`
+alongside it.
+
 ## Checks
 
 Run the focused checks relevant to your change, then run the full baseline
