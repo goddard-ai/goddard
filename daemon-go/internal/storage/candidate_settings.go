@@ -80,7 +80,7 @@ func SaveCandidateIntegrationProviders(path string, current []byte, id string, p
 	if err != nil {
 		return nil, err
 	}
-	return saveCandidateIntegration(path, current, proposed, validate)
+	return saveCandidateIntegration(path, current, proposed, validate, nil)
 }
 
 // DisconnectCandidateIntegration commits removal before its caller removes
@@ -90,10 +90,23 @@ func DisconnectCandidateIntegration(path string, current []byte, id string, vali
 	if err != nil {
 		return nil, err
 	}
-	return saveCandidateIntegration(path, current, proposed, validate)
+	return saveCandidateIntegration(path, current, proposed, validate, nil)
 }
 
-func saveCandidateIntegration(path string, current, proposed []byte, validate CandidateMCPSettingsValidator) (json.RawMessage, error) {
+// ConnectCandidateIntegration records an API-key connection after the
+// requested delivery is validated and the credential is stored.
+func ConnectCandidateIntegration(path string, current []byte, id, variant string, providers json.RawMessage, validate CandidateMCPSettingsValidator, storeCredential func() error) (json.RawMessage, error) {
+	if storeCredential == nil {
+		return nil, errors.New("integration credential store is unavailable")
+	}
+	proposed, err := connectIntegrationSettings(current, id, variant, "connected", providers)
+	if err != nil {
+		return nil, err
+	}
+	return saveCandidateIntegration(path, current, proposed, validate, storeCredential)
+}
+
+func saveCandidateIntegration(path string, current, proposed []byte, validate CandidateMCPSettingsValidator, beforeCommit func() error) (json.RawMessage, error) {
 	if validate == nil {
 		return nil, errors.New("integration provider delivery is unavailable")
 	}
@@ -108,6 +121,11 @@ func saveCandidateIntegration(path string, current, proposed []byte, validate Ca
 	}
 	if err := validate(before, after); err != nil {
 		return nil, err
+	}
+	if beforeCommit != nil {
+		if err := beforeCommit(); err != nil {
+			return nil, err
+		}
 	}
 	if err := writeSettingsAtomic(path, proposed); err != nil {
 		return nil, err

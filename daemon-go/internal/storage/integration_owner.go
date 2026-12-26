@@ -166,32 +166,12 @@ func (s *PartialSettingsOwner) connectIntegration(id, variant, auth string, rawP
 	if s == nil || s.store == nil {
 		return errors.New("settings owner is not initialized")
 	}
-	providers, err := decodeIntegrationProviders(rawProviders)
-	if err != nil {
-		return err
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	current := s.store.Get()
-	var doc map[string]json.RawMessage
-	if json.Unmarshal(current, &doc) != nil || doc == nil {
-		return invalidSettings()
-	}
-	items, err := decodeIntegrationSettings(doc["integrations"])
+	proposed, err := connectIntegrationSettings(current, id, variant, auth, rawProviders)
 	if err != nil {
 		return err
-	}
-	filtered := make([]IntegrationSetting, 0, len(items)+1)
-	for _, item := range items {
-		if item.ID != id {
-			filtered = append(filtered, item)
-		}
-	}
-	filtered = append(filtered, IntegrationSetting{ID: id, VariantID: variant, Providers: providers, Auth: auth})
-	doc["integrations"] = settingsRaw(filtered)
-	proposed, err := json.Marshal(doc)
-	if err != nil {
-		return invalidSettings()
 	}
 	if validate != nil {
 		if err = validate(current, proposed); err != nil {
@@ -210,6 +190,34 @@ func (s *PartialSettingsOwner) connectIntegration(id, variant, auth string, rawP
 		notify(s.store.Get())
 	}
 	return nil
+}
+
+func connectIntegrationSettings(current []byte, id, variant, auth string, rawProviders json.RawMessage) ([]byte, error) {
+	providers, err := decodeIntegrationProviders(rawProviders)
+	if err != nil {
+		return nil, err
+	}
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(current, &doc) != nil || doc == nil {
+		return nil, invalidSettings()
+	}
+	items, err := decodeIntegrationSettings(doc["integrations"])
+	if err != nil {
+		return nil, err
+	}
+	filtered := make([]IntegrationSetting, 0, len(items)+1)
+	for _, item := range items {
+		if item.ID != id {
+			filtered = append(filtered, item)
+		}
+	}
+	filtered = append(filtered, IntegrationSetting{ID: id, VariantID: variant, Providers: providers, Auth: auth})
+	doc["integrations"] = settingsRaw(filtered)
+	proposed, err := json.Marshal(doc)
+	if err != nil {
+		return nil, invalidSettings()
+	}
+	return proposed, nil
 }
 
 // CompleteIntegrationAuth persists the credential before marking the first

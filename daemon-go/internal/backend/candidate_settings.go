@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
@@ -18,6 +19,7 @@ type CandidateSettingsBackend struct {
 	Hub                     *transport.Hub
 	EvalLogPath             string
 	SetIntegrationProviders func(current []byte, id string, providers json.RawMessage) (json.RawMessage, error)
+	ConnectIntegration      func(context.Context, []byte, string, string, string, json.RawMessage) (json.RawMessage, error)
 	DisconnectIntegration   func(context.Context, []byte, string) (json.RawMessage, error)
 	mu                      sync.Mutex
 	Fallback                transport.RequestBackend
@@ -32,7 +34,7 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	if err := json.Unmarshal(fields["type"], &kind); err != nil {
 		return nil, err
 	}
-	if kind != "getSettings" && kind != "updateSettings" && kind != "loadEvalUsage" && kind != "listIntegrations" && kind != "setIntegrationProviders" && kind != "disconnectIntegration" {
+	if kind != "getSettings" && kind != "updateSettings" && kind != "loadEvalUsage" && kind != "listIntegrations" && kind != "setIntegrationProviders" && kind != "disconnectIntegration" && kind != "connectIntegration" {
 		return b.Fallback.Handle(ctx, request, agent)
 	}
 	if agent != "" {
@@ -47,6 +49,9 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	}
 	if kind == "disconnectIntegration" {
 		names = append(names, "id")
+	}
+	if kind == "connectIntegration" {
+		names = append(names, "id", "variantId", "providers", "apiKey")
 	}
 	fields, err = exactObject(request.Command, names...)
 	if err != nil {
@@ -63,7 +68,7 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	if err != nil {
 		return nil, err
 	}
-	if kind == "updateSettings" || kind == "setIntegrationProviders" || kind == "disconnectIntegration" {
+	if kind == "updateSettings" || kind == "setIntegrationProviders" || kind == "disconnectIntegration" || kind == "connectIntegration" {
 		if b.Hub == nil {
 			return nil, errors.New("settings writes are unavailable")
 		}
@@ -78,6 +83,21 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 				return nil, errors.New("integration provider delivery is unavailable")
 			}
 			updated, err = b.SetIntegrationProviders(raw, *id, fields["providers"])
+		case "connectIntegration":
+			var id, variant, key *string
+			if json.Unmarshal(fields["id"], &id) != nil || id == nil || json.Unmarshal(fields["variantId"], &variant) != nil || variant == nil || len(fields["providers"]) == 0 {
+				return nil, errors.New("invalid integration connect request")
+			}
+			if rawKey := fields["apiKey"]; len(rawKey) != 0 && json.Unmarshal(rawKey, &key) != nil {
+				return nil, errors.New("invalid integration API key")
+			}
+			if key == nil || strings.TrimSpace(*key) == "" {
+				return nil, errors.New("integration browser authorization is unavailable")
+			}
+			if b.ConnectIntegration == nil {
+				return nil, errors.New("integration connect is unavailable")
+			}
+			updated, err = b.ConnectIntegration(ctx, raw, *id, *variant, *key, fields["providers"])
 		case "disconnectIntegration":
 			var id *string
 			if json.Unmarshal(fields["id"], &id) != nil || id == nil {

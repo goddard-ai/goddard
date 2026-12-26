@@ -231,6 +231,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if strings.Contains(capabilities.AdapterVersions["codex"], "+http-mcp.1") {
 			secretStore := storage.NewSecretStore(state.Owner.Root())
 			credentials := &integrations.CredentialManager{Store: secretStore}
+			settings.ConnectIntegration = func(ctx context.Context, current []byte, id, variant, key string, providers json.RawMessage) (json.RawMessage, error) {
+				selected, err := integrations.CatalogVariantID(id, variant)
+				if err != nil {
+					return nil, err
+				}
+				return storage.ConnectCandidateIntegration(settingsPath, current, id, selected, providers, validateMCP, func() error {
+					return credentials.StoreAPIKey(ctx, id, key)
+				})
+			}
 			settings.DisconnectIntegration = func(ctx context.Context, current []byte, id string) (json.RawMessage, error) {
 				updated, err := storage.DisconnectCandidateIntegration(settingsPath, current, id, validateMCP)
 				if err != nil {
