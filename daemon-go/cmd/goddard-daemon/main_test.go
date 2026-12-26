@@ -404,15 +404,34 @@ func testCandidate(t *testing.T, host string) {
 			"turnId": "20000000-0000-4000-8000-000000000045", "messageId": "20000000-0000-4000-8000-000000000046",
 		}, firstChat)
 		waitOutput(firstChat, "waiting")
-		assistantReply := send("20000000-0000-4000-8000-000000000047", map[string]any{
-			"type": "boss", "operation": map[string]any{
-				"type": "summon", "jobTitle": "Candidate Boss Assistant", "project": projectDir,
-				"provider": "codex", "model": "fixture", "workGoal": "assistant", "prompt": "assistant-answer",
-			},
-		})
-		bossReply.Result.SessionID = ""
-		if err := json.Unmarshal(assistantReply, &bossReply); err != nil || bossReply.Result.SessionID == "" {
-			t.Fatalf("Boss Assistant summon produced no task: %s, %v", assistantReply, err)
+		if helper := os.Getenv("GODDARD_TEST_BOSS_AGENT_HELPER"); helper != "" {
+			command := exec.CommandContext(ctx, helper, "boss", "assist", "--title", "Candidate Boss Assistant",
+				"--text", "assistant-answer", "--project", projectDir, "--model", "fixture", "--output", "json")
+			command.Dir = bossWorkspace
+			command.Env = []string{
+				"HOME=" + home, "PATH=" + os.Getenv("PATH"), "GODDARD_TASK_ID=" + firstChat,
+				"GODDARD_RUNTIME_INGRESS=" + filepath.Join(root, "boss", "agent-ingress", firstChat, "ingress.json"),
+			}
+			out, err := command.CombinedOutput()
+			if err != nil {
+				t.Fatalf("scoped Boss CLI summon failed: %v: %s", err, out)
+			}
+			var reply struct{ ID string }
+			if err := json.Unmarshal(out, &reply); err != nil || reply.ID == "" {
+				t.Fatalf("scoped Boss CLI returned no Assistant ID: %s, %v", out, err)
+			}
+			bossReply.Result.SessionID = reply.ID
+		} else {
+			assistantReply := send("20000000-0000-4000-8000-000000000047", map[string]any{
+				"type": "boss", "operation": map[string]any{
+					"type": "summon", "jobTitle": "Candidate Boss Assistant", "project": projectDir,
+					"provider": "codex", "model": "fixture", "workGoal": "assistant", "prompt": "assistant-answer",
+				},
+			})
+			bossReply.Result.SessionID = ""
+			if err := json.Unmarshal(assistantReply, &bossReply); err != nil || bossReply.Result.SessionID == "" {
+				t.Fatalf("Boss Assistant summon produced no task: %s, %v", assistantReply, err)
+			}
 		}
 		waitOutput(bossReply.Result.SessionID, "assistant done")
 		ticker := time.NewTicker(20 * time.Millisecond)
