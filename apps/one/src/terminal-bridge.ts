@@ -34,6 +34,7 @@ export class TerminalBridge {
   private exited = false
   private ready = false
   private disposed = false
+  private closeRequested = false
 
   constructor(
     client: WakuClient,
@@ -205,9 +206,10 @@ export class TerminalBridge {
   }
 
   async close(): Promise<void> {
-    if (this.disposed) return
-    this.checkout.invalidate()
+    if (this.disposed && !this.closeRequested) return
+    if (!this.disposed) this.checkout.invalidate()
     this.disposed = true
+    this.closeRequested = true
     await this.session.close()
   }
 

@@ -69,6 +69,32 @@ test('closing before a queued open does not create a PTY', async () => {
   expect(calls).toEqual([])
 })
 
+test('concurrent close callers wait for the same daemon acknowledgement', async () => {
+  let resolveClose!: (response: unknown) => void
+  const requests: string[] = []
+  const client = {
+    request(command: { type: string }) {
+      requests.push(command.type)
+      return new Promise((resolve) => { resolveClose = resolve })
+    },
+  } as unknown as WakuClient
+  const bridge = new TerminalBridge(client, 'terminal', 'task', '/work', {
+    write: async () => {},
+    title() {},
+    exit() {},
+    error() {},
+  }, true)
+  const first = bridge.close()
+  let settled = false
+  const second = bridge.close().then(() => { settled = true })
+  await Promise.resolve()
+  expect(settled).toBe(false)
+  expect(requests).toEqual(['closeTerminal'])
+  resolveClose({ type: 'ack' })
+  await Promise.all([first, second])
+  expect(settled).toBe(true)
+})
+
 test('terminal shortcut messages are restricted and ignored after close', async () => {
   const client = {} as WakuClient
   const shortcuts: string[] = []
