@@ -26,20 +26,14 @@ export function TranscriptMarkdown({ source, run, onLinkPress, commitClient, com
     lookup: NonNullable<typeof lookup>; cwd: string; entries: Map<string, CommitEntry>
   } | null>(null)
   useEffect(() => {
-    if (!lookup?.client.connected) return
-    let active = true
-    const stop = lookup.client.subscribeConnectionState((state) => {
-      if (state !== 'connected') {
-        active = false
-        setResolved(null)
-      }
-    })
-    void (async () => {
+    if (!lookup) return
+    let generation = 0
+    const confirm = async (current: () => boolean) => {
       const cwd = await transcriptCommitCheckout(lookup.client, lookup.cwd, lookup.context)
       const entries = new Map<string, CommitEntry>()
       const hashes = [...new Set(lookup.candidates.map((candidate) => candidate.sha))].slice(0, 12)
       for (const sha of hashes) {
-        if (!active) return
+        if (!current()) return
         try {
           const entry = await readTranscriptCommit(lookup.client, cwd, sha)
           if (entry) entries.set(sha, entry)
@@ -47,14 +41,21 @@ export function TranscriptMarkdown({ source, run, onLinkPress, commitClient, com
           // Git may not know this hexadecimal token.
         }
       }
-      if (active) setResolved({ lookup, cwd, entries })
-    })().catch(() => {})
-    return () => { active = false; stop() }
+      if (current()) setResolved({ lookup, cwd, entries })
+    }
+    const stop = lookup.client.subscribeConnectionState((state) => {
+      const visit = ++generation
+      if (state === 'connected') void confirm(() => visit === generation).catch(() => {})
+      else setResolved(null)
+    })
+    return () => { generation++; stop() }
   }, [lookup])
   const confirmed = resolved?.lookup === lookup ? resolved : null
-  const parts = useMemo(() => transcriptCodeBlocks(confirmed
-    ? transcriptCommitLinks(source, confirmed.lookup.candidates, confirmed.entries)
-    : source), [source, confirmed])
+  const originalParts = useMemo(() => transcriptCodeBlocks(source), [source])
+  const parts = useMemo(() => confirmed ? originalParts.map((part) => part.code ? part : {
+    ...part,
+    source: transcriptCommitLinks(part.source, confirmed.lookup.candidates, confirmed.entries, part.offset),
+  }) : originalParts, [originalParts, confirmed])
   function openLink(target: string) {
     if (!target.startsWith(transcriptCommitScheme)) return onLinkPress?.(target)
     const entry = confirmed?.entries.get(target.slice(transcriptCommitScheme.length))

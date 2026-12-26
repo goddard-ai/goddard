@@ -44,13 +44,18 @@ export function transcriptCommitCandidates(source: string): Candidate[] {
   return candidates
 }
 
-export function transcriptCommitLinks(source: string, candidates: readonly Candidate[], known: ReadonlyMap<string, unknown>) {
+export function transcriptCommitLinks(
+  source: string,
+  candidates: readonly Candidate[],
+  known: ReadonlyMap<string, unknown>,
+  offset = 0,
+) {
   let cursor = 0
   const parts: string[] = []
   for (const { sha, start, end, label } of candidates) {
-    if (!known.has(sha)) continue
-    parts.push(source.slice(cursor, start), `[${label}](${transcriptCommitScheme}${sha})`)
-    cursor = end
+    if (start < offset || end > offset + source.length || !known.has(sha)) continue
+    parts.push(source.slice(cursor, start - offset), `[${label}](${transcriptCommitScheme}${sha})`)
+    cursor = end - offset
   }
   return parts.length ? parts.join('') + source.slice(cursor) : source
 }
