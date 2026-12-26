@@ -63,8 +63,9 @@ separate from the Rust installation's data. Preview-created tasks stay in
 the preview data directory.
 
 With the packaged preview already open, use
-`goddard-preview://task/<task-id>?message=<message-id>` to open a local task
-or `goddard-preview://new-task?prompt=<encoded-text>` to stage a draft.
+`goddard-preview://task/<task-id>?message=<message-id>` to open a task
+in the local catalog or a loaded remote catalog. Use
+`goddard-preview://new-task?prompt=<encoded-text>` to stage a draft.
 The preview has a dedicated scheme so the Rust desktop keeps handling
 `goddard://` links.
 
@@ -75,10 +76,10 @@ To build the bundle with a release-profile daemon, run:
 bun run --filter @waku/one build:release
 ```
 
-This writes to the same app path as the development build. The release-profile
-daemon uses the installed app's data directory unless
-`GODDARD_DEV_DATA_DIR` is set. The command builds and signs a local bundle.
-It does not create a release distribution or notarize the app.
+This builds and signs a local preview at the same app path as the development
+build. Launch it with `GODDARD_DEV_DATA_DIR` pointing to isolated preview data,
+as with the debug-profile preview. Release distribution and notarization use
+a separate release process.
 
 Onyxia's Panda styles are generated automatically for `dev`, `check`, and
 `build`, or manually with `bun run --filter @waku/one styles`. Generated files

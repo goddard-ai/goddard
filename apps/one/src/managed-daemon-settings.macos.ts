@@ -6,9 +6,9 @@ export async function readMacDaemonSettings(): Promise<ManagedDaemonSettings> {
   const env = ProcessInfo.processInfo.environment
   const files = FileManager.default
   const resources = Bundle.main.resourcePath
-  const profile = resources && files.contents(`${resources}/goddard-daemon-profile`)
+  const packagedPreview = resources && files.fileExistsAtPath(`${resources}/goddard-daemon-profile`)
   const override = env.GODDARD_DEV_DATA_DIR?.trim()
-  if (profile && new TextDecoder().decode(profile).trim() === 'debug' && !override)
+  if (packagedPreview && !override)
     throw new ManagedDaemonHostError('Set GODDARD_DEV_DATA_DIR to start the One preview with isolated data.')
   const home = NSURL.initString(files.homeDirectoryForCurrentUser)?.path
   const directory = override || (home ? `${home}/.goddard` : null)
