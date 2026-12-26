@@ -295,6 +295,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Pair: pairing.Pair, Credentials: pairing,
 	}
 	server := &http.Server{Handler: automations.WithWebhookRoute(handler), BaseContext: func(net.Listener) context.Context { return ctx }}
+	stopAdvert, advertErr := startup.StartLANAdvert(ctx, root, daemonName, listener.Addr().(*net.TCPAddr), transport.CurrentProtocolVersion, stderr)
+	if advertErr != nil {
+		fmt.Fprintf(stderr, "could not advertise the daemon on the LAN: %v\n", advertErr)
+	} else {
+		defer stopAdvert()
+	}
 	ready := transport.DaemonReady{
 		Address: listener.Addr().String(), ProtocolVersion: transport.CurrentProtocolVersion, PID: os.Getpid(),
 	}
