@@ -356,6 +356,15 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			}
 			return automations.Read()
 		},
+		RemoveAutomation: func(ctx context.Context, id string) (backend.AutomationDocument, error) {
+			if err := ctx.Err(); err != nil {
+				return backend.AutomationDocument{}, err
+			}
+			if err := storage.RemoveStoredAutomation(automations.Path, id, runtime.Hub.BroadcastAutomationsChanged); err != nil {
+				return backend.AutomationDocument{}, err
+			}
+			return automations.Read()
+		},
 		ListAutomations: func(ctx context.Context, caller string) (backend.AutomationDocument, error) {
 			if _, err := readCoordinatorState(ctx, caller); err != nil {
 				return backend.AutomationDocument{}, err

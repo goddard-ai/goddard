@@ -268,7 +268,25 @@ func (b AutomationReads) acceptRun(id string, now time.Time, trigger, webhookKey
 
 func (b AutomationReads) dispatchRun(ctx context.Context, accepted storage.ExistingAutomationRun) error {
 	run := accepted.StoredAutomationRun
-	err := ctx.Err()
+	doc, err := b.Read()
+	if err != nil {
+		return err
+	}
+	pending := false
+	for _, raw := range doc.Runs {
+		var row storage.StoredAutomationRun
+		if err := json.Unmarshal(raw, &row); err != nil {
+			return err
+		}
+		if row.ID == run.ID {
+			pending = row.Status == "pending"
+			break
+		}
+	}
+	if !pending {
+		return nil
+	}
+	err = ctx.Err()
 	if err == nil && accepted.Check != nil {
 		result := runAutomationPrecheck(ctx, *accepted.Check)
 		run.Precheck = &result

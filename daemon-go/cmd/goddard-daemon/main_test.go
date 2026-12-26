@@ -902,6 +902,18 @@ func testCandidate(t *testing.T, host string) {
 			}
 		}
 
+		send("20000000-0000-4000-8000-000000000064", map[string]any{
+			"type": "removeAutomation", "automationId": webhook.Automation.ID,
+		})
+		stored, err := os.ReadFile(filepath.Join(root, "automations.json"))
+		if err != nil || strings.Contains(string(stored), webhook.Automation.ID) || strings.Contains(string(stored), skipped) {
+			t.Fatalf("deleted automation or its run history remains: %v", err)
+		}
+		var savedReply int
+		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM messages WHERE session_id=? AND role='assistant'", run).Scan(&savedReply); err != nil || savedReply == 0 {
+			t.Fatalf("automation deletion did not preserve the task transcript: %v", err)
+		}
+
 	}
 	shutdown()
 }

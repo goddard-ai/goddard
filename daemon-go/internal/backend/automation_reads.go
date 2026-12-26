@@ -65,6 +65,23 @@ func (b AutomationReads) Handle(ctx context.Context, request transport.Request, 
 		}
 		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "automationRun", "run": run}})
 	}
+	if string(fields["type"]) == `"removeAutomation"` {
+		if agent != "" {
+			return nil, errors.New("only the human can remove desktop automations")
+		}
+		fields, err := exactObject(request.Command, "type", "automationId")
+		if err != nil {
+			return nil, err
+		}
+		var id string
+		if err := json.Unmarshal(fields["automationId"], &id); err != nil {
+			return nil, err
+		}
+		if err := storage.RemoveStoredAutomation(b.Path, id, b.Publish); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+	}
 	if string(fields["type"]) == `"upsertAutomation"` {
 		if agent != "" {
 			return nil, errors.New("only the human can edit desktop automations")

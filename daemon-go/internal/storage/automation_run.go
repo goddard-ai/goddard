@@ -232,7 +232,17 @@ func UpdateStoredAutomationRun(path string, run StoredAutomationRun, publish fun
 			doc["automations"], err = json.Marshal(definitions)
 			return rows, err
 		}
-		return nil, errors.New("automation run is unavailable")
+		var definitions []struct{ ID string }
+		if err := json.Unmarshal(doc["automations"], &definitions); err != nil {
+			return nil, err
+		}
+		for _, definition := range definitions {
+			if definition.ID == run.AutomationID {
+				return nil, errors.New("automation run is unavailable")
+			}
+		}
+		// The definition and run may have been deleted during dispatch.
+		return rows, nil
 	})
 }
 

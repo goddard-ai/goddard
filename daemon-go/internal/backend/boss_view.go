@@ -18,6 +18,7 @@ type BossViewBackend struct {
 	Snapshot             func(context.Context) (json.RawMessage, error)
 	Context              func(context.Context, string) (string, error)
 	SetAutomationEnabled func(context.Context, string, bool) (AutomationDocument, error)
+	RemoveAutomation     func(context.Context, string) (AutomationDocument, error)
 	ListAutomations      func(context.Context, string) (AutomationDocument, error)
 	ListProjects         func(context.Context, string) ([]CanonicalBossProject, error)
 	Open                 func(context.Context, string, *string, string) (any, any, error)
@@ -109,6 +110,15 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 				return nil, errors.New("changing automation state requires an ID")
 			}
 			state, err = b.SetAutomationEnabled(ctx, id, string(action["type"]) == `"resume"`)
+		case `"delete"`:
+			if agent != "" || b.RemoveAutomation == nil {
+				return nil, errors.New("removing an automation requires a human client")
+			}
+			var id string
+			if err := json.Unmarshal(action["automationId"], &id); err != nil {
+				return nil, errors.New("removing an automation requires an ID")
+			}
+			state, err = b.RemoveAutomation(ctx, id)
 		default:
 			return nil, errors.New("Boss automation operation is unavailable")
 		}
