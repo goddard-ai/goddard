@@ -21,6 +21,9 @@ function fixture() {
   } as unknown as GitPanelSnapshot
   const state = {
     next: reviewed,
+    unstaged: false,
+    patch: '-old\n+one\n' as string | null,
+    afterPatch: () => {},
     active: true,
     lost: false,
     tip: { sha: 'abc', subject: 'Old commit' },
@@ -55,10 +58,16 @@ function fixture() {
           return reply({
             type: 'commitSnapshot',
             snapshot: {
-              branch: 'topic', has_staged: true, has_unstaged: false, can_push: true,
+              branch: 'topic', has_staged: true, has_unstaged: state.unstaged, can_push: true,
               staged_additions: 1, additions: 3,
             },
           })
+        case 'collectReviewDiff':
+          state.afterPatch()
+          if (state.patch === null) throw new Error('Patch unavailable')
+          return reply({ type: 'reviewDiff', data: {
+            source: operation.source, patch: state.patch, numstat: '1\t1\tworking', completeContext: true,
+          } })
         case 'inspectGitPanel':
           return reply({ type: 'gitPanel', snapshot: state.next })
         case 'generateCommitMessage':
@@ -85,7 +94,7 @@ function fixture() {
     task: { provider: 'codex', incognito: true } as AgentSession,
   }
   const run = (action: CommitAction, message = 'subject') =>
-    runCommitAction(context, reviewed, action, message, false, storage)
+    runCommitAction(context, { reviewed, workingPatch: null }, action, message, false, storage)
   return {
     context, state, run, calls, values, storage,
     reconnect() {
@@ -329,4 +338,73 @@ test('commit recovery rejects stale history, reconnects and replaced attempts', 
     await expect(loadCommitRecovery(f.context, receipt, f.storage)).rejects.toThrow('changed')
     expect(f.values.size).toBe(1)
   }
+})
+
+function mixedChanges() {
+  const f = fixture()
+  f.state.unstaged = true
+  f.state.next = { ...f.state.next, unstaged: [
+    { path: 'working', status: 'M', untracked: false, additions: 1, deletions: 1 },
+  ] }
+  return f
+}
+
+test('same-count edits prevent generation, commit and commit-and-push without a receipt', async () => {
+  for (const action of ['generate', 'commit', 'both'] as const) {
+    const f = mixedChanges()
+    const review = await loadCommitReview(f.context)
+    f.state.patch = '-old\n+two\n'
+    await expect(runCommitAction(f.context, review, action, 'message', true, f.storage))
+      .rejects.toThrow('Files changed since review')
+    expect(f.calls.filter(op => op.type === 'collectReviewDiff')).toEqual([
+      { type: 'collectReviewDiff', cwd: '/remote', source: 'unstaged' },
+      { type: 'collectReviewDiff', cwd: '/remote', source: 'unstaged' },
+    ])
+    expect(f.calls.some(op => ['generateCommitMessage', 'commit', 'push'].includes(op.type))).toBe(false)
+    expect(f.values.size).toBe(0)
+  }
+})
+
+test('unavailable working patch blocks only actions that include the working copy', async () => {
+  const f = mixedChanges()
+  f.state.patch = null
+  const review = await loadCommitReview(f.context)
+  await expect(runCommitAction(f.context, review, 'commit', 'all', true, f.storage))
+    .rejects.toThrow('Could not verify unstaged changes')
+  expect(f.values.size).toBe(0)
+  await runCommitAction(f.context, review, 'commit', 'index', false, f.storage)
+  expect(f.calls.at(-1)).toMatchObject({ type: 'commit', include_unstaged: false })
+})
+
+test('reconnect while checking the patch invalidates the commit visit', async () => {
+  const f = mixedChanges()
+  const review = await loadCommitReview(f.context)
+  f.state.afterPatch = f.reconnect
+  await expect(runCommitAction(f.context, review, 'both', 'message', true, f.storage))
+    .rejects.toThrow('checkout changed')
+  expect(f.calls.some(op => op.type === 'commit')).toBe(false)
+  expect(f.values.size).toBe(0)
+})
+
+test('a generated subject does not authorize a later edit to the working copy', async () => {
+  const f = mixedChanges()
+  const review = await loadCommitReview(f.context)
+  const generated = await runCommitAction(f.context, review, 'both', '', true, f.storage)
+  expect(generated.subject).toBe('generated subject')
+  f.state.patch = '-old\n+two\n'
+  await expect(runCommitAction(f.context, review, 'both', generated.subject!, true, f.storage))
+    .rejects.toThrow('Files changed since review')
+  expect(f.calls.some(op => op.type === 'commit' || op.type === 'push')).toBe(false)
+  expect(f.values.size).toBe(0)
+})
+
+test('another commit receipt arriving during patch verification is retained', async () => {
+  const f = mixedChanges()
+  const review = await loadCommitReview(f.context)
+  const key = 'goddard.one.pending-commit:remote'
+  f.state.afterPatch = () => { f.values.set(key, 'other') }
+  await expect(runCommitAction(f.context, review, 'commit', 'message', true, f.storage))
+    .rejects.toThrow('pending Git operations')
+  expect(f.calls.some(op => op.type === 'commit')).toBe(false)
+  expect(f.values.get(key)).toBe('other')
 })

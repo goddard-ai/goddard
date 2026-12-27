@@ -109,7 +109,7 @@ export function GitCommitDialog({
     try {
       const result = await runCommitAction(
         { ...context, current: () => alive.current && context.current() },
-        review.reviewed,
+        review,
         action,
         message,
         include,

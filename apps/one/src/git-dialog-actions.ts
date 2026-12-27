@@ -7,6 +7,8 @@ import {
   readCommitTip,
   saveCommitIntent,
 } from './git-commit-journal'
+import { verifyReviewedPatch, type ReviewedPatch } from './git-reviewed-patch'
+import { readWorkspaceReview } from './workspace-review-data'
 import { matchesCommitScope } from './git-commit-scope'
 import { pushReviewedBranch, samePushTarget } from './git-push'
 
@@ -75,7 +77,18 @@ export async function loadCommitReview(context: CommitContext) {
     result.result.snapshot.can_push !== reviewed.can_push
   )
     throw new Error('The branch or changes could not be confirmed. Reopen the dialog to review them.')
-  return { reviewed, counts: result.result.snapshot }
+  // A working-copy edit can preserve the entire status projection. Keep the
+  // patch in this dialog only. A failed read must still allow staged-only
+  // commits and standalone pushes.
+  let workingPatch: ReviewedPatch | null = null
+  if (reviewed.unstaged.length && context.current()) {
+    try {
+      workingPatch = { data: await readWorkspaceReview(context.client, context.cwd, 'unstaged') }
+    } catch {
+      // The action below requires a successful capture when including these files.
+    }
+  }
+  return { reviewed, workingPatch, counts: result.result.snapshot }
 }
 
 export function commitAction(action: CommitAction, message: string) {
@@ -129,7 +142,7 @@ export async function generateSubject(
 
 export async function runCommitAction(
   context: CommitContext,
-  reviewed: GitPanelSnapshot,
+  { reviewed, workingPatch }: { reviewed: GitPanelSnapshot; workingPatch: ReviewedPatch | null },
   requested: CommitAction,
   message: string,
   include: boolean,
@@ -152,6 +165,13 @@ export async function runCommitAction(
       return { notice: 'Pushed changes' }
     }
     const head = action === 'generate' ? undefined : await readCommitHead(client, cwd)
+    if (include && reviewed.unstaged.length) {
+      if (!current()) throw new Error('The selected checkout changed.')
+      if (!workingPatch)
+        throw new Error('Could not verify unstaged changes. Reopen the dialog or commit staged changes only.')
+      await verifyReviewedPatch(client, cwd, workingPatch, true, true)
+      if (!current()) throw new Error('The selected checkout changed.')
+    }
     const next = await panel(context)
     if (!current() || !matchesCommitScope(reviewed, next, include))
       throw new Error('The checkout changed after review. Reopen the dialog before committing.')
@@ -163,6 +183,7 @@ export async function runCommitAction(
     if (push && !samePushTarget(reviewed, next))
       throw new Error('The push target changed. Review the branch and remote.')
     if (!current()) throw new Error('The selected checkout changed.')
+    if (storage.getItem(key) !== null) throw new Error('Check the checkout and pending Git operations.')
     const receipt = saveCommitIntent(
       storage,
       key,

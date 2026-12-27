@@ -172,7 +172,8 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   await mutateFile('stageFile', 'staged.txt')
   await writeFile(stagedPath, 'working copy change\n')
 
-  const { reviewed, counts } = await loadCommitReview(context)
+  const initialReview = await loadCommitReview(context)
+  const { reviewed, counts } = initialReview
   if (!counts.has_staged || !counts.has_unstaged || reviewed.branch !== 'smoke-worktree')
     throw new Error('One did not identify the intended worktree and commit scope.')
   if (gitPanelPrimary(reviewed) !== 'commit')
@@ -204,7 +205,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     JSON.stringify(reviewed.staged) !== JSON.stringify(changedIndex.reviewed.staged))
     throw new Error('The staged revision did not distinguish a same-count index edit.')
   await rejects(
-    runCommitAction(context, reviewed, 'commit', 'Stale staged bytes', false, storage),
+    runCommitAction(context, initialReview, 'commit', 'Stale staged bytes', false, storage),
     /The checkout changed after review/,
   )
   await writeFile(stagedPath, 'reviewed change\n')
@@ -214,7 +215,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   git(worktree, 'commit', '--allow-empty', '--only', '-m', 'Concurrent empty commit')
   const movedHead = git(worktree, 'rev-parse', 'HEAD')
   await rejects(
-    runCommitAction(context, reviewed, 'commit', 'Stale fixture review', false, storage),
+    runCommitAction(context, initialReview, 'commit', 'Stale fixture review', false, storage),
     /The checkout changed after review/,
   )
   if (
@@ -237,7 +238,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     },
   } as WakuClient
   await rejects(
-    runCommitAction({ ...context, client: interrupted }, fresh.reviewed, 'commit',
+    runCommitAction({ ...context, client: interrupted }, fresh, 'commit',
       'Review fixture change', false, storage),
     /dropped the commit acknowledgment/,
   )
@@ -248,7 +249,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
       recovery.head === movedHead.trim() || storage.length !== 1)
     throw new Error('Commit recovery did not show the actual new HEAD on the selected branch.')
   await rejects(
-    runCommitAction(context, fresh.reviewed, 'commit', 'Review fixture change', false, storage),
+    runCommitAction(context, fresh, 'commit', 'Review fixture change', false, storage),
     /pending Git operations/,
   )
   if (git(worktree, 'rev-list', '--count', movedHead.trim() + '..HEAD').trim() !== '1' ||
@@ -510,8 +511,8 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   const newPath = 'untracked fixture.txt'
   await writeFile(join(worktree, newPath), 'commit all untracked\n')
   await rejects(
-    runCommitAction(context, stale.reviewed, 'commit', 'Stale commit all', true, storage),
-    /The checkout changed after review/,
+    runCommitAction(context, stale, 'commit', 'Stale commit all', true, storage),
+    /The checkout changed after review|Files changed since review/,
   )
   if (git(worktree, 'rev-parse', 'HEAD') !== localHead || storage.length)
     throw new Error('Rejecting commit all advanced HEAD or left a pending receipt.')
@@ -527,9 +528,15 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     verifyReviewedPatch(client, worktree, workingPatch, true, true),
     /Files changed since review/,
   )
+  await rejects(
+    runCommitAction(context, all, 'commit', 'Same-count working edit', true, storage),
+    /Files changed since review/,
+  )
+  if (git(worktree, 'rev-parse', 'HEAD') !== localHead || storage.length)
+    throw new Error('A same-count edit advanced HEAD or left a pending commit receipt.')
   await writeFile(workingPath, 'commit all working copy\n')
   await verifyReviewedPatch(client, worktree, workingPatch, true, true)
-  await runCommitAction(context, all.reviewed, 'commit', 'Commit all fixture changes', true, storage)
+  await runCommitAction(context, all, 'commit', 'Commit all fixture changes', true, storage)
   if (
     git(worktree, 'show', 'HEAD:staged.txt') !== 'commit all index\n' ||
     git(worktree, 'show', 'HEAD:unstaged.txt') !== 'commit all working copy\n' ||
