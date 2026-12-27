@@ -176,6 +176,12 @@ export function createRemoteArchives(
               client,
               entry.receipt,
               {
+                git: {
+                  daemon: JSON.stringify(['remote', hostId, task.project_id]),
+                  storage: localStorage,
+                  rewindScope: JSON.stringify(['remote', transport]),
+                  remoteScope: JSON.stringify(['remote', transport]),
+                },
                 projectPath: entry.projectPath,
                 committedOnly: entry.committedOnly,
                 current,

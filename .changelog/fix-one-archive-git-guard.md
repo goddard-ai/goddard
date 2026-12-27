@@ -1,0 +1,1 @@
+- One keeps archived and swept worktrees on disk while Git operations or recovery are pending, including when another task shares the checkout.

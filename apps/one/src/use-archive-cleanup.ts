@@ -16,6 +16,7 @@ type Terminal = {
 
 export function useArchiveCleanup(
   scope: string,
+  daemon: string,
   client: WakuClient | null,
   catalog: Extract<ResponsePayload, { type: 'taskState' }> | null,
   selected: string | null,
@@ -135,6 +136,7 @@ export function useArchiveCleanup(
               owner,
               receipt,
               {
+                git: { daemon, storage, rewindScope: scope },
                 projectPath,
                 committedOnly: entry.committedOnly,
                 recovered: (id) => !!entry.recovered || !!pending.get(id)?.recovered,
@@ -178,7 +180,7 @@ export function useArchiveCleanup(
       recover.current = () => {}
       pending.clear()
     }
-  }, [client, scope, catalogReady])
+  }, [client, scope, daemon, catalogReady])
   useEffect(() => {
     recover.current()
   }, [catalog])

@@ -27,7 +27,7 @@ import { finishHistoryPage, nextHistoryPage, readHistoryPage, refreshHistory, ty
 import { createGitPanelReader } from '../src/git-panel-read'
 import { gitPanelPrimary } from '../src/git-panel-primary'
 import { loadCommitRecovery, loadCommitReview, resumeCommitReview, resumePanelCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
-import { requireClearGitJournal } from '../src/git-operation'
+import { beginGitOperation, requireClearGitJournal } from '../src/git-operation'
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
 import { verifyReviewedPatch } from '../src/git-reviewed-patch'
 import { pickerConflict, preparePickerResolution, syncCheckout } from '../src/palette-sync'
@@ -1023,10 +1023,29 @@ async function checkArchiveRestoration(client: WakuClient, project: Project, dir
     const receipt = await archiveTask(context, selected)
     if (!receipt || committedOnly !== clean)
       throw new Error('The archive action did not preserve the selected snapshot mode.')
-    const removed = await cleanupArchivedWorkspace(client, receipt, {
+    const storage = fixtureStorage()
+    const guard = {
+      git: { daemon: 'local', storage, rewindScope: 'fixture' },
       projectPath: project.path, committedOnly, current: context.current,
       held: () => false, checkpoint: async () => {},
-    })
+    }
+    if (!clean) {
+      const checkout = JSON.stringify([guard.git.daemon, path])
+      const release = beginGitOperation(checkout)
+      if (!release) throw new Error('Fixture checkout already busy.')
+      try {
+        if (await cleanupArchivedWorkspace(client, receipt, guard) || !existsSync(untracked))
+          throw new Error('Cleanup removed a checkout during a Git operation.')
+      } finally {
+        release()
+      }
+      const key = 'goddard.one.pending-commit:' + checkout
+      storage.setItem(key, 'pending')
+      if (await cleanupArchivedWorkspace(client, receipt, guard) || !existsSync(untracked))
+        throw new Error('Cleanup removed a checkout awaiting commit recovery.')
+      storage.removeItem(key)
+    }
+    const removed = await cleanupArchivedWorkspace(client, receipt, guard)
     if (!removed || existsSync(path)) throw new Error('The fixture checkout was not archived.')
     const restored = await undoTaskArchive(context, receipt)
     if (restored.archived_at != null || existsSync(untracked) !== !clean ||

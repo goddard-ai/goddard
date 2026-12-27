@@ -1,12 +1,11 @@
 import {
   attachmentPromptToken,
-  observedLanding,
   type AgentSession,
   type MessageAttachment,
   type WakuClient,
 } from '@waku/client'
-import { beginGitOperation, gitPanelFor, requireClearGitJournal, watchGitCheckout } from './git-operation'
-import { pendingLandingConflict } from './git-landing-recovery'
+import { beginGitOperation, gitPanelFor, watchGitCheckout } from './git-operation'
+import { checkoutNeedsRecovery, rewindRecordKey } from './checkout-recovery'
 import { invalidateCheckout } from './workspace-invalidation'
 import { inspectMessageRewind, type RewindTarget } from './rewind-preflight'
 
@@ -132,8 +131,7 @@ export async function inspectRewindReplacement(
 /** Keep an edited prompt and fence retries across the two daemon operations. */
 export function createRewindWorkflow(storage: Storage, scope: string) {
   const active = new Set<string>()
-  const prefix = `goddard.one.rewind.v1:${encodeURIComponent(scope)}:`
-  const key = (taskId: string) => prefix + taskId
+  const key = (taskId: string) => rewindRecordKey(scope, taskId)
 
   function pending(taskId: string): PendingRewind | null {
     const raw = storage.getItem(key(taskId))
@@ -235,15 +233,8 @@ export function createRewindWorkflow(storage: Storage, scope: string) {
         if (!visit?.current()) throw new Error('The selected task changed. Review the saved edit.')
         if (!client.checkedRewindAvailable)
           throw new Error('This daemon does not support checked rewind. Review the saved edit.')
-        requireClearGitJournal(storage, checkout)
-        const landing = observedLanding(client, taskId, cwd)
-        if (
-          storage.getItem('goddard.one.legacy-landing:' + checkout) !== null ||
-          (landing && landing.phase !== 'known') ||
-          landing?.job?.state === 'queued' ||
-          landing?.job?.state === 'running' ||
-          pendingLandingConflict(storage, landing, git.daemon, cwd, taskId, git.remoteScope, client)
-        ) throw new Error('Check the checkout and pending Git operations.')
+        if (checkoutNeedsRecovery(client, storage, git, cwd, [taskId]))
+          throw new Error('Check the checkout and pending Git operations.')
       }
       const mounted = gitPanelFor(checkout)
       if (mounted && !mounted.available()) throw new Error('Another Git operation needs attention.')

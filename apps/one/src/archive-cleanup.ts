@@ -1,3 +1,6 @@
+import { landingAcknowledgementKey } from './landing-receipt'
+import { checkoutNeedsRecovery, rewindRecordKey } from './checkout-recovery'
+import { beginGitOperation, gitPanelFor, pendingGitOperation } from './git-operation'
 import type { AgentSession, ResponsePayload, WakuClient } from '@waku/client'
 import { retireWorkspace, workspaceInUse } from './workspace-use'
 import { isProjectlessPath } from './projectless'
@@ -10,6 +13,12 @@ type Target = {
   versions: Array<[string, number, number | null, number | null, number]>
 }
 export type CleanupGuard = {
+  git: {
+    daemon: string
+    storage: Pick<Storage, 'getItem'> | null
+    rewindScope: string
+    remoteScope?: string
+  }
   committedOnly?: boolean
   projectPath: string
   beforeRemoval?: (ids: readonly string[]) => void
@@ -136,6 +145,42 @@ export async function cleanupSweptWorkspace(
   return cleanupRetiredWorkspace(client, receipt, guard, 'sweep')
 }
 
+// A restarted client may have no landing subscription. Queue snapshots
+// omit terminal results, so inspect the latest matching job before removal.
+async function landingAllowsCleanup(
+  client: WakuClient,
+  git: CleanupGuard['git'],
+  cwd: string,
+  ids: readonly string[],
+) {
+  if (!client.landingQueueAvailable) return true
+  const response = await client.request({
+    type: 'workspace',
+    operation: { type: 'landingQueue', cwd },
+  })
+  if (response.type !== 'workspace' || response.result.type !== 'landingQueue') return false
+  const { queueId, jobs } = response.result.snapshot
+  const matching = jobs.filter(job =>
+    normalize(job.cwd) === normalize(cwd) || (job.taskId !== null && ids.includes(job.taskId)),
+  )
+  if (matching.some(job =>
+    job.queueId !== queueId || job.state === 'running' || job.state === 'queued',
+  )) return false
+  const latest = matching.sort((a, b) => b.sequence - a.sequence)[0]
+  if (!latest || latest.state === 'canceled' || latest.kind !== 'land') return true
+  const result = await client.request({
+    type: 'workspace',
+    operation: { type: 'landingJob', id: latest.id },
+  })
+  const job = result.type === 'workspace' && result.result.type === 'landingJob'
+    ? result.result.job : null
+  if (!job?.result || job.id !== latest.id || job.queueId !== queueId || job.cwd !== latest.cwd ||
+      job.taskId !== latest.taskId || job.state !== 'finished' || job.kind !== 'land') return false
+  if (job.result.type !== 'land' || !('conflict' in job.result.outcome)) return true
+  const key = landingAcknowledgementKey(git.daemon, cwd, job.id, git.remoteScope)
+  return git.storage?.getItem(key) === 'resolved'
+}
+
 async function cleanupRetiredWorkspace(
   client: WakuClient,
   receipt: AgentSession,
@@ -161,14 +206,39 @@ async function cleanupRetiredWorkspace(
     return false
   const { path } = target
   const ids = target.versions.map(([id]) => id)
-  const available = () => current() && !guard.held(ids, path) && !ids.some(workspaceInUse)
+  const { git } = guard
+  const checkout = JSON.stringify([git.daemon, path])
+  let release: (() => void) | null = null
+  function checkoutReady() {
+    const { storage } = git
+    const panel = gitPanelFor(checkout)
+    if (
+      !storage ||
+      (!release && pendingGitOperation(checkout)) ||
+      (panel && !panel.available()) ||
+      checkoutNeedsRecovery(client, storage, git, path, ids) ||
+      ids.some(id => storage.getItem(rewindRecordKey(git.rewindScope, id)) !== null)
+    ) {
+      // A discard confirmation must not be reused for edits made during recovery.
+      if (guard.committedOnly) throw new Error('The checkout is busy. Uncommitted files were kept.')
+      return false
+    }
+    return true
+  }
+  const available = () => current() && !guard.held(ids, path) && !ids.some(workspaceInUse) && checkoutReady()
   async function quiet() {
     for (const id of ids) {
       if (!available()) return false
       const response = await client.request({ type: 'attachSession' }, id)
       if (response.type !== 'sessionRuntime' || response.runtimeId !== null) return false
     }
-    return available() && JSON.stringify(await inspect()) === JSON.stringify(target) && available()
+    if (!available() || JSON.stringify(await inspect()) !== JSON.stringify(target) || !available())
+      return false
+    if (target?.kind === 'worktree' && !(await landingAllowsCleanup(client, git, path, ids))) {
+      if (guard.committedOnly) throw new Error('Check the landing. Uncommitted files were kept.')
+      return false
+    }
+    return available()
   }
   if (!available()) return false
   for (const id of ids) {
@@ -190,54 +260,61 @@ async function cleanupRetiredWorkspace(
     }
   }
   if (!(await quiet())) return false
-  if (target.kind === 'worktree') {
-    const listing = await client.request({
-      type: 'workspace',
-      operation: { type: 'listWorktrees', cwd: target.project, skip_status: true },
-    })
-    if (
-      listing.type !== 'workspace' ||
-      listing.result.type !== 'repoWorktrees' ||
-      !listing.result.entries?.some(
-        (row) => row.isMain === false && normalize(row.path) === normalize(path),
+  // Keep Git writers out between snapshot capture and the removal reply.
+  release = beginGitOperation(checkout)
+  if (!release) return false
+  try {
+    if (target.kind === 'worktree') {
+      const listing = await client.request({
+        type: 'workspace',
+        operation: { type: 'listWorktrees', cwd: target.project, skip_status: true },
+      })
+      if (
+        listing.type !== 'workspace' ||
+        listing.result.type !== 'repoWorktrees' ||
+        !listing.result.entries?.some(
+          (row) => row.isMain === false && normalize(row.path) === normalize(path),
+        )
       )
-    )
-      return false
-    for (const id of ids) {
-      if (!available()) return false
-      const git_ref = `refs/waku/session-${id}-archive`
-      const capture = await client.request({
-        type: 'workspace',
-        operation: {
-          type: guard.committedOnly ? 'captureCommittedRef' : 'captureRef',
-          cwd: path,
-          git_ref,
-        },
-      })
-      if (capture.type !== 'workspace' || capture.result.type !== 'ack')
-        throw new Error('Could not capture the archive snapshot.')
-      if (!available()) return false
-      const check = await client.request({
-        type: 'workspace',
-        operation: { type: 'hasRef', cwd: path, git_ref },
-      })
-      if (check.type !== 'workspace' || check.result.type !== 'bool' || check.result.value !== true)
-        throw new Error('Could not verify the archive snapshot.')
+        return false
+      for (const id of ids) {
+        if (!available()) return false
+        const git_ref = `refs/waku/session-${id}-archive`
+        const capture = await client.request({
+          type: 'workspace',
+          operation: {
+            type: guard.committedOnly ? 'captureCommittedRef' : 'captureRef',
+            cwd: path,
+            git_ref,
+          },
+        })
+        if (capture.type !== 'workspace' || capture.result.type !== 'ack')
+          throw new Error('Could not capture the archive snapshot.')
+        if (!available()) return false
+        const check = await client.request({
+          type: 'workspace',
+          operation: { type: 'hasRef', cwd: path, git_ref },
+        })
+        if (check.type !== 'workspace' || check.result.type !== 'bool' || check.result.value !== true)
+          throw new Error('Could not verify the archive snapshot.')
+      }
+      if (!(await quiet())) return false
     }
-    if (!(await quiet())) return false
-  }
-  if (!available()) return false
-  return retireWorkspace(ids, async () => {
-    if (!current() || guard.held(ids, path)) throw new Error('The workspace is in use.')
-    guard.beforeRemoval?.(ids)
-    const response = await client.request({
-      type: 'workspace',
-      operation:
-        target.kind === 'chat'
-          ? { type: 'archiveProjectlessWorkspace', path }
-          : { type: 'removeWorktree', path, force: true },
+    if (!available()) return false
+    return await retireWorkspace(ids, async () => {
+      if (!current() || guard.held(ids, path) || !checkoutReady()) throw new Error('The workspace is in use.')
+      guard.beforeRemoval?.(ids)
+      const response = await client.request({
+        type: 'workspace',
+        operation:
+          target.kind === 'chat'
+            ? { type: 'archiveProjectlessWorkspace', path }
+            : { type: 'removeWorktree', path, force: true },
+      })
+      if (response.type !== 'workspace' || response.result.type !== 'ack')
+        throw new Error('The daemon did not confirm workspace cleanup.')
     })
-    if (response.type !== 'workspace' || response.result.type !== 'ack')
-      throw new Error('The daemon did not confirm workspace cleanup.')
-  })
+  } finally {
+    release()
+  }
 }

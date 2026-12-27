@@ -3909,6 +3909,7 @@ function DesktopWorkspace() {
 
   const queueArchiveCleanup = useArchiveCleanup(
     terminalCloseScope,
+    daemonIdentity,
     connectedClient,
     taskState,
     selectedTaskId,

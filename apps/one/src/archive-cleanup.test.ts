@@ -1,3 +1,4 @@
+import { beginGitOperation, pendingGitOperation } from './git-operation'
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { cleanupArchivedWorkspace, cleanupSweptWorkspace } from './archive-cleanup'
@@ -15,6 +16,7 @@ function fixture(chat = false) {
     workspace: chat ? { kind: 'local' } : { kind: 'worktree', name: 'linked', path },
   } as AgentSession
   const state = {
+    landing: null as 'queued' | 'running' | 'finished' | null,
     committedOnly: false,
     checkpointFailed: false,
     recovered: false,
@@ -30,9 +32,11 @@ function fixture(chat = false) {
     onRemove: async () => {},
     projectPath,
   }
+  const records = new Map<string, string>()
   const calls: string[] = []
   const client = {
     connected: true,
+    get landingQueueAvailable() { return state.landing !== null },
     request: async (command: any, id?: string) => {
       if (command.type === 'loadTaskState')
         return {
@@ -59,7 +63,14 @@ function fixture(chat = false) {
       function reply(result: unknown) {
         return { type: 'workspace', result }
       }
+      const job = { id: 'job', queueId: 'queue', cwd: path, taskId: task.id, kind: 'land', state: state.landing }
       switch (op.type) {
+        case 'landingQueue':
+          return reply({ type: 'landingQueue', snapshot: { queueId: 'queue', jobs: [job] } })
+        case 'landingJob':
+          return reply({ type: 'landingJob', job: {
+            ...job, result: { type: 'land', outcome: { conflict: { base: 'main' } } },
+          } })
         case 'listWorktrees':
           return reply({ type: 'repoWorktrees', entries: [{ path, isMain: state.main }] })
         case 'captureCommittedRef':
@@ -84,6 +95,11 @@ function fixture(chat = false) {
   } as unknown as WakuClient
   const cleanup = (sweep = false) =>
     (sweep ? cleanupSweptWorkspace : cleanupArchivedWorkspace)(client, task, {
+      git: {
+        daemon: 'local',
+        rewindScope: 'desktop',
+        storage: { getItem: (key: string) => records.get(key) ?? null },
+      },
       committedOnly: state.committedOnly,
       projectPath,
       recovered: () => state.recovered,
@@ -95,7 +111,7 @@ function fixture(chat = false) {
         if (state.checkpointFailed) throw new Error('Checkpoint failed')
       },
     })
-  return { state, calls, task, cleanup }
+  return { state, calls, task, cleanup, records }
 }
 
 test('sweep cleanup requires an explicit current dormancy receipt and no live sibling', async () => {
@@ -287,4 +303,74 @@ test('clean archive requires a verified committed ref before removing an exclusi
     expect(calls.includes('captureCommittedRef')).toBe(mode !== 'shared')
     expect(calls.includes('removeWorktree')).toBe(mode === 'verified')
   }
+})
+
+test('cleanup reserves the checkout from snapshot through removal and releases it on failure', async () => {
+  const checkout = JSON.stringify(['local', '/linked'])
+  const { state, cleanup, calls } = fixture()
+  const release = beginGitOperation(checkout)!
+  try {
+    expect(await cleanup()).toBeFalse()
+    expect(calls).not.toContain('captureRef')
+  } finally {
+    release()
+  }
+  state.afterVerify = () => { expect(pendingGitOperation(checkout)).toBeDefined() }
+  state.verified = false
+  await expect(cleanup()).rejects.toThrow('verify')
+  expect(pendingGitOperation(checkout)).toBeUndefined()
+  state.verified = true
+  state.onRemove = async () => { expect(beginGitOperation(checkout)).toBeNull() }
+  expect(await cleanup()).toBeTrue()
+  expect(pendingGitOperation(checkout)).toBeUndefined()
+})
+
+test('cleanup defers for Git recovery or any sibling rewind, even after snapshot verification', async () => {
+  for (const key of [
+    'goddard.one.pending-sync:["local","/linked"]',
+    'goddard.one.pending-commit:["local","/linked"]',
+    'goddard.one.legacy-landing:["local","/linked"]',
+    'goddard.one.rewind.v1:desktop:second',
+  ]) {
+    const { state, cleanup, calls, records, task } = fixture()
+    state.sessions.push({ ...task, id: 'second' })
+    records.set(key, 'pending')
+    expect(await cleanup()).toBeFalse()
+    expect(calls).not.toContain('captureRef')
+    records.clear()
+    state.afterVerify = () => { records.set(key, 'late') }
+    state.beforeRemoval = () => calls.push('consume')
+    expect(await cleanup()).toBeFalse()
+    expect(calls).not.toContain('consume')
+    expect(calls).not.toContain('removeWorktree')
+    expect(records.get(key)).toBe('late')
+  }
+})
+
+test('a recovery record arriving during clean archive invalidates the discard confirmation', async () => {
+  const { state, cleanup, records, calls } = fixture()
+  state.committedOnly = true
+  state.afterVerify = () => { records.set('goddard.one.pending-sync:["local","/linked"]', 'new') }
+  await expect(cleanup()).rejects.toThrow('Uncommitted files were kept')
+  expect(calls).not.toContain('removeWorktree')
+  expect(pendingGitOperation('["local","/linked"]')).toBeUndefined()
+})
+
+test('after restart cleanup rechecks the landing queue and waits for conflict acknowledgement', async () => {
+  const { state, cleanup, records, calls } = fixture()
+  state.landing = 'queued'
+  expect(await cleanup()).toBeFalse()
+  expect(calls).not.toContain('captureRef')
+  state.landing = 'running'
+  expect(await cleanup()).toBeFalse()
+  state.landing = 'finished'
+  expect(await cleanup()).toBeFalse()
+  expect(calls).toContain('landingJob')
+  records.set('goddard.one.landing-ack:["local","/linked","job"]', 'resolved')
+  state.afterVerify = () => { state.landing = 'running' }
+  expect(await cleanup()).toBeFalse()
+  expect(calls).not.toContain('removeWorktree')
+  state.landing = 'finished'
+  state.afterVerify = () => {}
+  expect(await cleanup()).toBeTrue()
 })

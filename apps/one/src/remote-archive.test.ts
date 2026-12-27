@@ -537,3 +537,25 @@ test('remote agent cleanup queues on the owning host without retiring the task',
     await f.stop()
   }
 })
+
+test('remote archive cleanup waits for recovery on the matching project and transport', async () => {
+  const f = await fixture()
+  try {
+    const transport = await f.remotes.terminalScopeFor('host', f.target.identity)
+    const rewind = 'goddard.one.rewind.v1:' + encodeURIComponent(JSON.stringify(['remote', transport])) + ':task'
+    const commit = 'goddard.one.pending-commit:' + JSON.stringify([JSON.stringify(['remote', 'host', 'p']), '/branch'])
+    localStorage.setItem(commit, 'pending')
+    await f.archive()
+    await f.catalogs.archives.drain()
+    expect(f.calls).not.toContain('captureRef')
+    localStorage.removeItem(commit)
+    localStorage.setItem(rewind, 'pending')
+    await f.catalogs.archives.drain()
+    expect(f.calls).not.toContain('removeWorktree')
+    localStorage.removeItem(rewind)
+    await f.catalogs.archives.drain()
+    expect(f.calls.filter(op => op === 'removeWorktree')).toHaveLength(1)
+  } finally {
+    await f.stop()
+  }
+})
