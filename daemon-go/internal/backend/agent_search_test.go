@@ -9,10 +9,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"strings"
 	"testing"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
@@ -96,6 +96,68 @@ func TestAgentSearchScopeAndRustParity(t *testing.T) {
 	if err != nil || len(hits) != 0 {
 		t.Fatalf("zero turns: %+v %v", hits, err)
 	}
+	t.Run("desktop scope before limit", func(t *testing.T) {
+		desktop := func(query, scope string, ids []string) []sessionMessageMatch {
+			t.Helper()
+			raw, _ := json.Marshal(map[string]any{"type": "searchSessionMessages", "query": query, "limit": 1, "scope": scope, "sessionIds": ids})
+			req := transport.Request{Command: raw}
+			if _, err := b.Handle(t.Context(), req, fixtureID); err == nil {
+				t.Fatal("agent accessed desktop search")
+			}
+			out, err := b.Handle(t.Context(), req, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var reply struct {
+				Payload struct{ Matches []sessionMessageMatch }
+			}
+			if json.Unmarshal(out, &reply) != nil || reply.Payload.Matches == nil {
+				t.Fatal("invalid search response")
+			}
+			return reply.Payload.Matches
+		}
+		if hits := desktop("needle", "active", []string{fixtureID}); len(hits) != 1 || hits[0].SessionID != fixtureID || hits[0].Snippet != "a visible needle target" || hits[0].Relevance == 0 {
+			t.Fatalf("visible task lost to higher ranked task: %+v", hits)
+		}
+		if hits := desktop("project:other status:idle needle", "active", nil); len(hits) != 1 || hits[0].SessionID != otherTask {
+			t.Fatal("project filter ignored")
+		}
+		if hits := desktop("archived:true needle", "active", nil); len(hits) != 1 || hits[0].SessionID != archivedTask {
+			t.Fatal("query did not override archive scope")
+		}
+		if hits := desktop("needle", "any", []string{}); len(hits) != 0 {
+			t.Fatal("empty allowlist leaked matches")
+		}
+	})
+	t.Run("durable search authority", func(t *testing.T) {
+		var revision *int64
+		save := func(state string) {
+			t.Helper()
+			rev, err := boss.SaveSnapshot(t.Context(), db, revision, json.RawMessage(strings.ReplaceAll(state, "CALLER", fixtureID)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			revision = &rev
+		}
+		save(`{"employees":[{"sessionId":"CALLER","bossAuthority":true}]}`)
+		hits, err := search("project:Other needle", nil)
+		if err != nil || len(hits) != 1 || hits[0].Project != "Other" {
+			t.Fatalf("active employee grant: %+v %v", hits, err)
+		}
+		save(`{"employees":[{"sessionId":"CALLER","bossAuthority":true,"state":"expired"}]}`)
+		if _, err = search("project:Other needle", nil); err == nil {
+			t.Fatal("expired employee retained global access")
+		}
+		save(`{"employees":[],"counsel":{"sessionId":"CALLER"}}`)
+		enabled = false
+		defer func() { enabled = true }()
+		if hits, err = search("project:Other needle", nil); err != nil || len(hits) != 1 {
+			t.Fatalf("scoped counsel search: %v", err)
+		}
+		if _, err = b.Handle(t.Context(), transport.Request{SessionID: fixtureID, Command: json.RawMessage(`{"type":"agentSearchSessions","query":"needle"}`)}, ""); err == nil {
+			t.Fatal("master request borrowed counsel tools exemption")
+		}
+	})
 	oracle := os.Getenv("GODDARD_AGENT_SEARCH_ORACLE")
 	if oracle == "" {
 		t.Log("Rust parity skipped: GODDARD_AGENT_SEARCH_ORACLE not set")
@@ -104,14 +166,6 @@ func TestAgentSearchScopeAndRustParity(t *testing.T) {
 	snapshot := filepath.Join(t.TempDir(), "search.db")
 	execSQL(`VACUUM INTO ?`, snapshot)
 	ids := []string{fixtureID, otherTask, archivedTask}
-	type oracleHit struct {
-		SessionID string `json:"session_id"`
-		MessageID string `json:"message_id"`
-		Source    string `json:"source"`
-		Snippet   string `json:"snippet"`
-		Relevance int64  `json:"relevance"`
-		Updated   int64  `json:"session_updated_at"`
-	}
 	one := uint64(1)
 	zero := uint64(0)
 	for _, tc := range []struct {
@@ -125,7 +179,7 @@ func TestAgentSearchScopeAndRustParity(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Rust oracle %q: %v", tc.query, err)
 		}
-		var want []oracleHit
+		var want []sessionMessageMatch
 		if err = json.Unmarshal(output, &want); err != nil {
 			t.Fatal(err)
 		}
@@ -135,22 +189,9 @@ func TestAgentSearchScopeAndRustParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sort.Slice(candidates, func(i, j int) bool {
-			a, b := candidates[i], candidates[j]
-			if a.score != b.score {
-				return a.score > b.score
-			}
-			if a.rank != b.rank {
-				return a.rank < b.rank
-			}
-			if a.updated != b.updated {
-				return a.updated > b.updated
-			}
-			return a.hit.TaskID < b.hit.TaskID
-		})
-		got := make([]oracleHit, 0, len(candidates))
+		got := make([]sessionMessageMatch, 0, len(candidates))
 		for _, c := range candidates {
-			got = append(got, oracleHit{c.hit.TaskID, c.hit.MessageID, c.hit.Source, c.hit.Snippet, c.score, c.updated})
+			got = append(got, sessionMessageMatch{c.hit.TaskID, c.hit.MessageID, c.hit.Source, c.hit.Snippet, c.score, c.updated})
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("search %q: Go=%+v Rust=%+v", tc.query, got, want)

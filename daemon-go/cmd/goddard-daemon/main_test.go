@@ -294,6 +294,15 @@ func testCandidate(t *testing.T, host string) {
 				}
 			}
 		}
+		send("20000000-0000-4000-8000-000000000816", map[string]any{"type": "indexSession"})
+		matches := send("20000000-0000-4000-8000-000000000817", map[string]any{"type": "searchSessionMessages", "query": "first prompt", "limit": 1, "sessionIds": []string{task}})
+		if !strings.Contains(string(matches), `"message_id":"20000000-0000-4000-8000-000000000016"`) {
+			t.Fatal("desktop search missing stored message")
+		}
+		hits := send("20000000-0000-4000-8000-000000000818", map[string]any{"type": "agentSearchSessions", "query": "first prompt"})
+		if !strings.Contains(string(hits), `"taskId":"`+task+`"`) {
+			t.Fatal("agent search missing caller's project")
+		}
 		skillDir := filepath.Join(home, ".agents", "skills", "fixture")
 		if err := os.MkdirAll(skillDir, 0700); err != nil {
 			t.Fatal(err)

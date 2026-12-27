@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
@@ -152,6 +153,15 @@ func (b *AgentSearchBackend) Handle(ctx context.Context, request transport.Reque
 	if json.Unmarshal(fields["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
 	}
+	if kind == "indexSession" || kind == "searchSessionMessages" {
+		if agent != "" {
+			return nil, errors.New("an agent credential may only run agent commands")
+		}
+		if kind == "indexSession" {
+			return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+		}
+		return b.desktopSearch(ctx, request.Command)
+	}
 	if kind != "agentSearchSessions" {
 		if b.Fallback == nil {
 			return nil, errors.New("command is not implemented")
@@ -172,9 +182,6 @@ func (b *AgentSearchBackend) Handle(ctx context.Context, request transport.Reque
 			return nil, errors.New("invalid last turns")
 		}
 	}
-	if b.ToolsEnabled == nil || !b.ToolsEnabled() {
-		return nil, errors.New("agent tools are disabled")
-	}
 	if b.DB == nil || b.Sessions == nil {
 		return nil, errors.New("task search is unavailable")
 	}
@@ -186,75 +193,51 @@ func (b *AgentSearchBackend) Handle(ctx context.Context, request transport.Reque
 	if err != nil || caller == nilTask {
 		return nil, errors.New("task search needs a calling task to scope to")
 	}
+	authorize := func() (boss.SearchAuthority, error) {
+		scope, err := boss.ReadSearchAuthority(ctx, b.DB, caller)
+		if err != nil {
+			return scope, err
+		}
+		if !(agent != "" && scope.Counsel) && (b.ToolsEnabled == nil || !b.ToolsEnabled()) {
+			return scope, errors.New("agent tools are disabled")
+		}
+		return scope, nil
+	}
+	authority, err := authorize()
+	if err != nil {
+		return nil, err
+	}
 	projects, entries := b.Sessions.CatalogSnapshot()
-	sessions := make(map[string]map[string]json.RawMessage, len(entries))
+	var projectID string
 	for _, entry := range entries {
 		var id string
-		if json.Unmarshal(entry.Projection["id"], &id) == nil {
-			sessions[id] = entry.Projection
+		if json.Unmarshal(entry.Projection["id"], &id) == nil && id == caller {
+			_ = json.Unmarshal(entry.Projection["project_id"], &projectID)
+			break
 		}
 	}
-	callerRow := sessions[caller]
-	if callerRow == nil {
+	if projectID == "" {
 		return nil, fmt.Errorf("task %s is unknown to the daemon", caller)
 	}
-	var callerManaged bool
-	_ = json.Unmarshal(callerRow["boss_managed"], &callerManaged)
-	if callerManaged {
-		return nil, errors.New("fixture does not support Boss-managed search authority")
-	}
-	var projectID string
-	_ = json.Unmarshal(callerRow["project_id"], &projectID)
 	q := parseAgentSearch(*query)
 	hits := []agentSearchHit{}
 	if q.blank() {
 		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "agentSessionSearch", "hits": hits}})
 	}
 	for _, filter := range q.projects {
-		resolved := ""
-		if id, e := wireuuid.Normalize(filter); e == nil {
-			for _, p := range projects {
-				if p.ID == id {
-					resolved = id
-					break
-				}
+		resolved := searchProject(projects, filter)
+		if authority.AllProjects {
+			if resolved == "" {
+				return nil, fmt.Errorf("project `%s` is unknown to the daemon", filter)
 			}
-		} else {
-			for _, p := range projects {
-				if asciiSearchLower(p.Name) == asciiSearchLower(filter) {
-					resolved = p.ID
-					break
-				}
-			}
-		}
-		if resolved != projectID {
+		} else if resolved != projectID {
 			return nil, fmt.Errorf("project `%s` is not this task's project", filter)
 		}
 	}
-	allowed := []string{}
-	for id, row := range sessions {
-		var project, status string
-		var managed bool
-		_ = json.Unmarshal(row["project_id"], &project)
-		_ = json.Unmarshal(row["status"], &status)
-		_ = json.Unmarshal(row["boss_managed"], &managed)
-		if project != projectID || managed {
-			continue
-		}
-		if len(q.statuses) > 0 {
-			found := false
-			for _, s := range q.statuses {
-				if s == status {
-					found = true
-					break
-				}
-			}
-			if !found {
-				continue
-			}
-		}
-		allowed = append(allowed, id)
+	if !authority.AllProjects {
+		q.projects = []string{projectID}
 	}
+	allowed := sessionSearchIDs(projects, entries, q, nil)
 	limit := uint64(20)
 	if q.limit != nil {
 		limit = *q.limit
@@ -268,6 +251,13 @@ func (b *AgentSearchBackend) Handle(ctx context.Context, request transport.Reque
 	}
 	// Do not return content authorized by a catalog snapshot that changed
 	// while SQLite was scanning. Recheck both the caller and every result.
+	fresh, err := authorize()
+	if err != nil {
+		return nil, err
+	}
+	if fresh != authority {
+		return nil, errors.New("task search authority changed")
+	}
 	projects, entries = b.Sessions.CatalogSnapshot()
 	current := make(map[string]map[string]json.RawMessage, len(entries))
 	for _, entry := range entries {
@@ -276,44 +266,25 @@ func (b *AgentSearchBackend) Handle(ctx context.Context, request transport.Reque
 			current[id] = entry.Projection
 		}
 	}
-	inScope := func(row map[string]json.RawMessage) bool {
-		if row == nil {
-			return false
-		}
-		var project string
-		var managed bool
-		_ = json.Unmarshal(row["project_id"], &project)
-		_ = json.Unmarshal(row["boss_managed"], &managed)
-		return project == projectID && !managed
-	}
-	if !inScope(current[caller]) {
+	var currentProject string
+	if json.Unmarshal(current[caller]["project_id"], &currentProject) != nil || currentProject != projectID {
 		return nil, errors.New("task search scope changed")
 	}
+	stillAllowed := map[string]bool{}
+	for _, id := range sessionSearchIDs(projects, entries, q, nil) {
+		stillAllowed[id] = true
+	}
 	for _, candidate := range candidates {
-		if !inScope(current[candidate.hit.TaskID]) {
+		if !stillAllowed[candidate.hit.TaskID] {
 			return nil, errors.New("task search scope changed")
 		}
 	}
-	sessions = current
-	sort.Slice(candidates, func(i, j int) bool {
-		a, c := candidates[i], candidates[j]
-		if a.score != c.score {
-			return a.score > c.score
-		}
-		if a.rank != c.rank {
-			return a.rank < c.rank
-		}
-		if a.updated != c.updated {
-			return a.updated > c.updated
-		}
-		return a.hit.TaskID < c.hit.TaskID
-	})
 	projectNames := map[string]string{}
 	for _, p := range projects {
 		projectNames[p.ID] = p.Name
 	}
 	for _, c := range candidates {
-		row := sessions[c.hit.TaskID]
+		row := current[c.hit.TaskID]
 		if row == nil {
 			continue
 		}
@@ -335,7 +306,9 @@ func (b *AgentSearchBackend) Handle(ctx context.Context, request transport.Reque
 		c.hit.Provider = provider
 		c.hit.Status = status
 		c.hit.UpdatedAt = updated
-		c.hit.Project = projectNames[projectID]
+		var project string
+		_ = json.Unmarshal(row["project_id"], &project)
+		c.hit.Project = projectNames[project]
 		hits = append(hits, c.hit)
 		if uint64(len(hits)) >= limit {
 			break
@@ -421,5 +394,18 @@ func searchAgentMessages(ctx context.Context, db *sql.DB, q agentSearchQuery, al
 	for _, candidate := range best {
 		out = append(out, candidate)
 	}
+	sort.Slice(out, func(i, j int) bool {
+		a, c := out[i], out[j]
+		if a.score != c.score {
+			return a.score > c.score
+		}
+		if a.rank != c.rank {
+			return a.rank < c.rank
+		}
+		if a.updated != c.updated {
+			return a.updated > c.updated
+		}
+		return a.hit.TaskID < c.hit.TaskID
+	})
 	return out, nil
 }
