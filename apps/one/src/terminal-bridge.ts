@@ -148,7 +148,11 @@ export class TerminalBridge {
       .then((apply) => this.enqueue(() => apply().catch(report)), report)
   }
 
-  receive(value: unknown): void {
+  get inputEpoch() {
+    return this.session.inputEpoch
+  }
+
+  receive(value: unknown, epoch = this.inputEpoch): void {
     if (this.disposed || !value || typeof value !== 'object') return
     const message = value as Record<string, unknown>
     if (
@@ -202,9 +206,9 @@ export class TerminalBridge {
         return this.session.open(message.cols as number, message.rows as number)
       })
     } else if (this.ready && message.type === 'input' && typeof message.data === 'string') {
+      if (epoch === null || epoch !== this.inputEpoch) return
       this.inputRevision++
       const data = encodeUtf8(message.data)
-      const epoch = this.session.inputEpoch
       this.enqueue(() => this.session.write(data, epoch))
     } else if (this.ready && message.type === 'resize' && this.validSize(message)) {
       this.enqueue(() => this.session.resize(message.cols as number, message.rows as number))

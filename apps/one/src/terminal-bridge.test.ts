@@ -309,3 +309,49 @@ test('queued keys and pending checkout changes cannot cross a disconnect', async
   expect(errors).toEqual([])
   await bridge.close()
 })
+
+test('delayed WebKit messages keep their arrival connection even before renderer startup', async () => {
+  let connection!: (state: 'connected' | 'disconnected') => void
+  const calls: string[] = []
+  const client = {
+    subscribe: () => () => {},
+    subscribeConnectionState(listener: typeof connection) {
+      connection = listener
+      listener('connected')
+      return () => { calls.push('unsubscribed') }
+    },
+    async request({ type }: { type: string }) {
+      calls.push(type)
+      return { type: 'ack' }
+    },
+    async notify({ type, data }: { type: string; data?: string }) {
+      calls.push(data ? atob(data) : type)
+    },
+  } as unknown as WakuClient
+  const bridge = new TerminalBridge(client, 'terminal', 'task', '/work', {
+    write: async () => {},
+    title() {},
+    exit() {},
+    error: message => calls.push(message),
+  })
+  // Reading the frame, body or earlier clipboard message can take several turns.
+  const beforeReady = bridge.inputEpoch
+  connection('disconnected')
+  connection('connected')
+  expect(calls).toEqual([])
+  bridge.receive({ type: 'ready', cols: 80, rows: 24 }, beforeReady)
+  bridge.receive({ type: 'input', data: 'stale before startup' }, beforeReady)
+  await Bun.sleep(0)
+  const old = bridge.inputEpoch
+  connection('disconnected')
+  const offline = bridge.inputEpoch
+  connection('connected')
+  await Bun.sleep(0)
+  bridge.receive({ type: 'input', data: 'old paste\r' }, old)
+  bridge.receive({ type: 'input', data: 'offline key' }, offline)
+  bridge.receive({ type: 'resize', cols: 90, rows: 32 }, offline)
+  bridge.receive({ type: 'input', data: 'fresh' }, bridge.inputEpoch)
+  await Bun.sleep(0)
+  bridge.detach()
+  expect(calls).toEqual(['openTerminal', 'resizeTerminal', 'resizeTerminal', 'fresh', 'unsubscribed'])
+})

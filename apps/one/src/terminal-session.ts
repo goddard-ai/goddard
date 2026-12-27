@@ -14,6 +14,7 @@ export class TerminalSession {
   private opening: Promise<void> | undefined
   private closing: Promise<void> | undefined
   private unsubscribeConnection: (() => void) | undefined
+  private initialClaim = false
   private disconnected = false
   private connectionEpoch = 0
   private size = { cols: 80, rows: 24 }
@@ -35,54 +36,17 @@ export class TerminalSession {
     },
     private readonly resume = false,
     private readonly command?: CustomCommand,
-  ) {}
-
-  open(cols: number, rows: number): Promise<void> {
-    if (this.opening) return this.opening
-    if (this.disposed) return Promise.reject(new Error('Terminal is closed.'))
-    try {
-      cols = terminalSize(cols)
-      rows = terminalSize(rows)
-    } catch (cause) {
-      return Promise.reject(cause)
-    }
-    this.size = { cols, rows }
-    let initialClaim = this.resume
-    this.unsubscribe = this.client.subscribe(this.id, this.id, (event) => {
-      if (this.disposed) return
-      if (event.event.kind === 'terminalOutput') {
-        const payload = event.event.payload as { data?: string }
-        if (!payload.data) return
-        try {
-          const raw = atob(payload.data)
-          const bytes = new Uint8Array(raw.length)
-          for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
-          if (this.replayBuffer) this.replayBuffer.push(bytes)
-          else {
-            if (initialClaim) {
-              initialClaim = false
-            } else this.replay.observe(bytes)
-            this.events.output(bytes)
-          }
-        } catch {
-          this.events.error('Could not decode terminal output.')
-        }
-      } else if (event.event.kind === 'terminalExited' && !this.exited) {
-        this.exited = true
-        this.events.exit()
-      } else if (event.event.kind === 'terminalError') {
-        this.events.error(
-          typeof event.event.payload === 'string' ? event.event.payload : 'Terminal failed.',
-        )
-      }
-    })
+  ) {
+    // WebKit can queue input while history is still restoring. Track connection
+    // changes immediately, but never claim a PTY until open has been requested.
     if (typeof this.client.subscribeConnectionState === 'function') {
       this.unsubscribeConnection = this.client.subscribeConnectionState((state) => {
         if (this.disposed || this.exited) return
         if (state === 'disconnected') {
-          initialClaim = false
           this.disconnected = true
           this.connectionEpoch++
+          if (!this.opening) return
+          this.initialClaim = false
           // A lost acknowledgement does not undo a daemon tail drain.
           // Finish this batch before a second claim can supply its own tail.
           this.flushReplay()
@@ -90,6 +54,7 @@ export class TerminalSession {
         }
         if (state === 'connected' && this.disconnected) {
           this.disconnected = false
+          if (!this.opening) return
           const epoch = this.connectionEpoch
           this.opening = this.reattach().catch((cause) => {
             if (
@@ -105,6 +70,47 @@ export class TerminalSession {
         }
       })
     }
+  }
+
+  open(cols: number, rows: number): Promise<void> {
+    if (this.opening) return this.opening
+    if (this.disposed) return Promise.reject(new Error('Terminal is closed.'))
+    try {
+      cols = terminalSize(cols)
+      rows = terminalSize(rows)
+    } catch (cause) {
+      return Promise.reject(cause)
+    }
+    this.size = { cols, rows }
+    this.initialClaim = this.resume
+    this.unsubscribe = this.client.subscribe(this.id, this.id, (event) => {
+      if (this.disposed) return
+      if (event.event.kind === 'terminalOutput') {
+        const payload = event.event.payload as { data?: string }
+        if (!payload.data) return
+        try {
+          const raw = atob(payload.data)
+          const bytes = new Uint8Array(raw.length)
+          for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
+          if (this.replayBuffer) this.replayBuffer.push(bytes)
+          else {
+            if (this.initialClaim) {
+              this.initialClaim = false
+            } else this.replay.observe(bytes)
+            this.events.output(bytes)
+          }
+        } catch {
+          this.events.error('Could not decode terminal output.')
+        }
+      } else if (event.event.kind === 'terminalExited' && !this.exited) {
+        this.exited = true
+        this.events.exit()
+      } else if (event.event.kind === 'terminalError') {
+        this.events.error(
+          typeof event.event.payload === 'string' ? event.event.payload : 'Terminal failed.',
+        )
+      }
+    })
     const openingEpoch = this.connectionEpoch
     this.opening = this.client
       .request(
@@ -117,8 +123,8 @@ export class TerminalSession {
         this.id,
       )
       .then((response) => {
-        if (initialClaim && openingEpoch === this.connectionEpoch) {
-          initialClaim = false
+        if (this.initialClaim && openingEpoch === this.connectionEpoch) {
+          this.initialClaim = false
         }
         if (response.type !== 'ack')
           throw new Error(
@@ -143,7 +149,7 @@ export class TerminalSession {
   // Capture at keypress time, before the bridge queues the write. A new
   // connection must never inherit input intended for the old screen.
   get inputEpoch(): number | null {
-    return this.disconnected ? null : this.connectionEpoch
+    return this.disconnected || this.client.connected === false ? null : this.connectionEpoch
   }
 
   async write(bytes: Uint8Array, epoch = this.inputEpoch): Promise<void> {

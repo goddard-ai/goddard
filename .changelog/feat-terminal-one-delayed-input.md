@@ -1,0 +1,1 @@
+- In the One desktop preview, terminal keystrokes and pastes waiting for WebKit processing are discarded if the connection changes before delivery.

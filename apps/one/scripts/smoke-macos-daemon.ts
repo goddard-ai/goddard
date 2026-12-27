@@ -49,6 +49,7 @@ import { checkReclaimSpace } from './smoke-reclaim-space'
 import { daemonSwitch } from '../src/daemon-settings'
 import { checkDisabledDraft, setFixtureDrafts } from './smoke-drafts'
 import { checkSshRemote } from './smoke-macos-ssh'
+import { TerminalBridge } from '../src/terminal-bridge'
 import { TerminalSession } from '../src/terminal-session'
 import { createTranscriptStore } from '../src/transcript-store'
 import { readCommitReview, readSelectedFileReview, readWorkspaceReview, reviewTarget } from '../src/workspace-review-data'
@@ -1572,38 +1573,47 @@ async function checkTerminal(client: WakuClient) {
   const decoder = new TextDecoder()
   let output = ''
   let failure: string | undefined
-  const terminal = new TerminalSession(client, id, undefined, data, {
-    output(bytes) { output += decoder.decode(bytes, { stream: true }) },
+  const terminal = new TerminalBridge(client, id, undefined, data, {
+    async write(base64) {
+      output += decoder.decode(Buffer.from(base64, 'base64'), { stream: true })
+    },
+    title() {},
     exit() { failure = 'The smoke test terminal exited early.' },
     error(message) { failure = message },
   })
-  const write = (command: string) => terminal.write(new TextEncoder().encode(command + '\n'))
+  const write = (command: string, epoch = terminal.inputEpoch) =>
+    terminal.receive({ type: 'input', data: command + '\n' }, epoch)
   async function waitFor(condition: () => boolean, message: string) {
     const deadline = Date.now() + 5000
     while (!failure && !condition() && Date.now() < deadline) await Bun.sleep(25)
     if (failure || !condition()) throw new Error(failure ?? message)
   }
   try {
-    await terminal.open(80, 24)
-    await terminal.resize(91, 37)
+    terminal.receive({ type: 'ready', cols: 80, rows: 24 })
+    terminal.receive({ type: 'resize', cols: 91, rows: 37 })
     // Keep the expected line out of the PTY's echo of the input command.
-    await write("printf '\\n%s%s\\n' 'goddard-' 'terminal-ready'; stty size")
+    write("printf '\\n%s%s\\n' 'goddard-' 'terminal-ready'; stty size")
     await waitFor(
       () => /(?:^|\n)goddard-terminal-ready\r?\n37 91\r?\n/.test(output),
       'The terminal did not return the command result and new dimensions.',
     )
 
-    await write(
+    write(
       "smoke_terminal=original; touch smoke-waiting; " +
       "while [ ! -f smoke-release ]; do sleep 0.05; done; " +
       "printf '\\n%s%s\\n' 'goddard-' 'offline-output'; touch smoke-finished",
     )
     await waitFor(() => existsSync(join(data, 'smoke-waiting')), 'The shell did not reach the reconnect gate.')
+    const beforeDisconnect = terminal.inputEpoch
     client.disconnect()
+    const whileDisconnected = terminal.inputEpoch
     await writeFile(join(data, 'smoke-release'), '')
     await waitFor(() => existsSync(join(data, 'smoke-finished')), 'The shell stopped while disconnected.')
     await client.connect()
-    await write("printf '\\n%s:%s\\n' 'goddard-reconnected' \"$smoke_terminal\"")
+    // Simulate WebKit finishing earlier message reads after reattachment.
+    write('smoke_terminal=stale', beforeDisconnect)
+    write('smoke_terminal=offline', whileDisconnected)
+    write("printf '\\n%s:%s\\n' 'goddard-reconnected' \"$smoke_terminal\"")
     await waitFor(
       () => /\ngoddard-reconnected:original\r?\n/.test(output),
       'The reconnected terminal did not retain the original shell.',

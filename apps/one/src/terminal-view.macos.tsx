@@ -296,6 +296,9 @@ export function TerminalView({
       await controller.addName(
         {
           userContentControllerDidReceive: (_controller, message) => {
+            // Capture before waiting for earlier clipboard work or reading this
+            // message's frame and body, which can outlive a daemon connection.
+            const epoch = bridge?.inputEpoch ?? null
             messages = messages
               .then(async () => {
                 if (disposed || !(await (await message.frameInfo).isMainFrame)) return
@@ -384,7 +387,7 @@ export function TerminalView({
                   }
                   if (disposed) return
                 }
-                bridge?.receive(body)
+                bridge?.receive(body, epoch)
               })
               .catch((cause) => {
                 if (!disposed)
