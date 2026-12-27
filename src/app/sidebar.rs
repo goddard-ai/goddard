@@ -1963,26 +1963,29 @@ pub(super) struct SidebarStickyTask {
 }
 
 impl SidebarStickyTask {
-    fn height(self, font_size: f32, rows: &[SidebarRow]) -> Pixels {
-        sidebar_row_height(rows[self.header], font_size)
-            + sidebar_row_height(rows[self.task], font_size)
+    fn height(
+        self,
+        row_height: impl Fn(SidebarRow) -> Pixels + Copy,
+        rows: &[SidebarRow],
+    ) -> Pixels {
+        row_height(rows[self.header]) + row_height(rows[self.task])
     }
 
     fn needs_sticky(
         self,
-        font_size: f32,
+        row_height: impl Fn(SidebarRow) -> Pixels + Copy,
         rows: &[SidebarRow],
         top: ListOffset,
         height: Pixels,
     ) -> bool {
-        let mut space = height - self.height(font_size, rows);
+        let mut space = height - self.height(row_height, rows);
         if space <= Pixels::ZERO || top.item_ix >= self.pinned_end {
             return false;
         }
         space += top.offset_in_item;
         // Stop at the viewport edge even if there are thousands of pinned tasks.
         for (offset, row) in rows[top.item_ix..self.pinned_end].iter().enumerate() {
-            space -= sidebar_row_height(*row, font_size);
+            space -= row_height(*row);
             if space < Pixels::ZERO {
                 return top.item_ix + offset >= self.pinned_start;
             }
@@ -2012,16 +2015,16 @@ fn sidebar_offscreen_edge(list: &ListState, index: usize) -> Option<SidebarEdge>
 }
 
 fn sidebar_bottom_aligned_offset(
-    font_size: f32,
+    row_height: impl Fn(SidebarRow) -> Pixels + Copy,
     rows: &[SidebarRow],
     target: usize,
     viewport_height: Pixels,
 ) -> ListOffset {
     let mut item_ix = target;
-    let mut height = sidebar_row_height(rows[target], font_size);
+    let mut height = row_height(rows[target]);
     while item_ix > 0 && height < viewport_height {
         item_ix -= 1;
-        height += sidebar_row_height(rows[item_ix], font_size);
+        height += row_height(rows[item_ix]);
     }
     ListOffset {
         item_ix,
@@ -2030,7 +2033,7 @@ fn sidebar_bottom_aligned_offset(
 }
 
 fn sidebar_reveal_offset(
-    font_size: f32,
+    row_height: impl Fn(SidebarRow) -> Pixels + Copy,
     rows: &[SidebarRow],
     index: usize,
     top: ListOffset,
@@ -2043,14 +2046,14 @@ fn sidebar_reveal_offset(
         rows[top.item_ix..index]
             .iter()
             .copied()
-            .map(|row| sidebar_row_height(row, font_size))
+            .map(row_height)
             .sum::<Pixels>()
             - top.offset_in_item
     } else {
         -rows[index..top.item_ix.min(rows.len())]
             .iter()
             .copied()
-            .map(|row| sidebar_row_height(row, font_size))
+            .map(row_height)
             .sum::<Pixels>()
             - top.offset_in_item
     };
@@ -2059,9 +2062,9 @@ fn sidebar_reveal_offset(
             item_ix: index,
             offset_in_item: Pixels::ZERO,
         })
-    } else if item_top + sidebar_row_height(rows[index], font_size) > viewport_height {
+    } else if item_top + row_height(rows[index]) > viewport_height {
         Some(sidebar_bottom_aligned_offset(
-            font_size,
+            row_height,
             rows,
             index,
             viewport_height,
@@ -2072,28 +2075,28 @@ fn sidebar_reveal_offset(
 }
 
 fn reveal_sidebar_list_row(
-    font_size: f32,
+    row_height: impl Fn(SidebarRow) -> Pixels + Copy,
     list: &ListState,
     rows: &[SidebarRow],
     index: usize,
     sticky_task: Option<SidebarStickyTask>,
     history_height: Pixels,
 ) {
-    // Changed rows may not have measured bounds yet. Fixed sidebar heights
+    // Changed rows may not have measured bounds yet. Computed sidebar heights
     // let us check visibility without mistaking an unmeasured row for a hidden one.
     let top = list.logical_scroll_top();
     let mut height = history_height;
     if let Some(sticky) =
-        sticky_task.filter(|sticky| sticky.needs_sticky(font_size, rows, top, height))
+        sticky_task.filter(|sticky| sticky.needs_sticky(row_height, rows, top, height))
     {
         if index == sticky.task {
             return;
         }
         if index < sticky.pinned_end {
-            height -= sticky.height(font_size, rows);
+            height -= sticky.height(row_height, rows);
         }
     }
-    if let Some(offset) = sidebar_reveal_offset(font_size, rows, index, top, height) {
+    if let Some(offset) = sidebar_reveal_offset(row_height, rows, index, top, height) {
         list.scroll_to(offset);
     }
 }
@@ -4164,6 +4167,38 @@ impl Waku {
             )
     }
 
+    fn sidebar_can_preview_draft(&self, id: Uuid) -> bool {
+        self.state.sidebar_composer_drafts && self.sidebar_preview_selection() != Some(id)
+    }
+
+    fn sidebar_session_height(&self, id: Uuid) -> Pixels {
+        let font_size = self.state.ui_font_size;
+        let height = px(NavigationRow::STANDARD.height(font_size));
+        // Only started tasks appear as session rows, so their drafts are keyed by task ID.
+        if self.sidebar_can_preview_draft(id)
+            && self
+                .composer_drafts
+                .sessions
+                .get(&id)
+                .is_some_and(|draft| !draft.text.trim().is_empty())
+        {
+            height
+                + px(NavigationRow::STANDARD.line_gap)
+                + sp(TextRole::Detail.metrics().1).to_pixels(px(font_size))
+        } else {
+            height
+        }
+    }
+
+    fn sidebar_item_height(&self, row: SidebarRow) -> Pixels {
+        match row {
+            SidebarRow::Session(id) => {
+                self.sidebar_session_height(id) + px(SIDEBAR_SESSION_ROW_GAP)
+            }
+            _ => sidebar_row_height(row, self.state.ui_font_size),
+        }
+    }
+
     fn render_sidebar_history(
         &self,
         rows: Rc<Vec<SidebarRow>>,
@@ -4173,8 +4208,6 @@ impl Waku {
         let list_state = self.sidebar_list_state.clone();
         let scrollbar_state = self.sidebar_scrollbar.clone();
         let fallback = self.sidebar_sticky_task.get();
-        let font_size = self.state.ui_font_size;
-
         canvas(
             move |bounds, window, cx| {
                 let viewport = Bounds::from_corners(
@@ -4203,12 +4236,23 @@ impl Waku {
                     cx,
                 );
 
-                let active = waku.upgrade().and_then(|entity| {
-                    entity.update(cx, |this, _| {
-                        this.sidebar_history_height.set(viewport.size.height);
-                        this.sidebar_active_row_index(&rows)
+                let (active, sticky) = waku
+                    .upgrade()
+                    .map(|entity| {
+                        entity.update(cx, |this, _| {
+                            this.sidebar_history_height.set(viewport.size.height);
+                            let sticky = fallback.filter(|task| {
+                                task.needs_sticky(
+                                    |row| this.sidebar_item_height(row),
+                                    &rows,
+                                    list_state.logical_scroll_top(),
+                                    viewport.size.height,
+                                )
+                            });
+                            (this.sidebar_active_row_index(&rows), sticky)
+                        })
                     })
-                });
+                    .unwrap_or_default();
                 let active_bounds = active.and_then(|index| list_state.bounds_for_item(index));
                 let mut visible = viewport;
                 let mut place_edge = |edge,
@@ -4293,14 +4337,7 @@ impl Waku {
                     None => (None, None),
                 };
                 if below.is_none()
-                    && let Some(task) = fallback.filter(|task| {
-                        task.needs_sticky(
-                            font_size,
-                            &rows,
-                            list_state.logical_scroll_top(),
-                            viewport.size.height,
-                        )
-                    })
+                    && let Some(task) = sticky
                 {
                     below = place_edge(
                         SidebarEdge::Below,
@@ -4369,7 +4406,7 @@ impl Waku {
             return;
         };
         if let Some(offset) = sidebar_reveal_offset(
-            self.state.ui_font_size,
+            |row| self.sidebar_item_height(row),
             &rows,
             index,
             self.sidebar_list_state.logical_scroll_top(),
@@ -4396,7 +4433,7 @@ impl Waku {
             .position(|row| *row == SidebarRow::Terminal(terminal_id))
         {
             reveal_sidebar_list_row(
-                self.state.ui_font_size,
+                |row| self.sidebar_item_height(row),
                 &self.sidebar_list_state,
                 &rows,
                 index,
@@ -7734,7 +7771,7 @@ impl Waku {
             .min_w_0()
             .pl(px(left_padding + SIDEBAR_TASK_HIGHLIGHT_OUTSET))
             .pr(px(SIDEBAR_TASK_RIGHT_PADDING))
-            .h(px(NavigationRow::STANDARD.height(self.state.ui_font_size)))
+            .h(self.sidebar_session_height(session_id))
             .py(px(NavigationRow::STANDARD.inset))
             .rounded(px(9.0))
             .cursor_default()
@@ -8664,16 +8701,9 @@ impl Waku {
         };
         // The selected task's composer already shows the text, so the row
         // previews drafts only for sessions that aren't selected.
-        let draft_preview = (interactive
-            && self.state.sidebar_composer_drafts
-            && !sidebar_session_selected(
-                self.state.selected_session,
-                self.pending_session_activation
-                    .map(|pending| pending.session_id),
-                session_id,
-            ))
-        .then(|| sidebar_draft_preview(&self.composer_drafts, session))
-        .flatten();
+        let draft_preview = (interactive && self.sidebar_can_preview_draft(session_id))
+            .then(|| sidebar_draft_preview(&self.composer_drafts, session))
+            .flatten();
         let pull_request_badge = self
             .state
             .github
@@ -8793,7 +8823,14 @@ impl Waku {
                         .ui_text(TextRole::Detail)
                         .text_color(draft_color)
                         .child(icon("icons/pencil.svg", 12.0, draft_color))
-                        .child(div().flex_1().min_w_0().truncate().child(preview)),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .debug_selector(|| format!("session-draft-{session_id}"))
+                                .child(preview),
+                        ),
                 )
             })
             .child(
@@ -11338,13 +11375,14 @@ mod tests {
             item_ix: 20,
             offset_in_item: px(7.0),
         };
-        let height = sidebar_row_height(rows[20], 14.);
+        let row_height = |row| sidebar_row_height(row, 14.);
+        let height = row_height(rows[20]);
         // This also holds immediately after splicing, before rows are measured.
-        assert!(sidebar_reveal_offset(14., &rows, 21, top, height * 4.0).is_none());
-        let above = sidebar_reveal_offset(14., &rows, 20, top, height * 4.0).unwrap();
+        assert!(sidebar_reveal_offset(row_height, &rows, 21, top, height * 4.0).is_none());
+        let above = sidebar_reveal_offset(row_height, &rows, 20, top, height * 4.0).unwrap();
         assert_eq!(above.item_ix, 20);
         assert_eq!(above.offset_in_item, px(0.0));
-        let below = sidebar_reveal_offset(14., &rows, 24, top, height * 4.0).unwrap();
+        let below = sidebar_reveal_offset(row_height, &rows, 24, top, height * 4.0).unwrap();
         assert_eq!(below.item_ix, 21);
         assert_eq!(below.offset_in_item, px(0.0));
     }
@@ -11509,7 +11547,12 @@ mod tests {
         rows.push(SidebarRow::GroupSpacer);
 
         let index = sidebar_session_row_index(&rows, target).unwrap();
-        let offset = sidebar_bottom_aligned_offset(14., &rows, index, px(400.0));
+        let offset = sidebar_bottom_aligned_offset(
+            |row| sidebar_row_height(row, 14.),
+            &rows,
+            index,
+            px(400.0),
+        );
 
         assert_eq!(index, 32);
         assert_eq!(offset.item_ix, 24);

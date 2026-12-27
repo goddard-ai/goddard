@@ -1208,6 +1208,49 @@ fn view_focus_for(
 }
 
 #[gpui::test]
+fn draft_preview_expands_the_task_row_and_keeps_its_details(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let task = &fixture.sessions.today;
+    let original = bounds_of(cx, format!("session-row-{}", task.id));
+    fixture.view.update(cx, |this, cx| {
+        this.request_session_activation(
+            fixture.sessions.yesterday.id,
+            SessionActivationTransition::Visit,
+            cx,
+        );
+        this.state.sidebar_composer_drafts = true;
+        this.composer_drafts.set(
+            crate::persistence::ComposerDraftKey::for_session(task),
+            crate::persistence::ComposerDraft {
+                text: "A long draft spanning multiple lines\n".repeat(10),
+                ..Default::default()
+            },
+        );
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let id = task.id;
+    let row = bounds_of(cx, format!("session-row-{id}"));
+    let title = bounds_of(cx, format!("session-title-{id}"));
+    let draft = bounds_of(cx, format!("session-draft-{id}"));
+    let age = bounds_of(cx, format!("session-time-{id}-age"));
+    assert!(draft.top() >= title.bottom());
+    assert!(row.size.height > original.size.height);
+    assert!(draft.bottom() <= age.top());
+    assert!(age.bottom() <= row.bottom());
+    fixture.view.update(cx, |this, cx| {
+        this.request_session_activation(id, SessionActivationTransition::Visit, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        bounds_of(cx, format!("session-row-{id}")).size.height,
+        original.size.height
+    );
+}
+
+#[gpui::test]
 fn physical_option_applies_every_group_while_a_local_arm_scopes(cx: &mut gpui::TestAppContext) {
     let (fixture, cx) = open_waku_fixture(cx);
     let rows = painted_rows(&fixture.view, cx);

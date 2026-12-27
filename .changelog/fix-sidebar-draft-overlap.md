@@ -1,0 +1,1 @@
+- Tasks with draft previews now expand in the sidebar so the preview and task details stay clear of the next task.
