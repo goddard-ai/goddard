@@ -1,0 +1,1 @@
+- In One, use composer suggestions to review a commit, push the current branch, or pull clean upstream changes. Open pull requests and the remote default branch suppress the Open PR suggestion.

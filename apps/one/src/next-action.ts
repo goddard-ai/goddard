@@ -6,6 +6,8 @@ import {
   type EvalQuestion,
   type WakuClient,
 } from '@waku/client'
+import { checkoutSignals } from './git-suggestions'
+import { hasOpenPullRequest } from './sidebar-pull-request'
 import { routingReady } from './auto-route'
 import { turnEvaluation } from './turn-evaluation'
 import { suggestions } from './suggestion-settings'
@@ -22,6 +24,8 @@ const candidates = [
   'review-changes',
   'open-pr',
   'fix-errors',
+  'commit',
+  'push',
 ] as const
 type PickId = (typeof candidates)[number]
 const momentum = new Set<PickId>([
@@ -31,6 +35,8 @@ const momentum = new Set<PickId>([
   'commit-changes',
   'open-pr',
   'fix-errors',
+  'commit',
+  'push',
 ])
 export function nextPrompt(
   answer: EvalAnswer | undefined,
@@ -64,7 +70,13 @@ function eligible(task: AgentSession) {
     ? turn.id
     : undefined
 }
-export function nextQuestions(task: AgentSession, turnId: string, fast: boolean, ahead?: number) {
+export function nextQuestions(
+  task: AgentSession,
+  turnId: string,
+  fast: boolean,
+  ahead?: number,
+  openPR = true,
+) {
   const criteria: Record<string, string | null> = {
     archive: 'Archive this session',
     'new-task': 'Start a new task',
@@ -72,7 +84,7 @@ export function nextQuestions(task: AgentSession, turnId: string, fast: boolean,
     'new-prompt': 'Write and send a prompt of their own — something not listed',
     other: null,
   }
-  function add(id: PickId) {
+  function add(id: Exclude<PickId, 'commit' | 'push'>) {
     criteria[id] = promptText('en', id, suggestedPrompts.state.overrides).condition
   }
   add('do-that')
@@ -83,7 +95,7 @@ export function nextQuestions(task: AgentSession, turnId: string, fast: boolean,
     add('commit-changes')
     add('add-tests')
     add('review-changes')
-    add('open-pr')
+    if (openPR) add('open-pr')
     criteria.commit = 'Commit the changes through the Git UI'
     criteria.push = 'Push the work to its remote'
     criteria.revert = 'Rewind the workspace to before this turn'
@@ -120,6 +132,14 @@ export function nextQuestions(task: AgentSession, turnId: string, fast: boolean,
     },
   } satisfies Record<string, EvalQuestion>
 }
+export function canSuggestPR(client: WakuClient, id: string) {
+  const snapshot = checkoutSignals(client)[id]
+  return (
+    !snapshot?.branch ||
+    (snapshot.branch !== snapshot.remoteDefault &&
+      !hasOpenPullRequest(client, snapshot.cwd, snapshot.branch))
+  )
+}
 export async function predictPrompt(
   client: WakuClient,
   taskId: string,
@@ -152,7 +172,13 @@ export async function predictPrompt(
     if (result?.type === 'workspace' && result.result.type === 'gitPanel' && result.result.snapshot)
       ahead = result.result.snapshot.land_target?.ahead ?? 0
   }
-  const questions = nextQuestions(task, turnId, suggestions.state.fast, ahead)
+  const questions = nextQuestions(
+    task,
+    turnId,
+    suggestions.state.fast,
+    ahead,
+    canSuggestPR(client, taskId),
+  )
   const state = {
     ...turnEvaluation(task, turnId),
     contextUsage: task.context_usage ?? null,
@@ -175,7 +201,13 @@ export async function predictPrompt(
 
 // Hold only turn IDs for background tasks. A selected composer claims a
 // witnessed completion once, even across remounts and rapid selection changes.
-type Ticket = { turn: string; started: boolean; pick?: PickId }
+type Ticket = {
+  turn: string
+  started: boolean
+  pick?: PickId
+  cwd?: string
+  branch?: string | null
+}
 const owners = new WeakMap<WakuClient, typeof empty>()
 const empty = proxy<Record<string, Ticket | undefined>>({})
 export function predictionQueue(client: WakuClient | null) {
@@ -216,10 +248,21 @@ export async function claimPrediction(client: WakuClient, id: string) {
   const ticket = queue[id]
   if (!ticket || ticket.started) return
   ticket.started = true
+  const checkout = checkoutSignals(client)[id]
   const current = () => queue[id] === ticket
   try {
     const pick = await predictPrompt(client, id, ticket.turn, current)
-    if (current()) ticket.pick = pick
+    if (!current()) return
+    if (pick === 'open-pr' && !canSuggestPR(client, id)) return
+    if (pick === 'commit' || pick === 'push' || pick === 'open-pr') {
+      const latest = checkoutSignals(client)[id]
+      if (checkout && (checkout.cwd !== latest?.cwd || checkout.branch !== latest.branch)) return
+      if (latest) {
+        ticket.cwd = latest.cwd
+        ticket.branch = latest.branch
+      }
+    }
+    ticket.pick = pick
   } catch {
     // Prediction failure never blocks manual input.
   }

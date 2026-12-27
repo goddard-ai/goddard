@@ -1,3 +1,4 @@
+import type { GitOffer, GitSuggestion } from './git-suggestions'
 import type { LandingFollowUp } from './landing-follow-up'
 import { Tooltip } from 'one/ui'
 import type { WakuClient } from '@waku/client'
@@ -27,6 +28,8 @@ export function useLandSuggestion(
   return offer && offer.client === client && offer.key === key ? offer.current : null
 }
 
+export const GitSuggestionAction = createContext<((offer: GitOffer) => boolean) | null>(null)
+
 export const LandingFollowUpAction = createContext<
   ((client: WakuClient, offer: LandingFollowUp) => void) | null
 >(null)
@@ -36,10 +39,12 @@ export function LandSuggestionChip({
   accept,
   label,
   prompt,
+  git,
 }: {
   accept: () => void
   label: string
   prompt?: string
+  git?: GitSuggestion
 }) {
   return (
     <div className={styles.row}>
@@ -56,9 +61,16 @@ export function LandSuggestionChip({
             strokeLinejoin="round"
             aria-hidden="true"
           >
-            {prompt ? (
+            {git === 'commit' ? (
+              <>
+                <path d="M3 12h5m8 0h5" />
+                <circle cx="12" cy="12" r="4" />
+              </>
+            ) : git === 'sync' ? (
+              <path d="M12 5v14m-7-7 7 7 7-7" />
+            ) : prompt ? (
               <path d="M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 21l1.9-5.7A8.5 8.5 0 1 1 21 11.5Z" />
-            ) : label === 'Push changes' ? (
+            ) : git === 'push' || label === 'Push changes' ? (
               <path d="M12 19V5M5 12l7-7 7 7" />
             ) : label === 'Archive' ? (
               <>

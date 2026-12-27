@@ -10,7 +10,8 @@ import { accessPreferences, importAccessDefaults } from './access-mode'
 import { BranchCommandHost } from './branch-keyboard-picker'
 import { BackgroundPanel } from './background-work-view'
 import { LandedActions } from './landed-push'
-import { LandingFollowUpAction } from './land-suggestion-chip'
+import { acceptGitOffer, type GitOffer } from './git-suggestions'
+import { GitSuggestionAction, LandingFollowUpAction } from './land-suggestion-chip'
 import { acceptArchive, landingFollowUp, matchesFollowUp, type LandingFollowUp } from './landing-follow-up'
 import { landCandidate } from './land-suggestion'
 import type { TurnNavigation } from './transcript-turn-navigation'
@@ -2753,6 +2754,12 @@ function DesktopWorkspace() {
     dispatchComposerLand(task, client, paletteGitCommands(true)?.land ?? null, (message) =>
       setTaskToast(({ version }) => ({ message, version: version + 1, archive: false })),
     )
+  }
+  function acceptSuggestedGit(offer: GitOffer) {
+    const git = paletteGitCommands(true)
+    if (acceptGitOffer(offer, git, context => setCommandPaletteOpen(context))) return true
+    pushNotice('Check the selected checkout and pending Git operations.')
+    return false
   }
   function acceptLandingFollowUp(client: WakuClient, offer: LandingFollowUp) {
     const slot = landingFollowUp(client)
@@ -6567,6 +6574,7 @@ function DesktopWorkspace() {
       enabled={desktopPreferences.githubInbox}
       deliverAlert={githubInboxDelivery}
     >
+    <GitSuggestionAction.Provider value={acceptSuggestedGit}>
     <LandingFollowUpAction.Provider value={acceptLandingFollowUp}>
     <LandedActions.Provider value={{ autoFetch: desktopPreferences.autoFetchRemotes, notify: pushNotice, archive: landedArchiveAction() }}>
     <ShowPushFailure.Provider value={showPushFailure}>
@@ -9373,6 +9381,7 @@ function DesktopWorkspace() {
     </ShowPushFailure.Provider>
     </LandedActions.Provider>
     </LandingFollowUpAction.Provider>
+    </GitSuggestionAction.Provider>
     </GithubInboxProvider>
     </WorkspaceCommandHost.Provider>
     </BranchCommandHost.Provider>

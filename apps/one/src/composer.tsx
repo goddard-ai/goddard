@@ -1,4 +1,7 @@
-import { claimPrediction, predictionQueue, recordPrompt } from './next-action'
+import { checkoutSignals, suggestedGitAction } from './git-suggestions'
+import { pullRequestRevision } from './sidebar-pull-request'
+import { pendingGitOperation, watchGitOperation } from './git-operation'
+import { canSuggestPR, claimPrediction, predictionQueue, recordPrompt } from './next-action'
 import { promptText, shortLabel, suggestedPrompts } from './suggested-prompts'
 import { actionEnabled, suggestions } from './suggestion-settings'
 import { ComposerModelControls } from './model-options'
@@ -6,7 +9,7 @@ import { DesktopFavorites } from './model-favorites'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { firstPromptStarted } from './new-task'
 import { clearLandingFollowUp, landingFollowUp, matchesFollowUp } from './landing-follow-up'
-import { LandingFollowUpAction, LandSuggestionChip, useLandSuggestion } from './land-suggestion-chip'
+import { GitSuggestionAction, LandingFollowUpAction, LandSuggestionChip, useLandSuggestion } from './land-suggestion-chip'
 import type { LandCandidate } from './land-suggestion'
 import { ComposerProject } from './composer-project'
 import { ComposerWorkspace } from './composer-workspace'
@@ -32,7 +35,7 @@ import { compactContext, consumeCompact, hasCompactPath, type CompactTarget } fr
 import { consumeLandSubmission } from './landing-submission'
 import { TextArea, Tooltip } from 'one/ui'
 import { useSnapshot } from 'onyxia/valtio'
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type RefObject } from 'react'
+import { useContext, useEffect, useLayoutEffect, useSyncExternalStore, useMemo, useRef, useState, type ComponentProps, type RefObject } from 'react'
 import { approvalPrompt, approvalSent, emptyApprovalDraft } from './plan-approval'
 import { PlanApprovalChip, PlanApprovalContext, SealedPlan } from './plan-approval-ui'
 import { createButton } from 'onyxia/pandacss'
@@ -716,27 +719,54 @@ function EditableComposer({
   useEffect(() => {
     if (client && canPredict && ticket && !ticket.started) void claimPrediction(client, task.id)
   }, [client, canPredict, task.id, ticket?.turn, ticket?.started])
-  const promptId = canPredict && !landOffer && !followUp && ticket?.pick && !choices.disabled.includes(ticket.pick)
-    ? ticket.pick : undefined
+  const dispatchGit = useContext(GitSuggestionAction)
+  const checkout = useSnapshot(checkoutSignals(client))[task.id]
+  const changing = useSyncExternalStore(
+    notify => landCheckout ? watchGitOperation(landCheckout, notify) : () => {},
+    () => !!landCheckout && !!pendingGitOperation(landCheckout),
+  )
+  const prRevision = useSnapshot(pullRequestRevision(client)).value
+  const openPR = useMemo(() => !!client && canSuggestPR(client, task.id),
+    [client, task.id, checkout, prRevision])
+  const matchesCheckout = !ticket?.cwd || (ticket.cwd === checkout?.cwd && ticket.branch === checkout.branch)
+  const candidate = canPredict && !followUp && ticket?.pick && !choices.disabled.includes(ticket.pick) &&
+    matchesCheckout && (ticket.pick !== 'open-pr' || openPR) ? ticket.pick : undefined
+  const gitAction = canPredict && !followUp && !changing && dispatchGit && landCheckout
+    ? suggestedGitAction(checkout, choices.disabled, candidate) : undefined
+  const promptId = !gitAction && candidate !== 'commit' && candidate !== 'push' ? candidate : undefined
   const canned = promptId ? promptText(locale, promptId, templates.overrides) : null
   const suggestion = followUp
     ? followUp.phase === 'push' ? 'Push changes' : followUp.phase === 'queued' ? null : 'Archive'
-    : landOffer ? 'Land' : canned ? shortLabel(canned.label) : null
+    : gitAction ? desktopText(locale, `suggestions.${gitAction}`)
+    : canned ? shortLabel(canned.label) : landOffer ? 'Land' : null
   const showSuggestion = !approval && approvalShortcut && !!suggestion
+  const gitOffer = gitAction && checkout && client && landCheckout
+    ? { action: gitAction, taskId: task.id, client, checkout: landCheckout, revision: checkout.revision }
+    : null
+  const displayedGit = useRef<typeof gitOffer>(null)
   const displayedPrompt = useRef<typeof canned>(null)
   useLayoutEffect(() => {
     displayedPrompt.current = canned
-    return () => { displayedPrompt.current = null }
-  }, [canned])
+    displayedGit.current = gitOffer
+    return () => { displayedPrompt.current = null; displayedGit.current = null }
+  }, [canned, gitOffer])
   function acceptSuggestion() {
     const field = input.current as HTMLTextAreaElement | null
     if (!approvalShortcut || field?.value?.trim() !== '' || pickingRef.current ||
       transitioningRef.current || !emptyApprovalDraft(store.drafts[draftTarget.id])) return
     if (approval) approval.approve()
     else if (client && followUp) followUpAction?.(client, followUp)
-    else if (client && landOffer?.()) onLand(task, client)
+    else if (gitOffer) {
+      if (displayedGit.current !== gitOffer || !suggestions.state.enabled ||
+        suggestions.state.disabled.includes(gitOffer.action)) return
+      const latest = predictions[task.id]
+      if (gitOffer.action !== 'sync' && (latest?.pick !== gitOffer.action || latest.turn !== ticket?.turn)) return
+      if (dispatchGit?.(gitOffer) && gitOffer.action !== 'sync') delete predictions[task.id]
+    }
+    else if (!canned && client && landOffer?.()) onLand(task, client)
     else if (client && promptId && canned && displayedPrompt.current === canned && predictions[task.id]?.turn === ticket?.turn &&
       predictions[task.id]?.pick === promptId && suggestions.state.enabled && !suggestions.state.disabled.includes(promptId)) {
+      if (promptId === 'open-pr' && !canSuggestPR(client, task.id)) return
       const latest = promptText(locale, promptId, suggestedPrompts.state.overrides)
       if (latest.label !== canned.label || latest.prompt !== canned.prompt) return
       delete predictions[task.id]
@@ -776,7 +806,7 @@ function EditableComposer({
       {picker.popup}
       {filePicker.popup}
       {workItemPicker.popup}
-      {showSuggestion && <LandSuggestionChip prompt={canned?.prompt} label={suggestion} accept={acceptSuggestion} />}
+      {showSuggestion && <LandSuggestionChip git={gitAction} prompt={canned?.prompt} label={suggestion} accept={acceptSuggestion} />}
       {approval && (
         <PlanApprovalChip approve={approval.approve} shortcut={approvalShortcut}
           error={approval.error} disabled={approvalBlocked} />

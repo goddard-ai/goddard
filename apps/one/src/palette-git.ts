@@ -1,4 +1,5 @@
 import type { DesktopLocale } from './desktop-language'
+import { inspectBranches } from './branch-choice'
 import { invalidateCheckout } from './workspace-invalidation'
 import type { LandingFollowUp } from './landing-follow-up'
 import type { LandingOwner } from './auto-resolve-landing'
@@ -154,6 +155,7 @@ export function paletteGit(
     ready: () => boolean = () => true,
     failed?: (failure: BasePushFailure) => void,
     expected?: LandingFollowUp,
+    expectedBranch?: string,
   ) {
     if (pendingCommit !== null || !current() || !client?.connected || !cwd) return
     if (recovering && !commands.some(([kind]) => kind === action)) return
@@ -238,7 +240,7 @@ export function paletteGit(
         } else {
           if (recovery) return
           result = await runPaletteGit(client, cwd, base, action, localStorage, key,
-            visit.current, autoResolve ? cwd : undefined)
+            visit.current, autoResolve ? cwd : undefined, expectedBranch)
           if (result === null && autoResolve && visit.current()) {
             stopped = pickerConflict({ client, daemon, cwd, current, remoteOwner }, cwd, localStorage)
             if (stopped) return
@@ -360,7 +362,8 @@ export function paletteGit(
     commands,
     pushBase: (ready: () => boolean, failed?: (failure: BasePushFailure) => void, expected?: LandingFollowUp) =>
       execute('push-base', ready, failed, expected),
-    run: (action: GitAction | RecoveryAction) => execute(action),
+    run: (action: GitAction | RecoveryAction, expectedBranch?: string) =>
+      execute(action, undefined, undefined, undefined, expectedBranch),
     id: JSON.stringify([checkout, task?.id, base]),
     load: () => baseChoices(client, cwd, base),
     rebaseCurrent: () => (base ? execute({ destination: base }) : undefined),
@@ -388,10 +391,16 @@ export async function runPaletteGit(
   key: string,
   current: () => boolean,
   picker?: string,
+  expectedBranch?: string,
 ) {
   const active = () => client.connected && current() && storage.getItem(key) === null
   if (!active()) throw new Error('The selected checkout or pending sync changed.')
   if (action === 'pull') {
+    if (expectedBranch) {
+      const branch = await inspectBranches(client, cwd)
+      if (!active() || !branch?.can_pull || branch.current !== expectedBranch)
+        throw new Error('The suggested pull is no longer available. Check the branch.')
+    }
     // The daemon checks cleanliness and divergence when handling the fast-forward request.
     const response = await client.request({
       type: 'workspace',
@@ -415,6 +424,8 @@ export async function runPaletteGit(
       : null
   if (!snapshot || !active()) throw new Error('Could not confirm the selected checkout.')
   if (action === 'push') {
+    if (expectedBranch && snapshot.branch !== expectedBranch)
+      throw new Error('The suggested push branch changed. Check the checkout.')
     const historyHead = snapshot.head ? undefined : await readCommitHead(client, cwd)
     if (!active()) throw new Error('Could not confirm the selected checkout.')
     await pushReviewedBranch(client, cwd, base, { reviewed: snapshot, historyHead }, active)

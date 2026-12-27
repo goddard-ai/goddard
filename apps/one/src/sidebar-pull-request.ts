@@ -1,3 +1,4 @@
+import { proxy } from 'onyxia/valtio'
 import type { AgentSession, PullRequestSummary, WakuClient } from '@waku/client'
 
 export type SidebarPullRequestState = 'open' | 'draft' | 'merged' | 'closed'
@@ -89,7 +90,27 @@ function badgeInWindow(
   }
 }
 
+const revisions = new WeakMap<WakuClient, ReturnType<typeof createRevision>>()
+function createRevision() {
+  return proxy({ value: 0 })
+}
+const disconnected = createRevision()
+export function pullRequestRevision(client: WakuClient | null) {
+  if (!client) return disconnected
+  let revision = revisions.get(client)
+  if (!revision) {
+    revision = createRevision()
+    revisions.set(client, revision)
+  }
+  return revision
+}
+export function hasOpenPullRequest(client: WakuClient, cwd: string, branch: string | null) {
+  if (!branch) return false
+  const entry = caches.get(client)?.get(JSON.stringify(['pr', cwd, branch]))
+  return !!entry?.open && entry.expires > Date.now()
+}
 type Entry = {
+  open?: boolean
   expires: number
   pending: boolean
   interests: Set<() => boolean>
@@ -104,6 +125,7 @@ function cached<T>(
   key: string,
   active: () => boolean,
   read: (wanted: () => boolean) => Promise<T>,
+  isOpen?: (value: T) => boolean,
 ): Promise<T> {
   let cache = caches.get(client)
   if (!cache) caches.set(client, (cache = new Map()))
@@ -124,9 +146,13 @@ function cached<T>(
   const entry: Entry = { expires: 0, pending: true, interests, promise }
   cache.set(key, entry)
   const tail = promise.then(
-    () => {
+    (value) => {
       entry.pending = false
       entry.expires = Date.now() + 300_000
+      if (isOpen && cache?.get(key) === entry) {
+        entry.open = isOpen(value)
+        pullRequestRevision(client).value++
+      }
       interests.clear()
     },
     () => {
@@ -148,6 +174,7 @@ export function invalidateSidebarPullRequests(client: WakuClient, cwd: string) {
   for (const key of cache.keys())
     if (key.startsWith(JSON.stringify(['pr', cwd]).slice(0, -1))) cache.delete(key)
   cache.delete(JSON.stringify(['branch', cwd]))
+  pullRequestRevision(client).value++
 }
 
 export async function readSidebarPullRequest(
@@ -178,24 +205,30 @@ export async function readSidebarPullRequest(
       return response.result.snapshot?.current ?? null
     }))
   if (!current || !active() || !client.connected) return null
-  const entries = await cached(client, JSON.stringify(['pr', cwd, current]), active, async () => {
-    const response = await client.request(
-      {
-        type: 'workspace',
-        operation: { type: 'listPullRequests', cwd, head_branch: current },
-      },
-      undefined,
-      undefined,
-      { timeoutMs: 15000 },
-    )
-    if (
-      response.type !== 'workspace' ||
-      response.result.type !== 'pullRequests' ||
-      !response.result.entries
-    )
-      throw new Error('Could not read pull requests.')
-    return response.result.entries
-  })
+  const entries = await cached(
+    client,
+    JSON.stringify(['pr', cwd, current]),
+    active,
+    async () => {
+      const response = await client.request(
+        {
+          type: 'workspace',
+          operation: { type: 'listPullRequests', cwd, head_branch: current },
+        },
+        undefined,
+        undefined,
+        { timeoutMs: 15000 },
+      )
+      if (
+        response.type !== 'workspace' ||
+        response.result.type !== 'pullRequests' ||
+        !response.result.entries
+      )
+        throw new Error('Could not read pull requests.')
+      return response.result.entries
+    },
+    (entries) => entries.some((entry) => entry.state === 'open'),
+  )
   if (!entries.length || !active() || !client.connected) return null
   let bounds: { since: number; until: number | null } | null = null
   if (task.detail_loaded === false) {

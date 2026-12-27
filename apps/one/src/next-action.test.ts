@@ -64,7 +64,7 @@ test('move fast relaxes probability and margin for momentum prompts only', () =>
   expect(nextPrompt(answer('run-tests', 0.4, 0.34), criteria, true, [])).toBe('run-tests')
   expect(nextPrompt(answer('review-changes', 0.4, 0.34), criteria, true, [])).toBeUndefined()
   expect(nextPrompt(answer('run-tests', 0.9, 0.1), criteria, true, ['run-tests'])).toBeUndefined()
-  expect(nextPrompt(answer('commit', 0.9, 0.1), criteria, true, [])).toBeUndefined()
+  expect(nextPrompt(answer('commit', 0.9, 0.1), criteria, true, [])).toBe('commit')
   expect(nextPrompt(answer('open-pr', 0.9, 0.1), criteria, true, [])).toBeUndefined()
 })
 test('only the chosen composer starts evaluation and only once for a witnessed turn', async () => {
