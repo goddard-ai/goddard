@@ -529,17 +529,23 @@ impl WakuBackend {
                     .into_iter()
                     .find(|outcome| outcome.id == assignment.outcome_id)
             {
+                let detail = if final_message.trim().is_empty() {
+                    outcome.outcome
+                } else {
+                    final_message
+                };
                 if self.boss.record_chat_outcome(
                     session_id,
                     id,
                     employee.expired_at,
-                    outcome.outcome.clone(),
+                    outcome.id,
+                    detail.clone(),
                 )? {
                     self.post_boss_transcript_message(
                         actor_events_target,
                         id,
                         MessageRole::System,
-                        outcome.outcome,
+                        detail,
                         TranscriptNotice::BossOutcomeCompleted {
                             outcome: outcome.id,
                         },

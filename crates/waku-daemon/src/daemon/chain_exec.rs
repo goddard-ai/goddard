@@ -993,7 +993,13 @@ impl WakuBackend {
                 target,
                 chain.id,
                 crate::model::MessageRole::System,
-                outcome.outcome,
+                chain.steps.last()
+                    .and_then(|step| step.attempts.last())
+                    .and_then(|attempt| attempt.terminal.as_ref())
+                    .map(|terminal| &terminal.message)
+                    .filter(|message| !message.trim().is_empty())
+                    .cloned()
+                    .unwrap_or(outcome.outcome),
                 crate::model::TranscriptNotice::BossOutcomeCompleted {
                     outcome: outcome.id,
                 },

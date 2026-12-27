@@ -590,6 +590,7 @@ impl BossService {
         employee_id: Uuid,
         report_id: Uuid,
         finished_at: Option<u64>,
+        outcome_id: Uuid,
         text: String,
     ) -> anyhow::Result<bool> {
         let viewport = self.live_chat_viewport();
@@ -609,7 +610,7 @@ impl BossService {
                 "Boss Chat event ID already used"
             );
             let created_at = finished_at.unwrap_or_default().saturating_mul(1000);
-            if let Some(artifact) = unread_outcome_deliverable(state, employee_id, &text, viewport) {
+            if let Some(artifact) = unread_outcome_deliverable(state, employee_id, outcome_id, viewport) {
                 state.chat_events.push(Event {
                     id: report_id,
                     request_id: artifact.request_id,
@@ -1250,13 +1251,13 @@ pub(crate) fn record_employee_event(
 fn unread_outcome_deliverable<'a>(
     state: &'a BossState,
     employee: Uuid,
-    title: &str,
+    outcome_id: Uuid,
     viewport: Option<ChatViewport>,
 ) -> Option<&'a Event> {
     let outcome = state.outcomes.iter().find(|outcome| {
         outcome.finishing_assignment == Some(employee)
             && outcome.state == waku_protocol::boss::OutcomeState::Completed
-            && outcome.outcome == title
+            && outcome.id == outcome_id
     })?;
     let rows = &state.chat_appearances;
     let first_unread = match state.chat_read_position {

@@ -1751,7 +1751,7 @@ fn deliverables_publish_dismiss_and_survive_restart() {
     let completion = Uuid::new_v4();
     assert!(
         !service
-            .record_chat_outcome(employee_id, completion, Some(2), outcome.outcome.clone())
+            .record_chat_outcome(employee_id, completion, Some(2), outcome.id, "Checks passed".into())
             .unwrap()
     );
     let combined = service.document();
@@ -1772,13 +1772,13 @@ fn deliverables_publish_dismiss_and_survive_restart() {
         .unwrap();
     assert!(
         !service
-            .record_chat_outcome(employee_id, completion, Some(2), outcome.outcome.clone())
+            .record_chat_outcome(employee_id, completion, Some(2), outcome.id, "Checks passed".into())
             .unwrap()
     );
     let later_completion = Uuid::new_v4();
     assert!(
         service
-            .record_chat_outcome(employee_id, later_completion, Some(3), outcome.outcome)
+            .record_chat_outcome(employee_id, later_completion, Some(3), outcome.id, "Checks passed".into())
             .unwrap()
     );
     assert_eq!(

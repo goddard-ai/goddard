@@ -2589,7 +2589,7 @@ impl Waku {
                         let footer = render_message_footer(
                             &theme, &message, message.created_at, message.content.clone().into(),
                             self.copied_message_feedback.contains_key(&message.id), false,
-                            format!("boss-event-group-{}", message.id).into(), true, false,
+                            format!("boss-event-group-{}", message.id).into(), false, false,
                             None, None, None, reply, cx.entity().downgrade(),
                         );
                         return div()
@@ -6248,8 +6248,14 @@ impl Waku {
                 theme.success,
             ),
         };
-        let context =
+        let mut context =
             self.boss_chat_event_context(state, event.project_id, event.outcome_id, event.task_id);
+        // Older completions and agents without a final message carry only the title.
+        if let EventContent::Outcome { text } = &event.content
+            && context.outcome.as_ref() == Some(text)
+        {
+            context.outcome = None;
+        }
         Some(Self::boss_event_header(
             symbol, label, context, color, background, theme,
         ))
@@ -6577,13 +6583,23 @@ impl Waku {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (status_icon, title, detail, metadata, project) = match message.notice.as_ref()? {
-            TranscriptNotice::BossOutcomeCompleted { .. } => (
-                icon("icons/check.svg", 16.0, theme.success),
-                tr!("boss.outcome_completed_card"),
-                message.content.clone(),
-                None,
-                None,
-            ),
+            TranscriptNotice::BossOutcomeCompleted { outcome } => {
+                // Standalone chain cards have no event header to show the outcome.
+                let metadata = self.transcript_boss_chat_key()
+                    .filter(|_| self.boss_context_event(message.id).is_none())
+                    .and_then(|key| self.boss_ui.states.get(&key))
+                    .and_then(|state| state.outcomes.iter().find(|entry| entry.id == *outcome))
+                    .map(|entry| &entry.outcome)
+                    .filter(|title| *title != &message.content)
+                    .cloned();
+                (
+                    icon("icons/check.svg", 16.0, theme.success),
+                    tr!("boss.outcome_completed_card"),
+                    message.content.clone(),
+                    metadata,
+                    None,
+                )
+            }
             TranscriptNotice::BossNeedsHandoff {
                 project, outcome, ..
             } => (
@@ -6726,7 +6742,10 @@ impl Waku {
                         .pl(px(24.0))
                         .text_size(sp(12.5))
                         .text_color(theme.text)
-                        .line_clamp(2)
+                        .when(
+                            !matches!(message.notice, Some(TranscriptNotice::BossOutcomeCompleted { .. })),
+                            |body| body.line_clamp(2),
+                        )
                         .child(detail),
                 )
                 .into_any_element(),

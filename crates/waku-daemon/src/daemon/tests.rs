@@ -21179,6 +21179,7 @@ fn chains_execute_in_order_sealing_handoffs_quietly() {
             .count()
     };
     assert_eq!(completion_count(&backend, boss), 1);
+    assert_eq!(document.chat_timeline.messages[&chain_id].content, "all verified");
     assert!(chain_reports(&backend, boss).is_empty());
     backend.drive_chains();
     assert_eq!(completion_count(&backend, boss), 1, "redelivery dedupes");

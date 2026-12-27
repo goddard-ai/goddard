@@ -1,0 +1,1 @@
+- Completed outcomes in Boss Chat show the finishing agent’s last message. Hover over an event card to see its timestamp and Copy action.
