@@ -1,4 +1,9 @@
-import type { ActivityItem, Message, PayloadDescriptor } from '@waku/client'
+import {
+  activityGroupIsLive,
+  type ActivityItem,
+  type Message,
+  type PayloadDescriptor,
+} from '@waku/client'
 import type { SavedTranscript } from './transcript-data'
 import type { LiveTranscript } from './live-transcript'
 import { utf8Length } from './utf8'
@@ -14,6 +19,8 @@ export type TranscriptRow =
   | {
       kind: 'activity-group'
       key: string
+      live?: boolean
+      liveReasoningId?: string
       items: Array<{ activity: ActivityItem; payloads: PayloadDescriptor[] }>
     }
   | { kind: 'reasoning'; key: string; content: string }
@@ -41,6 +48,20 @@ export function transcriptRows(data: SavedTranscript): TranscriptRow[] {
       const partial = Boolean(payload && utf8Length(text) < payload.bytes)
       rows.push({ kind: 'message', key: `message-${message.id}`, message, partial, payload })
     }
+    const tail = data.window.entries.at(-1)
+    const turn = data.window.turns?.at(-1)
+    if (
+      tail?.data.kind === 'activity' &&
+      !data.window.hasMoreAfter &&
+      activityGroupIsLive(
+        turn?.status === 'running' && tail.turnId === turn.id,
+        true,
+        tail.afterMessage,
+        data.window.messageCount,
+      )
+    ) {
+      markLive(rows.at(-1), data.window.sessionHeader?.status)
+    }
     return rows
   }
   return sessionRows(data.session)
@@ -59,13 +80,14 @@ export function liveTranscriptRows(data: LiveTranscript): TranscriptRow[] {
       )
     }
   }
-  return sessionRows(data.session, data.payloads, blockKeys)
+  return sessionRows(data.session, data.payloads, blockKeys, !data.window.hasMoreAfter)
 }
 
 function sessionRows(
   session: Extract<SavedTranscript, { kind: 'legacy' }>['session'],
   payloads?: Map<string, PayloadDescriptor[]>,
   blockKeys?: Map<string, string>,
+  includesTail = true,
 ): TranscriptRow[] {
   const { messages, transcript_blocks: blocks } = session
   const rows: TranscriptRow[] = []
@@ -110,5 +132,81 @@ function sessionRows(
       })
     }
   }
+  const tail = blocks.at(-1)
+  const turn = session.turns?.at(-1)
+  if (
+    tail?.content.kind === 'activities' &&
+    tail.content.data.length &&
+    activityGroupIsLive(
+      turn?.status === 'running' && tail.turn_id === turn.id,
+      includesTail,
+      tail.after_message,
+      messages.length,
+    )
+  ) {
+    markLive(rows.at(-1), session.status)
+  }
   return rows
+}
+
+type ActivityGroup = Extract<TranscriptRow, { kind: 'activity-group' }>
+type Item = ActivityGroup['items'][number]
+
+function markLive(row: TranscriptRow | undefined, status?: string) {
+  if (row?.kind !== 'activity-group') return
+  row.live = true
+  // The reducer completes reasoning when the next tool or answer starts.
+  const last = row.items.at(-1)?.activity
+  if (status === 'working' && last?.reasoning && !last.complete) row.liveReasoningId = last.id
+}
+
+function disclosed(expanded: ReadonlySet<string>, key: string, defaultOpen: boolean) {
+  return expanded.has(key) || (defaultOpen && !expanded.has(`closed:${key}`))
+}
+
+export function groupOpen(expanded: ReadonlySet<string>, row: ActivityGroup) {
+  return disclosed(
+    expanded,
+    row.key,
+    !!row.live || row.items.some(({ activity }) => activity.tool_name === 'image_gen'),
+  )
+}
+
+export function itemOpen(
+  expanded: ReadonlySet<string>,
+  row: ActivityGroup,
+  { activity, payloads }: Item,
+) {
+  const image =
+    activity.tool_name === 'image_gen' &&
+    (!!activity.image_urls?.length ||
+      payloads.some((p) => p.field === 'imageUrls' && p.available && !p.truncated && p.bytes > 0))
+  return disclosed(expanded, `item-${activity.id}`, image || row.liveReasoningId === activity.id)
+}
+
+// Keep manual choices across stream updates, including collapse of an auto-open row.
+export function setDisclosure(previous: ReadonlySet<string>, key: string, open: boolean) {
+  const next = new Set(previous)
+  next.delete(open ? `closed:${key}` : key)
+  next.add(open ? key : `closed:${key}`)
+  return next
+}
+
+export function hasActivityDetail({ activity, payloads }: Item, sectionCount: number) {
+  if (
+    sectionCount ||
+    activity.reasoning?.content.trim() ||
+    activity.file_changes?.length ||
+    activity.image_urls?.length
+  )
+    return true
+  return payloads.some((payload) => {
+    const field = payload.field
+    if (field === 'reasoning') return !activity.reasoning
+    if (field === 'fileChanges' || field === 'imageUrls')
+      return payload.available && !payload.truncated && payload.bytes > 0
+    if (field === 'arguments' || field === 'output' || field === 'detail')
+      return !payload.available || utf8Length(activity[field] ?? '') < payload.bytes
+    return false
+  })
 }

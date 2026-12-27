@@ -1,7 +1,29 @@
 import { css, cva } from '../styled-system/css/index.mjs'
 
 export default {
-  fileChangeRow: css({ display: 'flex', alignItems: 'center', minWidth: 0, gap: '6px' }),
+  activityGroup: css({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '4px',
+    minWidth: 0,
+    color: 'var(--text-secondary)',
+    fontSize: 'calc(12.5px * var(--ui-font-scale, 1))',
+  }),
+  activityItems: css({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '8px',
+    marginLeft: '6px',
+    paddingLeft: '12px',
+    paddingBottom: '2px',
+    borderLeft: '1px solid var(--hairline)',
+  }),
+  activityItem: css({
+    minWidth: 0,
+    borderRadius: '11px',
+    border: '1px solid var(--hairline)',
+    background: 'rgba(var(--neutral-rgb), 0.025)',
+  }),
   match: css({
     backgroundColor: 'rgba(249, 206, 31, 0.20)',
     '@media (prefers-color-scheme: dark)': { backgroundColor: 'rgba(239, 192, 6, 0.18)' },

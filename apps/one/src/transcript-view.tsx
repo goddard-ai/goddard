@@ -1,13 +1,12 @@
+import { ActivityGroupHeader, ActivityHeader } from './activity-header'
 import { CheckoutLinks, ReviewFileLink } from './git-review-links'
 import { activityDetailPath, earlierTranscriptReference, resolveTranscriptReference, transcriptReferencePath } from './file-finder-links'
 import type { ReferenceContext } from '@waku/client'
 import styles from './transcript-view.style'
 import { outputFindRanges, type OutputFind } from './transcript-output-find'
 import {
-  activityActionLabel,
   activityRowDetail,
   activityDisclosureSections,
-  activityDisplayTitle,
   activityHeaderTitle,
   atomVisibleText,
 } from '@waku/client'
@@ -24,7 +23,7 @@ import type { CapturedTurnCheckpoint } from './checkpoint-coordinator'
 import { Tooltip, VirtualList } from 'one/ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SavedTranscript } from './transcript-data'
-import { liveTranscriptRows, transcriptRows, type TranscriptRow } from './transcript-rows'
+import { groupOpen, hasActivityDetail, itemOpen, setDisclosure, liveTranscriptRows, transcriptRows, type TranscriptRow } from './transcript-rows'
 import type { LiveTranscript } from './live-transcript'
 import type { CustomCommand, QueuedMessage } from '@waku/client'
 import { utf8Length } from './utf8'
@@ -588,9 +587,10 @@ export function TranscriptView({
   useEffect(() => {
     if (disablePaging || refreshing || loadingPayload !== null) return
     for (const row of rows) {
-      if (row.kind !== 'activity-group' || !expanded.has(row.key)) continue
-      for (const { activity, payloads } of row.items) {
-        if (!expanded.has(`item-${activity.id}`)) continue
+      if (row.kind !== 'activity-group' || !groupOpen(expanded, row)) continue
+      for (const item of row.items) {
+        if (!itemOpen(expanded, row, item)) continue
+        const { activity, payloads } = item
         for (const field of ['fileChanges', 'imageUrls'] as const) {
           if (field === 'fileChanges' && activity.file_changes?.length) continue
           const descriptor = payloads.find((item) => item.field === field)
@@ -607,64 +607,50 @@ export function TranscriptView({
   const renderRow = useCallback(
     (row: TranscriptRow) => {
       if (row.kind === 'activity-group') {
-        const groupOpen = expanded.has(row.key)
+        const isGroupOpen = groupOpen(expanded, row)
         return (
-          <div className="transcript-activity">
-            <button
-              type="button"
-              className="activity-toggle"
-              aria-expanded={groupOpen}
-              onClick={() =>
-                setExpanded((previous) => {
-                  const next = new Set(previous)
-                  if (next.has(row.key)) next.delete(row.key)
-                  else next.add(row.key)
-                  return next
-                })
-              }
+          <div className={styles.activityGroup}>
+            <ActivityGroupHeader
+              open={isGroupOpen}
+              onToggle={() => setExpanded((previous) => setDisclosure(previous, row.key, !isGroupOpen))}
             >
               {activityHeaderTitle(
                 row.items.map((item) => item.activity),
-                false,
+                !!row.live,
               )}
-            </button>
-            {groupOpen && (
-              <div className="activity-group-items">
-                {row.items.map(({ activity, payloads }) => {
+            </ActivityGroupHeader>
+            {isGroupOpen && (
+              <div className={styles.activityItems}>
+                {row.items.map((item) => {
+                  const { activity, payloads } = item
                   const itemKey = `item-${activity.id}`
-                  const isOpen = expanded.has(itemKey)
                   const detailPath = client && activityDetailPath(referencePath ?? workspacePath, activity)
                   const sections = activityDisclosureSections(activity)
                   const reasoningPayload = payloads.find((item) => item.field === 'reasoning')
+                  const expandable = hasActivityDetail(item, sections.length)
+                  const isOpen = expandable && itemOpen(expanded, row, item)
                   return (
-                    <div key={activity.id}>
-                      <div className={detailPath || activity.kind === 'fileChange' ? styles.fileChangeRow : undefined}>
-                        <button
-                          type="button"
-                          className="activity-toggle"
-                          aria-expanded={isOpen}
-                          onClick={() => {
-                            if (isOpen) {
-                              for (const descriptor of payloads) {
-                                if (
-                                  descriptor.field === 'fileChanges' ||
-                                  descriptor.field === 'imageUrls'
+                    <div key={activity.id} className={styles.activityItem}>
+                      <ActivityHeader
+                        activity={activity}
+                        linked={!!detailPath}
+                        expandable={expandable}
+                        open={isOpen}
+                        onToggle={() => {
+                          if (isOpen) {
+                            for (const descriptor of payloads) {
+                              if (
+                                descriptor.field === 'fileChanges' ||
+                                descriptor.field === 'imageUrls'
+                              )
+                                attemptedActivityPayloads.current.delete(
+                                  `${activity.id}:${descriptor.field}:${descriptor.revision}`,
                                 )
-                                  attemptedActivityPayloads.current.delete(
-                                    `${activity.id}:${descriptor.field}:${descriptor.revision}`,
-                                  )
-                              }
                             }
-                            setExpanded((previous) => {
-                              const next = new Set(previous)
-                              if (next.has(itemKey)) next.delete(itemKey)
-                              else next.add(itemKey)
-                              return next
-                            })
-                          }}
-                        >
-                          {detailPath ? activityActionLabel(activity) : activityDisplayTitle(activity)}
-                        </button>
+                          }
+                          setExpanded((previous) => setDisclosure(previous, itemKey, !isOpen))
+                        }}
+                      >
                         {detailPath && (
                           <ReviewFileLink
                             file={{ path: detailPath, label: activityRowDetail(activity) || detailPath }}
@@ -677,7 +663,7 @@ export function TranscriptView({
                             open={onLinkPress}
                           />
                         )}
-                      </div>
+                      </ActivityHeader>
                       {isOpen && (
                         <div>
                           {activity.reasoning?.content && (
