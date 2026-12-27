@@ -1,3 +1,5 @@
+import { MessageSource } from './message-source'
+import { autoPromptPrefix, createMessageSources } from './message-sources'
 import { ReportMarker } from './report-marker'
 import { measuredViewportTop } from './list-viewport'
 import { emptyTaskGreeting } from './task-placeholder'
@@ -289,6 +291,7 @@ export function TranscriptView({
   const progress = useSnapshot(landingProgress(client, task))
   const landingMessage = progress.message
   const sourceRows = useMemo(() => live ? liveTranscriptRows(live) : transcriptRows(data), [data, live])
+  const messageSources = useMemo(() => createMessageSources(client), [client, task.id])
   const reportTargets = useMemo(() => new Set(
     reportTasks?.filter((item) => item.archived_at == null).map((item) => item.id),
   ), [reportTasks])
@@ -1028,6 +1031,15 @@ export function TranscriptView({
           data-annotation-message={row.message.role === 'assistant' ? row.message.id : undefined}
           className={`transcript-row transcript-row-${row.message.role}`}
         >
+          {row.message.role === 'user' && (row.message.sent_by_task ||
+            (!row.partial && (row.message.display_content ?? row.message.content).startsWith(autoPromptPrefix))) && (
+            <MessageSource
+              sources={messageSources}
+              sender={row.message.sent_by_task}
+              content={row.partial ? '' : row.message.display_content ?? row.message.content}
+              visit={row.message.sent_by_task && reportTargets.has(row.message.sent_by_task) ? onLinkPress : undefined}
+            />
+          )}
           {row.message.role === 'user' && attachments}
           {edit && !edit.busy ? (
             <RewindEditor
@@ -1192,6 +1204,7 @@ export function TranscriptView({
     [
       expanded,
       reportTargets,
+      messageSources,
       openTurns,
       task.provider,
       toggleTurn,

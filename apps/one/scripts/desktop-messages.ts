@@ -2,6 +2,10 @@
 // Keep YAML parsing and filesystem reads out of the native runtime.
 const keys = [
   'errors.task_link_unknown',
+  'auto_prompts.disable',
+  'auto_prompts.sent_by',
+  'transcript.sent_by_agent',
+  'transcript.sent_by_boss',
   'command_palette.new_task',
   'command_palette.new_task_in',
   'command_palette.new_task_in_same_worktree',

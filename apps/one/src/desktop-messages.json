@@ -224,6 +224,16 @@
     "ja": "Git",
     "zh-CN": "Git"
   },
+  "auto_prompts.disable": {
+    "en": "Disable",
+    "ja": "無効にする",
+    "zh-CN": "停用"
+  },
+  "auto_prompts.sent_by": {
+    "en": "Sent by auto prompt: %{name}",
+    "ja": "自動プロンプトから送信: %{name}",
+    "zh-CN": "由自动提示词发送：%{name}"
+  },
   "daemon.phase_connecting": {
     "en": "Connecting",
     "ja": "接続中",
@@ -1798,6 +1808,16 @@
     "en": "Copy %{name}",
     "ja": "%{name} をコピー",
     "zh-CN": "复制%{name}"
+  },
+  "transcript.sent_by_agent": {
+    "en": "Sent by agent",
+    "ja": "エージェントから送信",
+    "zh-CN": "由智能体发送"
+  },
+  "transcript.sent_by_boss": {
+    "en": "Sent by %{name}",
+    "ja": "%{name} から送信",
+    "zh-CN": "由 %{name} 发送"
   },
   "transcript.landed": {
     "en": "Landed on %{base}",

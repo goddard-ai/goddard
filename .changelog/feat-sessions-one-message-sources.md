@@ -1,0 +1,1 @@
+- In the One desktop preview, see who sent a task message, follow links to available agent tasks, and disable a matching auto prompt from the transcript.
