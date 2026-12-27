@@ -1,3 +1,4 @@
+import { desktopTerminalShortcuts } from './composer-shortcuts.macos'
 import { localServerURL } from './terminal-localhost'
 import { useSnapshot } from 'onyxia/valtio'
 import { applyFontAction, desktopFonts } from './desktop-font-store'
@@ -408,6 +409,7 @@ export function TerminalView({
           light: preferences.lightPalette,
           dark: preferences.darkPalette,
         },
+        desktopTerminalShortcuts(),
       )
       await webview.loadHTMLString(html, null)
     })().catch((cause) => {

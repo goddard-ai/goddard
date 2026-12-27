@@ -1,4 +1,5 @@
-import { matchesStroke, resolveShortcut, type ShortcutKey, type Stroke } from './composer-shortcuts'
+import { shortcutSequence } from './shortcut-sequence'
+import { resolveShortcut, type ShortcutKey, type Stroke } from './composer-shortcuts'
 
 const catalog = {
   commit: ['dialog.commit.confirm', 'CommitDialog', ['secondary', 'enter']],
@@ -58,15 +59,9 @@ export function gitShortcutProfile(surface: GitSurface, bytes?: ArrayBuffer) {
 }
 
 export function gitShortcuts({ message, panel }: ReturnType<typeof gitShortcutProfile>) {
-  let pending: Binding[] = []
-  let expires = 0
-  let previous: Binding[] | undefined
-  function reset() {
-    pending = []
-    expires = 0
-  }
+  const sequence = shortcutSequence<Action>()
   return {
-    reset,
+    reset: sequence.reset,
     hint(action: Action) {
       const keys = message.findLast((binding) => binding.action === action)?.keys
       return keys && label(keys)
@@ -76,30 +71,8 @@ export function gitShortcuts({ message, panel }: ReturnType<typeof gitShortcutPr
       composing: boolean,
       input: boolean,
       now = Date.now(),
-    ): Action | 'prefix' | null {
-      if (composing || event.defaultPrevented) {
-        reset()
-        return null
-      }
-      if (['Control', 'Shift', 'Meta', 'Alt'].includes(event.key)) return null
-      const active = input ? message : panel
-      if (active !== previous || now >= expires) reset()
-      previous = active
-      const matches = ({ keys }: Binding) => matchesStroke(keys[0]!, event)
-      let next = pending.filter(matches)
-      if (!next.length) next = active.filter(matches)
-      if (event.repeat) return next.length ? 'prefix' : null
-      reset()
-      if (!next.length) return null
-      const complete = next.filter((binding) => binding.keys.length === 1)
-      // Never choose a mutation on behalf of a conflicting profile.
-      if (complete.length) {
-        if (new Set(next.map((binding) => binding.action)).size !== 1) return 'prefix'
-        return complete[0]!.action
-      }
-      pending = next.map(({ action, keys }) => ({ action, keys: keys.slice(1) }))
-      expires = now + 1000
-      return 'prefix'
+    ) {
+      return sequence.match(event, composing, input ? message : panel, now)
     },
   }
 }

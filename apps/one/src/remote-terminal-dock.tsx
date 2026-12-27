@@ -224,9 +224,9 @@ export function RemoteTerminalDock({
         : [action.id])
     } else if (action === 'hide') hide()
     else if (action === 'new') dock.newTerminal(focused.current)
-    else if (action === 'split') {
+    else if (action === 'split' || action === 'split-down') {
       const pane = [focused.current, zoom, selected].find((id) => id && frames.has(id))
-      if (visible && pane) dock.open(pane)
+      if (visible && pane) dock.open(pane, action === 'split-down')
     } else if (action === 'cycle') {
       if (dock.cycle()) hide()
     } else if (!state.selected) dock.open()

@@ -241,7 +241,7 @@ export function remoteDock(identity: object, task: string, cwd: string) {
   return dock
 }
 
-export type RemoteTerminalCommand = {type: 'select' | 'close' | 'closeGroup'; id: string} | 'hide' | 'toggle' | 'new' | 'cycle' | 'split'
+export type RemoteTerminalCommand = {type: 'select' | 'close' | 'closeGroup'; id: string} | 'hide' | 'toggle' | 'new' | 'cycle' | 'split' | 'split-down'
 
 export function remoteTerminalUses(identity: object, ids: readonly string[], path: string) {
   const docks = hosts.get(identity)

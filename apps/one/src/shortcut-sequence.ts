@@ -1,0 +1,45 @@
+import { matchesStroke, type ShortcutKey, type Stroke } from './composer-shortcuts'
+
+export type Binding<Action> = { action: Action; keys: Stroke[] }
+
+export function shortcutSequence<Action extends string>() {
+  let pending: Binding<Action>[] = []
+  let expires = 0
+  let previous: Binding<Action>[] | undefined
+  function reset() {
+    pending = []
+    expires = 0
+  }
+  return {
+    reset,
+    match(
+      event: ShortcutKey & { repeat?: boolean; defaultPrevented?: boolean },
+      composing: boolean,
+      active: Binding<Action>[],
+      now = Date.now(),
+    ): Action | 'prefix' | null {
+      if (composing || event.defaultPrevented) {
+        reset()
+        return null
+      }
+      if (['Control', 'Shift', 'Meta', 'Alt'].includes(event.key)) return null
+      if (active !== previous || now >= expires) reset()
+      previous = active
+      const matches = ({ keys }: Binding<Action>) => matchesStroke(keys[0]!, event)
+      let next = pending.filter(matches)
+      if (!next.length) next = active.filter(matches)
+      if (event.repeat) return next.length ? 'prefix' : null
+      reset()
+      if (!next.length) return null
+      const complete = next.filter((binding) => binding.keys.length === 1)
+      // Never choose a mutation on behalf of a conflicting profile.
+      if (complete.length) {
+        if (new Set(next.map((binding) => binding.action)).size !== 1) return 'prefix'
+        return complete[0]!.action
+      }
+      pending = next.map(({ action, keys }) => ({ action, keys: keys.slice(1) }))
+      expires = now + 1000
+      return 'prefix'
+    },
+  }
+}

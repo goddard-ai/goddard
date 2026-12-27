@@ -49,7 +49,7 @@ export class TerminalBridge {
       exit: () => void
       error: (message: string) => void
       shortcut?: (
-        shortcut: 'close' | 'cycle' | 'focus' | 'palette' | 'maximize' | 'split' | 'new' | 'stop-task',
+        shortcut: 'close' | 'cycle' | 'focus' | 'palette' | 'maximize' | 'split' | 'split-down' | 'new' | 'stop-task',
       ) => void
       focus?: (focused: boolean) => void
       escape?: (action: 'arm' | 'clear' | 'hide', deadline?: number) => void
@@ -176,6 +176,7 @@ export class TerminalBridge {
         message.shortcut === 'cycle' ||
         message.shortcut === 'maximize' ||
         message.shortcut === 'split' ||
+        message.shortcut === 'split-down' ||
         message.shortcut === 'new' ||
         message.shortcut === 'stop-task' ||
         message.shortcut === 'focus' ||

@@ -1,3 +1,4 @@
+import { terminalShortcutMatcher, terminalShortcuts } from '../src/terminal-shortcuts'
 import { ServerDetector, openServerKey } from '../src/terminal-localhost'
 import { fontAction } from '../src/desktop-font'
 import { installTerminalFind } from './find.web'
@@ -31,6 +32,7 @@ declare global {
     terminalWasm: string
     terminalSetFontSize?: (size: number) => void
     terminalFont?: { family: string | null; size: number }
+    terminalShortcuts?: ReturnType<typeof terminalShortcuts> | null
     terminalTheme?: TerminalTheme | null
     terminalPalettes: Record<string, TerminalPalette>
   }
@@ -70,7 +72,9 @@ window.addEventListener('mousedown', (event) => {
     event.target instanceof Element &&
     !!event.target.closest('.term-grid')
 })
+const shortcuts = terminalShortcutMatcher(window.terminalShortcuts ?? terminalShortcuts())
 window.addEventListener('blur', () => {
+  shortcuts.reset()
   selecting = false
 })
 window.addEventListener('mouseup', (event) => {
@@ -148,6 +152,13 @@ document.addEventListener(
       send({ type: 'fontSize', action: font })
       return
     }
+    const action = shortcuts.match(event)
+    if (action) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      if (action !== 'prefix') send({ type: 'shortcut', shortcut: action })
+      return
+    }
     const control = shellControlKey(event)
     if (control) {
       event.preventDefault()
@@ -164,27 +175,8 @@ document.addEventListener(
       !['Alt', 'Control', 'Shift', 'CapsLock', 'Meta'].includes(event.key)
     )
       clearOutputSelection()
-    if (
-      event.metaKey &&
-      event.altKey &&
-      !event.ctrlKey &&
-      !event.shiftKey &&
-      !event.isComposing &&
-      event.code === 'KeyD'
-    ) {
-      event.preventDefault()
-      event.stopImmediatePropagation()
-      if (!event.repeat) send({ type: 'shortcut', shortcut: 'split' })
-      return
-    }
     if (!event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return
     const key = event.key.toLowerCase()
-    if (!event.shiftKey && key === 't') {
-      event.preventDefault()
-      event.stopImmediatePropagation()
-      if (!event.repeat) send({ type: 'shortcut', shortcut: 'new' })
-      return
-    }
     if (!event.shiftKey && key === 'f') {
       event.preventDefault()
       event.stopImmediatePropagation()
@@ -211,15 +203,11 @@ document.addEventListener(
     const shortcut =
       event.shiftKey && key === 'enter'
         ? 'maximize'
-        : event.shiftKey && key === 't'
-          ? 'cycle'
-          : !event.shiftKey && key === 'w'
-            ? 'close'
-            : !event.shiftKey && key === 'j'
-              ? 'focus'
-              : !event.shiftKey && key === 'k'
-                ? 'palette'
-                : null
+        : !event.shiftKey && key === 'w'
+          ? 'close'
+          : !event.shiftKey && key === 'k'
+            ? 'palette'
+            : null
     if (!shortcut) return
     event.preventDefault()
     event.stopImmediatePropagation()

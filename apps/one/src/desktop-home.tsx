@@ -221,7 +221,8 @@ import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
 import type { TerminalActions } from './terminal-checkout'
 import { composerMatcher } from './composer-shortcuts'
-import { desktopComposerShortcuts } from './composer-shortcuts.macos'
+import { terminalShortcutMatcher } from './terminal-shortcuts'
+import { desktopComposerShortcuts, desktopTerminalShortcuts } from './composer-shortcuts.macos'
 import { remoteTaskShortcut } from './remote-task-shortcut'
 import type { RemoteTerminalCommand } from './remote-terminals'
 import { TerminalToggle } from './terminal-toggle'
@@ -5331,6 +5332,17 @@ function DesktopWorkspace() {
     }))
   })
 
+  const terminalKeys = useRef<ReturnType<typeof terminalShortcutMatcher> | null>(null)
+  useEffect(() => {
+    const keys = terminalShortcutMatcher(desktopTerminalShortcuts())
+    terminalKeys.current = keys
+    window.addEventListener('blur', keys.reset)
+    return () => {
+      window.removeEventListener('blur', keys.reset)
+      terminalKeys.current = null
+    }
+  }, [pageScope, connectedClient])
+
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
       const event = raw as unknown as KeyboardEvent
@@ -5345,8 +5357,10 @@ function DesktopWorkspace() {
         finderProjectPickerOpen ||
         imageViewerOpen ||
         terminalToClose
-      )
+      ) {
+        terminalKeys.current?.reset()
         return
+      }
       if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
           event.key.toLowerCase() === 'g') {
         if (focusedTerminalId || selectedTerminalId || remoteTerminalFocused.current ||
@@ -5357,6 +5371,41 @@ function DesktopWorkspace() {
           event.preventDefault()
           if (!event.repeat) goToLine()
         }
+        return
+      }
+      const action = terminalKeys.current?.match(event)
+      if (action) {
+        if (daemonSettings || fileFinderOpen || remoteFinderOpen ||
+            document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) {
+          terminalKeys.current?.reset()
+          return
+        }
+        if (remoteSelected && !selectedTerminalId) {
+          event.preventDefault()
+          if (action !== 'prefix') remoteTerminal.current?.(action === 'focus' ? 'toggle' : action)
+          return
+        }
+        if (action === 'split' || action === 'split-down') {
+          const target = [focusedTerminalId, zoomed, surface?.id]
+            .map((id) => id && terminals.find((item) => item.id === id && frames.has(id)))
+            .find(Boolean)
+          if (!target) return
+          event.preventDefault()
+          splitTerminal(target, action === 'split-down')
+          return
+        }
+        if (action === 'new' && !connectedClient?.connected) return
+        event.preventDefault()
+        if (action === 'prefix') return
+        if (action === 'cycle') return openTerminals()
+        if (action === 'focus') return toggleTaskTerminal()
+        const zoom = terminals.find((item) => item.id === zoomed)
+        const focused = terminals.find((item) => item.id === focusedTerminalId && frames.has(item.id))
+        if (zoom) splitTerminal(zoom, false)
+        else if (standaloneDock && focused) splitTerminal(focused, false)
+        else if (!selectedTerminalId && !standaloneDock && surface?.owner && frames.has(surface.id))
+          createTaskTerminalTab(focused ?? surface)
+        else createAnotherTerminal(true)
         return
       }
       if (!event.metaKey || event.ctrlKey) return
@@ -5382,18 +5431,6 @@ function DesktopWorkspace() {
           if (!event.repeat) openSavePromptTemplate()
           return
         }
-        if (event.shiftKey || event.code !== 'KeyD') return
-        if (remoteSelected && !selectedTerminalId && remoteTerminal.current) {
-          event.preventDefault()
-          if (!event.repeat) remoteTerminal.current('split')
-        } else {
-          const target = [focusedTerminalId, zoomed, surface?.id]
-            .map((id) => id && terminals.find((item) => item.id === id && frames.has(id)))
-            .find(Boolean)
-          if (!target) return
-          event.preventDefault()
-          if (!event.repeat) splitTerminal(target, false)
-        }
         return
       }
       if (!event.shiftKey && event.key.toLowerCase() === 's') {
@@ -5412,32 +5449,6 @@ function DesktopWorkspace() {
             setCommandPaletteOpen('sync')
           })
         return
-      }
-      if (remoteSelected && !selectedTerminalId) {
-        const key = event.key.toLowerCase()
-        if (key === 't' || (key === 'j' && !event.shiftKey)) {
-          event.preventDefault()
-          if (!event.repeat)
-            remoteTerminal.current?.(key === 'j' ? 'toggle' : event.shiftKey ? 'cycle' : 'new')
-        }
-        return
-      }
-      if (!event.shiftKey && event.key.toLowerCase() === 't' && connectedClient?.connected) {
-        event.preventDefault()
-        if (event.repeat) return
-        const zoom = terminals.find((item) => item.id === zoomed)
-        const focused = terminals.find((item) => item.id === focusedTerminalId && frames.has(item.id))
-        if (zoom) splitTerminal(zoom, false)
-        else if (standaloneDock && focused) splitTerminal(focused, false)
-        else if (!selectedTerminalId && !standaloneDock && surface?.owner && frames.has(surface.id))
-          createTaskTerminalTab(focused ?? surface)
-        else createAnotherTerminal(true)
-      } else if (event.shiftKey && event.key.toLowerCase() === 't') {
-        event.preventDefault()
-        openTerminals()
-      } else if (!event.shiftKey && event.key.toLowerCase() === 'j') {
-        event.preventDefault()
-        toggleTaskTerminal()
       }
     }
     document.addEventListener('keydown', onKeyDown)

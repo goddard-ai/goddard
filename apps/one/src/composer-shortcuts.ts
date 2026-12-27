@@ -39,7 +39,7 @@ export function resolveShortcut(
   catalogContext?: string,
   defaultKeys = ['secondary', 'l'],
 ): Stroke[][] {
-  const defaults = [[stroke(defaultKeys)!]]
+  const defaults = defaultKeys.length ? [[stroke(defaultKeys)!]] : []
   if (!bytes || bytes.byteLength > keybindingsLimit) return defaults
   const replacements: Stroke[][] = []
   const additions: Stroke[][] = []
