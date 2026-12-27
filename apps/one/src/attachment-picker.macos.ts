@@ -1,6 +1,7 @@
 import { NSApplication, NSApplication_ModalResponse, NSOpenPanel } from 'one/macos/AppKit'
 import { FileManager, NSURL } from 'one/macos/Foundation'
 import type { MessageAttachment, WakuClient } from '@waku/client'
+import { macProjectFiles } from './project-location.macos'
 import type { ProjectFolder } from './projects'
 import { importClipboardFiles } from './clipboard.macos'
 import { requireAttachmentImport, type AttachmentImportCurrent } from './attachment-import-guard'
@@ -68,13 +69,7 @@ export async function pickMacProjectFolder(prompt: string): Promise<ProjectFolde
   try {
     const info = FileManager.default.fileExistsAtPathIsDirectory(path)
     if (!info.$ret || !info.$out.isDirectory) throw new Error('The selected folder is unavailable.')
-    try {
-      const data = url.bookmarkDataOptionsIncludingResourceValuesForKeysRelativeTo([])
-      if (data.byteLength) return { path, bookmark: Array.from(new Uint8Array(data)) }
-    } catch {
-      // Some volumes cannot supply bookmark data. Keep the selected path.
-    }
-    return { path }
+    return { path, bookmark: macProjectFiles.bookmark(path) }
   } finally {
     if (scoped) url.stopAccessingSecurityScopedResource()
   }

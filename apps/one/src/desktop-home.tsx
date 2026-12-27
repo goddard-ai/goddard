@@ -179,6 +179,8 @@ import { activateNewTask, newTask, prepareNewTask } from './new-task'
 import { commandPresentation, resolveAnnotatedCommand } from './command-submission'
 import { projectDisplayNames, type ProjectCatalog } from './project-display-names'
 import { createProjectlessProject, isProjectlessPath } from './projectless'
+import { MissingProjectFolder } from './missing-project-folder'
+import { useProjectLocations } from './project-locations.macos'
 import { ProjectPicker } from './project-picker'
 import { CommandPalette } from './command-palette'
 import { FileFinder } from './file-finder'
@@ -460,7 +462,9 @@ function DesktopWorkspace() {
   >({})
   const [sidebarNow, setSidebarNow] = useState(() => Date.now())
   const attentionNavigation = useMemo(createAttentionNavigation, [])
-  const [taskToast, setTaskToast] = useState({ message: '', version: 0, archive: false })
+  const [taskToast, setTaskToast] = useState<{
+    message: string; version: number; archive: boolean; locate?: TaskState['projects'][number]
+  }>({ message: '', version: 0, archive: false })
   const [recoveryWarnings, setRecoveryWarnings] = useState<
     Array<{ message: string; dismiss?: () => void }>
   >([])
@@ -1823,6 +1827,12 @@ function DesktopWorkspace() {
   }, [desktopSelectionReady, selectionScope, connectedClient, taskState, draftTask?.project_id, selectedTaskId, remoteSelected])
 
   const projects = taskState?.projects ?? []
+  const projectLocations = useProjectLocations(
+    daemonConfig.kind === 'unconfigured' && taskState ? connectedClient : null,
+    desktopPreferences.locale,
+    () => refreshWorkspace.current?.(),
+    (message, locate) => setTaskToast(({ version }) => ({ message, version: version + 1, archive: false, locate })),
+  )
   const projectsRef = useRef(projects)
   projectsRef.current = projects
   useEffect(() => {
@@ -6573,6 +6583,9 @@ function DesktopWorkspace() {
                 <SidebarOptionGroup id={`project:${project.id}`} scope={connectedClient} key={project.id}>
                   <SidebarGroupHeading className={`project-name ${styles.projectHeading}`}>
                     {renderGroupToggle(`project:${project.id}`, project.name, false)}
+                    {projectLocations.missing.get(project.id) === project.path && (
+                      <MissingProjectFolder name={project.name} locate={() => void projectLocations.locate(project)} />
+                    )}
                     <button
                       type="button"
                       className={styles.newTaskButton}
@@ -7865,6 +7878,9 @@ function DesktopWorkspace() {
                 rewindFlowRef.current.pending(task.id)
               )
                 throw new Error('Check the pending rewind before sending another message.')
+              const folder = projectsById.get(task.project_id)
+              if (folder && !isProjectlessPath(folder.path, taskState?.projectlessRoot))
+                projectLocations.requireFolder(folder)
               annotations = commandPresentation(text, annotations)
               if (annotations) {
                 const project = projects.find((entry) => entry.id === task.project_id)
@@ -8573,6 +8589,11 @@ function DesktopWorkspace() {
           key={taskToast.version}
           message={taskToast.message}
           onUndo={taskToast.archive ? archive.undo : undefined}
+          error={!!taskToast.locate}
+          action={taskToast.locate && {
+            label: desktopText(desktopPreferences.locale, 'project.locate'),
+            run: () => { if (taskToast.locate) void projectLocations.locate(taskToast.locate) },
+          }}
           onDismiss={() => setTaskToast({ message: '', version: taskToast.version, archive: false })}
         />
       )}

@@ -1,3 +1,4 @@
+import { relocateProject } from '../src/project-location'
 import { readDraftSync, draftSyncScript } from '../src/draft-sync'
 import { refreshUpstream } from '../src/upstream-refresh'
 import { watchLandedStatus } from '../src/landed-status'
@@ -10,7 +11,7 @@ import { discoverTaskCommands } from '../src/command-submission'
 import { Database } from 'bun:sqlite'
 import { rejects } from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -179,6 +180,43 @@ function fixtureStorage(): Storage {
     key: (index: number) => [...entries.keys()][index] ?? null,
     get length() { return entries.size },
   }
+}
+
+async function checkProjectRelocation(client: WakuClient) {
+  const before = join(data, 'location-before')
+  const after = join(data, 'location-after')
+  await mkdir(before)
+  const repo = join(before, 'repo')
+  await createRepository(repo)
+  const project = await addProject(client, repo)
+  const relative = 'worktrees/repo/task/repo'
+  const checkout = join(before, relative)
+  git(repo, 'worktree', 'add', '-b', 'relocated', checkout)
+  const { task } = prepareNewTask(newTask(project.id), 'Keep this transcript')
+  task.status = 'idle'
+  task.turns = task.turns.map(turn => ({ ...turn, status: 'completed' }))
+  task.workspace = { kind: 'worktree', name: 'task', branch: 'relocated', path: checkout, baseBranch: 'main' }
+  await client.request({
+    type: 'saveTaskState', projects: [], sessions: [task], sessionTails: [], liveSessionIds: [task.id],
+  })
+  await writeFile(join(checkout, 'unstaged.txt'), 'keep these edits')
+  await rename(before, after)
+  const moved = join(after, 'repo')
+  const files = { directory: existsSync, bookmark: () => undefined, resolve: () => undefined }
+  await relocateProject(client, project, moved, files, () => client.connected)
+  const renamed = join(after, 'renamed')
+  await rename(moved, renamed)
+  await relocateProject(client, { ...project, path: moved }, renamed, files, () => client.connected)
+  const saved = await client.request({ type: 'hydrateSession', sessionId: task.id })
+  const target = join(after, relative)
+  if (saved.type !== 'session' || saved.session?.workspace?.kind !== 'worktree' ||
+      saved.session.workspace.path !== target || saved.session.project_id !== project.id ||
+      saved.session.messages[0]?.content !== 'Keep this transcript' ||
+      git(target, 'branch', '--show-current').trim() !== 'relocated' ||
+      await readFile(join(target, 'unstaged.txt'), 'utf8') !== 'keep these edits' ||
+      existsSync(before))
+    throw new Error('Project relocation lost the task, Git link or working edits.')
+  console.log('Bundled daemon preserved linked worktrees through a parent move and project rename.')
 }
 
 async function checkPagedHistory(client: WakuClient) {
@@ -2327,6 +2365,7 @@ async function runSmoke() {
     const binary = await readFileImage(client, data, { root: data, path: probe, source: 'worktree' })
     if (binary.source !== 'data:image/png;base64,AP+A')
       throw new Error('The binary workspace read did not preserve the original bytes.')
+    await checkProjectRelocation(client)
     await checkGithubFileLinks(client)
     await checkPagedHistory(client)
     await checkFirstCommit(client)

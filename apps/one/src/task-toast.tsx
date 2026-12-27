@@ -6,6 +6,7 @@ export function TaskToast({
   message,
   onDismiss,
   onUndo,
+  action,
   onOpen,
   error,
   pending,
@@ -15,6 +16,7 @@ export function TaskToast({
   onDismiss?: () => void
   onOpen?: () => void
   onUndo?: () => void
+  action?: { label: string; run: () => void }
   error?: boolean
   pending?: boolean
   persistent?: boolean
@@ -72,15 +74,15 @@ export function TaskToast({
             </Tooltip.Popup>
           </Tooltip.Root>
         )}
-        {onUndo && (
+        {(action || onUndo) && (
           <button
             type="button"
             className={styles.undo}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
-            onClick={onUndo}
+            onClick={action?.run ?? onUndo}
           >
-            Undo
+            {action?.label ?? 'Undo'}
           </button>
         )}
         {onDismiss && (

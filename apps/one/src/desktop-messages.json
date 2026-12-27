@@ -179,6 +179,31 @@
     "ja": "あなたのプロジェクト",
     "zh-CN": "你的项目"
   },
+  "project.folder_missing": {
+    "en": "Folder not found",
+    "ja": "フォルダが見つかりません",
+    "zh-CN": "找不到文件夹"
+  },
+  "project.locate": {
+    "en": "Locate Folder…",
+    "ja": "フォルダを選択…",
+    "zh-CN": "定位文件夹…"
+  },
+  "project.locate_prompt": {
+    "en": "Locate %{name}",
+    "ja": "%{name} の場所を指定",
+    "zh-CN": "定位 %{name}"
+  },
+  "project.relocated": {
+    "en": "%{name} followed its renamed folder",
+    "ja": "%{name} は名前が変更されたフォルダを追跡しました",
+    "zh-CN": "%{name} 已跟随重命名后的文件夹"
+  },
+  "project.relocated_to": {
+    "en": "Relocated to %{path}",
+    "ja": "%{path} に移動しました",
+    "zh-CN": "已重新定位到 %{path}"
+  },
   "activity.loading": {
     "en": "Loading…",
     "ja": "読み込み中…",
@@ -468,6 +493,16 @@
     "en": "Add project",
     "ja": "プロジェクトを追加",
     "zh-CN": "添加项目"
+  },
+  "errors.project_folder_missing": {
+    "en": "%{name}'s folder can't be found — locate it to run this task",
+    "ja": "%{name} のフォルダが見つかりません。このタスクを実行するには場所を指定してください",
+    "zh-CN": "找不到 %{name} 的文件夹 — 请定位该文件夹以运行此任务"
+  },
+  "errors.project_path_in_use": {
+    "en": "That folder is already added as %{name}",
+    "ja": "そのフォルダはすでに %{name} として追加されています",
+    "zh-CN": "该文件夹已作为 %{name} 添加"
   },
   "errors.remote_host_path": {
     "en": "This path belongs to the daemon host and cannot be opened by the desktop",

@@ -1,0 +1,1 @@
+- Follow renamed macOS project folders in One, repair linked worktrees, and offer Locate Folder when a project is missing.
