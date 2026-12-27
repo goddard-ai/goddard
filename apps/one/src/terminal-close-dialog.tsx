@@ -1,4 +1,6 @@
-import { useContext } from 'react'
+import { useContext, useEffect, useMemo, useState } from 'react'
+import { desktopShortcutProfile } from './desktop-shortcuts.macos'
+import { terminalCloseBindings, terminalCloseMatcher } from './terminal-shortcuts'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { AlertDialog } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
@@ -7,30 +9,53 @@ import styles from './terminal-close-dialog.style'
 const Action = createButton(styles.action)
 
 export function TerminalCloseDialog({
-  count,
+  targets,
   title,
   running,
   confirm,
   cancel,
 }: {
-  count: number
+  targets: readonly string[] | null
   title?: string
   running: boolean
   confirm: () => void
   cancel: () => void
 }) {
+  const count = targets?.length ?? 0
+  const [bindings, setBindings] = useState<ReturnType<typeof terminalCloseBindings>>([])
+  useEffect(() => setBindings(terminalCloseBindings(desktopShortcutProfile())), [])
+  // A partially typed confirmation belongs only to the original pane selection.
+  const keys = useMemo(() => terminalCloseMatcher(bindings), [bindings, targets])
   const locale = useContext(DesktopLanguage)
   const name = title?.trim()
   return (
     <AlertDialog.Root
       open={count > 0}
-      onOpenChange={(open) => {
+      onOpenChange={(open, details) => {
+        // The popup resolves Escape through the profile. A native cancel
+        // must not bypass an unbound key or a pending chord.
+        if (details.reason === 'escape-key') return details.cancel()
         if (!open) cancel()
       }}
     >
       <AlertDialog.Viewport>
-        <AlertDialog.Backdrop />
-        <AlertDialog.Popup className={styles.card}>
+        <AlertDialog.Backdrop onClick={cancel} />
+        <AlertDialog.Popup
+          className={styles.card}
+          onBlur={keys.reset}
+          onKeyDown={(event) => {
+            const action = keys.match(
+              event,
+              event.nativeEvent.isComposing,
+              !!(event.target as HTMLElement).closest('[data-terminal-cancel]'),
+            )
+            if (!action) return
+            event.preventDefault()
+            event.stopPropagation()
+            if (action === 'confirm') confirm()
+            if (action === 'dismiss') cancel()
+          }}
+        >
           <div className={styles.header}>
             <AlertDialog.Title className={styles.title}>
               {count > 1
@@ -67,7 +92,7 @@ export function TerminalCloseDialog({
               </svg>
               {desktopText(locale, 'terminal.kill')}
             </Action>
-            <AlertDialog.Close className={styles.action()}>
+            <AlertDialog.Close data-terminal-cancel="" className={styles.action()}>
               <svg
                 width="15"
                 height="15"

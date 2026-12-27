@@ -1,0 +1,1 @@
+- Terminal close dialogs now honor custom keyboard shortcuts and return focus to the selected pane when cancelled.

@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test'
 import { terminalHtmlWithFont } from './terminal-font'
 import {
+  terminalCloseBindings,
+  terminalCloseMatcher,
   terminalShortcutMatcher,
   terminalShortcuts,
   workspacePushBindings,
@@ -150,4 +152,58 @@ test('only the desktop workspace can dispatch push base, including saved replace
   expect(custom.match(enter, false)).toBeNull()
   expect(custom.match(cmd('u'), true)).toBeNull()
   expect(custom.match(cmd('u'), false)).toBe('push-base')
+})
+
+function closeKeys(...overrides: unknown[]) {
+  const bytes = new TextEncoder().encode(JSON.stringify({ schema_version: 1, overrides }))
+  return terminalCloseMatcher(terminalCloseBindings(bytes.buffer as ArrayBuffer))
+}
+
+const enter = { ...cmd('Enter'), metaKey: false }
+const escape = { ...cmd('Escape'), metaKey: false }
+
+test('terminal close respects the focused Cancel button and consumes repeated or composing activation', () => {
+  const keys = closeKeys()
+  expect(keys.match(enter, false, false)).toBe('confirm')
+  expect(keys.match(enter, false, true)).toBeNull()
+  expect(keys.match({ ...enter, key: ' ' }, false, true)).toBeNull()
+  expect(keys.match(escape, false, true)).toBe('dismiss')
+  expect(keys.match({ ...enter, repeat: true }, false, false)).toBe('prefix')
+  expect(keys.match(enter, true, false)).toBe('prefix')
+  expect(keys.match({ ...enter, defaultPrevented: true }, false, false)).toBe('prefix')
+})
+
+test('terminal close honors remapping and resets partial confirmations between panes', () => {
+  const overrides = [
+    {
+      command_id: 'dialog.terminal_close.confirm',
+      context: 'TerminalCloseDialog',
+      operation: 'replace',
+      sequence: [
+        ['cmd', 'k'],
+        ['cmd', 'x'],
+      ],
+    },
+    { command_id: 'dialog.terminal_close.dismiss', operation: 'replace', sequence: [['cmd', 'd']] },
+  ]
+  const first = closeKeys(...overrides)
+  const next = closeKeys(...overrides)
+  expect(first.match(enter, false, false)).toBe('prefix')
+  expect(first.match(escape, false, false)).toBe('prefix')
+  expect(first.match(cmd('d'), false, false)).toBe('dismiss')
+  expect(first.match(cmd('k'), false, false)).toBe('prefix')
+  expect(next.match(cmd('x'), false, false)).toBeNull()
+  expect(first.match(cmd('x'), false, false)).toBe('confirm')
+  first.match(cmd('k'), false, false)
+  first.reset()
+  expect(first.match(cmd('x'), false, false)).toBeNull()
+})
+
+test('unbound and conflicting Enter bindings cannot activate the destructive close button', () => {
+  for (const override of [
+    { command_id: 'dialog.terminal_close.confirm', operation: 'unbind' },
+    { command_id: 'dialog.terminal_close.dismiss', operation: 'add', sequence: [['enter']] },
+  ]) {
+    expect(closeKeys(override).match(enter, false, false)).toBe('prefix')
+  }
 })

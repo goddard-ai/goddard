@@ -32,6 +32,15 @@ export function terminalCloseReason(
   return null
 }
 
+export function terminalCancelFocus(
+  targets: readonly string[] | null,
+  preferred: string | null,
+  visible: (id: string) => boolean,
+) {
+  if (preferred && targets?.includes(preferred) && visible(preferred)) return preferred
+  return targets?.find(visible)
+}
+
 /** A shell's first prompt may report an exit without a preceding command. */
 export function applyTerminalShellEvent(
   state: TerminalShellState,

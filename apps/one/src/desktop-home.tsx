@@ -132,7 +132,7 @@ import { TerminalCloseDialog } from './terminal-close-dialog'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ComputerOverlay } from './computer-overlay'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
-import { applyTerminalShellEvent, initialTerminalShell, successfulTerminalCompletion, terminalCloseReason } from './terminal-shell-state'
+import { applyTerminalShellEvent, initialTerminalShell, successfulTerminalCompletion, terminalCancelFocus, terminalCloseReason } from './terminal-shell-state'
 import { TerminalSidebarRow } from './terminal-sidebar-row'
 import { confirmedTerminalRow, moveTerminalGroupAfter, terminalRows, withoutTerminal } from './terminal-sidebar'
 import { createDaemonConnection } from './daemon-connection'
@@ -604,6 +604,7 @@ function DesktopWorkspace() {
   const legacyPanels = useRef<Record<string, unknown> | undefined>(undefined)
   const [terminalStorage, setTerminalStorage] = useState<Storage | null | undefined>(undefined)
   const [terminalsExpanded, setTerminalsExpanded] = useState(false)
+  const terminalCloseOrigin = useRef<string | null>(null)
   const [terminalToClose, setTerminalToClose] = useState<string[] | null>(null)
   const [cardHeight, setCardHeight] = useState(() =>
     terminalCardHeight(typeof window === 'undefined' ? 0 : window.innerHeight),
@@ -3659,7 +3660,9 @@ function DesktopWorkspace() {
         !event.ctrlKey &&
         !event.shiftKey &&
         event.key.toLowerCase() === 'k' &&
+        !event.defaultPrevented &&
         !event.isComposing &&
+        !document.querySelector('[role="alertdialog"]') &&
         !fileFinderOpen &&
         !remoteFinderOpen &&
         !finderProjectPickerOpen &&
@@ -6019,8 +6022,11 @@ function DesktopWorkspace() {
     const group = sidebarTerminals.find(row => row.members.some(item => item.id === id))
     if (!group) return
     const ids = group.members.map(item => item.id)
-    if (terminalCloseReason(group.members, !!paneClient(group.anchor)?.connected)) setTerminalToClose(ids)
-    else closeTerminal(ids)
+    if (terminalCloseReason(group.members, !!paneClient(group.anchor)?.connected)) {
+      terminalCloseOrigin.current = focusedTerminalId && ids.includes(focusedTerminalId)
+        ? focusedTerminalId : id
+      setTerminalToClose(ids)
+    } else closeTerminal(ids)
   }
   function closeTab(tab: PanelTab) {
     if (tab.kind === 'terminal') {
@@ -8325,16 +8331,21 @@ function DesktopWorkspace() {
         </DesktopSidePanel>
       )}
       <TerminalCloseDialog
-        count={terminalToClose?.length ?? 0}
+        targets={terminalToClose}
         title={closingTerminal?.customTitle || closingTerminal?.title}
         running={terminals.some(item => terminalToClose?.includes(item.id) && item.shell.running)}
         cancel={() => {
           setTerminalToClose(null)
-          const pane = terminals.find(item => terminalToClose?.includes(item.id) && terminalIsVisible(item))
+          const pane = terminalCancelFocus(terminalToClose, terminalCloseOrigin.current, (id) =>
+            terminals.some(item => item.id === id && terminalIsVisible(item)),
+          )
           if (pane) {
-            setPaneFocus(pane.id)
+            setPaneFocus(pane)
             setTerminalFocusRequest(current => current + 1)
-          }
+          } else if (remoteSelected) remoteFocus.current?.()
+          else if (selectedTask) setComposerFocus(current => ({
+            taskId: selectedTask.id, sequence: (current?.sequence ?? 0) + 1,
+          }))
         }}
         confirm={() => { if (terminalToClose) closeTerminal(terminalToClose) }}
       />

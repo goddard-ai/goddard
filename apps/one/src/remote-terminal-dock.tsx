@@ -17,7 +17,7 @@ import { activateRemoteCloseRecovery, finishRemoteTerminalClose } from './remote
 import { createTerminalCloseQueue } from './terminal-close-queue'
 import { terminalHistory } from './terminal-history.macos'
 import { paneFrames, paneGroup, paneIds, paneLimit, removePane, taskPaneLimit } from './terminal-panes'
-import { applyTerminalShellEvent, terminalCloseReason } from './terminal-shell-state'
+import { applyTerminalShellEvent, terminalCancelFocus, terminalCloseReason } from './terminal-shell-state'
 import styles from './desktop-home.style'
 
 export type RemoteTerminalProps = {
@@ -265,7 +265,6 @@ export function RemoteTerminalDock({
   useEffect(() => {
     if (closing && !target) setClosing(null)
   }, [closing, target])
-  const closeCount = closing?.length ?? 0
   function requestPaneClose(ids: string[], confirmed = false) {
     if (!git.current()) return
     const targets = confirmedClosingPanes(state.panes, state.groups, ids)
@@ -487,13 +486,16 @@ export function RemoteTerminalDock({
         {side && <TerminalPanelResize />}
       </div>
       <TerminalCloseDialog
-        count={target ? closeCount : 0}
+        targets={target ? closing : null}
         title={target?.title}
         running={panes.some(item => closing?.includes(item.id) && item.shell.running)}
         cancel={() => {
           setClosing(null)
-          if (visible && (!side || layout?.showSideTerminal) && closing?.includes(selected))
+          const pane = terminalCancelFocus(closing, selected, (id) => frames.has(id))
+          if (pane && visible && (!side || layout?.showSideTerminal)) {
+            state.selected = pane
             state.focus++
+          } else focusComposer()
         }}
         confirm={() => {
           setClosing(null)

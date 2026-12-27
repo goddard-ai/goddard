@@ -3,6 +3,7 @@ import {
   applyTerminalShellEvent,
   initialTerminalShell,
   successfulTerminalCompletion,
+  terminalCancelFocus,
   terminalCloseReason,
 } from './terminal-shell-state'
 
@@ -78,4 +79,14 @@ test('a disconnect invalidates an idle prompt and keeps a tracked command busy',
   expect(terminalCloseReason([{ shell: disconnected, exited: false }], true)).toBe('unknown')
   const busy = applyTerminalShellEvent(idle, { type: 'begin' })
   expect(applyTerminalShellEvent(busy, { type: 'disconnected' })).toBe(busy)
+})
+
+test('cancelling a close returns to a visible target or falls back to the composer', () => {
+  const panes = ['anchor', 'split']
+  const visible = (id: string) => id === 'split'
+  expect(terminalCancelFocus(panes, 'split', () => true)).toBe('split')
+  expect(terminalCancelFocus(panes, 'anchor', visible)).toBe('split')
+  expect(terminalCancelFocus(['split'], 'other', () => true)).toBe('split')
+  expect(terminalCancelFocus(['anchor'], 'split', visible)).toBeUndefined()
+  expect(terminalCancelFocus(null, 'split', visible)).toBeUndefined()
 })
