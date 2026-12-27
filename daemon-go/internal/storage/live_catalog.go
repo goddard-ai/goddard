@@ -109,3 +109,50 @@ func (s *LiveSessions) SessionCount() int {
 	defer s.mu.Unlock()
 	return len(s.sessions)
 }
+
+// SessionModelUse contains the fields needed for agent model discovery.
+// Snapshot only these fields so listing models never clones a transcript.
+type SessionModelUse struct {
+	Provider string  `json:"provider,omitempty"`
+	Model    string  `json:"model"`
+	Effort   *string `json:"reasoningEffort,omitempty"`
+	Tier     *string `json:"serviceTier,omitempty"`
+	Window   *string `json:"contextWindow,omitempty"`
+	Updated  uint64  `json:"lastUsedAt"`
+}
+
+func (s *LiveSessions) SessionModelUses() ([]SessionModelUse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]SessionModelUse, 0, len(s.order))
+	for _, id := range s.order {
+		row := s.sessions[id]
+		var incognito bool
+		if v := row["incognito"]; v != nil {
+			if err := json.Unmarshal(v, &incognito); err != nil {
+				return nil, err
+			}
+		}
+		if incognito {
+			continue
+		}
+		item := SessionModelUse{Provider: jsonString(row["provider"]), Model: "default"}
+		if v := row["model"]; v != nil && string(v) != "null" {
+			if err := json.Unmarshal(v, &item.Model); err != nil {
+				return nil, err
+			}
+		}
+		for _, field := range []struct {
+			key  string
+			dest any
+		}{{"updated_at", &item.Updated}, {"reasoning_effort", &item.Effort}, {"service_tier", &item.Tier}, {"context_window", &item.Window}} {
+			if v := row[field.key]; v != nil {
+				if err := json.Unmarshal(v, field.dest); err != nil {
+					return nil, err
+				}
+			}
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}

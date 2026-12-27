@@ -49,6 +49,9 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 		}
 		return b.probeComputerPermissions(ctx, request.Command)
 	}
+	if kind == "agentListModels" {
+		return b.agentModelOptions(ctx)
+	}
 	if kind == "routeTask" {
 		if agent != "" {
 			return nil, errors.New("task routing requires user authority")
