@@ -670,7 +670,7 @@ func nativeRequester(t *testing.T) func(*websocket.Conn, int, map[string]any) ma
 				t.Fatalf("native request failed: %v", out)
 			}
 			p := out["payload"].(map[string]any)
-			if history, ok := p["history"].(map[string]any); ok {
+			if history, ok := p["history"].(map[string]any); ok && history["turns"] != nil {
 				ids := map[any]int{}
 				for i, raw := range history["turns"].([]any) {
 					turn := raw.(map[string]any)

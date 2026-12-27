@@ -25,6 +25,11 @@ func worktreeOracleClients(t *testing.T) (*websocket.Conn, *websocket.Conn) {
 
 func worktreeOracleClientsWithBackend(t *testing.T, backend transport.RequestBackend) (*websocket.Conn, *websocket.Conn) {
 	t.Helper()
+	return worktreeOracleClientsIn(t, backend, t.TempDir())
+}
+
+func worktreeOracleClientsIn(t *testing.T, backend transport.RequestBackend, daemonRoot string) (*websocket.Conn, *websocket.Conn) {
+	t.Helper()
 	binary := os.Getenv("GODDARD_COMPAT_DAEMON")
 	if binary == "" {
 		t.Skip("set GODDARD_COMPAT_DAEMON to Rust daemon")
@@ -47,7 +52,7 @@ func worktreeOracleClientsWithBackend(t *testing.T, backend transport.RequestBac
 	t.Cleanup(server.Close)
 	goClient := openFixtureClient(t, strings.TrimPrefix(server.URL, "http://"))
 	t.Cleanup(func() { _ = goClient.Close() })
-	daemonRoot := t.TempDir()
+
 	cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
 	cmd.Env = append(os.Environ(), "HOME="+daemonRoot, "GODDARD_DATA_DIR="+daemonRoot, "GODDARD_DEV_DATA_DIR="+daemonRoot, "GODDARD_DAEMON_TOKEN=fixture-token")
 	stdout, err := cmd.StdoutPipe()

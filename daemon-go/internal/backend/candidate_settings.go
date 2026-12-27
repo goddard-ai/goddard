@@ -9,11 +9,13 @@ import (
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+	"github.com/goddard-ai/goddard/daemon-go/internal/usage"
 )
 
 // CandidateSettingsBackend serves settings for desktop startup without
 // migrating the document or absorbing credentials.
 type CandidateSettingsBackend struct {
+	Usage                   *usage.Scanner
 	InferenceSecrets        storage.InferenceCredentialStore
 	Read                    func() ([]byte, error)
 	Write                   func(current, proposed []byte) (json.RawMessage, error)
@@ -36,6 +38,24 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	var kind string
 	if err := json.Unmarshal(fields["type"], &kind); err != nil {
 		return nil, err
+	}
+	if kind == "loadUsageHistory" && b.Usage != nil {
+		if agent != "" {
+			return nil, errors.New("usage history requires user authority")
+		}
+		fields, err := exactObject(request.Command, "type", "window", "projectRoots")
+		if err != nil {
+			return nil, err
+		}
+		var roots []string
+		if json.Unmarshal(fields["projectRoots"], &roots) != nil || roots == nil {
+			return nil, errors.New("invalid usage project roots")
+		}
+		history, err := b.Usage.Scan(ctx, fields["window"], roots)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "usageHistory", "history": history}})
 	}
 	if kind == "getInferenceCredential" {
 		if agent != "" {

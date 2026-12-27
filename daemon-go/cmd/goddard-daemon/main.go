@@ -28,6 +28,7 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/startup"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+	"github.com/goddard-ai/goddard/daemon-go/internal/usage"
 )
 
 func main() {
@@ -181,6 +182,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	settingsPath := filepath.Join(home, ".goddard", "settings.json")
 	secretStore := storage.NewSecretStore(state.Owner.Root())
 	settings := &backend.CandidateSettingsBackend{
+		Usage:            &usage.Scanner{DataDir: state.Owner.Root()},
 		InferenceSecrets: secretStore,
 		Read:             readSettings, Hub: hub, Fallback: drafts,
 		EvalLogPath: filepath.Join(home, ".goddard", "eval-decisions.jsonl"),
