@@ -5,6 +5,7 @@ import {
   reviewCursorIndex,
   reviewTreeKey,
   reviewRowAlignment,
+  reviewTreeScroll,
   reviewSelectionIndex,
   reviewTreeRows,
   selectReviewFile,
@@ -106,4 +107,15 @@ test('moving the tree cursor scrolls only far enough to reveal a clipped row', (
     expect(reviewRowAlignment(6, height, viewport)).toBe(1)
     expect(reviewRowAlignment(2, height, { ...viewport, y: viewport.y + 1 })).toBe(0)
   }
+})
+
+test('restore a scrolled tree once both dimensions arrive and clamp after a divider resize', () => {
+  const restore = reviewTreeScroll(348.5)
+  expect(restore(0, 700)).toBeNull()
+  expect(restore(260, 0)).toBeNull()
+  expect(restore(260, 700)).toBe(348.5)
+  expect(restore(300, 700)).toBeNull()
+  expect(reviewTreeScroll(348.5)(400, 700)).toBe(300)
+  expect(reviewTreeScroll(100)(400, 300)).toBe(0)
+  expect(reviewTreeScroll(0)(400, 700)).toBeNull()
 })

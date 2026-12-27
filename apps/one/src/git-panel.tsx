@@ -1092,6 +1092,14 @@ function ReadyGitPanel({
               <ReviewFiles
                 key={overview.request.commit.sha}
                 files={overview.files}
+                initialSelection={{
+                  label: overview.files[overview.selected]?.label ?? null,
+                  index: overview.selected,
+                }}
+                initialTree={overview.tree.folders}
+                onTreeChange={overview.tree.rememberFolders}
+                initialTreeOffset={overview.tree.offset}
+                onTreeScroll={overview.tree.rememberOffset}
                 completeContext={overview.completeContext}
                 onSelectFile={(index) => dispatch({ type: 'select', request: overview.request, index })}
               />

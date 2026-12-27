@@ -22,6 +22,18 @@ export function initialReviewSelection(
   return saved ?? { label: selectReviewFile(files, null), index: 0 }
 }
 
+// Wait for both native layout callbacks before restoring. The first scroll
+// event can report zero before the list has its content size.
+export function reviewTreeScroll(initialOffset: number) {
+  let pending = initialOffset
+  return (viewport: number, content: number) => {
+    if (pending <= 0 || viewport <= 0 || content <= 0) return null
+    const y = Math.min(pending, Math.max(0, content - viewport))
+    pending = 0
+    return y
+  }
+}
+
 export function reviewDirectories(files: readonly ReviewFile[]): Set<string> {
   const result = new Set<string>()
   for (const file of files) {

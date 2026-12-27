@@ -27,6 +27,7 @@ import {
   reviewSelectionIndex,
   reviewTreeKey,
   reviewRowAlignment,
+  reviewTreeScroll,
   type ReviewTreeRow,
 } from './review-tree'
 import type { ReviewFile } from './workspace-review-data'
@@ -42,6 +43,8 @@ export function ReviewFiles({
   initialPath,
   initialSelection,
   initialTree,
+  initialTreeOffset,
+  onTreeScroll,
   initialFilter,
   initialAnchor,
   onSelectionChange,
@@ -57,6 +60,8 @@ export function ReviewFiles({
   initialPath?: string | null
   initialSelection?: ReviewSelection | null
   initialTree?: ReviewTreeMemory | null
+  initialTreeOffset?: number
+  onTreeScroll?: (offset: number) => void
   initialFilter?: string
   initialAnchor?: ReviewScrollAnchor | null
   onSelectionChange?: (selection: ReviewSelection) => void
@@ -100,7 +105,16 @@ export function ReviewFiles({
     return savedFilter
   })
   const list = useRef<VirtualListHandle>(null)
-  const viewport = useRef({ y: 0, height: 0 })
+  const viewport = useRef({ y: 0, height: 0, content: 0 })
+  const [restoreScroll] = useState(() => reviewTreeScroll(initialTreeOffset ?? 0))
+  function restoreTree() {
+    if (!list.current) return
+    const y = restoreScroll(viewport.current.height, viewport.current.content)
+    if (y === null) return
+    viewport.current.y = y
+    onTreeScroll?.(y)
+    list.current.scrollTo({ y, animated: false })
+  }
   const rowHeight = commit ? 26 : 30
   const clicking = useRef(false)
   const tree = useRef<HTMLDivElement>(null)
@@ -142,7 +156,8 @@ export function ReviewFiles({
   )
   const current = rows[cursorIndex]
   const [initialTreeIndex] = useState(() =>
-    current?.kind === 'file' && current.index === selectedIndex ? cursorIndex : undefined,
+    initialTreeOffset === undefined && current?.kind === 'file' && current.index === selectedIndex
+      ? cursorIndex : undefined,
   )
   useEffect(() => {
     setCursor(current?.key ?? null)
@@ -257,9 +272,15 @@ export function ReviewFiles({
             estimatedRowHeight={rowHeight}
             onViewportLayout={(size) => {
               viewport.current.height = size.height
+              restoreTree()
             }}
+            onContentLayout={onTreeScroll ? (size) => {
+              viewport.current.content = size.height
+              restoreTree()
+            } : undefined}
             onScroll={(event) => {
               viewport.current.y = event.offset.y
+              onTreeScroll?.(event.offset.y)
             }}
             style={styles.virtualList}
             renderItem={(row, index) => (

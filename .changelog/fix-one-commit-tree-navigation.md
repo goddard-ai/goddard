@@ -1,0 +1,1 @@
+- Keep the selected file, collapsed folders, and scroll position when reopening a commit’s file tree in One.

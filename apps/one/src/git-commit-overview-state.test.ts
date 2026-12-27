@@ -223,3 +223,25 @@ test('the file tree distinguishes pending, failed, empty and loaded commit patch
     expect(loaded.selected).toBe(0)
   }
 })
+
+test('tree navigation follows the open commit through file jumps but never another opening of its SHA', () => {
+  const owner = request()
+  const loaded = commitView(commitView(null, { type: 'open', request: owner }), {
+    type: 'loaded',
+    request: owner,
+    files,
+    completeContext: true,
+  })!
+  const folders = { directories: new Set(['src', 'tests']), expanded: new Set(['tests']) }
+  loaded.tree.rememberFolders(folders)
+  loaded.tree.rememberOffset(122.5)
+  const selected = commitView(loaded, { type: 'select', request: owner, index: 1 })!
+  expect(selected.selected).toBe(1)
+  expect(selected.tree.offset).toBe(122.5)
+  expect(selected.tree.folders).toEqual(folders)
+  const reopened = commitView(selected, { type: 'open', request: { ...owner } })!
+  selected.tree.rememberOffset(80)
+  expect(reopened.tree.offset).toBe(0)
+  expect(reopened.tree.folders).toBeNull()
+  expect(reopened.selected).toBe(0)
+})

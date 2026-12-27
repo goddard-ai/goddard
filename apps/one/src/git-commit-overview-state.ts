@@ -1,5 +1,6 @@
 import type { CommitEntry, WakuClient } from '@waku/client'
 import { expandDiffFile, type DiffFile } from './git-diff-stack'
+import type { ReviewTreeMemory } from './review-navigation'
 import type { ExpansionDirection } from './git-review-context'
 
 export type HistoryFields = { query: string; allRefs: boolean }
@@ -22,7 +23,29 @@ export type CommitView = {
   collapsed: ReadonlySet<number>
   jump: number
   selected: number
+  tree: ReturnType<typeof commitTree>
 }
+// The sidebar can unmount independently of the diff. Keep scroll updates
+// local to this opening of the commit, outside the render loop.
+function commitTree() {
+  let folders: ReviewTreeMemory | null = null
+  let offset = 0
+  return {
+    get folders() {
+      return folders
+    },
+    get offset() {
+      return offset
+    },
+    rememberFolders(next: ReviewTreeMemory) {
+      folders = next
+    },
+    rememberOffset(y: number) {
+      offset = Math.max(0, y)
+    },
+  }
+}
+
 export function commitDisplay(view: CommitView) {
   if (view.error !== null) return 'failed'
   if (!view.files) return 'loading'
@@ -69,6 +92,7 @@ export function commitView(state: CommitView | null, action: Action): CommitView
       error: null,
       completeContext: false,
       selected: 0,
+      tree: commitTree(),
       collapsed: new Set(),
       jump: 0,
     }
