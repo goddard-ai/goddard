@@ -8,11 +8,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 )
 
 // ProjectlessStore owns the configured projects root. The live directory is
 // sent to the platform Trash; only the daemon's internal ZIP is deleted.
 type ProjectlessStore struct {
+	mu    sync.Mutex
 	root  string
 	trash func(string) error
 }
@@ -170,6 +172,11 @@ func (s *ProjectlessStore) IsProjectlessCatalogPath(path string) bool {
 // RemoveWorkspace removes the internal ZIP first, then moves the real live
 // directory to Trash. A missing live directory is successful and idempotent.
 func (s *ProjectlessStore) RemoveWorkspace(path string) error {
+	if s == nil {
+		return errors.New("projectless workspace store unavailable")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	base, archive, err := s.workspaceLocation(path)
 	if err != nil {
 		return err

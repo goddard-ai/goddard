@@ -84,6 +84,14 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 		return nil, errors.New("invalid workspace operation")
 	}
 	switch action {
+	case "createProjectlessWorkspace", "migrateProjectlessWorkspace", "archiveProjectlessWorkspace", "restoreProjectlessWorkspace", "deleteProjectlessWorkspace":
+		if agent != "" {
+			return nil, errors.New("an agent credential may only run agent commands")
+		}
+		if b.SubmissionProjectless == nil {
+			return nil, errors.New("projectless workspace store unavailable")
+		}
+		return b.workspaceProjectless(ctx, action, fields["operation"])
 	case "startLanding", "landingJob", "landingQueue", "landingSnapshot", "cancelQueuedLanding":
 		if agent != "" {
 			return nil, errors.New("an agent credential may only run agent commands")
