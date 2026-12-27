@@ -1,7 +1,7 @@
 import { GitPanelEnabled } from './git-panel-toggle'
 import { Tooltip } from 'one/ui'
 import { NSWorkspace } from 'one/macos/AppKit'
-import { commitIssueParts } from './git-commit-links'
+import { commitGithubBase, commitIssueParts } from './git-commit-links'
 import {
   createContext,
   useContext,
@@ -94,6 +94,11 @@ export function CommitOverviewProvider({ children }: { children: ReactNode }) {
           })
       }
     })()
+    if (request.githubBase === undefined) {
+      void commitGithubBase(request.client, request.cwd).then((githubBase) => {
+        if (active && githubBase) dispatch({ type: 'origin', request, githubBase })
+      })
+    }
     return () => {
       active = false
     }
@@ -111,7 +116,7 @@ export function TaskOrCommit({ children, hidden = false, terminalWidth }: { chil
   useEffect(() => {
     if (view && !hidden) pane.current?.focus()
   }, [view?.request, hidden])
-  const base = view?.request.githubBase ?? null
+  const base = view?.githubBase ?? null
   const commit = view?.request.commit
   function close() {
     if (!view) return

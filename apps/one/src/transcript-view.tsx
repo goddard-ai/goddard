@@ -762,7 +762,7 @@ export function TranscriptView({
                   if (!client?.connected) return
                   const focus = document.activeElement as HTMLElement | null
                   const request: CommitRequest = {
-                    client, cwd, commit, local: revealLocalAttachments, githubBase: null,
+                    client, cwd, commit, local: revealLocalAttachments,
                     restore: () => focus?.focus(),
                   }
                   openedCommit.current = request

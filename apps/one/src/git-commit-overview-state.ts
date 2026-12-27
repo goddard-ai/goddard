@@ -6,11 +6,12 @@ export type CommitRequest = {
   client: WakuClient
   cwd: string
   local: boolean
-  githubBase: string | null
+  githubBase?: string | null
   commit: CommitEntry
   restore: () => void
 }
 export type CommitView = {
+  githubBase: string | null
   request: CommitRequest
   files: DiffFile[] | null
   error: string | null
@@ -21,6 +22,7 @@ export type CommitView = {
 }
 type Action =
   | { type: 'open'; request: CommitRequest }
+  | { type: 'origin'; request: CommitRequest; githubBase: string }
   | { type: 'close'; request: CommitRequest }
   | { type: 'loaded'; request: CommitRequest; files: DiffFile[]; completeContext: boolean }
   | { type: 'failed'; request: CommitRequest; error: string }
@@ -38,6 +40,7 @@ export function commitView(state: CommitView | null, action: Action): CommitView
   if (action.type === 'open')
     return {
       request: action.request,
+      githubBase: action.request.githubBase ?? null,
       files: null,
       error: null,
       completeContext: false,
@@ -47,6 +50,8 @@ export function commitView(state: CommitView | null, action: Action): CommitView
     }
   if (!state || state.request !== action.request) return state
   switch (action.type) {
+    case 'origin':
+      return { ...state, githubBase: action.githubBase }
     case 'close':
       return null
     case 'loaded':

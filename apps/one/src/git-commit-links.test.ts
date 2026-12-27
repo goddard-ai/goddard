@@ -1,5 +1,6 @@
+import type { WakuClient } from '@waku/client'
 import { expect, test } from 'bun:test'
-import { githubRemoteBase, commitIssueParts } from './git-commit-links'
+import { commitGithubBase, githubRemoteBase, commitIssueParts } from './git-commit-links'
 const base = 'https://github.com/team/repo'
 test('GitHub links use canonical HTTPS without origin user info or ports', () => {
   for (const origin of [
@@ -32,4 +33,50 @@ test('only standalone issue numbers link, preserving original text and u64 preci
     { label: '#007', url: base + '/issues/7' },
     { label: '#18446744073709551615', url: base + '/issues/18446744073709551615' },
   ])
+})
+
+test('transcript commit links use the resolved checkout and reject results after reconnect', async () => {
+  let interrupt = false
+  let listener: ((state: string) => void) | null = null
+  const calls: unknown[] = []
+  const client = {
+    connected: true,
+    subscribeConnectionState(callback: (state: string) => void) {
+      listener = callback
+      callback('connected')
+      return () => {
+        listener = null
+      }
+    },
+    async request(command: unknown) {
+      calls.push(command)
+      if (interrupt) {
+        listener?.('disconnected')
+        listener?.('connected')
+      }
+      return {
+        type: 'workspace',
+        result: { type: 'gitPanel', snapshot: { origin_url: 'git@github.com:team/repo.git' } },
+      }
+    },
+  } as unknown as WakuClient
+  expect(await commitGithubBase(client, '/historical')).toBe(base)
+  expect(calls).toEqual([
+    { type: 'workspace', operation: { type: 'inspectGitPanel', cwd: '/historical', base: null } },
+  ])
+  expect(listener).toBeNull()
+  interrupt = true
+  expect(await commitGithubBase(client, '/historical')).toBeNull()
+  expect(listener).toBeNull()
+})
+
+test('a failed metadata request leaves the commit available without links', async () => {
+  const client = {
+    connected: true,
+    subscribeConnectionState: () => () => {},
+    request: async () => {
+      throw new Error('offline')
+    },
+  } as unknown as WakuClient
+  expect(await commitGithubBase(client, '/repo')).toBeNull()
 })

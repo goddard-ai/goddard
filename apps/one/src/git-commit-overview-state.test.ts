@@ -151,3 +151,23 @@ test('stack indexes visible headers and preserves expanded context across collap
   expect(new Set(visible.items.map((item) => item.key)).size).toBe(visible.items.length)
   expect(await prepareDiffFiles(files, true, () => false)).toBeNull()
 })
+
+test('a late origin cannot replace a reopened review or reset its selected file', () => {
+  const old = request()
+  const owner = { ...old, githubBase: undefined }
+  const loading = commitView(null, { type: 'open', request: owner })
+  const loaded = commitView(loading, {
+    type: 'loaded',
+    request: owner,
+    files,
+    completeContext: true,
+  })
+  const current = commitView(loaded, { type: 'select', request: owner, index: 1 })
+  const githubBase = 'https://github.com/team/repo'
+  expect(commitView(current, { type: 'origin', request: old, githubBase })).toBe(current)
+  const linked = commitView(current, { type: 'origin', request: owner, githubBase })
+  expect(linked?.githubBase).toBe(githubBase)
+  expect(linked?.selected).toBe(1)
+  expect(linked?.request).toBe(owner)
+  expect(linked?.files).toBe(files)
+})
