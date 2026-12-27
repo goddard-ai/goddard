@@ -1,7 +1,7 @@
 import type { RemoteArchive } from './remote-archive'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AgentSession, WakuClient } from '@waku/client'
-import { createArchiveBatch } from './archive-batch'
+import { archiveCheckout, createArchiveBatch } from './archive-batch'
 import {
   archiveTask,
   sweepTask,
@@ -30,7 +30,9 @@ export function useTaskArchive(
   const pending = useRef(false)
   const [working, setWorking] = useState(false)
   const [failure, setFailure] = useState('')
-  const [warning, setWarning] = useState<ArchiveWarning | null>(null)
+  const [warning, setWarning] = useState<(ArchiveWarning & { checkout: string | null }) | null>(
+    null,
+  )
   const completed = useRef(finish)
   completed.current = finish
   function respond(accepted: ArchiveChoice) {
@@ -67,8 +69,9 @@ export function useTaskArchive(
       generation,
       current: () => owner.current === batch,
       confirm: (prompt: ArchiveWarning) => {
-        setWarning(prompt)
-        return batch.confirm(prompt)
+        const warning = { ...prompt, checkout: archiveCheckout(prompt.task, !!remote) }
+        setWarning(warning)
+        return batch.confirm(warning)
       },
     }
     try {

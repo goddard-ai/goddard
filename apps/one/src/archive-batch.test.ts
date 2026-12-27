@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession } from '@waku/client'
 import type { ArchiveWarning } from './task-archive'
-import { createArchiveBatch } from './archive-batch'
+import { archiveCheckout, createArchiveBatch } from './archive-batch'
 
 const a = { id: 'a' } as AgentSession
 const b = { id: 'b' } as AgentSession
@@ -32,4 +32,19 @@ test('partial undo retains failures and empty batches preserve the last archive'
   expect(batch.receipts).toEqual([b])
   batch.finish([b], true)
   expect(batch.receipts).toEqual([])
+})
+
+test('archive links use only the local task checkout, even with identical paths on another host', () => {
+  const task = {
+    ...a,
+    workspace: { kind: 'worktree', path: '/work/topic checkout/', name: 'topic' },
+  } as AgentSession
+  expect(archiveCheckout(task, false)).toBe('/work/topic checkout')
+  expect(archiveCheckout(task, true)).toBeNull()
+  expect(archiveCheckout(a, false)).toBeNull()
+  for (const path of ['relative', '/', '/bad\0path']) {
+    expect(
+      archiveCheckout({ ...task, workspace: { kind: 'worktree', path, name: 'topic' } }, false),
+    ).toBeNull()
+  }
 })

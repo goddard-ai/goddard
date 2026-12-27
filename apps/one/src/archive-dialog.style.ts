@@ -30,7 +30,13 @@ export default {
     alignItems: 'center',
     gap: '8px',
   }),
-  file: css({ fontFamily: 'var(--code-font-family, monospace)', fontSize: '12px', truncate: true }),
+  file: css({
+    minWidth: 0,
+    flex: 1,
+    fontFamily: 'var(--code-font-family, monospace)',
+    fontSize: '12.5px',
+    truncate: true,
+  }),
   status: css({
     width: '26px',
     flexShrink: 0,

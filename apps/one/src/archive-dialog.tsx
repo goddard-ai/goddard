@@ -1,3 +1,5 @@
+import type { WakuClient } from '@waku/client'
+import { CheckoutLinks, ReviewFileLink } from './git-review-links'
 import { AlertDialog } from 'one/ui'
 import { useEffect, useRef } from 'react'
 import { useGitModalKeys } from './use-git-shortcuts'
@@ -7,9 +9,11 @@ import styles from './archive-dialog.style'
 
 export function ArchiveDialog({
   warning,
+  localClient,
   respond,
 }: {
-  warning: ArchiveWarning
+  warning: ArchiveWarning & { checkout: string | null }
+  localClient: WakuClient | null
   respond: (accepted: ArchiveChoice) => void
 }) {
   const { task, busy, preview, sweep, canClean, canAskAgent } = warning
@@ -66,12 +70,13 @@ export function ArchiveDialog({
               {files.length > 0 && (
                 <div>
                   <div className={styles.heading}>{files.length} uncommitted files</div>
-                  {files.map((file) => (
-                    <div key={file.path} className={styles.item}>
-                      <span className={styles.status}>{file.status}</span>
-                      <span className={styles.file}>{file.path}</span>
-                    </div>
-                  ))}
+                  {warning.checkout && localClient ? (
+                    <CheckoutLinks client={localClient} root={warning.checkout} local>
+                      <ArchiveFiles files={files} linked />
+                    </CheckoutLinks>
+                  ) : (
+                    <ArchiveFiles files={files} />
+                  )}
                 </div>
               )}
               {commits.length > 0 && (
@@ -113,6 +118,27 @@ export function ArchiveDialog({
       </AlertDialog.Viewport>
     </AlertDialog.Root>
   )
+}
+
+function ArchiveFiles({
+  files,
+  linked,
+}: {
+  files: ArchiveWarning['preview']['files']
+  linked?: boolean
+}) {
+  return files.map((file) => (
+    <div key={file.path} className={styles.item}>
+      <span className={styles.status}>{file.status}</span>
+      <div className={styles.file}>
+        {linked ? (
+          <ReviewFileLink file={{ path: file.path, label: file.path }} status={file.status} />
+        ) : (
+          file.path
+        )}
+      </div>
+    </div>
+  ))
 }
 
 function ArchiveIcon({ name }: { name: 'archive' | 'broom' | 'bot' }) {

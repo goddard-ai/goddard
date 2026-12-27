@@ -7752,6 +7752,7 @@ function DesktopWorkspace() {
         <ArchiveDialog
           key={archive.warning.task.id}
           warning={archive.warning}
+          localClient={daemonConfig.kind === 'unconfigured' ? connectedClient : null}
           respond={archive.respond}
         />
       )}

@@ -1,6 +1,14 @@
 import type { AgentSession } from '@waku/client'
 import type { ArchiveChoice, ArchiveWarning } from './task-archive'
 
+// The sidebar can archive a task from a different host than the active panel.
+export function archiveCheckout(task: AgentSession, remote: boolean) {
+  if (remote || task.workspace?.kind !== 'worktree') return null
+  const path = task.workspace.path
+  if (!path.startsWith('/') || path.includes('\0')) return null
+  return path.replace(/\/+$/, '') || null
+}
+
 // Each connection owns its own undo history and at most one open question.
 export function createArchiveBatch() {
   let receipts: AgentSession[] = []
