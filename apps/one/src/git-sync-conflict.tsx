@@ -1,3 +1,4 @@
+import { useGitModalKeys } from './use-git-shortcuts'
 import { AlertDialog } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
 import { useEffect, useRef, useState } from 'react'
@@ -46,6 +47,7 @@ export function GitSyncConflict({
     onAction(action)
   }
 
+  const keys = useGitModalKeys(JSON.stringify([destination, landing, conflict.in_progress, conflict.files]), dismiss, () => choose('resolve'))
   return (
     <AlertDialog.Root open={open} onOpenChange={(next) => { if (!next) dismiss() }}>
       <AlertDialog.Viewport>
@@ -54,20 +56,7 @@ export function GitSyncConflict({
           ref={card}
           tabIndex={0}
           className={panel.confirmCard}
-          onKeyDown={(event) => {
-            if (event.defaultPrevented || event.nativeEvent.isComposing) return
-            if (event.key === 'Escape') {
-              event.preventDefault()
-              event.stopPropagation()
-              dismiss()
-              return
-            }
-            if (event.key !== 'Enter' || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
-                (event.target as HTMLElement).closest('button')) return
-            event.preventDefault()
-            event.stopPropagation()
-            if (!event.repeat) choose('resolve')
-          }}
+          {...keys}
         >
           <AlertDialog.Title className={panel.confirmTitle}>
             {rebase ? 'Rebase stopped on conflicts' : 'Merge stopped on conflicts'}

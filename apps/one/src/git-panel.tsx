@@ -1,4 +1,4 @@
-import { useGitShortcuts } from './use-git-shortcuts'
+import { useGitShortcuts, useGitModalKeys } from './use-git-shortcuts'
 import { panelFileOwner } from './panel-layout'
 import { panelFile } from './panel-tabs'
 import { SurfaceActions, SurfaceStrip } from './surface-chooser'
@@ -280,6 +280,12 @@ function ReadyGitPanel({
   const primaryDisabled = blocked || !primary || !!confirmAll
 
   const [discardTarget, setDiscardTarget] = useState<GitDiscardTarget | null>(null)
+  const commitAllKeys = useGitModalKeys(confirmAll, () => setConfirmAll(null), () => {
+    if (!blocked && confirmAll) void commit(true)
+  })
+  const discardKeys = useGitModalKeys(discardTarget, () => setDiscardTarget(null), () => {
+    if (!blocked && discardTarget && activeCheckout()) void confirmDiscard()
+  })
   const [files, setFiles] = useState<{ root: string; target: GitFileTarget } | null>(
     initialFiles ? { root: cwd, target: { path: '', source: 'worktree' } } : null,
   )
@@ -1173,14 +1179,7 @@ function ReadyGitPanel({
             <AlertDialog.Backdrop />
             <AlertDialog.Popup
               className={styles.confirmCard}
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter' || event.defaultPrevented || event.nativeEvent.isComposing ||
-                    event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
-                    (event.target as HTMLElement).closest('button')) return
-                event.preventDefault()
-                event.stopPropagation()
-                if (!event.repeat && !blocked && confirmAll) void commit(true)
-              }}
+              {...commitAllKeys}
             >
               <AlertDialog.Title className={styles.confirmTitle}>No staged changes</AlertDialog.Title>
               <AlertDialog.Description className={styles.confirmText}>
@@ -1373,7 +1372,7 @@ function ReadyGitPanel({
         >
           <AlertDialog.Viewport>
             <AlertDialog.Backdrop />
-            <AlertDialog.Popup className={styles.discardDialog}>
+            <AlertDialog.Popup className={styles.discardDialog} {...discardKeys}>
               <AlertDialog.Title>
                 {discardTarget?.scope.deletesFile
                   ? 'Delete untracked changes?'

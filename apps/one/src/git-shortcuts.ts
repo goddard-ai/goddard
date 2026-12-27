@@ -5,12 +5,14 @@ const catalog = {
   generate: ['dialog.commit.generate', 'CommitDialog', ['secondary', 'g']],
   dismiss: ['dialog.commit.dismiss', 'CommitDialog', ['escape']],
   primary: ['dialog.git.primary', 'GitPanel', ['secondary', 'enter']],
+  confirmModal: ['dialog.git.confirm', 'GitPanelModal', ['enter']],
+  dismissModal: ['dialog.git.dismiss', 'GitPanelModal', ['escape']],
   search: ['git.search_commits', 'GitPanel', ['secondary', 'f']],
 } as const
 
 type Action = keyof typeof catalog
 type Binding = { action: Action; keys: Stroke[] }
-type Surface = 'CommitDialog' | 'GitPanel'
+export type GitSurface = (typeof catalog)[Action][1]
 
 function label(keys: Stroke[]) {
   return keys
@@ -29,14 +31,16 @@ function label(keys: Stroke[]) {
     .join(' ')
 }
 
-export function gitShortcutProfile(surface: Surface, bytes?: ArrayBuffer) {
+export function gitShortcutProfile(surface: GitSurface, bytes?: ArrayBuffer) {
   function bindings(input: boolean) {
     const rows: Binding[] = []
     for (const action of Object.keys(catalog) as Action[]) {
       const [command, context, defaults] = catalog[action]
       if (context !== surface) continue
       const row =
-        input && action !== 'search' && action !== 'dismiss' ? context + ' > TextInput' : context
+        input && (action === 'primary' || action === 'generate' || action === 'commit')
+          ? context + ' > TextInput'
+          : context
       const sequences = resolveShortcut(
         bytes,
         command,
@@ -98,4 +102,25 @@ export function gitShortcuts({ message, panel }: ReturnType<typeof gitShortcutPr
       return 'prefix'
     },
   }
+}
+
+export function gitModalKey(
+  shortcuts: ReturnType<typeof gitShortcuts>,
+  event: ShortcutKey & { repeat?: boolean; defaultPrevented?: boolean },
+  composing: boolean,
+  button: boolean,
+) {
+  // Enter and Space activate the focused button, including Cancel.
+  if (
+    button &&
+    (event.key === 'Enter' || event.key === ' ') &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !event.shiftKey
+  ) {
+    shortcuts.reset()
+    return event.repeat ? 'prefix' : null
+  }
+  return shortcuts.match(event, composing, false)
 }

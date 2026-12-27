@@ -1,3 +1,4 @@
+import { useGitModalKeys } from './use-git-shortcuts'
 import { GitSyncConflict } from './git-sync-conflict'
 import { submitQueuedLanding } from './landing-command'
 import { landingAcknowledgementKey, landingReceipts } from './landing-receipt'
@@ -59,6 +60,49 @@ export function GitLanding(props: Props) {
   return <QueuedLanding {...props} />
 }
 
+function LandingPrompt({
+  target, disabled, onConfirm,
+}: {
+  target: string
+  disabled: boolean
+  onConfirm: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const card = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (open) card.current?.focus()
+  }, [open])
+  function dismiss() {
+    setOpen(false)
+    trigger.current?.focus()
+  }
+  function confirm() {
+    if (!open || disabled) return
+    dismiss()
+    onConfirm()
+  }
+  const keys = useGitModalKeys(open, dismiss, confirm)
+  return (
+    <>
+      <button ref={trigger} type="button" disabled={disabled} onClick={() => setOpen(true)}>
+        Land onto {target}
+      </button>
+      {open && (
+        <div ref={card} tabIndex={-1} role="dialog" aria-label="Land changes" {...keys}>
+          <p>Land this worktree’s commits onto {target}?</p>
+          <button type="button" disabled={disabled} onClick={confirm}>
+            Land changes
+          </button>
+          <button type="button" onClick={dismiss}>
+            Cancel
+          </button>
+        </div>
+      )}
+    </>
+  )
+}
+
 function QueuedLanding({
   client,
   taskId,
@@ -86,7 +130,6 @@ function QueuedLanding({
   )
   const getSnapshot = useCallback(() => store.get(taskId, cwd), [store, taskId, cwd])
   const view = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-  const [confirming, setConfirming] = useState(false)
   const [acknowledged, setAcknowledged] = useState<string | null>(null)
   const [checked, setChecked] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -277,51 +320,22 @@ function QueuedLanding({
     <section>
       {dialog}
       {target && (
-        <button
-          type="button"
-          disabled={
-            disabled ||
-            !!busy ||
-            recovering ||
-            conflict ||
-            view.phase === 'unavailable' ||
-            !client.landingQueueAvailable
-          }
-          onClick={() => setConfirming(true)}
-        >
-          Land onto {target}
-        </button>
-      )}
-      {confirming && (
-        <div
-          role="dialog"
-          aria-label="Land changes"
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') setConfirming(false)
+        <LandingPrompt
+          key={JSON.stringify([daemon, taskId, cwd, base, target, historyGeneration, incognito])}
+          target={target}
+          disabled={disabled || !!busy || recovering || conflict ||
+            view.phase === 'unavailable' || !client.landingQueueAvailable}
+          onConfirm={() => {
+            if (!current()) return
+            void submitLanding(base, 'rebase')
+              .catch((cause) =>
+                setActionError(
+                  cause instanceof Error ? cause.message : 'Could not save landing notice.',
+                ),
+              )
+              .finally(onChanged)
           }}
-        >
-          <p>Land this worktree’s commits onto {target}?</p>
-          <button
-            type="button"
-            disabled={disabled || !!busy || recovering || conflict}
-            onClick={() => {
-              setConfirming(false)
-              if (!current()) return
-              void submitLanding(base, 'rebase')
-                .catch((cause) =>
-                  setActionError(
-                    cause instanceof Error ? cause.message : 'Could not save landing notice.',
-                  ),
-                )
-                .finally(onChanged)
-            }}
-          >
-            Land changes
-          </button>
-          <button type="button" onClick={() => setConfirming(false)}>
-            Cancel
-          </button>
-        </div>
+        />
       )}
       {view.phase === 'unavailable' && (
         <p role="alert">
@@ -389,6 +403,8 @@ function QueuedLanding({
 function LegacyLanding({
   client,
   taskId,
+  historyGeneration,
+  incognito,
   cwd,
   daemon,
   base,
@@ -411,7 +427,6 @@ function LegacyLanding({
       return 'unknown'
     }
   })
-  const [confirming, setConfirming] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -573,31 +588,12 @@ function LegacyLanding({
     <section>
       {dialog}
       {target && (
-        <button
-          type="button"
+        <LandingPrompt
+          key={JSON.stringify([daemon, taskId, cwd, base, target, historyGeneration, incognito])}
+          target={target}
           disabled={disabled || pending || !!state}
-          onClick={() => setConfirming(true)}
-        >
-          Land onto {target}
-        </button>
-      )}
-      {confirming && (
-        <div role="dialog" aria-label="Land changes">
-          <p>Land this worktree’s commits onto {target}?</p>
-          <button
-            type="button"
-            disabled={disabled || pending || !!state}
-            onClick={() => {
-              setConfirming(false)
-              void land()
-            }}
-          >
-            Land changes
-          </button>
-          <button type="button" onClick={() => setConfirming(false)}>
-            Cancel
-          </button>
-        </div>
+          onConfirm={() => void land()}
+        />
       )}
       {pending && <p role="status">Landing operation in progress…</p>}
       {state && !pending && (

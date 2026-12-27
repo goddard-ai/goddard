@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { gitShortcutProfile, gitShortcuts } from './git-shortcuts'
+import { gitModalKey, gitShortcutProfile, gitShortcuts } from './git-shortcuts'
 
 function profile(...overrides: unknown[]) {
   return new TextEncoder().encode(JSON.stringify({ schema_version: 1, overrides }))
@@ -76,4 +76,55 @@ test('conflicts, prevented events and auto-repeat cannot trigger a Git operation
     gitShortcutProfile('CommitDialog', profile({ ...generate, sequence: [['cmd', 'enter']] })),
   )
   expect(dialog.match(cmd('Enter'), false, false)).toBe('prefix')
+})
+
+const enter = { ...cmd('Enter'), metaKey: false }
+const escape = { ...enter, key: 'Escape' }
+test('Git confirmation cards keep Enter on the focused button and isolate the panel shortcut', () => {
+  const shortcuts = gitShortcuts(gitShortcutProfile('GitPanelModal'))
+  expect(gitModalKey(shortcuts, enter, false, false)).toBe('confirmModal')
+  expect(gitModalKey(shortcuts, enter, false, true)).toBeNull()
+  expect(gitModalKey(shortcuts, { ...enter, key: ' ' }, false, true)).toBeNull()
+  expect(gitModalKey(shortcuts, escape, false, true)).toBe('dismissModal')
+  expect(gitModalKey(shortcuts, cmd('Enter'), false, false)).toBeNull()
+  expect(gitModalKey(shortcuts, enter, true, false)).toBeNull()
+  expect(gitModalKey(shortcuts, { ...enter, repeat: true }, false, false)).toBe('prefix')
+  expect(gitModalKey(shortcuts, { ...enter, repeat: true }, false, true)).toBe('prefix')
+})
+
+test('modal shortcuts follow their own profile and cannot resume across dialogs', () => {
+  const data = profile(
+    { ...confirm, command_id: 'dialog.git.confirm', context: 'GitPanelModal' },
+    {
+      command_id: 'dialog.git.dismiss',
+      context: 'GitPanelModal',
+      operation: 'replace',
+      sequence: [['cmd', 'd']],
+    },
+  )
+  const keys = gitShortcutProfile('GitPanelModal', data)
+  const commitAll = gitShortcuts(keys)
+  const discard = gitShortcuts(keys)
+  expect(gitModalKey(commitAll, enter, false, false)).toBeNull()
+  expect(gitModalKey(commitAll, escape, false, false)).toBeNull()
+  expect(gitModalKey(commitAll, cmd('d'), false, true)).toBe('dismissModal')
+  expect(gitModalKey(commitAll, cmd('k'), false, false)).toBe('prefix')
+  expect(gitModalKey(discard, cmd('c'), false, false)).toBeNull()
+  expect(gitModalKey(commitAll, cmd('c'), false, false)).toBe('confirmModal')
+  expect(gitShortcuts(gitShortcutProfile('GitPanel', data)).match(cmd('Enter'), false, true)).toBe(
+    'primary',
+  )
+})
+
+test('an ambiguous or unbound Git confirmation never falls back to confirming on Enter', () => {
+  const conflict = profile({
+    command_id: 'dialog.git.dismiss',
+    operation: 'add',
+    sequence: [['enter']],
+  })
+  const unbound = profile({ command_id: 'dialog.git.confirm', operation: 'unbind' })
+  for (const data of [conflict, unbound]) {
+    const keys = gitShortcuts(gitShortcutProfile('GitPanelModal', data))
+    expect(gitModalKey(keys, enter, false, false)).not.toBe('confirmModal')
+  }
 })

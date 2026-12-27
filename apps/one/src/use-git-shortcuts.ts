@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import { desktopShortcutProfile } from './composer-shortcuts.macos'
-import { gitShortcutProfile, gitShortcuts } from './git-shortcuts'
+import { gitShortcutProfile, gitShortcuts, gitModalKey, type GitSurface } from './git-shortcuts'
 
-type Surface = 'CommitDialog' | 'GitPanel'
-const profiles = new Map<Surface, ReturnType<typeof gitShortcutProfile>>()
+const profiles = new Map<GitSurface, ReturnType<typeof gitShortcutProfile>>()
 
-export function useGitShortcuts(surface: Surface, owner: string) {
+export function useGitShortcuts(surface: GitSurface, owner: unknown) {
   const [profile, setProfile] = useState(() => profiles.get(surface))
   useEffect(() => {
     const loaded = profiles.get(surface) ?? gitShortcutProfile(surface, desktopShortcutProfile())
@@ -14,4 +13,24 @@ export function useGitShortcuts(surface: Surface, owner: string) {
   }, [surface])
   // A new checkout never inherits a partially entered chord.
   return useMemo(() => gitShortcuts(profile ?? { message: [], panel: [] }), [owner, profile])
+}
+
+export function useGitModalKeys(owner: unknown, dismiss: () => void, confirm: () => void) {
+  const shortcuts = useGitShortcuts('GitPanelModal', owner)
+  return {
+    onBlur: shortcuts.reset,
+    onKeyDown(event: React.KeyboardEvent<HTMLElement>) {
+      const action = gitModalKey(
+        shortcuts,
+        event,
+        event.nativeEvent.isComposing,
+        !!(event.target as HTMLElement).closest('button, [role="button"]'),
+      )
+      if (!action) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (action === 'dismissModal') dismiss()
+      else if (action === 'confirmModal') confirm()
+    },
+  }
 }
