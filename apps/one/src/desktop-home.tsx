@@ -8257,7 +8257,7 @@ function DesktopWorkspace() {
               const folder = projectsById.get(task.project_id)
               if (folder && !isProjectlessPath(folder.path, taskState?.projectlessRoot))
                 projectLocations.requireFolder(folder)
-              annotations = commandPresentation(text, annotations, source)
+              if (source !== 'continue') annotations = commandPresentation(text, annotations, source)
               if (annotations) {
                 const project = projects.find((entry) => entry.id === task.project_id)
                 if (!project) throw new Error('The task project is unavailable.')
@@ -8381,6 +8381,7 @@ function DesktopWorkspace() {
               const current = await loadComposerTarget(connectedClient, task, steer)
               checkTarget()
               if (needsFollowUpQueue(current)) {
+                if (source === 'continue') throw new Error('The task already resumed.')
                 const id = steer
                   ? await followUps$.enqueueSteer(current, text, attachments, annotations)
                   : await followUps$.enqueue(current, text, attachments, annotations)
@@ -8398,6 +8399,7 @@ function DesktopWorkspace() {
                 annotations,
                 checkTarget,
                 drafts$.recordDirectPrompt,
+                source === 'continue',
               )
               refreshWorkspace.current?.()
               if (selectedTaskRef.current?.id === task.id) void transcript$.retry(connectedClient)

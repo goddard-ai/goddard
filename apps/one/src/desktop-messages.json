@@ -2534,6 +2534,16 @@
     "ja": "%{current} / %{total}",
     "zh-CN": "%{current} / %{total}"
   },
+  "composer.continue": {
+    "en": "Continue",
+    "ja": "続行",
+    "zh-CN": "继续"
+  },
+  "composer.continue_queued": {
+    "en": "Continue queued",
+    "ja": "続行をキューに追加しました",
+    "zh-CN": "已排队继续"
+  },
   "branches.create_hint": {
     "en": "Press Return to create · Esc to cancel",
     "ja": "Return キーで作成 · Esc キーでキャンセル",

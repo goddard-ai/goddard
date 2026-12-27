@@ -74,6 +74,24 @@ export default {
     animation: 'spin 1.5s linear infinite',
     '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
   }),
+  continueButton: cva({
+    base: {
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      width: '28px',
+      height: '28px',
+      borderRadius: '50%',
+      border: 'none',
+      padding: 0,
+      cursor: 'default',
+      background: 'var(--inverse)',
+      color: 'var(--on-inverse)',
+      _hover: { opacity: 0.9 },
+      _active: { opacity: 0.8 },
+      _focusVisible: { outline: '2px solid var(--accent)' },
+    },
+  }),
   sendButton: cva({
     base: {
       border: '1px solid var(--hairline)',

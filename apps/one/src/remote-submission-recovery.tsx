@@ -82,7 +82,9 @@ export function useRemoteSubmission({
       if (!current()) return
       await recovery.finish(pending, park ? 'park' : 'confirmed')
       setNotice(
-        park
+        park && pending.continuation
+          ? 'Continue dismissed without resending.'
+          : park
           ? privateTask
             ? 'Draft kept in memory.'
             : 'Draft saved.'
@@ -123,7 +125,7 @@ export function useRemoteSubmission({
             disabled={checking || !client}
             onClick={() => void recover(true)}
           >
-            Keep as draft
+            {pending.continuation ? 'Dismiss' : 'Keep as draft'}
           </button>
         </div>
       )}
@@ -160,7 +162,7 @@ export function RemoteSessionComposer({
         {...props}
         sendBlocked={recovery.busy}
         send={async (selected, text, files, steer, annotations, source) => {
-          const version = store.drafts[task.id]?.version
+          const version = store.drafts[task.id]?.version ?? (source === 'continue' ? 0 : undefined)
           if (version === undefined || recovery.pending !== null)
             throw new Error('Check the remote draft before sending.')
           try {

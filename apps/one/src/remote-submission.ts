@@ -7,6 +7,7 @@ import { composerDraftTarget } from './composer-drafts'
 type Store = ReturnType<typeof createComposerDraftStore>
 type IDs = { taskId: string; turnId: string; messageId: string }
 export type PendingSubmission = IDs & {
+  continuation?: true
   draft: ComposerDraft
   created_at: number
   path: string
@@ -102,7 +103,9 @@ export function remoteSubmission(
       !uuid(row.messageId) ||
       !Number.isSafeInteger(row.created_at) ||
       !validDraftPayload(row.draft) ||
-      !populated(row.draft) ||
+      (row.continuation === true
+        ? sessionId === undefined || Object.keys(row.draft).length !== 0
+        : row.continuation !== undefined || !populated(row.draft)) ||
       (row.worktreePath !== undefined &&
         (sessionId !== undefined ||
           typeof row.worktreePath !== 'string' ||
@@ -112,7 +115,7 @@ export function remoteSubmission(
       throw new Error('Cannot verify the remote submission record.')
     return row
   }
-  function begin(ids: IDs, version: number) {
+  function begin(ids: IDs, version: number, continuation = false) {
     if (
       (sessionId !== undefined && ids.taskId !== sessionId) ||
       (privateTaskId !== undefined && ids.taskId !== privateTaskId)
@@ -121,16 +124,17 @@ export function remoteSubmission(
     if (read() || active.has(key)) throw new Error('Check the previous remote submission first.')
     const slot = store.drafts[target.id]
     if (
-      !slot ||
-      slot.incognito !== Boolean(privateTaskId) ||
-      slot.version !== version ||
-      !populated(slot.draft)
+      (slot?.version ?? 0) !== version ||
+      (slot && slot.incognito !== Boolean(privateTaskId)) ||
+      (continuation
+        ? sessionId === undefined || (slot && populated(slot.draft))
+        : !slot || !populated(slot.draft))
     )
       throw new Error('The remote draft changed.')
     const raw = JSON.stringify({
       ...ids,
       path,
-      draft: slot.draft,
+      ...(continuation ? { continuation: true, draft: {} } : { draft: slot!.draft }),
       created_at: Math.floor(Date.now() / 1000),
     })
     storage.setItem(key, raw)
@@ -197,7 +201,7 @@ export function remoteSubmission(
       throw new Error('The submission is still in progress.')
     if (!['ready', 'disabled'].includes(store.status))
       throw new Error('Wait for draft synchronization.')
-    if (mode === 'park' && !privateTaskId)
+    if (!pending.continuation && mode === 'park' && !privateTaskId)
       recoverSavedDraft(storage, savedDraftKey(owner, project, target.id), {
         id: pending.messageId,
         draft: pending.draft,
@@ -205,7 +209,7 @@ export function remoteSubmission(
       })
     const slot = store.drafts[target.id]
     if (
-      slot &&
+      !pending.continuation && slot &&
       !(privateTaskId && mode === 'park') &&
       (version === undefined || slot.version === version) &&
       samePayload(slot.draft, pending.draft)

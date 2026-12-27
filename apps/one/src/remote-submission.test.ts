@@ -386,3 +386,18 @@ test('checking a lost checkout save distinguishes linkage from delivery without 
   expect(f.calls).not.toContain('saveTaskState')
   expect(f.calls).not.toContain('promptWithConfiguration')
 })
+
+test('remote Continue records only identity and preserves a later draft during recovery', async () => {
+  const { storage, owner, store, ids, journal } = await fixture()
+  expect(() => journal().begin(ids, 0, true)).toThrow()
+  const recovery = remoteSubmission(storage, owner, 'p', '/repo', store, ids.taskId)
+  const pending = recovery.begin(ids, 0, true)
+  expect(recovery.read()).toMatchObject({ ...ids, continuation: true, draft: {} })
+  recovery.release(pending)
+  const target = { id: ids.taskId }
+  store.edit(target, 'next prompt')
+  await recovery.finish(pending, 'park')
+  expect(store.drafts[target.id]!.draft.text).toBe('next prompt')
+  expect(recovery.read()).toBeNull()
+  expect(() => recovery.begin(ids, store.drafts[target.id]!.version, true)).toThrow()
+})

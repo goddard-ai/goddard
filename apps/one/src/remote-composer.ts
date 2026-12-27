@@ -52,7 +52,7 @@ export function remoteComposerActions(
       attachments: MessageAttachment[],
       steer: boolean,
       annotations?: AnnotationSubmission,
-      options?: 'suggestion' | { journal: ReturnType<typeof remoteSubmission>; version: number; source?: 'suggestion' },
+      options?: 'suggestion' | 'continue' | { journal: ReturnType<typeof remoteSubmission>; version: number; source?: 'suggestion' | 'continue' },
     ) {
       const recovery = typeof options === 'object' ? options : undefined
       const source = typeof options === 'string' ? options : recovery?.source
@@ -66,7 +66,7 @@ export function remoteComposerActions(
         throw new Error('Check the previous remote submission first.')
       let session = await loadComposerTarget(activeSend(), task, steer)
       activeSend()
-      annotations = commandPresentation(text, annotations, source)
+      if (source !== 'continue') annotations = commandPresentation(text, annotations, source)
       if (annotations) {
         let root = session.workspace?.kind === 'worktree' ? session.workspace.path : undefined
         if (!root) {
@@ -91,6 +91,7 @@ export function remoteComposerActions(
         }
       }
       if (needsFollowUpQueue(session)) {
+        if (source === 'continue') throw new Error('The task already resumed.')
         if (!queue) throw new Error('The remote queue is unavailable.')
         const id = steer
           ? await queue.enqueueSteer(session, text, attachments, annotations)
@@ -115,9 +116,10 @@ export function remoteComposerActions(
           undefined,
           recovery
             ? (ids) => {
-                pending = recovery.journal.begin(ids, recovery.version)
+                pending = recovery.journal.begin(ids, recovery.version, source === 'continue')
               }
             : undefined,
+          source === 'continue',
         )
 
         if (pending && recovery)

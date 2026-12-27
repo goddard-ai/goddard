@@ -1,3 +1,4 @@
+import { continuePrompt, continueState } from './continue-turn'
 import { FloatingStatus } from './status-markers'
 import { statusStore } from './status-store'
 import { statusPrompt } from './turn-status'
@@ -72,6 +73,7 @@ import { QueuedPromptSaveUncertainError } from './follow-up-store'
 
 type Store = ReturnType<typeof createComposerDraftStore>
 
+const ContinueButton = createButton(styles.continueButton)
 const SendButton = createButton(styles.sendButton)
 
 export type ComposerPromptHandle = {
@@ -156,7 +158,7 @@ function EditableComposer({
     attachments: MessageAttachment[],
     steer: boolean,
     annotations?: AnnotationSubmission,
-    source?: 'suggestion',
+    source?: 'suggestion' | 'continue',
   ) => Promise<string | void>
   checkQueuedSave: (
     taskId: string,
@@ -724,6 +726,29 @@ function EditableComposer({
   const canPredict = canSuggest && choices.enabled
   const turnId = task.turns.at(-1)?.id
   const status = useSnapshot(statusStore(client))[turnId ?? '']
+  const continuation = !draftProjectId && !approval && !busy && emptyApprovalDraft(slot)
+    ? continueState(task, choices.markers ? status : undefined)
+    : undefined
+  const resumed = useRef<string | null>(null)
+  async function resumeTurn() {
+    if (continuation !== 'ready' || approvalBlocked || !turnId || resumed.current === turnId ||
+        transitioningRef.current || !emptyApprovalDraft(store.drafts[draftTarget.id]) ||
+        !store.beginSend(task.id)) return
+    const version = slot?.version ?? 0
+    setSendError(null)
+    try {
+      const receipt = await send(task, continuePrompt, [], false, undefined, 'continue')
+      resumed.current = turnId
+      if (receipt) await store.finishQueueSave(draftTarget, receipt)
+    } catch (cause) {
+      if (cause instanceof PromptDeliveryUncertainError)
+        store.markUncertain(task.id, cause.messageId, version)
+      if (!task.incognito) store.notePendingQueueSave(draftTarget.id, version)
+      setSendError(cause instanceof Error ? cause.message : 'Could not continue the task.')
+    } finally {
+      store.endSend(task.id)
+    }
+  }
   const reserved = canSuggest && choices.markers && !followUp && !ticket?.notification &&
     status?.session === task.id && status.generation === (task.history_generation ?? 0) && status.reserved
   const statusId = reserved && status.action && !choices.disabled.includes(status.action) ? status.action : undefined
@@ -1118,6 +1143,10 @@ function EditableComposer({
               if (!event.repeat) acceptSuggestion()
               return
             }
+            if (continuation) {
+              if (!event.repeat) void resumeTurn()
+              return
+            }
             void submit(Boolean(event.metaKey || event.ctrlKey) !== enterSteers)
           }}
           onValueChange={(text) => {
@@ -1303,32 +1332,50 @@ function EditableComposer({
               )}
             </SendButton>
           )}
-          <SendButton
-            type="button"
-            aria-label={rewinding ? 'Rewinding…' : undefined}
-            disabled={
-              transitioning ||
-              !['ready', 'disabled', 'offline'].includes(state.status) ||
-              !client?.connected ||
-              !!state.queueRecoveryError ||
-              !!uncertain ||
-              sendBlocked ||
-              sending ||
-              checkingDelivery ||
-              picking ||
-              (!slot?.draft.text?.trim() && !slot?.draft.attachments?.length && !rich)
-            }
-            onClick={() => {
-              void submit()
-            }}
-          >
-            {rewinding ? (
-              <svg className={styles.spinner} width="18" height="18" viewBox="0 0 24 24"
-                fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                <path d="M21 12a9 9 0 1 1-9-9" />
+          {continuation && !rewinding ? (
+            <ContinueButton
+              type="button"
+              aria-label={desktopText(locale, continuation === 'queued' ? 'composer.continue_queued' : 'composer.continue')}
+              disabled={approvalBlocked || continuation === 'queued' || resumed.current === turnId}
+              onClick={() => void resumeTurn()}
+            >
+              <svg className={continuation === 'queued' || sending ? styles.spinner : undefined}
+                width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
+                {continuation === 'queued' || sending ? (
+                  <path d="M21 12a9 9 0 1 1-9-9" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                ) : (
+                  <path d="M7 4.5v15c0 .9 1 1.5 1.8 1l11.9-7.5c.8-.5.8-1.6 0-2.1L8.8 3.4C8 3 7 3.6 7 4.5Z" fill="currentColor" />
+                )}
               </svg>
-            ) : sending ? 'Sending…' : 'Send'}
-          </SendButton>
+            </ContinueButton>
+          ) : (
+            <SendButton
+              type="button"
+              aria-label={rewinding ? 'Rewinding…' : undefined}
+              disabled={
+                transitioning ||
+                !['ready', 'disabled', 'offline'].includes(state.status) ||
+                !client?.connected ||
+                !!state.queueRecoveryError ||
+                !!uncertain ||
+                sendBlocked ||
+                sending ||
+                checkingDelivery ||
+                picking ||
+                (!slot?.draft.text?.trim() && !slot?.draft.attachments?.length && !rich)
+              }
+              onClick={() => {
+                void submit()
+              }}
+            >
+              {rewinding ? (
+                <svg className={styles.spinner} width="18" height="18" viewBox="0 0 24 24"
+                  fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                  <path d="M21 12a9 9 0 1 1-9-9" />
+                </svg>
+              ) : sending ? 'Sending…' : 'Send'}
+            </SendButton>
+          )}
         </div>
         {(state.status === 'error' || slot?.error) && (
           <button

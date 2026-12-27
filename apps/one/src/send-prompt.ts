@@ -1,3 +1,4 @@
+import { checkContinuation, continuePrompt } from './continue-turn'
 import { moveNotice } from './project-switch'
 import { createDraftWorktree, type MaterializedWorktree, type MaterializedDraftWorktree } from './draft-workspace'
 import { startTaskRuntime } from './start-task-runtime'
@@ -158,6 +159,7 @@ export async function sendLocalComposerPrompt(
   annotations: AnnotationSubmission | undefined,
   assertConnection: () => void,
   record: (taskId: string, messageId: string) => void,
+  continuing = false,
 ) {
   let receipt: string | undefined
   await sendPrompt(
@@ -167,6 +169,7 @@ export async function sendLocalComposerPrompt(
       record(taskId, messageId)
       receipt = messageId
     },
+    false, false, continuing,
   )
   return receipt
 }
@@ -181,8 +184,9 @@ export function sendRemotePrompt(
   assertConnection: () => void,
   prepared?: PreparedPrompt,
   beforePrompt?: BeforePrompt,
+  continuing = false,
 ) {
-  return sendPrompt(client, task, text, observe, undefined, prepared, attachments, false, undefined, annotations, assertConnection, beforePrompt)
+  return sendPrompt(client, task, text, observe, undefined, prepared, attachments, false, undefined, annotations, assertConnection, beforePrompt, false, false, continuing)
 }
 
 export function canResumeCleanup(task: AgentSession) {
@@ -206,7 +210,10 @@ async function submitPrompt(
   beforePrompt?: BeforePrompt,
   temporaryQueue = false,
   explicitCleanup = false,
+  continuing = false,
 ) {
+  if (continuing && (queued || prepared || rewindReplacement || attachments.length || annotations || text !== continuePrompt))
+    throw new Error('Invalid continuation.')
   if (rewindReplacement && (!replacementIdentity?.turnId || !replacementIdentity.messageId))
     throw new Error('The replacement message identity is unavailable.')
   const body = queued
@@ -221,6 +228,7 @@ async function submitPrompt(
   let task = hydrated.session
   if (rewindReplacement) assertRewindSendMatches(selected, task, true)
   assertPromptTarget(selected, task, prepared)
+  if (continuing) checkContinuation(selected, task)
   if (!prepared && needsFollowUpQueue(task))
     throw new Error('The task started running. Review the task before sending again.')
   if (prepared) assertUnsentFirstTurn(task, prepared, selected)
@@ -329,6 +337,7 @@ async function submitPrompt(
   // clients recognize the same message and turn when its event is delivered.
   await observe()
   await recheckRewindHistory(false)
+  if (continuing) checkContinuation(selected, await loadComposerTarget(client, selected))
   if (prepared) {
     // Attaching or starting the runtime may outlive another client's first send.
     assertConnection?.()
@@ -389,7 +398,7 @@ async function submitPrompt(
             prompt: providerPrompt,
             turnId,
             messageId,
-            hidden: false,
+            hidden: continuing,
             attachments: queued?.attachments ?? attachments,
             presentation,
           },

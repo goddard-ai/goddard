@@ -3,6 +3,8 @@
 const keys = [
   'boss.plan_approve_prompt',
   'boss.plan_finalize',
+  'composer.continue',
+  'composer.continue_queued',
   'commands.cancel',
   'commands.save',
   'suggestions.address_review_prompt',

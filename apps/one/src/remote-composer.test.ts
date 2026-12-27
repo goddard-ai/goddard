@@ -1,3 +1,4 @@
+import { continuePrompt } from './continue-turn'
 import { prepareAnnotationSubmission } from './annotation-submission'
 import { createFollowUpStore } from './follow-up-store'
 import { expect, test } from 'bun:test'
@@ -29,6 +30,34 @@ test('the original remote draft survives navigation without following a repointe
   store.setClient(null)
   expect(remoteDraftStore(identity).drafts.same?.draft.text).toBe('private')
   expect(remoteDraftStore({}).drafts.same).toBeUndefined()
+})
+
+test('remote Continue stays hidden and cannot become a follow-up when another client resumes', async () => {
+  const selected = {
+    ...task,
+    turns: [{ id: 'turn', provider_turn_started: true, status: 'failed' }],
+  } as AgentSession
+  let current = selected
+  const sent: unknown[] = []
+  const client = {
+    connected: true,
+    async request(command: { type: string }) {
+      if (command.type === 'hydrateSession') return { type: 'session', session: current }
+      if (command.type === 'loadTaskState')
+        return { type: 'taskState', projects: [{ id: 'project', path: '/remote' }] }
+      if (command.type === 'attachSession') return { type: 'sessionRuntime', runtimeId: 'runtime' }
+      if (command.type === 'promptWithConfiguration') sent.push(command)
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const actions = remoteComposerActions(client, () => true, async () => {}, () => {}, async () => [])
+  const resume = () => actions.send(selected, continuePrompt, [], false, undefined, 'continue')
+  await resume()
+  expect(sent).toHaveLength(1)
+  expect(sent[0]).toMatchObject({ prompt: continuePrompt, hidden: true })
+  current = { ...selected, status: 'working' }
+  await expect(resume()).rejects.toThrow('already resumed')
+  expect(sent).toHaveLength(1)
 })
 
 test('prompt and cancellation use the selected runtime and stop after a host switch', async () => {

@@ -1,0 +1,1 @@
+- In One, use Continue or press Enter with an empty composer to resume a provider-confirmed interrupted, failed or partially completed turn.

@@ -1,3 +1,4 @@
+import { continuePrompt, continueState } from './continue-turn'
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
 import {
@@ -374,4 +375,77 @@ test('failed local recovery storage prevents dispatch but incognito sends bypass
     else await expect(sending).rejects.toThrow('storage unavailable')
     expect(calls.includes('promptWithConfiguration')).toBe(incognito)
   }
+})
+
+function interrupted(changeAt: number | null = null) {
+  const item = fixture(changeAt)
+  Object.assign(item.selected.turns[0]!, { status: 'interrupted', provider_turn_started: true })
+  const receipts: string[] = []
+  const send = () =>
+    sendLocalComposerPrompt(
+      item.client,
+      item.selected,
+      continuePrompt,
+      async () => {},
+      [],
+      undefined,
+      () => {},
+      (_, id) => receipts.push(id),
+      true,
+    )
+  return { ...item, receipts, send }
+}
+
+test('Continue uses a hidden provider prompt and records the direct delivery identity', async () => {
+  const item = interrupted()
+  const id = await item.send()
+  expect(item.receipts).toEqual([id!])
+  expect(item.requests.at(-1)).toMatchObject({
+    type: 'promptWithConfiguration',
+    hidden: true,
+    prompt: continuePrompt,
+    messageId: id,
+  })
+})
+
+test('Continue aborts before recording delivery if history changes during attach', async () => {
+  for (const changeAt of [1, 2]) {
+    const item = interrupted(changeAt)
+    await expect(item.send()).rejects.toThrow()
+    expect(item.receipts).toEqual([])
+    expect(item.calls).not.toContain('promptWithConfiguration')
+  }
+})
+
+test('Continue needs a confirmed turn and gives queued follow-ups precedence unless stopped manually', () => {
+  const { selected } = interrupted()
+  const turn = selected.turns[0]!
+  expect(continueState(selected)).toBe('ready')
+  turn.provider_turn_started = false
+  expect(continueState(selected)).toBeUndefined()
+  turn.provider_turn_started = true
+  turn.status = 'failed'
+  expect(continueState(selected)).toBe('ready')
+  const queued = { content: 'next', hidden: false } as NonNullable<
+    AgentSession['queued_messages']
+  >[number]
+  selected.queued_messages = [queued]
+  expect(continueState(selected)).toBeUndefined()
+  Object.assign(turn, { status: 'interrupted', interruption: 'you' })
+  expect(continueState(selected)).toBe('ready')
+  Object.assign(queued, { hidden: true, content: continuePrompt })
+  expect(continueState(selected)).toBe('queued')
+  selected.status = 'working'
+  expect(continueState(selected)).toBeUndefined()
+})
+
+test('only a partial verdict on this task and generation enables Continue after completion', () => {
+  const { selected } = fixture(null)
+  selected.turns[0]!.provider_turn_started = true
+  const verdict = { session: selected.id, generation: 4, visible: [{ id: 'needs-continuation' }] }
+  expect(continueState(selected)).toBeUndefined()
+  expect(continueState(selected, verdict)).toBe('ready')
+  expect(continueState(selected, { ...verdict, generation: 3 })).toBeUndefined()
+  expect(continueState(selected, { ...verdict, session: 'other' })).toBeUndefined()
+  expect(continueState(selected, { ...verdict, visible: [{ id: 'aligned' }] })).toBeUndefined()
 })
