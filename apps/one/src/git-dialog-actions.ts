@@ -1,6 +1,12 @@
-import { watchGitCheckout } from './git-operation'
+import { pendingGitOperation, watchGitCheckout } from './git-operation'
 import type { AgentSession, GitPanelSnapshot, WakuClient } from '@waku/client'
-import { readCommitHead, saveCommitIntent, clearCommitIntent } from './git-commit-journal'
+import {
+  clearCommitIntent,
+  parseCommitIntent,
+  readCommitHead,
+  readCommitTip,
+  saveCommitIntent,
+} from './git-commit-journal'
 import { matchesCommitScope } from './git-commit-scope'
 import { pushReviewedBranch, samePushTarget } from './git-push'
 
@@ -22,6 +28,33 @@ async function panel({ client, cwd, base }: CommitContext) {
   if (result.type !== 'workspace' || result.result.type !== 'gitPanel' || !result.result.snapshot)
     throw new Error('Could not load the checkout.')
   return result.result.snapshot
+}
+
+// A missing reply can mean the commit succeeded. Read the latest history
+// without generating, pushing, or replaying the original request.
+export async function loadCommitRecovery(context: CommitContext, receipt: string, storage: Storage) {
+  const { client, cwd, checkout, task } = context
+  const key = 'goddard.one.pending-commit:' + checkout
+  const visit = watchGitCheckout(client, () =>
+    client.connected && context.current() && !pendingGitOperation(checkout) &&
+    storage.getItem(key) === receipt,
+  )
+  try {
+    const changed = 'The checkout or pending commit changed. Reopen the dialog to review it.'
+    if (!visit.current()) throw new Error(changed)
+    const [tip, snapshot] = await Promise.all([readCommitTip(client, cwd), panel(context)])
+    if (!visit.current() || (snapshot.head && tip !== undefined && tip?.sha !== snapshot.head))
+      throw new Error(changed)
+    const intent = task && !task.incognito ? parseCommitIntent(receipt, task.id) : null
+    return {
+      intent,
+      branch: snapshot.branch,
+      head: tip === undefined ? snapshot.head : tip?.sha ?? null,
+      subject: intent ? tip?.subject : undefined,
+    }
+  } finally {
+    visit.stop()
+  }
 }
 
 export async function loadCommitReview(context: CommitContext) {
@@ -138,6 +171,7 @@ export async function runCommitAction(
       !task || !!task.incognito,
       head,
       push,
+      task?.id,
     )
     const reply = await client.request({
       type: 'workspace',

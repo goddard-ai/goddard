@@ -3,23 +3,26 @@ import { pendingGitOperation } from './git-operation'
 
 type CommitIntent = {
   version: 1
+  taskId?: string
   push?: boolean
   message: string
   includeUnstaged: boolean
   headBefore?: string | null
 }
 
-/** A missing reference means the history read failed, not an unborn repository. */
-export async function readCommitHead(
-  client: WakuClient,
-  cwd: string,
-): Promise<string | null | undefined> {
+/** An empty history is distinct from an unavailable history. */
+export async function readCommitTip(client: WakuClient, cwd: string) {
   const response = await client
     .request({ type: 'workspace', operation: { type: 'listCommits', cwd, skip: 0, limit: 1 } })
     .catch(() => null)
   return response?.type === 'workspace' && response.result.type === 'commits'
-    ? (response.result.entries[0]?.sha ?? null)
+    ? (response.result.entries[0] ?? null)
     : undefined
+}
+
+export async function readCommitHead(client: WakuClient, cwd: string) {
+  const tip = await readCommitTip(client, cwd)
+  return tip == null ? tip : tip.sha
 }
 
 /** Save enough to recover the user's message without ever retrying a commit automatically. */
@@ -31,11 +34,13 @@ export function saveCommitIntent(
   incognito: boolean,
   headBefore?: string | null,
   push = false,
+  taskId?: string,
 ): string {
   if (storage.getItem(key) !== null)
     throw new Error('A commit already needs review. Check the Git history before trying again.')
   const intent: CommitIntent = {
     version: 1,
+    ...(taskId ? { taskId } : {}),
     message,
     includeUnstaged,
     headBefore,
@@ -96,13 +101,17 @@ export function acknowledgeCommit(
   }
 }
 
-export function parseCommitIntent(raw: string | null | undefined): CommitIntent | null {
+export function parseCommitIntent(
+  raw: string | null | undefined,
+  taskId?: string,
+): CommitIntent | null {
   if (!raw || raw === 'pending' || raw.startsWith('pending:')) return null
   try {
     const value: unknown = JSON.parse(raw)
     if (!value || typeof value !== 'object') return null
     const intent = value as Partial<CommitIntent>
     return intent.version === 1 &&
+      (intent.taskId === undefined || (typeof intent.taskId === 'string' && intent.taskId === taskId)) &&
       (intent.push === undefined || typeof intent.push === 'boolean') &&
       typeof intent.message === 'string' &&
       typeof intent.includeUnstaged === 'boolean' &&

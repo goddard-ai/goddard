@@ -260,8 +260,8 @@ function ReadyGitPanel({
     [enabled, checkout, landingBusy, pending, uncertain, syncState],
   )
   const commitIntent = useMemo(
-    () => (task.incognito ? null : parseCommitIntent(pendingCommit)),
-    [task.incognito, pendingCommit],
+    () => (task.incognito ? null : parseCommitIntent(pendingCommit, task.id)),
+    [task.id, task.incognito, pendingCommit],
   )
   const [message, setMessage] = useState(() => (commitIntent ? commitIntent.message : ''))
   const [pendingLabel, setPendingLabel] = useState<string | null>(null)
@@ -571,6 +571,8 @@ function ReadyGitPanel({
           includeUnstaged,
           Boolean(task.incognito),
           headBefore,
+          false,
+          task.id,
         )
       } catch {
         const existing = readPendingCommit(commitKey)

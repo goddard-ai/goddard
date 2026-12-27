@@ -1,9 +1,10 @@
 import { test, expect } from 'bun:test'
 import type { AgentSession, GitPanelSnapshot, WakuClient } from '@waku/client'
-import { paletteTaskCheckout, sameGitTaskPrivacy } from './palette-git'
+import { paletteGit, paletteTaskCheckout, sameGitTaskPrivacy } from './palette-git'
 import {
   commitShortcut as resolveShortcut,
   generationLabel,
+  loadCommitRecovery,
   loadCommitReview,
   runCommitAction,
   type CommitAction,
@@ -22,6 +23,7 @@ function fixture() {
     next: reviewed,
     active: true,
     lost: false,
+    tip: { sha: 'abc', subject: 'Old commit' },
     afterProbe: () => {},
     afterHead: () => {},
   }
@@ -63,7 +65,7 @@ function fixture() {
           return reply({ type: 'commitMessage', message: ' generated subject ' })
         case 'listCommits':
           state.afterHead()
-          return reply({ type: 'commits', entries: [{ sha: 'abc' }] })
+          return reply({ type: 'commits', entries: [state.tip] })
         case 'push':
           return reply({ type: 'ack' })
         case 'commit':
@@ -85,7 +87,7 @@ function fixture() {
   const run = (action: CommitAction, message = 'subject') =>
     runCommitAction(context, reviewed, action, message, false, storage)
   return {
-    context, state, run, calls, values,
+    context, state, run, calls, values, storage,
     reconnect() {
       connection?.('disconnected')
       connection?.('connected')
@@ -265,5 +267,66 @@ test('commit dialog keeps multiline entry and IME composition separate from acti
   expect(commitShortcut({ ...chord, key: 'g' })).toBe('generate')
   for (const modifier of ['shiftKey', 'altKey', 'ctrlKey', 'isComposing']) {
     expect(commitShortcut({ ...chord, [modifier]: true })).toBeNull()
+  }
+})
+
+test('an uncertain task commit reopens read-only and shows the original scope and current HEAD', async () => {
+  const f = fixture()
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const task = {
+    id: 'task', status: 'idle', detail_loaded: false,
+    workspace: { kind: 'worktree', path: '/remote', branch: 'topic', baseBranch: 'main' },
+  } as AgentSession
+  f.context.task = task
+  f.context.checkout = JSON.stringify(['east', '/remote'])
+  f.state.lost = true
+  await expect(f.run('both', 'Commit subject')).rejects.toThrow('Disconnected')
+  f.state.tip = { sha: 'def', subject: 'Commit subject' }
+  f.state.next = { ...f.state.next, head: 'def' }
+  try {
+    Object.defineProperty(globalThis, 'localStorage', { value: f.storage, configurable: true })
+    const palette = paletteGit(task, f.context.client, 'east', '/repo', () => true,
+      () => {}, () => {}, () => {})
+    expect(palette?.commit?.pendingCommit).toBeString()
+    expect(palette?.commands).toEqual([])
+    expect(palette?.land).toBeNull()
+    expect(palette?.canChange).toBeFalse()
+    expect(palette?.base).toBeNull()
+    const context = palette!.commit!
+    const receipt = context.pendingCommit!
+    const review = await loadCommitRecovery(context, receipt, f.storage)
+    expect(review).toMatchObject({
+      intent: { headBefore: 'abc', includeUnstaged: false, message: 'Commit subject', push: true },
+      branch: 'topic', head: 'def', subject: 'Commit subject',
+    })
+    for (const other of [null, { ...task, id: 'other' }, { ...task, incognito: true }]) {
+      const hidden = await loadCommitRecovery({ ...context, task: other }, receipt, f.storage)
+      expect(hidden.intent).toBeNull()
+      expect(hidden.subject).toBeUndefined()
+    }
+    await palette!.run('push')
+    await expect(f.run('both')).rejects.toThrow('pending Git')
+    expect(f.calls.filter((op) => op.type === 'commit' || op.type === 'push')).toHaveLength(1)
+    expect(f.values.size).toBe(1)
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
+})
+
+test('commit recovery rejects stale history, reconnects and replaced attempts', async () => {
+  for (const change of ['head', 'connection', 'attempt', 'selection']) {
+    const f = fixture()
+    f.state.lost = true
+    await expect(f.run('commit')).rejects.toThrow('Disconnected')
+    const receipt = [...f.values.values()][0]!
+    f.state.afterHead = () => {
+      if (change === 'head') f.state.next = { ...f.state.next, head: 'changed' }
+      if (change === 'connection') f.reconnect()
+      if (change === 'attempt') f.values.set('goddard.one.pending-commit:remote', 'pending:other')
+      if (change === 'selection') f.state.active = false
+    }
+    await expect(loadCommitRecovery(f.context, receipt, f.storage)).rejects.toThrow('changed')
+    expect(f.values.size).toBe(1)
   }
 })

@@ -7,6 +7,7 @@ import {
   generationLabel,
   commitAction,
   commitShortcut,
+  loadCommitRecovery,
   loadCommitReview,
   runCommitAction,
   type CommitAction,
@@ -30,7 +31,11 @@ export function GitCommitDialog({
   onClose: () => void
 }) {
   const [review, setReview] = useState<Awaited<ReturnType<typeof loadCommitReview>> | null>(null)
-  const [include, setInclude] = useState(true)
+  const [recovery, setRecovery] = useState<Awaited<ReturnType<typeof loadCommitRecovery>> | null>(
+    null,
+  )
+  const [includeChanges, setInclude] = useState(true)
+  const include = recovery?.intent?.includeUnstaged ?? includeChanges
   const [message, setMessage] = useState('')
   const [pending, setPending] = useState<CommitAction | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -45,20 +50,31 @@ export function GitCommitDialog({
     alive.current = true
     let active = true
     input.current?.focus()
-    void loadCommitReview(context).then(
-      (data) => {
-        if (active) setReview(data)
-      },
-      (cause) => {
-        if (active) setError(String(cause))
-      },
-    )
+    setRecovery(null)
+    setReview(null)
+    async function load() {
+      try {
+        if (receipt === null) {
+          const data = await loadCommitReview(context)
+          if (active) setReview(data)
+        } else if (receipt !== undefined) {
+          const data = await loadCommitRecovery(context, receipt, localStorage)
+          if (active) setRecovery(data)
+        } else if (active) {
+          setError('Could not read commit state. Check local storage and try again.')
+        }
+      } catch (cause) {
+        if (active)
+          setError(cause instanceof Error ? cause.message : 'Could not review the commit.')
+      }
+    }
+    void load()
     return () => {
       active = false
       alive.current = false
       cancelGeneration.current?.()
     }
-  }, [context])
+  }, [context, receipt])
   const counts = review?.counts
   const enabled = !pending && receipt === null
   const changes = enabled && !!counts && (counts.has_staged || (include && counts.has_unstaged))
@@ -151,7 +167,7 @@ export function GitCommitDialog({
         >
           <AlertDialog.Title className={styles.header}>
             <Icon name="branch" />
-            <span>{counts?.branch ?? 'HEAD'}</span>
+            <span>{recovery?.branch ?? counts?.branch ?? 'HEAD'}</span>
           </AlertDialog.Title>
           <TextArea
             autoFocus
@@ -159,37 +175,41 @@ export function GitCommitDialog({
             className={styles.message}
             aria-label="Commit message"
             placeholder="Commit message (leave blank to generate)…"
-            value={message}
+            value={recovery?.intent?.message ?? message}
             onValueChange={setMessage}
             readOnly={!enabled}
           />
-          <div className={styles.include}>
-            <button
-              type="button"
-              className={panel.includeRow}
-              role="checkbox"
-              aria-checked={include}
-              disabled={!enabled}
-              onClick={() => setInclude(!include)}
-            >
-              <span className={panel.includeBox}>{include && <Icon name="check" />}</span>
-              <span className={panel.includeLabel}>Include unstaged changes</span>
-              <span className={panel.includeCounts}>
-                <span className={panel.includeAdded}>
-                  +
-                  {((include ? counts?.additions : counts?.staged_additions) ?? 0).toLocaleString(
-                    'en-US',
-                  )}
-                </span>
-                <span className={panel.includeRemoved}>
-                  -
-                  {((include ? counts?.deletions : counts?.staged_deletions) ?? 0).toLocaleString(
-                    'en-US',
-                  )}
-                </span>
-              </span>
-            </button>
-          </div>
+          {(receipt === null || recovery?.intent) && (
+            <div className={styles.include}>
+              <button
+                type="button"
+                className={panel.includeRow}
+                role="checkbox"
+                aria-checked={include}
+                disabled={!enabled}
+                onClick={() => setInclude(!include)}
+              >
+                <span className={panel.includeBox}>{include && <Icon name="check" />}</span>
+                <span className={panel.includeLabel}>Include unstaged changes</span>
+                {counts && (
+                  <span className={panel.includeCounts}>
+                    <span className={panel.includeAdded}>
+                      +
+                      {(
+                        (include ? counts?.additions : counts?.staged_additions) ?? 0
+                      ).toLocaleString('en-US')}
+                    </span>
+                    <span className={panel.includeRemoved}>
+                      -
+                      {(
+                        (include ? counts?.deletions : counts?.staged_deletions) ?? 0
+                      ).toLocaleString('en-US')}
+                    </span>
+                  </span>
+                )}
+              </button>
+            </div>
+          )}
           {error && (
             <div className={styles.error} role="alert">
               {error}
@@ -197,12 +217,41 @@ export function GitCommitDialog({
           )}
           {receipt !== null && (
             <div className={styles.error}>
-              Check Git history and the remote before retrying.
+              <div role="status">
+                {recovery?.intent && !recovery.intent.push
+                  ? 'The commit outcome is unknown. Check Git history before retrying.'
+                  : 'Check Git history and the remote before retrying.'}
+                {recovery?.intent && (
+                  <p>
+                    {recovery.intent.headBefore === undefined
+                      ? 'The previous HEAD was not recorded.'
+                      : recovery.intent.headBefore === null
+                        ? 'No commit existed before this attempt.'
+                        : 'Previous HEAD ' + recovery.intent.headBefore}
+                  </p>
+                )}
+                {recovery && (
+                  <p>
+                    {recovery.head === undefined
+                      ? 'Current HEAD unavailable.'
+                      : recovery.head === null
+                        ? 'This branch has no commits.'
+                        : 'Current HEAD ' + recovery.head}
+                    {recovery.subject && ' · ' + recovery.subject}
+                  </p>
+                )}
+              </div>
               <button
                 type="button"
+                disabled={pending !== null || !recovery}
                 onClick={() => {
-                  const result = acknowledgeCommit(checkout, receipt, context.current)
+                  const result = acknowledgeCommit(
+                    checkout,
+                    receipt,
+                    () => context.client.connected && context.current(),
+                  )
                   if (result.error) {
+                    if (result.receipt !== receipt) setRecovery(null)
                     setReceipt(result.receipt)
                     setError(result.error)
                     return

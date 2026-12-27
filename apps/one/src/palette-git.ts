@@ -73,14 +73,14 @@ export function paletteGit(
   let recovery: string | null = null
   try {
     const saved = localStorage.getItem(key)
-    if (saved === null && !pendingGitOperation(checkout) && !gitPanelFor(checkout) &&
-        localStorage.getItem(commitKey) === null)
+    pendingCommit = localStorage.getItem(commitKey)
+    if (saved === null && pendingCommit === null && !pendingGitOperation(checkout) &&
+        !gitPanelFor(checkout))
       landing = readLanding()
     const details = syncDetails(saved)
     // The same checkout can be shared by several tasks or an ambient terminal.
     if (details?.baseTaskId !== undefined && details.baseTaskId !== task?.id) return null
     recovery = saved
-    if (!task) pendingCommit = localStorage.getItem(commitKey)
   } catch {
     return null
   }
@@ -98,7 +98,7 @@ export function paletteGit(
       return false
     }
   }
-  const recovering = recovery !== null || !!landing
+  const recovering = recovery !== null || !!landing || pendingCommit !== null
   const commands = !stoppedPicker && !landing && pendingCommit === null
     ? paletteGitEntries(recovery, task?.id)
     : []
@@ -239,7 +239,7 @@ export function paletteGit(
     canChange: !recovering && canChange,
     cwd,
     commit:
-      !recovering && recovery === null
+      !landing && recovery === null
         ? {
             client,
             cwd,
@@ -255,7 +255,7 @@ export function paletteGit(
           }
         : null,
     land:
-      !recovery && task && workspace
+      pendingCommit === null && !recovery && task && workspace
         ? {
             client, taskId: task.id, cwd, base, current,
             run: () => landing ? reviewLanding(false) : execute('land'),

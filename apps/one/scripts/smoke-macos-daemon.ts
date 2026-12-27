@@ -19,7 +19,8 @@ import { createComposerDraftStore } from '../src/composer-draft-store'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
 import { createFollowUpStore } from '../src/follow-up-store'
 import { gitPanelPrimary } from '../src/git-panel-primary'
-import { loadCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
+import { acknowledgeCommit } from '../src/git-commit-journal'
+import { loadCommitRecovery, loadCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
 import { verifyReviewedPatch } from '../src/git-reviewed-patch'
 import { pickerConflict, preparePickerResolution, syncCheckout } from '../src/palette-sync'
@@ -223,7 +224,36 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   ) throw new Error('Rejecting a stale review changed the index, HEAD, or commit recovery state.')
 
   const fresh = await loadCommitReview(context)
-  await runCommitAction(context, fresh.reviewed, 'commit', 'Review fixture change', false, storage)
+  // Lose only the response, after the daemon has performed the real commit.
+  const interrupted = {
+    get connected() { return client.connected },
+    subscribeConnectionState: client.subscribeConnectionState.bind(client),
+    async request(...args: Parameters<WakuClient['request']>) {
+      const reply = await client.request(...args)
+      if (args[0].type === 'workspace' && args[0].operation.type === 'commit' &&
+          reply.type === 'workspace' && reply.result.type === 'ack')
+        throw new Error('Fixture dropped the commit acknowledgment.')
+      return reply
+    },
+  } as WakuClient
+  await rejects(
+    runCommitAction({ ...context, client: interrupted }, fresh.reviewed, 'commit',
+      'Review fixture change', false, storage),
+    /dropped the commit acknowledgment/,
+  )
+  const receipt = storage.getItem('goddard.one.pending-commit:' + context.checkout)
+  if (!receipt) throw new Error('An unconfirmed commit did not leave a review record.')
+  const recovery = await loadCommitRecovery(context, receipt, storage)
+  if (recovery.branch !== 'smoke-worktree' || recovery.head !== git(worktree, 'rev-parse', 'HEAD').trim() ||
+      recovery.head === movedHead.trim() || storage.length !== 1)
+    throw new Error('Commit recovery did not show the actual new HEAD on the selected branch.')
+  await rejects(
+    runCommitAction(context, fresh.reviewed, 'commit', 'Review fixture change', false, storage),
+    /pending Git operations/,
+  )
+  if (git(worktree, 'rev-list', '--count', movedHead.trim() + '..HEAD').trim() !== '1' ||
+      acknowledgeCommit(context.checkout, receipt, context.current, storage).error || storage.length)
+    throw new Error('Commit recovery duplicated a commit or failed to clear its own record.')
   if (
     git(worktree, 'show', 'HEAD:staged.txt') !== 'reviewed change\n' ||
     await readFile(join(worktree, 'staged.txt'), 'utf8') !== 'working copy change\n' ||
