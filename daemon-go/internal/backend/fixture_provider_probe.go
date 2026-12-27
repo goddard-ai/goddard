@@ -32,9 +32,12 @@ func (b *FixtureProviderProbeBackend) Handle(ctx context.Context, request transp
 	if json.Unmarshal(header["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
 	}
-	if (kind == "refreshSessionHistory" || kind == "listProviderSessions" || kind == "loadProviderSession") && b.ReadSettings != nil {
+	if (kind == "forkProviderSession" || kind == "refreshSessionHistory" || kind == "listProviderSessions" || kind == "loadProviderSession") && b.ReadSettings != nil {
 		if agent != "" {
 			return nil, errors.New("native session import requires user authority")
+		}
+		if kind == "forkProviderSession" {
+			return b.forkProviderSession(ctx, request.Command)
 		}
 		if kind == "refreshSessionHistory" {
 			return b.refreshHistory(ctx, request)

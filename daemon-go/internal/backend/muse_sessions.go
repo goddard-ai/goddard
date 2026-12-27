@@ -2,6 +2,8 @@ package backend
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"time"
 )
@@ -85,41 +87,56 @@ type museItem struct {
 	TurnID, Kind, DisplayText string
 }
 
-func musePages(client *sessionRPCClient, id string) []museItem {
-	positions := map[string]int{}
-	var items []museItem
+type museViewEvent struct {
+	Method string
+	Params struct {
+		Item     museItem
+		TurnID   *string
+		Terminal string
+	}
+}
+
+func walkMuseView(client *sessionRPCClient, id string, visit func(museViewEvent)) error {
 	params := map[string]any{"sessionId": id, "direction": "forward", "limit": 1000}
 	for range 32 {
 		var page struct {
 			NextCursor *string
-			Events     []struct {
-				Method string
-				Params struct{ Item museItem }
-			}
+			Events     []museViewEvent
 		}
 		if err := client.call("view/page", params, &page); err != nil {
-			break
+			return err
 		}
 		for _, event := range page.Events {
-			switch event.Method {
-			case "item/started", "item/updated", "item/completed":
-				item := event.Params.Item
-				if item.ItemID == nil {
-					continue
-				}
-				if i, ok := positions[*item.ItemID]; ok {
-					items[i] = item
-				} else {
-					positions[*item.ItemID] = len(items)
-					items = append(items, item)
-				}
-			}
+			visit(event)
 		}
 		if page.NextCursor == nil {
 			break
 		}
 		params["cursor"] = *page.NextCursor
 	}
+	return nil
+}
+
+func musePages(client *sessionRPCClient, id string) []museItem {
+	positions := map[string]int{}
+	var items []museItem
+	// Read-only replay keeps pages received before a host error. Forks must
+	// see the entire view before selecting a boundary.
+	_ = walkMuseView(client, id, func(event museViewEvent) {
+		switch event.Method {
+		case "item/started", "item/updated", "item/completed":
+			item := event.Params.Item
+			if item.ItemID == nil {
+				return
+			}
+			if i, ok := positions[*item.ItemID]; ok {
+				items[i] = item
+			} else {
+				positions[*item.ItemID] = len(items)
+				items = append(items, item)
+			}
+		}
+	})
 	return items
 }
 
@@ -182,4 +199,60 @@ func (b *FixtureProviderProbeBackend) loadMuseSession(parent context.Context, bi
 		h.Messages = append(h.Messages, msg)
 	}
 	return h, nil
+}
+
+func (b *FixtureProviderProbeBackend) forkMuseSession(parent context.Context, binary, id string, count uint64) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(parent, time.Minute)
+	defer cancel()
+	client, stop, err := b.museClient(ctx, binary)
+	if err != nil {
+		return nil, err
+	}
+	defer stop()
+	var order []string
+	completed := map[string]bool{}
+	err = walkMuseView(client, id, func(e museViewEvent) {
+		if e.Method != "turn/completed" || e.Params.TurnID == nil {
+			return
+		}
+		key := *e.Params.TurnID
+		if _, seen := completed[key]; !seen {
+			order = append(order, key)
+		}
+		completed[key] = completed[key] || e.Params.Terminal == "completed"
+	})
+	if err != nil {
+		return nil, err
+	}
+	if count > uint64(len(order)) {
+		return nil, errors.New("Muse fork exceeds native turn count")
+	}
+	for count > 0 && !completed[order[count-1]] {
+		count--
+	}
+	if count == 0 {
+		return nil, errors.New("Muse cannot fork before the first completed turn")
+	}
+	// Muse command IDs are UUIDv7. Retain the random suffix and variant.
+	uid, err := runtimeUUID()
+	if err != nil {
+		return nil, err
+	}
+	millis := time.Now().UnixMilli()
+	commandID := fmt.Sprintf("%08x-%04x-7%s", millis>>16, millis&0xffff, uid[15:])
+	var reply struct {
+		Session    struct{ SessionID string }
+		ViewCursor *string
+	}
+	if err := client.call("session/fork", map[string]any{"commandId": commandID, "sessionId": id, "cutPoint": map[string]string{"lastTurnId": order[count-1]}, "excludeItems": true}, &reply); err != nil {
+		return nil, err
+	}
+	if reply.Session.SessionID == "" || reply.Session.SessionID == id {
+		return nil, errors.New("Muse returned no independent fork")
+	}
+	cursor := map[string]string{"provider": "muse", "sessionId": reply.Session.SessionID}
+	if reply.ViewCursor != nil {
+		cursor["viewCursor"] = *reply.ViewCursor
+	}
+	return cursor, nil
 }

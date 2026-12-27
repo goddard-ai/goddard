@@ -181,43 +181,7 @@ func TestNativeSessionsMatchRust(t *testing.T) {
 	b, path, root := nativeSessionFixture(t)
 	setupOpenCodeSessions(t, root)
 	goClient, rustClient := worktreeOracleClientsWithBackend(t, b)
-	request := func(client *websocket.Conn, index int, command map[string]any) map[string]any {
-		t.Helper()
-		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", index)
-		if err := client.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureID, "runtimeId": fixtureID, "command": command}); err != nil {
-			t.Fatal(err)
-		}
-		for {
-			var msg map[string]any
-			if err := client.ReadJSON(&msg); err != nil {
-				t.Fatal(err)
-			}
-			if msg["requestId"] != id {
-				continue
-			}
-			out := msg["outcome"].(map[string]any)
-			if out["status"] != "ok" {
-				t.Fatalf("native request failed: %v", out)
-			}
-			p := out["payload"].(map[string]any)
-			if history, ok := p["history"].(map[string]any); ok {
-				ids := map[any]int{}
-				for i, raw := range history["turns"].([]any) {
-					turn := raw.(map[string]any)
-					ids[turn["id"]] = i + 1
-					delete(turn, "id")
-				}
-				for _, raw := range history["messages"].([]any) {
-					m := raw.(map[string]any)
-					delete(m, "id")
-					if m["turn_id"] != nil {
-						m["turn_id"] = ids[m["turn_id"]]
-					}
-				}
-			}
-			return p
-		}
-	}
+	request := nativeRequester(t)
 	for i, provider := range []string{"pi", "ohMyPi"} {
 		for j, cmd := range []map[string]any{
 			{"type": "listProviderSessions", "provider": provider, "limit": 5},
@@ -456,6 +420,14 @@ for line in sys.stdin:
             result={"history":{"items":[{"turnId":"one","kind":"userMessage","text":"inline"},{"turnId":"two","kind":"tool","text":"hidden"}]}}
         else:
             result={"history":{"mode":"snapshot"}}
+    elif agent=="muse" and method=="session/fork":
+        import uuid
+        assert uuid.UUID(params["commandId"]).version==7 and params["cutPoint"]=={"lastTurnId":"finished"} and params["excludeItems"]
+        result={"session":{"sessionId":"new-muse"},"viewCursor":"next"}
+    elif agent=="muse" and method=="view/page" and params["sessionId"]=="fork":
+        def turn(id,status):
+            return {"method":"turn/completed","params":{"turnId":id,"terminal":status}}
+        result={"events":[turn("finished","failed"),turn("interrupted","cancelled"),turn("finished","completed")]}
     elif agent=="muse" and method=="view/page":
         def event(item):
             return {"method":"item/updated","params":{"item":item}}
@@ -595,6 +567,26 @@ func setupOpenCodeSessions(t *testing.T, root string) {
 			} else {
 				w.WriteHeader(400)
 			}
+		case "/api/session/ses_native/message":
+			q := r.URL.Query()
+			if q.Get("limit") != "200" {
+				w.WriteHeader(400)
+				return
+			}
+			if q.Get("order") == "asc" && !q.Has("cursor") {
+				fmt.Fprint(w, `{"data":[{"type":"user","id":"first","time":{"created":1},"text":"prompt"}],"cursor":{"next":"more"}}`)
+			} else if q.Get("cursor") == "more" && !q.Has("order") {
+				fmt.Fprint(w, `{"data":[{"type":"user","id":"steer","time":{"created":2},"text":"adjust"},{"type":"idle","id":"idle"},{"type":"user","id":"excluded","time":{"created":3},"text":"next"}]}`)
+			} else {
+				w.WriteHeader(400)
+			}
+		case "/api/session/ses_native/fork":
+			var params map[string]string
+			if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&params) != nil || params["before"] != "excluded" {
+				w.WriteHeader(400)
+				return
+			}
+			fmt.Fprint(w, `{"data":`+strings.Replace(info, "ses_native", "ses_fork", 1)+`}`)
 		case "/api/experimental/session/ses_native/export":
 			if r.URL.Query().Get("sanitize") != "false" {
 				w.WriteHeader(400)
@@ -654,3 +646,45 @@ server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Host)
 print("dsh web: http://127.0.0.1:%d" % server.server_port,flush=True)
 server.serve_forever()
 `
+
+func nativeRequester(t *testing.T) func(*websocket.Conn, int, map[string]any) map[string]any {
+	t.Helper()
+	return func(client *websocket.Conn, index int, command map[string]any) map[string]any {
+		t.Helper()
+		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", index)
+		if err := client.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureID, "runtimeId": fixtureID, "command": command}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var msg map[string]any
+			if err := client.ReadJSON(&msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg["requestId"] != id {
+				continue
+			}
+			out := msg["outcome"].(map[string]any)
+			if out["status"] != "ok" {
+				t.Fatalf("native request failed: %v", out)
+			}
+			p := out["payload"].(map[string]any)
+			if history, ok := p["history"].(map[string]any); ok {
+				ids := map[any]int{}
+				for i, raw := range history["turns"].([]any) {
+					turn := raw.(map[string]any)
+					ids[turn["id"]] = i + 1
+					delete(turn, "id")
+				}
+				for _, raw := range history["messages"].([]any) {
+					m := raw.(map[string]any)
+					delete(m, "id")
+					if m["turn_id"] != nil {
+						m["turn_id"] = ids[m["turn_id"]]
+					}
+				}
+			}
+			return p
+		}
+	}
+
+}

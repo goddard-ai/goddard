@@ -62,9 +62,9 @@ func listOpenCodeSessions(ctx context.Context, limit int) ([]nativeSessionSummar
 // Decode only fields used for display and turn boundaries. Provider
 // state, tool arguments and reasoning must stay out of imported messages.
 type openCodeMessage struct {
-	Type, Text, Finish string
-	Error              json.RawMessage
-	Time               struct {
+	ID, Type, Text, Finish string
+	Error                  json.RawMessage
+	Time                   struct {
 		Created             float64
 		Completed, Streamed *float64
 	}
@@ -90,26 +90,18 @@ func loadOpenCodeSession(ctx context.Context, id string) (nativeHistory, error) 
 	}
 	// Older exports lack idle markers. Until one is observed, distinguish
 	// follow-up prompts from steers by the preceding step's completion.
-	var open, marked, migrated bool
-	var completed *float64
+	var boundary openCodeBoundary
 	var events []nativeEvent
 	turns := 0
 	for _, m := range export.Data.Messages {
+		prompt := boundary.observe(m)
 		switch m.Type {
-		case "idle":
-			open = false
-			marked = true
 		case "user":
-			prompt := !open || (migrated && (completed == nil || m.Time.Created >= *completed))
-			open = true
 			if prompt {
 				turns++
 			}
 			events = append(events, nativeEvent{role: "user", prompt: prompt, text: strings.TrimSpace(m.Text)})
 		case "assistant":
-			handedBack := (m.Error == nil || string(m.Error) == "null") && (m.Finish == "tool-calls" || m.Finish == "unknown")
-			migrated = !marked && m.Time.Streamed == nil && !handedBack
-			completed = m.Time.Completed
 			for _, part := range m.Content {
 				if part.Type == "text" && strings.TrimSpace(part.Text) != "" {
 					events = append(events, nativeEvent{role: "assistant", text: strings.TrimSpace(part.Text), separateMessage: len(events) > 0 && events[len(events)-1].role == "user"})
@@ -127,4 +119,91 @@ func loadOpenCodeSession(ctx context.Context, id string) (nativeHistory, error) 
 		h.Messages[i].Created = now
 	}
 	return h, nil
+}
+
+type openCodeBoundary struct {
+	open, marked, migrated bool
+	completed              *float64
+}
+
+// The list and export endpoints must agree on which prompts open turns.
+// Idle events delimit newer histories. Migrated histories use step timing.
+func (b *openCodeBoundary) observe(m openCodeMessage) bool {
+	switch m.Type {
+	case "idle":
+		b.open = false
+		b.marked = true
+	case "assistant":
+		handedBack := (m.Error == nil || string(m.Error) == "null") && (m.Finish == "tool-calls" || m.Finish == "unknown")
+		b.migrated = !b.marked && m.Time.Streamed == nil && !handedBack
+		b.completed = m.Time.Completed
+	case "user":
+		opens := !b.open || (b.migrated && (b.completed == nil || m.Time.Created >= *b.completed))
+		b.open = true
+		return opens
+	}
+	return false
+}
+
+func forkOpenCodeSession(ctx context.Context, id string, count uint64) (map[string]string, error) {
+	if id == "" || id == "." || id == ".." {
+		return nil, errors.New("invalid OpenCode session ID")
+	}
+	client := attachOpenCode(ctx)
+	if client == nil {
+		return nil, errors.New("the OpenCode background service is not running")
+	}
+	defer client.close()
+	base := "/api/session/" + url.PathEscape(id)
+	query := url.Values{"order": {"asc"}, "limit": {"200"}}
+	var boundary openCodeBoundary
+	var ids []string
+	for i := 0; ; i++ {
+		if i == 1000 {
+			return nil, errors.New("OpenCode message page limit reached")
+		}
+		var page struct {
+			Data   []openCodeMessage
+			Cursor struct{ Next *string }
+		}
+		raw, ok := client.get(base+"/message?"+query.Encode(), 64<<20)
+		if !ok || json.Unmarshal(raw, &page) != nil || page.Data == nil {
+			return nil, errors.New("OpenCode could not list messages")
+		}
+		for _, m := range page.Data {
+			if boundary.observe(m) {
+				if m.ID == "" {
+					return nil, errors.New("missing OpenCode turn boundary")
+				}
+				ids = append(ids, m.ID)
+			}
+		}
+		if len(page.Data) == 0 || page.Cursor.Next == nil {
+			break
+		}
+		query.Del("order")
+		query.Set("cursor", *page.Cursor.Next)
+	}
+	if count > uint64(len(ids)) {
+		return nil, errors.New("OpenCode fork exceeds native turn count")
+	}
+	params := map[string]string{}
+	if count < uint64(len(ids)) {
+		params["before"] = ids[count]
+	}
+	body, err := json.Marshal(params)
+	if err != nil {
+		return nil, err
+	}
+	raw, ok := client.request("POST", base+"/fork", body, openCodeCatalogLimit)
+	var fork struct {
+		Data struct {
+			ID       string
+			Location struct{ Directory *string }
+		}
+	}
+	if !ok || json.Unmarshal(raw, &fork) != nil || strings.TrimSpace(fork.Data.ID) == "" || fork.Data.ID == id || fork.Data.Location.Directory == nil {
+		return nil, errors.New("OpenCode returned no independent session")
+	}
+	return map[string]string{"provider": "openCode", "sessionId": fork.Data.ID, "directory": *fork.Data.Location.Directory}, nil
 }

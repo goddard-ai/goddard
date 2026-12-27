@@ -255,33 +255,33 @@ func listClaudeSessions(ctx context.Context, limit int) ([]nativeSessionSummary,
 	return catalog, ctx.Err()
 }
 
-func loadClaudeSession(ctx context.Context, id string) (nativeHistory, error) {
-	h := nativeHistory{Messages: []nativeMessage{}, Turns: []nativeTurn{}}
+func openClaudeSession(id string) (*os.File, error) {
 	if _, err := wireuuid.Normalize(id); err != nil {
-		return h, errors.New("invalid Claude session ID")
+		return nil, errors.New("invalid Claude session ID")
 	}
 	root, err := claudeConfig()
 	if err != nil {
-		return h, err
+		return nil, err
 	}
 	projects := filepath.Join(root, "projects")
 	dirs, err := os.ReadDir(projects)
 	if err != nil {
-		return h, err
+		return nil, err
 	}
-	var file *os.File
 	for _, dir := range dirs {
 		path := filepath.Join(projects, dir.Name(), id+".jsonl")
 		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
-			file, err = os.Open(path)
-			if err != nil {
-				return h, err
-			}
-			break
+			return os.Open(path)
 		}
 	}
-	if file == nil {
-		return h, errors.New("Claude session not found")
+	return nil, errors.New("Claude session not found")
+}
+
+func loadClaudeSession(ctx context.Context, id string) (nativeHistory, error) {
+	h := nativeHistory{Messages: []nativeMessage{}, Turns: []nativeTurn{}}
+	file, err := openClaudeSession(id)
+	if err != nil {
+		return h, err
 	}
 	defer file.Close()
 	// Keep only the fields needed to walk the active branch. In particular,

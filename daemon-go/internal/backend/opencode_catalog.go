@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -76,16 +77,16 @@ func readOpenCodeRegistration() *openCodeRegistration {
 	return nil
 }
 
-// Attach read-only and verify the registered process before sending
+// Verify the registered process before sending
 // requests. Never forward credentials beyond the registered loopback host.
-type openCodeReader struct {
-	get   func(string, int64) ([]byte, bool)
-	close func()
+type openCodeClient struct {
+	request func(string, string, []byte, int64) ([]byte, bool)
+	close   func()
 }
 
 const openCodeCatalogLimit = 4 << 20
 
-func attachOpenCode(ctx context.Context) *openCodeReader {
+func attachOpenCode(ctx context.Context) *openCodeClient {
 	reg := readOpenCodeRegistration()
 	if reg == nil {
 		return nil
@@ -106,12 +107,19 @@ func attachOpenCode(ctx context.Context) *openCodeReader {
 	base := "http://" + net.JoinHostPort(host, port)
 	client := &http.Client{Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-	get := func(path string, limit int64) ([]byte, bool) {
-		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	call := func(method, path string, body []byte, limit int64) ([]byte, bool) {
+		timeout := 10 * time.Second
+		if method == http.MethodPost {
+			timeout = 120 * time.Second
+		}
+		callCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		request, err := http.NewRequestWithContext(callCtx, "GET", base+path, nil)
+		request, err := http.NewRequestWithContext(callCtx, method, base+path, bytes.NewReader(body))
 		if err != nil {
 			return nil, false
+		}
+		if body != nil {
+			request.Header.Set("Content-Type", "application/json")
 		}
 		request.SetBasicAuth("opencode", *reg.Password)
 		response, err := client.Do(request)
@@ -128,7 +136,7 @@ func attachOpenCode(ctx context.Context) *openCodeReader {
 		}
 		return raw, true
 	}
-	info, ok := get("/api/info", openCodeCatalogLimit)
+	info, ok := call(http.MethodGet, "/api/info", nil, openCodeCatalogLimit)
 	if !ok {
 		client.CloseIdleConnections()
 		return nil
@@ -141,7 +149,7 @@ func attachOpenCode(ctx context.Context) *openCodeReader {
 		client.CloseIdleConnections()
 		return nil
 	}
-	return &openCodeReader{get, client.CloseIdleConnections}
+	return &openCodeClient{call, client.CloseIdleConnections}
 }
 
 // discoverOpenCodeCatalog attaches read-only; it never launches the service.
@@ -164,4 +172,8 @@ func discoverOpenCodeCatalog(ctx context.Context, tr providers.Translate) ([]pro
 		}
 	}
 	return models, presets
+}
+
+func (c *openCodeClient) get(path string, limit int64) ([]byte, bool) {
+	return c.request(http.MethodGet, path, nil, limit)
 }
