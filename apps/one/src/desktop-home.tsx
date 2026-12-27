@@ -3,6 +3,7 @@ import {
 } from './panel-layout'
 import { SurfaceActions, SurfaceChooser, SurfaceStrip } from './surface-chooser'
 import type { PlanLocation } from './plan-links'
+import { savePlanPassage } from './plan-annotation-edit'
 import { planHasContent } from './plan-document'
 import { LinkedPlanPanel, PlanPanel } from './plan-panel'
 import { approvalPrompt, approvalSent } from './plan-approval'
@@ -5018,6 +5019,7 @@ function DesktopWorkspace() {
     [planningTask, approval.prompt])
   const planAnnotations = planningTask && approval.client && !approval.pending && !approval.finalized && !planSent ? {
       session: planningTask.id,
+      store: remoteRow ? remoteDraftStore(remoteRow.target.identity) : drafts$,
       focus() {
         if (planVisit !== navigationVersion.current) return
         if (remoteSelected) remoteFocus.current?.()
@@ -5025,7 +5027,7 @@ function DesktopWorkspace() {
           taskId: planningTask.id, sequence: (current?.sequence ?? 0) + 1,
         }))
       },
-      async commit(passage: AnnotationPassage, comment: string) {
+      async commit(passage: AnnotationPassage, comment: string | null) {
         const target = remoteRow?.target
         const current = target && remoteWorkspace
           ? remoteFinderVisit?.() && remoteWorkspace.remotes.identityFor(target.hostId) === target.identity &&
@@ -5035,9 +5037,7 @@ function DesktopWorkspace() {
         if (!current || planVisit !== navigationVersion.current || passage.file?.path !== planPath)
           throw new Error('The planning task changed. Select the passage again.')
         const store = target ? remoteDraftStore(target.identity) : drafts$
-        if (store.sending[planningTask.id] || store.uncertain[planningTask.id])
-          throw new Error('Wait for the current prompt to finish sending.')
-        await appendPassageToDraft(store, planningTask, passage, comment)
+        await savePlanPassage(store, planningTask, passage, comment)
       },
     } : undefined
   const planReady = useMemo(() => planHasContent(planDocument), [planDocument])

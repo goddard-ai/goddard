@@ -10,6 +10,7 @@ type Endpoint = Element & { parentElement: Element | null }
 export type AnnotationPassage = {
   messageId: string
   text: string
+  editing?: { id: number; comment: string; version: number }
   blockIndex?: number
   file?: ComposerDraftFileAnnotation
 }
@@ -58,6 +59,7 @@ export function annotationWorkspacePath(
 }
 export type TranscriptSelection = {
   anchorNode: Endpoint | null
+  anchorOffset?: number
   focusNode: Endpoint | null
   isCollapsed: boolean
   rangeCount: number

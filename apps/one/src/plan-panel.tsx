@@ -4,6 +4,8 @@ import { Markdown } from 'one/markdown'
 import { useEffect, useState, useMemo, useRef } from 'react'
 import { DesktopSidePanel } from './desktop-side-panel'
 import { AnnotationOffer, annotationSelection } from './annotation-offer'
+import { existingPlanPassage, pressedPlanPassage } from './plan-annotation-edit'
+import type { createComposerDraftStore } from './composer-draft-store'
 import { planPassage, planSelection } from './plan-annotation'
 import type { AnnotationPassage } from './transcript-annotation'
 import { SurfaceStrip } from './surface-chooser'
@@ -68,7 +70,8 @@ export function usePlanDocument(
 
 type PlanAnnotations = {
   session: string
-  commit: (passage: AnnotationPassage, comment: string) => Promise<void>
+  store: ReturnType<typeof createComposerDraftStore>
+  commit: (passage: AnnotationPassage, comment: string | null) => Promise<void>
   focus: () => void
 }
 
@@ -123,6 +126,7 @@ function PlanReader({
   annotations?: PlanAnnotations
 }) {
   const body = useRef<HTMLDivElement | null>(null)
+  const press = useRef<{ x: number; y: number } | null>(null)
   const [annotationError, setAnnotationError] = useState<string | null>(null)
   const [linkError, setLinkError] = useState(false)
   const text = document && 'content' in document ? document.content : null
@@ -132,6 +136,12 @@ function PlanReader({
   useEffect(() => {
     if (hasLanding) anchor.current?.scrollIntoView({ block: 'start' })
   }, [location, hasLanding])
+  function save(passage: AnnotationPassage, comment: string | null) {
+    setAnnotationError(null)
+    void annotations?.commit(passage, comment).catch((error) => {
+      setAnnotationError(error instanceof Error ? error.message : 'Could not update annotation.')
+    })
+  }
   function openLink(url: string) {
     const link = planLink(path, url)
     setLinkError(!link)
@@ -162,6 +172,9 @@ function PlanReader({
       ) : (
         <div
           ref={body}
+          onPointerDown={(event) => {
+            press.current = event.button === 0 ? { x: event.clientX, y: event.clientY } : null
+          }}
           tabIndex={0}
           aria-label={pinned ? 'Plan document' : path}
           className={styles.body}
@@ -195,8 +208,31 @@ function PlanReader({
               )
             )
               return null
-            const selected = planSelection(annotationSelection(), root)
-            if (!selected) return null
+            const start = press.current
+            press.current = null
+            const selection = annotationSelection()
+            const selected = planSelection(selection, root)
+            if (!selected) {
+              const pointer = event as PointerEvent
+              if (
+                event.type !== 'pointerup' ||
+                pointer.button !== 0 ||
+                !event.target ||
+                !start ||
+                Math.abs(start.x - pointer.clientX) > 4 ||
+                Math.abs(start.y - pointer.clientY) > 4
+              )
+                return null
+              return pressedPlanPassage(
+                annotations.store,
+                annotations.session,
+                path,
+                text,
+                selection,
+                event.target as Element,
+                pointer.altKey,
+              )
+            }
             const passage = planPassage(
               annotations.session,
               path,
@@ -212,16 +248,10 @@ function PlanReader({
             setAnnotationError(null)
             if (event.type === 'pointerup' && !root.contains(globalThis.document.activeElement))
               root.focus()
-            return passage
+            return existingPlanPassage(annotations.store, passage)
           }}
-          commit={(passage, comment) => {
-            setAnnotationError(null)
-            void annotations.commit(passage, comment).catch((error) => {
-              setAnnotationError(
-                error instanceof Error ? error.message : 'Could not add annotation.',
-              )
-            })
-          }}
+          commit={save}
+          remove={(passage) => save(passage, null)}
         />
       )}
     </DesktopSidePanel>

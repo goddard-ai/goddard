@@ -21,12 +21,14 @@ export function annotationSelection() {
 export function AnnotationOffer({
   owner,
   commit,
+  remove,
   focus,
   read,
   clear,
 }: {
   owner: RefObject<HTMLDivElement | null>
   commit: (passage: Passage, comment: string) => void
+  remove?: (passage: Passage) => void
   focus: () => void
   read?: (event: Event) => Passage | null
   clear?: () => void
@@ -36,7 +38,7 @@ export function AnnotationOffer({
   const [comment, setComment] = useState('')
   const card = useRef<HTMLDivElement>(null)
   function open(anchor: Anchor) {
-    setComment('')
+    setComment(anchor.passage.editing?.comment ?? '')
     setEditor(anchor)
     setOffer(null)
     if (clear) clear()
@@ -67,7 +69,11 @@ export function AnnotationOffer({
         Math.min(window.innerHeight - 60, (pointer.clientY ?? bounds.top + 60) - 38),
       )
       const anchor = { passage, left, top }
-      if (event.type === 'keydown' || (passage.file?.plan_session && pointer.altKey)) {
+      if (
+        event.type === 'keydown' ||
+        (passage.editing && annotationSelection()?.isCollapsed) ||
+        (passage.file?.plan_session && pointer.altKey)
+      ) {
         event.preventDefault()
         event.stopPropagation()
         open(anchor)
@@ -135,6 +141,7 @@ export function AnnotationOffer({
           type="button"
           aria-label="Remove annotation"
           onClick={() => {
+            if (editor.passage.editing) remove?.(editor.passage)
             setEditor(null)
             focus()
           }}
