@@ -9234,20 +9234,23 @@ impl Waku {
             .iter()
             .find(|project| project.id == session.project_id)
             .cloned();
-        let project_name = project
-            .as_ref()
-            .map(|project| self.composer_project_label(project))
-            .unwrap_or_else(|| tr!("project.choose_project"));
+        let (project_label, project_icon) = if self.boss_ui.request_sessions.contains(&session_id) {
+            (tr!("project.chat"), "icons/chat.svg")
+        } else {
+            let label = project
+                .as_ref()
+                .map(|project| self.composer_project_label(project))
+                .unwrap_or_else(|| tr!("project.choose_project"));
+            let icon = if self.is_remote_project(session.project_id) {
+                "icons/server.svg"
+            } else {
+                "icons/folder.svg"
+            };
+            (label, icon)
+        };
         let project_chip = MenuChip::new(format!("side-chat-{session_id}-workspace-project"))
-            .icon(
-                if self.is_remote_project(session.project_id) {
-                    "icons/server.svg"
-                } else {
-                    "icons/folder.svg"
-                },
-                theme.text_tertiary,
-            )
-            .label(project_name)
+            .icon(project_icon, theme.text_tertiary)
+            .label(project_label)
             .caret(false)
             .disabled(true)
             .max_w(px(190.0));
