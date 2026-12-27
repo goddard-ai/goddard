@@ -14,6 +14,7 @@ import (
 )
 
 type Store struct {
+	probes           map[string]probe
 	Dir, DefaultName string
 	Publish          func(json.RawMessage)
 	mu               sync.Mutex
@@ -178,9 +179,21 @@ func (s *Store) update(change func(*document) error) (json.RawMessage, error) {
 			return nil, err
 		}
 	}
-	raw, err := json.Marshal(d.snapshot(s.code, p))
+	raw, err := json.Marshal(d.snapshot(s.code, p, s.probes))
 	if err == nil && change != nil && s.Publish != nil {
 		s.Publish(raw)
 	}
 	return raw, err
+}
+
+func (s *Store) Remove(peer string) error {
+	_, err := s.update(func(d *document) error {
+		if _, ok := d.Friends[peer]; !ok {
+			return errors.New("no friend with that code")
+		}
+		delete(d.Friends, peer)
+		delete(s.probes, peer)
+		return nil
+	})
+	return err
 }

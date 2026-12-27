@@ -12,6 +12,7 @@ import (
 
 type FriendsBackend struct {
 	Store    *friends.Store
+	Network  *friends.Network
 	Fallback transport.RequestBackend
 }
 
@@ -26,10 +27,10 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 	}
 	var key string
 	switch kind {
-	case "getFriends", "setFriendSyncConfig", "getFriendSyncBranches":
+	case "sendFriendRequest", "respondFriendRequest", "probeFriend", "getFriends", "setFriendSyncConfig", "getFriendSyncBranches":
 	case "setFriendDisplayName":
 		key = "name"
-	case "withdrawFriendRequest":
+	case "withdrawFriendRequest", "removeFriend":
 		key = "nodeId"
 	default:
 		return b.Fallback.Handle(ctx, request, agent)
@@ -37,13 +38,25 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 	if agent != "" {
 		return nil, errors.New("friends requires a desktop client")
 	}
-	if kind == "getFriends" {
+	switch kind {
+	case "sendFriendRequest", "respondFriendRequest", "probeFriend":
+		if b.Network == nil {
+			return nil, errors.New("friend transport unavailable")
+		}
+		if err := b.peer(ctx, request.Command, kind); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+	case "getFriends":
 		if _, err := exactObject(request.Command, "type"); err != nil {
 			return nil, err
 		}
 		state, err := b.Store.State()
 		if err != nil {
 			return nil, err
+		}
+		if b.Network != nil {
+			go b.Network.Start()
 		}
 		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "friends", "state": state}})
 	}
@@ -58,9 +71,12 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 	if json.Unmarshal(fields[key], &value) != nil || value == nil {
 		return nil, errors.New("invalid friend field")
 	}
-	if kind == "setFriendDisplayName" {
+	switch kind {
+	case "removeFriend":
+		err = b.Store.Remove(*value)
+	case "setFriendDisplayName":
 		err = b.Store.SetDisplayName(*value)
-	} else {
+	case "withdrawFriendRequest":
 		err = b.Store.Withdraw(*value)
 	}
 	if err != nil {
@@ -146,4 +162,37 @@ func friendDefaultBranch(ctx context.Context, repo string) (*string, error) {
 		}
 	}
 	return nil, nil
+}
+
+func (b *FriendsBackend) peer(ctx context.Context, cmd json.RawMessage, kind string) error {
+	keys := []string{"type", "nodeId"}
+	switch kind {
+	case "sendFriendRequest":
+		keys = []string{"type", "code", "name"}
+	case "respondFriendRequest":
+		keys = append(keys, "accept")
+	}
+	fields, err := exactObject(cmd, keys...)
+	if err != nil {
+		return err
+	}
+	if kind == "sendFriendRequest" {
+		var code, name *string
+		if json.Unmarshal(fields["code"], &code) != nil || code == nil || json.Unmarshal(fields["name"], &name) != nil || name == nil {
+			return errors.New("invalid friend request")
+		}
+		return b.Network.Request(ctx, *code, *name)
+	}
+	var node *string
+	if json.Unmarshal(fields["nodeId"], &node) != nil || node == nil {
+		return errors.New("invalid friend id")
+	}
+	if kind == "probeFriend" {
+		return b.Network.Probe(ctx, *node)
+	}
+	var accept *bool
+	if json.Unmarshal(fields["accept"], &accept) != nil || accept == nil {
+		return errors.New("invalid friend decision")
+	}
+	return b.Network.Respond(*node, *accept)
 }

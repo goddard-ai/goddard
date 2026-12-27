@@ -83,6 +83,9 @@ if [ "${GODDARD_SKIP_CARGO_BUILD:-0}" != "1" ]; then
   fi
   if [ "$go_daemon_candidate" = "1" ]; then
     "$cargo_runner" build --profile "$profile" --package waku --bin goddard --bin goddard_js_repl --package waku-agent --bin goddard-agent
+    if [ -z "${GODDARD_IROH_BIN:-}" ]; then
+      "$cargo_runner" build --profile "$profile" --package waku-share --bin goddard-iroh
+    fi
     if [ -z "${WAKU_RUNTIME_HOST_BIN:-}" ]; then
       "$cargo_runner" build --profile "$profile" --package waku-runtime-host --bin waku-runtime-host
     fi
@@ -110,6 +113,7 @@ agent_executable="$contents/Resources/goddard-agent"
 daemon_name="goddard-daemon"
 if [ "$profile" = "debug" ]; then daemon_name="goddard-debug-daemon"; fi
 daemon_executable="$contents/MacOS/$daemon_name"
+iroh_executable="$contents/MacOS/goddard-iroh"
 runtime_host_executable="$contents/MacOS/waku-runtime-host"
 shuru_executable="$contents/Resources/shuru"
 swift_module_cache="$cargo_target_dir/$profile/swift-module-cache"
@@ -263,6 +267,7 @@ if [ "$go_daemon_candidate" = "1" ]; then
     CGO_ENABLED=1 GOOS=darwin GOARCH="$(go env GOHOSTARCH)" \
       ./scripts/go-with-whistle.sh build -trimpath -ldflags="-X github.com/goddard-ai/goddard/daemon-go/internal/whistle.releaseBuild=1" -o "$bundle_daemon_directory/$daemon_name" ./cmd/goddard-daemon
   )
+  install -m 0755 "${GODDARD_IROH_BIN:-$cargo_target_dir/$profile/goddard-iroh}" "$iroh_executable"
   install -m 0755 "${WAKU_RUNTIME_HOST_BIN:-$cargo_target_dir/$profile/waku-runtime-host}" "$runtime_host_executable"
 else
   cp "$cargo_target_dir/$profile/$daemon_name" "$daemon_executable"
@@ -289,6 +294,7 @@ if [ "$codesign_identity" = "-" ]; then
   codesign --force --identifier "$bundle_identifier.agent" --sign - "$agent_executable"
   codesign --force --identifier "$bundle_identifier.daemon" --sign - "$daemon_executable"
   if [ "$go_daemon_candidate" = "1" ]; then
+    codesign --force --identifier "$bundle_identifier.iroh" --sign - "$iroh_executable"
     codesign --force --identifier "$bundle_identifier.runtime-host" --sign - "$runtime_host_executable"
   fi
   if [ "$profile" = "debug" ]; then
@@ -308,6 +314,7 @@ elif [ "$profile" != "debug" ]; then
   codesign --force --options runtime --timestamp --identifier "$bundle_identifier.js-repl" --sign "$codesign_identity" "$repl_executable"
   codesign --force --options runtime --timestamp --identifier "$bundle_identifier.daemon" --sign "$codesign_identity" "$daemon_executable"
   if [ "$go_daemon_candidate" = "1" ]; then
+    codesign --force --options runtime --timestamp --identifier "$bundle_identifier.iroh" --sign "$codesign_identity" "$iroh_executable"
     codesign --force --options runtime --timestamp --identifier "$bundle_identifier.runtime-host" --sign "$codesign_identity" "$runtime_host_executable"
   fi
   codesign --force --options runtime --timestamp --identifier "$bundle_identifier.agent" --sign "$codesign_identity" "$agent_executable"
@@ -328,6 +335,7 @@ if [ "$profile" != "debug" ]; then
   codesign --verify --strict --verbose=2 "$repl_executable"
   codesign --verify --strict --verbose=2 "$daemon_executable"
   if [ "$go_daemon_candidate" = "1" ]; then
+    codesign --verify --strict --verbose=2 "$iroh_executable"
     codesign --verify --strict --verbose=2 "$runtime_host_executable"
   fi
   codesign --verify --strict --verbose=2 "$agent_executable"

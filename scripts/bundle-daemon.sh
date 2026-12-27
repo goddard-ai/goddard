@@ -35,6 +35,11 @@ case "${1:-}" in
       cargo build --locked --release --package waku-runtime-host --bin waku-runtime-host
       host_binary="$target_dir/release/waku-runtime-host"
     fi
+    iroh_binary="${GODDARD_IROH_BIN:-}"
+    if [[ -z "$iroh_binary" ]]; then
+      cargo build --locked --release --package waku-share --bin goddard-iroh
+      iroh_binary="$target_dir/release/goddard-iroh"
+    fi
     agent_binary="${GODDARD_AGENT_BIN:-}"
     if [[ -z "$agent_binary" ]]; then
       cargo build --locked --release --package waku-agent --bin goddard-agent
@@ -46,6 +51,7 @@ case "${1:-}" in
       CGO_ENABLED=1 GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" \
         ./scripts/go-with-whistle.sh build -trimpath -ldflags="-X github.com/goddard-ai/goddard/daemon-go/internal/whistle.releaseBuild=1" -o "$staging/bin/goddard-daemon" ./cmd/goddard-daemon
     )
+    install -m 0755 "$iroh_binary" "$staging/bin/goddard-iroh"
     install -m 0755 "$host_binary" "$staging/bin/waku-runtime-host"
     install -m 0755 "$agent_binary" "$staging/bin/goddard-agent"
     ;;

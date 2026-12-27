@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 )
 
 type projects struct {
@@ -73,11 +74,12 @@ func branches(items []string) []string {
 
 type row = map[string]any
 
-func (d document) snapshot(code string, p projects) row {
+func (d document) snapshot(code string, p projects, probes map[string]probe) row {
 	friends, incoming, outgoing := []row{}, []row{}, []row{}
 	for _, key := range slices.Sorted(maps.Keys(d.Friends)) {
 		f := d.Friends[key]
-		info := row{"nodeId": f.Node, "name": f.Name, "online": false}
+		last := probes[f.Node]
+		info := row{"nodeId": f.Node, "name": f.Name, "online": last.ok && time.Since(last.at) < 30*time.Second}
 		if f.Nickname != nil {
 			info["nickname"] = *f.Nickname
 		}

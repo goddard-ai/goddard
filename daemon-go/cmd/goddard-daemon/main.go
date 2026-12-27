@@ -211,7 +211,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if daemonName == "" {
 		daemonName = "Goddard"
 	}
-	contacts := &backend.FriendsBackend{Store: &friends.Store{Dir: filepath.Join(root, "share"), DefaultName: daemonName, Publish: hub.BroadcastFriendsChanged}, Fallback: automations}
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	friendStore := &friends.Store{Dir: filepath.Join(root, "share"), DefaultName: daemonName, Publish: hub.BroadcastFriendsChanged}
+	peers := friends.NewNetwork(ctx, friendStore, filepath.Join(filepath.Dir(executable), "goddard-iroh"))
+	defer peers.Close()
+	contacts := &backend.FriendsBackend{Store: friendStore, Network: peers, Fallback: automations}
 	pairing, err := backend.OpenPairing(filepath.Join(root, "paired-clients.json"), daemonName, hub, contacts)
 	if err != nil {
 		return fmt.Errorf("load paired clients: %w", err)
@@ -247,10 +254,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	metadata.SwitchGate = runtime.WithProviderSwitch
 	runtimeRoot, binary := os.Getenv("WAKU_STABLE_RUNTIME_ROOT"), os.Getenv("WAKU_RUNTIME_HOST_BIN")
 	if binary == "" {
-		executable, err := os.Executable()
-		if err != nil {
-			return err
-		}
 		sibling := filepath.Join(filepath.Dir(executable), "waku-runtime-host")
 		if _, err := os.Stat(sibling); runtimeRoot != "" || err == nil {
 			binary = sibling
@@ -445,6 +448,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return automations.WithWebhookRoute(&copy)
 	}
 	exposure.advert = func(addr *net.TCPAddr) func() {
+		if !addr.IP.IsLoopback() {
+			go peers.Start()
+		}
 		stop, err := startup.StartLANAdvert(ctx, root, daemonName, addr, transport.CurrentProtocolVersion, stderr)
 		if err != nil {
 			fmt.Fprintf(stderr, "could not advertise the daemon on the LAN: %v\n", err)
@@ -452,10 +458,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return stop
 	}
 	server := &http.Server{Handler: automations.WithWebhookRoute(handler), BaseContext: func(net.Listener) context.Context { return ctx }}
-	stopAdvert, advertErr := startup.StartLANAdvert(ctx, root, daemonName, listener.Addr().(*net.TCPAddr), transport.CurrentProtocolVersion, stderr)
-	if advertErr != nil {
-		fmt.Fprintf(stderr, "could not advertise the daemon on the LAN: %v\n", advertErr)
-	} else {
+	if stopAdvert := exposure.advert(listener.Addr().(*net.TCPAddr)); stopAdvert != nil {
 		defer stopAdvert()
 	}
 	ready := transport.DaemonReady{
