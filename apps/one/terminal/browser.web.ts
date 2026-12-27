@@ -252,8 +252,17 @@ void (async () => {
       scrollbackLimit: historyBytes,
     })
     let rebuilding = false
+    // The pinned DOM input bridge understands drag tracking, but has no
+    // all-motion mode. Keep drag reporting enabled when a TUI requests 1003.
+    const tracking = core.mouseTracking.bind(core)
     const terminal = new WTerm(container, {
-      core: Object.assign(core, { scrollbackWindow }),
+      core: Object.assign(core, {
+        scrollbackWindow,
+        mouseTracking() {
+          const mode = tracking()
+          return mode === 1003 ? 1002 : mode
+        },
+      }),
       autoResize: true,
       cursorBlink: true,
       onData: (data) => send({ type: 'input', data }),

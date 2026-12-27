@@ -1,0 +1,1 @@
+- One terminals now open labeled OSC 8 hyperlinks with the configured click modifier. Local file links stay disabled in remote sessions.

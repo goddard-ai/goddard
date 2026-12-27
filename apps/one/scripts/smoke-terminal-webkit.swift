@@ -50,7 +50,8 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                         window.terminalWrite(btoa('expired-row' + '\\r\\nolder'.repeat(200)));
                         window.writeHistory(2000);
                         for (let i = 0; i < 79; i++) window.terminalWrite(btoa('\\r\\nmore'.repeat(100)));
-                        window.terminalWrite(btoa(' https://example.test/doc final-marker'));
+                        window.terminalWrite(btoa(' https://example.test/doc \\x1b]8;;https://example.test/secret\\x07lab\\x1b[31mel\\x1b[0m\\x1b]8;;\\x07 final-marker'));
+                        window.terminalWrite(btoa('\\r\\n\\x1b]8;;file:///tmp/local\\x07local\\x1b]8;;\\x07 \\x1b]8;;invalid:target\\x07https://example.test/fake\\x1b]8;;\\x07'));
                         function checkSelection() {
                             const grid = document.querySelector('.term-grid');
                             if (!grid?.textContent.includes('final-marker')) {
@@ -63,10 +64,11 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                             row.scrollIntoView({block:'end'});
                             const range = document.createRange();
                             range.selectNodeContents(row);
-                            const rect = range.getBoundingClientRect();
-                            const hover = (metaKey, altKey) => {
+                            const hover = (metaKey, altKey, word = 'example', targetRow = row) => {
+                                range.selectNodeContents(targetRow);
+                                const rect = range.getBoundingClientRect();
                                 window.dispatchEvent(new MouseEvent('mousemove', {
-                                    clientX:rect.left + (row.textContent.indexOf('example') + 1) * rect.width / row.textContent.length,
+                                    clientX:rect.left + (targetRow.textContent.indexOf(word) + 1) * rect.width / targetRow.textContent.length,
                                     clientY:rect.top + rect.height / 2, metaKey, altKey
                                 }));
                                 return document.querySelector('#terminal').hasAttribute('data-link');
@@ -74,7 +76,13 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                             window.terminalConfigureLinks({modifier:'cmd_or_ctrl', openInMouseMode:true}, false);
                             const command = hover(true,false) && !hover(false,true);
                             window.terminalConfigureLinks({modifier:'alt', openInMouseMode:true}, false);
-                            if (!command || !hover(false,true) || hover(true,false)) {
+                            const files = row.nextElementSibling;
+                            files.scrollIntoView({block:'end'});
+                            const remote = hover(false,true,'local',files) || hover(false,true,'https',files);
+                            window.terminalConfigureLinks({modifier:'alt', openInMouseMode:true}, true);
+                            if (remote || !hover(false,true,'local',files) || !command || !hover(false,true) || hover(true,false) ||
+                                !hover(false,true,'label') || CSS.highlights.get('terminal-link').values().next().value.toString() !== 'label' ||
+                                grid.textContent.includes('/secret')) {
                                 window.webkit.messageHandlers.terminal.postMessage({type:'error',message:'Terminal link modifier did not update.'});
                                 return;
                             }

@@ -60,3 +60,27 @@ test('live history keeps the last 10,000 rows in addition to the viewport', asyn
   expect(lines.at(-1)).toBe('row10099')
   expect(terminalScrollback(core, 2)).toBe('row10098\nrow10099')
 })
+
+test('OSC 8 destinations follow cells through history, overwrites and alternate screens', async () => {
+  const wasm = readFileSync(fileURLToPath(import.meta.resolve('@wterm/ghostty/ghostty-vt.wasm')))
+  const core = await GhosttyCore.load({
+    wasmPath: 'data:application/wasm;base64,' + wasm.toString('base64'),
+  })
+  core.init(12, 3)
+  const label = (id: string) => '\x1b]8;;https://example.test/' + id + '\x07open\x1b]8;;\x07'
+  core.writeString(label('a') + ' ' + label('b'))
+  expect(core.getCell(0, 0).linkUri).toBe('https://example.test/a')
+  expect(core.getCell(0, 4).linkUri).toBeUndefined()
+  expect(core.getCell(0, 5).linkUri).toBe('https://example.test/b')
+  core.writeString('\r\n\r\n\r\n' + label('c'))
+  expect(core.getScrollbackCell(0, 5).linkUri).toBe('https://example.test/b')
+  expect(terminalScrollback(core)).toBe('open open\n\n\nopen')
+  core.writeString('\x1b[?1049h\x1b[H' + label('alt'))
+  expect(core.getCell(0, 0).linkUri).toBe('https://example.test/alt')
+  core.writeString('\x1b[?1049l')
+  expect(core.getCell(2, 0).linkUri).toBe('https://example.test/c')
+  core.writeString('\ropen')
+  expect(core.getCell(2, 0).linkUri).toBeUndefined()
+  core.writeString('\x1bc')
+  expect(core.getScrollbackCount()).toBe(0)
+})

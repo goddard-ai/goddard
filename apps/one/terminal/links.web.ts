@@ -1,5 +1,5 @@
 import { rangeFor } from './find.web'
-import { ownsTerminalClick, rowLinks, type LinkPreferences } from './links'
+import { ownsTerminalClick, rowLinks, terminalUri, type LinkPreferences } from './links'
 
 declare global {
   interface Window {
@@ -7,11 +7,49 @@ declare global {
   }
 }
 
+// Ghostty gives each OSC 8 run a key. Styling, wide cells and the cursor
+// can split a single label into multiple spans, even across a soft wrap.
+function explicitLink(span: Element, encoded: string, local: boolean) {
+  const [key, value] = JSON.parse(decodeURIComponent(encoded)) as [string, string]
+  const target = terminalUri(value)
+  if (!target || (!local && target.kind === 'file')) return
+  function boundary(back: boolean) {
+    let current = span
+    for (let lines = 0; lines <= 100;) {
+      let next = back ? current.previousElementSibling : current.nextElementSibling
+      if (!next) {
+        const row = current.parentElement!
+        const adjacent = back ? row.previousElementSibling : row.nextElementSibling
+        if (!adjacent?.matches('.term-row')) break
+        next = back ? adjacent.lastElementChild : adjacent.firstElementChild
+        lines++
+      }
+      if (next?.getAttribute('data-osc8') !== encoded) break
+      current = next
+    }
+    return current
+  }
+  const first = boundary(true)
+  const range = document.createRange()
+  range.setStartBefore(first)
+  range.setEndAfter(boundary(false))
+  return {
+    range,
+    value,
+    key,
+    row: first.parentElement,
+    offset: range.startOffset,
+  }
+}
+
 // WTerm renders padded rows. Follow occupied final cells across soft wraps
 // using the same convention as terminal search, bounded like the desktop.
 function hit(container: HTMLElement, x: number, y: number, local: boolean) {
-  const row = document.elementFromPoint(x, y)?.closest('.term-row')
+  const element = document.elementFromPoint(x, y)
+  const row = element?.closest('.term-row')
   if (!row || !container.contains(row)) return
+  const encoded = element?.getAttribute('data-osc8')
+  if (encoded) return explicitLink(element!, encoded, local)
   const rows = [row]
   for (let i = 0; i < 100; i++) {
     const previous = rows[0]!.previousElementSibling
@@ -39,7 +77,13 @@ function hit(container: HTMLElement, x: number, y: number, local: boolean) {
         (rect) => x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom,
       )
     )
-      return { range, value: link.value, row: rows[start.row], offset: start.offset }
+      return {
+        range,
+        key: undefined,
+        value: link.value,
+        row: rows[start.row],
+        offset: start.offset,
+      }
   }
 }
 
@@ -129,7 +173,13 @@ export function installTerminalLinks(
       pressed = undefined
       clear()
       const end = hit(container, event.clientX, event.clientY, local)
-      if (end && start.row === end.row && start.offset === end.offset && start.value === end.value)
+      if (
+        end &&
+        start.key === end.key &&
+        start.row === end.row &&
+        start.offset === end.offset &&
+        start.value === end.value
+      )
         send({ type: 'openTerminalLink', value: start.value })
     },
     true,

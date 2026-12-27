@@ -1,7 +1,76 @@
 diff --git a/dist/renderer.js b/dist/renderer.js
 --- a/dist/renderer.js
 +++ b/dist/renderer.js
-@@ -373,6 +373,30 @@
+@@ -230,6 +230,8 @@
+         let runStyle = "";
+         let runText = "";
+         let runStart = 0;
++        let linkKey;
++        let linkAttr = "";
+         const flushRun = (endCol) => {
+             if (!runText)
+                 return;
+@@ -242,32 +244,41 @@
+                 const after = chars.slice(offset + 1).join("");
+                 if (before) {
+                     html += runStyle
+-                        ? `<span style="${runStyle}">${escapeHTML(before)}</span>`
+-                        : `<span>${escapeHTML(before)}</span>`;
++                        ? `<span${linkAttr} style="${runStyle}">${escapeHTML(before)}</span>`
++                        : `<span${linkAttr}>${escapeHTML(before)}</span>`;
+                 }
+                 html += runStyle
+-                    ? `<span class="term-cursor" style="${runStyle}">${escapeHTML(cursorChar)}</span>`
+-                    : `<span class="term-cursor">${escapeHTML(cursorChar)}</span>`;
++                    ? `<span${linkAttr} class="term-cursor" style="${runStyle}">${escapeHTML(cursorChar)}</span>`
++                    : `<span${linkAttr} class="term-cursor">${escapeHTML(cursorChar)}</span>`;
+                 if (after) {
+                     html += runStyle
+-                        ? `<span style="${runStyle}">${escapeHTML(after)}</span>`
+-                        : `<span>${escapeHTML(after)}</span>`;
++                        ? `<span${linkAttr} style="${runStyle}">${escapeHTML(after)}</span>`
++                        : `<span${linkAttr}>${escapeHTML(after)}</span>`;
+                 }
+             }
+             else {
+                 html += runStyle
+-                    ? `<span style="${runStyle}">${escaped}</span>`
+-                    : `<span>${escaped}</span>`;
++                    ? `<span${linkAttr} style="${runStyle}">${escaped}</span>`
++                    : `<span${linkAttr}>${escaped}</span>`;
+             }
+         };
+         const appendStyledSpan = (className, style, text) => {
+             const classAttr = className ? ` class="${className}"` : "";
+             const styleAttr = style ? ` style="${style}"` : "";
+-            html += `<span${classAttr}${styleAttr}>${escapeHTML(text)}</span>`;
++            html += `<span${linkAttr}${classAttr}${styleAttr}>${escapeHTML(text)}</span>`;
+         };
+         for (let col = 0; col < this.cols; col++) {
+             const cell = getCell(col);
+             const inBounds = col < lineLen;
++            const nextKey = inBounds ? cell.linkKey : undefined;
++            if (nextKey !== linkKey) {
++                flushRun(col);
++                runStart = col;
++                runText = "";
++                linkKey = nextKey;
++                // Keep OSC 8 metadata out of textContent and never interpolate raw terminal data.
++                linkAttr = linkKey ? ` data-osc8="${encodeURIComponent(JSON.stringify([linkKey, cell.linkUri]))}"` : "";
++            }
+             const cp = inBounds ? cell.char : 0;
+             const width = inBounds ? (cell.width ?? 1) : 1;
+             if (inBounds && width === 0) {
+@@ -315,7 +326,7 @@
+                 const cls = col === cursorCol ? "term-block term-cursor" : "term-block";
+                 const bg = getBlockBackground(cp, colors.fg, colors.bg);
+                 const dim = cell.flags & FLAG_DIM ? "opacity:0.5;" : "";
+-                html += `<span class="${cls}" style="background:${bg};${dim}"></span>`;
++                html += `<span${linkAttr} class="${cls}" style="background:${bg};${dim}"></span>`;
+                 runStyle = "";
+                 runText = "";
+                 runStart = col + 1;
+@@ -373,6 +384,30 @@
      }
      syncScrollback(core) {
          const scrollbackCount = core.getScrollbackCount();

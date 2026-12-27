@@ -76,6 +76,26 @@ export function rowLinks(lines: readonly string[], index: number, local: boolean
   })
 }
 
+export function terminalUri(value: string) {
+  if (!value || value.length > 32768 || /[\x00-\x1f\x7f-\x9f]/.test(value)) return
+  try {
+    const url = new URL(value)
+    if (url.protocol !== 'file:') {
+      if (
+        !/^(?:ipfs|ipns|magnet|mailto|gemini|gopher|https?|news|git|ssh|ftp):$/.test(url.protocol)
+      )
+        return
+      return { kind: 'url' as const, url: url.href }
+    }
+    if (url.hostname && url.hostname !== 'localhost') return
+    const path = decodeURIComponent(url.pathname)
+    if (path.startsWith('/') && !/[\x00-\x1f\x7f-\x9f]/.test(path))
+      return { kind: 'file' as const, path }
+  } catch {
+    return
+  }
+}
+
 export function terminalLinkTarget(
   value: string,
   local?: { cwd: string; home: string; exists(path: string): boolean },
@@ -83,20 +103,9 @@ export function terminalLinkTarget(
   if (!value || value.length > 32768 || /[\x00-\x1f\x7f-\x9f]/.test(value)) return
   let path: string
   if (/^[A-Za-z][\w+.-]*:/.test(value)) {
-    try {
-      const url = new URL(value)
-      if (url.protocol !== 'file:') {
-        if (
-          !/^(?:ipfs|ipns|magnet|mailto|gemini|gopher|https?|news|git|ssh|ftp):$/.test(url.protocol)
-        )
-          return
-        return { kind: 'url' as const, url: url.href }
-      }
-      if (url.hostname && url.hostname !== 'localhost') return
-      path = decodeURIComponent(url.pathname)
-    } catch {
-      return
-    }
+    const target = terminalUri(value)
+    if (target?.kind !== 'file') return target
+    path = target.path
   } else {
     if (!local || !value.includes('/')) return
     if (value.startsWith('~/') && !local.home) return
