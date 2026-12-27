@@ -112,6 +112,7 @@ export async function runGitSync(
   storage: Storage,
   key: string,
   current: () => boolean,
+  canInspectConflict: () => boolean = current,
 ) {
   let raw = 'record' in action ? action.record : null
   function requireCurrent() {
@@ -263,9 +264,12 @@ export async function runGitSync(
   if (typeof outcome === 'object' && 'conflict' in outcome) {
     const record = { attempt, target, conflict: outcome.conflict }
     update(JSON.stringify(record))
-    if (outcome.conflict.in_progress === 'rebase' && current()) {
+    // The initiating panel can close while Git is running. Only the final
+    // identity read may outlive it, never an abort, retry or metadata write.
+    const sameAttempt = () => client.connected && canInspectConflict() && storage.getItem(key) === raw
+    if (outcome.conflict.in_progress === 'rebase' && sameAttempt()) {
       const branch = await branchIdentity().catch(() => null)
-      if (branch?.detached_head && current())
+      if (branch?.current === null && branch.detached_head && sameAttempt())
         update(JSON.stringify({ ...record, stoppedHead: branch.detached_head }))
     }
     return null

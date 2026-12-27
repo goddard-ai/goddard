@@ -181,13 +181,13 @@ function ReadyGitPanel({
   const busy = useRef(false)
   const historySearch = useRef<HTMLInputElement>(null)
   const mounted = useRef(true)
-  const activeCheckout = () =>
-    mounted.current &&
+  const ownsCheckout = () =>
     client.connected &&
     panelScope.current.client === client &&
     panelScope.current.cwd === cwd &&
     panelScope.current.daemon === daemon &&
     (checkoutCurrent?.() ?? true)
+  const activeCheckout = () => mounted.current && ownsCheckout()
   const incognito = useRef(Boolean(task.incognito))
   incognito.current = Boolean(task.incognito)
   useLayoutEffect(() => {
@@ -336,6 +336,7 @@ function ReadyGitPanel({
         localStorage,
         syncKey,
         visit.current,
+        () => !visit.interrupted() && ownsCheckout(),
       )
       setNotice(result)
       if (result === null) reportGitIssue('conflict')

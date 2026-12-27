@@ -355,8 +355,22 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   const beforeConflict = await loadCommitReview(context)
   if (gitPanelPrimary(beforeConflict.reviewed) !== 'sync')
     throw new Error('Fetching after push rejection should switch the panel to Sync changes.')
-  async function stopRebase() {
-    const result = await sync({ kind: 'sync', reviewed: beforeConflict.reviewed })
+  async function stopRebase(closePanel = false) {
+    let visible = true
+    const panelClient = {
+      get connected() { return client.connected },
+      request(...args: Parameters<WakuClient['request']>) {
+        const pending = client.request(...args)
+        if (closePanel && args[0].type === 'workspace' && args[0].operation.type === 'pullUpstream')
+          visible = false
+        return pending
+      },
+    } as WakuClient
+    const result = await runGitSync(
+      panelClient, worktree, 'main', { kind: 'sync', reviewed: beforeConflict.reviewed },
+      storage, syncKey, () => visible && context.current(), context.current,
+    )
+    if (closePanel && visible) throw new Error('The fixture did not close during the pull.')
     const record = storage.getItem(syncKey)
     const details = syncDetails(record)
     if (
@@ -375,7 +389,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     ) throw new Error('Aborting the sync did not restore the original branch and file.')
   }
   await abortConflict(await stopRebase())
-  const stopped = await stopRebase()
+  const stopped = await stopRebase(true)
   const merge = await sync({ kind: 'merge', record: stopped })
   const mergeRecord = storage.getItem(syncKey)
   const mergeDetails = syncDetails(mergeRecord)

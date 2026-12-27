@@ -16,6 +16,8 @@ function fixture() {
     head: 'abc',
     abortAck: true,
     afterAbort: () => {},
+    afterPull: () => {},
+    afterInspect: () => {},
     conflict: 'rebase' as string | null,
   }
   const calls: string[] = []
@@ -38,6 +40,7 @@ function fixture() {
         case 'inspectGitPanel':
           return reply({ type: 'gitPanel', snapshot: state.snapshot })
         case 'inspectBranchMetadata':
+          state.afterInspect()
           return reply({
             type: 'branchMetadata',
             snapshot: state.detached
@@ -48,6 +51,7 @@ function fixture() {
           state.afterAbort()
           return reply({ type: state.abortAck ? 'ack' : 'unknown' })
         case 'pullUpstream':
+          state.afterPull()
           return reply({
             type: 'pull',
             outcome: state.conflict
@@ -57,7 +61,7 @@ function fixture() {
       }
     },
   } as unknown as WakuClient
-  const run = (kind: 'sync' | 'abort' | 'merge') =>
+  const run = (kind: 'sync' | 'abort' | 'merge', canInspectConflict?: () => boolean) =>
     runGitSync(
       client,
       '/linked',
@@ -66,6 +70,7 @@ function fixture() {
       storage,
       'key',
       () => state.active,
+      canInspectConflict,
     )
   return { state, calls, run, storage }
 }
@@ -165,4 +170,33 @@ test('resolution prompts distinguish the recorded merge or rebase and its target
   }))).toContain('merge of `release`')
   expect(syncResolutionPrompt(JSON.stringify(change))).toBeNull()
   expect(syncResolutionPrompt('Conflict during merge: legacy.ts')).toContain('`git pull` merge')
+})
+
+test('closing the panel still records the stopped rebase but cannot authorize another mutation', async () => {
+  const { run, calls, state } = fixture()
+  state.afterPull = () => { state.active = false }
+  await run('sync', () => true)
+  expect(syncDetails(state.raw)?.canMerge).toBe(true)
+  await expect(run('merge', () => true)).rejects.toThrow('selected checkout')
+  expect(calls).toEqual(['inspectGitPanel', 'rebase', 'inspectBranchMetadata'])
+  state.active = true
+  state.conflict = null
+  expect(await run('merge')).toBe('Sync completed.')
+})
+
+test('late conflict inspection cannot attach a stopped HEAD after reconnect or journal replacement', async () => {
+  for (const mode of ['before', 'during', 'replacement']) {
+    const { run, calls, state } = fixture()
+    let connected = mode !== 'before'
+    state.afterPull = () => { state.active = false }
+    state.afterInspect = () => {
+      if (mode === 'replacement') state.raw = 'newer'
+      else connected = false
+    }
+    await run('sync', () => connected)
+    if (mode === 'before') expect(calls).not.toContain('inspectBranchMetadata')
+    if (mode === 'replacement') expect(state.raw).toBe('newer')
+    expect(syncDetails(state.raw)?.canMerge).toBe(false)
+    expect(calls).not.toContain('abortSync')
+  }
 })
