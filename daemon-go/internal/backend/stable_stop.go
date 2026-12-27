@@ -36,6 +36,8 @@ type stableStopRoute struct {
 // stable runtimes. It is experimental: the owning daemon must bind and retire routes,
 // provide localized labels, and integrate the other runtime commands.
 type StableRuntimeBackend struct {
+	// One winner per session, goal and turn for the lifetime of this daemon.
+	goalClaims  sync.Map
 	Hub         *transport.Hub
 	Sessions    *storage.LiveSessions
 	Scratch     *storage.ScratchStore
@@ -163,6 +165,32 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 	var kind string
 	if json.Unmarshal(fields["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
+	}
+	if kind == "claimManagedGoalTurn" {
+		if agent != "" {
+			return nil, errors.New("managed goal claims require user authority")
+		}
+		fields, err := exactObject(request.Command, "type", "goalId", "turnId")
+		if err != nil {
+			return nil, err
+		}
+		var key [3]string
+		key[0], err = wireuuid.Normalize(request.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		for i, field := range []string{"goalId", "turnId"} {
+			var id string
+			if json.Unmarshal(fields[field], &id) != nil {
+				return nil, errors.New("invalid managed goal claim")
+			}
+			key[i+1], err = wireuuid.Normalize(id)
+			if err != nil {
+				return nil, err
+			}
+		}
+		_, claimed := b.goalClaims.LoadOrStore(key, struct{}{})
+		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "managedGoalTurnClaimed", "claimed": !claimed}})
 	}
 	if kind == "saveLandingReceipt" {
 		if agent != "" {
