@@ -77,6 +77,7 @@ export default {
     background: 'var(--raised)', borderRadius: '16px', padding: '14px 20px',
     color: 'var(--text-secondary)', fontSize: '12.5px', lineHeight: '18px',
   }),
+  cards: css({ display: 'flex', flexDirection: 'column', gap: '10px' }),
   group: css({ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '3px' }),
   groupTitle: css({ paddingInline: '4px', fontSize: '11.5px', color: 'var(--text-tertiary)' }),
   warning: css({

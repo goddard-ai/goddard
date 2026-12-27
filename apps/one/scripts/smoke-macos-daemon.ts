@@ -33,6 +33,7 @@ import { remoteCheckoutCurrent, remoteGitTarget } from '../src/remote-git'
 import { inspectMessageRewind } from '../src/rewind-preflight'
 import { sendPrompt } from '../src/send-prompt'
 import { checkReclaimSpace } from './smoke-reclaim-space'
+import { daemonSwitch } from '../src/daemon-settings'
 import { checkDisabledDraft, setFixtureDrafts } from './smoke-drafts'
 import { checkSshRemote } from './smoke-macos-ssh'
 import { TerminalSession } from '../src/terminal-session'
@@ -1291,7 +1292,14 @@ try {
   await saveTaskDraft(first, task, { text: 'Smoke test draft', attachments: [attachment] })
   const settingsClient = await connect(daemon)
   try {
+    const original = await daemonSwitch('subagents_enabled', first)
+    await daemonSwitch('subagents_enabled', settingsClient, !original)
+    if (await daemonSwitch('subagents_enabled', first) !== !original)
+      throw new Error('The subagents setting did not reach the other client.')
     await checkDisabledDraft(first, settingsClient, task)
+    if (await daemonSwitch('subagents_enabled', first) !== !original)
+      throw new Error('Changing draft persistence overwrote the subagents setting.')
+    await daemonSwitch('subagents_enabled', settingsClient, original)
   } finally {
     settingsClient.disconnect()
   }

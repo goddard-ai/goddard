@@ -1,6 +1,36 @@
 import type { WakuClient } from '@waku/client'
 
-export type DaemonSwitch = 'keep_awake' | 'composer_drafts_experiment_enabled'
+export const switchCards = {
+  keep_awake: {
+    label: 'Keep awake',
+    description: 'Stop this machine from sleeping so the mobile and web apps can reach it. On AC power it stays awake even with the lid closed.',
+    icon: 'M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4zM17 8h2a3 3 0 0 1 0 6h-2M6 2v3m4-3v3m4-3v3',
+  },
+  subagents_enabled: {
+    label: 'Subagents',
+    description: 'Let a session delegate runs to named subagents with per-provider tiers and cost-labeled routing, shown legibly in the transcript. Claude Code, GitHub Copilot, and Pi support the full roster; Codex and OpenCode are advisory-only, and other providers remain disabled. Read-only helpers are enforced only where the provider exposes a tool policy. Applies to sessions started after turning it on.',
+    icon: 'M12 8V4H8M6 8h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2ZM2 14h2m16 0h2M9 13v2m6-2v2',
+  },
+  composer_drafts_experiment_enabled: {
+    label: 'Composer drafts',
+    description: 'Save and restore unfinished composer text and attachments across sessions and devices.',
+    icon: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8ZM14 2v6h6M8 13h8M8 17h8M8 9h2',
+  },
+}
+
+export type DaemonSwitch = keyof typeof switchCards
+const sessionFields = ['subagents_enabled', 'composer_drafts_experiment_enabled'] as const
+
+export function sessionExperiments(query: string, acknowledged: boolean) {
+  if (!acknowledged) return []
+  const terms = query.trim().toLowerCase().split(/\s+/)
+  const page = 'experiments experimental beta preview unfinished opt in early sessions & agents'
+  return sessionFields.filter((field) => {
+    const { label, description } = switchCards[field]
+    const text = [page, label, description].join(' ').toLowerCase()
+    return terms.every((term) => text.includes(term))
+  })
+}
 
 export async function daemonSwitch(
   field: DaemonSwitch,
@@ -25,12 +55,6 @@ export async function daemonSwitch(
 export function experimentsAcknowledged(saved: string | null, legacy: unknown) {
   return saved === '1' || (!!legacy && typeof legacy === 'object' &&
     'experiments_warning_acknowledged' in legacy && legacy.experiments_warning_acknowledged === true)
-}
-
-export function showExperiments(query: string, acknowledged: boolean) {
-  if (!query.trim()) return true
-  const keywords = 'experiments experimental beta preview unfinished opt in early sessions & agents composer drafts save and restore unfinished composer text and attachments across sessions and devices'
-  return acknowledged && query.trim().toLowerCase().split(/\s+/).every((term) => keywords.includes(term))
 }
 
 function settingsMatcher(query: string) {

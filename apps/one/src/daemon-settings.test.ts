@@ -6,7 +6,7 @@ import {
   daemonSections,
   daemonSwitch,
   experimentsAcknowledged,
-  showExperiments,
+  sessionExperiments,
   listenerRows,
 } from './daemon-settings'
 
@@ -90,12 +90,15 @@ test('search cannot bypass the experiments warning and only explicit acknowledge
   expect(experimentsAcknowledged(null, { experiments_warning_acknowledged: 'true' })).toBe(false)
   expect(experimentsAcknowledged(null, { experiments_warning_acknowledged: true })).toBe(true)
   expect(experimentsAcknowledged('1', undefined)).toBe(true)
-  expect(showExperiments('', false)).toBe(true)
-  expect(showExperiments('Experiments', false)).toBe(false)
-  expect(showExperiments('composer drafts', false)).toBe(false)
-  expect(showExperiments('Sessions Attachments', true)).toBe(true)
-  expect(showExperiments('composer drafts', true)).toBe(true)
-  expect(showExperiments('websocket', true)).toBe(false)
+  expect(sessionExperiments('', false)).toEqual([])
+  expect(sessionExperiments('Experiments', false)).toEqual([])
+  expect(sessionExperiments('composer drafts', false)).toEqual([])
+  expect(sessionExperiments('subagents', false)).toEqual([])
+  expect(sessionExperiments('Sessions Attachments', true)).toEqual(['composer_drafts_experiment_enabled'])
+  expect(sessionExperiments('composer drafts', true)).toEqual(['composer_drafts_experiment_enabled'])
+  expect(sessionExperiments('agents routing', true)).toEqual(['subagents_enabled'])
+  expect(sessionExperiments('websocket', true)).toEqual([])
+  expect(sessionExperiments('', true)).toEqual(['subagents_enabled', 'composer_drafts_experiment_enabled'])
 })
 
 test('the composer drafts switch preserves unrelated settings and skips redundant writes', async () => {

@@ -8,7 +8,7 @@ import type { WakuClient } from '@waku/client'
 import { AlertDialog, Input } from 'one/ui'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { RemoteHostSettings, type WorkspaceCatalogs } from './remote-host-settings'
-import { daemonSections, daemonSwitch, experimentsAcknowledged, listenerRows, showExperiments, type DaemonSwitch } from './daemon-settings'
+import { daemonSections, daemonSwitch, experimentsAcknowledged, listenerRows, sessionExperiments, switchCards, type DaemonSwitch } from './daemon-settings'
 import { readMacDesktopState } from './legacy-terminal-state.macos'
 import styles from './daemon-settings-page.style'
 
@@ -19,44 +19,74 @@ const appBuild = buildLabel(
 
 const warningKey = 'goddard.one.experiments-warning.v1'
 
-function SettingsSwitch({ client, field }: { client: WakuClient | null; field: DaemonSwitch }) {
-  const drafts = field === 'composer_drafts_experiment_enabled'
-  const label = drafts ? 'Composer drafts' : 'Keep awake'
-  const [enabled, setEnabled] = useState<boolean | null>(null)
+type SwitchValues = Record<DaemonSwitch, boolean>
+
+function useDaemonSwitches(client: WakuClient | null) {
+  const [values, setValues] = useState<SwitchValues | null>(null)
   const [pending, setPending] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<DaemonSwitch | 'load' | null>(null)
   const generation = useRef(0)
-  async function update(value?: boolean) {
-    if (!client) return
+  const broadcasts = useRef(0)
+  const busy = useRef(false)
+  async function update(field?: DaemonSwitch) {
+    if (!client || busy.current) return
     const request = ++generation.current
-    const current = () => generation.current === request
+    const revision = broadcasts.current
+    const current = () => generation.current === request && broadcasts.current === revision
+    busy.current = true
     setPending(true)
-    setFailed(false)
+    setFailed(null)
     try {
-      const next = await daemonSwitch(field, client, value, current)
-      if (current()) setEnabled(next)
+      if (field && values) {
+        const enabled = await daemonSwitch(field, client, !values[field], current)
+        if (current()) setValues((previous) => previous && { ...previous, [field]: enabled })
+      } else {
+        const response = await client.request({ type: 'getSettings' })
+        if (response.type !== 'settings') throw new Error('Daemon settings unavailable.')
+        if (current()) publish(response.settings)
+      }
     } catch {
-      if (current()) setFailed(true)
+      if (current()) setFailed(field ?? 'load')
     } finally {
-      if (current()) setPending(false)
+      if (generation.current === request) {
+        busy.current = false
+        setPending(false)
+      }
     }
   }
+  function publish(settings: SwitchValues) {
+    setValues({
+      keep_awake: settings.keep_awake,
+      subagents_enabled: settings.subagents_enabled,
+      composer_drafts_experiment_enabled: settings.composer_drafts_experiment_enabled,
+    })
+    setFailed(null)
+  }
   useEffect(() => {
-    setEnabled(null)
+    setValues(null)
     setPending(false)
-    setFailed(false)
+    setFailed(null)
     const unsubscribe = client?.subscribeSettings((settings) => {
-      generation.current++
-      setEnabled(settings[field])
-      setFailed(false)
-      setPending(false)
+      broadcasts.current++
+      publish(settings)
     })
     void update()
     return () => {
       unsubscribe?.()
+      busy.current = false
       generation.current++
     }
-  }, [client, field])
+  }, [client])
+  return { values, pending, failed, update }
+}
+
+function SettingsSwitch({ switches, field }: {
+  switches: ReturnType<typeof useDaemonSwitches>
+  field: DaemonSwitch
+}) {
+  const { label, description, icon } = switchCards[field]
+  const { values, pending, failed, update } = switches
+  const enabled = values?.[field]
   return (
     <section className={styles.card}>
       <svg
@@ -68,18 +98,12 @@ function SettingsSwitch({ client, field }: { client: WakuClient | null; field: D
         fill="none"
         aria-hidden="true"
       >
-        {drafts ? (
-          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8ZM14 2v6h6M8 13h8M8 17h8M8 9h2" />
-        ) : <path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4zM17 8h2a3 3 0 0 1 0 6h-2M6 2v3m4-3v3m4-3v3" />}
+        <path d={icon} />
       </svg>
       <div className={styles.info}>
         <h2 className={styles.label}>{label}</h2>
-        <div className={styles.description}>
-          {drafts
-            ? 'Save and restore unfinished composer text and attachments across sessions and devices.'
-            : 'Stop this machine from sleeping so the mobile and web apps can reach it. On AC power it stays awake even with the lid closed.'}
-        </div>
-        {failed && (
+        <div className={styles.description}>{description}</div>
+        {(failed === 'load' || failed === field) && (
           <button type="button" className={styles.retry} onClick={() => void update()}>
             Could not load daemon settings. Retry
           </button>
@@ -90,9 +114,9 @@ function SettingsSwitch({ client, field }: { client: WakuClient | null; field: D
         role="switch"
         aria-label={label}
         aria-checked={!!enabled}
-        disabled={!client || pending || enabled === null}
+        disabled={pending || enabled === undefined}
         className={enabled ? styles.on : styles.off}
-        onClick={() => void update(!enabled)}
+        onClick={() => void update(field)}
       >
         <span className={styles.thumb} />
       </button>
@@ -158,8 +182,10 @@ export function DaemonSettingsPage({
     builds.length > 0 ||
     Object.values(sections).some(Boolean) ||
     (!!listener && Object.values(rows).some(Boolean))
-  const experimentsVisible = showExperiments(query, acknowledged)
-  const showDraftsPage = experimentsVisible && (experiments || !visible)
+  const switches = useDaemonSwitches(client)
+  const sessionCards = sessionExperiments(query, acknowledged)
+  const experimentsVisible = !query.trim() || sessionCards.length > 0
+  const showExperimentsPage = experimentsVisible && (experiments || !visible)
   return (
     <AlertDialog.Root
       open
@@ -194,7 +220,7 @@ export function DaemonSettingsPage({
             {visible && (
               <button
                 type="button"
-                aria-current={!showDraftsPage ? 'page' : undefined}
+                aria-current={!showExperimentsPage ? 'page' : undefined}
                 className={styles.nav}
                 onClick={() => { setExperiments(false); setQuery('') }}
               >
@@ -217,7 +243,7 @@ export function DaemonSettingsPage({
             {experimentsVisible && (
               <button
                 type="button"
-                aria-current={showDraftsPage ? 'page' : undefined}
+                aria-current={showExperimentsPage ? 'page' : undefined}
                 className={styles.nav}
                 onClick={() => { setExperiments(true); setQuery('') }}
               >
@@ -231,9 +257,9 @@ export function DaemonSettingsPage({
           <div className={styles.content}>
             <div className={styles.inner}>
               <AlertDialog.Title className={styles.title}>
-                {showDraftsPage ? 'Experiments' : 'Daemon'}
+                {showExperimentsPage ? 'Experiments' : 'Daemon'}
               </AlertDialog.Title>
-              {showDraftsPage && !acknowledged && (
+              {showExperimentsPage && !acknowledged && (
                 <section className={styles.warning}>
                   <h2 className={styles.warningTitle}>
                     <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
@@ -248,7 +274,7 @@ export function DaemonSettingsPage({
                   </button>
                 </section>
               )}
-              {showDraftsPage && acknowledged && (
+              {showExperimentsPage && acknowledged && (
                 <>
                   {!query.trim() && (
                     <div className={styles.intro}>
@@ -258,11 +284,15 @@ export function DaemonSettingsPage({
                   )}
                   <section className={styles.group}>
                     <h2 className={styles.groupTitle}>Sessions &amp; agents</h2>
-                    <SettingsSwitch client={client} field="composer_drafts_experiment_enabled" />
+                    <div className={styles.cards}>
+                      {sessionCards.map((field) => (
+                        <SettingsSwitch key={field} switches={switches} field={field} />
+                      ))}
+                    </div>
                   </section>
                 </>
               )}
-              <div hidden={showDraftsPage || !visible} className={styles.daemonCards}>
+              <div hidden={showExperimentsPage || !visible} className={styles.daemonCards}>
                 {listener && (
                   <ListenerSettings
                     rows={rows}
@@ -296,7 +326,7 @@ export function DaemonSettingsPage({
                     </div>
                   </section>
                 )}
-                {sections.awake && <SettingsSwitch client={client} field="keep_awake" />}
+                {sections.awake && <SettingsSwitch switches={switches} field="keep_awake" />}
                 {sections.commands && (
                   <section className={styles.card}>
                     <div className={styles.info}>
