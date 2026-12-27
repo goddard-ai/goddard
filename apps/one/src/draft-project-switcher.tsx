@@ -1,3 +1,4 @@
+import type { FinderProject } from './finder-project-switcher'
 import { proxy, ref, useSnapshot } from 'onyxia/valtio'
 import { Input } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
@@ -6,6 +7,7 @@ import { TemporaryChatIcon } from './incognito-chip'
 import { PickerIcon } from './picker-icon'
 import {
   advanceCursor,
+  destinationChoices,
   draftProjectChoices,
   filterCursor,
   projectCursor,
@@ -81,6 +83,38 @@ export function useDraftProjectSwitcher(selectedKey: string | null, temporary: (
   }
   useEffect(() => {
     if (active.current && !active.current.draft.current()) update(null)
+  })
+  useProjectKeys(active, update, finish)
+  function edit(query: string) {
+    const visit = active.current
+    if (visit && !visit.cursor.cycling)
+      update({ ...visit, cursor: filterCursor(visit.choices, visit.cursor, query) })
+  }
+  return {
+    binding,
+    history,
+    open,
+    overlay: (
+      <DraftProjectSwitcher
+        active={active}
+        edit={edit}
+        finish={finish}
+        highlight={(index) => {
+          const visit = active.current
+          if (visit && index !== visit.cursor.index)
+            update({ ...visit, cursor: { ...visit.cursor, index } })
+        }}
+      />
+    ),
+  }
+}
+
+function useProjectKeys<T extends { choices: SwitchChoices; cursor: ProjectCursor }>(
+  active: { current: T | null },
+  update: (next: T | null) => void,
+  finish: (row?: SwitchRow) => void,
+) {
+  useEffect(() => {
     function keydown(raw: Event) {
       const event = raw as KeyboardEvent
       const visit = active.current
@@ -130,27 +164,63 @@ export function useDraftProjectSwitcher(selectedKey: string | null, temporary: (
       window.removeEventListener('blur', blur)
     }
   })
-  function edit(query: string) {
+}
+
+export function DestinationSwitcher({
+  projects,
+  history,
+  purpose,
+  connecting,
+  error,
+  onClose,
+  onSelect,
+}: {
+  projects: readonly FinderProject[]
+  history: readonly string[]
+  purpose: 'terminal' | 'files'
+  connecting: boolean
+  error?: string | null
+  onClose: () => void
+  onSelect: (project: FinderProject) => void
+}) {
+  const [view, setView] = useState(() => {
+    const choices = destinationChoices(projects, history, purpose)
+    return { choices, cursor: projectCursor(choices) }
+  })
+  const active = useRef<typeof view | null>(view)
+  function update(next: typeof view | null) {
+    active.current = next
+    if (next) setView(next)
+    else onClose()
+  }
+  function finish(row?: SwitchRow) {
+    if (!row) return update(null)
+    if (connecting || !row.destination) return
     const visit = active.current
-    if (visit && !visit.cursor.cycling)
-      update({ ...visit, cursor: filterCursor(visit.choices, visit.cursor, query) })
+    if (visit?.cursor.cycling) update({ ...visit, cursor: { ...visit.cursor, cycling: false } })
+    onSelect(row.destination)
   }
-  return {
-    binding,
-    open,
-    overlay: (
-      <DraftProjectSwitcher
-        active={active}
-        edit={edit}
-        finish={finish}
-        highlight={(index) => {
-          const visit = active.current
-          if (visit && index !== visit.cursor.index)
-            update({ ...visit, cursor: { ...visit.cursor, index } })
-        }}
-      />
-    ),
-  }
+  useProjectKeys(active, update, finish)
+  return (
+    <SwitcherList
+      label={
+        purpose === 'terminal'
+          ? 'Search projects to open a terminal in…'
+          : 'Choose a project to search…'
+      }
+      cursor={view.cursor}
+      finish={finish}
+      connecting={connecting}
+      error={error}
+      edit={(query) => {
+        if (!view.cursor.cycling)
+          update({ ...view, cursor: filterCursor(view.choices, view.cursor, query) })
+      }}
+      highlight={(index) => {
+        if (index !== view.cursor.index) update({ ...view, cursor: { ...view.cursor, index } })
+      }}
+    />
+  )
 }
 
 const Row = createButton(() => styles.row)
@@ -178,11 +248,17 @@ function DraftProjectSwitcher({
 }
 
 function SwitcherList({
+  label = 'Search directories to create a new task in…',
+  error,
+  connecting = false,
   cursor,
   edit,
   finish,
   highlight,
 }: {
+  label?: string
+  error?: string | null
+  connecting?: boolean
   cursor: ProjectCursor
   edit: (query: string) => void
   finish: (row?: SwitchRow) => void
@@ -198,8 +274,7 @@ function SwitcherList({
   useEffect(() => {
     if (!cycling) input.current?.focus()
   }, [cycling])
-  const first = rows.findIndex((row) => row.option)
-  const label = 'Search directories to create a new task in…'
+  const first = rows.findIndex((row) => row.option || row.destination)
   return (
     <div className={styles.overlay} onClick={() => finish()}>
       <section
@@ -227,6 +302,7 @@ function SwitcherList({
               <Row
                 type="button"
                 role="option"
+                disabled={connecting}
                 aria-selected={index === i}
                 ref={(element) => {
                   buttons.current[i] = element
@@ -244,6 +320,16 @@ function SwitcherList({
               </Row>
             </div>
           ))}
+          {connecting && (
+            <div role="status" className={styles.heading}>
+              Connecting…
+            </div>
+          )}
+          {error && (
+            <div role="alert" className={styles.heading}>
+              {error}
+            </div>
+          )}
         </div>
       </section>
     </div>

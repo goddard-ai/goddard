@@ -1,3 +1,4 @@
+import { DestinationSwitcher } from './draft-project-switcher'
 import type { Project } from '@waku/client'
 import type { DaemonOwner } from './daemon-routing'
 import { Input } from 'one/ui'
@@ -9,6 +10,8 @@ import styles from './finder-project-switcher.style'
 export type FinderProject = Pick<Project, 'id' | 'name' | 'path'> & {
   owner: DaemonOwner
   recent: number
+  createdAt?: number
+  hostIdentity?: object
   taskTarget?: 'directory' | 'projectless'
 }
 
@@ -16,17 +19,7 @@ function projectKey(project: FinderProject) {
   return JSON.stringify([project.owner, project.id])
 }
 
-export function FinderProjectSwitcher({
-  projects,
-  purpose = 'files',
-  title,
-  error,
-  connecting,
-  onClose,
-  onSelect,
-  onBrowse,
-  browseLabel = 'Browse folders…',
-}: {
+type PickerProps = {
   projects: readonly FinderProject[]
   purpose?: 'files' | 'terminal' | 'task' | 'incognito'
   title?: string
@@ -36,15 +29,44 @@ export function FinderProjectSwitcher({
   onSelect(project: FinderProject): void
   onBrowse?(): void
   browseLabel?: string
-}) {
-  const label = title ?? (purpose === 'incognito' ? 'New incognito task in'
-    : purpose === 'task' ? 'New task in'
-    : purpose === 'terminal' ? 'Search projects to open a terminal in' : 'Choose a project to search')
+  history?: readonly string[]
+}
+
+export function FinderProjectSwitcher(props: PickerProps) {
+  if (props.history && (props.purpose === 'files' || props.purpose === 'terminal')) {
+    return <DestinationSwitcher {...props} purpose={props.purpose} history={props.history} />
+  }
+  return <SearchPicker {...props} />
+}
+
+function SearchPicker({
+  projects,
+  purpose = 'files',
+  title,
+  error,
+  connecting,
+  onClose,
+  onSelect,
+  onBrowse,
+  browseLabel = 'Browse folders…',
+}: PickerProps) {
+  const label =
+    title ??
+    (purpose === 'incognito'
+      ? 'New incognito task in'
+      : purpose === 'task'
+        ? 'New task in'
+        : purpose === 'terminal'
+          ? 'Search projects to open a terminal in'
+          : 'Choose a project to search')
   const [query, setQuery] = useState('')
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const rows = useRef<Array<HTMLButtonElement | null>>([])
   const results = useMemo(() => rankFinderProjects(projects, query), [projects, query])
-  const index = Math.max(0, results.findIndex((project) => projectKey(project) === selectedKey))
+  const index = Math.max(
+    0,
+    results.findIndex((project) => projectKey(project) === selectedKey),
+  )
   const selected = results[index]
   useEffect(() => {
     if (selected && projectKey(selected) !== selectedKey) setSelectedKey(projectKey(selected))

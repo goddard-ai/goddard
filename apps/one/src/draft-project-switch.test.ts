@@ -2,6 +2,8 @@ import { expect, test } from 'bun:test'
 import type { ProjectOption } from './project-switch'
 import {
   advanceCursor,
+  destinationChoices,
+  currentDestination,
   draftProjectChoices,
   filterCursor,
   projectCursor,
@@ -105,4 +107,56 @@ test('a projectless draft sharing a workspace with another draft cannot be reuse
     { id: 'two', project_id: 'shared', incognito: true },
   ]
   expect(reusableChat(drafts, [{ id: 'shared' }], [], () => false)).toBeUndefined()
+})
+
+const local = {
+  owner: { kind: 'local' as const },
+  name: 'Lake',
+  path: '/Users/me/work/lake',
+  id: 'lake',
+  recent: 700,
+  createdAt: 1,
+}
+const remote = {
+  ...local,
+  owner: { kind: 'remote' as const, hostId: 'build' },
+  hostIdentity: {},
+  recent: 0,
+  createdAt: 3,
+}
+const second = { ...local, id: 'two', name: 'Orchard', path: '/home/bob/dev/pear', createdAt: 2 }
+
+test('file finder visits distinguish identically named remote projects and fall back to project creation order', () => {
+  const pool = destinationChoices(
+    [local, second, remote],
+    [JSON.stringify([null, 'lake'])],
+    'files',
+  )
+  expect(pool.initial.map((row) => row.destination)).toEqual([local, remote, second])
+  expect(pool.initial[0]?.path).toBe('~/work/lake')
+  expect(projectCursor(pool).index).toBe(0)
+  expect(searchDraftProjects(pool, 'Orch ~/dev').map((row) => row.destination)).toEqual([second])
+  expect(searchDraftProjects(pool, 'Orcd')).toHaveLength(0)
+  expect(searchDraftProjects(pool, 'Temporary chat')).toHaveLength(0)
+  const next = advanceCursor(pool, projectCursor(pool), true, true)
+  expect(next.rows[next.index]?.destination).toBe(second)
+})
+
+test('terminal switcher cannot open a remote path on the local daemon or offer draft actions', () => {
+  const pool = destinationChoices(
+    [local, second, remote, { ...local, taskTarget: 'directory' }],
+    [JSON.stringify(['build', 'lake'])],
+    'terminal',
+  )
+  expect(pool.initial.map((row) => row.destination)).toEqual([second, local])
+  expect(searchDraftProjects(pool, 'lake').map((row) => row.destination)).toEqual([local])
+  expect(destinationChoices([remote], [], 'terminal').initial).toEqual([])
+})
+
+test('selection rejects changed paths, replaced host identities and local aliases after opening', () => {
+  expect(currentDestination(remote, [{ ...remote, name: 'renamed' }])).toBe(true)
+  expect(currentDestination(remote, [{ ...remote, hostIdentity: {} }])).toBe(false)
+  expect(currentDestination(remote, [{ ...remote, path: '/other' }])).toBe(false)
+  expect(currentDestination(remote, [local])).toBe(false)
+  expect(currentDestination(local, [{ ...local, taskTarget: 'directory' }])).toBe(false)
 })

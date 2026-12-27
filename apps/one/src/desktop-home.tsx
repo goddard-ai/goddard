@@ -1,4 +1,4 @@
-import { reusableChat } from './draft-project-switch'
+import { currentDestination, reusableChat } from './draft-project-switch'
 import { useDraftProjectSwitcher } from './draft-project-switcher'
 import { ProjectMenuContext } from './composer-project'
 import type { ProjectSource, ProjectOption } from './project-switch'
@@ -690,7 +690,12 @@ function DesktopWorkspace() {
         for (const project of catalog.projects)
           if (!project.temporary && project.kind !== 'friends' &&
             !isProjectlessPath(project.path, catalog.projectlessRoot))
-            found.push({ id: project.id, name: project.name, path: project.path, owner: { kind: 'remote', hostId }, recent: recent.get(project.id) ?? 0 })
+            found.push({
+              id: project.id, name: project.name, path: project.path,
+              createdAt: 'created_at' in project ? project.created_at : undefined,
+              owner: { kind: 'remote', hostId }, hostIdentity: remotes.identityFor(hostId) ?? undefined,
+              recent: recent.get(project.id) ?? 0,
+            })
       }
       setRemoteFinderProjects(found)
     }
@@ -1771,6 +1776,7 @@ function DesktopWorkspace() {
         name: project.name,
         path: project.path,
         owner: { kind: 'local' },
+        createdAt: project.created_at,
         recent: recent.get(project.id) ?? 0,
       }))
     return [...local, ...remoteFinderProjects].sort((a, b) => b.recent - a.recent)
@@ -5798,6 +5804,7 @@ function DesktopWorkspace() {
         else if (standaloneDock && focused) splitTerminal(focused, false)
         else if (!selectedTerminalId && !standaloneDock && surface?.owner && frames.has(surface.id))
           createTaskTerminalTab(focused ?? surface)
+        else if (!selectedTerminalId && selectedTask?.planning) openTerminalProjectPicker()
         else createAnotherTerminal(true)
         return
       }
@@ -7834,6 +7841,7 @@ function DesktopWorkspace() {
       {finderProjectPickerOpen && connectedClient && (
         <FinderProjectSwitcher
           key={finderProjectPickerOpen}
+          history={finderProjectPickerOpen === 'task' ? undefined : draftSwitcher.history.current}
           purpose={finderProjectPickerOpen === 'task' && taskPickerIncognito ? 'incognito' : finderProjectPickerOpen}
           projects={finderProjectPickerOpen === 'terminal'
             ? finderProjects.filter((project) => project.owner.kind === 'local')
@@ -7856,10 +7864,11 @@ function DesktopWorkspace() {
               }))
           }}
           onSelect={async (project) => {
-            if (connectedClientRef.current !== connectedClient ||
-              !(finderProjectPickerOpen === 'task' ? taskProjects : finderProjects)
-                .some((item) => item.id === project.id && item.path === project.path &&
-                JSON.stringify(item.owner) === JSON.stringify(project.owner))) return
+            if (connectedClientRef.current !== connectedClient || finderProjectConnecting) return
+            if (!currentDestination(project, finderProjectPickerOpen === 'task' ? taskProjects : finderProjects)) {
+              setFinderProjectError('The project changed. Reopen the picker.')
+              return
+            }
             if (project.taskTarget === 'projectless') {
               setFinderProjectPickerOpen(false)
               await startProjectless(true, undefined, taskPickerIncognito)
@@ -7904,7 +7913,8 @@ function DesktopWorkspace() {
               if (project.owner.kind === 'local') ownerClient = connectedClient
               else {
                 const catalogs = workspaceCatalogs.current
-                if (!catalogs) throw new Error('The remote host is unavailable.')
+                if (!catalogs || !project.hostIdentity || catalogs.identityFor(project.owner.hostId) !== project.hostIdentity)
+                  throw new Error('The remote host is unavailable.')
                 const result = await catalogs.connectRemoteProject(project.owner.hostId, project.id, project.path)
                 ownerClient = result.client
                 hostIdentity = result.identity

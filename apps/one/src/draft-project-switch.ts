@@ -1,7 +1,14 @@
 import { fuzzyScore } from '@waku/client/fuzzy-search'
+import type { FinderProject } from './finder-project-switcher'
 import type { ProjectOption } from './project-switch'
 
-export type SwitchRow = { key: string; label: string; path?: string; option?: ProjectOption }
+export type SwitchRow = {
+  key: string
+  label: string
+  path?: string
+  option?: ProjectOption
+  destination?: FinderProject
+}
 const actions: SwitchRow[] = [
   { key: 'chat', label: 'New chat' },
   { key: 'temporary', label: 'Temporary chat' },
@@ -20,16 +27,48 @@ export function draftProjectChoices(
     key: option.key,
     label: option.project.name,
     option,
-    path: option.project.path.replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, '~'),
+    path: displayPath(option.project.path),
+    createdAt: option.project.created_at,
   }))
+  return projectChoices(all, [current, ...history], actions)
+}
+
+function displayPath(path: string) {
+  return path.replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, '~')
+}
+
+export function destinationChoices(
+  projects: readonly FinderProject[],
+  history: readonly string[],
+  purpose: 'terminal' | 'files',
+) {
+  const all = projects
+    .filter(
+      (project) => !project.taskTarget && (purpose === 'files' || project.owner.kind === 'local'),
+    )
+    .map((destination) => ({
+      key: JSON.stringify([
+        destination.owner.kind === 'remote' ? destination.owner.hostId : null,
+        destination.id,
+      ]),
+      label: destination.name,
+      path: displayPath(destination.path),
+      createdAt: destination.createdAt ?? 0,
+      destination,
+    }))
+  return projectChoices(all, history, [])
+}
+
+function projectChoices(
+  all: (SwitchRow & { createdAt: number })[],
+  history: readonly string[],
+  leading: SwitchRow[],
+) {
   const byKey = new Map(all.map((row) => [row.key, row]))
   const recent: SwitchRow[] = []
   for (const key of [
-    current,
     ...history,
-    ...[...all]
-      .sort((a, b) => b.option.project.created_at - a.option.project.created_at)
-      .map((row) => row.key),
+    ...[...all].sort((a, b) => b.createdAt - a.createdAt).map((row) => row.key),
   ]) {
     const row = byKey.get(key)
     if (!row) continue
@@ -37,7 +76,12 @@ export function draftProjectChoices(
     recent.push(row)
     if (recent.length === 10) break
   }
-  return { all, initial: [...actions, ...recent], first: recent.length ? actions.length : 0 }
+  return {
+    all,
+    leading,
+    initial: [...leading, ...recent],
+    first: recent.length ? leading.length : 0,
+  }
 }
 
 export type SwitchChoices = ReturnType<typeof draftProjectChoices>
@@ -53,7 +97,7 @@ export function searchDraftProjects(choices: SwitchChoices, query: string) {
     })
     .sort((a, b) => b.score - a.score)
     .slice(0, 50)
-  return [...actions.filter((row) => matches(row.label)), ...projects.map((hit) => hit.row)]
+  return [...choices.leading.filter((row) => matches(row.label)), ...projects.map((hit) => hit.row)]
 }
 
 export type ProjectCursor = { rows: SwitchRow[]; index: number; cycling: boolean; query: string }
@@ -123,4 +167,22 @@ export function reusableChat<T extends { id: string }>(
     const project = available.get(draft.project_id)
     if (project) return project
   }
+}
+
+// The menu is a snapshot. Never resolve a click against a replacement host
+// that happens to publish the same project ID and path.
+export function currentDestination(project: FinderProject, projects: readonly FinderProject[]) {
+  const owner = project.owner
+  return projects.some(
+    (item) =>
+      item.id === project.id &&
+      item.path === project.path &&
+      item.taskTarget === project.taskTarget &&
+      (owner.kind === 'local'
+        ? item.owner.kind === 'local'
+        : item.owner.kind === 'remote' &&
+          item.owner.hostId === owner.hostId &&
+          !!project.hostIdentity &&
+          project.hostIdentity === item.hostIdentity),
+  )
 }
