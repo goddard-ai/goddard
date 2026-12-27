@@ -1,3 +1,4 @@
+import { updatePreviews, type Preview } from './computer-preview'
 import { computerAppGrant, hasComputerGrant, rememberComputerGrant } from './computer-approval'
 import type {
   AgentSession,
@@ -31,6 +32,8 @@ import { noteIncognitoActivity } from './incognito-continuity'
 import { watchRuntimePresence } from './runtime-presence'
 
 type LiveState = {
+  previews: Preview[]
+  selectPreview(card: Preview, dismiss: boolean): void
   taskId: string | null
   runtimeId: string | null
   live: LiveTranscript | null
@@ -67,7 +70,34 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
   let stabilityTimer: ReturnType<typeof setTimeout> | undefined
   let presence: ReturnType<typeof watchRuntimePresence> | undefined
   let connection: { client: WakuClient; taskId: string; runtimeId: string } | undefined
+  // Drop frames on navigation, but remember dismissals if the same turn is revisited.
+  type Dismissals = { runtimeId: string; turn: string; windows: Set<number> }
+  const hidden = new WeakMap<WakuClient, Map<string, Dismissals>>()
+  function dismissed(save = false): Set<number> {
+    if (!connection) return new Set<number>()
+    const { client, runtimeId, taskId } = connection
+    const turn = state$.live?.session.turns.at(-1)?.id ?? ''
+    const tasks = hidden.get(client)
+    const entry = tasks?.get(taskId)
+    if (entry?.runtimeId === runtimeId && entry.turn === turn) return entry.windows
+    const windows = new Set<number>()
+    if (save) {
+      const next = tasks ?? new Map<string, Dismissals>()
+      next.set(taskId, { runtimeId, turn, windows })
+      hidden.set(client, next)
+    }
+    return windows
+  }
   const state$ = proxy<LiveState>({
+    previews: [],
+    selectPreview(card, dismiss) {
+      const current = state$.previews.find(item => item.instance === card.instance)
+      if (!current) return
+      const rest = state$.previews.filter(item => item !== current)
+      if (dismiss) dismissed(true).add(card.windowId)
+      else rest.push(current)
+      state$.previews = ref(rest)
+    },
     taskId: null,
     runtimeId: null,
     live: null,
@@ -431,6 +461,7 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
     state$.taskId = null
     state$.runtimeId = null
     state$.live = null
+    state$.previews = []
     state$.error = null
     state$.permission = null
     state$.daemonRequest = null
@@ -484,6 +515,7 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
       handoff?.stop()
       state$.loadingEarlier = false
       state$.loadingPayload = null
+      if (connection?.runtimeId !== runtimeId) state$.previews = []
       connection = { client, taskId: task.id, runtimeId }
       state$.runtimeId = runtimeId
       state$.permission = null
@@ -499,6 +531,7 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
         connection = undefined
         state$.runtimeId = null
         state$.live = null
+        state$.previews = []
         state$.permission = null
         state$.daemonRequest = null
         state$.userInput = null
@@ -526,6 +559,16 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
                 id.startsWith(PLAN_FINALIZE_REQUEST_PREFIX))
             if (!daemonRequest) return
           }
+          const { kind, payload } = next.event
+          if (kind === 'computerUseUpdated') {
+            const cards = updatePreviews(state$.previews, payload, dismissed())
+            if (cards !== state$.previews) state$.previews = ref(cards)
+            return
+          }
+          if (kind === 'turnFinished' || kind === 'processExited' || kind === 'turnCancelled') {
+            hidden.get(client)?.delete(task.id)
+            state$.previews = []
+          }
           const { transcript, result } = applyLiveTranscriptEvent(state$.live, next)
           state$.live = ref(transcript)
           if (result.permission !== undefined) receivePermission(result.permission)
@@ -550,7 +593,10 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
             throw new Error('A bounded transcript is required for live output.')
           snapshotCursor = data.window.eventCursor ?? null
           snapshotWaiting = (data.window.sessionHeader ?? task).status === 'waiting'
-          state$.live = ref(materializeLiveTranscript(task, data.window))
+          const nextLive = materializeLiveTranscript(task, data.window)
+          if (state$.live?.session.turns.at(-1)?.id !== nextLive.session.turns.at(-1)?.id)
+            state$.previews = []
+          state$.live = ref(nextLive)
           state$.error = null
           nextHandoff.install(data.window.eventCursor)
           if (!invalidated) {
@@ -592,6 +638,7 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
         connection = undefined
         state$.runtimeId = null
         state$.live = null
+        state$.previews = []
         state$.permission = null
         state$.daemonRequest = null
         state$.userInput = null

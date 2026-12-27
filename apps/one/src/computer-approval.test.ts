@@ -97,7 +97,7 @@ async function setup() {
       event,
     })
   }
-  return { settings, live, writes, replies, emit }
+  return { settings, live, writes, replies, emit, client, task }
 }
 
 test('verified grants answer only the current task and never reauthorize after settlement', async () => {
@@ -153,6 +153,71 @@ test('an experiment opt-out keeps an existing grant from answering the request',
     await live.respondPermission(payload.requestId, 'deny')
     expect(replies).toEqual([['deny', payload.requestId, 'task', 'runtime']])
     expect(writes).toEqual([])
+  } finally {
+    live.clear()
+  }
+})
+
+test('computer previews follow runtime events without updating transcript history', async () => {
+  const { live, emit } = await setup()
+  const show = (windowId: number, phase = 'running', imageUrl?: string) =>
+    emit({
+      kind: 'computerUseUpdated',
+      payload: { target: { appName: 'Editor', windowId }, visible: true, phase, imageUrl },
+    })
+  try {
+    const before = live.live
+    show(1, 'awaitingApproval')
+    expect(live.previews[0]?.phase).toBe('awaitingApproval')
+    show(1, 'running', 'data:image/png;base64,fixture')
+    show(2)
+    show(1, 'failed', 'https://invalid.example/ignored')
+    expect(live.live).toBe(before)
+    expect(live.previews.map((c) => c.windowId)).toEqual([2, 1])
+    expect(live.previews[1]?.source).toBe('data:image/png;base64,fixture')
+    const old = live.previews[0]!
+    live.selectPreview(old, false)
+    expect(live.previews.map((c) => c.windowId)).toEqual([1, 2])
+    live.selectPreview(old, true)
+    show(2)
+    expect(live.previews.map((c) => c.windowId)).toEqual([1])
+    emit({ kind: 'turnFinished', payload: { success: true } })
+    expect(live.previews).toEqual([])
+    show(2)
+    live.selectPreview(old, true)
+    expect(live.previews.map((c) => c.windowId)).toEqual([2])
+  } finally {
+    live.clear()
+  }
+  expect(live.previews).toEqual([])
+})
+
+test('leaving releases frames while dismissals stay scoped to the original turn', async () => {
+  const { live, emit, task, client } = await setup()
+  function show(windowId: number) {
+    emit({
+      kind: 'computerUseUpdated',
+      payload: { target: { windowId, appName: 'Test' }, phase: 'running', visible: true },
+    })
+  }
+  try {
+    show(1)
+    show(2)
+    live.selectPreview(live.previews[0]!, true)
+    live.clear()
+    expect(live.previews).toEqual([])
+    await live.open(client, task)
+    await Bun.sleep(0)
+    show(1)
+    expect(live.previews).toEqual([])
+    show(2)
+    expect(live.previews.map((card) => card.windowId)).toEqual([2])
+    live.clear()
+    task.turns[0]!.id = 'later'
+    await live.open(client, task)
+    await Bun.sleep(0)
+    show(1)
+    expect(live.previews.map((card) => card.windowId)).toEqual([1])
   } finally {
     live.clear()
   }

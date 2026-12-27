@@ -96,6 +96,7 @@ import { One, useCommand } from 'one'
 import { ContextMenu } from 'one/ui'
 import { TerminalCloseDialog } from './terminal-close-dialog'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ComputerOverlay } from './computer-overlay'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
 import { applyTerminalShellEvent, initialTerminalShell, successfulTerminalCompletion, terminalCloseReason } from './terminal-shell-state'
 import { TerminalSidebarRow } from './terminal-sidebar-row'
@@ -8050,6 +8051,19 @@ function DesktopWorkspace() {
           }}
         />
       )}
+      <ComputerOverlay
+        runtime={remoteSelected && remoteWorkspace ? remoteWorkspace.catalogs.selection.live : live$}
+        taskId={selectedTerminalId || inboxOpen || projectFile ? null : panelTask?.id}
+        panel={browserVisible || planVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel)
+          ? terminalWidth
+          : taskPanel ? Math.min(sideWidthLimit, desktopGitWidth ?? 320) : 0}
+        focusComposer={() => {
+          if (remoteSelected) remoteFocus.current?.()
+          else if (selectedTask) setComposerFocus(current => ({
+            taskId: selectedTask.id, sequence: (current?.sequence ?? 0) + 1,
+          }))
+        }}
+      />
       </DesktopSidePanelLayout.Provider>
     </main>
     </GitPanelEnabled.Provider>
