@@ -36,11 +36,13 @@ export const LandingFollowUpAction = createContext<
 
 const Chip = createButton(() => styles.chip)
 export function LandSuggestionChip({
+  children,
   accept,
   label,
   prompt,
   git,
 }: {
+  children?: React.ReactNode
   accept: () => void
   label: string
   prompt?: string
@@ -48,6 +50,7 @@ export function LandSuggestionChip({
 }) {
   return (
     <div className={styles.row}>
+      {children}
       <Tooltip.Root>
         <Tooltip.Trigger render={<Chip type="button" onClick={accept} aria-label={label} />}>
           <svg

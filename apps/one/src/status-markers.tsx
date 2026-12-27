@@ -1,4 +1,6 @@
-import { useContext, type ReactNode } from 'react'
+import { createButton } from 'onyxia/pandacss'
+import type { markerViewport } from './marker-viewport'
+import { useContext, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { useSnapshot } from 'onyxia/valtio'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { DesktopLanguage, desktopText } from './desktop-language'
@@ -69,15 +71,34 @@ export function StatusFooter({
   task,
   turn,
   children,
+  measurement,
 }: {
   client: WakuClient | null
   task: AgentSession
   turn?: string | null
+  measurement?: { index: number; viewport: ReturnType<typeof markerViewport> }
   children: ReactNode
 }) {
   const locale = useContext(DesktopLanguage)
   const choices = useSnapshot(suggestions.state)
   const verdict = useSnapshot(statusStore(client))[turn ?? '']
+  const footer = useRef<HTMLDivElement | null>(null)
+  const index = measurement?.index
+  const viewport = measurement?.viewport
+  useLayoutEffect(() => {
+    const element = footer.current
+    const row = element?.parentElement
+    if (!element || !row || !turn || index === undefined || !viewport || !verdict) return
+    const measure = () => {
+      const bounds = element.getBoundingClientRect()
+      if (bounds.height > 0)
+        viewport.measure(turn, index, bounds.top - row.getBoundingClientRect().top)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(row)
+    return () => observer.disconnect()
+  }, [turn, index, viewport, !!verdict, choices.markers])
   if (!turn || !choices.markers || task.incognito || task.planning || task.boss_managed)
     return <>{children}</>
   const visible =
@@ -87,7 +108,7 @@ export function StatusFooter({
         : verdict.visible
       : []
   return (
-    <div className={styles.footer}>
+    <div ref={footer} className={styles.footer}>
       {visible.length > 0 && (
         <div
           className={styles.strip}
@@ -113,19 +134,85 @@ export function StatusFooter({
             el.scrollLeft = Math.max(0, Math.min(x, el.scrollWidth - el.clientWidth))
           }}
         >
-          {visible.map(({ id, score }) => {
-            const marker = markers[id]
-            return (
-              <span className={styles.marker} data-tone={marker.tone} key={id}>
-                <MarkerIcon icon={marker.icon} size={11} />
-                {desktopText(locale, marker.label)}
-                <span className={styles.score}>{Math.round(score * 100)}%</span>
-              </span>
-            )
-          })}
+          <MarkerChips visible={visible} />
         </div>
       )}
       <div className={styles.actions}>{children}</div>
+    </div>
+  )
+}
+
+type Chips = readonly { id: keyof typeof markers; score: number }[]
+function MarkerChips({ visible }: { visible: Chips }) {
+  const locale = useContext(DesktopLanguage)
+  return (
+    <>
+      {' '}
+      {visible.map(({ id, score }) => {
+        const marker = markers[id]
+        return (
+          <span className={styles.marker} data-tone={marker.tone} key={id}>
+            <MarkerIcon icon={marker.icon} size={11} />
+            {desktopText(locale, marker.label)}
+            <span className={styles.score}>{Math.round(score * 100)}%</span>
+          </span>
+        )
+      })}
+    </>
+  )
+}
+
+const Pill = createButton(() => styles.pill)
+export function FloatingStatus({
+  client,
+  task,
+  turn,
+  composer = false,
+}: {
+  client: WakuClient | null
+  task: AgentSession
+  turn?: string
+  composer?: boolean
+}) {
+  const choices = useSnapshot(suggestions.state)
+  const store = statusStore(client)
+  const verdict = useSnapshot(store)[turn ?? '']
+  const live =
+    turn &&
+    choices.markers &&
+    verdict?.session === task.id &&
+    verdict.generation === (task.history_generation ?? 0) &&
+    !task.incognito &&
+    !task.boss_managed &&
+    !task.planning
+      ? store[turn]?.float
+      : undefined
+  useLayoutEffect(() => {
+    if (!composer || !live) return
+    live.composer = true
+    return () => {
+      live.composer = false
+    }
+  }, [composer, live])
+  if (!live || !verdict?.float.visible || verdict.float.composer !== composer) return null
+  const visible = choices.disabled.includes('run-tests') ? verdict.withoutCheck : verdict.visible
+  if (!visible.length) return null
+  const pill = (
+    <Pill
+      type="button"
+      onClick={(event) => {
+        event.stopPropagation()
+        if (live.composer === composer) live.reveal?.()
+      }}
+    >
+      <MarkerChips visible={visible} />
+    </Pill>
+  )
+  return composer ? (
+    pill
+  ) : (
+    <div className={styles.overlay}>
+      <div className={styles.inset}>{pill}</div>
     </div>
   )
 }

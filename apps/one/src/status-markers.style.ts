@@ -1,6 +1,44 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
+  overlay: css({
+    position: 'absolute',
+    bottom: '8px',
+    left: 0,
+    right: 0,
+    paddingInline: '20px',
+    pointerEvents: 'none',
+  }),
+  inset: css({
+    width: '100%',
+    maxWidth: '720px',
+    marginInline: 'auto',
+    paddingLeft: '5px',
+    display: 'flex',
+    minWidth: 0,
+  }),
+  pill: css({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '12px',
+    height: '24px',
+    paddingInline: '9px',
+    paddingBlock: 0,
+    borderRadius: '8px',
+    border: '1px solid var(--hairline)',
+    background: 'var(--raised)',
+    boxShadow: '0 1px 2px rgba(0, 0, 0, 0.1)',
+    cursor: 'default',
+    pointerEvents: 'auto',
+    maxWidth: '100%',
+    minWidth: 0,
+    overflowX: 'auto',
+    overflowY: 'hidden',
+    _focusVisible: {
+      background: 'color-mix(in srgb, var(--accent) 12%, var(--raised))',
+      outline: '1px solid var(--accent)',
+    },
+  }),
   footer: css({
     height: '51px',
     minWidth: 0,

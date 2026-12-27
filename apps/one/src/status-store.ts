@@ -1,3 +1,4 @@
+import { markerSlot, type MarkerSlot } from './marker-viewport'
 import { actionJournal } from './action-journal'
 import { resetMarkerHistory } from './marker-journal'
 import type { AgentSession, WakuClient } from '@waku/client'
@@ -8,7 +9,11 @@ import { suggestedPrompts } from './suggested-prompts'
 import { turnEvaluation } from './turn-evaluation'
 import { statusQuestions, statusVerdict } from './turn-status'
 
-type Verdict = ReturnType<typeof statusVerdict> & { session: string; generation: number }
+type Verdict = ReturnType<typeof statusVerdict> & {
+  session: string
+  generation: number
+  float: MarkerSlot
+}
 const empty = proxy<Record<string, Verdict | undefined>>({})
 let clients = new WeakMap<WakuClient, typeof empty>()
 export function statusStore(client: WakuClient | null) {
@@ -88,6 +93,7 @@ export async function witnessStatus(client: WakuClient, task: AgentSession, sett
     const verdict = statusVerdict(reply.evaluation.answers, questions)
     actionJournal(client).verdict(id, turn.id, reply.evaluation.answers.ending, verdict)
     store[turn.id] = {
+      float: markerSlot(),
       session: id,
       generation: task.history_generation ?? 0,
       ...verdict,

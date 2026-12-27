@@ -1,7 +1,13 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
-  row: css({ display: 'flex', alignItems: 'center', marginBottom: '6px' }),
+  row: css({
+    display: 'flex',
+    alignItems: 'center',
+    marginBottom: '6px',
+    gap: '6px',
+    flexWrap: 'wrap',
+  }),
   chip: css({
     display: 'inline-flex',
     alignItems: 'center',

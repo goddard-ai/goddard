@@ -1,0 +1,1 @@
+- In One, the latest turn’s status stays visible above the composer while its response footer is below the viewport. Select it to reveal the footer.

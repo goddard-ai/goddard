@@ -1,3 +1,4 @@
+import { FloatingStatus } from './status-markers'
 import { statusStore } from './status-store'
 import { statusPrompt } from './turn-status'
 import { actionJournal } from './action-journal'
@@ -879,7 +880,9 @@ function EditableComposer({
       {picker.popup}
       {filePicker.popup}
       {workItemPicker.popup}
-      {showSuggestion && <LandSuggestionChip git={gitAction} prompt={canned?.prompt} label={suggestion} accept={acceptSuggestion} />}
+      {showSuggestion && <LandSuggestionChip git={gitAction} prompt={canned?.prompt} label={suggestion} accept={acceptSuggestion}>
+        <FloatingStatus client={client} task={task} turn={turnId} composer />
+      </LandSuggestionChip>}
       {approval && (
         <PlanApprovalChip approve={approval.approve} shortcut={approvalShortcut}
           error={approval.error} disabled={approvalBlocked} />

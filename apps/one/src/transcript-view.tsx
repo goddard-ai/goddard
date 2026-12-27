@@ -1,4 +1,7 @@
-import { StatusFooter } from './status-markers'
+import { FloatingStatus, StatusFooter } from './status-markers'
+import { markerViewport } from './marker-viewport'
+import { statusStore } from './status-store'
+import { suggestions } from './suggestion-settings'
 import { MessageSource } from './message-source'
 import { autoPromptPrefix, createMessageSources } from './message-sources'
 import { ReportMarker } from './report-marker'
@@ -40,7 +43,7 @@ import type { TurnReviewRequest } from './workspace-review-data'
 import { TranscriptTurnChanges, TranscriptTurnChangesPending } from './transcript-turn-changes'
 import type { CapturedTurnCheckpoint } from './checkpoint-coordinator'
 import { Tooltip, VirtualList } from 'one/ui'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { SavedTranscript } from './transcript-data'
 import { groupOpen, hasActivityDetail, itemOpen, setDisclosure, liveTranscriptRows, transcriptRows } from './transcript-rows'
 import type { LiveTranscript } from './live-transcript'
@@ -368,6 +371,7 @@ export function TranscriptView({
   const initialIndex = positionIndex(keys, initial.current, revision)
   const [followTail, setFollowTail] = useState(initialIndex === undefined)
   const list = useRef<VirtualListHandle>(null)
+  const [markerView] = useState(markerViewport)
   const [rail] = useState(() => railViewport(initialIndex === undefined))
   const lastTranscriptScroll = useRef(0)
   const restore = useRef<'pending' | 'scrolling' | 'done'>(
@@ -449,6 +453,7 @@ export function TranscriptView({
     const { y, followingEnd } = scroll.current
     const top = measuredViewportTop(keys, frames.current, mountedRange.current, y, scroll.current.first)
     if (top !== undefined) scroll.current.first = rail.first = top
+    markerView.update()
     if (restore.current !== 'done' || (top === undefined && !followingEnd)) return
     const first = scroll.current.first
     const next = capturePosition(
@@ -470,7 +475,7 @@ export function TranscriptView({
       saveTimer.current = null
       savePosition.current(position.current)
     }, 250)
-  }, [keys, revision, visibleRows, rail])
+  }, [keys, revision, visibleRows, rail, markerView])
   const liveFindTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const returnToBottom = useCallback(() => {
     if (liveFindTimer.current !== undefined) clearTimeout(liveFindTimer.current)
@@ -521,6 +526,36 @@ export function TranscriptView({
     () => (live ? liveAssistantCopies(live) : assistantCopies(data)),
     [data, live],
   )
+  const markerTurn = !hasMoreAfter && tailTurn?.status === 'completed' &&
+    (!task.turns.length || task.turns.at(-1)?.id === tailTurn.id) &&
+    !task.incognito && !task.boss_managed && !task.planning ? tailTurn.id : undefined
+  const markerIndex = useMemo(() => markerTurn ? visibleRows.findLastIndex(row =>
+    row.kind === 'message' && row.message.role === 'assistant' &&
+    row.message.turn_id === markerTurn && responseCopies.has(row.message.id),
+  ) : -1, [markerTurn, visibleRows, responseCopies])
+  const markerKey = keys[markerIndex]
+  const markerStore = statusStore(client)
+  const verdict = useSnapshot(markerStore)[markerTurn ?? '']
+  const markersEnabled = useSnapshot(suggestions.state).markers
+  const markerSlot = markersEnabled && markerTurn && verdict?.session === task.id &&
+    verdict.generation === (task.history_generation ?? 0) ? markerStore[markerTurn]?.float : undefined
+  useLayoutEffect(() => {
+    if (!markerSlot || !markerTurn || !markerKey) return
+    return markerView.bind(markerTurn, markerSlot, markerIndex, () => ({
+      top: scroll.current.y,
+      first: scroll.current.first,
+      height: rail.height,
+      content: rail.content,
+      range: mountedRange.current,
+      frame: frames.current.get(markerKey),
+    }), (index, y) => {
+      if (!list.current || restore.current !== 'done' || refreshing || loadingEarlier) return
+      setFollowTail(false)
+      scroll.current.followingEnd = rail.tail = false
+      if (y === undefined) list.current.scrollToIndex({ index, viewPosition: 1, animated: false })
+      else list.current.scrollTo({ y, animated: false })
+    })
+  }, [markerSlot, markerView, markerTurn, markerIndex, markerKey, rail, refreshing, loadingEarlier])
   const responseForks = useMemo(() => {
     const header =
       live?.session ?? (data.kind === 'legacy' ? data.session : (data.window.sessionHeader ?? null))
@@ -1118,6 +1153,7 @@ export function TranscriptView({
             <div role="alert">{previewError}</div>
           )}
           <StatusFooter client={client} task={task}
+            measurement={row.key === markerKey ? { index: markerIndex, viewport: markerView } : undefined}
             turn={row.message.role === 'assistant' && responseCopies.has(row.message.id) ? turnId : null}>
             {copyText !== undefined && <CopyMessage content={copyText} />}
             {row.message.role === 'user' && (
@@ -1230,6 +1266,9 @@ export function TranscriptView({
       outputFind,
       outputReveal,
       responseCopies,
+      markerKey,
+      markerIndex,
+      markerView,
       hasSelection,
       readSelection,
       responseForks,
@@ -1346,8 +1385,12 @@ export function TranscriptView({
           onViewportLayout={({ width, height }) => {
             rail.width = width
             rail.height = height
+            markerView.update()
           }}
-          onContentLayout={({ height }) => { rail.content = height }}
+          onContentLayout={({ height }) => {
+            rail.content = height
+            markerView.update()
+          }}
           items={visibleRows}
           itemKey={(row) => row.key}
           renderItem={renderRow}
@@ -1378,6 +1421,7 @@ export function TranscriptView({
           }}
           onScroll={(event) => {
             if (event.phase !== 'scroll') return
+            if (event.userInitiated) markerView.cancelReveal()
             lastTranscriptScroll.current = Date.now()
             if (restore.current === 'scrolling') restore.current = 'done'
             const atEnd = event.content.height - event.viewport.height - event.offset.y <=
@@ -1409,6 +1453,7 @@ export function TranscriptView({
               : refreshing ? null : <div className="empty-state">No messages yet</div>
           }
         />
+        <FloatingStatus client={client} task={task} turn={markerTurn} />
         <TranscriptBottom viewport={rail} historical={!!onTurnTail} onReturn={returnToBottom} />
         {turnNavigation && (
           <TranscriptRail
