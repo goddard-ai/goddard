@@ -36,6 +36,12 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	if err := json.Unmarshal(fields["type"], &kind); err != nil {
 		return nil, err
 	}
+	if kind == "recordRouteClass" || kind == "recordRouteOverride" {
+		if agent != "" {
+			return nil, errors.New("route records require user authority")
+		}
+		return b.recordRoute(kind, request.Command)
+	}
 	if isCustomCommand(kind) && b.CustomCommands != nil {
 		b.mu.Lock()
 		defer b.mu.Unlock()
