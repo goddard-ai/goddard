@@ -64,7 +64,7 @@ import { friendPreferenceKey, friendsEnabled } from './friend-settings'
 import { TransferIndicator } from './transfer-indicator'
 import { startFriendResolution, type ResolveSyncAlert } from './friend-sync-alerts'
 import { WatchActions, FriendWatchView } from './friend-watch-view'
-import type { WatchTarget } from './friend-watch'
+import { removeWatch, selectWatch, type WatchList, type WatchTarget } from './friend-watch'
 import { FriendMessageProvider } from './friend-message-provider'
 import { CommitOverviewProvider, TaskOrCommit } from './git-commit-overview'
 import { composerGoal } from './goal-command'
@@ -779,13 +779,13 @@ function DesktopWorkspace() {
   const listener = useMemo(createMacManagedListener, [])
   const [customCommandsPage, setCustomCommandsPage] = useState<'list' | 'create' | null>(null)
   const [daemonSettings, setDaemonSettings] = useState<'hosts' | 'add' | 'experiments' | 'friends' | null>(null)
-  const [watch, setWatch] = useState<{ client: WakuClient; target: WatchTarget; visible: boolean }>()
+  const [watch, setWatch] = useState<WatchList>()
   const watching = watch && watch.client === connectedClient && desktopPreferences.friendsEnabled
     ? watch : undefined
-  const showWatch = !!watching?.visible && !selectedTaskId && !selectedTerminalId && !remoteSelected
+  const showWatch = !!watching?.selected && !selectedTaskId && !selectedTerminalId && !remoteSelected
   useEffect(() => {
     if (watch && !watching) setWatch(undefined)
-    else if (watching?.visible && !showWatch) setWatch({ ...watching, visible: false })
+    else if (watching?.selected && !showWatch) setWatch({ ...watching, selected: undefined })
   }, [watch, watching, showWatch])
 
   const [pushRecovery, setPushRecovery] = useState<PushRecovery | null>(null)
@@ -3916,6 +3916,21 @@ function DesktopWorkspace() {
     )
   }
 
+  function openWatch(target: WatchTarget) {
+    if (!connectedClient?.connected || connectedClientRef.current !== connectedClient) return
+    const next = selectWatch(watching, connectedClient, target)
+    if (!next || (!watching?.targets.includes(next.selected) &&
+      taskState?.sessions.some(task => task.id === target.sessionId))) {
+      pushNotice('This session ID is already in use by another task.')
+      return
+    }
+    setDaemonSettings(null)
+    navigationVersion.current++
+    setFocusedProjectId(null)
+    setSelectedTaskId(null)
+    setWatch(next)
+  }
+
   function renderSidebarTask(task: AgentSession, index: number, tasks: readonly AgentSession[], grouped = true, branch: string | null = null) {
     const batchSelected = batch.ids.has(task.id)
     const targets = batchSelected ? batchTasks : [task]
@@ -6094,6 +6109,18 @@ function DesktopWorkspace() {
               </button>
             </div>
           )}
+          {watching?.targets.map(target => (
+            <button
+              key={target.sessionId}
+              className="task-row"
+              type="button"
+              aria-current={showWatch && watching.selected === target ? 'true' : undefined}
+              aria-label={target.peerName + ' — ' + target.title + ' (read-only)'}
+              onClick={() => openWatch(target)}
+            >
+              {target.title}
+            </button>
+          ))}
           {sidebarGrouping === 'date' && (
             <>
               {phase === 'connected' && (
@@ -6374,15 +6401,15 @@ function DesktopWorkspace() {
         ) : [],
         choose: chooseSurface,
       }}>
-      {watching && (
+      {watching?.targets.map(target => (
         <FriendWatchView
-          key={JSON.stringify([watching.target.nodeId, watching.target.originUrl, watching.target.sessionId])}
-          visible={showWatch && !inboxOpen}
-          target={watching.target}
+          key={target.sessionId}
+          visible={showWatch && watching.selected === target && !inboxOpen}
+          target={target}
           client={watching.client}
-          stop={() => setWatch(undefined)}
+          stop={() => setWatch(current => removeWatch(current, target))}
         />
-      )}
+      ))}
       <TaskOrCommit terminalWidth={showSideTerminal ? terminalWidth : 0} hidden={showWatch || (inboxOpen && desktopPreferences.githubInbox)}>
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
@@ -7816,23 +7843,7 @@ function DesktopWorkspace() {
         />
       )}
       {daemonSettings && workspaceCatalogs.current && (
-        <WatchActions.Provider value={{
-          target: watching?.target,
-          open(target) {
-            if (!connectedClient?.connected || connectedClientRef.current !== connectedClient) return
-            if (taskState?.sessions.some(task => task.id === target.sessionId)) {
-              pushNotice('This session ID is already in use by a local task.')
-              return
-            }
-            setDaemonSettings(null)
-            navigationVersion.current++
-            setFocusedProjectId(null)
-            setSelectedTaskId(null)
-            const same = watching?.target.sessionId === target.sessionId &&
-              watching.target.nodeId === target.nodeId && watching.target.originUrl === target.originUrl
-            setWatch({ client: connectedClient, target: same ? watching.target : target, visible: true })
-          },
-        }}>
+        <WatchActions.Provider value={{ targets: watching?.targets ?? [], open: openWatch }}>
         <DaemonSettingsPage
           projects={projects}
           friendsEnabled={desktopPreferences.friendsEnabled}

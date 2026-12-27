@@ -5,8 +5,44 @@ import {
   type WakuClient,
 } from '@waku/client'
 
-export type WatchTarget = { nodeId: string; originUrl: string; sessionId: string; peerName: string }
+export type WatchTarget = {
+  nodeId: string
+  originUrl: string
+  sessionId: string
+  peerName: string
+  title: string
+}
 export type WatchSnapshot = { session: AgentSession; closed?: boolean }
+
+export type WatchList = {
+  client: WakuClient
+  targets: readonly WatchTarget[]
+  selected?: WatchTarget
+}
+
+export function sameWatch(a: WatchTarget, b: WatchTarget) {
+  return a.sessionId === b.sessionId && a.nodeId === b.nodeId && a.originUrl === b.originUrl
+}
+
+// The daemon keys unwatch by session ID alone. Keep the original target
+// object on reselection so the view's subscription stays attached.
+export function selectWatch(list: WatchList | undefined, client: WakuClient, target: WatchTarget) {
+  const targets = list?.client === client ? list.targets : []
+  const existing = targets.find((item) => item.sessionId === target.sessionId)
+  if (existing && !sameWatch(existing, target)) return undefined
+  return {
+    client,
+    targets: existing ? targets : [...targets, target],
+    selected: existing ?? target,
+  }
+}
+
+export function removeWatch(list: WatchList | undefined, target: WatchTarget) {
+  if (!list?.targets.includes(target)) return list
+  const targets = list.targets.filter((item) => item !== target)
+  if (!targets.length) return undefined
+  return { ...list, targets, selected: list.selected === target ? undefined : list.selected }
+}
 
 export function watchLabel(peerName: string, closed?: boolean) {
   if (closed === true) return peerName + ' stopped sharing this session'

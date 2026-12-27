@@ -1,13 +1,19 @@
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { WakuClient, IncomingShareInfo, SharedSessionSummary } from '@waku/client'
 import { createButton } from 'onyxia/pandacss'
-import { watchLabel, watchSession, type WatchTarget, type WatchSnapshot } from './friend-watch'
+import {
+  sameWatch,
+  watchLabel,
+  watchSession,
+  type WatchTarget,
+  type WatchSnapshot,
+} from './friend-watch'
 import { TranscriptView } from './transcript-view'
 import controls from './friend-settings-page.style'
 import styles from './friend-watch-view.style'
 
 export const WatchActions = createContext<{
-  target?: WatchTarget
+  targets: readonly WatchTarget[]
   open(target: WatchTarget): void
 } | null>(null)
 const Button = createButton(() => controls.button)
@@ -59,17 +65,12 @@ export function SharedSessions({
   return (
     <>
       {rows.map((row) => {
-        const watched =
-          actions.target?.sessionId === row.sessionId &&
-          actions.target.nodeId === nodeId &&
-          actions.target.originUrl === originUrl
+        const title = row.title || row.autoTitle || 'Untitled session'
+        const target = { nodeId, originUrl, peerName, sessionId: row.sessionId, title }
+        const watched = actions.targets.some((item) => sameWatch(item, target))
         return (
-          <Session
-            type="button"
-            key={row.sessionId}
-            onClick={() => actions.open({ nodeId, originUrl, peerName, sessionId: row.sessionId })}
-          >
-            <span className={styles.label}>{row.title || row.autoTitle || 'Untitled session'}</span>
+          <Session type="button" key={row.sessionId} onClick={() => actions.open(target)}>
+            <span className={styles.label}>{title}</span>
             <span className={styles.status}>
               {watched
                 ? 'watching'

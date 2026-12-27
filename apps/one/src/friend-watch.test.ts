@@ -1,13 +1,25 @@
 import { expect, test } from 'bun:test'
 import type { Command, EventListener, SequencedEvent, WakuClient } from '@waku/client'
-import { watchSession, watchLabel, type WatchSnapshot } from './friend-watch'
+import {
+  selectWatch,
+  removeWatch,
+  watchSession,
+  watchLabel,
+  type WatchSnapshot,
+} from './friend-watch'
 import { newTask } from './new-task'
 
-const target = { nodeId: 'peer', originUrl: 'origin', sessionId: 'session', peerName: 'A' }
-function fixture() {
+const target = {
+  nodeId: 'peer',
+  originUrl: 'origin',
+  sessionId: 'session',
+  peerName: 'A',
+  title: 'First',
+}
+function simulatedFeed(sessionId: string) {
   const snapshot = {
     ...newTask('repo'),
-    id: 'session',
+    id: sessionId,
     status: 'working',
     turns: [{ id: 'turn', status: 'running' }],
     messages: [
@@ -36,31 +48,29 @@ function fixture() {
       return { type: 'ack' }
     },
   }
-  const client = {
-    ...feed,
-    friendSessionFeed(_: string, receive: EventListener, end: typeof close) {
+  return {
+    attach(receive: EventListener, end: typeof close) {
       event = receive
       close = end
       return feed
     },
-  } as unknown as WakuClient
-  const stop = watchSession(
-    client,
-    target,
-    (state) => updates.push(state),
-    () => failures++,
-  )
-  return {
-    stop,
+    start(client: WakuClient) {
+      return watchSession(
+        client,
+        { ...target, sessionId },
+        (state) => updates.push(state),
+        () => failures++,
+      )
+    },
     sent,
     updates,
     failures: () => failures,
-    close,
+    close: (revoked: boolean) => close(revoked),
     accept: () => resolve({ type: 'friendSession', session: snapshot }),
     deny: () => resolve({ type: 'rejected' }),
     emit(runtimeId: string, sequence: number, payload: string, kind = 'textDelta') {
       event({
-        sessionId: 'session',
+        sessionId,
         runtimeId,
         epoch: 'epoch',
         sequence,
@@ -69,6 +79,42 @@ function fixture() {
     },
   }
 }
+
+function fixture(...ids: string[]) {
+  const feeds = new Map([target.sessionId, ...ids].map((id) => [id, simulatedFeed(id)] as const))
+  const client = {
+    connected: true,
+    subscribeConnectionState: () => () => {},
+    friendSessionFeed(id: string, receive: EventListener, end: (revoked: boolean) => void) {
+      return feeds.get(id)!.attach(receive, end)
+    },
+  } as unknown as WakuClient
+  function start(id: string) {
+    const feed = feeds.get(id)!
+    return { ...feed, stop: feed.start(client) }
+  }
+  return { ...start(target.sessionId), start }
+}
+
+test('two feeds on one daemon can resolve out of order and detach independently', async () => {
+  const first = fixture('second')
+  const second = first.start('second')
+  await Promise.resolve()
+  second.accept()
+  first.accept()
+  await Bun.sleep(0)
+  first.stop()
+  await Bun.sleep(0)
+  first.emit('one', 1, ' stale')
+  second.emit('one', 1, ' live')
+  expect(first.updates.at(-1)?.session.messages[0]?.content).toBe('Start')
+  expect(second.updates.at(-1)?.session.messages[0]?.content).toBe('Start live')
+  expect(first.sent.at(-1)).toEqual({ type: 'unwatchFriendSession', sessionId: 'session' })
+  expect(second.sent.map((c) => c.type)).toEqual(['watchFriendSession'])
+  second.stop()
+  await Bun.sleep(0)
+  expect(second.sent.at(-1)).toEqual({ type: 'unwatchFriendSession', sessionId: 'second' })
+})
 
 test('buffers early events, ignores replay and follows a new runtime until revoked', async () => {
   const f = fixture()
@@ -114,4 +160,32 @@ test('a rejected viewer cannot unwatch a session held by another client', async 
   expect(f.sent.map((c) => c.type)).toEqual(['watchFriendSession'])
   expect(watchLabel('A', false)).toBe('The connection to this session ended.')
   expect(watchLabel('A', true)).toBe('A stopped sharing this session')
+})
+
+test('switching watches retains each subscription and stopping only drops its own row', () => {
+  const client = {} as WakuClient
+  const other = { ...target, sessionId: 'second', title: 'Second' }
+  const first = selectWatch(undefined, client, target)!
+  const both = selectWatch(first, client, other)!
+  expect(both.selected).toBe(other)
+  const hidden = { ...both, selected: undefined }
+  const back = selectWatch(hidden, client, { ...target })!
+  expect(back.targets).toBe(both.targets)
+  expect(back.selected).toBe(target)
+  expect(removeWatch(back, other)?.selected).toBe(target)
+  const remaining = removeWatch(back, target)!
+  expect(remaining.targets).toEqual([other])
+  expect(remaining.selected).toBeUndefined()
+  expect(removeWatch(remaining, other)).toBeUndefined()
+  const reopened = selectWatch(remaining, client, { ...target })!
+  expect(removeWatch(reopened, target)).toBe(reopened)
+})
+
+test('session IDs cannot collide across shares and watches do not follow a daemon switch', () => {
+  const client = {} as WakuClient
+  const first = selectWatch(undefined, client, target)!
+  const second = { ...target, nodeId: 'different' }
+  expect(selectWatch(first, client, second)).toBeUndefined()
+  expect(selectWatch(first, client, { ...target, originUrl: 'different' })).toBeUndefined()
+  expect(selectWatch(first, {} as WakuClient, second)?.targets).toEqual([second])
 })
