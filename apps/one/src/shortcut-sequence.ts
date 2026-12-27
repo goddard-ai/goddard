@@ -2,6 +2,28 @@ import { matchesStroke, type ShortcutKey, type Stroke } from './composer-shortcu
 
 export type Binding<Action> = { action: Action; keys: Stroke[] }
 
+// macOS Option can produce a dead key or a symbol such as π instead of P.
+// Read modifier fields explicitly because native KeyboardEvent fields aren't enumerable.
+export function optionLetter(
+  event: ShortcutKey & {
+    code?: string
+    repeat?: boolean
+    defaultPrevented?: boolean
+  },
+) {
+  if (!event.altKey || !event.code || !/^Key[A-Z]$/.test(event.code)) return event
+  return {
+    key: event.code.slice(3),
+    metaKey: event.metaKey,
+    ctrlKey: event.ctrlKey,
+    altKey: true,
+    shiftKey: event.shiftKey,
+    repeat: event.repeat,
+    defaultPrevented: event.defaultPrevented,
+    getModifierState: event.getModifierState?.bind(event),
+  }
+}
+
 export function shortcutSequence<Action extends string>(repeatable?: ReadonlySet<Action>) {
   let pending: Binding<Action>[] = []
   let expires = 0

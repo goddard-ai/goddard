@@ -1,5 +1,5 @@
 import { resolveShortcut, type ShortcutKey } from './composer-shortcuts'
-import { shortcutSequence, type Binding } from './shortcut-sequence'
+import { optionLetter, shortcutSequence, type Binding } from './shortcut-sequence'
 
 export type TerminalShortcut = 'new' | 'cycle' | 'focus' | 'split' | 'split-down' | 'maximize'
 
@@ -51,24 +51,7 @@ export function terminalShortcutMatcher(
       inTerminal: boolean,
     ) {
       const active = inTerminal ? bindings : workspace
-      // Option can turn D into ∂ on macOS. The split binding uses the physical letter.
-      if (event.altKey && /^Key[A-Z]$/.test(event.code)) {
-        return sequence.match(
-          {
-            key: event.code.slice(3),
-            metaKey: event.metaKey,
-            ctrlKey: event.ctrlKey,
-            altKey: true,
-            shiftKey: event.shiftKey,
-            repeat: event.repeat,
-            defaultPrevented: event.defaultPrevented,
-            getModifierState: event.getModifierState?.bind(event),
-          },
-          event.isComposing,
-          active,
-        )
-      }
-      return sequence.match(event, event.isComposing, active)
+      return sequence.match(optionLetter(event), event.isComposing, active)
     },
   }
 }

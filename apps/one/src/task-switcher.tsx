@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { desktopTaskNavigation } from './desktop-shortcuts.macos'
 import {
   taskNavigationMatcher,
+  isTaskAction,
   navigationAction,
   releasesTaskSwitch,
   type NavigationAction,
@@ -118,6 +119,15 @@ export function TaskSwitcher({
       const cursor = active.visit
       const action = keys.current?.match(e, cursor ? 'switcher' : mode)
       if (e.defaultPrevented || e.isComposing || (!action && !cursor)) return
+      if (
+        !cursor &&
+        action &&
+        (action === 'prefix' || isTaskAction(action)) &&
+        document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')
+      ) {
+        keys.current?.reset()
+        return
+      }
       if (action && navigationAction(action)) {
         if (navigate(action)) {
           e.preventDefault()

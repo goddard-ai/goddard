@@ -161,3 +161,64 @@ test('explicit held-Control commands take priority over bare arrow aliases, incl
   expect(match(key('u', true), 'switcher')).toBe('first')
   expect(match(key('ArrowUp'), 'switcher')).toBe('backward')
 })
+
+test('workspace attention and task edits respect Option characters, repeat suppression and overlays', () => {
+  const { match } = keys()
+  const commands = [
+    [cmd('d'), 'latest-unseen'],
+    [{ ...cmd('D'), shiftKey: true }, 'park'],
+    [{ ...cmd('¨'), code: 'KeyU', altKey: true }, 'unread'],
+    [{ ...cmd('π'), code: 'KeyP', altKey: true }, 'pin'],
+    [{ ...cmd('A'), shiftKey: true }, 'archive'],
+  ] as const
+  for (const [event, action] of commands) {
+    expect(match(event, 'workspace')).toBe(action)
+    expect(match({ ...event, repeat: true }, 'workspace')).toBe('prefix')
+    expect(match({ ...event, isComposing: true }, 'workspace')).toBeNull()
+    for (const surface of ['sidebar', 'switcher', 'cycle'] as const)
+      expect(match(event, surface)).toBeNull()
+  }
+  expect(match({ ...cmd('π'), code: 'KeyP', altKey: true, shiftKey: true }, 'workspace')).toBeNull()
+})
+
+test('attention, archive and pin overrides can share a prefix without dispatching after a task change', () => {
+  const { match, reset } = keys(
+    {
+      command_id: 'workspace.latest_unseen',
+      operation: 'replace',
+      context: 'Workspace',
+      sequence: [['ctrl', 'j']],
+    },
+    { command_id: 'workspace.mark_unread_next', operation: 'unbind' },
+    {
+      command_id: 'workspace.mark_unread',
+      operation: 'add',
+      context: 'Workspace',
+      sequence: [['cmd', 'g'], ['u']],
+    },
+    { command_id: 'workspace.pin_task', operation: 'replace', sequence: [['cmd', 'g'], ['p']] },
+    { command_id: 'workspace.archive_task', operation: 'replace', sequence: [['cmd', 'g'], ['a']] },
+  )
+  expect(match(cmd('d'), 'workspace')).toBeNull()
+  expect(match({ ...cmd('D'), shiftKey: true }, 'workspace')).toBeNull()
+  expect(match({ ...cmd('A'), shiftKey: true }, 'workspace')).toBeNull()
+  expect(match({ ...cmd('π'), altKey: true, code: 'KeyP' }, 'workspace')).toBeNull()
+  expect(match({ ...cmd('¨'), altKey: true, code: 'KeyU' }, 'workspace')).toBe('unread')
+  expect(match(key('j', true), 'workspace')).toBe('latest-unseen')
+  for (const [name, action] of Object.entries({ p: 'pin', u: 'unread', a: 'archive' })) {
+    expect(match(cmd('g'), 'workspace')).toBe('prefix')
+    reset()
+    expect(match(key(name), 'workspace')).toBeNull()
+    expect(match(cmd('g'), 'workspace')).toBe('prefix')
+    expect(match(key(name), 'workspace')).toBe(action)
+  }
+})
+
+test('an archive binding cannot silently shadow a navigation command', () => {
+  const { match } = keys({
+    command_id: 'workspace.archive_task',
+    operation: 'add',
+    sequence: [['secondary', '1']],
+  })
+  expect(match(cmd('1'), 'workspace')).toBe('prefix')
+})

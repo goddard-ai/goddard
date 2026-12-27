@@ -250,7 +250,8 @@ import type { TerminalActions } from './terminal-checkout'
 import { composerMatcher } from './composer-shortcuts'
 import { terminalShortcutMatcher } from './terminal-shortcuts'
 import { desktopComposerShortcuts, desktopPushBindings, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
-import { remoteTaskShortcut } from './remote-task-shortcut'
+import { taskShortcutTarget } from './task-shortcut-target'
+import { isTaskAction, type TaskAction } from './task-navigation-shortcuts'
 import type { RemoteTerminalCommand } from './remote-terminals'
 import { TerminalToggle } from './terminal-toggle'
 import { TerminalView } from './terminal-view.macos'
@@ -3946,6 +3947,45 @@ function DesktopWorkspace() {
     setMode(undefined)
   }
 
+  function runTaskShortcut(action: TaskAction) {
+    if (phase !== 'connected' || !connectedClient?.connected || connectedClientRef.current !== connectedClient)
+      return false
+    const remote = !!remoteSelected && !selectedTerminalId
+    const destination = taskShortcutTarget(
+      action, batch.ids.size, batchTasks, viewedTask, remote,
+      remote ? !!remoteTerminalFocused.current : !!focusedTerminalId,
+    )
+    if (!destination) return false
+    if (destination === 'next' || destination === 'park') {
+      goToNextUnread(destination === 'park')
+      return true
+    }
+    if (destination === 'remote') {
+      if (!remoteRow || !remoteWorkspace) return false
+      const { target, task } = remoteRow
+      const { catalogs } = remoteWorkspace
+      if (catalogs.identityFor(target.hostId) !== target.identity) return false
+      if (action === 'unread') markRemoteUnread()
+      else if (action === 'pin') {
+        void catalogs.changeRemotePlacement(target, task.metadata_revision ?? 0, { kind: 'pin' })
+          .then(result => {
+            if (result) showTaskToast(1, result)
+          })
+          .catch(error => {
+            setWorkspaceError(error instanceof Error ? error.message : 'Could not update the task pin.')
+          })
+      } else if (action === 'archive' && !remoteRow.status && archivableTask(task as AgentSession))
+        archiveRemoteTask(task as AgentSession, target)
+      else return false
+      return true
+    }
+    if (action === 'unread') markUnread(destination)
+    else if (action === 'pin') void toggleBatchPins(destination, true)
+    else if (action === 'archive' && destination.every(archivableTask)) archive.archive(destination)
+    else return false
+    return true
+  }
+
   const matchComposer = useRef<ReturnType<typeof composerMatcher> | null>(null)
   useEffect(() => {
     matchComposer.current = composerMatcher(desktopComposerShortcuts(), () =>
@@ -3990,59 +4030,7 @@ function DesktopWorkspace() {
         if (!event.repeat) openTaskProjectPicker()
         return
       }
-      if (remoteSelected && !selectedTerminalId) {
-        const action = remoteTaskShortcut(event, !!remoteTerminalFocused.current)
-        if (action) {
-          event.preventDefault()
-          if (action === 'unread') markRemoteUnread()
-          else if (remoteRow && remoteWorkspace) {
-            const { target, task } = remoteRow
-            void remoteWorkspace.catalogs
-              .changeRemotePlacement(target, task.metadata_revision ?? 0, { kind: 'pin' })
-              .then((result) => {
-                if (result) showTaskToast(1, result)
-              })
-              .catch((error) => {
-                setWorkspaceError(error instanceof Error ? error.message : 'Could not update the task pin.')
-              })
-          }
-          return
-        }
-        if (!event.altKey && event.shiftKey && key === 'a') {
-          if (remoteRow && !remoteRow.status && archivableTask(remoteRow.task as AgentSession)) {
-            event.preventDefault()
-            if (!event.repeat) archiveRemoteTask(remoteRow.task as AgentSession, remoteRow.target)
-          }
-          return
-        }
-        if (event.altKey || key === 'l') return
-      }
-      if (event.altKey) {
-        const targets = batchTasks.length ? batchTasks : viewedTask ? [viewedTask] : []
-        if (event.shiftKey || !targets.length) return
-        if (key === 'u' || event.code === 'KeyU') {
-          event.preventDefault()
-          markUnread(targets)
-        } else if ((key === 'p' || event.code === 'KeyP') && !focusedTerminalId) {
-          event.preventDefault()
-          void toggleBatchPins(targets, true)
-        }
-        return
-      }
-      if (event.shiftKey && key === 'a') {
-        const targets = batchTasks.length ? batchTasks : viewedTask ? [viewedTask] : []
-        if (targets.length && targets.every(archivableTask)) {
-          event.preventDefault()
-          if (!event.repeat) archive.archive(targets)
-        }
-        return
-      }
-      if (key === 'd') {
-        event.preventDefault()
-        goToNextUnread(event.shiftKey)
-        return
-      }
-      if (event.shiftKey) return
+      if (event.altKey || event.shiftKey) return
       if (key !== 'n') return
       event.preventDefault()
       if (!selectedTerminalId && draftSwitcher.open(projectSources())) return
@@ -7894,7 +7882,7 @@ function DesktopWorkspace() {
       {draftSwitcher.overlay}
       <TaskSwitcher
         scope={desktopSelectionReady && connectedClient && taskState ? selectionScope : null}
-        location={JSON.stringify([selectedTerminalId, remoteSelected, selectedTaskId])}
+        location={JSON.stringify([pageScope, ...batch.ids])}
         current={selectedTerminalId ? null : remoteSelected
           ? switchRemotes.selectionKeys.get(remoteSelected) ?? null : viewedTask?.id ?? null}
         tasks={switchTasks}
@@ -7903,6 +7891,7 @@ function DesktopWorkspace() {
         mode={commandPaletteOpen ? 'cycle' : fileFinderOpen || remoteFinderOpen || finderProjectPickerOpen
           ? 'sidebar' : 'workspace'}
         navigate={action => {
+          if (isTaskAction(action)) return runTaskShortcut(action)
           if (action === 'back' || action === 'next') {
             moveHistory(action === 'back' ? -1 : 1)
             return true

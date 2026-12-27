@@ -1,8 +1,9 @@
 import { shortcutResolver, type ShortcutKey } from './composer-shortcuts'
-import { shortcutSequence, type Binding } from './shortcut-sequence'
+import { optionLetter, shortcutSequence, type Binding } from './shortcut-sequence'
 
 export type TaskMovement = 'forward' | 'backward' | 'first' | 'last'
-export type NavigationAction = 'back' | 'next' | `sidebar.${number}`
+export type TaskAction = 'latest-unseen' | 'park' | 'unread' | 'pin' | 'archive'
+export type NavigationAction = 'back' | 'next' | `sidebar.${number}` | TaskAction
 type Action = NavigationAction | TaskMovement | 'confirm' | 'cancel'
 export type NavigationMode = 'workspace' | 'sidebar' | 'cycle' | 'switcher'
 
@@ -12,6 +13,7 @@ export function taskNavigationProfile(bytes?: ArrayBuffer) {
   const modal: Binding<Action>[] = []
   const sidebar: Binding<Action>[] = []
   const history: Binding<Action>[] = []
+  const tasks: Binding<Action>[] = []
   function add(
     rows: Binding<Action>[],
     action: Action,
@@ -43,6 +45,11 @@ export function taskNavigationProfile(bytes?: ArrayBuffer) {
   add(modal, 'cancel', 'switcher.task_cancel', 'TaskSwitcher', ['escape'])
   add(history, 'back', 'workspace.navigate_back', 'Workspace', ['secondary', '['])
   add(history, 'next', 'workspace.navigate_forward', 'Workspace', ['secondary', ']'])
+  add(tasks, 'latest-unseen', 'workspace.latest_unseen', 'Workspace', ['secondary', 'd'])
+  add(tasks, 'park', 'workspace.mark_unread_next', 'Workspace', ['secondary', 'shift', 'd'])
+  add(tasks, 'unread', 'workspace.mark_unread', 'Workspace', ['secondary', 'alt', 'u'])
+  add(tasks, 'pin', 'workspace.pin_task', 'Workspace', ['secondary', 'alt', 'p'])
+  add(tasks, 'archive', 'workspace.archive_task', 'Workspace', ['secondary', 'shift', 'a'])
   for (let i = 1; i <= 9; i++)
     add(sidebar, `sidebar.${i}`, `sidebar.task.${i}`, undefined, ['secondary', String(i)])
 
@@ -70,7 +77,7 @@ export function taskNavigationProfile(bytes?: ArrayBuffer) {
     cycle,
     switcher: [...cycle, ...modal, ...held],
     sidebar: [...cycle, ...sidebar],
-    workspace: [...cycle, ...sidebar, ...history],
+    workspace: [...cycle, ...sidebar, ...history, ...tasks],
   }
 }
 
@@ -79,17 +86,34 @@ export function taskNavigationMatcher(profile: ReturnType<typeof taskNavigationP
   return {
     reset: sequence.reset,
     match(
-      event: ShortcutKey & { repeat?: boolean; defaultPrevented?: boolean; isComposing?: boolean },
+      event: ShortcutKey & {
+        code?: string
+        repeat?: boolean
+        defaultPrevented?: boolean
+        isComposing?: boolean
+      },
       mode: NavigationMode,
       now = Date.now(),
     ) {
-      return sequence.match(event, !!event.isComposing, profile[mode], now)
+      return sequence.match(optionLetter(event), !!event.isComposing, profile[mode], now)
     },
   }
 }
 
+export function isTaskAction(action: Action | 'prefix'): action is TaskAction {
+  return (
+    action === 'latest-unseen' ||
+    action === 'park' ||
+    action === 'unread' ||
+    action === 'pin' ||
+    action === 'archive'
+  )
+}
+
 export function navigationAction(action: Action | 'prefix'): action is NavigationAction {
-  return action === 'back' || action === 'next' || action.startsWith('sidebar.')
+  return (
+    isTaskAction(action) || action === 'back' || action === 'next' || action.startsWith('sidebar.')
+  )
 }
 
 export function releasesTaskSwitch(event: Pick<KeyboardEvent, 'ctrlKey' | 'key'>) {
