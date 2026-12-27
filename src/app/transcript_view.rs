@@ -5922,6 +5922,7 @@ impl Waku {
         let id = format!("boss-approve-{appearance_id}");
         let focus = self.transcript_control_focus(id.clone(), cx);
         let approve = approval
+            .text_color(theme.text_ghost)
             .id(SharedString::from(id))
             .track_focus(&focus)
             .tab_index(0)
@@ -6018,7 +6019,7 @@ impl Waku {
             .gap(px(5.0))
             .ui_text(TextRole::Compact)
             .ml(px(2.))
-            .text_color(theme.text_secondary)
+            .text_color(theme.text_ghost)
             .rounded(px(8.0))
             .flex()
             .items_center()
@@ -6355,7 +6356,7 @@ impl Waku {
                 .track_focus(&focus)
                 .tab_index(0)
                 .flex().items_center().gap(px(5.0)).h(px(27.0)).px(px(7.0))
-                .rounded(px(8.0)).text_size(sp(12.0)).text_color(theme.text_secondary)
+                .rounded(px(8.0)).text_size(sp(12.0)).text_color(theme.text_ghost)
                 .cursor_pointer()
                 .hover(|style| style.bg(theme.overlay_strong))
                 .focus_visible(|style| style.bg(theme.focus_highlight()))
