@@ -1,0 +1,1 @@
+- In the One desktop preview, show the desktop avatar for named senders in task conversations.

@@ -1,4 +1,7 @@
-import { useContext, useEffect } from 'react'
+import type { BossIdentity } from '@waku/client'
+import { senderAvatar } from './sender-avatar'
+import { mascotSource } from './mascot-pack.macos'
+import { useContext, useEffect, useState } from 'react'
 import { createButton } from 'onyxia/pandacss'
 import { useSnapshot } from 'onyxia/valtio'
 import { DesktopLanguage, desktopText } from './desktop-language'
@@ -49,13 +52,10 @@ export function MessageSource({
     <>
       {identity ? (
         <div className={styles.named}>
-          <span
-            className={styles.initial}
-            data-circle={identity.avatarStyle === 'lineFace'}
-            aria-hidden="true"
-          >
-            {Array.from(identity.name)[0] ?? 'B'}
-          </span>
+          <SenderAvatar
+            key={identity.avatarStyle + ':' + identity.avatarSeed}
+            identity={identity}
+          />
           {desktopText(locale, 'transcript.sent_by_boss', { name: identity.name })}
         </div>
       ) : sender && visit ? (
@@ -90,5 +90,42 @@ export function MessageSource({
         </div>
       )}
     </>
+  )
+}
+
+function SenderAvatar({ identity }: { identity: BossIdentity }) {
+  const { avatarSeed, avatarStyle } = identity
+  const [source, setSource] = useState<string | null>(null)
+  useEffect(() => {
+    let current = true
+    async function load() {
+      try {
+        const url =
+          avatarStyle === 'mascots'
+            ? await mascotSource(avatarSeed)
+            : 'data:image/svg+xml;base64,' + btoa(senderAvatar(avatarStyle, avatarSeed))
+        if (current) setSource(url)
+      } catch {
+        // Match the desktop's initial fallback when a pack or style is unavailable.
+      }
+    }
+    void load()
+    return () => {
+      current = false
+    }
+  }, [avatarSeed, avatarStyle])
+  const circle = avatarStyle === 'lineFace'
+  return source ? (
+    <img
+      className={styles.avatar}
+      data-circle={circle}
+      src={source}
+      alt=""
+      onError={() => setSource(null)}
+    />
+  ) : (
+    <span className={styles.initial} data-circle={circle} aria-hidden="true">
+      {Array.from(identity.name)[0] ?? 'B'}
+    </span>
   )
 }

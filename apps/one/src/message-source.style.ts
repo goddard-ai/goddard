@@ -23,6 +23,12 @@ export default {
   chip: css(chip),
   link: css({ ...chip, cursor: 'pointer', _focusVisible: focus }),
   named: css(source),
+  avatar: css({
+    width: '18px',
+    height: '18px',
+    borderRadius: '6px',
+    '&[data-circle=true]': { borderRadius: '50%' },
+  }),
   initial: css({
     display: 'flex',
     alignItems: 'center',
