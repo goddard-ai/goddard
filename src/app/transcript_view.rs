@@ -2588,9 +2588,7 @@ impl Waku {
         let response_turn_id = self
             .transcript_display_session()
             .and_then(|session| response_row_turn_id(session, kind));
-        let (boss_header, needs_decision) = self
-            .boss_chat_header(kind, &theme)
-            .map_or((None, false), |(header, pending)| (Some(header), pending));
+        let boss_header = self.boss_chat_header(kind, &theme);
         let boss_message_id = match kind {
             TranscriptRowKind::Message(index) => self
                 .transcript_display_session()
@@ -3155,8 +3153,6 @@ impl Waku {
                     .max_w(px(CONTENT_MAX_WIDTH))
                     .min_w_0()
                     .when_some(new_content_dot, |column, dot| column.relative().child(dot))
-                    .when(needs_decision, |column| column.border_l_2()
-                        .border_color(theme.warning).pl(px(10.0)))
                     .children(boss_header)
                     .child(inner)
                     .children(boss_routing_notice)
@@ -3166,6 +3162,7 @@ impl Waku {
                             tr!("boss.outcome_started"),
                             context,
                             theme.text_secondary,
+                            theme.event_background,
                             &theme,
                         ))
                     }))
@@ -5987,6 +5984,7 @@ impl Waku {
                 outcome: None,
             },
             theme.text,
+            theme.event_background,
             theme,
         );
         let Some((request, session)) = request.and_then(|r| Some((r, r.coordinator_session?)))
@@ -6191,7 +6189,7 @@ impl Waku {
         &self,
         kind: TranscriptRowKind,
         theme: &Theme,
-    ) -> Option<(AnyElement, bool)> {
+    ) -> Option<AnyElement> {
         use waku_protocol::boss_chat::EventContent;
         let state = self.boss_ui.states.get(&self.transcript_boss_chat_key()?)?;
         let reader = &self.boss_ui.chat_reading;
@@ -6204,7 +6202,7 @@ impl Waku {
             TranscriptRowKind::BossChatDeliverable(index) => state.chat_events.get(index)?,
             _ => return None,
         };
-        let mut needs_decision = false;
+        let mut background = theme.event_background;
         let (symbol, label, color) = match &event.content {
             EventContent::Answer { intent, .. } => {
                 use waku_protocol::boss_chat::AnswerIntent;
@@ -6241,7 +6239,7 @@ impl Waku {
                         theme.text_secondary,
                     )
                 } else {
-                    needs_decision = true;
+                    background = gpui::rgba(0xCC820F1C).into();
                     if *urgent {
                         (
                             "icons/circle-alert.svg",
@@ -6300,9 +6298,8 @@ impl Waku {
         };
         let context =
             self.boss_chat_event_context(state, event.project_id, event.outcome_id, event.task_id);
-        Some((
-            Self::boss_event_header(symbol, label, context, color, theme),
-            needs_decision,
+        Some(Self::boss_event_header(
+            symbol, label, context, color, background, theme,
         ))
     }
 
@@ -6312,6 +6309,7 @@ impl Waku {
         label: impl IntoElement,
         context: EventContext,
         color: Hsla,
+        background: Hsla,
         theme: &Theme,
     ) -> AnyElement {
         let has_both = context.project.is_some() && context.outcome.is_some();
@@ -6333,7 +6331,7 @@ impl Waku {
                     .py(px(4.))
                     .gap(px(6.))
                     .rounded_full()
-                    .bg(theme.event_background)
+                    .bg(background)
                     .text_color(color)
                     .child(icon(symbol, 15., color))
                     .child(label),
