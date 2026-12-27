@@ -399,6 +399,8 @@ export function RemoteTerminalDock({
                   client={git.client}
                   id={id}
                   owner={git.task.id}
+                  remote
+                  commandTask={() => git.task}
                   command={pane.command}
                   commandTerminal={pane.commandTerminal}
                   cwd={item.cwd}

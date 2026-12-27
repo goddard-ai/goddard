@@ -1,3 +1,4 @@
+import { createTerminalCommand } from '../src/terminal-command'
 import { checkAttention } from './smoke-attention'
 import { checkFirstPrompt, checkRemoteFirstPrompt } from './smoke-first-prompt'
 import { checkResponseFork } from './smoke-response-fork'
@@ -1903,6 +1904,46 @@ async function checkTerminal(
       () => /(?:^|\n)goddard-terminal-ready\r?\n37 91\r?\n/.test(output),
       'The terminal did not return the command result and new dimensions.',
     )
+
+    // Keep the provider local to this fixture and exercise the daemon's actual
+    // generation path without relying on an installed CLI or sending any data.
+    const binary = join(await realpath(directory), 'command-bar-provider')
+    await writeFile(binary, [
+      '#!/bin/sh',
+      'case "$*" in',
+      '  *terminal-ready*"Request: write the proof"*) echo "printf generated > command-bar-proof" ;;',
+      '  *) exit 1 ;;',
+      'esac',
+    ].join('\n'), { mode: 0o700 })
+    const provider = {
+      get connected() { return client.connected },
+      async request(...args: Parameters<WakuClient['request']>) {
+        const [command] = args
+        if (command.type === 'getSettings')
+          return { type: 'settings', settings: { provider_binary_overrides: { codex: binary } } }
+        if (command.type === 'workspace' && command.operation.type === 'generateTerminalCommand' &&
+            command.operation.invocation.binary !== binary)
+          throw new Error('The terminal provider escaped the isolated fixture.')
+        return client.request(...args)
+      },
+    } as WakuClient
+    const target = terminal.commandTarget(terminal.inputEpoch)
+    if (!target) throw new Error('No terminal prompt available for command review.')
+    const bar = createTerminalCommand({
+      client: provider, task: { provider: 'codex' } as AgentSession,
+      cwd: worktree, shell: 'sh', current: target.current, insert: target.insert,
+      context: async () => output, mode: async () => 'plain', close() {},
+    }, 'en')
+    bar.state.text = 'write the proof'
+    await bar.confirm(true)
+    const proof = join(worktree, 'command-bar-proof')
+    if (bar.state.text !== 'printf generated > command-bar-proof' || !target.current() || existsSync(proof))
+      throw new Error(bar.state.error || 'Terminal command was not held for review.')
+    bar.state.text = 'printf reviewed > command-bar-proof'
+    await bar.confirm(true)
+    await waitFor(() => existsSync(proof), 'Reviewed terminal command did not run.')
+    if (await readFile(proof, 'utf8') !== 'reviewed')
+      throw new Error('The terminal ran the wrong version of the command.')
 
     write(
       "smoke_terminal=original; touch smoke-waiting; " +

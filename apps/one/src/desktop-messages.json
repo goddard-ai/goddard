@@ -389,6 +389,56 @@
     "ja": "変更をプッシュしました",
     "zh-CN": "已推送更改"
   },
+  "terminal_command.open": {
+    "en": "Generate Command…",
+    "ja": "コマンドを生成…",
+    "zh-CN": "生成命令…"
+  },
+  "terminal_command.placeholder": {
+    "en": "Describe a command…",
+    "ja": "コマンドを説明…",
+    "zh-CN": "描述要生成的命令…"
+  },
+  "terminal_command.generate": {
+    "en": "generate",
+    "ja": "生成",
+    "zh-CN": "生成"
+  },
+  "terminal_command.insert": {
+    "en": "insert",
+    "ja": "挿入",
+    "zh-CN": "插入"
+  },
+  "terminal_command.run": {
+    "en": "insert and run",
+    "ja": "挿入して実行",
+    "zh-CN": "插入并运行"
+  },
+  "terminal_command.dismiss": {
+    "en": "dismiss",
+    "ja": "閉じる",
+    "zh-CN": "取消"
+  },
+  "terminal_command.generating": {
+    "en": "Generating command…",
+    "ja": "コマンドを生成中…",
+    "zh-CN": "正在生成命令…"
+  },
+  "terminal_command.via": {
+    "en": "via %{provider}",
+    "ja": "%{provider} で生成",
+    "zh-CN": "由 %{provider} 生成"
+  },
+  "terminal_command.multiline_blocked": {
+    "en": "This shell can't accept multiple pasted lines safely — shorten it to one line or copy it out",
+    "ja": "このシェルでは複数行を安全にペーストできません。1行にするか、コピーしてください",
+    "zh-CN": "当前 shell 无法安全地粘贴多行——请缩短为一行或自行复制"
+  },
+  "terminal_command.agent_unavailable": {
+    "en": "No agent CLI is available to generate commands",
+    "ja": "コマンドを生成できるエージェント CLI がありません",
+    "zh-CN": "没有可用于生成命令的智能体 CLI"
+  },
   "files.preview_markdown": {
     "en": "Preview markdown",
     "ja": "Markdown をプレビュー",

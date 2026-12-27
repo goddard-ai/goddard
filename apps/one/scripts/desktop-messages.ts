@@ -1,6 +1,17 @@
 // Compile the ported surfaces from the same catalogs as the Rust desktop.
 // Keep YAML parsing and filesystem reads out of the native runtime.
 const keys = [
+  'terminal_command.open',
+  'terminal_command.placeholder',
+  'terminal_command.generate',
+  'terminal_command.insert',
+  'terminal_command.run',
+  'terminal_command.dismiss',
+  'terminal_command.generating',
+  'terminal_command.via',
+  'terminal_command.multiline_blocked',
+  'terminal_command.agent_unavailable',
+
   'common.close',
   'project.no_project_name',
   'input.go_to_line',

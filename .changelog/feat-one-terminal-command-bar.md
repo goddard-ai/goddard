@@ -1,0 +1,1 @@
+- One terminals now open a command bar with ⌘I. Describe a command, review and edit the suggestion, then press Enter to insert it or ⌘Enter to run it.

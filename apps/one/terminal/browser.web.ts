@@ -7,6 +7,7 @@ import { GhosttyCore } from '@wterm/ghostty'
 import '@wterm/dom/css'
 import { shellControlKey, terminalWindowShortcut } from './control-keys'
 import { savedLines, boundedText } from '../src/terminal-scrollback-snapshot'
+import { commandContext } from './command-context'
 import { terminalScrollback } from './scrollback'
 import { clearScrollbackSequence } from './clear-scrollback'
 import { createTerminalEscape } from './escape'
@@ -22,6 +23,7 @@ declare global {
     webkit: { messageHandlers: { terminal: { postMessage(value: unknown): void } } }
     terminalFind?: (text: string, step?: number) => void
     terminalMode?: () => string
+    terminalCommandContext?: () => string
     terminalRestore?: (text: string) => void
     terminalSnapshot?: () => string | null
     terminalScrollback?: () => string
@@ -177,6 +179,12 @@ document.addEventListener(
       clearOutputSelection()
     if (!event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return
     const key = event.key.toLowerCase()
+    if (!event.shiftKey && key === 'i') {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      if (!event.repeat) send({ type: 'commandOpen' })
+      return
+    }
     if (!event.shiftKey && key === 'f') {
       event.preventDefault()
       event.stopImmediatePropagation()
@@ -297,6 +305,7 @@ void (async () => {
       core.usingAltScreen()
         ? null
         : boundedText(terminalScrollback(core, savedLines).replace(/^\n+|\n+$/g, ''))
+    window.terminalCommandContext = () => commandContext(core)
     window.terminalScrollback = () => terminalScrollback(core)
     clearScrollback = () => {
       const sequence = clearScrollbackSequence(core)

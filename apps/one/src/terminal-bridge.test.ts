@@ -343,14 +343,19 @@ test('delayed WebKit messages keep their arrival connection even before renderer
   bridge.receive({ type: 'input', data: 'stale before startup' }, beforeReady)
   await Bun.sleep(0)
   const old = bridge.inputEpoch
+  const review = bridge.commandTarget(old)!
+  expect(review.current()).toBeTrue()
   connection('disconnected')
   const offline = bridge.inputEpoch
   connection('connected')
   await Bun.sleep(0)
+  expect(() => review.insert('old command')).toThrow('input changed')
+  const newReview = bridge.commandTarget(bridge.inputEpoch)!
   bridge.receive({ type: 'input', data: 'old paste\r' }, old)
   bridge.receive({ type: 'input', data: 'offline key' }, offline)
   bridge.receive({ type: 'resize', cols: 90, rows: 32 }, offline)
   bridge.receive({ type: 'input', data: 'fresh' }, bridge.inputEpoch)
+  expect(() => newReview.insert('late command')).toThrow('input changed')
   await Bun.sleep(0)
   bridge.detach()
   expect(calls).toEqual(['openTerminal', 'resizeTerminal', 'resizeTerminal', 'fresh', 'unsubscribed'])
@@ -383,6 +388,14 @@ test('checkout waits for WebKit messages and cancels only when queued input arri
     pendingMessages: () => messages,
   })
   bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+  const review = bridge.commandTarget(bridge.inputEpoch)!
+  await expect(review.mode(async () => {
+    messages = Bun.sleep(0).then(() => bridge.receive({ type: 'input', data: 'pending' }))
+    return 'plain'
+  })).rejects.toThrow('input changed')
+  expect(review.current()).toBeFalse()
+  await Bun.sleep(0)
+  expect(writes.splice(0)).toEqual(['pending'])
   for (const input of [true, false]) {
     let release!: () => void
     const delayed = new Promise<void>(resolve => { release = resolve })

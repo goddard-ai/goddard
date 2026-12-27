@@ -6993,6 +6993,16 @@ function DesktopWorkspace() {
                   client={client}
                   id={terminal.id}
                   owner={terminal.owner}
+                  remote={!!terminal.remote}
+                  commandTask={() => {
+                    if (terminal.remote) {
+                      const host = remoteWorkspace?.remotes.state.hosts[terminal.remote.hostId]
+                      if (!host?.catalog || !("type" in host.catalog)) return null
+                      const session = host.catalog.sessions.find(row => row.id === terminal.owner)
+                      return session ? (session as AgentSession) : null
+                    }
+                    return taskState?.sessions.find(row => row.id === terminal.owner) ?? selectedTask ?? null
+                  }}
                   command={terminal.command}
                   commandTerminal={terminal.commandTerminal}
                   cwd={terminal.launchDirectory ?? terminal.cwd}

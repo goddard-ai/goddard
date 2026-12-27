@@ -142,29 +142,47 @@ export class TerminalBridge {
     void this.checkout
       .prepare(
         target,
-        async () => {
-          await this.output
-          if (this.disposed || this.exited || this.session.inputEpoch !== epoch) return null
-          const value = await mode()
-          // A key or paste may already be in WebKit's queue, behind a frame
-          // check or clipboard operation. Drain only message decoding here.
-          // PTY writes are queued behind this operation and must not be awaited.
-          const pending = this.events.pendingMessages
-          if (pending) {
-            let batch: Promise<void>
-            do {
-              batch = pending()
-              await batch
-              if (this.disposed || this.exited || this.session.inputEpoch !== epoch) return null
-            } while (inputRevision === this.inputRevision && batch !== pending())
-          }
-          if (inputRevision !== this.inputRevision)
-            throw new Error('terminal input changed; try again')
-          return value
-        },
+        () => this.checkedMode(epoch, inputRevision, mode),
         (data) => this.session.write(encodeUtf8(data), epoch),
       )
       .then((apply) => this.enqueue(() => apply().catch(report)), report)
+  }
+
+  private async checkedMode(epoch: symbol | null, inputRevision: number, mode: () => Promise<unknown>) {
+    await this.output
+    if (this.disposed || this.exited || this.session.inputEpoch !== epoch) return null
+    const value = await mode()
+    // A key or paste may already be in WebKit's queue, behind a frame
+    // check or clipboard operation. Drain only message decoding here.
+    // PTY writes are queued behind this operation and must not be awaited.
+    const pending = this.events.pendingMessages
+    if (pending) {
+      let batch: Promise<void>
+      do {
+        batch = pending()
+        await batch
+        if (this.disposed || this.exited || this.session.inputEpoch !== epoch) return null
+      } while (inputRevision === this.inputRevision && batch !== pending())
+    }
+    if (inputRevision !== this.inputRevision)
+      throw new Error('terminal input changed; try again')
+    return value
+  }
+
+  // A reviewed command belongs to the same prompt and connection it was generated for.
+  commandTarget(epoch: symbol | null) {
+    const revision = this.inputRevision
+    const current = () => this.ready && !this.disposed && !this.exited && epoch !== null &&
+      this.inputEpoch === epoch && this.inputRevision === revision
+    if (!current()) return null
+    return {
+      current,
+      mode: (read: () => Promise<unknown>) => this.checkedMode(epoch, revision, read),
+      insert: (data: string) => {
+        if (!current()) throw new Error('The terminal input changed.')
+        this.receive({ type: 'input', data }, epoch)
+      },
+    }
   }
 
   get inputEpoch() {

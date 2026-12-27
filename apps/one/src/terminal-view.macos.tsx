@@ -1,20 +1,23 @@
+import { createTerminalCommand } from './terminal-command'
+import { TerminalCommandBar } from './terminal-command-bar'
+import commandStyles from './terminal-command-bar.style'
 import { desktopTerminalShortcuts } from './desktop-shortcuts.macos'
 import { localServerURL } from './terminal-localhost'
 import { useSnapshot } from 'onyxia/valtio'
 import { applyFontAction, desktopFonts } from './desktop-font-store'
 import { One } from 'one'
-import type { CustomCommand, WakuClient } from '@waku/client'
+import type { AgentSession, CustomCommand, WakuClient } from '@waku/client'
 import { macOS } from 'one/macos'
 import { Bundle, FileManager, ProcessInfo } from 'one/macos/Foundation'
 import { NSApplication, type NSResponder } from 'one/macos/AppKit'
 import { WKWebView, WKWebViewConfiguration } from 'one/macos/WebKit'
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import type { TerminalActions } from './terminal-checkout'
 import { missingShellHandler } from './terminal-relaunch'
 import { readMacLegacyScrollback } from './legacy-terminal-state.macos'
 import { terminalHistory } from './terminal-history.macos'
 import { createTerminalHistoryBinding } from './terminal-history-binding'
-import type { FindResult } from './desktop-language'
+import { DesktopLanguage, type FindResult } from './desktop-language'
 import { TerminalFind } from './terminal-find'
 import { TerminalBridge } from './terminal-bridge'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
@@ -26,6 +29,8 @@ export function TerminalView({
   client,
   id,
   owner,
+  commandTask,
+  remote,
   command,
   commandTerminal,
   cwd,
@@ -60,6 +65,8 @@ export function TerminalView({
   client: WakuClient
   id: string
   owner?: string
+  commandTask: () => AgentSession | null
+  remote?: boolean
   command?: CustomCommand
   commandTerminal?: boolean
   cwd: string
@@ -104,7 +111,15 @@ export function TerminalView({
   }, [view, rendererReady, terminalFontSize])
   const [find, setFind] = useState<{ query: string; result?: FindResult } | null>(null)
   const [findFocus, setFindFocus] = useState(0)
-  const finding = find !== null
+  const locale = useContext(DesktopLanguage)
+  const [bar, setBar] = useState<ReturnType<typeof createTerminalCommand> | null>(null)
+  const [barFocus, setBarFocus] = useState(0)
+  const commandOwner = useRef({ commandTask, savedDirectory, active, locale })
+  commandOwner.current = { commandTask, savedDirectory, active, locale }
+  const finding = find !== null || bar !== null
+  useEffect(() => {
+    if (!active) setBar(null)
+  }, [active])
   function search(text: string, step: number) {
     if (!step) setFind((previous) => previous?.query === text ? previous : { query: text })
     void view
@@ -210,6 +225,7 @@ export function TerminalView({
 
   useEffect(() => {
     setView(null)
+    setBar(null)
     setRendererReady(false)
     let disposed = false
     let controller: Awaited<WKWebViewConfiguration['userContentController']> | undefined
@@ -273,7 +289,10 @@ export function TerminalView({
                 },
               )
             : undefined,
-          exit: () => callbacks.current.onExit(),
+          exit: () => {
+            setBar(null)
+            callbacks.current.onExit()
+          },
           error: (message) => callbacks.current.onError(message),
           shortcut: (shortcut) => callbacks.current.onShortcut(shortcut),
           focus: (focused) => callbacks.current.onFocusChange(focused),
@@ -345,7 +364,30 @@ export function TerminalView({
                     history?.cleared()
                     return
                   }
+                  if (body.type === 'commandOpen') {
+                    const input = bridge?.commandTarget(epoch)
+                    const owner = commandOwner.current
+                    if (!input || !owner.active) return
+                    const task = owner.commandTask()
+                    const directory = owner.savedDirectory || cwd
+                    setFind(null)
+                    void webview.evaluateJavaScript("window.terminalFind?.('', 0)").catch(() => {})
+                    setBarFocus(value => value + 1)
+                    setBar(previous => previous ?? createTerminalCommand({
+                      client, task, cwd: directory,
+                      shell: command?.shell || (remote ? 'ssh' : ProcessInfo.processInfo.environment.SHELL),
+                      current: () => !disposed && input.current() && commandOwner.current.active &&
+                        (commandOwner.current.savedDirectory || cwd) === directory &&
+                        commandOwner.current.commandTask()?.id === task?.id,
+                      context: () => webview.evaluateJavaScript('window.terminalCommandContext()'),
+                      mode: () => input.mode(() => webview.evaluateJavaScript('window.terminalMode()')),
+                      insert: input.insert,
+                      close: () => setBar(null),
+                    }, owner.locale))
+                    return
+                  }
                   if (body.type === 'findOpen') {
+                    setBar(null)
                     setFindFocus((value) => value + 1)
                     setFind((previous) => previous ?? { query: '' })
                     return
@@ -460,7 +502,10 @@ export function TerminalView({
           }}
         />
       )}
-      <macOS.AppKitView key="terminal" view={view} style={{ flex: 1 }} />
+      <div className={commandStyles.surface}>
+        <macOS.AppKitView key="terminal" view={view} style={{ flex: 1 }} />
+        {bar && <TerminalCommandBar bar={bar} focus={barFocus} />}
+      </div>
     </>
   ) : null
 }
