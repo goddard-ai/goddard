@@ -466,6 +466,7 @@ pub(super) fn render_message_footer(
 /// Everything one transcript message row needs to render itself. Bundled
 /// because these travel together from `transcript_row` and nowhere else.
 pub(super) struct MessageRender<'a> {
+    pub(super) boss_chat: bool,
     pub(super) theme: &'a Theme,
     pub(super) message: &'a Message,
     /// The owning session's provider, used for model-switch notices.
@@ -1266,7 +1267,10 @@ fn render_markdown_message_body<'a>(
 }
 
 pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement {
+    use super::transcript::BOSS_CHAT_GROUP_GAP;
+
     let MessageRender {
+        boss_chat,
         theme,
         message,
         provider,
@@ -1322,7 +1326,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                 .flex()
                 .flex_col()
                 .items_end()
-                .gap(px(3.0))
+                .gap(px(if boss_chat { BOSS_CHAT_GROUP_GAP } else { 3.0 }))
                 .group(group_name.clone());
             if let Some((avatar, name)) = sent_by_boss {
                 column = column.child(
@@ -1704,7 +1708,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                     copied,
                     false,
                     group_name,
-                    false,
+                    boss_chat,
                     true,
                     None,
                     user_message_action,
@@ -1740,8 +1744,8 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .py(px(4.0))
-                    .gap(px(3.0))
+                    .when(!boss_chat, |column| column.py(px(4.0)))
+                    .gap(px(if boss_chat { BOSS_CHAT_GROUP_GAP } else { 3.0 }))
                     .group(group_name.clone())
                     .child(body);
                 // Turn-backed responses render one footer after every ordered row
@@ -1758,7 +1762,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                         copied,
                         show_response_token_speed,
                         group_name,
-                        false,
+                        boss_chat,
                         false,
                         assistant_message_action,
                         None,

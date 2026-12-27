@@ -1,1 +1,1 @@
-- Boss request chat links have more vertical padding and a small gap before Reply and Stop.
+- Boss Chat keeps replies and their context close, gives new requests more space, and uses quieter labels so messages lead. Request links keep a clear gap before Reply and Stop.

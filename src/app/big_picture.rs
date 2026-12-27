@@ -1789,6 +1789,7 @@ impl Waku {
                         });
                     let rendered = render_message(
                         MessageRender {
+                            boss_chat: false,
                             reply_button: None,
                             theme: &theme,
                             message: &message,

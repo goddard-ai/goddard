@@ -706,6 +706,7 @@ fn splice_history_page_rows(
     previous: &[HistoryPageRow],
     next: &[HistoryPageRow],
     preserve_scroll: bool,
+    boss_chat: bool,
 ) {
     let mut scroll = rows.logical_scroll_top();
     // The loading row stays at the top across pages. Anchor its next content
@@ -727,7 +728,11 @@ fn splice_history_page_rows(
         .flatten()
         .and_then(|key| next.iter().position(|candidate| candidate == key));
     if let Some((range, count)) = super::transcript::transcript_row_splice(previous, next) {
+        let start = range.start;
         rows.splice(range, count);
+        if boss_chat {
+            super::transcript::remeasure_chat_splice_neighbors(rows, start, count);
+        }
     }
     if let Some(item_ix) = anchor {
         rows.scroll_to(ListOffset {
@@ -928,13 +933,21 @@ impl Waku {
             &self.transcript_row_kinds.borrow(),
         );
         let preserve_scroll = self.transcript_is_scrolled.get();
-        splice_history_page_rows(&self.transcript_rows, previous, &next, preserve_scroll);
+        let boss_chat = self.transcript_boss_chat_key().is_some();
+        splice_history_page_rows(
+            &self.transcript_rows,
+            previous,
+            &next,
+            preserve_scroll,
+            boss_chat,
+        );
         if self.transcript_anchor.get().is_some() {
             splice_history_page_rows(
                 &self.anchored_transcript_rows,
                 previous,
                 &next,
                 preserve_scroll,
+                boss_chat,
             );
         }
     }
@@ -1517,7 +1530,7 @@ mod tests {
             let next = history_page_rows(&session, state.message_base, &kinds(&session, &state));
             let new_anchor_index = next.iter().position(|key| *key == anchor).unwrap();
             view.update(cx, |view, cx| {
-                splice_history_page_rows(&view.rows, &previous, &next, true);
+                splice_history_page_rows(&view.rows, &previous, &next, true, false);
                 cx.notify();
             });
             cx.run_until_parked();

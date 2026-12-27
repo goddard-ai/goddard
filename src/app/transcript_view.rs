@@ -1,5 +1,6 @@
 use super::boss::QueuedCardPhase;
 use super::right_panel::{DiffRowStyle, render_diff_code_row};
+use super::transcript::BOSS_CHAT_GROUP_GAP;
 use super::transcript_window::TranscriptJump;
 use super::*;
 use crate::ui::ActivationExt;
@@ -2540,11 +2541,19 @@ impl Waku {
         let palette = MarkdownPalette::from_theme(&theme);
         let composer = self.composer.clone();
         let waku = cx.entity().downgrade();
+        let boss_chat_key = self.transcript_boss_chat_key();
         // Both from the cache `sync_transcript_rows` refreshed at the top of
         // this frame. Recomputing the row list here would rebuild the whole
         // transcript's row kinds — several allocations proportional to the
         // session — once for every visible row, every frame.
-        let (row_count, kind, starts_followup_turn, opening_trigger, follows_opening_trigger) = {
+        let (
+            row_count,
+            kind,
+            boss_padding,
+            starts_followup_turn,
+            opening_trigger,
+            follows_opening_trigger,
+        ) = {
             let cached = self.transcript_row_kinds.borrow();
             let historical = self
                 .boss_ui
@@ -2558,7 +2567,15 @@ impl Waku {
                 .copied()
                 .unwrap_or(TranscriptRowKind::Message(index));
             let session = self.transcript_display_session();
-            let starts_followup_turn = session.is_some_and(|session| {
+            let boss_padding = boss_chat_key.map(|key| {
+                let previous = index.checked_sub(1).and_then(|i| cached.get(i)).copied();
+                self.boss_chat_top_padding(
+                    key,
+                    previous,
+                    cached.get(index).copied().unwrap_or(kind),
+                )
+            });
+            let starts_followup_turn = boss_chat_key.is_none() && session.is_some_and(|session| {
                 row_starts_followup_turn(session, kinds, content_index)
                     || boss_trigger_starts_followup_turn(session, kind)
             });
@@ -2580,6 +2597,7 @@ impl Waku {
             (
                 cached.len(),
                 kind,
+                boss_padding,
                 starts_followup_turn,
                 opening_trigger,
                 follows_opening_trigger,
@@ -2588,7 +2606,9 @@ impl Waku {
         let response_turn_id = self
             .transcript_display_session()
             .and_then(|session| response_row_turn_id(session, kind));
-        let boss_header = self.boss_chat_header(kind, &theme);
+        let boss_header = self
+            .boss_chat_header(kind, &theme)
+            .map(|header| div().pb(px(BOSS_CHAT_GROUP_GAP)).child(header));
         let boss_message_id = match kind {
             TranscriptRowKind::Message(index) => self
                 .transcript_display_session()
@@ -2651,10 +2671,18 @@ impl Waku {
                         let footer = render_message_footer(
                             &theme, &message, message.created_at, message.content.clone().into(),
                             self.copied_message_feedback.contains_key(&message.id), false,
-                            format!("boss-event-group-{}", message.id).into(), false, false,
+                            format!("boss-event-group-{}", message.id).into(), true, false,
                             None, None, None, reply, cx.entity().downgrade(),
                         );
-                        return div().group(SharedString::from(format!("boss-event-group-{}", message.id))).w_full().flex().flex_col().child(card).child(footer).into_any_element();
+                        return div()
+                            .group(SharedString::from(format!("boss-event-group-{}", message.id)))
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(BOSS_CHAT_GROUP_GAP))
+                            .child(card)
+                            .child(footer)
+                            .into_any_element();
                     }
                     let display_content = super::transcript::display_message_content(&message);
                     let copied = self.copied_message_feedback.contains_key(&message.id);
@@ -2872,6 +2900,7 @@ impl Waku {
                         .and_then(|session| self.transfer_notice_state(session, &message, cx));
                     let rendered = render_message(
                         MessageRender {
+                            boss_chat: boss_chat_key.is_some(),
                             theme: &theme,
                             message: &message,
                             provider,
@@ -2945,7 +2974,7 @@ impl Waku {
                             .flex()
                             .flex_col()
                             .items_start()
-                            .gap(px(4.0))
+                            .gap(px(BOSS_CHAT_GROUP_GAP))
                             .child(
                                 div()
                                     .id(SharedString::from(format!("boss-answer-{}", message.id)))
@@ -3140,6 +3169,9 @@ impl Waku {
             .when(starts_followup_turn, |element| {
                 element.pt(px(FOLLOWUP_TURN_TOP_GAP))
             })
+            .when_some(boss_padding, |element, top| {
+                element.pt(px(top)).pb(px(BOSS_CHAT_GROUP_GAP))
+            })
             .when(follows_opening_trigger, |element| element.pt(px(0.0)))
             .when(index + 1 == row_count, |element| element.pb(px(22.0)))
             // The divider's own height includes its vertical spacing. Keep
@@ -3157,7 +3189,7 @@ impl Waku {
                     .child(inner)
                     .children(boss_routing_notice)
                     .children(started_boss_outcomes.into_iter().map(|context| {
-                        div().pt(px(4.0)).child(Self::boss_event_header(
+                        div().pt(px(BOSS_CHAT_GROUP_GAP)).child(Self::boss_event_header(
                             "icons/target.svg",
                             tr!("boss.outcome_started"),
                             context,
@@ -3197,15 +3229,21 @@ impl Waku {
     ) -> AnyElement {
         let session = self.transcript_display_session();
         let group_name = SharedString::from(format!("assistant-response-footer-{turn_id}"));
+        let boss_chat = self.transcript_boss_chat_key().is_some();
         let mut column = div()
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(3.0))
+            .gap(px(if boss_chat { BOSS_CHAT_GROUP_GAP } else { 3.0 }))
             .group(group_name.clone());
         if let Some(changed_files) = self.render_changed_files_row(turn_id, theme, window, cx) {
-            column = column.child(div().w_full().mb(px(3.0)).child(changed_files));
+            column = column.child(
+                div()
+                    .w_full()
+                    .when(!boss_chat, |row| row.mb(px(3.0)))
+                    .child(changed_files),
+            );
         }
         let Some(message) = session
             .and_then(|session| session.messages.get(message_index))
@@ -3219,9 +3257,10 @@ impl Waku {
         };
         let copied = self.copied_message_feedback.contains_key(&message.id);
         let action = self.assistant_message_action_for_message(message_index);
-        let force_visible = self
-            .hovered_response_row
-            .is_some_and(|(hovered_turn_id, _)| hovered_turn_id == turn_id);
+        let force_visible = boss_chat
+            || self
+                .hovered_response_row
+                .is_some_and(|(hovered_turn_id, _)| hovered_turn_id == turn_id);
         let footer = render_message_footer(
             theme,
             &message,
@@ -5983,7 +6022,7 @@ impl Waku {
                 project,
                 outcome: None,
             },
-            theme.text,
+            theme.text_secondary,
             theme.event_background,
             theme,
         );
@@ -6025,7 +6064,6 @@ impl Waku {
             .w_full()
             .min_w_0()
             .h(px(boss::BOSS_EMPLOYEE_ROW_HEIGHT + 6.0))
-            .mb(px(4.0))
             .gap(px(8.0))
             .px(px(9.0))
             .rounded(px(9.0))
@@ -6074,7 +6112,17 @@ impl Waku {
                 .child(icon("icons/stop.svg", 14.0, theme.text_secondary))
                 .child(tr!("composer.stop")));
         }
-        Some(div().pt(px(8.0)).child(header).child(link).child(actions).into_any_element())
+        Some(
+            div()
+                .pt(px(BOSS_CHAT_GROUP_GAP))
+                .flex()
+                .flex_col()
+                .gap(px(BOSS_CHAT_GROUP_GAP))
+                .child(header)
+                .child(link)
+                .child(actions)
+                .into_any_element(),
+        )
     }
 
     fn boss_chat_routing_notice(
@@ -6098,7 +6146,7 @@ impl Waku {
             }
             _ => return None,
         };
-        let mut notice = div().flex().flex_wrap().items_center().gap(px(8.0)).pt(px(4.0))
+        let mut notice = div().flex().flex_wrap().items_center().gap(px(8.0)).pt(px(BOSS_CHAT_GROUP_GAP))
             .text_size(sp(12.0)).text_color(theme.text_secondary).child(explanation.clone());
         if retry && !self.boss_ui.chat_retries_in_flight.contains(&prompt.id) {
             let id = format!("boss-chat-retry-{}", prompt.id);
@@ -6214,12 +6262,12 @@ impl Waku {
                     Some(AnswerIntent::Review) => ("icons/git-pull-request.svg", tr!("boss.chat_answer_review")),
                     Some(AnswerIntent::Summary) => ("icons/list.svg", tr!("boss.chat_summary")),
                 };
-                (icon, label, theme.text)
+                (icon, label, theme.text_secondary)
             }
             EventContent::Decision { .. } => (
                 "icons/corner-down-right.svg",
                 tr!("boss.decision_card"),
-                theme.text,
+                theme.text_secondary,
             ),
             EventContent::Blocker { urgent, text } => {
                 let employee = state
@@ -6258,7 +6306,7 @@ impl Waku {
             EventContent::Deliverable { .. } if reader.revised_plan_events.contains(&event.id) => (
                 "icons/book-open.svg",
                 tr!("boss.chat_revised_plan"),
-                theme.text,
+                theme.text_secondary,
             ),
             EventContent::Deliverable { deliverable_id }
                 if state
@@ -6266,12 +6314,12 @@ impl Waku {
                     .iter()
                     .any(|file| file.id == *deliverable_id && file.plan_id.is_some()) =>
             {
-                ("icons/book-open.svg", tr!("boss.chat_plan"), theme.text)
+                ("icons/book-open.svg", tr!("boss.chat_plan"), theme.text_secondary)
             }
             EventContent::Deliverable { .. }
                 if !reader.deliverable_completions.contains(&event.id) =>
             {
-                ("icons/paperclip.svg", tr!("boss.chat_file"), theme.text)
+                ("icons/paperclip.svg", tr!("boss.chat_file"), theme.text_secondary)
             }
             EventContent::Outcome { .. }
                 if !state.outcomes.iter().any(|outcome| {
@@ -6282,7 +6330,7 @@ impl Waku {
                 (
                     "icons/message-square.svg",
                     tr!("boss.chat_update"),
-                    theme.text,
+                    theme.text_secondary,
                 )
             }
             EventContent::Outcome { .. } => (
@@ -6319,8 +6367,7 @@ impl Waku {
             .flex()
             .items_center()
             .gap(px(13.))
-            .pb(px(5.))
-            .ui_text(TextRole::Event)
+            .ui_text(TextRole::Compact)
             .child(
                 div()
                     .flex_none()
@@ -6591,7 +6638,7 @@ impl Waku {
             self.copied_message_feedback.contains_key(&event.id),
             false,
             group.clone(),
-            false,
+            true,
             false,
             None,
             None,
@@ -6604,6 +6651,7 @@ impl Waku {
             .w_full()
             .flex()
             .flex_col()
+            .gap(px(BOSS_CHAT_GROUP_GAP))
             .child(card)
             .child(footer)
             .into_any_element()

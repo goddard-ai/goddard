@@ -125,6 +125,9 @@ fn boss_chat_projection_keeps_partial_pages_and_repeated_context_in_stored_order
 }
 
 pub(super) const BOSS_DIVIDER_HEIGHT: f32 = 24.0;
+pub(super) const BOSS_CHAT_GROUP_GAP: f32 = 8.0;
+const BOSS_CHAT_MESSAGE_GAP: f32 = 16.0;
+const BOSS_CHAT_REQUEST_GAP: f32 = 24.0;
 
 pub(super) fn display_message_content(message: &Message) -> String {
     const OPEN: &str = "<boss-session-rotation>";
@@ -574,6 +577,92 @@ impl Waku {
             TranscriptRowKind::BossChatContext(id) => Some(id),
             _ => None,
         }
+    }
+
+    fn boss_chat_prompt_id(
+        &self,
+        session: &AgentSession,
+        row: TranscriptRowKind,
+    ) -> Option<Uuid> {
+        match row {
+            TranscriptRowKind::PendingPrompt(id) => Some(id),
+            TranscriptRowKind::BossHistory(id, BossHistoryRow::Message(index)) => self
+                .boss_history_session(id)?
+                .session
+                .messages
+                .get(index)
+                .filter(|message| message.role == MessageRole::User)
+                .map(|message| message.id),
+            _ => self
+                .transcript_prompt_message(session, row)
+                .filter(|message| message.role == MessageRole::User)
+                .map(|message| message.id),
+        }
+    }
+
+    pub(super) fn boss_chat_top_padding(
+        &self,
+        key: waku_client::DaemonKey,
+        previous: Option<TranscriptRowKind>,
+        row: TranscriptRowKind,
+    ) -> f32 {
+        use TranscriptRowKind::*;
+
+        let Some(previous) = previous else {
+            return 22.0;
+        };
+        if matches!(
+            previous,
+            BossUnreadDivider(_) | BossHistoryBoundary(_) | HistoryBoundary | FutureBoundary
+        ) {
+            // Boundary rows supply their own spacing.
+            return BOSS_CHAT_GROUP_GAP;
+        }
+
+        let (Some(session), Some(state)) =
+            (self.transcript_session(), self.boss_ui.states.get(&key))
+        else {
+            return BOSS_CHAT_MESSAGE_GAP - BOSS_CHAT_GROUP_GAP;
+        };
+        let prompt_id = self.boss_chat_prompt_id(session, row);
+        let previous_prompt_id = self.boss_chat_prompt_id(session, previous);
+        let reader = &self.boss_ui.chat_reading;
+        let appearance = |id| {
+            state
+                .chat_appearances
+                .get(*reader.appearances.get(&id)?)
+                .filter(|appearance| appearance.id == id)
+        };
+        let previous_id = previous_prompt_id
+            .or_else(|| self.boss_transcript_event_id(session, previous, state));
+        let reply_to = prompt_id.and_then(|id| {
+            state
+                .chat_prompts
+                .get(*reader.prompts.get(&id)?)
+                .filter(|prompt| prompt.id == id)?
+                .reply_appearance
+        });
+        let follows_context = previous_id
+            .and_then(appearance)
+            .zip(self.boss_transcript_event_id(session, row, state).and_then(appearance))
+            .is_some_and(|(previous, current)| {
+                previous.group_id == current.group_id
+                    && (previous.repeated_context || previous_prompt_id.is_some())
+            });
+
+        let gap = if follows_context
+            || reply_to.is_some_and(|target| previous_id == Some(target))
+            || matches!(row, ResponseFooter(..))
+            || (prompt_id.is_some() && previous_prompt_id.is_some())
+        {
+            BOSS_CHAT_GROUP_GAP
+        } else if prompt_id.is_some() && reply_to.is_none() {
+            BOSS_CHAT_REQUEST_GAP
+        } else {
+            BOSS_CHAT_MESSAGE_GAP
+        };
+        // Every ordinary row supplies 8 px below its content.
+        gap - BOSS_CHAT_GROUP_GAP
     }
 
     fn boss_chat_row_positions(
@@ -1317,7 +1406,12 @@ impl Waku {
             transcript_row_splice(previous_kinds, &next_kinds)
         };
         if let Some((range, new_count)) = splice {
-            self.active_transcript_rows().splice(range, new_count);
+            let rows = self.active_transcript_rows();
+            let start = range.start;
+            rows.splice(range, new_count);
+            if self.transcript_boss_chat_key().is_some() {
+                remeasure_chat_splice_neighbors(rows, start, new_count);
+            }
         }
     }
 
@@ -1695,9 +1789,17 @@ impl Waku {
         let Some((range, new_count)) = splice else {
             return;
         };
+        let boss_chat = self.transcript_boss_chat_key().is_some();
+        let start = range.start;
         self.transcript_rows.splice(range.clone(), new_count);
+        if boss_chat {
+            remeasure_chat_splice_neighbors(&self.transcript_rows, start, new_count);
+        }
         if self.transcript_anchor.get().is_some() {
             self.anchored_transcript_rows.splice(range, new_count);
+            if boss_chat {
+                remeasure_chat_splice_neighbors(&self.anchored_transcript_rows, start, new_count);
+            }
         }
     }
 
@@ -2594,6 +2696,19 @@ pub(super) fn transcript_row_splice<T: PartialEq>(
     let new_count = next.len() - prefix - suffix;
 
     (prefix != old_end || new_count != 0).then_some((prefix..old_end, new_count))
+}
+
+pub(super) fn remeasure_chat_splice_neighbors(rows: &ListState, start: usize, inserted: usize) {
+    let next = start + inserted;
+    let count = rows.item_count();
+    if next < count {
+        // The first retained row now gets its gap from a different predecessor.
+        rows.remeasure_items(next..next + 1);
+    }
+    if start > 0 && next == count {
+        // The retained row before a tail edit can gain or lose the bottom inset.
+        rows.remeasure_items(start - 1..start);
+    }
 }
 
 /// Leading space above a short, bottom-aligned transcript, or `None` when the
