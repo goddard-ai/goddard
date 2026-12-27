@@ -223,6 +223,25 @@ type Action =
   | { kind: 'sync'; reviewed: GitPanelSnapshot; strategy?: 'merge' | 'rebase'; picker?: string }
   | { kind: 'abort' | 'merge' | 'save'; record: string }
 
+// Only the final identity read may outlive a panel, never an abort or retry.
+export async function recordSyncConflict(
+  client: WakuClient,
+  cwd: string,
+  storage: Storage,
+  key: string,
+  expected: string | null,
+  record: SyncRecord,
+  canInspect: () => boolean,
+) {
+  const raw = JSON.stringify(record)
+  replaceSyncRecord(storage, key, expected, raw)
+  const sameAttempt = () => client.connected && canInspect() && storage.getItem(key) === raw
+  if (record.conflict?.in_progress !== 'rebase' || !sameAttempt()) return
+  const branch = await branchIdentity(client, cwd).catch(() => null)
+  if (branch?.current === null && branch.detached_head && sameAttempt())
+    replaceSyncRecord(storage, key, raw, JSON.stringify({ ...record, stoppedHead: branch.detached_head }))
+}
+
 export async function runGitSync(
   client: WakuClient,
   cwd: string,
@@ -312,7 +331,7 @@ export async function runGitSync(
   requireCurrent()
   const target =
     action.kind === 'sync'
-      ? { branch: action.reviewed.branch, upstream: action.reviewed.upstream?.name }
+      ? { branch: action.reviewed.branch, upstream: action.reviewed.upstream?.name ?? '' }
       : (change ?? previous?.target)
   const check = await client.request({
     type: 'workspace',
@@ -376,15 +395,7 @@ export async function runGitSync(
   if (typeof outcome === 'object' && 'conflict' in outcome) {
     const picker = action.kind === 'sync' ? action.picker : previous?.picker
     const record = { attempt, target, conflict: outcome.conflict, picker }
-    update(JSON.stringify(record))
-    // The initiating panel can close while Git is running. Only the final
-    // identity read may outlive it, never an abort, retry or metadata write.
-    const sameAttempt = () => client.connected && canInspectConflict() && storage.getItem(key) === raw
-    if (outcome.conflict.in_progress === 'rebase' && sameAttempt()) {
-      const branch = await branchIdentity(client, cwd).catch(() => null)
-      if (branch?.current === null && branch.detached_head && sameAttempt())
-        update(JSON.stringify({ ...record, stoppedHead: branch.detached_head }))
-    }
+    await recordSyncConflict(client, cwd, storage, key, raw, record, canInspectConflict)
     return null
   }
   if (change) {

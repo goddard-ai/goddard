@@ -2,6 +2,8 @@ import { shortcutSequence } from './shortcut-sequence'
 import { resolveShortcut, type ShortcutKey, type Stroke } from './composer-shortcuts'
 
 const catalog = {
+  retryPush: ['dialog.push_base.confirm', 'PushBaseDialog', ['enter']],
+  dismissPush: ['dialog.push_base.dismiss', 'PushBaseDialog', ['escape']],
   commit: ['dialog.commit.confirm', 'CommitDialog', ['secondary', 'enter']],
   generate: ['dialog.commit.generate', 'CommitDialog', ['secondary', 'g']],
   dismiss: ['dialog.commit.dismiss', 'CommitDialog', ['escape']],

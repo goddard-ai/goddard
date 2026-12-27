@@ -1,3 +1,6 @@
+import { BasePushDialog, ShowPushFailure, type PushRecovery } from './base-push-dialog'
+import { BasePushFailure } from './landed-push-action'
+import { retryBasePush } from './base-push-recovery'
 import {
   encodePanelLayout, legacyPanelSessions, panelLayoutKey, panelTaskEligible, readPanelLayout, restorePanelTabs, type PanelOwner,
 } from './panel-layout'
@@ -762,6 +765,7 @@ function DesktopWorkspace() {
   const listener = useMemo(createMacManagedListener, [])
   const [customCommandsPage, setCustomCommandsPage] = useState<'list' | 'create' | null>(null)
   const [daemonSettings, setDaemonSettings] = useState<'hosts' | 'add' | 'experiments' | null>(null)
+  const [pushRecovery, setPushRecovery] = useState<PushRecovery | null>(null)
   const [syncConflict, setSyncConflict] = useState<PickerConflict | null>(null)
   const [paletteMode, setCommandPaletteOpen] = useState<boolean | 'sync'>(false)
   const commandPaletteOpen = Boolean(paletteMode)
@@ -2484,6 +2488,38 @@ function DesktopWorkspace() {
   function openGitResult(recovery?: GitRecoveryPanel) {
     if (desktopPreferences.gitPanel) setTaskPanel('git')
     else if (recovery) setTaskPanel(recovery)
+  }
+
+  function pushNotice(message: string) {
+    setTaskToast(({ version }) => ({ message, version: version + 1, archive: false }))
+  }
+
+  function showPushFailure(failure: BasePushFailure, refresh: () => void) {
+    const git = paletteGitCommands(true)
+    if (!git?.commit || git.commit.pendingCommit || git.client !== failure.client ||
+        git.cwd !== failure.cwd || !git.syncScope.current()) return false
+    setPushRecovery({ failure, scope: git.syncScope, refresh })
+    return true
+  }
+
+  async function retryPush(recovery: PushRecovery) {
+    setPushRecovery(null)
+    const { failure, scope } = recovery
+    try {
+      const result = await retryBasePush(scope, failure, desktopPreferences.syncWithMerge, localStorage)
+      if (!scope.current()) return
+      if (typeof result === 'string') pushNotice(result)
+      else setSyncConflict(result)
+    } catch (cause) {
+      if (!scope.current()) return
+      if (cause instanceof BasePushFailure) setPushRecovery({ ...recovery, failure: cause })
+      else pushNotice(cause instanceof Error ? cause.message : 'Could not confirm the push.')
+    } finally {
+      if (scope.current()) {
+        recovery.refresh?.()
+        refreshWorkspace.current?.()
+      }
+    }
   }
 
   function paletteGitCommands(fromComposer = false) {
@@ -5394,7 +5430,7 @@ function DesktopWorkspace() {
           }
           if (!ready()) return
           event.preventDefault()
-          void git.pushBase(ready)
+          void git.pushBase(ready, (failure) => setPushRecovery({ failure, scope: git.syncScope }))
           return
         }
         if (remoteSelected && !selectedTerminalId) {
@@ -5616,6 +5652,7 @@ function DesktopWorkspace() {
       enabled={desktopPreferences.githubInbox}
       deliverAlert={githubInboxDelivery}
     >
+    <ShowPushFailure.Provider value={showPushFailure}>
     <PrepareSyncDraft.Provider value={prepareSyncDraft}>
     <FileWireframes.Provider value={fileWireframes}>
     <GitPanelEnabled.Provider value={desktopPreferences.gitPanel}>
@@ -6745,6 +6782,9 @@ function DesktopWorkspace() {
                 )
               }
             }}
+            landingCheckout={gitCwd ? JSON.stringify([daemonIdentity, gitCwd]) : undefined}
+            landingCurrent={() => connectedClientRef.current === connectedClient &&
+              selectedTaskRef.current?.id === selectedTask.id}
             workspacePath={gitCwd}
             key={`${selectedTaskId}:${activeLanding?.key ?? 'latest'}`}
             data={
@@ -7653,6 +7693,14 @@ function DesktopWorkspace() {
           close={() => setCustomCommandsPage(null)}
         />
       )}
+      {pushRecovery && (
+        <BasePushDialog
+          failure={pushRecovery.failure}
+          notify={pushNotice}
+          dismiss={() => setPushRecovery(null)}
+          retry={() => void retryPush(pushRecovery)}
+        />
+      )}
       {syncConflict && (
         <PickerConflictDialog
           key={syncConflict.record}
@@ -7881,6 +7929,7 @@ function DesktopWorkspace() {
     </GitPanelEnabled.Provider>
     </FileWireframes.Provider>
     </PrepareSyncDraft.Provider>
+    </ShowPushFailure.Provider>
     </GithubInboxProvider>
   )
 }

@@ -1,0 +1,167 @@
+import { expect, test } from 'bun:test'
+import type { WakuClient, PullOutcome } from '@waku/client'
+import { BasePushFailure, pushLandedBase } from './landed-push-action'
+import { retryBasePush } from './base-push-recovery'
+import { pendingGitOperation } from './git-operation'
+import { includeStoppedTargets } from './palette-sync'
+import { gitModalKey, gitShortcutProfile, gitShortcuts } from './git-shortcuts'
+
+function fixture() {
+  const calls: { type: string; cwd: string; strategy?: string }[] = []
+  const state = {
+    active: true,
+    upstream: 'origin/main',
+    outcome: 'clean' as PullOutcome,
+    failSync: false,
+    reject: false,
+    afterSync: () => {},
+    disconnect: () => {},
+  }
+  const data = new Map<string, string>()
+  const storage = {
+    get length() {
+      return data.size
+    },
+    key: (i: number) => Array.from(data.keys())[i] ?? null,
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => data.set(k, v),
+    removeItem: (k: string) => data.delete(k),
+  } as unknown as Storage
+  const client = {
+    connected: true,
+    subscribeConnectionState(listener: (state: string) => void) {
+      state.disconnect = () => listener('disconnected')
+      return () => {}
+    },
+    async request({ operation }: any) {
+      calls.push(operation)
+      const reply = (result: unknown) => ({ type: 'workspace', result })
+      const { upstream } = state
+      switch (operation.type) {
+        case 'listRepoBranches':
+          return reply({
+            type: 'repoBranches',
+            entries: [{ name: 'main', upstream, checkedOutIn: '/base' }],
+          })
+        case 'syncBase':
+          state.afterSync()
+          if (state.failSync) throw new Error('sync stopped')
+          return reply({ type: 'syncBase', checkout: '/base', outcome: state.outcome })
+        case 'inspectBranchMetadata':
+          return reply({
+            type: 'branchMetadata',
+            snapshot: { current: null, detached_head: 'stopped' },
+          })
+        case 'basePushState':
+          return reply({ type: 'basePushState', state: { upstream, ahead: 1 } })
+        case 'pushBase':
+          return reply({
+            type: 'pushBase',
+            outcome: state.reject
+              ? { rejected: { base: 'main', upstream, message: 'rejected by upstream' } }
+              : { pushed: { base: 'main', upstream } },
+          })
+        default:
+          throw new Error(operation.type)
+      }
+    },
+  } as unknown as WakuClient
+  const scope = { client, cwd: '/task', daemon: 'local', current: () => state.active }
+  const retry = (kind: BasePushFailure['kind'] = 'rejected', merge = false) =>
+    retryBasePush(
+      scope,
+      new BasePushFailure(kind, client, '/task', 'main', 'origin/main', 'detail'),
+      merge,
+      storage,
+    )
+  return { state, scope, storage, retry, calls, types: () => calls.map((op) => op.type) }
+}
+
+test('rejected pushes carry the original Git detail and never sync automatically', async () => {
+  const f = fixture()
+  f.state.reject = true
+  await expect(
+    pushLandedBase(f.scope.client, '/task', 'main', 'origin/main', () => true),
+  ).rejects.toMatchObject({ kind: 'rejected', message: 'rejected by upstream' })
+  expect(f.types()).toEqual(['basePushState', 'pushBase'])
+})
+
+test('bare retry skips sync, rejection syncs before retry and respects merge preference', async () => {
+  const f = fixture()
+  await f.retry('push')
+  expect(f.types()).toEqual(['basePushState', 'pushBase'])
+  f.calls.length = 0
+  expect(await f.retry()).toBe('Pushed main to origin/main')
+  expect(f.types()).toEqual(['listRepoBranches', 'syncBase', 'basePushState', 'pushBase'])
+  expect(f.calls[1]?.strategy).toBe('rebase')
+  f.state.outcome = { upToDate: { upstream: 'origin/main' } }
+  await f.retry('sync', true)
+  expect(f.calls[5]?.strategy).toBe('merge')
+  expect(f.calls.at(-1)?.cwd).toBe('/task')
+})
+
+test('stopped rebase is recoverable at the owning checkout, never pushed', async () => {
+  const f = fixture()
+  f.state.outcome = { conflict: { in_progress: 'rebase', files: ['file'] } }
+  const conflict = await f.retry()
+  expect(conflict).toMatchObject({ target: { cwd: '/base', branch: 'main' }, canMerge: true })
+  expect(f.types()).toEqual(['listRepoBranches', 'syncBase', 'inspectBranchMetadata'])
+  expect(f.calls.at(-1)?.cwd).toBe('/base')
+  expect(includeStoppedTargets(f.scope, [], f.storage)[0]?.cwd).toBe('/base')
+  await expect(f.retry()).rejects.toThrow('needs attention')
+  expect(f.types().filter((op) => op === 'syncBase')).toHaveLength(1)
+})
+
+test('navigation during sync preserves recovery without opening a dialog on the new task', async () => {
+  const f = fixture()
+  f.state.outcome = { conflict: { in_progress: 'rebase', files: ['file'] } }
+  f.state.afterSync = () => {
+    f.state.active = false
+  }
+  await expect(f.retry()).rejects.toThrow('Sync stopped on conflicts')
+  f.state.active = true
+  const [target] = includeStoppedTargets(f.scope, [], f.storage)
+  expect(target?.cwd).toBe('/base')
+  expect(JSON.parse(target!.recovery!).stoppedHead).toBe('stopped')
+  expect(f.types()).not.toContain('pushBase')
+})
+
+test('sync failure retains its phase and releases both checkout locks', async () => {
+  const f = fixture()
+  f.state.failSync = true
+  await expect(f.retry()).rejects.toMatchObject({ kind: 'sync', message: 'sync stopped' })
+  expect(pendingGitOperation(JSON.stringify(['local', '/task']))).toBeUndefined()
+  expect(pendingGitOperation(JSON.stringify(['local', '/base']))).toBeUndefined()
+  expect(f.types()).not.toContain('pushBase')
+})
+
+test('changed upstream, navigation and reconnect prevent stale retries', async () => {
+  for (const change of ['upstream', 'selection', 'connection']) {
+    const f = fixture()
+    f.state.afterSync = () => {
+      if (change === 'upstream') f.state.upstream = 'other/main'
+      if (change === 'selection') f.state.active = false
+      if (change === 'connection') f.state.disconnect()
+    }
+    await expect(f.retry()).rejects.toThrow('changed')
+    expect(f.types()).not.toContain('pushBase')
+  }
+})
+
+test('push dialog bindings respect focused buttons and saved keys', () => {
+  const keys = gitShortcuts(gitShortcutProfile('PushBaseDialog'))
+  const key = { key: 'Enter', metaKey: false, altKey: false, shiftKey: false, ctrlKey: false }
+  expect(gitModalKey(keys, key, false, false)).toBe('retryPush')
+  expect(gitModalKey(keys, key, false, true)).toBeNull()
+  expect(gitModalKey(keys, { ...key, key: 'Escape' }, false, true)).toBe('dismissPush')
+  const profile = new TextEncoder().encode(
+    JSON.stringify({
+      overrides: [
+        { command_id: 'dialog.push_base.confirm', operation: 'replace', sequence: [['cmd', 'r']] },
+      ],
+    }),
+  ).buffer as ArrayBuffer
+  const custom = gitShortcuts(gitShortcutProfile('PushBaseDialog', profile))
+  expect(gitModalKey(custom, key, false, false)).toBeNull()
+  expect(gitModalKey(custom, { ...key, key: 'r', metaKey: true }, false, false)).toBe('retryPush')
+})

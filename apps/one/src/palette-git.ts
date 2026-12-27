@@ -1,3 +1,4 @@
+import { BasePushFailure } from './landed-push-action'
 import { pushWorkspaceBranch } from './workspace-push'
 import type { GitRecoveryPanel } from './task-panel'
 import { observedLanding } from '@waku/client'
@@ -127,6 +128,7 @@ export function paletteGit(
   async function execute(
     action: GitAction | RecoveryAction | 'land' | { destination: string; reviewedBranch?: string } | 'push-base',
     ready: () => boolean = () => true,
+    failed?: (failure: BasePushFailure) => void,
   ) {
     if (pendingCommit !== null || !current() || !client?.connected || !cwd) return
     if (recovering && !commands.some(([kind]) => kind === action)) return
@@ -234,6 +236,7 @@ export function paletteGit(
         refresh(!result, 'sync')
       }
     } catch (error) {
+      if (error instanceof BasePushFailure && failed && visit.current()) return failed(error)
       if (current()) {
         notify(error instanceof Error ? error.message : 'Could not complete the Git operation.')
         refresh(action === 'land' || localStorage.getItem(key) !== null)
@@ -275,7 +278,8 @@ export function paletteGit(
         : null,
     acknowledgeLanding: landing ? () => reviewLanding(true) : null,
     commands,
-    pushBase: (ready: () => boolean) => execute('push-base', ready),
+    pushBase: (ready: () => boolean, failed?: (failure: BasePushFailure) => void) =>
+      execute('push-base', ready, failed),
     run: (action: GitAction | RecoveryAction) => execute(action),
     id: JSON.stringify([checkout, task?.id, base]),
     load: () => baseChoices(client, cwd, base),

@@ -4,7 +4,7 @@ export function GitActionIcon({
   name,
   size = 15,
 }: {
-  name: CommitAction | 'branch' | 'check' | 'loading' | 'sync' | 'down'
+  name: CommitAction | 'branch' | 'check' | 'loading' | 'sync' | 'down' | 'close' | 'copy'
   size?: number
 }) {
   return (
@@ -19,7 +19,14 @@ export function GitActionIcon({
       strokeLinejoin="round"
       aria-hidden="true"
     >
-      {name === 'branch' ? (
+      {name === 'close' ? (
+        <path d="M18 6 6 18M6 6l12 12" />
+      ) : name === 'copy' ? (
+        <>
+          <rect x="8" y="8" width="14" height="14" rx="2" />
+          <path d="M16 8V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4" />
+        </>
+      ) : name === 'branch' ? (
         <>
           <path d="M6 3v12m12-6a9 9 0 0 1-9 9" />
           <circle cx="18" cy="6" r="3" />

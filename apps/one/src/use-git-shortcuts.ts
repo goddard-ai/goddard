@@ -15,8 +15,13 @@ export function useGitShortcuts(surface: GitSurface, owner: unknown) {
   return useMemo(() => gitShortcuts(profile ?? { message: [], panel: [] }), [owner, profile])
 }
 
-export function useGitModalKeys(owner: unknown, dismiss: () => void, confirm: () => void) {
-  const shortcuts = useGitShortcuts('GitPanelModal', owner)
+export function useGitModalKeys(
+  owner: unknown,
+  dismiss: () => void,
+  confirm: () => void,
+  surface: 'GitPanelModal' | 'PushBaseDialog' = 'GitPanelModal',
+) {
+  const shortcuts = useGitShortcuts(surface, owner)
   return {
     onBlur: shortcuts.reset,
     onKeyDown(event: React.KeyboardEvent<HTMLElement>) {
@@ -29,8 +34,8 @@ export function useGitModalKeys(owner: unknown, dismiss: () => void, confirm: ()
       if (!action) return
       event.preventDefault()
       event.stopPropagation()
-      if (action === 'dismissModal') dismiss()
-      else if (action === 'confirmModal') confirm()
+      if (action === 'dismissModal' || action === 'dismissPush') dismiss()
+      else if (action === 'confirmModal' || action === 'retryPush') confirm()
     },
   }
 }

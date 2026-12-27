@@ -1,6 +1,7 @@
-import { pushLandedBase } from './landed-push-action'
+import { ShowPushFailure } from './base-push-dialog'
+import { BasePushFailure, pushLandedBase } from './landed-push-action'
 import type { WakuClient } from '@waku/client'
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 
 export function LandedPush({
   client,
@@ -15,6 +16,7 @@ export function LandedPush({
   current?: () => boolean
   checkout?: string
 }) {
+  const showFailure = useContext(ShowPushFailure)
   const [upstream, setUpstream] = useState<{ name: string; ahead: number | null } | null>(null)
   const [pushing, setPushing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -69,6 +71,18 @@ export function LandedPush({
         checkout,
       )
     } catch (cause) {
+      if (
+        cause instanceof BasePushFailure &&
+        mounted.current &&
+        scope.current.client === client &&
+        scope.current.cwd === cwd &&
+        scope.current.base === base &&
+        (current?.() ?? true) &&
+        showFailure?.(cause, () => {
+          if (mounted.current) setRevision((value) => value + 1)
+        })
+      )
+        return
       setError(
         `${cause instanceof Error ? cause.message : 'Could not confirm the push.'} Check the remote before retrying.`,
       )

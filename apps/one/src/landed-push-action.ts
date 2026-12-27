@@ -1,4 +1,18 @@
+import { beginGitOperation } from './git-operation'
 import type { WakuClient } from '@waku/client'
+
+export class BasePushFailure extends Error {
+  constructor(
+    readonly kind: 'push' | 'rejected' | 'sync',
+    readonly client: WakuClient,
+    readonly cwd: string,
+    readonly base: string,
+    readonly upstream: string,
+    detail: string,
+  ) {
+    super(detail)
+  }
+}
 
 export async function pushLandedBase(
   client: WakuClient,
@@ -23,14 +37,36 @@ export async function pushLandedBase(
       reply.result.state.upstream !== reviewedUpstream
     )
       throw new Error('The upstream changed. Review the push target.')
-    const response = await client.request({
-      type: 'workspace',
-      operation: { type: 'pushBase', cwd, base },
-    })
+    const response = await client
+      .request({
+        type: 'workspace',
+        operation: { type: 'pushBase', cwd, base },
+      })
+      .catch((cause) => {
+        throw new BasePushFailure(
+          'push',
+          client,
+          cwd,
+          base,
+          reviewedUpstream,
+          cause instanceof Error ? cause.message : 'Could not confirm the push.',
+        )
+      })
     if (response.type !== 'workspace' || response.result.type !== 'pushBase')
       throw new Error('Could not confirm the push.')
     const outcome = response.result.outcome
-    if ('rejected' in outcome) throw new Error(outcome.rejected.message)
+    if ('rejected' in outcome) {
+      if (outcome.rejected.base !== base || outcome.rejected.upstream !== reviewedUpstream)
+        throw new Error('The push target changed. Check the remote.')
+      throw new BasePushFailure(
+        'rejected',
+        client,
+        cwd,
+        base,
+        reviewedUpstream,
+        outcome.rejected.message,
+      )
+    }
     if ('noUpstream' in outcome) throw new Error('The base branch has no upstream.')
     const destination = 'pushed' in outcome ? outcome.pushed.upstream : outcome.upToDate.upstream
     if (destination !== reviewedUpstream)
@@ -40,4 +76,3 @@ export async function pushLandedBase(
     finish?.()
   }
 }
-import { beginGitOperation } from './git-operation'
