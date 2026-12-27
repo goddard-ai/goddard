@@ -20,6 +20,10 @@ pub(super) struct SessionHydrations {
 }
 
 impl SessionHydrations {
+    pub(super) fn is_oversized(&self, session_id: Uuid) -> bool {
+        self.oversized.contains(&session_id)
+    }
+
     pub(super) fn contains(&self, session_id: Uuid) -> bool {
         self.running.contains(&session_id)
             || self.queued.contains(&session_id)
@@ -1434,6 +1438,18 @@ impl Waku {
                                 waku.pending_queue_drains.retain(|id| *id != session_id);
                                 waku.drain_queued_message(session_id, cx);
                             }
+                            if matches!(
+                                waku.pending_runtime_resumes.get(&session_id),
+                                Some(super::runtime::RuntimeResume::Loading(_))
+                            ) && !waku
+                                .state
+                                .sessions
+                                .iter()
+                                .any(|s| s.id == session_id && s.is_busy())
+                            {
+                                waku.pending_runtime_resumes.remove(&session_id);
+                                waku.runtime_attach_misses.remove(&session_id);
+                            }
                             if waku.state.sessions.iter().any(|session| {
                                 session.id == session_id
                                     && (session.status.is_busy()
@@ -1449,6 +1465,10 @@ impl Waku {
                                 // catalog row and let a later selection try again.
                                 waku.session_hydrations.complete(session_id);
                                 waku.session_hydrations.oversized.insert(session_id);
+                                if waku.pending_runtime_resumes.remove(&session_id).is_some() {
+                                    waku.runtime_attach_misses.remove(&session_id);
+                                    waku.interrupt_orphaned_runtime(session_id, cx);
+                                }
                                 let opening = waku
                                     .pending_session_activation
                                     .is_some_and(|pending| pending.session_id == session_id);
@@ -3161,6 +3181,8 @@ impl Waku {
         let was_selected = self.state.selected_session == Some(session_id);
         self.submission_preparations.remove(&session_id);
         self.runtime_submission_checks.remove(&session_id);
+        self.pending_runtime_resumes.remove(&session_id);
+        self.runtime_attach_misses.remove(&session_id);
         self.submission_stages.remove(&session_id);
         self.control_runtime_starts.remove(&session_id);
         self.pending_runtime_operations.remove(&session_id);
@@ -6250,6 +6272,7 @@ impl Waku {
         pinned.extend(self.session_hydrations.iter().copied());
         pinned.extend(self.submission_preparations.iter().copied());
         pinned.extend(self.runtime_submission_checks.keys().copied());
+        pinned.extend(self.pending_runtime_resumes.keys().copied());
         pinned.extend(self.pending_desktop_queue_writes.keys().copied());
         pinned.extend(self.pending_queue_drains.iter().copied());
         pinned.extend(self.cancel_drains.keys().copied());
@@ -7873,6 +7896,12 @@ impl Waku {
         self.deferred_steers.remove(&session_id);
         self.pending_queue_drains.retain(|id| *id != session_id);
         self.stopped_queue_sends.remove(&session_id);
+        if self.pending_session_cancels.contains(&session_id)
+            && self.session_hydrations.contains(session_id)
+            && !self.runtimes.contains_key(&session_id)
+        {
+            return;
+        }
         if !self.runtimes.contains_key(&session_id)
             && self.state.sessions.iter().any(|session| {
                 session.id == session_id

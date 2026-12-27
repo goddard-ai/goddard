@@ -1,0 +1,1 @@
+- Fixed interrupted tasks failing to resume after a daemon restart when their history was still loading, including tasks open in the background.

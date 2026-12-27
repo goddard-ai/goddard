@@ -9935,6 +9935,180 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn daemon_restart_resume_loads_background_turn_once(cx: &mut gpui::TestAppContext) {
+        check_restart_recovery(cx, RecoveryCase::Background);
+    }
+
+    #[gpui::test]
+    fn daemon_restart_resume_waits_for_refresh(cx: &mut gpui::TestAppContext) {
+        check_restart_recovery(cx, RecoveryCase::Refreshing);
+    }
+
+    #[gpui::test]
+    fn daemon_restart_resume_respects_stop_during_refresh(cx: &mut gpui::TestAppContext) {
+        check_restart_recovery(cx, RecoveryCase::Stop);
+    }
+
+    #[gpui::test]
+    fn daemon_restart_resume_reattaches_instead_of_queueing_behind_new_owner(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        check_restart_recovery(cx, RecoveryCase::NewOwner);
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum RecoveryCase {
+        Background,
+        Refreshing,
+        Stop,
+        NewOwner,
+    }
+
+    fn check_restart_recovery(cx: &mut gpui::TestAppContext, case: RecoveryCase) {
+        let retained = case != RecoveryCase::Background;
+        let cancel = case == RecoveryCase::Stop;
+        let owner = (case == RecoveryCase::NewOwner).then(Uuid::new_v4);
+        let checked = AtomicBool::new(false);
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.model = Some("saved-model".into());
+        session.begin_turn("in progress");
+        session.mark_active_turn_provider_started();
+        session.status = SessionStatus::Working;
+        session.detail_loaded = true;
+        session.provider_cursor = Some(crate::model::ProviderResumeCursor::Codex {
+            thread_id: Uuid::new_v4().to_string(),
+        });
+        let id = session.id;
+        let daemon = FakeDaemon::start_with_capabilities(
+            dir,
+            project,
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+            true,
+            true,
+        );
+        let canonical = session.clone();
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| match command {
+            Command::ReadTranscriptWindow { request } if request.session_id == id => {
+                Some(ResponseOutcome::Ok {
+                    payload: ResponsePayload::TranscriptWindow {
+                        window: task_window(&canonical),
+                    },
+                })
+            }
+            Command::AttachSession => Some(ResponseOutcome::Ok {
+                payload: ResponsePayload::SessionRuntime {
+                    runtime_id: owner.filter(|_| checked.load(Ordering::SeqCst)),
+                    supports_steer: false,
+                    supports_user_input_actions: false,
+                },
+            }),
+            Command::CheckSubmission { interrupted, .. } => {
+                assert!(*interrupted);
+                checked.store(true, Ordering::SeqCst);
+                if owner.is_some() {
+                    return Some(checked_submission(&canonical, owner, true));
+                }
+                let mut header = canonical.clone();
+                header.status = SessionStatus::Idle;
+                Some(checked_submission(&header, None, false))
+            }
+            Command::Start { .. } => Some(ResponseOutcome::Ok {
+                payload: ResponsePayload::Started {
+                    supports_steer: false,
+                    supports_user_input_actions: false,
+                },
+            }),
+            _ => None,
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.probes.insert(
+                waku_client::DaemonKey::Local,
+                vec![super::picker_probe(
+                    ProviderKind::Codex,
+                    "saved-model",
+                    &[],
+                    false,
+                )],
+            );
+            // The startup catalog and desktop must agree on task ownership.
+            // Control only whether the desktop has retained the transcript.
+            waku.state.sessions.retain(|s| s.id != id);
+            if retained {
+                waku.state.sessions.push(session);
+                waku.state.selected_session = Some(id);
+                waku.stale_task_details.insert(id);
+                waku.ensure_session_loaded(id, cx);
+            } else {
+                waku.state.selected_session = None;
+                waku.state.sessions.push(session.list_projection());
+            }
+            // Simulate two loss signals before the async page can land.
+            assert!(waku.resume_lost_runtime(id, cx));
+            assert!(waku.resume_lost_runtime(id, cx));
+            assert!(
+                waku.state
+                    .sessions
+                    .iter()
+                    .find(|s| s.id == id)
+                    .unwrap()
+                    .is_busy()
+            );
+            assert!(!waku.runtime_auto_resumes.contains_key(&id));
+            if cancel {
+                waku.cancel_session_turn(id, cx);
+            }
+        });
+        if cancel {
+            // A busy catalog echo can schedule more attachment probes. Let
+            // every retry run so an early idle frame cannot hide a resend.
+            for _ in 0..=super::super::runtime::MAX_RUNTIME_ATTACH_MISSES {
+                wait_for(vcx, &view, |waku| {
+                    !waku.session_hydrations.contains(id)
+                        && !waku.runtime_attach_pending.contains(&id)
+                        && !waku.pending_session_cancels.contains(&id)
+                });
+                cx.executor().advance_clock(Duration::from_millis(250));
+                vcx.run_until_parked();
+            }
+        } else {
+            wait_for(vcx, &view, |waku| {
+                waku.runtime_auto_resumes.get(&id) == Some(&1)
+                    || (owner.is_some() && waku.runtimes.contains_key(&id))
+            });
+        }
+        read_app(vcx, &view, |waku| {
+            assert!(!waku.pending_runtime_resumes.contains_key(&id));
+            let session = waku.state.sessions.iter().find(|s| s.id == id).unwrap();
+            assert!(session.queued_messages.is_empty());
+            if cancel {
+                assert!(
+                    !session.is_busy() && Waku::latest_turn_was_user_stopped(session),
+                    "after Stop: status={:?}, loaded={}, turns={:?}, misses={:?}, pending={}, resumed={:?}",
+                    session.status,
+                    session.detail_loaded,
+                    session.turns.iter().map(|t| (t.status, t.interruption)).collect::<Vec<_>>(),
+                    waku.runtime_attach_misses.get(&id),
+                    waku.pending_session_cancels.contains(&id),
+                    waku.runtime_auto_resumes.get(&id),
+                );
+            }
+        });
+        let commands = daemon.commands_for(id);
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|cmd| matches!(cmd, Command::PromptWithConfiguration { hidden: true, .. }))
+                .count(),
+            usize::from(!cancel && owner.is_none())
+        );
+    }
+
+    #[gpui::test]
     fn cold_task_open_uses_a_page_with_saved_settings(cx: &mut gpui::TestAppContext) {
         check_paged_follow_up(cx, false);
     }

@@ -1637,6 +1637,11 @@ impl Waku {
                 runtime.pending_computer_approval = None;
                 runtime.driver.cancel_computer_use();
                 runtime.computer_use_previews.clear();
+                if runtime_lost && !allow_queue_drain {
+                    // Stop is draining buffered events. Its caller will mark
+                    // the turn cancelled after we release the dead handle.
+                    return false;
+                }
                 if runtime_lost {
                     // A resumable turn moves onto a fresh runtime; the dead
                     // handle still leaves the map via `false` below.

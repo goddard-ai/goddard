@@ -3458,6 +3458,9 @@ pub struct Waku {
     runtime_submission_checks: HashMap<Uuid, runtime::RuntimeSubmissionCheck>,
     employee_prompt_previews: HashMap<Uuid, Vec<Message>>,
     runtime_attach_misses: HashMap<Uuid, u8>,
+    /// Original turn awaiting a fresh tail and owner check. Cold catalog
+    /// rows have no turn id until the first page arrives.
+    pending_runtime_resumes: HashMap<Uuid, runtime::RuntimeResume>,
     /// Automatic turn resumptions after a daemon restart, per session.
     /// Cleared when a turn completes successfully; capped so a daemon that
     /// keeps dying on the resumed prompt cannot loop continuations forever.
@@ -7993,6 +7996,7 @@ impl Waku {
                 runtime_submission_checks: HashMap::new(),
                 employee_prompt_previews: HashMap::new(),
                 runtime_attach_misses: HashMap::new(),
+            pending_runtime_resumes: HashMap::new(),
                 runtime_auto_resumes: HashMap::new(),
                 daemon_recovery_episode: None,
                 background_work: HashMap::new(),

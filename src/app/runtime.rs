@@ -137,6 +137,13 @@ pub(super) enum PendingRuntimeOperation {
     Compact,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum RuntimeResume {
+    Loading(Option<Uuid>),
+    Ready(Uuid),
+    Dispatching(Uuid),
+}
+
 pub(super) const MAX_RUNTIME_ATTACH_MISSES: u8 = 4;
 
 /// Consecutive automatic resumptions one session gets across daemon
@@ -202,6 +209,16 @@ pub(super) fn queued_message_is_pending_steer(
         .messages
         .iter()
         .any(|message| message.id == queued.id)
+}
+
+fn matches_interrupted_turn(session: &AgentSession, turn_id: Uuid) -> bool {
+    !session.is_busy()
+        && session.archived_at.is_none()
+        && session.turns.last().is_some_and(|turn| {
+            turn.id == turn_id
+                && turn.status == TurnStatus::Interrupted
+                && turn.interruption == Some(waku_protocol::model::TurnInterruption::Daemon)
+        })
 }
 
 /// Whether a daemon-restart loss can auto-resume this session: a live
@@ -770,6 +787,15 @@ pub(super) fn merge_hydrated_session(
     refresh_stale: bool,
 ) -> bool {
     if existing.detail_loaded && !refresh_stale {
+        return false;
+    }
+    // Stop can race a page read and a busy catalog echo. A page that
+    // still shows the very turn we stopped as running predates Stop.
+    if Waku::latest_turn_was_user_stopped(existing)
+        && let Some(stopped) = existing.turns.last()
+        && hydrated.active_turn_id() == Some(stopped.id)
+    {
+        existing.status = SessionStatus::Idle;
         return false;
     }
     let columns = existing.list_projection();
@@ -3174,6 +3200,7 @@ impl Waku {
             self.runtime_attach_pending.remove(session_id);
             self.pending_session_cancels.remove(session_id);
             self.runtime_attach_misses.remove(session_id);
+            self.pending_runtime_resumes.remove(session_id);
             self.runtimes.remove(session_id);
             self.background_work.remove(session_id);
             self.remove_right_panel_session_state(*session_id, cx);
@@ -3305,7 +3332,8 @@ impl Waku {
             }
             return;
         }
-        if self.task_detail_visible(session_id)
+        if (self.task_detail_visible(session_id)
+            || self.pending_session_cancels.contains(&session_id))
             && self.state.sessions.iter().any(|session| {
                 session.id == session_id && !session.detail_loaded && !session.incognito
             })
@@ -4131,6 +4159,7 @@ impl Waku {
         for session_id in &removed_sessions {
             self.runtime_attach_pending.remove(session_id);
             self.runtime_attach_misses.remove(session_id);
+            self.pending_runtime_resumes.remove(session_id);
             self.runtimes.remove(session_id);
             self.background_work.remove(session_id);
             self.remove_right_panel_session_state(*session_id, cx);
@@ -4427,6 +4456,7 @@ impl Waku {
         match result {
             Ok(Some(prepared)) => {
                 self.runtime_attach_misses.remove(&session_id);
+                self.pending_runtime_resumes.remove(&session_id);
                 let Some(index) = self
                     .state
                     .sessions
@@ -4469,17 +4499,35 @@ impl Waku {
                 }
             }
             Ok(None) => {
+                // Stop must settle the fresh turn, not the retained page
+                // that is about to be replaced. Hydration retries attachment.
+                if self.pending_session_cancels.contains(&session_id)
+                    && self.session_hydrations.contains(session_id)
+                {
+                    return;
+                }
                 if self.pending_session_cancels.remove(&session_id) {
                     self.cancel_session_turn(session_id, cx);
                     return;
                 }
-                let busy = self
-                    .state
-                    .sessions
-                    .iter()
-                    .find(|session| session.id == session_id)
-                    .is_some_and(|session| session.status.is_busy());
+                // A delayed busy catalog row can outlive a local Stop.
+                // Once the daemon confirms there is no owner, don't use
+                // that row to start another recovery of the stopped turn.
+                let session = self.state.sessions.iter().find(|s| s.id == session_id);
+                let busy = session.is_some_and(AgentSession::is_busy);
+                if busy && session.is_some_and(Self::latest_turn_was_user_stopped) {
+                    self.runtime_attach_misses.remove(&session_id);
+                    self.pending_runtime_resumes.remove(&session_id);
+                    self.interrupt_orphaned_runtime(session_id, cx);
+                    return;
+                }
                 if !busy {
+                    if matches!(
+                        self.pending_runtime_resumes.get(&session_id),
+                        Some(RuntimeResume::Loading(_))
+                    ) {
+                        self.pending_runtime_resumes.remove(&session_id);
+                    }
                     self.runtime_attach_misses.remove(&session_id);
                     return;
                 }
@@ -4495,20 +4543,8 @@ impl Waku {
                         });
                     })
                     .detach();
-                } else {
-                    // A parked reader may have only an older page. Refresh
-                    // the tail once before deciding whether to resume.
-                    if *misses == MAX_RUNTIME_ATTACH_MISSES
-                        && self.transcript_views.contains_key(&session_id)
-                    {
-                        self.stale_task_details.insert(session_id);
-                        self.ensure_session_loaded(session_id, cx);
-                        return;
-                    }
-                    self.runtime_attach_misses.remove(&session_id);
-                    if !self.resume_lost_runtime(session_id, cx) {
-                        self.interrupt_orphaned_runtime(session_id, cx);
-                    }
+                } else if !self.resume_lost_runtime(session_id, cx) {
+                    self.interrupt_orphaned_runtime(session_id, cx);
                 }
             }
             Err(error) => {
@@ -4517,7 +4553,7 @@ impl Waku {
         }
     }
 
-    fn interrupt_orphaned_runtime(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
+    pub(super) fn interrupt_orphaned_runtime(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
         // No runtime survives this interrupt, so nothing is draining.
         self.cancel_drains.remove(&session_id);
         let project_paths = self
@@ -4713,12 +4749,9 @@ impl Waku {
     }
 
     /// The daemon owning this session's runtime restarted and killed the
-    /// provider process with it. When the lost turn had reached the provider
-    /// and the session carries a resume cursor, settle that turn as
-    /// interrupted, mark the restart in the transcript, and send the hidden
-    /// continue nudge — the same submission the composer's Continue
-    /// affordance makes — so the work resumes on a fresh runtime without
-    /// waiting on the user.
+    /// provider process with it. Load the tail before deciding eligibility,
+    /// then use the composer's hidden continuation. Only the daemon's prompt
+    /// acknowledgement counts as a resume.
     ///
     /// Bounded by [`MAX_RUNTIME_AUTO_RESUMES`]: a daemon that keeps dying on
     /// the resumed prompt must not loop continuations forever. The count
@@ -4726,13 +4759,55 @@ impl Waku {
     /// Returns false when the session is ineligible and the caller should
     /// run the ordinary loss handling instead.
     pub(super) fn resume_lost_runtime(&mut self, session_id: Uuid, cx: &mut Context<Self>) -> bool {
-        let eligible = self
-            .state
-            .sessions
-            .iter()
-            .find(|session| session.id == session_id)
-            .is_some_and(session_resume_eligible);
-        if !eligible
+        let Some(session) = self.state.sessions.iter().find(|s| s.id == session_id) else {
+            return false;
+        };
+        let turn = session.active_turn_id();
+        let recovering = match self.pending_runtime_resumes.get(&session_id) {
+            Some(RuntimeResume::Loading(_)) => true,
+            Some(_) => return true,
+            None => false,
+        };
+        // A parked page may omit the running turn entirely. Keep the busy
+        // projection until hydration completes and attachment is retried.
+        if session.is_busy()
+            && !session.incognito
+            && (!session.boss_managed || self.transcript_views.contains_key(&session_id))
+            && !self.session_hydrations.is_oversized(session_id)
+            && (self.session_hydrations.contains(session_id)
+                || !self.session_detail_is_ready(session)
+                || self
+                    .transcript_views
+                    .get(&session_id)
+                    .is_some_and(|view| view.has_more_after)
+                || (!recovering
+                    && (self.transcript_views.contains_key(&session_id)
+                        || self.stale_task_details.contains(&session_id))))
+        {
+            self.pending_runtime_resumes
+                .entry(session_id)
+                .or_insert(RuntimeResume::Loading(turn));
+            self.runtime_attach_misses
+                .insert(session_id, MAX_RUNTIME_ATTACH_MISSES);
+            self.stale_task_details.insert(session_id);
+            self.ensure_session_loaded(session_id, cx);
+            return true;
+        }
+        self.runtime_attach_misses.remove(&session_id);
+        if let Some(RuntimeResume::Loading(Some(expected))) =
+            self.pending_runtime_resumes.remove(&session_id)
+            && turn.is_some_and(|current| current != expected)
+        {
+            // A different turn owns the task now. Never interrupt it.
+            return true;
+        }
+        if !session_resume_eligible(session)
+            || !self.session_detail_is_ready(session)
+            || session.archived_at.is_some()
+            || session.quarantined
+            || !self.qa_accepts_submission(session_id)
+            || self.pending_session_cancels.contains(&session_id)
+            || self.provider_switch_in_flight.contains(&session_id)
             || self.runtime_submission_checks.contains_key(&session_id)
             || self.runtime_attach_pending.contains(&session_id)
             || self.submission_preparations.contains(&session_id)
@@ -4742,17 +4817,38 @@ impl Waku {
         {
             return false;
         }
-        let attempts = self.runtime_auto_resumes.entry(session_id).or_default();
-        if *attempts >= MAX_RUNTIME_AUTO_RESUMES {
+        if self
+            .runtime_auto_resumes
+            .get(&session_id)
+            .copied()
+            .unwrap_or_default()
+            >= MAX_RUNTIME_AUTO_RESUMES
+        {
             return false;
         }
-        *attempts += 1;
+        self.interrupt_orphaned_runtime(session_id, cx);
+        self.pending_runtime_resumes.insert(
+            session_id,
+            RuntimeResume::Ready(turn.expect("eligible running turn")),
+        );
+        self.submit_composer_submission_to(session_id, ComposerSubmission::hidden_continue(), cx);
+        true
+    }
+
+    fn ready_runtime_resume(&self, session_id: Uuid) -> Option<Uuid> {
+        match self.pending_runtime_resumes.get(&session_id) {
+            Some(RuntimeResume::Ready(turn)) => Some(*turn),
+            _ => None,
+        }
+    }
+
+    fn note_runtime_resumed(&mut self, session_id: Uuid) {
+        *self.runtime_auto_resumes.entry(session_id).or_default() += 1;
         if let Some(episode) = self.daemon_recovery_episode.as_mut()
             && episode.key == self.daemons.session_owner(session_id)
         {
             episode.sessions_resumed += 1;
         }
-        self.interrupt_orphaned_runtime(session_id, cx);
         if let Some(session) = self.state.session_mut(session_id) {
             session.push_message(
                 MessageRole::System,
@@ -4762,8 +4858,6 @@ impl Waku {
         }
         self.state.mark_session_dirty(session_id);
         signal_event_pump(&self.event_wake_tx);
-        self.submit_composer_submission_to(session_id, ComposerSubmission::hidden_continue(), cx);
-        true
     }
 
     pub fn composer_focus(&self, cx: &App) -> FocusHandle {
@@ -8812,6 +8906,20 @@ impl Waku {
             self.defer_queue_drain(session_id);
             return;
         }
+        if self.ready_runtime_resume(session_id).is_some() {
+            if self.ending_checkpoint_pending(session_id)
+                || self.runtime_attach_pending.contains(&session_id)
+            {
+                self.defer_queue_drain(session_id);
+                return;
+            }
+            self.submit_submission_for_session(
+                session_id,
+                ComposerSubmission::hidden_continue(),
+                cx,
+            );
+            return;
+        }
         if session.archived_at.is_some()
             || session.is_busy()
             || session.queued_messages.is_empty()
@@ -8904,6 +9012,18 @@ impl Waku {
             .iter()
             .find(|session| session.id == session_id);
         let runtime = self.runtimes.get(&session_id);
+        if let Some(turn_id) = self.ready_runtime_resume(session_id) {
+            let continuation = submission.hidden && submission.prompt == CONTINUE_PROMPT;
+            if !continuation
+                || runtime.is_some()
+                || !session.is_some_and(|s| matches_interrupted_turn(s, turn_id))
+            {
+                self.pending_runtime_resumes.remove(&session_id);
+                if continuation {
+                    return;
+                }
+            }
+        }
         let remote_runtime = runtime.and_then(|runtime| runtime.driver.daemon_runtime_id());
         let eligible = session.is_some_and(|session| {
             session.detail_loaded
@@ -9119,6 +9239,14 @@ impl Waku {
     }
 
     pub(super) fn cancel_session_turn(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
+        if matches!(
+            self.pending_runtime_resumes.remove(&session_id),
+            Some(RuntimeResume::Loading(_))
+        ) && self.session_hydrations.contains(session_id)
+        {
+            self.pending_session_cancels.insert(session_id);
+        }
+        self.runtime_attach_misses.remove(&session_id);
         // Invalidate the lookup before Stop so its late response cannot send.
         // Signal the provider before restoring drafts or saving local state.
         let check = self.runtime_submission_checks.remove(&session_id);
@@ -9208,6 +9336,31 @@ impl Waku {
             Ok(result)
         });
         let mut submissions = check.submissions;
+        if let Some(turn_id) = self.ready_runtime_resume(session_id) {
+            // The hidden nudge belongs only to this orphan. Never queue it
+            // behind a replacement owner or a newer transcript.
+            let still_orphaned = result.as_ref().is_ok_and(|checked| {
+                checked.runtime_id.is_none()
+                    && !checked.session.is_busy()
+                    && checked.session.history_generation == check.history_generation
+                    && (checked.refresh.is_none()
+                        || matches_interrupted_turn(&checked.session, turn_id))
+                    && session.is_some_and(|s| matches_interrupted_turn(s, turn_id))
+            });
+            if !still_orphaned {
+                self.pending_runtime_resumes.remove(&session_id);
+                submissions.pop_front_if(|submission| {
+                    submission.hidden && submission.prompt == CONTINUE_PROMPT
+                });
+                if let Err(error) = &result
+                    && submissions.is_empty()
+                {
+                    self.show_toast(format!("Could not resume the interrupted task: {error}"));
+                    self.refresh_runtime_submission_indicator(session_id, cx);
+                    return;
+                }
+            }
+        }
         match result {
             Ok(SubmissionRuntime {
                 runtime_id,
@@ -9299,7 +9452,9 @@ impl Waku {
             .iter()
             .any(|session| session.id == session_id && !self.session_detail_is_ready(session))
         {
-            if submission.from_durable_queue {
+            if self.ready_runtime_resume(session_id).is_some() && submission.hidden {
+                self.defer_queue_drain(session_id);
+            } else if submission.from_durable_queue {
                 self.park_unconfirmed_follow_up(session_id, submission);
             } else {
                 self.restore_composer_submission(session_id, submission, cx);
@@ -9439,6 +9594,10 @@ impl Waku {
                 runtime.options_in_flight.is_some() || runtime.options_deferred
             })
         {
+            if self.ready_runtime_resume(session_id).is_some() && submission.hidden {
+                self.defer_queue_drain(session_id);
+                return;
+            }
             if (!submission.hidden || submission.prompt == CONTINUE_PROMPT)
                 && (waiting_for_cancel || Self::latest_turn_was_user_stopped(session))
                 && !session.is_busy()
@@ -9694,6 +9853,13 @@ impl Waku {
             } else {
                 (None, None, None)
             };
+        if hidden
+            && let Some(id) = preparation_turn
+            && self.ready_runtime_resume(session_id).is_some()
+        {
+            self.pending_runtime_resumes
+                .insert(session_id, RuntimeResume::Dispatching(id));
+        }
         if let Some((provider, model_id, effort, fast)) = first_model_use {
             self.state
                 .record_model_use(provider, &model_id, effort, fast);
@@ -9902,6 +10068,13 @@ impl Waku {
             return;
         }
         self.desktop_queue_preparations.remove(&session_id);
+        let auto_resume = matches!(
+            self.pending_runtime_resumes.get(&session_id),
+            Some(RuntimeResume::Dispatching(id)) if Some(*id) == expected_turn
+        );
+        if auto_resume {
+            self.pending_runtime_resumes.remove(&session_id);
+        }
         let selected = self.transcript_session_id() == Some(session_id);
         let prepared = match prepared {
             Ok(prepared) => prepared,
@@ -10345,6 +10518,9 @@ impl Waku {
                                     runtime.options_deferred = true;
                                 }
                                 if current_turn {
+                                    if auto_resume {
+                                        waku.note_runtime_resumed(session_id);
+                                    }
                                     waku.watch_unstarted_turn(session_id, turn_id, cx);
                                 }
                             }
