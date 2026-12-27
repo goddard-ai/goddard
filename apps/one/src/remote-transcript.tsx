@@ -7,6 +7,8 @@ import { transcriptTaskLink } from './transcript-task-link'
 import { RemoteRewindTranscript } from './remote-rewind-transcript'
 import { RemoteSessionComposer } from './remote-submission-recovery'
 import { isProjectlessPath } from './projectless'
+import { TaskLoadingMark } from './task-loading-mark'
+import { NewTaskGreeting } from './new-task-greeting'
 import { RemoteDraftComposer } from './remote-draft-composer'
 import type { DraftDirectory } from './saved-drafts'
 import { composerGoal } from './goal-command'
@@ -494,9 +496,23 @@ export function RemoteTranscript({
             {host?.needsAuth ? 'Password required' : 'Offline'}
           </button>
         ) : missing ? (
-          <div role="status">Loading…</div>
+          <TaskLoadingMark key={key} started={transcript.taskId === sessionId ? transcript.loadingSince : null} />
         ) : data && (searching || (positionsReady && !missing)) ? (
           <RemoteRewindTranscript
+            greeting={() => (
+              <NewTaskGreeting
+                saved
+                client={client}
+                task={task as AgentSession}
+                store={drafts}
+                label={directory.name}
+                projectless={!!project && isProjectlessPath(project.path, catalog?.projectlessRoot)}
+                blocked={!client.connected || connecting}
+                current={current}
+                restoreFocus={() => focusComposer.current?.()}
+                onError={setTaskLinkError}
+              />
+            )}
             turnNavigation={turnNavigation}
             onTurnPage={messageId => {
               if (!current()) return
@@ -664,7 +680,7 @@ export function RemoteTranscript({
             Retry
           </button>
         ) : (
-          <div role="status">Loading…</div>
+          <TaskLoadingMark key={key} started={transcript.taskId === sessionId ? transcript.loadingSince : null} />
         )}
         {attention &&
           (input ? (

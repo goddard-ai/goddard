@@ -1,0 +1,1 @@
+- Show the muted Goddard mark on slow task loads and restore the project greeting for empty saved tasks in One.

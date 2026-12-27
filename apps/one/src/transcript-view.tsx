@@ -1,3 +1,4 @@
+import { emptyTaskGreeting } from './task-placeholder'
 import { TranscriptBottom } from './transcript-bottom'
 import { TranscriptRail, railViewport } from './transcript-rail'
 import railStyles from './transcript-rail.style'
@@ -138,6 +139,7 @@ function CopyMessage({ content }: { content: string }) {
 }
 
 export function TranscriptView({
+  greeting,
   client,
   turnNavigation,
   onTurnPage,
@@ -196,6 +198,7 @@ export function TranscriptView({
   onClearRewind,
   onRestoreRewind,
 }: {
+  greeting?: () => React.ReactElement
   client: WakuClient | null
   turnNavigation?: TurnNavigation
   onTurnPage?: (messageId: string) => void
@@ -1341,7 +1344,13 @@ export function TranscriptView({
               </button>
             ) : null
           }
-          empty={<div className="empty-state">No messages yet</div>}
+          empty={
+            greeting && !visibleRows.length && !onTurnTail && !error && !refreshing &&
+            !rewindPending && !forkRecoveryPending && !forkRecoveryError &&
+            emptyTaskGreeting(task, data, live?.session)
+              ? greeting()
+              : refreshing ? null : <div className="empty-state">No messages yet</div>
+          }
         />
         <TranscriptBottom viewport={rail} historical={!!onTurnTail} onReturn={returnToBottom} />
         {turnNavigation && (

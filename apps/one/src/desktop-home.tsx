@@ -15,6 +15,7 @@ import { ProjectMenuContext } from './composer-project'
 import type { ProjectSource, ProjectOption } from './project-switch'
 import { retargetDraft, transferProjectDraft, withDraftProjectSwitch, type ProjectDraftStore } from './project-draft'
 import { peekRemoteDraftState, saveRemoteDraftState } from './remote-draft-state'
+import { TaskLoadingMark } from './task-loading-mark'
 import { NewTaskGreeting, OpenProjectGreeting } from './new-task-greeting'
 import { DraftSyncNotice } from './draft-sync-notice'
 import { invalidateCheckout } from './workspace-invalidation'
@@ -7247,6 +7248,23 @@ function DesktopWorkspace() {
         )}
         {showTranscript ? (
           <TranscriptView
+            greeting={() => (
+              <NewTaskGreeting
+                saved
+                client={connectedClient}
+                task={selectedTask}
+                store={drafts$}
+                label={projectName(selectedTask.project_id)}
+                projectless={projectlessProjects.some(project => project.id === selectedTask.project_id)}
+                blocked={!connectedClient.connected || movingWorktree}
+                current={() => selectedTaskRef.current === selectedTask &&
+                  connectedClientRef.current === connectedClient && connectedClient.connected}
+                restoreFocus={() => setComposerFocus(current => ({
+                  taskId: selectedTask.id, sequence: (current?.sequence ?? 0) + 1,
+                }))}
+                onError={message => { if (message) pushNotice(message) }}
+              />
+            )}
             turnNavigation={!remoteSelected && !selectedTerminalId ? { owner: pageScope, handle: turnHandle } : undefined}
             onTurnPage={messageId => {
               if (selectedTaskRef.current?.id !== selectedTask.id || connectedClientRef.current !== connectedClient) return
@@ -7583,7 +7601,10 @@ function DesktopWorkspace() {
                   )}
                 </>
               ) : (
-                <div className="empty-title">Loading task…</div>
+                <TaskLoadingMark
+                  key={selectedTask.id}
+                  started={transcript.taskId === selectedTask.id ? transcript.loadingSince : null}
+                />
               )
             ) : !focusedProject && connectedClient ? (
               <OpenProjectGreeting

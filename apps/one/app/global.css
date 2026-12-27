@@ -350,6 +350,11 @@ pre {
   height: 14px;
 }
 
+@keyframes task-loading-pulse {
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 1; }
+}
+
 /* Match the desktop thinking mark's independent tracks in ui/thinking.rs. */
 @keyframes working-fade {
   from { opacity: 1; }

@@ -17,6 +17,7 @@ type TranscriptState = {
   targetMessage: string | null
   data: SavedTranscript | null
   error: string | null
+  loadingSince: number | null
   loading: boolean
   loadingEarlier: boolean
   loadingPayload: string | null
@@ -55,6 +56,7 @@ export function createTranscriptStore() {
     targetMessage: null,
     data: null,
     error: null,
+    loadingSince: null,
     loading: false,
     loadingEarlier: false,
     loadingPayload: null,
@@ -80,6 +82,7 @@ export function createTranscriptStore() {
     state$.targetMessage = null
     state$.data = null
     state$.error = null
+    state$.loadingSince = null
     state$.loading = false
     state$.loadingEarlier = false
     state$.loadingPayload = null
@@ -111,6 +114,7 @@ export function createTranscriptStore() {
     state$.targetMessage = messageId ?? null
     state$.data = saved
     state$.error = null
+    state$.loadingSince = performance.now()
     state$.loading = true
     state$.loadingEarlier = false
     state$.loadingPayload = null
@@ -143,7 +147,10 @@ export function createTranscriptStore() {
       if (request === generation)
         state$.error = cause instanceof Error ? cause.message : 'Could not load this task.'
     } finally {
-      if (request === generation) state$.loading = false
+      if (request === generation) {
+        state$.loadingSince = null
+        state$.loading = false
+      }
     }
   }
 

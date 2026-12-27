@@ -12,11 +12,12 @@ type Props = Omit<
 > & {
   client: ComponentProps<typeof ComposerProject>['client'] | null
   label?: string
+  saved?: boolean
   projectless: boolean
   children?: ReactNode
 }
 
-export function NewTaskGreeting({ projectless, label, client, children, ...picker }: Props) {
+export function NewTaskGreeting({ saved, projectless, label, client, children, ...picker }: Props) {
   const locale = useContext(DesktopLanguage)
   const name = label || desktopText(locale, 'project.your_project')
   return (
@@ -29,7 +30,7 @@ export function NewTaskGreeting({ projectless, label, client, children, ...picke
           <>
             <span>{desktopText(locale, 'onboarding.what_should_we_build_in')}</span>
             {client ? (
-              <ComposerProject {...picker} client={client} label={name} draft greeting />
+              <ComposerProject {...picker} client={client} label={name} draft={!saved} greeting />
             ) : (
               <span>{name}</span>
             )}
