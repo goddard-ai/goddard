@@ -7073,7 +7073,6 @@ impl Waku {
             EmployeeGoal::Actor => Some(("icons/hammer.svg", tr!("boss.actor_role"))),
             _ => None,
         };
-        let typed_role = role.is_some();
         let employee_id = card.session_id;
         let employee = self
             .state
@@ -7102,7 +7101,21 @@ impl Waku {
             .get(&employee_id)
             .cloned()
             .unwrap_or_else(|| card.job_title.clone());
-        let job_title: SharedString = job_title.into();
+        let (role_icon, role_label) = role.unzip();
+        let (title, title_icon) = if job_title.is_empty() {
+            (role_label, role_icon)
+        } else {
+            let path = self
+                .boss_ui
+                .employee_icons
+                .get(&employee_id)
+                .copied()
+                .unwrap_or(card.icon)
+                .map(crate::custom_commands::icon_path)
+                .or(role_icon)
+                .unwrap_or_else(|| boss::job_title_icon(&job_title));
+            (Some(job_title), Some(path))
+        };
         // Freshest assistant message, tail-first: while the employee streams
         // its newest message lands here chunk by chunk.
         let commentary = employee
@@ -7197,40 +7210,18 @@ impl Waku {
                             .gap(px(6.0))
                             .child(
                                 div()
-                                    .flex_none()
+                                    .min_w_0()
                                     .truncate()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_size(sp(13.0))
                                     .line_height(sp(16.0))
                                     .child(SharedString::from(name)),
                             )
-                            .when_some(role, |row, (path, label)| {
-                                row.child(
-                                    div()
-                                        .flex()
-                                        .flex_none()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .text_size(sp(12.0))
-                                        .line_height(sp(16.0))
-                                        .text_color(theme.text_secondary)
-                                        .child(icon(path, 14.0, theme.text_secondary))
-                                        .child(label),
-                                )
+                            .when_some(title_icon, |row, path| {
+                                row.child(icon(path, 11.0, theme.text_tertiary).flex_none())
                             })
-                            .when(!typed_role && !job_title.is_empty(), |row| {
-                                row.child(icon(
-                                    self.boss_ui
-                                        .employee_icons
-                                        .get(&employee_id)
-                                        .copied()
-                                        .unwrap_or(card.icon)
-                                        .map(crate::custom_commands::icon_path)
-                                        .unwrap_or_else(|| boss::job_title_icon(&job_title)),
-                                    11.0,
-                                    theme.text_tertiary,
-                                ))
-                                .child(
+                            .when_some(title, |row, title| {
+                                row.child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
@@ -7238,7 +7229,7 @@ impl Waku {
                                         .text_size(sp(12.0))
                                         .line_height(sp(16.0))
                                         .text_color(theme.text_tertiary)
-                                        .child(job_title.clone()),
+                                        .child(title),
                                 )
                             }),
                     )
@@ -7252,16 +7243,6 @@ impl Waku {
                             .child(SharedString::from(status_label)),
                     ),
             )
-            .when(typed_role && !job_title.is_empty(), |row| {
-                row.child(
-                    div()
-                        .pl(px(36.0))
-                        .text_size(sp(12.0))
-                        .line_height(sp(16.0))
-                        .truncate()
-                        .child(job_title),
-                )
-            })
             .when_some(checks, |row, (text, _)| {
                 row.child(
                     div()
@@ -7273,32 +7254,30 @@ impl Waku {
                         .child(text.clone()),
                 )
             })
-            .when(!commentary.is_empty() || !typed_role, |row| {
-                row.child(
-                    // A fixed two-line slot keeps the row height stable — the
-                    // commentary text repaints in place as the employee streams.
-                    // The hard clamp caps shaped lines at two and truncates what
-                    // doesn't fit; soft overflow let a third line's glyph tops
-                    // bleed into the slot's spare pixels.
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .pl(px(36.0))
-                        .h(sp(30.0))
-                        .text_size(sp(12.5))
-                        .line_height(sp(15.0))
-                        .text_color(theme.text_tertiary)
-                        .whitespace_normal()
-                        .line_clamp(2)
-                        .text_overflow(gpui::TextOverflow::Truncate("...".into()))
-                        .overflow_hidden()
-                        .child(if commentary.is_empty() {
-                            SharedString::from("…").into_any_element()
-                        } else {
-                            summon_card_preview(commentary, theme, cx)
-                        }),
-                )
-            })
+            .child(
+                // A fixed two-line slot keeps the row height stable — the
+                // commentary text repaints in place as the employee streams.
+                // The hard clamp caps shaped lines at two and truncates what
+                // doesn't fit; soft overflow let a third line's glyph tops
+                // bleed into the slot's spare pixels.
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .pl(px(36.0))
+                    .h(sp(30.0))
+                    .text_size(sp(12.5))
+                    .line_height(sp(15.0))
+                    .text_color(theme.text_tertiary)
+                    .whitespace_normal()
+                    .line_clamp(2)
+                    .text_overflow(gpui::TextOverflow::Truncate("...".into()))
+                    .overflow_hidden()
+                    .child(if commentary.is_empty() {
+                        SharedString::from("…").into_any_element()
+                    } else {
+                        summon_card_preview(commentary, theme, cx)
+                    }),
+            )
             .into_any_element()
     }
 
