@@ -103,16 +103,23 @@ export async function saveResolutionDraft(
   store: DraftStore,
   target: Parameters<DraftStore['edit']>[0],
   prompt: string,
+  recheck?: () => Promise<void>,
 ) {
+  if (recheck) await recheck()
   const { id } = target
   if (store.status !== 'ready' && store.status !== 'disabled')
     throw new Error('Drafts are not ready.')
   if (store.sending[id] || store.uncertain[id])
     throw new Error('Finish the pending message before resolving in chat.')
   const persistent = store.status === 'ready' && !target.incognito
-  const text = resolutionDraftText(store.drafts[id]?.draft.text ?? '', prompt)
-  store.edit(target, text)
+  const existing = store.drafts[id]
+  const text = resolutionDraftText(existing?.draft.text ?? '', prompt)
+  // A retry after a confirmed save can reuse the prompt. A failed save
+  // still has a dirty slot and will be flushed below.
+  if (!existing || existing.draft.text !== text || existing.incognito !== Boolean(target.incognito))
+    store.edit(target, text)
   if (persistent) await store.save(target)
+  if (recheck) await recheck()
   const slot = store.drafts[id]
   if (slot?.draft.text !== text || (persistent && (store.status !== 'ready' || slot.dirty)))
     throw new Error('Could not confirm the resolution draft. Check the draft before retrying.')
@@ -159,10 +166,33 @@ export async function checkPickerConflict(client: WakuClient, cwd: string, raw: 
   await checkStoppedCheckout(client, cwd, record)
 }
 
-async function checkStoppedCheckout(client: WakuClient, cwd: string, record: SyncRecord) {
+async function mergeHead(client: WakuClient, cwd: string, branch: string) {
+  const response = await client.request({
+    type: 'workspace',
+    operation: { type: 'inspectGitPanel', cwd, base: null },
+  })
+  if (response.type !== 'workspace' || response.result.type !== 'gitPanel') return
+  const snapshot = response.result.snapshot
+  return snapshot?.branch === branch ? snapshot.head : undefined
+}
+
+async function checkStoppedCheckout(
+  client: WakuClient,
+  cwd: string,
+  record: SyncRecord,
+  abort = false,
+) {
+  // A stopped merge stays on the named branch. Its name alone can also
+  // describe a later commit after the user resolved the original conflict.
+  if (record.conflict?.in_progress === 'merge' && record.stoppedHead) {
+    if (await mergeHead(client, cwd, record.target.branch) !== record.stoppedHead)
+      throw new Error('The checkout no longer matches the stopped sync.')
+    return
+  }
   const identity = await branchIdentity(client, cwd)
   if (!identity || !record.conflict || (record.conflict.in_progress === 'rebase'
-    ? !record.stoppedHead || identity.current !== null || identity.detached_head !== record.stoppedHead
+    ? identity.current !== null || !identity.detached_head ||
+      (record.stoppedHead ? identity.detached_head !== record.stoppedHead : !abort)
     : identity.current !== record.target.branch || identity.detached_head))
     throw new Error('The checkout no longer matches the stopped sync.')
 }
@@ -239,7 +269,14 @@ export async function recordSyncConflict(
   const raw = JSON.stringify(record)
   replaceSyncRecord(storage, key, expected, raw)
   const sameAttempt = () => client.connected && canInspect() && storage.getItem(key) === raw
-  if (record.conflict?.in_progress !== 'rebase' || !sameAttempt()) return
+  if (!record.conflict || record.stoppedHead || !sameAttempt()) return
+  if (record.conflict.in_progress === 'merge') {
+    // Base push recovery can report a conflict without a prior panel snapshot.
+    const head = await mergeHead(client, cwd, record.target.branch).catch(() => undefined)
+    if (head && sameAttempt())
+      replaceSyncRecord(storage, key, raw, JSON.stringify({ ...record, stoppedHead: head }))
+    return
+  }
   const branch = await branchIdentity(client, cwd).catch(() => null)
   if (branch?.current === null && branch.detached_head && sameAttempt())
     replaceSyncRecord(storage, key, raw, JSON.stringify({ ...record, stoppedHead: branch.detached_head }))
@@ -304,18 +341,8 @@ export async function runGitSync(
   }
   if ('record' in action) {
     if (previous?.conflict) {
-      // A stopped pull --rebase detaches HEAD. A merge conflict stays on its branch.
-      const branch = await branchIdentity(client, cwd)
+      await checkStoppedCheckout(client, cwd, previous, true)
       requireCurrent()
-      if (
-        !branch ||
-        (previous.conflict.in_progress === 'rebase'
-          ? !branch.detached_head ||
-            branch.current !== null ||
-            (previous.stoppedHead && previous.stoppedHead !== branch.detached_head)
-          : branch.current !== previous.target.branch)
-      )
-        throw new Error('The checkout no longer matches the stopped sync.')
 
       // Once an abort has been dispatched, an interrupted request is not retryable as a rebase conflict.
       update(JSON.stringify({ attempt: crypto.randomUUID(), target: previous.target }))
@@ -397,7 +424,8 @@ export async function runGitSync(
   const outcome = reply.result.outcome
   if (typeof outcome === 'object' && 'conflict' in outcome) {
     const picker = action.kind === 'sync' ? action.picker : previous?.picker
-    const record = { attempt, target, conflict: outcome.conflict, picker }
+    const stoppedHead = outcome.conflict.in_progress === 'merge' ? snapshot.head : undefined
+    const record = { attempt, target, conflict: outcome.conflict, picker, stoppedHead }
     await recordSyncConflict(client, cwd, storage, key, raw, record, canInspectConflict)
     return null
   }

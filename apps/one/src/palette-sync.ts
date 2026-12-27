@@ -344,9 +344,12 @@ export async function preparePickerResolution(
       return
     }
     const active = () => visit.current() && storage.getItem(key) === record
-    const recheck = () => checkPickerConflict(scope.client, target.cwd, record)
+    async function recheck() {
+      if (!active()) throw new Error('The selected sync conflict changed.')
+      await checkPickerConflict(scope.client, target.cwd, record)
+      if (!active()) throw new Error('The selected sync conflict changed.')
+    }
     await recheck()
-    if (!active()) throw new Error('The selected sync conflict changed.')
     await open(prompt, active, recheck)
     // Opening the new chat intentionally ends the original selection.
     replaceSyncRecord(storage, key, record, null)

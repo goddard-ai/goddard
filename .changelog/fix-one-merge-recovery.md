@@ -1,0 +1,1 @@
+- Keep a stopped Git merge recoverable in One if the checkout changes while its resolution draft saves, and reject stale aborts after a new commit.

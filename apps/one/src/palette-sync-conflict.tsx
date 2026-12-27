@@ -16,7 +16,7 @@ export function PickerConflictDialog({
 }: {
   recovery: PickerConflict
   change: (next: PickerConflict | null) => void
-  prepare: (prompt: string, current: () => boolean) => Promise<void>
+  prepare: (prompt: string, current: () => boolean, recheck: () => Promise<void>) => Promise<void>
   notify: (message: string) => void
 }) {
   const locale = useContext(DesktopLanguage)

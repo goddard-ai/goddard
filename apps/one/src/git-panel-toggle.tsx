@@ -16,6 +16,7 @@ export const PrepareSyncDraft = createContext<(
   recovery: PickerConflict,
   prompt: string,
   current: () => boolean,
+  recheck: () => Promise<void>,
 ) => Promise<void>>(async () => { throw new Error('Could not open the checkout draft.') })
 
 export const GitPanelEnabled = createContext(false)

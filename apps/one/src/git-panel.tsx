@@ -91,7 +91,7 @@ type GitPanelProps = {
   onFileOpenConsumed?: () => void
   onBackgroundWarning: (message: string) => void
   onWorkspaceChanged: () => void
-  onResolveConflict: (prompt: string, destination?: string) => Promise<void>
+  onResolveConflict: (prompt: string, destination?: string, recheck?: () => Promise<void>) => Promise<void>
   fileAnnotations?: FileAnnotations
   onClose: () => void
 }
@@ -254,7 +254,7 @@ function ReadyGitPanel({
       setActionError(null)
       if (kind === 'resolve') {
         await preparePickerResolution(
-          stopped, localStorage, (prompt, current) => prepareDraft(stopped, prompt, current), locale,
+          stopped, localStorage, (prompt, current, recheck) => prepareDraft(stopped, prompt, current, recheck), locale,
         )
       } else {
         const result = await syncCheckout(scope, stopped.target, true, localStorage, {
@@ -528,7 +528,7 @@ function ReadyGitPanel({
         (destination) => destination && checkoutCurrent
           ? !visit.interrupted() && checkoutCurrent(destination)
           : visit.current(),
-        onResolveConflict,
+        (prompt, destination, _active, recheck) => onResolveConflict(prompt, destination, recheck),
         locale,
       )
       if (conflict?.destination) onWorkspaceChanged()

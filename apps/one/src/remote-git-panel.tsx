@@ -167,9 +167,9 @@ export function RemoteGitPanel({
         void workspace.catalogs.selection.transcript.retry(client)
         void workspace.remotes.connect(hostId).catch(() => {})
       }}
-      onResolveConflict={async (prompt, destination) => {
+      onResolveConflict={async (prompt, destination, recheck) => {
         if (!current(destination)) throw new Error('The selected task changed.')
-        await saveResolutionDraft(remoteDraftStore(git.identity), task, prompt)
+        await saveResolutionDraft(remoteDraftStore(git.identity), task, prompt, recheck)
         if (current(destination)) onFocus()
       }}
       onClose={onClose}

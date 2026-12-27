@@ -43,6 +43,7 @@ function fixture() {
     conflict: false,
     stopped: false,
     detached: 'stopped',
+    head: 'original',
     progress: 'merge' as 'merge' | 'rebase',
     pulled: false,
     afterPull: () => {},
@@ -76,7 +77,7 @@ function fixture() {
             type: 'gitPanel',
             snapshot: {
               branch: state.branch, upstream, origin_url: state.origin,
-              head: state.pulled && !state.upToDate ? 'rebased' : 'original',
+              head: state.pulled && !state.upToDate && !state.conflict ? 'rebased' : state.head,
               can_push: state.ahead > 0,
             },
           })
@@ -356,6 +357,24 @@ test('chat recovery checks the stopped HEAD, preserves failed drafts and consume
   expect(records.size).toBe(0)
 })
 
+test('a new commit on the same branch cannot receive a stale merge abort or chat handoff', async () => {
+  const { scope, state, storage, calls } = fixture()
+  state.conflict = true
+  await syncCheckout(scope, target, true, storage)
+  const stopped = pickerConflict(scope, target.cwd, storage)!
+  state.head = 'later'
+  let opened = false
+  await expect(preparePickerResolution(stopped, storage, async () => {
+    opened = true
+  })).rejects.toThrow('no longer matches')
+  expect(opened).toBeFalse()
+  await expect(syncCheckout(scope, target, true, storage, {
+    kind: 'abort', record: stopped.record,
+  })).rejects.toThrow('no longer matches')
+  expect(calls.some((call) => call.type === 'abortSync')).toBeFalse()
+  expect(pickerConflict(scope, target.cwd, storage)?.record).toBe(stopped.record)
+})
+
 test('replacing a remote under the same project ID cannot adopt a stopped picker sync', async () => {
   const { scope, state, storage, calls } = fixture()
   state.conflict = true
@@ -378,6 +397,7 @@ test('picker recovery retains the conflict until the selected project draft is s
   const stopped = pickerConflict(scope, target.cwd, storage)!
   const writes: unknown[] = []
   let fail = true
+  let move = false
   const client = {
     async request(command: { type: string }) {
       if (command.type === 'getSettings')
@@ -386,19 +406,26 @@ test('picker recovery retains the conflict until the selected project draft is s
         return { type: 'composerDrafts', drafts: { new_sessions: { linked: { text: 'Notes' } } } }
       if (fail) throw new Error('Save rejected')
       writes.push(command)
+      if (move) state.head = 'later'
       return { type: 'ack' }
     },
   } as unknown as WakuClient
   const store = createComposerDraftStore(client)
   await store.load()
   const draft = composerDraftTarget({ id: 'linked' }, 'linked')
-  const open = (prompt: string) => saveResolutionDraft(store, draft, prompt)
+  const open = (prompt: string, _current: () => boolean, recheck: () => Promise<void>) =>
+    saveResolutionDraft(store, draft, prompt, recheck)
   await expect(preparePickerResolution(stopped, storage, open)).rejects.toThrow('Save rejected')
   expect(pickerConflict(scope, target.cwd, storage)?.record).toBe(stopped.record)
   const text = store.drafts[draft.id]?.draft.text
   expect(text).toStartWith('Notes\n\n')
   expect(text).toContain('complete the merge')
   fail = false
+  move = true
+  await expect(preparePickerResolution(stopped, storage, open)).rejects.toThrow('no longer matches')
+  expect(pickerConflict(scope, target.cwd, storage)?.record).toBe(stopped.record)
+  move = false
+  state.head = 'original'
   await preparePickerResolution(stopped, storage, open)
   expect(writes).toEqual([{
     type: 'applyComposerDraftChanges',

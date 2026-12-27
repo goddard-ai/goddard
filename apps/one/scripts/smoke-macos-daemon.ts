@@ -938,8 +938,8 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   await drafts.load()
   drafts.edit(draft, 'Worktree notes')
   for (let attempt = 0; attempt < 2; attempt++) {
-    await rejects(preparePickerResolution(pickerMerge, storage, async (prompt) => {
-      await saveResolutionDraft(drafts, draft, prompt)
+    await rejects(preparePickerResolution(pickerMerge, storage, async (prompt, _current, recheck) => {
+      await saveResolutionDraft(drafts, draft, prompt, recheck)
       throw new Error('Navigation interrupted')
     }, 'ja'), /Navigation interrupted/)
     const text = drafts.status === 'disabled' ? drafts.drafts[draft.id]?.draft.text
@@ -1012,6 +1012,19 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     git(repository, 'rev-parse', 'HEAD') !== base ||
     storage.length
   ) throw new Error('Commit all did not preserve the ignored file or isolate the commit to the worktree.')
+
+  // Replay a stale receipt against a later commit on the same branch.
+  const staleReceipt = fixtureStorage()
+  staleReceipt.setItem('goddard.one.pending-sync:' + pickerMerge.checkout, pickerMerge.record)
+  await rejects(preparePickerResolution(pickerMerge, staleReceipt, async () => {
+    throw new Error('Stale merge reached the draft.')
+  }), /no longer matches/)
+  await rejects(syncCheckout(pickerScope, pickerTarget, true, staleReceipt, {
+    kind: 'abort', record: pickerMerge.record,
+  }), /no longer matches/)
+  if (pickerConflict(pickerScope, worktree, staleReceipt)?.record !== pickerMerge.record)
+    throw new Error('Stale recovery consumed the original conflict.')
+  console.log('Bundled daemon rejected stale merge recovery after a same-branch commit.')
 
 }
 

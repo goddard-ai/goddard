@@ -5067,6 +5067,7 @@ function DesktopWorkspace() {
     { scope, target }: PickerConflict,
     prompt: string,
     current: () => boolean,
+    recheck: () => Promise<void>,
   ) {
     const { client } = scope
     const project = await addProject(client, target.cwd, true, current)
@@ -5085,7 +5086,10 @@ function DesktopWorkspace() {
           throw new Error('The project draft is bound to another checkout. Finish it before resolving here.')
       }
       checkDraft()
-      await saveResolutionDraft(drafts$, draftTarget, prompt)
+      await saveResolutionDraft(drafts$, draftTarget, prompt, async () => {
+        await recheck()
+        checkDraft()
+      })
       checkDraft()
       setTaskState((state) => state && !state.projects.some((row) => row.id === project.id)
         ? { ...state, projects: [...state.projects, project] } : state)
@@ -5106,7 +5110,10 @@ function DesktopWorkspace() {
         (row) => row.id === project.id && row.path === target.cwd,
       )
     if (!sameProject()) throw new Error('The remote checkout changed.')
-    await saveResolutionDraft(remoteDraftStore(identity), draftTarget, prompt)
+    await saveResolutionDraft(remoteDraftStore(identity), draftTarget, prompt, async () => {
+      await recheck()
+      if (!sameProject()) throw new Error('The remote checkout changed.')
+    })
     if (!sameProject() || !startRemoteProjectDraft(host, identity, project.id))
       throw new Error('Could not open the remote checkout draft.')
     remoteFocus.current?.()
@@ -8163,10 +8170,10 @@ function DesktopWorkspace() {
             if (selectedTaskRef.current?.id === selectedTask.id)
               void transcript$.retry(connectedClient)
           }}
-          onResolveConflict={async (prompt) => {
+          onResolveConflict={async (prompt, _destination, recheck) => {
             if (selectedTaskRef.current?.id !== selectedTask.id)
               throw new Error('The selected task changed.')
-            await saveResolutionDraft(drafts$, selectedTask, prompt)
+            await saveResolutionDraft(drafts$, selectedTask, prompt, recheck)
             if (selectedTaskRef.current?.id !== selectedTask.id ||
                 connectedClientRef.current !== connectedClient) return
             setComposerFocus((current) => ({
@@ -8650,7 +8657,7 @@ function DesktopWorkspace() {
           key={syncConflict.record}
           recovery={syncConflict}
           change={(next) => setSyncConflict((current) => current === syncConflict ? next : current)}
-          prepare={(prompt, current) => prepareSyncDraft(syncConflict, prompt, current)}
+          prepare={(prompt, current, recheck) => prepareSyncDraft(syncConflict, prompt, current, recheck)}
           notify={(message) =>
             setTaskToast(({ version }) => ({ message, version: version + 1, archive: false }))}
         />
