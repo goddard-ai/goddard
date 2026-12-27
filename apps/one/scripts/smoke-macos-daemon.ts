@@ -1,3 +1,4 @@
+import { checkInterruptedTerminalReplay } from './smoke-terminal-replay'
 import { checkedSearchWorkspace, worktreeChoices } from '../src/worktree-search'
 import { listExistingWorktrees } from '../src/workspace-picker'
 import { parseSessionMessageSearch } from '@waku/client/session-search'
@@ -2488,12 +2489,13 @@ async function runSmoke() {
     const daemon = makeDaemon()
     const client = await connect(daemon)
     await checkTerminal(client)
+    await checkInterruptedTerminalReplay(client, data)
     await checkTerminalExit(client)
     await checkProjectScriptTerminal(client, repository)
     await checkProjectRemoval(client, repository)
     client.disconnect()
     await daemon.stop()
-    console.log('Bundled daemon passed terminal resize, reconnect, checkout, close, final output, project scripts and catalog removal checks.')
+    console.log('Bundled daemon passed terminal resize, interrupted and oversized replay, reconnect, checkout, close, final output, project scripts and catalog removal checks.')
     return
   }
   if (gitOnly) {
@@ -2839,6 +2841,7 @@ async function runSmoke() {
     template.template === 'Inspect $ARGUMENTS',
   )) throw new Error('The bundled daemon did not discover the desktop prompt template format.')
   await checkTerminal(second)
+  await checkInterruptedTerminalReplay(second, data)
   await checkTerminalExit(second)
   await checkCommandTerminal(second, task.id)
   await checkProjectScriptTerminal(second, sibling)
