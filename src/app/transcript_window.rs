@@ -1569,7 +1569,7 @@ mod tests {
                 // A reversal during the read must win over the request-time position.
                 view.rows.scroll_by(-px(reverse));
                 detach_history_tail(&view.rows, px(40.0));
-                splice_history_page_rows(&view.rows, &previous, &next, true);
+                splice_history_page_rows(&view.rows, &previous, &next, true, false);
                 cx.notify();
             });
             cx.run_until_parked();
