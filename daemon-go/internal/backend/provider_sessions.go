@@ -31,12 +31,12 @@ type nativeHistory struct {
 	Turns    []nativeTurn    `json:"turns"`
 }
 type nativeMessage struct {
-	ID        string `json:"id"`
-	TurnID    string `json:"turn_id"`
-	Role      string `json:"role"`
-	Content   string `json:"content"`
-	Created   uint64 `json:"created_at"`
-	Streaming bool   `json:"streaming"`
+	ID        string  `json:"id"`
+	TurnID    *string `json:"turn_id"`
+	Role      string  `json:"role"`
+	Content   string  `json:"content"`
+	Created   uint64  `json:"created_at"`
+	Streaming bool    `json:"streaming"`
 }
 type nativeTurn struct {
 	ID           string  `json:"id"`
@@ -154,6 +154,8 @@ func (b *FixtureProviderProbeBackend) providerSessions(ctx context.Context, kind
 		directory := resumeDirectory(*cwd)
 		var history nativeHistory
 		switch provider {
+		case "muse":
+			history, err = b.loadMuseSession(ctx, binary, *nativeID)
 		case "amp":
 			history, err = b.loadAmpSession(ctx, binary, directory, *nativeID)
 		case "codex":
@@ -198,6 +200,8 @@ func (b *FixtureProviderProbeBackend) providerSessions(ctx context.Context, kind
 	}
 	var items []nativeSessionSummary
 	switch provider {
+	case "muse":
+		items, err = b.listMuseSessions(ctx, binary, int(min(*limit, 500)))
 	case "amp":
 		items, err = b.listAmpSessions(ctx, binary, int(min(*limit, 500)))
 	case "codex":
@@ -291,7 +295,7 @@ func (h *nativeHistory) applyCompleted(n nativeEvent, turns int) error {
 	}
 	if n.role == "assistant" && len(h.Messages) > 0 {
 		prev := &h.Messages[len(h.Messages)-1]
-		if prev.TurnID == t.ID && prev.Role == "assistant" {
+		if prev.TurnID != nil && *prev.TurnID == t.ID && prev.Role == "assistant" {
 			prev.Content += "\n\n" + n.text
 			if !n.keepFirstTimestamp {
 				prev.Created = max(prev.Created, n.at)
@@ -303,7 +307,7 @@ func (h *nativeHistory) applyCompleted(n nativeEvent, turns int) error {
 	if err != nil {
 		return err
 	}
-	h.Messages = append(h.Messages, nativeMessage{ID: uid, TurnID: t.ID, Role: n.role, Content: n.text, Created: n.at})
+	h.Messages = append(h.Messages, nativeMessage{ID: uid, TurnID: &t.ID, Role: n.role, Content: n.text, Created: n.at})
 	return nil
 }
 

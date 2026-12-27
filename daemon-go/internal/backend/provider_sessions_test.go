@@ -26,7 +26,7 @@ func nativeSessionFixture(t *testing.T) (*FixtureProviderProbeBackend, string, s
 	t.Setenv("GROK_HOME", filepath.Join(root, "grok-home"))
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 	overrides := map[string]string{}
-	for _, provider := range []string{"amp", "codex", "copilot", "claude", "pi", "ohMyPi", "kimi", "grok", "cursor", "devin", "droid", "fx", "goose"} {
+	for _, provider := range []string{"muse", "amp", "codex", "copilot", "claude", "pi", "ohMyPi", "kimi", "grok", "cursor", "devin", "droid", "fx", "goose"} {
 		bin := provider
 		if provider == "cursor" {
 			bin = "cursor-agent"
@@ -86,7 +86,7 @@ func TestPiNativeImport(t *testing.T) {
 		if provider == "ohMyPi" {
 			count = 1
 		}
-		if reply.Payload.ResolvedCwd != root || len(h.Turns) != count || len(h.Messages) != count+1 || h.Turns[count-1].Status != "failed" || h.Messages[count].Content != "part A\n\npart B" || h.Messages[count].TurnID != h.Turns[count-1].ID || strings.Contains(string(got), "abandoned") {
+		if reply.Payload.ResolvedCwd != root || len(h.Turns) != count || len(h.Messages) != count+1 || h.Turns[count-1].Status != "failed" || h.Messages[count].Content != "part A\n\npart B" || h.Messages[count].TurnID == nil || *h.Messages[count].TurnID != h.Turns[count-1].ID || strings.Contains(string(got), "abandoned") {
 			t.Fatalf("invalid history %s", got)
 		}
 		req.Command = []byte(strings.Replace(string(raw), "session-1", "other", 1))
@@ -99,7 +99,7 @@ func TestPiNativeImport(t *testing.T) {
 		s.chain = append(s.chain, &piEntry{Type: "message", Role: "user", Text: fmt.Sprint(i)})
 	}
 	h, err := s.history()
-	if err != nil || len(h.Turns) != 101 || len(h.Messages) != 100 || h.Messages[0].TurnID != h.Turns[1].ID || h.Turns[100].Number != 101 {
+	if err != nil || len(h.Turns) != 101 || len(h.Messages) != 100 || h.Messages[0].TurnID == nil || *h.Messages[0].TurnID != h.Turns[1].ID || h.Turns[100].Number != 101 {
 		t.Fatal("lost native turn numbering")
 	}
 }
@@ -161,7 +161,7 @@ func TestNativeReplayAndCatalogVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	h = reply.Payload.History
-	if len(h.Turns) != 3 || h.Turns[0].ID != "00000000-0000-4000-8000-000000000001" || len(h.Messages) != 4 || h.Messages[0].TurnID != h.Turns[0].ID || h.Turns[2].End != nil {
+	if len(h.Turns) != 3 || h.Turns[0].ID != "00000000-0000-4000-8000-000000000001" || len(h.Messages) != 4 || h.Messages[0].TurnID == nil || *h.Messages[0].TurnID != h.Turns[0].ID || h.Turns[2].End != nil {
 		t.Fatal("Codex turn identity or completion mismatch")
 	}
 
@@ -199,7 +199,9 @@ func TestNativeSessionsMatchRust(t *testing.T) {
 				for _, raw := range history["messages"].([]any) {
 					m := raw.(map[string]any)
 					delete(m, "id")
-					m["turn_id"] = ids[m["turn_id"]]
+					if m["turn_id"] != nil {
+						m["turn_id"] = ids[m["turn_id"]]
+					}
 				}
 			}
 			return p
@@ -215,6 +217,27 @@ func TestNativeSessionsMatchRust(t *testing.T) {
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("%s Go=%v Rust=%v", provider, got, want)
 			}
+		}
+	}
+
+	for j, cmd := range []map[string]any{
+		{"type": "listProviderSessions", "provider": "muse", "limit": 10},
+		{"type": "loadProviderSession", "cursor": map[string]string{"provider": "muse", "sessionId": "muse-session"}, "cwd": root},
+	} {
+		got, want := request(goClient, 3510+j, cmd), request(rustClient, 3510+j, cmd)
+		for _, payload := range []map[string]any{got, want} {
+			if j == 1 {
+				msgs := payload["history"].(map[string]any)["messages"].([]any)
+				if len(msgs) != 3 {
+					t.Fatalf("Muse view missing items: %v", payload)
+				}
+				for _, msg := range msgs {
+					delete(msg.(map[string]any), "created_at")
+				}
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("Muse %d Go=%v Rust=%v", j, got, want)
 		}
 	}
 
@@ -368,7 +391,7 @@ if agent=="amp":
         print(json.dumps({"created":1,"messages":[message("user",prompt,3),message("assistant","second",4),{"role":"user","content":[{"type":"tool_result"}]},message("assistant","third",5)]}))
     sys.exit()
 
-args={"codex":["app-server","--stdio"],"droid":["exec","--output-format","acp"],"grok":["agent","stdio"]}.get(agent,["acp"])
+args={"muse":["serve"],"codex":["app-server","--stdio"],"droid":["exec","--output-format","acp"],"grok":["agent","stdio"]}.get(agent,["acp"])
 assert sys.argv[1:]==args
 def send(**obj):
     print(json.dumps(dict(jsonrpc="2.0",**obj)),flush=True)
@@ -380,6 +403,23 @@ for line in sys.stdin:
     params=req["params"]
     if method=="initialize":
         result={"protocolVersion":1,"agentCapabilities":{"loadSession":True,"sessionCapabilities":{"list":{}}}}
+    elif agent=="muse" and method=="session/list":
+        assert params=={"cursor":None,"limit":10}
+        result={"sessions":[{"sessionId":"muse-session","workspaceRoot":"/","createdAt":"2024-01-02T03:04:05.123Z","updatedAt":"2024-01-02T03:04:06Z"}]}
+    elif agent=="muse" and method=="session/read":
+        assert params["excludeItems"] is False
+        if params["sessionId"]=="inline":
+            result={"history":{"items":[{"turnId":"one","kind":"userMessage","text":"inline"},{"turnId":"two","kind":"tool","text":"hidden"}]}}
+        else:
+            result={"history":{"mode":"snapshot"}}
+    elif agent=="muse" and method=="view/page":
+        def event(item):
+            return {"method":"item/updated","params":{"item":item}}
+        answer={"kind":"agentMessage","turnId":"one","itemId":"b","text":"partial"}
+        if "cursor" not in params:
+            result={"events":[event({"kind":"userMessage","turnId":"one","itemId":"a","displayText":"hello"}),event(answer)],"nextCursor":"more"}
+        else:
+            result={"events":[event(dict(answer,text="final")),event({"itemId":"c","kind":"agentMessage","text":"unattached"})]}
     elif method=="thread/list":
         assert params=={"limit":10,"sourceKinds":["cli"],"sortKey":"updated_at","sortDirection":"desc"}
         row={"id":"thread","cwd":"/","preview":"one two three four five six seven eight","createdAt":21,"updatedAt":23,"recencyAt":22}
@@ -421,7 +461,7 @@ func TestClaudeReplayBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	h, err := loadClaudeSession(t.Context(), fixtureID)
-	if err != nil || len(h.Turns) != 101 || len(h.Messages) != 100 || h.Messages[0].Content != "prompt 2" || h.Messages[0].TurnID != h.Turns[1].ID || h.Turns[0].Start != 0 || h.Turns[100].ResumeAt == nil || *h.Turns[100].ResumeAt != "101" {
+	if err != nil || len(h.Turns) != 101 || len(h.Messages) != 100 || h.Messages[0].Content != "prompt 2" || h.Messages[0].TurnID == nil || *h.Messages[0].TurnID != h.Turns[1].ID || h.Turns[0].Start != 0 || h.Turns[100].ResumeAt == nil || *h.Turns[100].ResumeAt != "101" {
 		t.Fatalf("turn retention or resume marker mismatch: turns=%d messages=%d err=%v", len(h.Turns), len(h.Messages), err)
 	}
 	if err := os.WriteFile(path, []byte(`{"type":"user","uuid":"a","parentUuid":"a"}`), 0600); err != nil {
@@ -466,5 +506,13 @@ func TestAmpBranchBoundaries(t *testing.T) {
 	prior, current, err := ampBranch("2\n[]" + ampBranchInstructions + "2\nå")
 	if err != nil || len(prior) != 0 || current != "å" {
 		t.Fatal("Amp context must count UTF-8 bytes")
+	}
+}
+
+func TestMuseInlineView(t *testing.T) {
+	b, _, root := nativeSessionFixture(t)
+	h, err := b.loadMuseSession(t.Context(), filepath.Join(root, "muse"), "inline")
+	if err != nil || len(h.Turns) != 2 || len(h.Messages) != 1 || h.Messages[0].Content != "inline" || h.Messages[0].TurnID == nil || *h.Messages[0].TurnID != h.Turns[0].ID {
+		t.Fatalf("incorrect inline history: %+v %v", h, err)
 	}
 }

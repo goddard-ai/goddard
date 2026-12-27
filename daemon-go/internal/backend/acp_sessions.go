@@ -94,7 +94,7 @@ func (r *acpReplay) update(raw json.RawMessage) error {
 	}
 	if len(h.Messages) > 0 {
 		last := &h.Messages[len(h.Messages)-1]
-		if last.TurnID == turn.ID && last.Role == role {
+		if last.TurnID != nil && *last.TurnID == turn.ID && last.Role == role {
 			last.Content += text
 			return nil
 		}
@@ -103,7 +103,7 @@ func (r *acpReplay) update(raw json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	h.Messages = append(h.Messages, nativeMessage{ID: id, TurnID: turn.ID, Role: role, Content: text, Created: created})
+	h.Messages = append(h.Messages, nativeMessage{ID: id, TurnID: &turn.ID, Role: role, Content: text, Created: created})
 	return nil
 }
 
@@ -121,7 +121,7 @@ func (r *acpReplay) finish() nativeHistory {
 	}
 	messages := []nativeMessage{}
 	for _, m := range h.Messages {
-		if keep[m.TurnID] {
+		if m.TurnID != nil && keep[*m.TurnID] {
 			messages = append(messages, m)
 		}
 	}
@@ -129,7 +129,7 @@ func (r *acpReplay) finish() nativeHistory {
 	return h
 }
 
-type acpSessionClient struct {
+type sessionRPCClient struct {
 	ctx    context.Context
 	input  *json.Encoder
 	lines  <-chan []byte
@@ -137,7 +137,7 @@ type acpSessionClient struct {
 	next   int
 }
 
-func (c *acpSessionClient) call(method string, params any, result any) error {
+func (c *sessionRPCClient) call(method string, params any, result any) error {
 	c.next++
 	if err := c.input.Encode(map[string]any{"jsonrpc": "2.0", "id": c.next, "method": method, "params": params}); err != nil {
 		return err
@@ -154,7 +154,7 @@ func (c *acpSessionClient) call(method string, params any, result any) error {
 				if grace != nil {
 					return nil
 				}
-				return errors.New("ACP session provider disconnected")
+				return errors.New("session provider disconnected")
 			}
 			var msg struct {
 				ID, Params, Result, Error json.RawMessage
@@ -181,7 +181,7 @@ func (c *acpSessionClient) call(method string, params any, result any) error {
 				continue
 			}
 			if (msg.Error != nil && string(msg.Error) != "null") || json.Unmarshal(msg.Result, result) != nil {
-				return fmt.Errorf("invalid ACP response to %s", method)
+				return fmt.Errorf("invalid provider response to %s", method)
 			}
 			if method != "session/load" {
 				return nil
@@ -212,38 +212,12 @@ func (b *FixtureProviderProbeBackend) acpSessions(parent context.Context, binary
 		args = []string{"agent", "stdio"}
 		env = append(env, "GROK_OAUTH2_REFERRER=waku")
 	}
-	cmd := exec.CommandContext(ctx, binary, args...)
-	cmd.Dir = cwd
-	cmd.Env = env
-	cmd.WaitDelay = time.Second
-	prepareProjectCommand(cmd)
-	input, err := cmd.StdinPipe()
+	client, closeClient, err := startSessionRPC(ctx, binary, cwd, env, args...)
 	if err != nil {
 		return nil, false, err
 	}
-	defer input.Close()
-	output, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, false, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, false, err
-	}
-	defer func() { cancel(); killProjectCommand(cmd); _ = cmd.Wait() }()
-	lines := make(chan []byte, 16)
-	go func() {
-		defer close(lines)
-		scanner := bufio.NewScanner(output)
-		scanner.Buffer(nil, 48<<20)
-		for scanner.Scan() {
-			select {
-			case lines <- append([]byte(nil), scanner.Bytes()...):
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-	client := acpSessionClient{ctx: ctx, input: json.NewEncoder(input), lines: lines, replay: replay}
+	defer closeClient()
+	client.replay = replay
 	var init struct {
 		ProtocolVersion   int
 		AgentCapabilities struct {
@@ -326,4 +300,58 @@ func (b *FixtureProviderProbeBackend) nativeEnvironment(ctx context.Context) ([]
 		}
 		return false
 	}), nil
+}
+
+func startSessionRPC(parent context.Context, binary, cwd string, env []string, args ...string) (*sessionRPCClient, func(), error) {
+	ctx, cancel := context.WithCancel(parent)
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Dir = cwd
+	cmd.Env = env
+	cmd.WaitDelay = time.Second
+	prepareProjectCommand(cmd)
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = input.Close()
+		cancel()
+		return nil, nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		_ = input.Close()
+		cancel()
+		return nil, nil, err
+	}
+
+	lines := make(chan []byte, 1)
+	go func() {
+		defer close(lines)
+		scanner := bufio.NewScanner(output)
+		scanner.Buffer(nil, 64<<20)
+		defer output.Close()
+		stopRead := context.AfterFunc(ctx, func() { _ = output.Close() })
+		defer stopRead()
+		for scanner.Scan() {
+			select {
+			case lines <- append([]byte(nil), scanner.Bytes()...):
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	client := sessionRPCClient{ctx: ctx, input: json.NewEncoder(input), lines: lines}
+
+	return &client, func() {
+		_ = input.Close()
+		timer := time.AfterFunc(time.Second, cancel)
+		for range lines {
+		}
+		_ = cmd.Wait()
+		timer.Stop()
+		cancel()
+	}, nil
 }

@@ -114,7 +114,7 @@ func (b *FixtureProviderProbeBackend) loadCodexSession(ctx context.Context, bina
 			continue
 		}
 		for _, item := range row.Items {
-			msg := nativeMessage{TurnID: id, Created: row.StartedAt}
+			msg := nativeMessage{TurnID: &id, Created: row.StartedAt}
 			switch item.Type {
 			case "userMessage":
 				msg.Role = "user"

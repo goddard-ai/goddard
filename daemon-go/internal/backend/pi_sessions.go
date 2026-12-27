@@ -300,7 +300,7 @@ func (s piFile) history() (nativeHistory, error) {
 		turn := h.Turns[len(h.Turns)-1]
 		if e.Role == "assistant" && len(h.Messages) > 0 {
 			prev := &h.Messages[len(h.Messages)-1]
-			if prev.Role == e.Role && prev.TurnID == turn.ID {
+			if prev.Role == e.Role && prev.TurnID != nil && *prev.TurnID == turn.ID {
 				prev.Content += "\n\n" + e.Text
 				prev.Created = max(prev.Created, e.Timestamp)
 				continue
@@ -310,7 +310,7 @@ func (s piFile) history() (nativeHistory, error) {
 		if err != nil {
 			return h, err
 		}
-		h.Messages = append(h.Messages, nativeMessage{ID: id, TurnID: turn.ID, Role: e.Role, Content: e.Text, Created: e.Timestamp})
+		h.Messages = append(h.Messages, nativeMessage{ID: id, TurnID: &turn.ID, Role: e.Role, Content: e.Text, Created: e.Timestamp})
 	}
 	return h, nil
 }
