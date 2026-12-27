@@ -1,3 +1,4 @@
+import type { GitRecoveryPanel } from './task-panel'
 import { useTaskPanelHandoff, WaitingTaskPanel } from './task-panel-focus'
 import type { TurnReviewRequest } from './workspace-review-data'
 import { DesktopSidePanel } from './desktop-side-panel'
@@ -66,7 +67,7 @@ export function RemoteGitPanel({
   onBackgroundWarning,
   openFile,
   rightPanel,
-  landingOnly,
+  recoveryOnly,
   turnReview,
   onTurnReviewConsumed,
   onFileOpenConsumed,
@@ -77,7 +78,7 @@ export function RemoteGitPanel({
   onBackgroundWarning: (message: string) => void
   openFile?: RemoteFileRequest | null
   rightPanel: boolean
-  landingOnly?: boolean
+  recoveryOnly?: GitRecoveryPanel
   turnReview?: TurnReviewRequest | null
   onTurnReviewConsumed?: (id: string) => void
   onFileOpenConsumed?: (id: string) => void
@@ -138,7 +139,7 @@ export function RemoteGitPanel({
       checkoutCurrent={current}
       task={task}
       rightPanel={rightPanel}
-      landingOnly={landingOnly}
+      recoveryOnly={recoveryOnly}
       turnReview={turnReview}
       onTurnReviewConsumed={onTurnReviewConsumed}
       openFile={

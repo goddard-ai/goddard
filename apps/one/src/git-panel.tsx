@@ -1,3 +1,4 @@
+import type { GitRecoveryPanel } from './task-panel'
 import { GitSyncConflict } from './git-sync-conflict'
 import { GitActionIcon } from './git-action-icon'
 import { gitPanelPrimary } from './git-panel-primary'
@@ -69,7 +70,7 @@ type GitPanelProps = {
   task: AgentSession
   openFile?: { id: string; target: GitFileTarget } | null
   rightPanel: boolean
-  landingOnly?: boolean
+  recoveryOnly?: GitRecoveryPanel
   turnReview?: TurnReviewRequest | null
   onTurnReviewConsumed?: (id: string) => void
   onFileOpenConsumed?: () => void
@@ -82,7 +83,7 @@ type GitPanelProps = {
 
 // Only a newly opened panel waits. The initiating panel keeps its draft and progress UI.
 export function GitPanel(props: GitPanelProps) {
-  const enabled = useContext(GitPanelEnabled) && !props.rightPanel
+  const enabled = useContext(GitPanelEnabled) && !props.rightPanel && !props.recoveryOnly
   const checkout = JSON.stringify([props.daemon, props.cwd])
   const [waiting, setWaiting] = useState(() => pendingGitOperation(checkout))
   useEffect(() => {
@@ -140,7 +141,7 @@ function ReadyGitPanel({
   task,
   openFile,
   rightPanel,
-  landingOnly,
+  recoveryOnly,
   turnReview,
   onTurnReviewConsumed,
   onFileOpenConsumed,
@@ -211,6 +212,7 @@ function ReadyGitPanel({
   }
   const [syncState, setSyncState] = useState(readSyncState)
   const conflict = useMemo(() => syncDetails(syncState), [syncState])
+  const ownsSync = conflict?.baseTaskId === undefined || conflict.baseTaskId === task.id
   const resolutionPrompt = syncResolutionPrompt(syncState)
   const prepareDraft = useContext(PrepareSyncDraft)
   async function recoverPicker(kind: 'resolve' | 'merge' | 'abort') {
@@ -369,7 +371,7 @@ function ReadyGitPanel({
         () => !visit.interrupted() && ownsCheckout(),
       )
       setNotice(result)
-      if (result === null) reportGitIssue('conflict')
+      if (result === null && recoveryOnly !== 'sync') reportGitIssue('conflict')
       if (result && (kind === 'merge' || kind === 'save') && conflict?.destination)
         onWorkspaceChanged()
     } catch (cause) {
@@ -794,8 +796,12 @@ function ReadyGitPanel({
   // File links and turn reviews share the panel slot even without Git history.
   // Let their requests mount first, then release the slot when the preview closes.
   useEffect(() => {
-    if (!enabled && !landingOnly && !fileTarget && !reviewOpen && !turnReview && !openFile) onClose()
-  }, [enabled, landingOnly, fileTarget, reviewOpen, turnReview, openFile, onClose])
+    if (recoveryOnly === 'sync' && !pending && (!ownsSync || !conflict?.conflict || conflict.picker)) {
+      onClose()
+      return
+    }
+    if (!enabled && !recoveryOnly && !fileTarget && !reviewOpen && !turnReview && !openFile) onClose()
+  }, [enabled, recoveryOnly, pending, ownsSync, conflict, fileTarget, reviewOpen, turnReview, openFile, onClose])
 
   if (reviewOpen)
     return (
@@ -862,16 +868,16 @@ function ReadyGitPanel({
       target={snapshot?.land_target?.branch ?? null}
       disabled={
         pending ||
-        (!landingOnly && loading) ||
+        (!recoveryOnly && loading) ||
         uncertain ||
         !!syncState ||
         ['connecting', 'working', 'waiting', 'background'].includes(task.status)
       }
       onBusyChange={updateLandingBusy}
       onResolveConflict={onResolveConflict}
-      onDismiss={landingOnly ? onClose : undefined}
+      onDismiss={recoveryOnly === 'landing' ? onClose : undefined}
       onWarning={onBackgroundWarning}
-      showDialog={!overview && !syncState}
+      showDialog={recoveryOnly === 'landing' || (!overview && !syncState)}
       onFile={(path) => setFileTarget({ path, source: 'worktree' })}
       onChanged={() => {
         setRevision((value) => value + 1)
@@ -879,7 +885,37 @@ function ReadyGitPanel({
       }}
     />
   )
-  if (landingOnly) return landing || null
+  if (recoveryOnly === 'landing') return landing || null
+  const syncDialog = ownsSync && syncState && conflict?.conflict && !conflict.picker &&
+    (recoveryOnly === 'sync' || (!conflict.resolvingBase && !overview)) && (
+    <GitSyncConflict
+      key={syncState}
+      conflict={conflict.conflict}
+      destination={conflict.destination}
+      canMerge={conflict.canMerge}
+      disabled={pending || landingBusy}
+      resolvingBase={conflict.resolvingBase}
+      onDismiss={recoveryOnly === 'sync' ? onClose : undefined}
+      onFile={(path) => {
+        if (!activeCheckout() || readSyncState() !== syncState) {
+          setSyncState(readSyncState())
+          setActionError('The pending sync changed. Check the checkout.')
+          return
+        }
+        setFileTarget({ source: 'worktree', path })
+      }}
+      onAction={(action) => {
+        const operation = action === 'resolve' ? resolveInChat() : sync(action)
+        void operation.then(() => {
+          if (recoveryOnly !== 'sync' || !activeCheckout()) return
+          const latest = readSyncState()
+          if (action !== 'merge' || latest === syncState || !syncDetails(latest)?.conflict)
+            onClose()
+        })
+      }}
+    />
+  )
+  if (recoveryOnly === 'sync') return syncDialog || null
   if (!enabled) return null
 
   if (files)
@@ -998,28 +1034,11 @@ function ReadyGitPanel({
             onWorkspaceChanged()
           }}
         />
-        {syncState && conflict?.conflict && !conflict.picker && !conflict.resolvingBase && !overview && (
-          <GitSyncConflict
-            key={syncState}
-            conflict={conflict.conflict}
-            destination={conflict.destination}
-            canMerge={conflict.canMerge}
-            disabled={pending || landingBusy}
-            onFile={(path) => {
-              if (!activeCheckout() || readSyncState() !== syncState) {
-                setSyncState(readSyncState())
-                setActionError('The pending sync changed. Check the checkout.')
-                return
-              }
-              setFileTarget({ source: 'worktree', path })
-            }}
-            onAction={(action) => {
-              if (action === 'resolve') void resolveInChat()
-              else void sync(action)
-            }}
-          />
+        {syncDialog}
+        {syncState && !ownsSync && (
+          <p role="alert">Open the task that started the base change to recover it.</p>
         )}
-        {syncState && (
+        {syncState && ownsSync && (
           <div role="alert">
             <p>
               {conflict?.completed

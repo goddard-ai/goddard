@@ -13,6 +13,7 @@ export function GitSyncConflict({
   conflict,
   destination,
   landing,
+  resolvingBase,
   canMerge,
   disabled,
   onFile,
@@ -22,6 +23,7 @@ export function GitSyncConflict({
   conflict: { in_progress: 'merge' | 'rebase'; files: string[] }
   destination?: string
   landing?: string
+  resolvingBase?: boolean
   canMerge: boolean
   disabled: boolean
   onFile: (path: string) => void
@@ -71,7 +73,9 @@ export function GitSyncConflict({
             {rebase ? 'Rebase stopped on conflicts' : 'Merge stopped on conflicts'}
           </AlertDialog.Title>
           <AlertDialog.Description className={panel.confirmText}>
-            {landing
+            {resolvingBase
+              ? 'Resolve in chat again to finish saving the base branch and preparing the draft.'
+              : landing
               ? `Landing onto ${landing} stopped midway — the conflicts are still in the working tree.`
               : destination
               ? `Rebasing onto ${destination} stopped midway — the conflicts are still in the working tree.`
@@ -87,9 +91,11 @@ export function GitSyncConflict({
             </div>
           )}
           <div className={panel.confirmActions}>
-            <Secondary disabled={disabled} onClick={() => choose('abort')}>
-              {rebase ? 'Abort rebase' : 'Abort merge'}
-            </Secondary>
+            {!resolvingBase && (
+              <Secondary disabled={disabled} onClick={() => choose('abort')}>
+                {rebase ? 'Abort rebase' : 'Abort merge'}
+              </Secondary>
+            )}
             <div className={styles.spacer} />
             {canMerge && (
               <Secondary disabled={disabled} onClick={() => choose('merge')}>Merge instead</Secondary>

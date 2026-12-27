@@ -1,3 +1,4 @@
+import type { GitRecoveryPanel } from './task-panel'
 import { observedLanding } from '@waku/client'
 import { checkLandingQueue, pendingLandingConflict } from './git-landing-recovery'
 import { landTask } from './landing-command'
@@ -49,7 +50,7 @@ export function paletteGit(
   projectPath: string | null,
   current: () => boolean,
   notify: (message: string) => void,
-  refresh: (conflict: boolean, landing?: boolean) => void,
+  refresh: (openGit: boolean, recovery?: GitRecoveryPanel) => void,
   restoreFocus: () => void,
   remoteOwner?: string | null,
 ) {
@@ -75,14 +76,11 @@ export function paletteGit(
     if (saved === null && !pendingGitOperation(checkout) && !gitPanelFor(checkout) &&
         localStorage.getItem(commitKey) === null)
       landing = readLanding()
-    if (syncDetails(saved)?.picker) {
-      recovery = saved
-    } else if (!task) {
-      recovery = saved
-      pendingCommit = localStorage.getItem(commitKey)
-    }
-    // A task owns base-change recovery. Never dismiss it from an unrelated terminal.
-    if (syncDetails(recovery)?.destination) return null
+    const details = syncDetails(saved)
+    // The same checkout can be shared by several tasks or an ambient terminal.
+    if (details?.baseTaskId !== undefined && details.baseTaskId !== task?.id) return null
+    recovery = saved
+    if (!task) pendingCommit = localStorage.getItem(commitKey)
   } catch {
     return null
   }
@@ -100,8 +98,11 @@ export function paletteGit(
       return false
     }
   }
-  const recovering = stoppedPicker || !!landing
-  if (!recovering && !available()) return null
+  const recovering = recovery !== null || !!landing
+  const commands = !stoppedPicker && !landing && pendingCommit === null
+    ? paletteGitEntries(recovery, task?.id)
+    : []
+  if (!stoppedPicker && !landing && !available()) return null
   async function reviewLanding(resolved: boolean) {
     if (!landing || !cwd || !current() || !client?.connected || pendingGitOperation(checkout)) return
     try {
@@ -113,7 +114,7 @@ export function paletteGit(
       if (!latest || latest.key !== landing.key ||
           (landing.kind === 'legacy' && (latest.kind !== 'legacy' || latest.record !== landing.record)))
         return notify('The selected landing changed.')
-      if (!resolved) return refresh(true, true)
+      if (!resolved) return refresh(true, 'landing')
       if (landing.kind === 'queued') localStorage.setItem(landing.key, 'resolved')
       else localStorage.removeItem(landing.key)
       refresh(false)
@@ -125,6 +126,12 @@ export function paletteGit(
     action: GitAction | RecoveryAction | 'land' | { destination: string; reviewedBranch?: string },
   ) {
     if (pendingCommit !== null || !current() || !client?.connected || !cwd) return
+    if (recovering && !commands.some(([kind]) => kind === action)) return
+    if (action === 'review') {
+      if (!task || !recovery || !available()) return notify('The selected sync conflict changed.')
+      refresh(true, 'sync')
+      return
+    }
     const finish = available() && beginGitOperation(checkout)
     if (!finish) return notify('Another Git operation needs attention.')
     const visit = watchGitCheckout(client, current)
@@ -148,12 +155,12 @@ export function paletteGit(
             if (current()) notify(detail)
           },
         )
-        if (current()) refresh(conflict, true)
+        if (current()) refresh(conflict, 'landing')
         return
       }
       if (typeof action === 'string') {
         let result: string | null
-        if (action === 'abort' || action === 'merge' || action === 'resolved') {
+        if (action === 'abort' || action === 'merge' || action === 'resolved' || action === 'save') {
           if (!recovery) return
           if (action === 'resolved') {
             replaceSyncRecord(localStorage, key, recovery, null)
@@ -162,7 +169,7 @@ export function paletteGit(
             result = await runGitSync(
               client,
               cwd,
-              null,
+              base,
               { kind: action, record: recovery },
               localStorage,
               key,
@@ -180,7 +187,7 @@ export function paletteGit(
                 ? 'Conflict during rebase'
                 : 'Git conflict. Reopen the command palette for recovery options.'),
           )
-          refresh(!result)
+          refresh(!result, 'sync')
         }
         return
       }
@@ -212,7 +219,7 @@ export function paletteGit(
       if (current()) {
         if (result) notify(result)
         else notify('Conflict rebasing onto ' + destination)
-        refresh(!result)
+        refresh(!result, 'sync')
       }
     } catch (error) {
       if (current()) {
@@ -248,14 +255,14 @@ export function paletteGit(
           }
         : null,
     land:
-      !stoppedPicker && task && workspace
+      !recovery && task && workspace
         ? {
             client, taskId: task.id, cwd, base, current,
             run: () => landing ? reviewLanding(false) : execute('land'),
           }
         : null,
     acknowledgeLanding: landing ? () => reviewLanding(true) : null,
-    commands: !recovering && pendingCommit === null ? paletteGitEntries(recovery) : [],
+    commands,
     run: (action: GitAction | RecoveryAction) => execute(action),
     id: JSON.stringify([checkout, task?.id, base]),
     load: () => baseChoices(client, cwd, base),
@@ -317,14 +324,24 @@ export async function runPaletteGit(
   return runGitSync(client, cwd, base, { kind: 'sync', reviewed: snapshot }, storage, key, current)
 }
 
-type RecoveryAction = 'abort' | 'merge' | 'resolved'
+type RecoveryAction = 'abort' | 'merge' | 'resolved' | 'review' | 'save'
 export function paletteGitEntries(
   recovery: string | null,
+  taskId?: string,
 ): readonly (readonly [GitAction | RecoveryAction, string, string])[] {
   if (recovery === null) return gitCommands
   const details = syncDetails(recovery)
-  if (details?.destination) return []
+  if (details?.baseTaskId !== undefined && details.baseTaskId !== taskId) return []
   const rows: [RecoveryAction, string, string][] = []
+  if (details?.completed) {
+    if (details.canSave) rows.push(['save', 'Retry saving base branch', 'git rebase save base branch'])
+    rows.push(['resolved', 'I checked the task settings', 'git rebase base branch checked dismiss'])
+    return rows
+  }
+  if (taskId && details?.conflict)
+    rows.push(['review', details.resolvingBase ? 'Resolve in chat' : 'Review sync conflict…',
+      'git pull rebase merge review conflict files resolve in chat'])
+  if (details?.resolvingBase) return rows
   if (details?.canMerge)
     rows.push(['merge', 'Merge instead', 'git pull rebase conflict merge instead'])
   if (details?.detail)

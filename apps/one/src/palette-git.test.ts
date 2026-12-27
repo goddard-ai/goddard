@@ -1,13 +1,14 @@
 import { expect, test } from 'bun:test'
-import type { WakuClient } from '@waku/client'
-import { ambientGitCheckout, paletteGitEntries, runPaletteGit } from './palette-git'
-import { syncDetails } from './git-sync'
+import type { AgentSession, WakuClient } from '@waku/client'
+import { ambientGitCheckout, paletteGit, paletteGitEntries, runPaletteGit } from './palette-git'
+import { resolveSyncInChat, syncDetails } from './git-sync'
 
 function fixture() {
-  const state = { current: true, raw: null as null | string, reject: false, inspect: () => {} }
+  const state = { head: 'abc', current: true, raw: null as null | string, reject: false, inspect: () => {} }
   const calls: any[] = []
   const client = {
     connected: true,
+    subscribeConnectionState() { return () => {} },
     async request({ operation }: any) {
       calls.push(operation)
       const reply = (result: unknown) => ({ type: 'workspace', result })
@@ -36,7 +37,7 @@ function fixture() {
         case 'inspectBranchMetadata':
           return reply({
             type: 'branchMetadata',
-            snapshot: { current: null, detached_head: 'abc' },
+            snapshot: { current: null, detached_head: state.head },
           })
         default:
           throw new Error(operation.type)
@@ -54,7 +55,7 @@ function fixture() {
   } as Storage
   const run = (action: Parameters<typeof runPaletteGit>[3]) =>
     runPaletteGit(client, '/remote/task', 'main', action, storage, 'key', () => state.current)
-  return { run, calls, state }
+  return { run, calls, state, client, storage }
 }
 test('plain pull delegates fast-forward eligibility to the daemon without a merge fallback', async () => {
   const { run, calls, state } = fixture()
@@ -120,4 +121,88 @@ test('standalone palette exposes only recovery after a stopped pull and leaves t
   const record = JSON.parse(state.raw!)
   record.target = { branch: 'topic', taskId: 'task', original: 'main', destination: 'next' }
   expect(paletteGitEntries(JSON.stringify(record))).toEqual([])
+})
+
+test('task pull recovery reopens the same conflict without replaying Git or clearing a replacement', async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const { client, calls } = fixture()
+  const records = new Map<string, string>()
+  const key = 'goddard.one.pending-sync:["east","/remote/task"]'
+  const storage = {
+    getItem: (k: string) => records.get(k) ?? null,
+    setItem: (k: string, value: string) => records.set(k, value),
+    removeItem: (k: string) => records.delete(k),
+  }
+  const opened: string[] = []
+  const palette = (id: string) => paletteGit(
+    {
+      id, status: 'idle', detail_loaded: false,
+      workspace: { kind: 'worktree', path: '/remote/task', baseBranch: 'main' },
+    } as AgentSession,
+    client, 'east', '/remote', () => true, () => {},
+    (open, mode) => { if (open && mode) opened.push(mode) }, () => {},
+  )
+  try {
+    Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true })
+    await palette('task')!.run('pull-rebase')
+    const stopped = palette('task')!
+    expect(stopped.commands.map(([action]) => action)).toEqual(['review', 'merge', 'abort', 'resolved'])
+    expect(stopped.commit).toBeNull()
+    expect(stopped.land).toBeNull()
+    expect(stopped.canChange).toBeFalse()
+    await stopped.run('review')
+    expect(opened).toEqual(['sync', 'sync'])
+    expect(calls.filter((op) => op.type === 'pullUpstream')).toHaveLength(1)
+    const replacement = JSON.stringify({
+      ...JSON.parse(records.get(key)!),
+      target: { branch: 'topic', taskId: 'task', original: 'main', destination: 'dev' },
+    })
+    records.set(key, replacement)
+    await stopped.run('review')
+    await stopped.run('resolved')
+    expect(records.get(key)).toBe(replacement)
+    expect(opened).toHaveLength(2)
+    expect(palette('sibling')).toBeNull()
+    await palette('task')!.run('review')
+    expect(opened).toHaveLength(3)
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
+})
+
+test('partial base recovery exposes only the next safe step to its original task', () => {
+  const target = { branch: 'topic', taskId: 'task', original: 'main', destination: 'dev' }
+  const actions = (fields: object, owner?: string) =>
+    paletteGitEntries(JSON.stringify({ attempt: 'one', target, ...fields }), owner)
+      .map(([kind]) => kind)
+  const stopped = {
+    resolvingBase: true,
+    stoppedHead: 'abc',
+    conflict: { in_progress: 'rebase', files: ['a.ts'] },
+  }
+  expect(actions(stopped)).toEqual([])
+  expect(actions(stopped, 'sibling')).toEqual([])
+  expect(actions(stopped, 'task')).toEqual(['review'])
+  expect(actions({ completedHead: 'done' }, 'task')).toEqual(['save', 'resolved'])
+  expect(actions({ completedHead: null }, 'task')).toEqual(['resolved'])
+})
+
+test('a changed detached HEAD cannot send pull conflict instructions to chat', async () => {
+  const { run, client, storage, state } = fixture()
+  await run('pull-rebase')
+  const record = state.raw!
+  const drafts: string[] = []
+  const resolve = () => resolveSyncInChat(
+    client, '/remote/task', storage, 'key', record, () => state.current,
+    async (text) => { drafts.push(text) },
+  )
+  state.head = 'different'
+  await expect(resolve()).rejects.toThrow('no longer matches')
+  expect(drafts).toHaveLength(0)
+  expect(state.raw).toBe(record)
+  state.head = 'abc'
+  await resolve()
+  expect(drafts).toHaveLength(1)
+  expect(drafts[0]).toContain('git pull --rebase')
 })

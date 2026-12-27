@@ -1,4 +1,9 @@
-export type TaskPanel = 'git' | 'right' | 'landing'
+export type GitRecoveryPanel = 'landing' | 'sync'
+export type TaskPanel = 'git' | 'right' | GitRecoveryPanel
+
+export function recoveryPanel(panel: TaskPanel | null) {
+  return panel === 'landing' || panel === 'sync' ? panel : undefined
+}
 
 export function taskPanelShortcut(
   event: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'code' | 'key'>,

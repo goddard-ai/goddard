@@ -192,7 +192,7 @@ import { SidebarProjectBranch } from './sidebar-project-branch'
 import { SidebarOptionProvider, SidebarOptionGroup, SidebarGroupHeading } from './sidebar-option'
 import { remoteGitTarget } from './remote-git'
 import { useRemoteGitOwner } from './remote-git-owner'
-import { taskPanelElement, taskPanelShortcut, type TaskPanel } from './task-panel'
+import { recoveryPanel, taskPanelElement, taskPanelShortcut, type GitRecoveryPanel, type TaskPanel } from './task-panel'
 import { saveResolutionDraft } from './git-sync'
 import { GitPanelEnabled, PrepareSyncDraft, TaskPanelToggles } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
@@ -2391,6 +2391,11 @@ function DesktopWorkspace() {
       setTaskToast(({ version }) => ({ message, version: version + 1, archive: false })),
     )
   }
+  function openGitResult(recovery?: GitRecoveryPanel) {
+    if (desktopPreferences.gitPanel) setTaskPanel('git')
+    else if (recovery) setTaskPanel(recovery)
+  }
+
   function paletteGitCommands(fromComposer = false) {
     const notify = (message: string) =>
       setTaskToast(({ version }) => ({ message, version: version + 1, archive: false }))
@@ -2417,10 +2422,9 @@ function DesktopWorkspace() {
           sameGitTaskPrivacy(initialTask, selectedTaskRef.current) && checkout !== null &&
           checkout === paletteTaskCheckout(selectedTaskRef.current,
             ordinaryProjectsRef.current.find((project) => project.id === selectedTaskRef.current?.project_id)?.path ?? null),
-        notify, (conflict, landing) => {
+        notify, (openGit, recovery) => {
           refreshWorkspace.current?.()
-          if (conflict && (landing || desktopPreferences.gitPanel))
-            setTaskPanel(desktopPreferences.gitPanel ? 'git' : 'landing')
+          if (openGit) openGitResult(recovery)
         }, () => {
           if (!viewedTask) return
           setComposerFocus((current) => ({
@@ -2450,9 +2454,8 @@ function DesktopWorkspace() {
           checkout === paletteTaskCheckout(task as AgentSession | undefined,
             catalog?.projects.find((project) => project.id === projectId)?.path ?? null)
       },
-      notify, (conflict, landing) => {
-        if (conflict && (landing || desktopPreferences.gitPanel))
-          setTaskPanel(desktopPreferences.gitPanel ? 'git' : 'landing')
+      notify, (openGit, recovery) => {
+        if (openGit) openGitResult(recovery)
         void remotes.connect(hostId).catch(() => {})
       }, () => remoteFocus.current?.(), paletteRemoteScope)
   }
@@ -6657,7 +6660,7 @@ function DesktopWorkspace() {
           workspace={remoteWorkspace}
           onBackgroundWarning={reportGitWarning}
           rightPanel={taskPanel === 'right'}
-          landingOnly={taskPanel === 'landing'}
+          recoveryOnly={recoveryPanel(taskPanel)}
           turnReview={turnReview}
           onTurnReviewConsumed={consumeTurnReview}
           openFile={remoteFileRequest}
@@ -6741,7 +6744,7 @@ function DesktopWorkspace() {
           key={JSON.stringify([daemonIdentity, selectedTask.id, gitCwd, taskPanel])}
           onBackgroundWarning={reportGitWarning}
           rightPanel={taskPanel === 'right'}
-          landingOnly={taskPanel === 'landing'}
+          recoveryOnly={recoveryPanel(taskPanel)}
           turnReview={turnReview}
           onTurnReviewConsumed={consumeTurnReview}
           client={connectedClient}

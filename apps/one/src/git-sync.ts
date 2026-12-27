@@ -67,7 +67,10 @@ export function syncDetails(raw: string | null) {
   // Older records only have display text. Never infer a retry destination from it.
   const legacy = raw.startsWith('Conflict during ') ? raw : null
   return {
-    ...(record && 'destination' in record.target ? { destination: record.target.destination } : {}),
+    ...(record && 'destination' in record.target ? {
+      destination: record.target.destination,
+      baseTaskId: record.target.taskId,
+    } : {}),
     ...(record && 'completedHead' in record
       ? { completed: true, canSave: !!record.completedHead }
       : {}),
@@ -159,8 +162,12 @@ export async function checkPickerConflict(client: WakuClient, cwd: string, raw: 
   const record = decode(raw)
   if (!record?.picker || !record.conflict || 'destination' in record.target)
     throw new Error('The selected sync conflict changed.')
+  await checkStoppedCheckout(client, cwd, record)
+}
+
+async function checkStoppedCheckout(client: WakuClient, cwd: string, record: SyncRecord) {
   const identity = await branchIdentity(client, cwd)
-  if (!identity || (record.conflict.in_progress === 'rebase'
+  if (!identity || !record.conflict || (record.conflict.in_progress === 'rebase'
     ? !record.stoppedHead || identity.current !== null || identity.detached_head !== record.stoppedHead
     : identity.current !== record.target.branch || identity.detached_head))
     throw new Error('The checkout no longer matches the stopped sync.')
@@ -189,14 +196,12 @@ export async function resolveSyncInChat(
       throw new Error('The selected checkout or pending sync changed.')
   }
   requireCurrent()
+  if (sync) {
+    await checkStoppedCheckout(client, cwd, sync)
+    requireCurrent()
+  }
   if (!target || target.destination === target.original) return prepareDraft(prompt)
-
-  const branch = await branchIdentity(client, cwd)
-  requireCurrent()
-  if (!target.destination || target.destination === target.branch || !branch ||
-      (sync?.conflict?.in_progress === 'rebase'
-        ? !sync.stoppedHead || branch.current !== null || branch.detached_head !== sync.stoppedHead
-        : branch.current !== target.branch || branch.detached_head))
+  if (!target.destination || target.destination === target.branch)
     throw new Error('The checkout no longer matches the stopped base change.')
 
   await saveBase(client, cwd, target, () => {
