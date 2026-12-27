@@ -173,12 +173,16 @@ func copyComputerBundle(ctx context.Context, source, version, bundle string, fin
 }
 
 type helperOutput struct {
+	limit    int
 	buf      bytes.Buffer
 	overflow bool
 }
 
 func (w *helperOutput) Write(p []byte) (int, error) {
-	const limit = 24 * 1024 * 1024
+	limit := w.limit
+	if limit == 0 {
+		limit = 24 * 1024 * 1024
+	}
 	if len(p) > limit-w.buf.Len() {
 		w.overflow = true
 		return len(p), nil

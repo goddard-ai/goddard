@@ -15,6 +15,7 @@ import (
 // FixtureProviderProbeBackend exposes cached and version probes and the live
 // model discovery paths implemented by the experimental daemon.
 type FixtureProviderProbeBackend struct {
+	DataDir      string
 	Hub          *transport.Hub
 	Sessions     *storage.LiveSessions
 	ReadSettings func() ([]byte, error)
@@ -31,6 +32,27 @@ func (b *FixtureProviderProbeBackend) Handle(ctx context.Context, request transp
 	var kind string
 	if json.Unmarshal(header["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
+	}
+	if (kind == "sandboxAuthStatus" || kind == "sandboxSignIn") && b.DataDir != "" {
+		if agent != "" {
+			return nil, errors.New("sandbox authentication requires user authority")
+		}
+		fields, err := exactObject(request.Command, "type", "provider")
+		if err != nil {
+			return nil, err
+		}
+		var provider string
+		if json.Unmarshal(fields["provider"], &provider) != nil {
+			return nil, errors.New("invalid provider")
+		}
+		if kind == "sandboxSignIn" {
+			return b.sandboxSignIn(ctx, provider)
+		}
+		signedIn, err := providers.SandboxSignedIn(b.DataDir, provider)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "sandboxAuthStatus", "signedIn": signedIn}})
 	}
 	if (kind == "forkProviderSession" || kind == "refreshSessionHistory" || kind == "listProviderSessions" || kind == "loadProviderSession") && b.ReadSettings != nil {
 		if agent != "" {
