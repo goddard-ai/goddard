@@ -11,6 +11,7 @@ import { RemoteAuthCancelled } from '../src/remote-daemons'
 import { askpassRelay, createAskpassReader } from '../src/ssh-askpass'
 import { createBatchSshPlatform, type SshSystem } from '../src/ssh-batch-platform'
 import { createSshRemoteFactory } from '../src/ssh-transport'
+import { stageLinkedDraft } from './smoke-drafts'
 import { checkReclaimSpace } from './smoke-reclaim-space'
 
 async function allocatePort(signal: AbortSignal): Promise<number> {
@@ -247,6 +248,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
     const link = await open(host, interactive, connectionDeadline())
     let pid: string
     let movedPath: string | undefined
+    let verifyDraft: Awaited<ReturnType<typeof stageLinkedDraft>>
     const fixtureProject = release === 'valid' ? { ...project, path: join(directory, 'repository') } : project
     try {
       checkReleaseRequests()
@@ -288,6 +290,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
             await readFile(join(fixtureProject.path, 'untracked.txt'), 'utf8') !== 'untracked SSH file\n')
           throw new Error('The SSH worktree move did not preserve the checkout contents.')
       }
+      verifyDraft = await stageLinkedDraft(host, link, task)
       pid = await readFile(pidFile, 'utf8')
     } finally {
       await link.close()
@@ -295,6 +298,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
     let reconnected = await open(host, interactive, connectionDeadline())
     let extraConnections = 0
     try {
+      await verifyDraft(reconnected.client)
       const result = await reconnected.client.request({ type: 'hydrateSession', sessionId: task.id })
       if (
         result.type !== 'session' || result.session?.id !== task.id ||

@@ -33,6 +33,7 @@ import { remoteCheckoutCurrent, remoteGitTarget } from '../src/remote-git'
 import { inspectMessageRewind } from '../src/rewind-preflight'
 import { sendPrompt } from '../src/send-prompt'
 import { checkReclaimSpace } from './smoke-reclaim-space'
+import { enableFixtureDrafts } from './smoke-drafts'
 import { checkSshRemote } from './smoke-macos-ssh'
 import { TerminalSession } from '../src/terminal-session'
 import { createTranscriptStore } from '../src/transcript-store'
@@ -105,18 +106,6 @@ async function connect(daemon: ReturnType<typeof makeDaemon>) {
   clients.add(client)
   await client.connect()
   return client
-}
-
-async function enableFixtureDrafts(client: WakuClient) {
-  const settings = await client.request({ type: 'getSettings' })
-  if (settings.type !== 'settings') throw new Error('Could not read fixture daemon settings.')
-  if (!settings.settings.composer_drafts_experiment_enabled) {
-    const updated = await client.request({
-      type: 'updateSettings',
-      settings: { ...settings.settings, composer_drafts_experiment_enabled: true },
-    })
-    if (updated.type !== 'ack') throw new Error('Could not enable drafts in the fixture daemon.')
-  }
 }
 
 function git(cwd: string, ...args: string[]) {
@@ -1410,7 +1399,7 @@ try {
 
         await checkRemoteCodeBlock(client, {}, rewindTask.id, rewindCheckout, reconnect)
       })
-    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, reconnect, linked worktree Git review, retained search before and after rewind, command terminal reattachment, and cleanup checks.')
+    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, project draft persistence across reconnect, linked worktree Git review, retained search before and after rewind, command terminal reattachment, and cleanup checks.')
   }
   await checkWorktreeCommit(second, repository)
   await checkBaseChange(second, repository, project, task)
