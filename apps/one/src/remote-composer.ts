@@ -127,15 +127,12 @@ export function remoteComposerActions(
       }
       if (current()) refresh()
     },
-    async retryQueuedSave(taskId: string, message: QueuedMessage, steerTurnId?: string | null) {
+    async checkQueuedSave(taskId: string, message: QueuedMessage, steerTurnId?: string | null) {
       active()
-      if (
-        !queue ||
-        !('retryUncertainSave' in queue) ||
-        typeof queue.retryUncertainSave !== 'function'
-      )
-        throw new Error('The remote queue is unavailable.')
-      await queue.retryUncertainSave(taskId, message, steerTurnId)
+      if (!queue) throw new Error('The remote queue is unavailable.')
+      const found = await queue.checkUncertainSave(taskId, message, steerTurnId)
+      active()
+      return found
     },
   }
 }

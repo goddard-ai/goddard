@@ -4,11 +4,12 @@ import { createComposerDraftStore } from './composer-draft-store'
 import { createFollowUpStore, QueuedPromptSaveUncertainError } from './follow-up-store'
 import { newTask } from './new-task'
 
-test('a lost queue acknowledgement retries the same message and preserves a newer draft', async () => {
+test('a lost queue acknowledgement checks the saved message without replay and preserves a newer draft', async () => {
   const task = { ...newTask('project'), status: 'working' } as AgentSession
   const requests: Array<{ queuedMessageId: string; message: QueuedMessage }> = []
   let saved: QueuedMessage | undefined
   const client = {
+    connected: true,
     request: async (request: any) => {
       if (request.type === 'setDesktopQueuedPrompt') {
         requests.push(request)
@@ -46,10 +47,9 @@ test('a lost queue acknowledgement retries the same message and preserves a newe
   expect(uncertain).toBeDefined()
   drafts.markUncertain(task.id, uncertain!.queuedMessage.id, version, uncertain!.queuedMessage)
   drafts.edit(task, 'newer')
-  await followUps.retryUncertainSave(task.id, uncertain!.queuedMessage)
+  expect(await followUps.checkUncertainSave(task.id, uncertain!.queuedMessage)).toBe(true)
   await drafts.resolveUncertain(task, uncertain!.queuedMessage.id)
-  expect(requests).toHaveLength(2)
-  expect(requests[1]!.queuedMessageId).toBe(requests[0]!.queuedMessageId)
+  expect(requests).toHaveLength(1)
   expect(drafts.drafts[task.id]!.draft.text).toBe('newer')
   expect(drafts.uncertain[task.id]).toBeUndefined()
   followUps.setClient(null)
@@ -132,7 +132,7 @@ test('a recovered steer targets its original turn and stays queued if that turn 
         pending = error
       }
       expect(pending?.steerTurnId).toBe('original-turn')
-      await store.retryUncertainSave(task.id, pending!.queuedMessage, pending!.steerTurnId)
+      await store.checkUncertainSave(task.id, pending!.queuedMessage, pending!.steerTurnId)
       expect(requests.includes('steer')).toBe(!changed)
       if (changed) expect(store.errors[task.id]).toContain('original turn ended')
       store.setClient(null)
@@ -141,4 +141,92 @@ test('a recovered steer targets its original turn and stays queued if that turn 
     if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage)
     else Reflect.deleteProperty(globalThis, 'localStorage')
   }
+})
+
+test('a missing follow-up is never recreated and releasing recovery keeps its original draft', async () => {
+  const task = newTask('project')
+  const requests: string[] = []
+  const client = {
+    connected: true,
+    async request(command: { type: string }) {
+      requests.push(command.type)
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { composer_drafts_experiment_enabled: false } }
+      if (command.type === 'hydrateSession') return { type: 'session', session: task }
+      throw new Error(command.type)
+    },
+  } as unknown as WakuClient
+  const queue = createFollowUpStore(() => {}, async () => {}, async () => {})
+  queue.setClient(client)
+  const drafts = createComposerDraftStore(client)
+  await drafts.load()
+  drafts.edit(task, 'keep this')
+  const message = { id: 'missing', content: 'keep this', durable: true } as QueuedMessage
+  drafts.markUncertain(task.id, message.id, drafts.drafts[task.id]!.version, message)
+  expect(await queue.checkUncertainSave(task.id, message, 'original')).toBe(false)
+  expect(requests).toEqual(['getSettings', 'hydrateSession'])
+  expect(drafts.beginSend(task.id)).toBe(false)
+  await drafts.resolveUncertain(task, message.id, 'missing')
+  expect(drafts.drafts[task.id]!.draft.text).toBe('keep this')
+  expect(drafts.beginSend(task.id)).toBe(true)
+  queue.setClient(null)
+})
+
+test('a delivered steer is recognized without resubmitting or attaching to the next turn', async () => {
+  const task = newTask('project')
+  const message = { id: 'sent', content: 'sent once', durable: true } as QueuedMessage
+  const requests: string[] = []
+  const queue = createFollowUpStore(() => {}, async () => {}, async () => {})
+  queue.setClient({
+    connected: true,
+    async request(command: { type: string }) {
+      requests.push(command.type)
+      if (command.type !== 'hydrateSession') throw new Error(command.type)
+      return { type: 'session', session: { ...task, messages: [{ id: message.id }] } }
+    },
+  } as unknown as WakuClient)
+  expect(await queue.checkUncertainSave(task.id, message, 'original')).toBe(true)
+  expect(requests).toEqual(['hydrateSession'])
+  queue.setClient(null)
+})
+
+test('checking a saved steer without an original turn never picks a later running turn', async () => {
+  const message = { id: 'pending', content: 'follow up', durable: true } as QueuedMessage
+  const task = {
+    ...newTask('project'),
+    status: 'working',
+    turns: [{ id: 'later', status: 'running', provider_turn_started: true }],
+    queued_messages: [message],
+  }
+  const requests: string[] = []
+  const queue = createFollowUpStore(() => {}, async () => {}, async () => {})
+  queue.setClient({
+    connected: true,
+    async request(command: { type: string }) {
+      requests.push(command.type)
+      if (command.type !== 'hydrateSession') throw new Error(command.type)
+      return { type: 'session', session: task }
+    },
+  } as unknown as WakuClient)
+  expect(await queue.checkUncertainSave(task.id, message, null)).toBe(true)
+  expect(requests.every((type) => type === 'hydrateSession')).toBe(true)
+  expect(queue.queues[task.id]?.[0]?.id).toBe(message.id)
+  queue.setClient(null)
+})
+
+test('a stale connection cannot confirm that a queued message is missing', async () => {
+  const task = newTask('project')
+  const message = { id: 'missing', content: 'follow up', durable: true } as QueuedMessage
+  const queue = createFollowUpStore(() => {}, async () => {}, async () => {})
+  const client = {
+    connected: true,
+    async request() {
+      queue.setClient(null)
+      queue.setClient(client)
+      return { type: 'session', session: task }
+    },
+  } as unknown as WakuClient
+  queue.setClient(client)
+  await expect(queue.checkUncertainSave(task.id, message)).rejects.toThrow('connection changed')
+  queue.setClient(null)
 })

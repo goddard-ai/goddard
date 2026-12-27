@@ -57,7 +57,7 @@ type DraftState = {
   notePendingQueueSave(taskId: string, draftVersion: number): void
   finishQueueSave(task: Task, messageId: string): Promise<void>
   retryQueueRecovery(): void
-  resolveUncertain(task: Task, messageId: string): Promise<void>
+  resolveUncertain(task: Task, messageId: string, outcome?: 'confirmed' | 'missing'): Promise<void>
 }
 
 /** Owns drafts for one daemon connection; the caller owns the save cadence. */
@@ -200,10 +200,14 @@ export function createComposerDraftStore(
     }
   }
 
-  async function resolveUncertain(task: Task, messageId: string) {
+  async function resolveUncertain(
+    task: Task,
+    messageId: string,
+    outcome: 'confirmed' | 'missing' = 'confirmed',
+  ) {
     const pending = state$.uncertain[task.id]
     if (!pending || pending.messageId !== messageId) return
-    if (pending.draftVersion !== null) clearSubmitted(task, pending.draftVersion)
+    if (outcome === 'confirmed' && pending.draftVersion !== null) clearSubmitted(task, pending.draftVersion)
     if (pending.queuedSave) await finishQueueSave(task, messageId)
     if (state$.uncertain[task.id]?.messageId === messageId) delete state$.uncertain[task.id]
   }

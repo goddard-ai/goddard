@@ -97,7 +97,7 @@ function EditableComposer({
   onLand,
   onRename,
   send,
-  retryQueuedSave,
+  checkQueuedSave,
   stop,
   draftProjectId,
   pick,
@@ -136,11 +136,11 @@ function EditableComposer({
     steer: boolean,
     annotations?: AnnotationSubmission,
   ) => Promise<string | void>
-  retryQueuedSave: (
+  checkQueuedSave: (
     taskId: string,
     message: QueuedMessage,
     steerTurnId?: string | null,
-  ) => Promise<void>
+  ) => Promise<boolean>
   stop: (task: AgentSession) => Promise<void>
   pick: (current: () => boolean) => Promise<MessageAttachment[]>
   client: WakuClient | null
@@ -202,7 +202,7 @@ function EditableComposer({
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
-  const [recoveryNotFound, setRecoveryNotFound] = useState(false)
+  const [missingMessageId, setMissingMessageId] = useState<string | null>(null)
   const currentClient = useRef(client)
   currentClient.current = client
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -222,7 +222,7 @@ function EditableComposer({
   const editHistory = useMemo(createComposerEditHistory, [visitKey, client, store])
   const slot = state.drafts[draftTarget.id]
   const uncertain = state.uncertain[task.id]
-  useEffect(() => setRecoveryNotFound(false), [task.id, uncertain?.messageId])
+  useEffect(() => setMissingMessageId(null), [client, task.id, uncertain?.messageId])
   useEffect(() => {
     if (!state.queueRecoveryError) return
     const retry = setInterval(() => store.retryQueueRecovery(), 5000)
@@ -978,9 +978,9 @@ function EditableComposer({
         {uncertain && (
           <div className={styles.status} role="status">
             {uncertain.queuedMessage
-              ? uncertain.steerTurnId !== undefined
-                ? 'The steer may have been saved. Retry it before sending again. '
-                : 'The follow-up may have been saved. Retry saving it to the queue before sending again. '
+              ? uncertain.steerTurnId
+                ? 'Checking the task will retry a saved steer on its original turn. '
+                : 'The follow-up may have been saved. Check the task before sending again. '
               : uncertain.queuedSave
                 ? 'A follow-up may have been saved before the app closed. Check the task before sending this draft again. '
                 : 'The message may have been accepted. Check the task before sending again. '}
@@ -990,10 +990,12 @@ function EditableComposer({
               disabled={!client?.connected || checkingDelivery}
               onClick={() => {
                 if (!client?.connected || checkingDelivery) return
+                setMissingMessageId(null)
                 setCheckingDelivery(true)
                 const check = async () => {
+                  let found: boolean
                   if (uncertain.queuedMessage) {
-                    await retryQueuedSave(
+                    found = await checkQueuedSave(
                       task.id,
                       uncertain.queuedMessage as QueuedMessage,
                       uncertain.steerTurnId,
@@ -1003,16 +1005,19 @@ function EditableComposer({
                       type: 'hydrateSession',
                       sessionId: task.id,
                     })
-                    if (currentClient.current !== client || !client.connected)
-                      throw new Error('The daemon connection changed while checking the task.')
                     if (response.type !== 'session' || response.session?.id !== task.id)
                       throw new Error('Could not check the task.')
-                    const found = response.session.messages.some((item) => item.id === uncertain.messageId) ||
-                      (uncertain.queuedSave && response.session.queued_messages?.some((item) => item.id === uncertain.messageId))
-                    if (!found) {
-                      if (uncertain.queuedSave) setRecoveryNotFound(true)
-                      throw new Error('Delivery is still uncertain. Check again later.')
-                    }
+                    found = response.session.messages.some((item) => item.id === uncertain.messageId) ||
+                      !!(uncertain.queuedSave && response.session.queued_messages?.some(
+                        (item) => item.id === uncertain.messageId,
+                      ))
+                  }
+                  if (currentClient.current !== client || !client.connected)
+                    throw new Error('The daemon connection changed while checking the task.')
+                  if (!found) {
+                    if (!uncertain.queuedSave) throw new Error('Delivery is still uncertain. Check again later.')
+                    setMissingMessageId(uncertain.messageId)
+                    return
                   }
                   await store.resolveUncertain(draftTarget, uncertain.messageId)
                 }
@@ -1028,22 +1033,18 @@ function EditableComposer({
                   .finally(() => setCheckingDelivery(false))
               }}
             >
-              {checkingDelivery
-                ? 'Checking…'
-                : uncertain.queuedMessage
-                  ? 'Retry saving'
-                  : 'Check task'}
+              {checkingDelivery ? 'Checking…' : 'Check task'}
             </button>
-            {recoveryNotFound && uncertain.queuedSave && !uncertain.queuedMessage && (
+            {missingMessageId === uncertain.messageId && uncertain.queuedSave && (
               <span>
-                {' '}The follow-up was not found; it could still arrive. Sending the draft again may duplicate it.{' '}
+                {' '}The follow-up could still arrive. Sending the draft again may duplicate it.{' '}
                 <button
                   className="retry-button"
                   type="button"
                   disabled={checkingDelivery}
                   onClick={() => {
                     setCheckingDelivery(true)
-                    void store.resolveUncertain(draftTarget, uncertain.messageId)
+                    void store.resolveUncertain(draftTarget, uncertain.messageId, 'missing')
                       .then(() => setSendError(null))
                       .catch((cause) => setSendError(cause instanceof Error ? cause.message : 'Could not update recovery state.'))
                       .finally(() => setCheckingDelivery(false))

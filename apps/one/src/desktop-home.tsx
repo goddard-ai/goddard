@@ -7638,8 +7638,8 @@ function DesktopWorkspace() {
               await stopOwnedTask(connectedClient, task.id, current)
               if (current()) refreshWorkspace.current?.()
             }}
-            retryQueuedSave={(taskId, message, steerTurnId) =>
-              followUps$.retryUncertainSave(taskId, message, steerTurnId)
+            checkQueuedSave={(taskId, message, steerTurnId) =>
+              followUps$.checkUncertainSave(taskId, message, steerTurnId)
             }
             send={async (task, text, attachments, steer, annotations) => {
               if (!connectedClient) throw new Error('The daemon is disconnected.')

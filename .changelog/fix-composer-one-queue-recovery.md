@@ -1,0 +1,1 @@
+- After a connection loss, the One desktop preview checks whether a follow-up was saved or delivered before allowing another send. Checking no longer recreates a follow-up removed on another device.

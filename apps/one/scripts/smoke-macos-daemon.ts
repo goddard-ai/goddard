@@ -2047,6 +2047,8 @@ async function runSmoke() {
     privateView.session.queued_messages?.some((message) => message.id === privateId)
   ) throw new Error('One did not keep the temporary follow-up in its own memory.')
   await queue.refresh(task.id)
+  const pendingFollowUp = queue.queues[task.id]?.find((message) => message.id === queuedId)
+  if (!pendingFollowUp) throw new Error('The daemon did not save the follow-up.')
   queue.setClient(null)
   first.disconnect()
   await daemon.stop()
@@ -2083,7 +2085,11 @@ async function runSmoke() {
   if (!restoredQueue.queues[task.id]?.some(
     (message) => message.id === queuedId && message.durable && message.content === 'Unsent smoke test follow-up',
   )) throw new Error('The saved follow-up did not survive daemon restart.')
+  if (!await restoredQueue.checkUncertainSave(task.id, pendingFollowUp))
+    throw new Error('Queue recovery missed the saved message after restart.')
   await restoredQueue.remove(task.id, queuedId)
+  if (await restoredQueue.checkUncertainSave(task.id, pendingFollowUp))
+    throw new Error('Queue recovery treated a removed follow-up as saved.')
   const removed = await second.request({ type: 'hydrateSession', sessionId: task.id })
   if (removed.type !== 'session' || !removed.session ||
     removed.session.queued_messages?.some((message) => message.id === queuedId))

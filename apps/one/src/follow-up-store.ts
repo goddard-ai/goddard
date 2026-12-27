@@ -60,11 +60,11 @@ type State = {
     attachments?: MessageAttachment[],
     annotations?: AnnotationSubmission,
   ): Promise<string>
-  retryUncertainSave(
+  checkUncertainSave(
     taskId: string,
     message: QueuedMessage,
     steerTurnId?: string | null,
-  ): Promise<void>
+  ): Promise<boolean>
   remove(taskId: string, id: string): Promise<void>
   edit(
     taskId: string,
@@ -163,8 +163,8 @@ export function createFollowUpStore(
       mutate(task.id, () => enqueue(task, text, attachments, false, annotations)),
     enqueueSteer: (task, text, attachments, annotations) =>
       mutate(task.id, () => enqueueSteer(task, text, attachments, annotations)),
-    retryUncertainSave: (taskId, message, steerTurnId) =>
-      mutate(taskId, () => retryUncertainSave(taskId, message, steerTurnId)),
+    checkUncertainSave: (taskId, message, steerTurnId) =>
+      mutate(taskId, () => checkUncertainSave(taskId, message, steerTurnId)),
     remove: (taskId, id) => mutate(taskId, () => remove(taskId, id)),
     edit: async (taskId, id, restore) => {
       if (temporaryUncertain.has(id))
@@ -713,7 +713,7 @@ export function createFollowUpStore(
     }
   }
 
-  async function retryUncertainSave(
+  async function checkUncertainSave(
     taskId: string,
     message: QueuedMessage,
     steerTurnId?: string | null,
@@ -721,18 +721,30 @@ export function createFollowUpStore(
     const current = client
     if (!current) throw new Error('The daemon is disconnected.')
     const requestGeneration = generation
-    const response = await current.request(
-      { type: 'setDesktopQueuedPrompt', queuedMessageId: message.id, message },
-      taskId,
-    )
-    if (response.type !== 'ack') throw new Error('Could not confirm the follow-up.')
-    if (client !== current || generation !== requestGeneration)
+    // Saving the same ID again can recreate a row another client removed.
+    // Only resume a steer if its original message is still in the queue.
+    const response = await current.request({ type: 'hydrateSession', sessionId: taskId })
+    if (client !== current || generation !== requestGeneration || !current.connected)
       throw new Error('The daemon connection changed while checking the follow-up.')
-    if (steerTurnId !== undefined) await steerSaved(current, taskId, message.id, steerTurnId)
+    if (response.type !== 'session' || response.session?.id !== taskId)
+      throw new Error('Could not check the queued task.')
+    const task = response.session
+    if (task.messages.some((item) => item.id === message.id)) return true
+    const saved = task.queued_messages?.find((item) => item.id === message.id)
+    if (!saved) return false
+    if (
+      !saved.durable ||
+      saved.hidden ||
+      (saved.source !== undefined && saved.source !== 'user') ||
+      fingerprint(saved) !== fingerprint(message)
+    )
+      throw new Error('The follow-up changed. Review the queue before continuing.')
+    if (steerTurnId) await steerSaved(current, taskId, message.id, steerTurnId)
     await refresh(taskId)
-    if (client !== current || generation !== requestGeneration)
+    if (client !== current || generation !== requestGeneration || !current.connected)
       throw new Error('The daemon connection changed while checking the follow-up.')
     onChange()
+    return true
   }
 
   async function remove(taskId: string, id: string) {
