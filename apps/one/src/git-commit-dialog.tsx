@@ -9,6 +9,7 @@ import {
   commitAction,
   loadCommitRecovery,
   loadCommitReview,
+  resumeCommitReview,
   runCommitAction,
   type CommitAction,
 } from './git-dialog-actions'
@@ -34,6 +35,7 @@ export function GitCommitDialog({
   const [recovery, setRecovery] = useState<Awaited<ReturnType<typeof loadCommitRecovery>> | null>(
     null,
   )
+  const [acknowledged, setAcknowledged] = useState<typeof recovery>(null)
   const [includeChanges, setInclude] = useState(true)
   const include = recovery?.intent?.includeUnstaged ?? includeChanges
   const [message, setMessage] = useState('')
@@ -55,7 +57,14 @@ export function GitCommitDialog({
     setReview(null)
     async function load() {
       try {
-        if (receipt === null) {
+        if (receipt === null && acknowledged) {
+          const next = await resumeCommitReview(context, acknowledged, localStorage)
+          if (!active) return
+          setMessage(next.message)
+          setInclude(next.include)
+          setReview(next.review)
+          input.current?.focus()
+        } else if (receipt === null) {
           const data = await loadCommitReview(context)
           if (active) setReview(data)
         } else if (receipt !== undefined) {
@@ -75,9 +84,9 @@ export function GitCommitDialog({
       alive.current = false
       cancelGeneration.current?.()
     }
-  }, [context, receipt])
+  }, [context, receipt, acknowledged])
   const counts = review?.counts
-  const enabled = !pending && receipt === null
+  const enabled = !pending && receipt === null && (!acknowledged || !!review)
   const changes = enabled && !!counts && (counts.has_staged || (include && counts.has_unstaged))
   function close() {
     if (!alive.current) return
@@ -262,8 +271,12 @@ export function GitCommitDialog({
                     setError(result.error)
                     return
                   }
+                  setAcknowledged(recovery)
+                  setRecovery(null)
+                  setMessage('')
+                  setError(null)
+                  setReceipt(null)
                   gitPanelFor(checkout)?.changing(false)
-                  close()
                 }}
               >
                 I checked the commit

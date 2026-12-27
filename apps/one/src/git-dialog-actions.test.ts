@@ -1,3 +1,4 @@
+import { acknowledgeCommit } from './git-commit-journal'
 import { gitShortcuts, gitShortcutProfile } from './git-shortcuts'
 import { test, expect } from 'bun:test'
 import type { AgentSession, GitPanelSnapshot, WakuClient } from '@waku/client'
@@ -6,6 +7,7 @@ import {
   generationLabel,
   loadCommitRecovery,
   loadCommitReview,
+  resumeCommitReview,
   runCommitAction,
   type CommitAction,
 } from './git-dialog-actions'
@@ -321,6 +323,16 @@ test('an uncertain task commit reopens read-only and shows the original scope an
     await expect(f.run('both')).rejects.toThrow('pending Git')
     expect(f.calls.filter((op) => op.type === 'commit' || op.type === 'push')).toHaveLength(1)
     expect(f.values.size).toBe(1)
+    expect(context.available()).toBe(false)
+    expect(acknowledgeCommit(context.checkout, receipt, context.current, f.storage).error).toBeNull()
+    expect(context.available()).toBe(true)
+    const resumed = await resumeCommitReview(context, review, f.storage)
+    expect(resumed.message).toBe('')
+    expect(resumed.include).toBe(false)
+    expect(f.calls.filter(op => op.type === 'commit' || op.type === 'push')).toHaveLength(1)
+    await runCommitAction(context, resumed.review, 'push', '', false, f.storage)
+    expect(f.calls.filter(op => op.type === 'commit' || op.type === 'push').map(op => op.type))
+      .toEqual(['commit', 'push'])
   } finally {
     if (original) Object.defineProperty(globalThis, 'localStorage', original)
     else Reflect.deleteProperty(globalThis, 'localStorage')
@@ -532,5 +544,52 @@ test('legacy push cannot use missing history as evidence of an unchanged commit'
     await expect(runCommitAction(f.context, review, 'push', '', false, f.storage))
       .rejects.toThrow('Could not confirm')
     expect(f.calls.some(op => op.type === 'push')).toBe(false)
+  }
+})
+
+test('recovery restores only the owning task subject on an unchanged HEAD', async () => {
+  for (const mode of ['same', 'other', 'private', 'moved', 'legacy']) {
+    const f = fixture()
+    f.context.task = { id: 'a', incognito: mode === 'private' } as AgentSession
+    f.state.lost = true
+    await expect(f.run('commit', 'My subject')).rejects.toThrow('Disconnected')
+    if (mode === 'legacy') {
+      const legacy = JSON.parse([...f.values.values()][0]!)
+      delete legacy.taskId
+      f.values.set('goddard.one.pending-commit:remote', JSON.stringify(legacy))
+    }
+    const receipt = [...f.values.values()][0]!
+    if (mode === 'other') f.context.task = { id: 'b' } as AgentSession
+    if (mode === 'moved') {
+      f.state.tip = { sha: 'def', subject: 'New commit' }
+      f.state.next = { ...f.state.next, head: 'def' }
+    }
+    const recovery = await loadCommitRecovery(f.context, receipt, f.storage)
+    await expect(resumeCommitReview(f.context, recovery, f.storage)).rejects.toThrow('changed')
+    expect(acknowledgeCommit('remote', receipt, f.context.current, f.storage).error).toBeNull()
+    const resumed = await resumeCommitReview(f.context, recovery, f.storage)
+    expect(resumed.message).toBe(mode === 'same' ? 'My subject' : '')
+    expect(resumed.include).toBe(['other', 'private', 'legacy'].includes(mode))
+    expect(f.calls.filter(op => op.type === 'commit' || op.type === 'push')).toHaveLength(1)
+  }
+})
+
+test('a changed destination, HEAD, selection or pending operation blocks resumed commit review', async () => {
+  for (const change of ['head', 'remote', 'receipt', 'sync', 'task', 'reconnect']) {
+    const f = fixture()
+    f.state.lost = true
+    await expect(f.run('both')).rejects.toThrow('Disconnected')
+    const receipt = [...f.values.values()][0]!
+    const recovery = await loadCommitRecovery(f.context, receipt, f.storage)
+    expect(acknowledgeCommit('remote', receipt, f.context.current, f.storage).error).toBeNull()
+    if (change === 'head') f.state.next = { ...f.state.next, head: 'another' }
+    if (change === 'remote') f.state.next = { ...f.state.next, origin_url: 'another' }
+    const pending = resumeCommitReview(f.context, recovery, f.storage)
+    if (change === 'receipt') f.values.set('goddard.one.pending-commit:remote', 'new')
+    if (change === 'sync') f.values.set('goddard.one.pending-sync:remote', 'new')
+    if (change === 'task') f.state.active = false
+    if (change === 'reconnect') f.reconnect()
+    await expect(pending).rejects.toThrow('changed')
+    expect(f.calls.filter(op => op.type === 'commit' || op.type === 'push')).toHaveLength(1)
   }
 })

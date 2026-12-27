@@ -52,6 +52,12 @@ export async function loadCommitRecovery(context: CommitContext, receipt: string
     return {
       intent,
       branch: snapshot.branch,
+      target: {
+        branch: snapshot.branch,
+        origin_url: snapshot.origin_url,
+        can_push: snapshot.can_push,
+        upstream: snapshot.upstream,
+      },
       head: tip === undefined ? snapshot.head : tip?.sha ?? null,
       subject: intent ? tip?.subject : undefined,
     }
@@ -90,6 +96,40 @@ export async function loadCommitReview(context: CommitContext) {
       )
     : null
   return { ...baseline, workingPatch, counts: result.result.snapshot }
+}
+
+type Recovery = Awaited<ReturnType<typeof loadCommitRecovery>>
+
+// Acknowledging a receipt does not authorize a retry. Rebuild both patch
+// baselines before offering any actions on the checkout the user inspected.
+export async function resumeCommitReview(context: CommitContext, recovery: Recovery, storage: Storage) {
+  const { client, checkout } = context
+  const visit = watchGitCheckout(client, () =>
+    client.connected && context.current() && !pendingGitOperation(checkout) &&
+    storage.getItem('goddard.one.pending-commit:' + checkout) === null &&
+    storage.getItem('goddard.one.pending-sync:' + checkout) === null,
+  )
+  const changed = 'The checkout changed during recovery. Reopen the dialog to review it.'
+  try {
+    if (!visit.current()) throw new Error(changed)
+    const review = await loadCommitReview({ ...context, current: visit.current })
+    const head = review.reviewed.head ?? review.historyHead
+    if (!visit.current() || !samePushTarget(recovery.target, review.reviewed) ||
+        (head !== undefined && head !== recovery.head))
+      throw new Error(changed)
+    // Legacy receipts can be reviewed, but have no owner for draft restoration.
+    const intent = context.task && !context.task.incognito && recovery.intent?.taskId === context.task.id
+      ? recovery.intent : null
+    // Never put the previous subject on a new commit after HEAD moved.
+    const reuse = intent && intent.headBefore !== undefined && intent.headBefore === head
+    return {
+      review,
+      message: reuse ? intent.message : '',
+      include: intent?.includeUnstaged ?? true,
+    }
+  } finally {
+    visit.stop()
+  }
 }
 
 export function commitAction(action: CommitAction, message: string) {

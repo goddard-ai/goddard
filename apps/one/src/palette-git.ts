@@ -109,13 +109,13 @@ export function paletteGit(
     return null
   }
   const stoppedPicker = !!syncDetails(recovery)?.picker
-  function available() {
+  function available(expectedCommit = pendingCommit) {
     try {
       return (
         !pendingGitOperation(checkout) &&
         (gitPanelFor(checkout)?.available() ?? true) &&
         localStorage.getItem(key) === recovery &&
-        localStorage.getItem(commitKey) === pendingCommit &&
+        localStorage.getItem(commitKey) === expectedCommit &&
         localStorage.getItem('goddard.one.legacy-landing:' + checkout) === null
       )
     } catch {
@@ -329,7 +329,9 @@ export function paletteGit(
             current,
             notify,
             refresh,
-            available,
+            // Recovery may have opened this dialog with a pending receipt.
+            // Only a clean journal permits a new action after acknowledgement.
+            available: () => available(null),
             pendingCommit,
             restoreFocus,
           }
