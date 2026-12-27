@@ -78,3 +78,12 @@ rows. It can reuse an exact comparison from preparation only while the
 snapshot still matches the committed writer state. Otherwise SQLite compares
 the stored bytes. A daemon built before migration 0039 cannot hydrate the
 new layout, so use a pre-migration database copy when testing a downgrade.
+
+Migration 0047 separates large transcript block and turn arrays from the
+session header. Each array over 64 KiB lives in ordered UTF-8 chunks in
+`session_detail_chunks`. Zero in `block_bytes` or `turn_bytes` means the
+corresponding array is inline. Hydration checks sequence and byte length
+before decoding. Writes still serialize and compare the arrays, but SQLite
+updates only changed chunks and removes obsolete tails in the same transaction.
+A length-changing edit near the beginning can shift subsequent chunks.
+Use a pre-0047 database copy for older daemons, which cannot read split arrays.

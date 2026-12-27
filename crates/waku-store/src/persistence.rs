@@ -13,6 +13,8 @@
 //! deserialize a transcript. The schema is defined in `db/schema.ts` and
 //! applied by [`apply_migrations`].
 
+mod detail_chunks;
+
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
@@ -84,8 +86,8 @@ fn default_computer_use_enabled() -> bool {
 /// builds keep them opt-in. An explicit `false` in the file wins either way.
 fn default_experiment_enabled() -> bool {
     cfg!(debug_assertions)
-}
 
+}
 
 fn default_employee_chat_search_days() -> u32 {
     waku_protocol::settings::DEFAULT_EMPLOYEE_CHAT_SEARCH_DAYS
@@ -940,6 +942,9 @@ fn live_references(connection: &Connection, scheme: &str) -> io::Result<HashSet<
     let mut statement = connection
         .prepare(
             "SELECT data FROM session_details
+             UNION ALL
+             SELECT group_concat(data, '' ORDER BY position) FROM session_detail_chunks
+             GROUP BY session_id, field
              UNION ALL
              SELECT attachments FROM messages WHERE attachments != '[]'
              UNION ALL
@@ -2356,20 +2361,28 @@ impl StateStore {
         turn_count: usize,
     ) -> io::Result<Option<Checkpoint>> {
         let connection = self.open()?;
-        let data = connection
+        let transaction = connection.unchecked_transaction().map_err(to_io_error)?;
+        let data = transaction
             .query_row(
-                "SELECT detail.data FROM session_details AS detail
+                "SELECT detail.data, detail.turn_bytes FROM session_details AS detail
                  INNER JOIN sessions ON sessions.id = detail.session_id
                  WHERE sessions.id = ?1",
                 params![session_id.to_string()],
-                |row| row.get::<_, String>(0),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, usize>(1)?)),
             )
             .optional()
             .map_err(to_io_error)?;
-        let Some(data) = data else {
+        let Some((data, turn_bytes)) = data else {
             return Ok(None);
         };
-        let session = serde_json::from_str::<AgentSession>(&data).map_err(to_io_error)?;
+        let mut session = serde_json::from_str::<AgentSession>(&data).map_err(to_io_error)?;
+        detail_chunks::restore(
+            &transaction,
+            &session_id.to_string(),
+            "turns",
+            turn_bytes,
+            &mut session.turns,
+        )?;
         Ok(session
             .turns
             .into_iter()
@@ -2426,18 +2439,19 @@ impl StateStore {
         let key = session_id.to_string();
         let data = transaction
             .query_row(
-                "SELECT detail.data FROM session_details AS detail
+                "SELECT detail.data, detail.turn_bytes FROM session_details AS detail
                  INNER JOIN sessions ON sessions.id = detail.session_id
                  WHERE sessions.id = ?1",
                 params![key],
-                |row| row.get::<_, String>(0),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, usize>(1)?)),
             )
             .optional()
             .map_err(to_io_error)?;
-        let Some(data) = data else {
+        let Some((data, turn_bytes)) = data else {
             return Ok(None);
         };
         let mut session = serde_json::from_str::<AgentSession>(&data).map_err(to_io_error)?;
+        detail_chunks::restore(&transaction, &key, "turns", turn_bytes, &mut session.turns)?;
         if session.id != session_id {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -2474,15 +2488,21 @@ impl StateStore {
             return Ok(Some(existing));
         }
         turn.checkpoint = Some(checkpoint.clone());
-        let data = session_data(&session, false)?;
+        let (data, turn_bytes) = if turn_bytes > 0 {
+            let turns = serde_json::to_string(&session.turns).map_err(to_io_error)?;
+            detail_chunks::write_chunks(&transaction, &key, "turns", &turns)?;
+            (data, turns.len())
+        } else {
+            (serialize_session(&session, StoredFields::Session)?, 0)
+        };
         crate::checkpoint::remaining_capture_time()
             .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error.to_string()))?;
         let updated = transaction
             .execute(
-                "UPDATE session_details SET data = ?2
+                "UPDATE session_details SET data = ?2, turn_bytes = ?3
                  WHERE session_id = ?1
                    AND EXISTS (SELECT 1 FROM sessions WHERE id = ?1)",
-                params![key, data],
+                params![key, data, turn_bytes],
             )
             .map_err(to_io_error)?;
         if updated == 0 {
@@ -2553,9 +2573,9 @@ impl StateStore {
             .unchecked_transaction()
             .map_err(to_io_error)?;
         let protected_sessions = serde_json::to_string(protected_sessions).map_err(to_io_error)?;
-        let rows: Vec<(String, String)> = transaction
+        let rows: Vec<(String, String, usize, usize)> = transaction
             .prepare(
-                "SELECT detail.session_id, detail.data FROM session_details AS detail
+                "SELECT detail.session_id, detail.data, detail.block_bytes, detail.turn_bytes FROM session_details AS detail
                  INNER JOIN sessions ON sessions.id = detail.session_id
                  WHERE sessions.archived_at IS NOT NULL
                    AND sessions.archived_at < ?1
@@ -2574,29 +2594,43 @@ impl StateStore {
                             limit as i64,
                             protected_sessions
                         ],
-                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get(2)?, row.get(3)?)),
                     )?
                     .collect()
             })
             .map_err(to_io_error)?;
 
         let mut pruned = 0;
-        for (session_id, data) in rows {
+        for (session_id, data, block_bytes, turn_bytes) in rows {
             let Ok(mut session) = serde_json::from_str::<AgentSession>(&data) else {
                 continue;
             };
             if session.details_pruned {
                 continue;
             }
+            detail_chunks::restore(
+                &transaction,
+                &session_id,
+                "transcript_blocks",
+                block_bytes,
+                &mut session.transcript_blocks,
+            )?;
+            detail_chunks::restore(
+                &transaction,
+                &session_id,
+                "turns",
+                turn_bytes,
+                &mut session.turns,
+            )?;
             session.prune_transcript_payloads();
-            // `session_data` keeps the stored shape — `messages` belongs to
-            // its own table and must not round-trip into the blob.
-            let data = session_data(&session, false)?;
+            // Pruning replaces all activity payloads and returns the archived
+            // timeline to a single inline record.
+            let data = serialize_session(&session, StoredFields::Session)?;
             // The EXISTS re-check keeps a session unarchived between the
             // scan and this write from losing payloads it is using again.
             let updated = transaction
                 .execute(
-                    "UPDATE session_details SET data = ?2, tool_text_fields = 0
+                    "UPDATE session_details SET data = ?2, tool_text_fields = 0, block_bytes = 0, turn_bytes = 0
                      WHERE session_id = ?1
                        AND EXISTS (SELECT 1 FROM sessions
                                    WHERE id = ?1
@@ -2606,6 +2640,7 @@ impl StateStore {
                 )
                 .map_err(to_io_error)?;
             if updated > 0 {
+                detail_chunks::delete(&transaction, &session_id)?;
                 pruned += updated;
                 crate::transcript_index::prune_transcript_index(&transaction, &session_id)?;
             }
@@ -3133,17 +3168,12 @@ impl StateStore {
                 Some(prepared) => prepared,
                 None => PreparedSessionDetail::new(session, None)?,
             };
-            let data = session_data_with_checkpoints(prepared.detail, session, &checkpoint_cache)?;
-            transaction
-                .execute(
-                    UPSERT_SESSION_DETAIL,
-                    params![
-                        session.id.to_string(),
-                        data,
-                        prepared.tool_text_fields as i64
-                    ],
-                )
-                .map_err(to_io_error)?;
+            prepared.detail.write(
+                &transaction,
+                session,
+                &checkpoint_cache,
+                prepared.tool_text_fields,
+            )?;
             let cached_index = storage.transcript_indexes.get(session.id);
             let messages = write_messages(
                 &transaction,
@@ -3208,6 +3238,7 @@ impl StateStore {
             transaction
                 .execute("DELETE FROM messages WHERE session_id = ?1", params![key])
                 .map_err(to_io_error)?;
+            detail_chunks::delete(&transaction, &key)?;
             crate::transcript_index::delete_transcript_index(&transaction, &key)?;
         }
 
@@ -3699,20 +3730,37 @@ pub(crate) fn read_session_detail(
 ) -> io::Result<Option<AgentSession>> {
     let id = session_id.to_string();
 
-    let data: Option<(String, u64, u64, Option<String>, bool)> = connection
+    let data: Option<(String, u64, u64, Option<String>, bool, usize, usize)> = connection
         .query_row(
-            "SELECT d.data, s.history_generation, d.tool_text_fields, s.spawn_group_root, s.agent_created
+            "SELECT d.data, s.history_generation, d.tool_text_fields, s.spawn_group_root, s.agent_created, d.block_bytes, d.turn_bytes
              FROM session_details d
              INNER JOIN sessions s ON s.id = d.session_id WHERE s.id = ?1",
             params![id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
         )
         .optional()
         .map_err(to_io_error)?;
-    let Some((data, generation, tool_text_fields, spawn_group_root, agent_created)) = data else {
+    let Some((
+        data,
+        generation,
+        tool_text_fields,
+        spawn_group_root,
+        agent_created,
+        block_bytes,
+        turn_bytes,
+    )) = data
+    else {
         return Ok(None);
     };
     let mut stored = serde_json::from_str::<AgentSession>(&data).map_err(to_io_error)?;
+    detail_chunks::restore(
+        connection,
+        &id,
+        "transcript_blocks",
+        block_bytes,
+        &mut stored.transcript_blocks,
+    )?;
+    detail_chunks::restore(connection, &id, "turns", turn_bytes, &mut stored.turns)?;
     stored.agent_created = agent_created;
     stored.spawn_group_root = spawn_group_root.and_then(|id| Uuid::parse_str(&id).ok());
     if stored.history_generation != generation {
@@ -3880,23 +3928,24 @@ pub(crate) fn message_from_row(row: MessageColumns) -> Option<Message> {
 /// Adjust only the outer struct. Fields delegated to `inner` use their
 /// regular serialization, including fields on nested structs.
 #[derive(Clone, Copy)]
-enum StoredFields<'a> {
-    Session(Option<&'a [TranscriptBlock]>),
+enum StoredFields {
+    Session,
     SessionHeader,
+    DetailHeader,
     Activity,
 }
 
-struct StorageSerializer<'a, S> {
+struct StorageSerializer<S> {
     inner: S,
-    fields: StoredFields<'a>,
+    fields: StoredFields,
 }
 
-struct StorageFields<'a, S> {
+struct StorageFields<S> {
     inner: S,
-    fields: StoredFields<'a>,
+    fields: StoredFields,
 }
 
-impl<S: serde::ser::SerializeStruct> serde::ser::SerializeStruct for StorageFields<'_, S> {
+impl<S: serde::ser::SerializeStruct> serde::ser::SerializeStruct for StorageFields<S> {
     type Ok = S::Ok;
     type Error = S::Error;
 
@@ -3905,7 +3954,8 @@ impl<S: serde::ser::SerializeStruct> serde::ser::SerializeStruct for StorageFiel
         T: ?Sized + Serialize,
     {
         match (self.fields, key) {
-            (StoredFields::Session(_), "messages")
+            (StoredFields::DetailHeader, "messages" | "transcript_blocks" | "turns")
+            | (StoredFields::Session, "messages")
             | (
                 StoredFields::SessionHeader,
                 "messages" | "transcript_blocks" | "turns" | "queued_messages",
@@ -3913,9 +3963,6 @@ impl<S: serde::ser::SerializeStruct> serde::ser::SerializeStruct for StorageFiel
             | (StoredFields::Activity, "detail" | "arguments" | "output") => {
                 self.inner.skip_field(key)
             }
-            (StoredFields::Session(Some(blocks)), "transcript_blocks") => self
-                .inner
-                .serialize_field(key, &BlocksWithoutToolText(blocks)),
             _ => self.inner.serialize_field(key, value),
         }
     }
@@ -3925,7 +3972,7 @@ impl<S: serde::ser::SerializeStruct> serde::ser::SerializeStruct for StorageFiel
     }
 }
 
-impl<'a, S: serde::Serializer> serde::Serializer for StorageSerializer<'a, S> {
+impl<S: serde::Serializer> serde::Serializer for StorageSerializer<S> {
     type Ok = S::Ok;
     type Error = S::Error;
     type SerializeSeq = S::SerializeSeq;
@@ -3933,7 +3980,7 @@ impl<'a, S: serde::Serializer> serde::Serializer for StorageSerializer<'a, S> {
     type SerializeTupleStruct = S::SerializeTupleStruct;
     type SerializeTupleVariant = S::SerializeTupleVariant;
     type SerializeMap = S::SerializeMap;
-    type SerializeStruct = StorageFields<'a, S::SerializeStruct>;
+    type SerializeStruct = StorageFields<S::SerializeStruct>;
     type SerializeStructVariant = S::SerializeStructVariant;
 
     fn serialize_bool(self, v: bool) -> Result<S::Ok, S::Error> {
@@ -4123,33 +4170,25 @@ impl Serialize for BlocksWithoutToolText<'_> {
     }
 }
 
-/// Messages and, for large transcripts, tool text live in indexed rows.
-fn session_data(session: &AgentSession, split_tool_text: bool) -> io::Result<String> {
-    struct SessionDetail<'a>(&'a AgentSession, bool);
-
-    impl Serialize for SessionDetail<'_> {
-        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            self.0.serialize(StorageSerializer {
-                inner: serializer,
-                fields: StoredFields::Session(self.1.then_some(&self.0.transcript_blocks)),
-            })
-        }
-    }
-
-    serde_json::to_string(&SessionDetail(session, split_tool_text)).map_err(to_io_error)
+pub(crate) fn transcript_session_header(session: &AgentSession) -> io::Result<String> {
+    serialize_session(session, StoredFields::SessionHeader)
 }
 
-pub(crate) fn transcript_session_header(session: &AgentSession) -> io::Result<String> {
-    struct Header<'a>(&'a AgentSession);
+fn session_header(session: &AgentSession) -> io::Result<String> {
+    serialize_session(session, StoredFields::DetailHeader)
+}
+
+fn serialize_session(session: &AgentSession, fields: StoredFields) -> io::Result<String> {
+    struct Header<'a>(&'a AgentSession, StoredFields);
     impl Serialize for Header<'_> {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
             self.0.serialize(StorageSerializer {
                 inner: serializer,
-                fields: StoredFields::SessionHeader,
+                fields: self.1,
             })
         }
     }
-    serde_json::to_string(&Header(session)).map_err(to_io_error)
+    serde_json::to_string(&Header(session, fields)).map_err(to_io_error)
 }
 
 /// Only checkpoints on turns still present in the session are retained, so a
@@ -4173,40 +4212,6 @@ fn terminal_checkpoints_for_session(
                 .map(|checkpoint| (turn.turn_count, checkpoint.clone()))
         })
         .collect()
-}
-
-/// A stale full-session save must not erase a checkpoint written directly to
-/// the detail row while that save was being prepared.
-fn session_data_with_checkpoints(
-    data: String,
-    session: &AgentSession,
-    checkpoints: &HashMap<usize, Checkpoint>,
-) -> io::Result<String> {
-    if !session.turns.iter().any(|turn| {
-        checkpoints
-            .get(&turn.turn_count)
-            .is_some_and(|checkpoint| turn.checkpoint.as_ref() != Some(checkpoint))
-    }) {
-        return Ok(data);
-    }
-    let mut value: serde_json::Value = serde_json::from_str(&data).map_err(to_io_error)?;
-    let Some(turns) = value
-        .get_mut("turns")
-        .and_then(serde_json::Value::as_array_mut)
-    else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "serialized session detail has no turns array",
-        ));
-    };
-    for (serialized_turn, incoming) in turns.iter_mut().zip(&session.turns) {
-        let Some(checkpoint) = checkpoints.get(&incoming.turn_count) else {
-            continue;
-        };
-        let checkpoint = serde_json::to_value(checkpoint).map_err(to_io_error)?;
-        serialized_turn["checkpoint"] = checkpoint;
-    }
-    serde_json::to_string(&value).map_err(to_io_error)
 }
 
 fn is_terminal_checkpoint(checkpoint: &Checkpoint) -> bool {
@@ -4247,7 +4252,7 @@ fn message_role_tag(role: MessageRole) -> &'static str {
 }
 
 struct PreparedSessionDetail<'a> {
-    detail: String,
+    detail: detail_chunks::Detail,
     tool_text_fields: usize,
     message_fingerprints: Vec<u64>,
     entries: Vec<FlatEntry<'a>>,
@@ -4270,7 +4275,7 @@ impl<'a> PreparedSessionDetail<'a> {
         let retain = !session.incognito && session.archived_at.is_none();
         let tool_text_fields = external_tool_text_field_count(session);
         Ok(Self {
-            detail: session_data(session, tool_text_fields > 0)?,
+            detail: detail_chunks::Detail::prepare(session, tool_text_fields > 0)?,
             tool_text_fields,
             entries: flatten_transcript(
                 session,
@@ -4659,11 +4664,14 @@ const INSERT_PROJECT: &str =
 
 /// The transcript, written alongside the list row it belongs to.
 const UPSERT_SESSION_DETAIL: &str =
-    "INSERT INTO session_details(session_id, data, tool_text_fields)
-     VALUES(?1, ?2, ?3)
+    "INSERT INTO session_details(session_id, data, tool_text_fields, block_bytes, turn_bytes)
+     VALUES(?1, ?2, ?3, ?4, ?5)
      ON CONFLICT(session_id) DO UPDATE
-         SET data = excluded.data, tool_text_fields = excluded.tool_text_fields
+         SET data = excluded.data, tool_text_fields = excluded.tool_text_fields,
+             block_bytes = excluded.block_bytes, turn_bytes = excluded.turn_bytes
      WHERE session_details.data IS NOT excluded.data
+        OR session_details.block_bytes <> excluded.block_bytes
+        OR session_details.turn_bytes <> excluded.turn_bytes
         OR session_details.tool_text_fields <> excluded.tool_text_fields";
 
 /// Serializes an enum to the same string the JSON blob uses, so a column and
@@ -6228,6 +6236,106 @@ mod tests {
     }
 
     #[test]
+    fn appending_to_a_large_session_only_rewrites_the_tail_and_rewind_removes_it() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::fresh(PathBuf::from("/tmp/project"));
+        let task = &mut state.sessions[0];
+        task.begin_turn("first");
+        let id = task.id;
+        let block = |title: &str| TranscriptBlock {
+            after_message: 1,
+            turn_id: None,
+            activities: vec![ActivityItem::new(
+                None,
+                ActivityKind::Tool,
+                title,
+                None,
+                true,
+            )],
+        };
+        let title = "測試".repeat(320);
+        task.transcript_blocks = (0..1024).map(|_| block(&title)).collect();
+        let reference = format!("{}kept", crate::blob_store::BLOB_SCHEME);
+        task.transcript_blocks.last_mut().unwrap().activities[0].title = reference.clone();
+        let initial_bytes = serde_json::to_vec(&task.transcript_blocks).unwrap().len();
+        store.save(&mut state).unwrap();
+        let db = Connection::open(store.path()).unwrap();
+        assert!(live_blob_references(&db).unwrap().contains(&reference));
+        db.execute_batch(
+            "CREATE TABLE writes (position INTEGER);
+             CREATE TRIGGER changed_chunk AFTER UPDATE ON session_detail_chunks
+             BEGIN INSERT INTO writes VALUES (NEW.position); END;
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+        .unwrap();
+        state
+            .session_mut(id)
+            .unwrap()
+            .transcript_blocks
+            .push(block("tail"));
+        store.save(&mut state).unwrap();
+        let wal = fs::metadata(directory.join("app.db-wal")).unwrap().len();
+        eprintln!("initial array: {initial_bytes} bytes, append WAL: {wal} bytes");
+        assert!(wal < initial_bytes as u64 / 4);
+        let changed: usize = db
+            .query_row("SELECT count(*) FROM writes", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(changed, 1);
+        let reopened = store_in(&directory);
+        let loaded = reopened.load_session_detail(id).unwrap().unwrap();
+        assert_eq!(loaded.transcript_blocks.len(), 1025);
+        assert_eq!(loaded.transcript_blocks[0].activities[0].title, title);
+        assert_eq!(loaded.transcript_blocks[1024].activities[0].title, "tail");
+
+        // A failure after the chunk update must roll the tail back too.
+        db.execute_batch(
+            "CREATE TRIGGER abort_header BEFORE UPDATE ON session_details
+             BEGIN SELECT RAISE(ABORT, 'test rollback'); END;",
+        )
+        .unwrap();
+        state
+            .session_mut(id)
+            .unwrap()
+            .transcript_blocks
+            .push(block("must roll back"));
+        assert!(store.save(&mut state).is_err());
+        assert_eq!(
+            reopened
+                .load_session_detail(id)
+                .unwrap()
+                .unwrap()
+                .transcript_blocks
+                .len(),
+            1025
+        );
+        db.execute_batch("DROP TRIGGER abort_header").unwrap();
+
+        // Torn history must never hydrate as a shorter, valid transcript.
+        db.execute("DELETE FROM session_detail_chunks WHERE position = 1", [])
+            .unwrap();
+        assert!(reopened.load_session_detail(id).is_err());
+        state.session_mut(id).unwrap().transcript_blocks.truncate(1);
+        store.save(&mut state).unwrap();
+        assert_eq!(
+            reopened
+                .load_session_detail(id)
+                .unwrap()
+                .unwrap()
+                .transcript_blocks
+                .len(),
+            1
+        );
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM session_detail_chunks", [], |r| r
+                .get::<_, usize>(0))
+                .unwrap(),
+            0
+        );
+        fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
     fn a_stale_full_save_preserves_a_checkpoint_written_to_the_detail_row() {
         let directory = temporary_directory();
         fs::create_dir_all(&directory).unwrap();
@@ -6237,6 +6345,8 @@ mod tests {
         state.sessions[0].begin_turn("Ask");
         state.sessions[0].push_message(MessageRole::Assistant, "an answer");
         state.sessions[0].finish_active_turn(crate::model::TurnStatus::Completed);
+        // Force the turn array out of line, including the independently saved checkpoint.
+        state.sessions[0].turns[0].provider_resume_at = Some("resume".repeat(12000));
         store.save(&mut state).unwrap();
         let identity = TurnCheckpointIdentity {
             turn_id: state.sessions[0].turns[0].id,
@@ -6256,6 +6366,10 @@ mod tests {
             store
                 .save_turn_checkpoint(session_id, 1, &identity, &checkpoint)
                 .unwrap(),
+            Some(checkpoint.clone())
+        );
+        assert_eq!(
+            store.load_turn_checkpoint(session_id, 1).unwrap(),
             Some(checkpoint.clone())
         );
         store.write_batch(&batch).unwrap();
@@ -8764,7 +8878,7 @@ mod tests {
             activities: vec![
                 ActivityItem::from_reasoning(
                     ReasoningBlock {
-                        content: "long chain of thought".into(),
+                        content: "long chain of thought".repeat(4096),
                         started_at_ms: 0,
                         finished_at_ms: 1,
                     },
@@ -8838,6 +8952,16 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT count(*) FROM session_detail_chunks WHERE session_id = ?1",
+                    [old_id.to_string()],
+                    |row| row.get::<_, usize>(0),
+                )
+                .unwrap(),
+            0
+        );
         assert_eq!(tool_text_fields, 0);
         let payloads: i64 = connection
             .query_row(

@@ -8,8 +8,8 @@
  *
  * Session history is kept out of the `sessions` row: the row holds only what
  * the session list renders, so listing is a scan over narrow rows. The
- * transcript lives in `session_details` and messages in `messages`, both
- * fetched only when a session is opened.
+ * transcript lives in `session_details`, `session_detail_chunks` and
+ * `messages`, fetched only when a session is opened.
  */
 
 import { sql } from "drizzle-orm";
@@ -202,7 +202,18 @@ export const sessionDetails = sqliteTable("session_details", {
   data: text("data").notNull(),
   /** Count of tool text fields in transcript_payloads instead of data. */
   toolTextFields: integer("tool_text_fields").notNull().default(0),
+  /** Zero means the array is inline in data, including legacy records. */
+  blockBytes: integer("block_bytes").notNull().default(0),
+  turnBytes: integer("turn_bytes").notNull().default(0),
 });
+
+/** Large JSON arrays split at UTF-8 boundaries, ordered independently per field. */
+export const sessionDetailChunks = sqliteTable("session_detail_chunks", {
+  sessionId: text("session_id").notNull(),
+  field: text("field").notNull(),
+  position: integer("position").notNull(),
+  data: text("data").notNull(),
+}, (table) => [primaryKey({ columns: [table.sessionId, table.field, table.position] })]);
 
 /**
  * Flattened transcript index: one row per message or activity in reading
