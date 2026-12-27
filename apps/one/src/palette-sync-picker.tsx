@@ -23,7 +23,7 @@ export type SyncPickerContext = {
   projects: SyncProject[]
   merge: boolean
   notify: (text: string) => void
-  recover: (conflict: PickerConflict) => void
+  recover: (conflict: PickerConflict, source: 'new' | 'saved') => void
   refresh: () => void
 }
 const Row = createButton(() => styles.row)
@@ -137,7 +137,7 @@ export function SyncPicker({
         return context.notify('The selected sync conflict changed.')
       if (stopped) {
         close()
-        context.recover(stopped)
+        context.recover(stopped, 'saved')
         return
       }
       if (row.project && !keepOpen) {
@@ -169,7 +169,7 @@ export function SyncPicker({
         const conflict = pickerConflict(owner, target.cwd, localStorage)
         if (!conflict) return context.notify('Sync stopped. Reconnect to the checkout to review conflicts.')
         if (keepOpen) close()
-        context.recover(conflict)
+        context.recover(conflict, 'new')
       }
     } catch (cause) {
       context.notify(cause instanceof Error ? cause.message : 'Could not sync branch.')

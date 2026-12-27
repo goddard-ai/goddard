@@ -6,6 +6,7 @@ import { githubReferencesEnabled } from './github-reference-preference'
 
 /** Read existing desktop preferences without changing their settings file. */
 export function readMacDesktopPreferences(): {
+  autoResolveInChat: boolean
   syncWithMerge: boolean
   enterSteers: boolean
   pasteSubmitWords: string | null
@@ -39,6 +40,7 @@ export function readMacDesktopPreferences(): {
 } {
   const development = Boolean(ProcessInfo.processInfo.environment.GODDARD_ONE_DEBUG_VERSION)
   const defaults = {
+    autoResolveInChat: false,
     syncWithMerge: false,
     enterSteers: false,
     pasteSubmitWords: null,
@@ -83,6 +85,7 @@ export function readMacDesktopPreferences(): {
     const settings: unknown = JSON.parse(new TextDecoder().decode(bytes))
     if (!settings || typeof settings !== 'object') return defaults
     const value = settings as {
+      auto_resolve_in_chat?: unknown
       sync_with_merge?: unknown
       composer_enter_steers?: unknown
       composer_paste_submit_enabled?: unknown
@@ -133,6 +136,7 @@ export function readMacDesktopPreferences(): {
         ? (theme as { light?: unknown; dark?: unknown })
         : {}
     return {
+      autoResolveInChat: value.auto_resolve_in_chat === true,
       syncWithMerge: value.sync_with_merge === true,
       enterSteers: value.composer_enter_steers === true,
       pasteSubmitWords: value.composer_paste_submit_enabled === true

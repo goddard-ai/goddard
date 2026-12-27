@@ -9,7 +9,7 @@ import { gitPanelPrimary } from './git-panel-primary'
 import { createButton } from 'onyxia/pandacss'
 import { useTaskPanelHandoff, WaitingTaskPanel } from './task-panel-focus'
 import { pickerConflict, preparePickerResolution, syncCheckout } from './palette-sync'
-import { GitPanelEnabled, PrepareSyncDraft } from './git-panel-toggle'
+import { AutoResolveSync, GitPanelEnabled, PrepareSyncDraft } from './git-panel-toggle'
 import { DesktopSidePanel } from './desktop-side-panel'
 import { reviewNavigation } from './review-navigation'
 import { useCommitOverview } from './git-commit-overview'
@@ -222,6 +222,7 @@ function ReadyGitPanel({
   const ownsSync = conflict?.baseTaskId === undefined || conflict.baseTaskId === task.id
   const resolutionPrompt = syncResolutionPrompt(syncState)
   const prepareDraft = useContext(PrepareSyncDraft)
+  const autoResolve = useContext(AutoResolveSync)
   async function recoverPicker(kind: 'resolve' | 'merge' | 'abort') {
     try {
       const scope = {
@@ -378,7 +379,7 @@ function ReadyGitPanel({
     const action =
       kind === 'sync'
         ? !loading && !uncertain && !syncState && snapshot?.upstream && snapshot.upstream.behind > 0
-          ? ({ kind, reviewed: snapshot } as const)
+          ? ({ kind, reviewed: snapshot, picker: autoResolve ? cwd : undefined } as const)
           : null
         : syncState
           ? ({ kind, record: syncState } as const)
@@ -391,6 +392,7 @@ function ReadyGitPanel({
     setPendingLabel({ sync: 'Rebasing…', merge: 'Merging…', abort: 'Aborting…', save: 'Saving…' }[kind])
     setActionError(null)
     setNotice(null)
+    let stopped: ReturnType<typeof pickerConflict> = null
     const visit = watchGitCheckout(client, activeCheckout)
     try {
       const result = await runGitSync(
@@ -404,7 +406,10 @@ function ReadyGitPanel({
         () => !visit.interrupted() && ownsCheckout(),
       )
       setNotice(result)
-      if (result === null && recoveryOnly !== 'sync') reportGitIssue('conflict')
+      if (result === null && kind === 'sync' && autoResolve && visit.current())
+        stopped = pickerConflict({ client, daemon, cwd, current: activeCheckout,
+          remoteOwner: remoteRecoveryScope }, cwd, localStorage)
+      if (result === null && !stopped && recoveryOnly !== 'sync') reportGitIssue('conflict')
       if (result && (kind === 'merge' || kind === 'save') && conflict?.destination)
         onWorkspaceChanged()
     } catch (cause) {
@@ -421,6 +426,7 @@ function ReadyGitPanel({
       setPending(false)
       setRevision((value) => value + 1)
     }
+    if (stopped) autoResolve?.(stopped)
   }
 
   async function resolveInChat() {

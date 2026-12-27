@@ -1,3 +1,4 @@
+import { pickerConflict, type PickerConflict } from './palette-sync'
 import { BasePushFailure } from './landed-push-action'
 import { pushWorkspaceBranch } from './workspace-push'
 import type { GitRecoveryPanel } from './task-panel'
@@ -56,6 +57,7 @@ export function paletteGit(
   refresh: (openGit: boolean, recovery?: GitRecoveryPanel) => void,
   restoreFocus: () => void,
   remoteOwner?: string | null,
+  autoResolve?: (conflict: PickerConflict) => void,
 ) {
   if (!client?.connected || task?.archived_at != null || task?.workspace?.kind === 'newWorktree')
     return null
@@ -139,6 +141,7 @@ export function paletteGit(
     }
     const finish = available() && beginGitOperation(checkout)
     if (!finish) return notify('Another Git operation needs attention.')
+    let stopped: PickerConflict | null = null
     const visit = watchGitCheckout(client, () => current() && ready())
     const panel = gitPanelFor(checkout)
     panel?.changing(true)
@@ -192,7 +195,12 @@ export function paletteGit(
           }
         } else {
           if (recovery) return
-          result = await runPaletteGit(client, cwd, base, action, localStorage, key, visit.current)
+          result = await runPaletteGit(client, cwd, base, action, localStorage, key,
+            visit.current, autoResolve ? cwd : undefined)
+          if (result === null && autoResolve && visit.current()) {
+            stopped = pickerConflict({ client, daemon, cwd, current, remoteOwner }, cwd, localStorage)
+            if (stopped) return
+          }
         }
         if (current()) {
           notify(
@@ -245,6 +253,7 @@ export function paletteGit(
       visit.stop()
       finish()
       panel?.changing(false)
+      if (stopped) autoResolve?.(stopped)
     }
   }
   return {
@@ -307,6 +316,7 @@ export async function runPaletteGit(
   storage: Storage,
   key: string,
   current: () => boolean,
+  picker?: string,
 ) {
   const active = () => client.connected && current() && storage.getItem(key) === null
   if (!active()) throw new Error('The selected checkout or pending sync changed.')
@@ -340,7 +350,7 @@ export async function runPaletteGit(
     return 'Push completed.'
   }
   if (!snapshot.upstream) throw new Error('This branch has no upstream.')
-  return runGitSync(client, cwd, base, { kind: 'sync', reviewed: snapshot }, storage, key, current)
+  return runGitSync(client, cwd, base, { kind: 'sync', reviewed: snapshot, picker }, storage, key, current)
 }
 
 type RecoveryAction = 'abort' | 'merge' | 'resolved' | 'review' | 'save'

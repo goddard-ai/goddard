@@ -63,6 +63,7 @@ export type BeforeRemotePrompt = (ids: {
 }) => void
 
 type PreparedPrompt = {
+  expectedProjectPath?: string
   turnId: string
   messageId: string
   worktreeCreated?: (path: string) => void
@@ -166,6 +167,9 @@ async function submitPrompt(
   if (catalog.type !== 'taskState') throw new Error('Could not load the task project.')
   const project = catalog.projects.find((item) => item.id === task.project_id)
   if (!project) throw new Error('The task project is unavailable.')
+  if (prepared?.expectedProjectPath !== undefined &&
+      (project.path !== prepared.expectedProjectPath || project.kind === 'friends'))
+    throw new Error('The project checkout changed before the prompt was sent.')
   if (prepared?.materializedWorktree && prepared.materializedWorktree.projectPath !== project.path)
     throw new Error('The project checkout changed after the worktree was created.')
   if (task.workspace?.kind === 'newWorktree') {

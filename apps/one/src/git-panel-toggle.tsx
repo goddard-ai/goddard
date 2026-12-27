@@ -4,6 +4,8 @@ import type { PickerConflict } from './palette-sync'
 import type { TaskPanel } from './task-panel'
 import { createContext, useContext } from 'react'
 
+export const AutoResolveSync = createContext<((conflict: PickerConflict) => void) | undefined>(undefined)
+
 export const PrepareSyncDraft = createContext<(
   recovery: PickerConflict,
   prompt: string,

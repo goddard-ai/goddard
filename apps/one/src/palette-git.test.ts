@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { ambientGitCheckout, paletteGit, paletteGitEntries, runPaletteGit } from './palette-git'
+import { pendingGitOperation } from './git-operation'
 import { resolveSyncInChat, syncDetails } from './git-sync'
 
 function fixture() {
@@ -219,4 +220,36 @@ test('standalone palette push stops if legacy history moves during reinspection'
   expect(calls.map(call => call.type)).toEqual([
     'inspectGitPanel', 'listCommits', 'inspectGitPanel', 'listCommits',
   ])
+})
+
+
+test('a new palette rebase conflict releases its lock before automatic resolution and cannot replay', async () => {
+  const { client, calls } = fixture()
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const data = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => data.set(key, value),
+    removeItem: (key: string) => data.delete(key),
+  }
+  const opened: string[] = []
+  const palette = () => paletteGit(
+    null, client, 'local', '/repo', () => true, () => {}, () => {}, () => {}, undefined,
+    (conflict) => {
+      expect(pendingGitOperation(conflict.checkout)).toBeUndefined()
+      expect(conflict.canMerge).toBeTrue()
+      opened.push(conflict.target.cwd)
+    },
+  )
+  try {
+    Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true })
+    await palette()!.run('pull-rebase')
+    expect(opened).toEqual(['/repo'])
+    await palette()!.run('pull-rebase')
+    expect(opened).toEqual(['/repo'])
+    expect(calls.filter((op) => op.type === 'pullUpstream')).toHaveLength(1)
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
 })
