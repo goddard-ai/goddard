@@ -1,4 +1,4 @@
-import { invalidateTaskWorkspace } from './workspace-invalidation'
+import { invalidateCheckout } from './workspace-invalidation'
 import type { LandingFollowUp } from './landing-follow-up'
 import type { LandingOwner } from './auto-resolve-landing'
 import type { AutomaticConflict } from './auto-resolve-sync'
@@ -314,7 +314,7 @@ export function paletteGit(
       visit.stop()
       finish()
       panel?.changing(false)
-      if (task && action !== 'resolved') invalidateTaskWorkspace(client, task.id)
+      if (action !== 'resolved') invalidateCheckout(client, cwd, task?.id)
       if (reminder) remind?.(reminder)
       if (stopped) {
         if ('landingTaskId' in stopped) autoWorktree?.(stopped)

@@ -94,8 +94,8 @@ export function GitFilePreview({
   const standalone = panelRevision === undefined
   useEffect(() => {
     if (standalone)
-      return subscribeWorkspaceInvalidation(client, taskId, () => setStandaloneRevision(n => n + 1))
-  }, [standalone, client, taskId])
+      return subscribeWorkspaceInvalidation(client, taskId, () => setStandaloneRevision(n => n + 1), cwd)
+  }, [standalone, client, taskId, cwd])
   const workspaceRevision = panelRevision ?? standaloneRevision
   const fileScope = useMemo(() => ({ client, cwd, key, workspaceRevision }),
     [client, cwd, key, workspaceRevision])

@@ -1,3 +1,4 @@
+import { invalidateCheckout } from './workspace-invalidation'
 import { BasePushFailure, pushLandedBase } from './landed-push-action'
 import { beginGitOperation, gitPanelFor, watchGitCheckout } from './git-operation'
 import { recordSyncConflict } from './git-sync'
@@ -41,6 +42,7 @@ export async function retryBasePush(
     })
     panel?.changing(true)
   }
+  const affected = new Set<string>()
   let target = origin
   const current = () => client.connected && visit.current() && clear(origin) && clear(target)
   function check() {
@@ -76,6 +78,8 @@ export async function retryBasePush(
         lock(target)
       }
       check()
+      affected.add(cwd)
+      affected.add(branch.cwd)
       const response = await client
         .request({
           type: 'workspace',
@@ -94,6 +98,7 @@ export async function retryBasePush(
       if (response.type !== 'workspace' || response.result.type !== 'syncBase')
         throw new Error('Could not confirm the sync.')
       const { checkout, outcome } = response.result
+      affected.add(checkout)
       if (checkout !== branch.cwd)
         throw new Error('The base checkout changed. Check ' + checkout + ' before retrying.')
       if (typeof outcome === 'object' && 'conflict' in outcome) {
@@ -121,6 +126,7 @@ export async function retryBasePush(
         throw new Error('The upstream changed. Review the push target.')
       check()
     }
+    affected.add(cwd)
     const pushed = await pushLandedBase(client, cwd, base, upstream, current)
     return pushed
       ? 'Pushed ' + base + ' to ' + upstream
@@ -128,5 +134,6 @@ export async function retryBasePush(
   } finally {
     visit.stop()
     for (const release of locks.reverse()) release()
+    for (const path of affected) invalidateCheckout(client, path)
   }
 }

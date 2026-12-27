@@ -1,3 +1,4 @@
+import { invalidateCheckout } from './workspace-invalidation'
 import type { DesktopLocale } from './desktop-language'
 import type { BranchUpstreamSnapshot, Project, RepoBranch, WakuClient } from '@waku/client'
 import type { WorkspaceCatalogs } from './remote-host-settings'
@@ -268,6 +269,7 @@ export async function syncCheckout(
     visit.stop()
     finish()
     panel?.changing(false)
+    invalidateCheckout(client, cwd)
   }
 }
 

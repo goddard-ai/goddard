@@ -1,4 +1,4 @@
-import { invalidateTaskWorkspace } from './workspace-invalidation'
+import { invalidateCheckout } from './workspace-invalidation'
 import { desktopText, type DesktopLocale } from './desktop-language'
 import { pendingGitOperation, requireClearGitJournal, watchGitCheckout } from './git-operation'
 import type { AgentSession, WakuClient } from '@waku/client'
@@ -285,7 +285,7 @@ export async function runCommitAction(
     return { notice: desktopText(locale, push ? 'commit.committed_and_pushed' : 'commit.committed') }
   } finally {
     visit.stop()
-    if (task && action !== 'generate') invalidateTaskWorkspace(client, task.id)
+    if (action !== 'generate') invalidateCheckout(client, cwd, task?.id)
   }
 }
 

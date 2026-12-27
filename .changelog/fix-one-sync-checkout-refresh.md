@@ -1,0 +1,1 @@
+- Syncing a branch in One now refreshes open views of the selected worktree, including after conflicts and rejected pushes.

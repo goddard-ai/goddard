@@ -409,9 +409,10 @@ export function TaskRow({
     }
     const invalidate = () => {
       invalidateSidebarPullRequests(modelClient, cwd!)
-      void refresh()
+      // Let all rows sharing this checkout evict stale entries before starting one shared read.
+      queueMicrotask(refresh)
     }
-    const unsubscribe = subscribeWorkspaceInvalidation(modelClient, task.id, invalidate)
+    const unsubscribe = subscribeWorkspaceInvalidation(modelClient, task.id, invalidate, cwd)
     const timer = setInterval(refresh, 300_000)
     window.addEventListener('focus', refresh)
     void refresh()

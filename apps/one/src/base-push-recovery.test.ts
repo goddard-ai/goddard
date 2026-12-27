@@ -1,3 +1,4 @@
+import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { expect, test } from 'bun:test'
 import type { WakuClient, PullOutcome } from '@waku/client'
 import { BasePushFailure, pushLandedBase } from './landed-push-action'
@@ -164,4 +165,16 @@ test('push dialog bindings respect focused buttons and saved keys', () => {
   const custom = gitShortcuts(gitShortcutProfile('PushBaseDialog', profile))
   expect(gitModalKey(custom, key, false, false)).toBeNull()
   expect(gitModalKey(custom, { ...key, key: 'r', metaKey: true }, false, false)).toBe('retryPush')
+})
+
+test('base recovery refreshes both checkouts after sync failure and only the origin on bare retry', async () => {
+  const f = fixture()
+  const paths: string[] = []
+  for (const path of ['/task', '/base', '/elsewhere'])
+    subscribeWorkspaceInvalidation(f.scope.client, path, () => paths.push(path), path)
+  f.state.failSync = true
+  await expect(f.retry()).rejects.toThrow('sync stopped')
+  expect(paths.splice(0)).toEqual(['/task', '/base'])
+  await f.retry('push')
+  expect(paths).toEqual(['/task'])
 })

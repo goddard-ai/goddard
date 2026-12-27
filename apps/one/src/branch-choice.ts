@@ -10,7 +10,7 @@ import type {
 } from '@waku/client'
 import { picksWorktreeBase } from './git-base'
 import { beginGitOperation, gitPanelFor, watchGitCheckout } from './git-operation'
-import { invalidateTaskWorkspace } from './workspace-invalidation'
+import { invalidateCheckout } from './workspace-invalidation'
 
 export type BranchChoice = {
   kind: 'branch'
@@ -282,6 +282,6 @@ export async function changeComposerBranch(
     visit?.stop()
     finish()
     panel?.changing(false)
-    invalidateTaskWorkspace(client, task.id)
+    invalidateCheckout(client, cwd, task.id)
   }
 }

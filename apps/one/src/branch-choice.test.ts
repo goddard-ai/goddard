@@ -1,3 +1,4 @@
+import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { chooseDraftWorkspace, workspaceDefaults } from './workspace-picker'
 import { expect, test } from 'bun:test'
 import type { AgentSession, BranchMetadata, Command, WakuClient } from '@waku/client'
@@ -224,10 +225,13 @@ test('remote creation shares Git panel locks and aborts if recovery starts or th
     expect(commands.every((c) => c.type === 'loadTaskState')).toBe(true)
     pending = ''
     control.read = () => {}
+    let refreshed = 0
+    subscribeWorkspaceInvalidation(client, 'shared', () => refreshed++, '/repo')
     const start = run()
     expect(pendingGitOperation(key)).toBeDefined()
     await expect(run()).rejects.toThrow('Another Git operation')
     await start
+    expect(refreshed).toBe(1)
     expect(commands.at(-1)).toEqual({
       type: 'workspace',
       operation: { type: 'checkoutBranch', cwd: '/repo', branch: 'next', create: true },

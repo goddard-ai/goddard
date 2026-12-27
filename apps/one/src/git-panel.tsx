@@ -64,7 +64,7 @@ import { WorkspaceTree } from './workspace-tree'
 import { workspaceTreeState } from './workspace-tree-state'
 import { fileTreeParents, workspaceEditorTarget } from './workspace-tree-data'
 import { gitRoot, type GitFileTarget } from './git-file-content'
-import { invalidateTaskWorkspace, subscribeWorkspaceInvalidation } from './workspace-invalidation'
+import { invalidateCheckout, subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { WorkspaceReview } from './workspace-review'
 import { readWorkspaceReview, reviewTarget, type ReviewTarget, type TurnReviewRequest } from './workspace-review-data'
 
@@ -202,8 +202,8 @@ function ReadyGitPanel({
     setRevision((value) => value + 1)
   }, [reader, enabled])
   useLayoutEffect(
-    () => subscribeWorkspaceInvalidation(client, task.id, refreshPanel),
-    [client, task.id, refreshPanel],
+    () => subscribeWorkspaceInvalidation(client, task.id, refreshPanel, cwd),
+    [client, task.id, refreshPanel, cwd],
   )
   const [pending, setPending] = useState(false)
   const [landingVersion, setLandingVersion] = useState(0)
@@ -506,7 +506,7 @@ function ReadyGitPanel({
       busy.current = false
       setPendingLabel(null)
       setPending(false)
-      invalidateTaskWorkspace(client, task.id)
+      invalidateCheckout(client, cwd, task.id)
     }
     if (stopped) autoResolve?.(stopped)
   }
@@ -582,7 +582,7 @@ function ReadyGitPanel({
       busy.current = false
       setPendingLabel(null)
       setPending(false)
-      invalidateTaskWorkspace(client, task.id)
+      invalidateCheckout(client, cwd, task.id)
     }
   }
 
@@ -609,7 +609,7 @@ function ReadyGitPanel({
       finish()
       busy.current = false
       setPending(false)
-      invalidateTaskWorkspace(client, task.id)
+      invalidateCheckout(client, cwd, task.id)
     }
   }
 
@@ -738,7 +738,7 @@ function ReadyGitPanel({
       busy.current = false
       setPendingLabel(null)
       setPending(false)
-      if (receipt) invalidateTaskWorkspace(client, task.id)
+      if (receipt) invalidateCheckout(client, cwd, task.id)
     }
   }
 
@@ -869,7 +869,7 @@ function ReadyGitPanel({
       finish()
       busy.current = false
       setPending(false)
-      invalidateTaskWorkspace(client, task.id)
+      invalidateCheckout(client, cwd, task.id)
     }
   }
 
@@ -921,7 +921,7 @@ function ReadyGitPanel({
       finish()
       busy.current = false
       setPending(false)
-      invalidateTaskWorkspace(client, task.id)
+      invalidateCheckout(client, cwd, task.id)
     }
   }
 
@@ -952,7 +952,7 @@ function ReadyGitPanel({
       finish()
       busy.current = false
       setPending(false)
-      invalidateTaskWorkspace(client, task.id)
+      invalidateCheckout(client, cwd, task.id)
     }
   }
 
@@ -1209,7 +1209,7 @@ function ReadyGitPanel({
               setPending(value)
             }}
             onChanged={() => {
-              invalidateTaskWorkspace(client, task.id)
+              invalidateCheckout(client, cwd, task.id)
               onWorkspaceChanged()
             }}
           />

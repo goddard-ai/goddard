@@ -34,8 +34,8 @@ export function useCheckoutBranches(
   const [version, setVersion] = useState(0)
   const refresh = useCallback(() => setVersion((v) => v + 1), [])
   useEffect(
-    () => subscribeWorkspaceInvalidation(client, taskId, refresh),
-    [client, taskId, refresh],
+    () => subscribeWorkspaceInvalidation(client, taskId, refresh, cwd),
+    [client, taskId, refresh, cwd],
   )
   const busy = branchBusy(status)
   useEffect(() => {

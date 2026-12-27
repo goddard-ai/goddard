@@ -1,3 +1,4 @@
+import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { expect, test } from 'bun:test'
 import type { WakuClient, RepoBranch } from '@waku/client'
 import {
@@ -393,4 +394,25 @@ test('private and sync-disabled conflict instructions stay local', async () => {
   store.edit(draft, 'Notes')
   await saveResolutionDraft(store, draft, 'Merge')
   expect(store.drafts[draft.id]?.draft.text).toBe('Notes\n\nMerge')
+})
+
+test('picker refreshes the selected checkout after a partial sync, conflict and recovery', async () => {
+  const { scope, state, storage } = fixture()
+  const calls: string[] = []
+  for (const path of ['/linked', '/linked/sub', '/linked-other', '/other'])
+    subscribeWorkspaceInvalidation(scope.client, path, () => calls.push(path), path)
+  subscribeWorkspaceInvalidation({} as WakuClient, 'remote', () => calls.push('remote'), '/linked')
+  const project = { ...scope, cwd: '/other' }
+  state.rejectPush = true
+  await expect(syncCheckout(project, target, false, storage)).rejects.toThrow('Check the remote')
+  expect(calls.splice(0)).toEqual(['/linked', '/linked/sub'])
+  state.rejectPush = false
+  state.conflict = true
+  state.progress = 'rebase'
+  await syncCheckout(project, target, false, storage)
+  expect(calls.splice(0)).toEqual(['/linked', '/linked/sub'])
+  const stopped = pickerConflict(project, target.cwd, storage)!
+  state.conflict = false
+  await syncCheckout(project, target, true, storage, { kind: 'merge', record: stopped.record })
+  expect(calls).toEqual(['/linked', '/linked/sub'])
 })

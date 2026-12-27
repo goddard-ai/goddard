@@ -86,7 +86,7 @@ export function SidebarProjectBranch({
       }
     }
     const subscriptions = taskIds.map((id) =>
-      subscribeWorkspaceInvalidation(client, id, () => void refresh()),
+      subscribeWorkspaceInvalidation(client, id, refresh, path),
     )
     const onFocus = () => {
       if (document.visibilityState === 'visible') void refresh()
