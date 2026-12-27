@@ -51,18 +51,11 @@ func (l *PromptAuthorityLease) QueueComposerPrompt(ctx context.Context, conn *sq
 		if err != nil {
 			return false, err
 		}
-		for _, raw := range receipts {
-			var prior composerReceipt
-			if err := json.Unmarshal(raw, &prior); err != nil {
-				return false, err
-			}
-			key, err := wireuuid.Normalize(prior.SubmissionID)
-			if err != nil {
-				return false, err
-			}
-			if key != submission {
-				continue
-			}
+		prior, err := findComposerReceipt(receipts, submission)
+		if err != nil {
+			return false, err
+		}
+		if prior != nil {
 			if prior.Prompt != prompt || prior.Delivery != delivery {
 				return false, errors.New("composer submission id was reused with different content")
 			}
@@ -93,7 +86,10 @@ func (l *PromptAuthorityLease) QueueComposerPrompt(ctx context.Context, conn *sq
 			}
 		} else {
 			if string(employee["state"]) != `"queued"` {
-				return false, errors.New("employee composer requires a queued employee")
+				if delivery == "steer" {
+					return false, errors.New("employee has no steerable running turn")
+				}
+				return false, ErrComposerLive
 			}
 			cancelled, err := bossBoolDefault(employee, "cancelled")
 			if err != nil {

@@ -144,6 +144,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			return nil
 		}, release, nil
 	}
+	runtime.Start.AuthorizeComposer = boss.AuthorizeLiveComposer
 	runtime.Start.AuthorizeBossChat = func(ctx context.Context, task, cwd string) (func(context.Context, *sql.Conn) error, func(), error) {
 		validate, release, err := authorizeBossChat(ctx, task)
 		if err != nil || validate == nil {
@@ -310,7 +311,13 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				return err
 			}
 			queued, stale, err := lease.QueueComposerPrompt(ctx, conn, task, submission, prompt, delivery)
-			err = errors.Join(err, conn.Close())
+			closeErr := conn.Close()
+			if errors.Is(err, boss.ErrComposerLive) && closeErr == nil {
+				return runtime.EnqueueEmployeeComposer(ctx, task, submission, prompt, func(ctx context.Context, conn *sql.Conn) error {
+					return lease.AcceptLiveComposer(ctx, conn, task, submission, prompt, delivery)
+				})
+			}
+			err = errors.Join(err, closeErr)
 			if queued {
 				for _, reservation := range stale {
 					err = errors.Join(err, broker.CancelPrepared(task, reservation))

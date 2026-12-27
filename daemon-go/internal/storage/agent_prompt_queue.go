@@ -71,19 +71,31 @@ func (s *LiveSessions) enqueueAgentPrompt(ctx context.Context, task, id, sender,
 	if !sessionDetailLoaded(snapshot) || columns.ArchivedAt != nil || metadataBool(snapshot, "boss_managed") || metadataBool(snapshot, "incognito") || metadataBool(snapshot, "quarantined") {
 		return nil, errors.New("agent prompt target requires reconciliation")
 	}
-	queue, err := savedQueue(snapshot)
+	candidate, agent, err := appendAgentMessage(snapshot, id, &sender, content, now)
 	if err != nil {
 		return nil, err
+	}
+	columns.UpdatedAt = now
+	if err = s.applySessionChanges(ctx, []LiveSessionChange{{Expected: snapshot, Candidate: candidate, Columns: columns, agentQueueOnly: true, agentQueueCert: cert}}, nil, authorize); err != nil {
+		return nil, err
+	}
+	return agent, nil
+}
+
+func appendAgentMessage(snapshot map[string]json.RawMessage, id string, sender *string, content string, now uint64) (map[string]json.RawMessage, []json.RawMessage, error) {
+	queue, err := savedQueue(snapshot)
+	if err != nil {
+		return nil, nil, err
 	}
 	items := make([]json.RawMessage, 0, len(queue)+1)
 	agent := make([]json.RawMessage, 0, len(queue)+1)
 	for _, item := range queue {
 		if item.id == id {
-			return nil, errors.New("queued prompt identity already exists")
+			return nil, nil, errors.New("queued prompt identity already exists")
 		}
 		value, ok := decodeQueuedMessage(item.raw)
 		if !ok {
-			return nil, errors.New("invalid queued message")
+			return nil, nil, errors.New("invalid queued message")
 		}
 		items = append(items, item.raw)
 		if _, ok := value["source"]; ok {
@@ -92,28 +104,24 @@ func (s *LiveSessions) enqueueAgentPrompt(ctx context.Context, task, id, sender,
 	}
 	var messages []map[string]json.RawMessage
 	if raw := snapshot["messages"]; len(raw) != 0 && (json.Unmarshal(raw, &messages) != nil || messages == nil) {
-		return nil, errors.New("invalid messages")
+		return nil, nil, errors.New("invalid messages")
 	}
 	for _, message := range messages {
 		if jsonString(message["id"]) == id {
-			return nil, errors.New("queued prompt identity was already delivered")
+			return nil, nil, errors.New("queued prompt identity was already delivered")
 		}
 	}
-	entry, err := json.Marshal(map[string]any{"id": id, "content": content, "created_at": now, "source": map[string]any{"agent": map[string]string{"sentBy": sender}}})
+	entry, err := json.Marshal(map[string]any{"id": id, "content": content, "created_at": now, "source": map[string]any{"agent": map[string]any{"sentBy": sender}}})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	items = append(items, entry)
 	agent = append(agent, entry)
 	candidate := cloneSession(snapshot)
 	candidate["queued_messages"], err = json.Marshal(items)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	candidate["updated_at"], _ = json.Marshal(now)
-	columns.UpdatedAt = now
-	if err = s.applySessionChanges(ctx, []LiveSessionChange{{Expected: snapshot, Candidate: candidate, Columns: columns, agentQueueOnly: true, agentQueueCert: cert}}, nil, authorize); err != nil {
-		return nil, err
-	}
-	return agent, nil
+	return candidate, agent, nil
 }

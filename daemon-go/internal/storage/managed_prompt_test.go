@@ -47,7 +47,7 @@ func (c *orderedPromptOwner) Execute(_ context.Context, id string, _ *runtimeipc
 }
 
 func TestManagedPromptPersistsAndNotifiesBeforeHost(t *testing.T) {
-	for _, scenario := range []string{"delivered", "agent queue", "agent queue uncertain", "agent queue cancelled", "agent queue stopped", "configured stopped", "nonblocking gate", "resume", "stop", "gate denied", "stop during notification", "mode changed", "uncertain", "preexisting dirty", "stale epoch", "missing fence"} {
+	for _, scenario := range []string{"composer", "delivered", "agent queue", "agent queue uncertain", "agent queue cancelled", "agent queue stopped", "configured stopped", "nonblocking gate", "resume", "stop", "gate denied", "stop during notification", "mode changed", "uncertain", "preexisting dirty", "stale epoch", "missing fence"} {
 		t.Run(scenario, func(t *testing.T) { runManagedPromptTransaction(t, scenario) })
 	}
 }
@@ -55,13 +55,21 @@ func TestManagedPromptPersistsAndNotifiesBeforeHost(t *testing.T) {
 func runManagedPromptTransaction(t *testing.T, scenario string) {
 	t.Helper()
 	ctx := context.Background()
-	db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+	db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "app.db")+"?_busy_timeout=5000&_journal_mode=WAL&_synchronous=FULL")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer db.Close()
 	defer conn.Close()
 	if _, err := ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
 		t.Fatal(err)
 	}
 	cols := SessionColumns{ID: "00000000-0000-4000-8000-000000000001", ProjectID: "00000000-0000-4000-8000-000000000002", Title: "task", Provider: "devin", Status: "idle", CreatedAt: 1, UpdatedAt: 1}
+	cols.BossManaged = scenario == "composer"
 	value, err := ProjectSession(cols)
 	if err != nil {
 		t.Fatal(err)
@@ -193,6 +201,45 @@ func runManagedPromptTransaction(t *testing.T, scenario string) {
 	}
 	if _, err = conn.ExecContext(ctx, stableIntentSchema); err != nil {
 		t.Fatal(err)
+	}
+	if scenario == "composer" {
+		delivery.Input = prompt.Message
+		denied := errors.New("reject receipt")
+		if _, err := managed.EnqueueComposerPrompt(ctx, prompt.MessageID, prompt.Message, 3, func(context.Context, *sql.Conn) error { return denied }); !errors.Is(err, denied) {
+			t.Fatalf("expected rollback: %v", err)
+		}
+		if queue, err := live.AgentQueuedMessages(cols.ID); err != nil || len(queue) != 0 {
+			t.Fatalf("leaked queue %s %v", queue, err)
+		}
+		queue, err := managed.EnqueueComposerPrompt(ctx, prompt.MessageID, prompt.Message, 3, func(context.Context, *sql.Conn) error { return nil })
+		if err != nil || len(queue) != 1 || !strings.Contains(string(queue[0]), `"sentBy":null`) {
+			t.Fatalf("enqueue: %s %v", queue, err)
+		}
+		drain := func(allowed bool) bool {
+			ids := []string{prompt.TurnID, delivery.DeliveryID, delivery.RuntimeTurnID, delivery.PermitCommandID, delivery.SubmitCommandID}
+			committed, err := managed.DrainComposerQueueOnce(ctx, 5, 5000, func() (string, error) { id := ids[0]; ids = ids[1:]; return id, nil }, func(msg SubmittedPrompt) {
+				if msg.SentByTask != nil {
+					t.Fatal("unexpected sender")
+				}
+				notify()
+			}, func(_ context.Context, _ *sql.Conn, task, id, text string) (bool, error) {
+				if task != cols.ID || id != prompt.MessageID || text != prompt.Message {
+					t.Fatal("wrong receipt identity")
+				}
+				return allowed, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return committed
+		}
+		if drain(false) || notified || len(owner.actions) != 0 {
+			t.Fatal("delivered without authority")
+		}
+		if !drain(true) || !notified || drain(true) || len(owner.actions) != 2 {
+			t.Fatalf("wrong host actions %v", owner.actions)
+		}
+		return
 	}
 	if _, err = conn.ExecContext(ctx, `CREATE TRIGGER reject_intent BEFORE INSERT ON go_stable_submission_intents BEGIN SELECT RAISE(ABORT,'intent failure'); END`); err != nil {
 		t.Fatal(err)

@@ -27,7 +27,8 @@ type stableStopRoute struct {
 	owner        stableStopper
 	pump         *runtimeEventPump
 	queuePump    *runtimeEventPump // guarded by StableRuntimeBackend.mu
-	queueReady   bool              // guarded by route.mu; route activation completed
+	composer     storage.ComposerAuthority
+	queueReady   bool // guarded by route.mu; route activation completed
 	// Recovery requires restored requests and initial replay to have completed.
 	recoveryReady bool
 }

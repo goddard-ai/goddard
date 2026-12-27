@@ -121,7 +121,7 @@ func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, pr
 	}
 	// A held submission needs fresh coordinator authority when it is released.
 	// Until that path is wired, wait for the cancellation gate before recording.
-	if bossAuthorize != nil && delivery.BossDispatch == nil && !stopped &&
+	if bossAuthorize != nil && !prompt.agentQueue && delivery.BossDispatch == nil && !stopped &&
 		(len(attachment.gate.inherited) != 0 || len(attachment.gate.cancelling) != 0) {
 		attachment.mu.Unlock()
 		return empty, errors.New("Boss chat is still stopping its previous turn")

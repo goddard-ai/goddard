@@ -18,14 +18,15 @@ import (
 // StableStartConfig supplies daemon-owned host identity and lifecycle. OnExit
 // must reconcile failed pumps; a successful termination is already retired.
 type StableStartConfig struct {
-	Manager          *storage.StableRuntimeManager
-	Root, Credential string
-	Hello            runtimeipc.ClientHello
-	Context          context.Context
-	OnExit           func(taskID, runtimeID string, exit RuntimePumpExit)
-	ValidateLaunch   func(provider string) error
-	LaunchMCP        func(provider string) (storage.CodexMCPLaunch, error)
-	PersistentCodex  bool
+	Manager           *storage.StableRuntimeManager
+	Root, Credential  string
+	Hello             runtimeipc.ClientHello
+	Context           context.Context
+	OnExit            func(taskID, runtimeID string, exit RuntimePumpExit)
+	ValidateLaunch    func(provider string) error
+	LaunchMCP         func(provider string) (storage.CodexMCPLaunch, error)
+	PersistentCodex   bool
+	AuthorizeComposer storage.ComposerAuthority
 	// AuthorizeBossChat pins the active coordinator for a desktop launch.
 	AuthorizeBossChat func(context.Context, string, string) (func(context.Context, *sql.Conn) error, func(), error)
 	// AuthorizeBossPrompt pins the active coordinator through prompt submission.
@@ -245,6 +246,9 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 	if err != nil {
 		_ = owner.Close()
 		return nil, errors.New("runtime is live but ownership requires reconciliation: " + err.Error())
+	}
+	if opts.BossAuthorize != nil && !opts.BossCoordinator {
+		route.composer = b.Start.AuthorizeComposer
 	}
 	retireStartup := func() {
 		b.mu.Lock()

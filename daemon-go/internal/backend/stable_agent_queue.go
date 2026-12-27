@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"time"
@@ -81,6 +82,44 @@ func (b *StableRuntimeBackend) ScheduleAgentPrompt(taskID string) error {
 	if err != nil {
 		return err
 	}
+	return b.publishQueueLocked(task, route, queue)
+}
+
+type employeeComposerOwner interface {
+	EnqueueComposerPrompt(context.Context, string, string, uint64, func(context.Context, *sql.Conn) error) ([]json.RawMessage, error)
+	DrainComposerQueueOnce(context.Context, uint64, uint64, func() (string, error), func(storage.SubmittedPrompt), storage.ComposerAuthority) (bool, error)
+}
+
+// EnqueueEmployeeComposer serializes receipt, queue publication and wakeup
+// with prompt submission and stop on the current employee route.
+func (b *StableRuntimeBackend) EnqueueEmployeeComposer(ctx context.Context, task, id, prompt string, receipt func(context.Context, *sql.Conn) error) error {
+	b.mu.Lock()
+	route := b.routes[task]
+	b.mu.Unlock()
+	if route == nil || !route.mu.TryLock() {
+		return storage.ErrAgentPromptScheduleUnavailable
+	}
+	defer route.mu.Unlock()
+	b.mu.Lock()
+	pump := route.queuePump
+	current := b.routes[task] == route && pump != nil && pump.wake != nil && pump.ctx != nil && pump.ctx.Err() == nil && !pump.stopped.Load()
+	b.mu.Unlock()
+	owner, ok := route.owner.(employeeComposerOwner)
+	if !ok || !current || !route.queueReady || route.composer == nil || b.Hub == nil || b.Sessions == nil {
+		return storage.ErrAgentPromptScheduleUnavailable
+	}
+	now := uint64(time.Now().Unix())
+	if b.Now != nil {
+		now = b.Now()
+	}
+	queue, err := owner.EnqueueComposerPrompt(ctx, id, prompt, now, receipt)
+	if err != nil {
+		return err
+	}
+	return b.publishQueueLocked(task, route, queue)
+}
+
+func (b *StableRuntimeBackend) publishQueueLocked(task string, route *stableStopRoute, queue []json.RawMessage) error {
 	payload, err := json.Marshal(map[string]any{"messages": queue})
 	if err != nil {
 		return err
@@ -147,10 +186,6 @@ func (b *StableRuntimeBackend) drainAgentQueue(ctx context.Context, task, runtim
 	if !expected.queueReady {
 		return nil
 	}
-	owner, ok := expected.owner.(stableAgentQueueDrainer)
-	if !ok {
-		return errors.New("agent queue owner is unavailable")
-	}
 	newID := b.NewID
 	if newID == nil {
 		newID = runtimeUUID
@@ -162,7 +197,7 @@ func (b *StableRuntimeBackend) drainAgentQueue(ctx context.Context, task, runtim
 		millis = seconds * 1000
 	}
 	var notifyErr error
-	_, err := owner.DrainAgentQueueOnce(ctx, seconds, millis, newID, func(prompt storage.SubmittedPrompt) {
+	notify := func(prompt storage.SubmittedPrompt) {
 		payload, e := json.Marshal(map[string]any{"message": prompt.Message, "turnId": prompt.TurnID, "messageId": prompt.MessageID, "sentByTask": prompt.SentByTask, "hidden": prompt.Hidden, "reportTrigger": nil, "referenceContext": nil})
 		if e != nil {
 			notifyErr = e
@@ -180,6 +215,20 @@ func (b *StableRuntimeBackend) drainAgentQueue(ctx context.Context, task, runtim
 		}
 		b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: "promptSubmitted", Payload: payload}, true)
 		b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: "queuedMessagesChanged", Payload: queuePayload}, true)
-	})
+	}
+	var err error
+	if expected.composer != nil {
+		owner, ok := expected.owner.(employeeComposerOwner)
+		if !ok {
+			return errors.New("employee queue owner is unavailable")
+		}
+		_, err = owner.DrainComposerQueueOnce(ctx, seconds, millis, newID, notify, expected.composer)
+	} else {
+		owner, ok := expected.owner.(stableAgentQueueDrainer)
+		if !ok {
+			return errors.New("agent queue owner is unavailable")
+		}
+		_, err = owner.DrainAgentQueueOnce(ctx, seconds, millis, newID, notify)
+	}
 	return errors.Join(err, notifyErr)
 }

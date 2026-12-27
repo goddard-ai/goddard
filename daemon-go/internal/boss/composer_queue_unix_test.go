@@ -5,6 +5,7 @@ package boss
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -92,7 +93,7 @@ func TestQueuedComposerCommitAndRetry(t *testing.T) {
 	if added, err := send("different"); added || err == nil {
 		t.Fatal("mismatched retry accepted")
 	}
-	raw, _, err := ReadSnapshot(ctx, db)
+	raw, revision, err := ReadSnapshot(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,5 +112,58 @@ func TestQueuedComposerCommitAndRetry(t *testing.T) {
 	request, err := BuildQueuedAdmission(raw, employee)
 	if err != nil || request.Operation.Claim.HardCap != math.MaxUint32 || request.Operation.Claim.SkipWaitOrder {
 		t.Fatal("incorrect human admission", err)
+	}
+
+	var working composerFields
+	if err = json.Unmarshal(employee, &working); err != nil {
+		t.Fatal(err)
+	}
+	working["state"] = json.RawMessage(`"working"`)
+	updated, err := json.Marshal(map[string]any{"revision": 3, "employees": []composerFields{working}, "identity": map[string]string{"id": cases[0].Identity}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = SaveSnapshot(ctx, db, &revision, updated); err != nil {
+		t.Fatal(err)
+	}
+	if added, err := send("again"); added || err != nil {
+		t.Fatal("duplicate after launch", err)
+	}
+	lease, err := gate.TryObserve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	const next = "20000000-0000-4000-8000-000000000010"
+	if _, _, err = lease.QueueComposerPrompt(ctx, conn, id, next, "live", "steer"); err == nil || !strings.Contains(err.Error(), "no steerable") {
+		t.Fatal("steer", err)
+	}
+	if _, _, err = lease.QueueComposerPrompt(ctx, conn, id, next, "live", "interrupt"); !errors.Is(err, ErrComposerLive) {
+		t.Fatal("missing live route", err)
+	}
+	for _, end := range []string{"ROLLBACK", "COMMIT"} {
+		if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+			t.Fatal(err)
+		}
+		if err = lease.AcceptLiveComposer(ctx, conn, id, next, "live", "interrupt"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = conn.ExecContext(ctx, end); err != nil {
+			t.Fatal(err)
+		}
+		if allowed, err := AuthorizeLiveComposer(ctx, conn, id, next, "live"); err != nil || allowed != (end == "COMMIT") {
+			t.Fatal(end, allowed, err)
+		}
+	}
+	if allowed, err := AuthorizeLiveComposer(ctx, conn, id, next, "changed"); allowed || err != nil {
+		t.Fatal("accepted changed content", err)
+	}
+	if added, _, err := lease.QueueComposerPrompt(ctx, conn, id, next, "live", "interrupt"); added || err != nil {
+		t.Fatal("retry", err)
 	}
 }

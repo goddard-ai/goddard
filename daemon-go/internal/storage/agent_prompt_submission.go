@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 
@@ -20,6 +21,21 @@ var ErrAgentQueueRetry = errors.New("agent prompt queue changed before dispatch"
 // means delivery requires reconciliation. The lifecycle gate revalidates
 // eligibility and queue identity before the write.
 func (a *ManagedStableAttachment) DrainAgentQueueOnce(ctx context.Context, nowSeconds, nowMillis uint64, newID func() (string, error), notify func(SubmittedPrompt)) (bool, error) {
+	return a.drainQueue(ctx, nowSeconds, nowMillis, newID, notify, nil)
+}
+
+// ComposerAuthority verifies that a persisted human receipt still matches the
+// active employee and the exact queued message inside the submission transaction.
+type ComposerAuthority func(context.Context, *sql.Conn, string, string, string) (bool, error)
+
+func (a *ManagedStableAttachment) DrainComposerQueueOnce(ctx context.Context, nowSeconds, nowMillis uint64, newID func() (string, error), notify func(SubmittedPrompt), authorize ComposerAuthority) (bool, error) {
+	if authorize == nil {
+		return false, errors.New("employee prompt authority is unavailable")
+	}
+	return a.drainQueue(ctx, nowSeconds, nowMillis, newID, notify, authorize)
+}
+
+func (a *ManagedStableAttachment) drainQueue(ctx context.Context, nowSeconds, nowMillis uint64, newID func() (string, error), notify func(SubmittedPrompt), authorize ComposerAuthority) (bool, error) {
 	if a == nil || ctx == nil || newID == nil || notify == nil {
 		return false, errors.New("agent queue drain is unavailable")
 	}
@@ -30,6 +46,9 @@ func (a *ManagedStableAttachment) DrainAgentQueueOnce(ctx context.Context, nowSe
 	}
 	snapshot, _, err := a.attachment.live.BeginSessionUpdate(ctx, a.taskID)
 	a.mu.Unlock()
+	if errors.Is(err, ErrSessionWriteConflict) {
+		return false, ErrAgentQueueRetry
+	}
 	if err != nil {
 		return false, err
 	}
@@ -57,7 +76,7 @@ func (a *ManagedStableAttachment) DrainAgentQueueOnce(ctx context.Context, nowSe
 		}
 		break
 	}
-	if prompt.MessageID == "" {
+	if prompt.MessageID == "" || (authorize != nil && prompt.SentByTask != nil) {
 		return false, nil
 	}
 	delivery := StableSubmission{MessageID: prompt.MessageID}
@@ -77,10 +96,26 @@ func (a *ManagedStableAttachment) DrainAgentQueueOnce(ctx context.Context, nowSe
 	}
 	delivery.ProductTurnID = prompt.TurnID
 	committed := false
-	_, err = a.submitAgentQueuedPrompt(ctx, prompt, delivery, "", nowSeconds, nowMillis, func() {
+	publish := func() {
 		committed = true
 		notify(prompt)
-	})
+	}
+	if authorize == nil {
+		_, err = a.submitAgentQueuedPrompt(ctx, prompt, delivery, "", nowSeconds, nowMillis, publish)
+	} else {
+		check := func(ctx context.Context, conn *sql.Conn) error {
+			allowed, err := authorize(ctx, conn, a.taskID, prompt.MessageID, prompt.Message)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return errAgentPromptNotReady
+			}
+			return nil
+		}
+		prompt.agentQueue = true
+		_, err = a.submitPromptAndEnqueue(ctx, prompt, delivery, "", nil, false, false, nowSeconds, nowMillis, publish, nil, check)
+	}
 	if !committed && errors.Is(err, errAgentPromptNotReady) {
 		return false, nil
 	}
