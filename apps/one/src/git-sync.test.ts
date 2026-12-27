@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { GitPanelSnapshot, WakuClient } from '@waku/client'
-import { runGitSync, syncDetails, replaceSyncRecord, syncResolutionPrompt } from './git-sync'
+import { resolutionDraftText, runGitSync, syncDetails, replaceSyncRecord, syncResolutionPrompt } from './git-sync'
 
 function fixture() {
   const reviewed = {
@@ -207,4 +207,13 @@ test('late conflict inspection cannot attach a stopped HEAD after reconnect or j
     expect(syncDetails(state.raw)?.canMerge).toBe(false)
     expect(calls).not.toContain('abortSync')
   }
+})
+
+test('retrying a failed conflict draft preserves the existing text and inserts the prompt once', () => {
+  const prompt = syncResolutionPrompt('Conflict during merge: fixture')!
+  const existing = 'Please preserve these notes.\n'
+  const text = resolutionDraftText(existing, prompt)
+  expect(text).toBe(existing + '\n\n' + prompt)
+  expect(resolutionDraftText(text, prompt)).toBe(text)
+  expect(resolutionDraftText(prompt, prompt)).toBe(prompt)
 })

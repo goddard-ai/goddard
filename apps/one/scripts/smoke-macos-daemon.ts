@@ -22,7 +22,7 @@ import { loadCommitReview, runCommitAction, type CommitContext } from '../src/gi
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
 import { verifyReviewedPatch } from '../src/git-reviewed-patch'
 import { pushReviewedBranch } from '../src/git-push'
-import { runGitSync, syncDetails } from '../src/git-sync'
+import { resolveSyncInChat, runGitSync, syncDetails } from '../src/git-sync'
 import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
 import { newTask, prepareNewTask } from '../src/new-task'
@@ -594,6 +594,48 @@ async function checkBaseChange(
   })
   if (detach.type !== 'sidebarIntent' || detach.result.type !== 'blocked')
     throw new Error('A started task accepted a draft-only branch and base reset.')
+
+  // A conflicting change of base handed to chat must update both linked
+  // tasks without moving Git out of its stopped rebase.
+  const conflictBase = 'smoke-conflicting-base'
+  git(baseCheckout, 'checkout', '-b', conflictBase)
+  await writeFile(join(baseCheckout, 'topic.txt'), 'competing base change\n')
+  git(baseCheckout, 'add', '--', 'topic.txt')
+  git(baseCheckout, 'commit', '-m', 'Create a conflicting base')
+  const conflictTarget = {
+    taskId: owner.id, branch: newBranch, original: destination, destination: conflictBase,
+  }
+  const conflict = await runGitSync(
+    client, worktree, destination, { kind: 'base', target: conflictTarget },
+    storage, branch, () => true,
+  )
+  const stopped = storage.getItem(branch)
+  if (conflict !== null || !stopped || !syncDetails(stopped)?.canMerge)
+    throw new Error('The base change did not stop on the conflicting task file.')
+  const stoppedHead = git(worktree, 'rev-parse', 'HEAD')
+  let draft = ''
+  async function prepare(prompt: string) { draft += prompt }
+  saves = 0
+  await rejects(
+    resolveSyncInChat(interrupted, worktree, storage, branch, stopped, () => true, prepare),
+    /interrupted the second task metadata save/,
+  )
+  const recovery = storage.getItem(branch)
+  if (!recovery || !syncDetails(recovery)?.resolvingBase || draft)
+    throw new Error('Partial metadata updates must keep recovery available before drafting.')
+  await resolveSyncInChat(client, worktree, storage, branch, recovery, () => true, prepare)
+  const handedOff = await client.request({ type: 'loadTaskState' })
+  if (
+    storage.getItem(branch) !== null || !draft.includes(conflictBase) ||
+    !draft.includes('git rebase --continue') || handedOff.type !== 'taskState' ||
+    !linked.every((row) => handedOff.sessions.some((task) =>
+      task.id === row.id && task.workspace?.kind === 'worktree' &&
+      task.workspace.path === worktree && task.workspace.baseBranch === conflictBase
+    )) ||
+    git(worktree, 'rev-parse', 'HEAD') !== stoppedHead ||
+    git(worktree, 'diff', '--name-only', '--diff-filter=U').trim() !== 'topic.txt'
+  ) throw new Error('Chat handoff did not preserve the conflict and update both linked tasks.')
+
 }
 
 async function checkRewind(client: WakuClient, task: AgentSession, cwd: string) {

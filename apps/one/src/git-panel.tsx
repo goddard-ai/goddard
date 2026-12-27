@@ -9,7 +9,7 @@ import { reviewNavigation } from './review-navigation'
 import { useCommitOverview } from './git-commit-overview'
 import { ReviewFiles } from './review-files'
 import { commitShortcut, generateSubject } from './git-dialog-actions'
-import { replaceSyncRecord, runGitSync, syncDetails, syncResolutionPrompt } from './git-sync'
+import { replaceSyncRecord, resolveSyncInChat, runGitSync, syncDetails, syncResolutionPrompt } from './git-sync'
 import { verifyReviewedPatch, type ReviewedPatch } from './git-reviewed-patch'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { AlertDialog, ContextMenu, TextArea } from 'one/ui'
@@ -57,7 +57,7 @@ const PrimaryButton = createButton(() => styles.primary)
 
 type GitPanelProps = {
   client: WakuClient
-  checkoutCurrent?: () => boolean
+  checkoutCurrent?: (destination?: string) => boolean
   cwd: string
   base: string | null
   daemon: string
@@ -73,7 +73,7 @@ type GitPanelProps = {
   onFileOpenConsumed?: () => void
   onBackgroundWarning: (message: string) => void
   onWorkspaceChanged: () => void
-  onResolveConflict: (prompt: string) => Promise<void>
+  onResolveConflict: (prompt: string, destination?: string) => Promise<void>
   onAnnotateFile?: (passage: AnnotationPassage, comment: string) => void
   onClose: () => void
 }
@@ -360,22 +360,32 @@ function ReadyGitPanel({
   }
 
   async function resolveInChat() {
-    if (!resolutionPrompt || !activeCheckout() || busy.current || landingBusy) return
+    if (!syncState || !resolutionPrompt || !activeCheckout() || busy.current || landingBusy) return
     const finish = beginGitOperation(checkout)
     if (!finish) return
     busy.current = true
     setPending(true)
     setActionError(null)
+    const visit = watchGitCheckout(client, activeCheckout)
     try {
-      if (localStorage.getItem(syncKey) !== syncState)
-        throw new Error('The pending sync changed. Check the checkout.')
-      await onResolveConflict(resolutionPrompt)
+      await resolveSyncInChat(
+        client, cwd, localStorage, syncKey, syncState,
+        // A remote base edit remounts the panel. Only the expected new base
+        // can finish this handoff, on the original task and connection.
+        (destination) => destination && checkoutCurrent
+          ? !visit.interrupted() && checkoutCurrent(destination)
+          : visit.current(),
+        onResolveConflict,
+      )
+      if (conflict?.destination) onWorkspaceChanged()
     } catch (cause) {
-      if (activeCheckout()) {
-        setSyncState(readSyncState())
-        setActionError(cause instanceof Error ? cause.message : 'Could not prepare the resolution prompt.')
-      }
+      reportGitIssue(
+        'resolution',
+        cause instanceof Error ? cause.message : 'Could not prepare the resolution prompt.',
+      )
     } finally {
+      visit.stop()
+      setSyncState(readSyncState())
       finish()
       busy.current = false
       setPending(false)
@@ -925,7 +935,7 @@ function ReadyGitPanel({
             onWorkspaceChanged()
           }}
         />
-        {syncState && conflict?.conflict && !overview && (
+        {syncState && conflict?.conflict && !conflict.resolvingBase && !overview && (
           <GitSyncConflict
             key={syncState}
             conflict={conflict.conflict}
@@ -956,6 +966,9 @@ function ReadyGitPanel({
                 : (conflict?.detail ??
                   'Sync may be incomplete. Check the checkout before continuing.')}
             </p>
+            {conflict?.resolvingBase && (
+              <p>Resolve in chat again to finish saving the base branch and preparing the draft.</p>
+            )}
             {resolutionPrompt && (
               <button type="button" disabled={pending} onClick={() => void resolveInChat()}>
                 Resolve in chat
@@ -966,7 +979,7 @@ function ReadyGitPanel({
                 Merge instead
               </button>
             )}
-            {conflict?.completed ? (
+            {!conflict?.resolvingBase && (conflict?.completed ? (
               conflict.canSave && (
                 <button type="button" disabled={pending} onClick={() => void sync('save')}>
                   Retry saving base branch
@@ -976,7 +989,7 @@ function ReadyGitPanel({
               <button type="button" disabled={pending} onClick={() => void sync('abort')}>
                 Abort sync
               </button>
-            )}
+            ))}
             <button
               type="button"
               disabled={pending}

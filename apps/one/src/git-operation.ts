@@ -51,6 +51,7 @@ const recoveryHints = {
   push: 'Push was not confirmed. Check the remote before retrying.',
   commit: 'Commit was not confirmed. Check Git history before retrying.',
   sync: 'Sync was not confirmed. Check the checkout before continuing.',
+  resolution: 'Could not prepare the resolution draft. Check the Git panel before retrying.',
   conflict: 'Sync stopped on conflicts. Open the Git panel to review the files.',
   staging: 'Staging could not be confirmed. Check the index before continuing.',
   discard: 'Discard could not be confirmed. Check the file before retrying.',

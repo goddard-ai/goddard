@@ -192,6 +192,7 @@ import { SidebarOptionProvider, SidebarOptionGroup, SidebarGroupHeading } from '
 import { remoteGitTarget } from './remote-git'
 import { useRemoteGitOwner } from './remote-git-owner'
 import { taskPanelElement, taskPanelShortcut, type TaskPanel } from './task-panel'
+import { resolutionDraftText } from './git-sync'
 import { GitPanelEnabled, TaskPanelToggles } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
@@ -6715,8 +6716,10 @@ function DesktopWorkspace() {
             if (selectedTaskRef.current?.id !== selectedTask.id)
               throw new Error('The selected task changed.')
             const existing = drafts$.drafts[selectedTask.id]?.draft.text ?? ''
-            drafts$.edit(selectedTask, existing ? `${existing}\n\n${prompt}` : prompt)
+            drafts$.edit(selectedTask, resolutionDraftText(existing, prompt))
             await drafts$.save(selectedTask)
+            if (selectedTaskRef.current?.id !== selectedTask.id ||
+                connectedClientRef.current !== connectedClient) return
             setComposerFocus((current) => ({
               taskId: selectedTask.id,
               sequence: (current?.sequence ?? 0) + 1,

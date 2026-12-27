@@ -7,6 +7,7 @@ type SyncRecord = {
   attempt: string
   completedHead?: string | null
   stoppedHead?: string
+  resolvingBase?: true
   target: Target
   conflict?: { in_progress: 'merge' | 'rebase'; files: string[] }
 }
@@ -33,6 +34,8 @@ function decode(raw: string): SyncRecord | null {
           (typeof row.completedHead !== 'string' || !row.completedHead)))
     )
       return null
+    if ('resolvingBase' in row &&
+        (row.resolvingBase !== true || !row.conflict || !('destination' in row.target))) return null
     const conflict = row.conflict
     if (
       conflict &&
@@ -59,13 +62,21 @@ export function syncDetails(raw: string | null) {
       ? { completed: true, canSave: !!record.completedHead }
       : {}),
     conflict,
-    canMerge: conflict?.in_progress === 'rebase' && !!record?.stoppedHead,
+    resolvingBase: record?.resolvingBase,
+    canMerge: !record?.resolvingBase && conflict?.in_progress === 'rebase' && !!record?.stoppedHead,
     detail: conflict
       ? 'Conflict during ' +
         conflict.in_progress +
         (conflict.files.length ? ': ' + conflict.files.join(', ') : '.')
       : legacy,
   }
+}
+
+// A failed draft save leaves the local edit in place for a retry.
+export function resolutionDraftText(existing: string, prompt: string) {
+  if (!existing || existing === prompt) return prompt
+  const suffix = '\n\n' + prompt
+  return existing.endsWith(suffix) ? existing : existing + suffix
 }
 
 export function syncResolutionPrompt(raw: string | null): string | null {
@@ -100,6 +111,63 @@ export function replaceSyncRecord(
   else storage.setItem(key, next)
 }
 
+async function branchIdentity(client: WakuClient, cwd: string) {
+  const response = await client.request({
+    type: 'workspace',
+    operation: { type: 'inspectBranchMetadata', cwd, identity_only: true },
+  })
+  return response.type === 'workspace' && response.result.type === 'branchMetadata'
+    ? response.result.snapshot
+    : null
+}
+
+/** Handing a base conflict to chat commits the linked tasks to the new base.
+ * Keep a retryable record across partial sidebar saves and draft failures. */
+export async function resolveSyncInChat(
+  client: WakuClient,
+  cwd: string,
+  storage: Storage,
+  key: string,
+  record: string,
+  current: (destination?: string) => boolean,
+  prepareDraft: (prompt: string, destination?: string) => Promise<void>,
+) {
+  const prompt = syncResolutionPrompt(record)
+  if (!prompt) throw new Error('The pending conflict changed.')
+  const sync = decode(record)
+  const target = sync && 'destination' in sync.target ? sync.target : null
+  let raw = record
+  let saving = !!sync?.resolvingBase
+  function requireCurrent() {
+    if (!client.connected || !current(saving ? target?.destination : undefined) ||
+        storage.getItem(key) !== raw)
+      throw new Error('The selected checkout or pending sync changed.')
+  }
+  requireCurrent()
+  if (!target || target.destination === target.original) return prepareDraft(prompt)
+
+  const branch = await branchIdentity(client, cwd)
+  requireCurrent()
+  if (!target.destination || target.destination === target.branch || !branch ||
+      (sync?.conflict?.in_progress === 'rebase'
+        ? !sync.stoppedHead || branch.current !== null || branch.detached_head !== sync.stoppedHead
+        : branch.current !== target.branch || branch.detached_head))
+    throw new Error('The checkout no longer matches the stopped base change.')
+
+  await saveBase(client, cwd, target, () => {
+    requireCurrent()
+    if (!saving) {
+      const next = JSON.stringify({ ...sync, resolvingBase: true })
+      replaceSyncRecord(storage, key, raw, next)
+      raw = next
+      saving = true
+    }
+  })
+  requireCurrent()
+  await prepareDraft(prompt, target.destination)
+  replaceSyncRecord(storage, key, raw, null)
+}
+
 type Action =
   | { kind: 'base'; target: BaseTarget }
   | { kind: 'sync'; reviewed: GitPanelSnapshot; strategy?: 'merge' | 'rebase' }
@@ -124,17 +192,10 @@ export async function runGitSync(
     replaceSyncRecord(storage, key, raw, next)
     raw = next
   }
-  async function branchIdentity() {
-    const response = await client.request({
-      type: 'workspace',
-      operation: { type: 'inspectBranchMetadata', cwd, identity_only: true },
-    })
-    return response.type === 'workspace' && response.result.type === 'branchMetadata'
-      ? response.result.snapshot
-      : null
-  }
   requireCurrent()
   const previous = raw ? decode(raw) : null
+  if (previous?.resolvingBase)
+    throw new Error('Finish saving the base branch with Resolve in chat.')
   if (
     action.kind === 'merge' &&
     (!previous?.stoppedHead || previous.conflict?.in_progress !== 'rebase')
@@ -144,7 +205,7 @@ export async function runGitSync(
     if (!previous?.completedHead || !('destination' in previous.target))
       throw new Error('No confirmed base change to save.')
     const target = previous.target
-    const identity = await branchIdentity()
+    const identity = await branchIdentity(client, cwd)
     if (
       identity?.current !== target.branch ||
       identity.detached_head ||
@@ -172,7 +233,7 @@ export async function runGitSync(
   if ('record' in action) {
     if (previous?.conflict) {
       // A stopped pull --rebase detaches HEAD. A merge conflict stays on its branch.
-      const branch = await branchIdentity()
+      const branch = await branchIdentity(client, cwd)
       requireCurrent()
       if (
         !branch ||
@@ -269,7 +330,7 @@ export async function runGitSync(
     // identity read may outlive it, never an abort, retry or metadata write.
     const sameAttempt = () => client.connected && canInspectConflict() && storage.getItem(key) === raw
     if (outcome.conflict.in_progress === 'rebase' && sameAttempt()) {
-      const branch = await branchIdentity().catch(() => null)
+      const branch = await branchIdentity(client, cwd).catch(() => null)
       if (branch?.current === null && branch.detached_head && sameAttempt())
         update(JSON.stringify({ ...record, stoppedHead: branch.detached_head }))
     }

@@ -27,6 +27,7 @@ export function remoteGitTarget(
 export function remoteCheckoutCurrent(
   target: NonNullable<ReturnType<typeof remoteGitTarget>>,
   live: ReturnType<typeof remoteGitTarget>,
+  expectedBase?: string,
 ) {
   return (
     !!live &&
@@ -35,7 +36,7 @@ export function remoteCheckoutCurrent(
     live.linked === target.linked &&
     live.incognito === target.incognito &&
     live.cwd === target.cwd &&
-    live.base === target.base
+    (live.base === target.base || (target.linked && live.base === expectedBase))
   )
 }
 

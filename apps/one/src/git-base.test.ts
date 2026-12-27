@@ -1,7 +1,7 @@
 import { test, expect } from 'bun:test'
 import type { WakuClient } from '@waku/client'
 import { baseChoices, hasTaskStarted } from './git-base'
-import { runGitSync, syncDetails } from './git-sync'
+import { resolveSyncInChat, runGitSync, syncDetails } from './git-sync'
 
 function fixture(destination = 'dev') {
   const target = { taskId: 'a', branch: 'topic', original: 'main', destination }
@@ -105,7 +105,9 @@ function fixture(destination = 'dev') {
     )
   const recover = (kind: 'save' | 'abort') =>
     runGitSync(client, '/wt', 'main', { kind, record: raw! }, storage, 'key', () => true)
-  return { run, recover, client, operations, edits, state, task, record: () => raw }
+  const resolve = (prepare: (prompt: string) => Promise<void>) =>
+    resolveSyncInChat(client, '/wt', storage, 'key', raw!, () => state.active, prepare)
+  return { run, recover, resolve, client, operations, edits, state, task, record: () => raw }
 }
 
 test('picker pins the recorded base, excludes checkout and ranks by commit time', async () => {
@@ -216,4 +218,50 @@ test('only a genuinely unstarted task can pick a base by resetting its worktree'
   expect(hasTaskStarted(draft)).toBe(false)
   expect(hasTaskStarted({ ...draft, detail_loaded: false })).toBe(true)
   expect(hasTaskStarted({ ...draft, messages: [{ id: 'm' } as typeof draft.messages[number]] })).toBe(true)
+})
+
+test('Resolve in chat records the new base for every linked task before drafting', async () => {
+  const f = fixture()
+  f.state.conflict = true
+  await f.run()
+  let draft = ''
+  await f.resolve(async (prompt) => {
+    expect(f.edits.map((intent) => intent.edit.id)).toEqual(['a', 'b'])
+    expect(f.edits.map((intent) => intent.edit.edit.workspace.baseBranch)).toEqual(['dev', 'dev'])
+    draft = prompt
+  })
+  expect(draft).toContain('onto `dev`')
+  expect(draft).toContain('git rebase --continue')
+  expect(f.operations).toHaveLength(1)
+  expect(f.record()).toBeNull()
+})
+
+test('an interrupted chat handoff can finish without aborting or replaying Git', async () => {
+  const f = fixture()
+  f.state.conflict = true
+  await f.run()
+  f.state.blocked = true
+  let drafts = 0
+  const prepare = async () => { drafts++ }
+  await expect(f.resolve(prepare)).rejects.toThrow('save the new worktree base')
+  expect(drafts).toBe(0)
+  expect(syncDetails(f.record())).toMatchObject({ resolvingBase: true, canMerge: false })
+  await expect(f.recover('abort')).rejects.toThrow('Resolve in chat')
+  await expect(f.run(true)).rejects.toThrow('Resolve in chat')
+  f.state.blocked = false
+  f.task.workspace = { ...f.task.workspace, baseBranch: 'dev' }
+  await f.resolve(prepare)
+  expect(f.edits.map((intent) => intent.edit.id)).toEqual(['a', 'b'])
+  expect(drafts).toBe(1)
+  expect(f.operations).toHaveLength(1)
+})
+
+test('a different checkout cannot inherit a stopped base change or its draft', async () => {
+  const f = fixture()
+  f.state.conflict = true
+  await f.run()
+  f.state.active = false
+  await expect(f.resolve(async () => { throw new Error('unexpected draft') })).rejects.toThrow('checkout')
+  expect(f.edits).toHaveLength(0)
+  expect(syncDetails(f.record())?.canMerge).toBe(true)
 })

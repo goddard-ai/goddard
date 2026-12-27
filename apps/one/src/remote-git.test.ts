@@ -92,3 +92,15 @@ test('remote Git panel state is remounted when task privacy changes', () => {
   expect(remoteGitPanelKey(normal, 'task')).not.toBe(remoteGitPanelKey(privateTask, 'task'))
   expect(remoteGitPanelKey(normal, 'task')).not.toBe(remoteGitPanelKey(normal, 'other'))
 })
+
+test('chat resolution can follow its own base edit only on the original remote worktree', () => {
+  const original = remoteGitTarget('east', { ...task, workspace: worktree }, projects)!
+  const updated = { ...task, workspace: { ...worktree, baseBranch: 'release' } }
+  const live = remoteGitTarget('east', updated, projects)
+  expect(remoteCheckoutCurrent(original, live)).toBe(false)
+  expect(remoteCheckoutCurrent(original, live, 'release')).toBe(true)
+  expect(remoteCheckoutCurrent(original, live, 'other')).toBe(false)
+  expect(remoteCheckoutCurrent(original, remoteGitTarget('west', updated, projects), 'release')).toBe(false)
+  expect(remoteCheckoutCurrent(original, { ...live!, cwd: '/moved' }, 'release')).toBe(false)
+  expect(remoteCheckoutCurrent(original, { ...live!, incognito: true }, 'release')).toBe(false)
+})

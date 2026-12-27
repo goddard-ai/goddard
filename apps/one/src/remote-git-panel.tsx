@@ -3,6 +3,7 @@ import type { TurnReviewRequest } from './workspace-review-data'
 import { DesktopSidePanel } from './desktop-side-panel'
 import type { AgentSession } from '@waku/client'
 import { useSnapshot } from 'onyxia/valtio'
+import { resolutionDraftText } from './git-sync'
 import { GitPanel } from './git-panel'
 import { remoteDraftStore } from './remote-composer'
 import { appendPassageToDraft } from './transcript-annotation'
@@ -39,7 +40,7 @@ export function useRemoteGit(workspace: RemoteWorkspace) {
   const visiting = selection.captureVisit(hostId, sessionId, client)
   const target = remoteGitTarget(hostId, task, catalog.projects)
   if (!target || !visiting()) return null
-  const current = () => {
+  const current = (expectedBase?: string) => {
     if (
       !visiting() ||
       workspace.remotes.identityFor(hostId) !== identity ||
@@ -52,7 +53,7 @@ export function useRemoteGit(workspace: RemoteWorkspace) {
     return (
       !!row &&
       row.archived_at == null &&
-      remoteCheckoutCurrent(target, remoteGitTarget(hostId, row, live.catalog.projects))
+      remoteCheckoutCurrent(target, remoteGitTarget(hostId, row, live.catalog.projects), expectedBase)
     )
   }
   return { hostId, task, client, identity, current, target, projects: catalog.projects }
@@ -122,7 +123,7 @@ export function RemoteGitPanel({
         </DesktopSidePanel>
       </WaitingTaskPanel>
     )
-  const current = () => git.current() && owner.current()
+  const current = (expectedBase?: string) => git.current(expectedBase) && owner.current()
   return (
     <GitPanel
       key={remoteGitPanelKey(target, task.id)}
@@ -162,13 +163,13 @@ export function RemoteGitPanel({
         void workspace.catalogs.selection.transcript.retry(client)
         void workspace.remotes.connect(hostId).catch(() => {})
       }}
-      onResolveConflict={async (prompt) => {
-        if (!current()) throw new Error('The selected task changed.')
+      onResolveConflict={async (prompt, destination) => {
+        if (!current(destination)) throw new Error('The selected task changed.')
         const drafts = remoteDraftStore(git.identity)
         const existing = drafts.drafts[task.id]?.draft.text ?? ''
-        drafts.edit(task, existing ? `${existing}\n\n${prompt}` : prompt)
+        drafts.edit(task, resolutionDraftText(existing, prompt))
         await drafts.save(task)
-        if (current()) onFocus()
+        if (current(destination)) onFocus()
       }}
       onClose={onClose}
     />
