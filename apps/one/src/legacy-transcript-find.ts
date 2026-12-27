@@ -1,10 +1,10 @@
+import { transcriptMatchLimit } from './transcript-find-pages'
 import type { AgentSession } from '@waku/client'
 import { transcriptRows } from './transcript-rows'
 import type { FindMatch } from './live-transcript-find'
 import { utf8Length } from './utf8'
 
 const CHUNK_SIZE = 64 * 1024
-const MAX_MATCHES = 500
 
 // The daemon uses ASCII case folding for literal transcript search.
 function foldAscii(text: string): string {
@@ -54,7 +54,11 @@ export async function findLegacyTranscript(
         while (offset < folded.length) {
           const found = folded.indexOf(needle, offset)
           if (found < 0 || start + found >= end) break
-          if (matches.length === MAX_MATCHES) return { matches, complete: false }
+          if (matches.length === transcriptMatchLimit) return { matches, complete: false }
+          if (matches.length && matches.length % 2048 === 0) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 0))
+            if (!active()) return null
+          }
           measuredBytes += utf8Length(text.slice(start + measuredChars, start + found))
           matches.push({
             entryId,

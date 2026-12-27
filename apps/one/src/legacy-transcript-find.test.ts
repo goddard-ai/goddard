@@ -40,9 +40,9 @@ test('legacy search cancels and reports capped results accurately', async () => 
   let active = false
   expect(await findLegacyTranscript(long, 'find', () => active)).toBeNull()
   active = true
-  long.messages[0]!.content = 'find '.repeat(501)
+  long.messages[0]!.content = 'find '.repeat(20_001)
   const result = await findLegacyTranscript(long, 'find', () => active)
-  expect(result?.matches).toHaveLength(500)
+  expect(result?.matches).toHaveLength(20_000)
   expect(result?.complete).toBe(false)
 })
 

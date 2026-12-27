@@ -61,6 +61,7 @@ import { checkSshRemote } from './smoke-macos-ssh'
 import { TerminalBridge } from '../src/terminal-bridge'
 import { missingShellHandler } from '../src/terminal-relaunch'
 import { TerminalSession } from '../src/terminal-session'
+import { findRetainedTranscript } from '../src/transcript-find-pages'
 import { createTranscriptStore } from '../src/transcript-store'
 import { readCommitReview, readSelectedFileReview, readWorkspaceReview, reviewTarget } from '../src/workspace-review-data'
 import { readTranscriptCommit, transcriptCommitCheckout } from '../src/transcript-commit-reference'
@@ -2017,7 +2018,7 @@ async function checkCommandTerminal(client: WakuClient, owner: string) {
 }
 
 const searchPhrase = '😀search-boundary'
-const searchFixture = 'x'.repeat(65535) + searchPhrase.repeat(201)
+const searchFixture = 'x'.repeat(65535) + searchPhrase.repeat(601)
 
 async function checkRetainedSearch(client: WakuClient, task: AgentSession) {
   const request = { sessionId: task.id, query: searchPhrase }
@@ -2028,14 +2029,11 @@ async function checkRetainedSearch(client: WakuClient, task: AgentSession) {
     throw new Error(
       `Expected 200 retained hits starting at byte 65535 with a cursor, got ${first.result.matches.length} at ${first.result.matches[0]?.offset}.`,
     )
-  const last = await client.request({
-    type: 'findTranscript',
-    request: { ...request, cursor: first.result.cursor, knownRevision: first.result.revision },
-  })
-  if (last.type !== 'transcriptFind' || !last.result.complete || last.result.matches.length !== 1)
-    throw new Error('Retained search did not resume at the last occurrence.')
-  const match = last.result.matches[0]!
-  if (match.offset !== 65535 + 200 * new TextEncoder().encode(searchPhrase).length)
+  const found = await findRetainedTranscript(client, task.id, searchPhrase, () => true)
+  if (!found?.complete || found.matches.length !== 601)
+    throw new Error('Retained search did not resume beyond the first 500 occurrences.')
+  const match = found.matches[600]!
+  if (match.offset !== 65535 + 600 * new TextEncoder().encode(searchPhrase).length)
     throw new Error('The last occurrence had the wrong UTF-8 offset.')
   const store = createTranscriptStore()
   await store.open(client, task.id, match)

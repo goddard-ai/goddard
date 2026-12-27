@@ -11,7 +11,9 @@ export function outputFind(query: string, matches: FindMatch[], index: number): 
   const selected = matches[index]
   if (!query || selected?.field !== 'output' || selected.offset == null) return null
   const entryId = selected.entryId
-  const offsets = matches.flatMap((match) =>
+  // Keep the active hit in a bounded neighborhood of highlighted spans.
+  const start = Math.max(0, Math.min(index - 250, matches.length - 500))
+  const offsets = matches.slice(start, start + 500).flatMap((match) =>
     match.entryId === entryId && match.field === 'output' && match.offset != null
       ? [match.offset]
       : [],

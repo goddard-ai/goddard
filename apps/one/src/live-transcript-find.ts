@@ -1,3 +1,4 @@
+import { transcriptMatchLimit } from './transcript-find-pages'
 import type { TranscriptPayloadField } from '@waku/client'
 import type { LiveTranscript } from './live-transcript'
 import { liveTranscriptRows } from './transcript-rows'
@@ -14,7 +15,6 @@ export type FindMatch = {
 type Coverage = { entryId: string; field: TranscriptPayloadField; bytes: number; complete: boolean }
 export type LiveFindSnapshot = { matches: FindMatch[]; coverage: Coverage[]; complete: boolean }
 
-const LIMIT = 500
 const CHUNK = 64 * 1024
 export function foldTranscriptAscii(text: string) {
   return text.replace(/[A-Z]/g, (letter) => letter.toLowerCase())
@@ -100,9 +100,13 @@ export async function findLiveTranscript(
         while (offset < folded.length) {
           const found = folded.indexOf(needle, offset)
           if (found < 0 || start + found >= end) break
-          if (matches.length === LIMIT) {
+          if (matches.length === transcriptMatchLimit) {
             complete = false
             break
+          }
+          if (matches.length && matches.length % 2048 === 0) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 0))
+            if (!active()) return null
           }
           measuredBytes += utf8Length(field.text.slice(start + measuredChars, start + found))
           matches.push({

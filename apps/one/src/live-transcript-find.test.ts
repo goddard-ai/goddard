@@ -107,3 +107,15 @@ test('chunk boundaries preserve Unicode byte offsets and cancelled scans return 
   active = false
   expect(await pending).toBeNull()
 })
+
+test('dense live replies support the desktop limit and yield before exhausting it', async () => {
+  const live = liveFixture()
+  live.session.messages[1]!.content = 'z'.repeat(20_001)
+  const result = await findLiveTranscript(live, 'z', () => true)
+  expect(result?.matches).toHaveLength(20_000)
+  expect(result?.matches.at(-1)?.offset).toBe(19_999)
+  expect(result?.complete).toBe(false)
+  let active = true
+  queueMicrotask(() => { active = false })
+  expect(await findLiveTranscript(live, 'z', () => active)).toBeNull()
+})

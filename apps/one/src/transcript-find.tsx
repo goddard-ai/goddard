@@ -1,7 +1,8 @@
-import type { TranscriptFindCursor, WakuClient } from '@waku/client'
+import type { WakuClient } from '@waku/client'
 import { Input } from 'one/ui'
 import { DesktopLanguage, desktopText, findStatus } from './desktop-language'
 import { useContext, useEffect, useRef, useState } from 'react'
+import { findRetainedTranscript, transcriptMatchLimit } from './transcript-find-pages'
 import { findLegacyTranscript } from './legacy-transcript-find'
 import { createTranscriptFindRefresh, retainedTranscriptMatch } from './transcript-find-refresh'
 import type { LiveTranscript } from './live-transcript'
@@ -62,14 +63,14 @@ export function TranscriptFind({
   const firstReveal = useRef(true)
   function publish() {
     const all = mergeLiveTranscriptMatches(savedMatches.current, liveMatches.current)
-    const merged = all.slice(0, 500)
+    const merged = all.slice(0, transcriptMatchLimit)
     const index = retainedTranscriptMatch(currentMatches.current, currentSelected.current, merged)
     currentMatches.current = merged
     currentSelected.current = index
     setMatches(merged)
     setSelected(index)
     setComplete(
-      savedComplete.current && (liveMatches.current?.complete ?? true) && all.length <= 500,
+      savedComplete.current && (liveMatches.current?.complete ?? true) && all.length <= transcriptMatchLimit,
     )
     if (firstReveal.current && merged.length) {
       firstReveal.current = false
@@ -96,61 +97,27 @@ export function TranscriptFind({
     setLoading(true)
     const coordinator = createTranscriptFindRefresh(async () => {
       const firstScan = initial
-      let found: FindMatch[] = []
-      let scanComplete = false
-      let capped = false
       try {
         setError(null)
+        let result
         if (!client.transcriptWindowsAvailable) {
           const response = await client.request({ type: 'hydrateSession', sessionId: taskId })
           if (!active) return
           if (response.type !== 'session' || !response.session || response.session.id !== taskId)
             throw new Error('Could not search this transcript.')
-          const result = await findLegacyTranscript(response.session, query, () => active)
-          if (!active || !result) return
-          found = result.matches
-          scanComplete = result.complete
+          result = await findLegacyTranscript(response.session, query, () => active)
         } else {
-          let cursor: TranscriptFindCursor | null = null
-          let revision: number | undefined
-          let previousCursor = ''
-          while (active) {
-            const response = await client.request({
-              type: 'findTranscript',
-              request: {
-                sessionId: taskId,
-                query,
-                cursor,
-                ...(revision == null ? {} : { knownRevision: revision }),
-              },
-            })
-            if (!active) return
-            if (response.type !== 'transcriptFind' || response.result.sessionId !== taskId)
-              throw new Error('Could not search this transcript.')
-            const result = response.result
-            if (revision != null && result.revision !== revision)
-              throw new Error('The transcript changed. Search again.')
-            revision = result.revision
-            capped ||= found.length + result.matches.length > 500
-            found = [...found, ...result.matches].slice(0, 500)
-            if (firstScan) {
-              savedMatches.current = found
+          result = await findRetainedTranscript(
+            client, taskId, query, () => active,
+            firstScan ? (page) => {
+              savedMatches.current = page
               publish()
-            }
-            if (result.complete || found.length >= 500 || !result.cursor) {
-              scanComplete = result.complete && result.indexComplete && !capped
-              break
-            }
-            const nextCursor = JSON.stringify(result.cursor)
-            if (nextCursor === previousCursor)
-              throw new Error('The transcript search could not continue.')
-            previousCursor = nextCursor
-            cursor = result.cursor
-          }
+            } : undefined,
+          )
         }
-        if (!active) return
-        savedMatches.current = found
-        savedComplete.current = scanComplete
+        if (!active || !result) return
+        savedMatches.current = result.matches
+        savedComplete.current = result.complete
         publish()
         initial = false
       } catch (cause) {
