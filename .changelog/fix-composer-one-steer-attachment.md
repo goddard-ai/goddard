@@ -1,0 +1,1 @@
+- The One desktop preview rechecks the running turn and queued message after connecting to a task, so a delayed steer cannot silently switch turns during connection.

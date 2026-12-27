@@ -94,6 +94,7 @@ test('a recovered steer targets its original turn and stays queued if that turn 
       let attempts = 0
       const requests: string[] = []
       const client = {
+        connected: true,
         request: async (request: any) => {
           requests.push(request.type)
           if (request.type === 'setDesktopQueuedPrompt') {

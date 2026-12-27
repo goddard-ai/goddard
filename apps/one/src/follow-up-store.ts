@@ -10,7 +10,12 @@ import {
   type WakuClient,
 } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
-import { canResumeCleanup, PromptDeliveryUncertainError, sendPrompt } from './send-prompt'
+import {
+  canResumeCleanup,
+  loadComposerTarget,
+  PromptDeliveryUncertainError,
+  sendPrompt,
+} from './send-prompt'
 import { expandKnownTaskWorkItems } from './composer-work-items'
 import { createSteerPreviewIndex } from './steer-preview-index'
 import { createSteerDeliveryLedger } from './steer-delivery-ledger'
@@ -791,10 +796,10 @@ export function createFollowUpStore(
         throw new Error('The original turn ended; the follow-up remains queued.')
       const temporary = temporaryQueues.get(taskId)?.find((item) => item.id === id)
       if (temporary && !task.incognito) throw new Error('The task is no longer temporary.')
-      const message = temporary ?? task.queued_messages?.find(
-        (item) =>
-          item.id === id && item.durable && (item.source === undefined || item.source === 'user'),
-      )
+      const isSavedSteer = (item: QueuedMessage) =>
+        item.id === id && item.durable && !item.hidden &&
+        (item.source === undefined || item.source === 'user')
+      const message = temporary ?? task.queued_messages?.find(isSavedSteer)
       if (!message) throw new Error('The follow-up is no longer queued.')
       // Older queue entries may not have a separate display representation.
       // The daemon cannot amend a durable entry, so keep their original prompt
@@ -816,17 +821,20 @@ export function createFollowUpStore(
           'The task cannot accept a steer yet; the follow-up remains queued.',
         )
       checkMutation(taskId)
+      // A runtime can survive a turn change. Recheck after attaching and
+      // before recording any delivery attempt, including on a recovered steer.
+      const latest = await loadComposerTarget(current, task, true)
+      if (request !== generation || !current.connected) throw new Error('The daemon connection changed.')
+      checkMutation(taskId)
+      if (latest.boss_managed) throw new Error('This task no longer accepts follow-ups.')
+      const saved = temporary
+        ? temporaryQueues.get(taskId)?.find((item) => item.id === id)
+        : latest.queued_messages?.find(isSavedSteer)
+      if (!saved || fingerprint(saved) !== fingerprint(message))
+        throw new Error('The follow-up changed. Review the queue before steering.')
+      if (!sessionAcceptsImmediateSteer(latest))
+        throw new SteerNotReadyError('The task cannot accept a steer yet. The follow-up remains queued.')
       if (temporary) {
-        const latest = await current.request({ type: 'hydrateSession', sessionId: taskId })
-        if (request !== generation || !current.connected) throw new Error('The daemon connection changed.')
-        checkMutation(taskId)
-        if (
-          latest.type !== 'session' || latest.session?.id !== taskId || !latest.session.incognito ||
-          latest.session.archived_at != null || latest.session.boss_managed ||
-          (latest.session.workspace?.kind === 'worktree' && latest.session.workspace.adoptedBy) ||
-          latest.session.turns.at(-1)?.id !== task.turns.at(-1)?.id ||
-          !sessionAcceptsImmediateSteer(latest.session)
-        ) throw new Error('The original turn changed. The follow-up remains queued.')
         const unsubscribe = current.subscribe(taskId, attached.runtimeId, ({ event }) => {
           if (request !== generation || !temporarySteers.has(id)) return
           if (event.kind === 'processExited') {

@@ -38,3 +38,47 @@ test('a transferred checkout keeps queued messages without checkpointing or stee
   expect(calls.every((type) => type === 'hydrateSession')).toBe(true)
   queue.setClient(null)
 })
+
+test('attaching a runtime cannot retarget a saved steer or send a removed prompt', async () => {
+  const turn = { id: 'turn', status: 'running', provider_turn_started: true }
+  const message = { id: 'next', content: 'review', durable: true }
+  const task = {
+    id: 'task',
+    status: 'working',
+    workspace: { kind: 'worktree', path: '/repo' },
+    messages: [],
+    turns: [turn],
+    queued_messages: [message],
+  }
+  for (const [change, reason] of [
+    [{ turns: [{ ...turn, id: 'replacement' }] }, 'active turn changed'],
+    [{ workspace: { ...task.workspace, adoptedBy: 'new' } }, 'cannot be resumed'],
+    [{ workspace: { ...task.workspace, path: '/other' } }, 'workspace changed'],
+    [{ history_generation: 1 }, 'history changed'],
+    [{ queued_messages: [] }, 'follow-up changed'],
+    [{ queued_messages: [{ ...message, hidden: true }] }, 'follow-up changed'],
+    [{ queued_messages: [{ ...message, content: 'edited' }] }, 'follow-up changed'],
+    [{ messages: [{ role: 'assistant', streaming: true }] }, 'cannot accept a steer'],
+  ] as const) {
+    const calls: string[] = []
+    let attached = false
+    const queue = createFollowUpStore(() => {}, async () => {}, async () => {})
+    queue.setClient({
+      connected: true,
+      async request(command: { type: string }) {
+        calls.push(command.type)
+        if (command.type === 'hydrateSession')
+          return { type: 'session', session: attached ? { ...task, ...change } : task }
+        if (command.type === 'attachSession') {
+          attached = true
+          return { type: 'sessionRuntime', runtimeId: 'runtime', supportsSteer: true }
+        }
+        throw new Error(command.type)
+      },
+    } as unknown as WakuClient)
+    await expect(queue.steer(task.id, message.id)).rejects.toThrow(reason)
+    expect(calls).toEqual(['hydrateSession', 'attachSession', 'hydrateSession'])
+    expect(queue.steering[message.id]).toBeUndefined()
+    queue.setClient(null)
+  }
+})
