@@ -71,7 +71,8 @@ func TestQueuedComposerCommitAndRetry(t *testing.T) {
 		if _, err = conn.ExecContext(ctx, "PRAGMA synchronous=FULL"); err != nil {
 			return false, err
 		}
-		return lease.QueueComposerPrompt(ctx, conn, id, "20000000-0000-4000-8000-000000000009", text, "interrupt")
+		added, _, err := lease.QueueComposerPrompt(ctx, conn, id, "20000000-0000-4000-8000-000000000009", text, "interrupt")
+		return added, err
 	}
 	if _, err = db.Exec(`CREATE TRIGGER reject_composer BEFORE UPDATE ON boss_coordinator BEGIN SELECT RAISE(ABORT,'rollback'); END`); err != nil {
 		t.Fatal(err)

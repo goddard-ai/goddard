@@ -309,9 +309,12 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			if err != nil {
 				return err
 			}
-			queued, err := lease.QueueComposerPrompt(ctx, conn, task, submission, prompt, delivery)
+			queued, stale, err := lease.QueueComposerPrompt(ctx, conn, task, submission, prompt, delivery)
 			err = errors.Join(err, conn.Close())
 			if queued {
+				for _, reservation := range stale {
+					err = errors.Join(err, broker.CancelPrepared(task, reservation))
+				}
 				lease.Close()
 				release()
 				defer wake()

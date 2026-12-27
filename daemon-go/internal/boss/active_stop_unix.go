@@ -44,6 +44,10 @@ func (l *PromptAuthorityLease) CompleteActiveEmployeeStop(ctx context.Context, c
 }
 
 func (l *PromptAuthorityLease) changeActiveEmployee(ctx context.Context, conn *sql.Conn, task string, validate func(context.Context, *sql.Conn, json.RawMessage, json.RawMessage) error, change func(map[string]json.RawMessage, map[string]json.RawMessage) (bool, error)) (json.RawMessage, error) {
+	return l.changeEmployee(ctx, conn, task, false, validate, change)
+}
+
+func (l *PromptAuthorityLease) changeEmployee(ctx context.Context, conn *sql.Conn, task string, includeRetired bool, validate func(context.Context, *sql.Conn, json.RawMessage, json.RawMessage) error, change func(map[string]json.RawMessage, map[string]json.RawMessage) (bool, error)) (json.RawMessage, error) {
 	if l == nil || ctx == nil || conn == nil || validate == nil {
 		return nil, errors.New("Boss employee authority is unavailable")
 	}
@@ -75,7 +79,14 @@ func (l *PromptAuthorityLease) changeActiveEmployee(ctx context.Context, conn *s
 		if err != nil {
 			return err
 		}
-		for i, entry := range employees {
+		var retired []json.RawMessage
+		if includeRetired {
+			retired, err = continuityArray(state, "retiredEmployees")
+			if err != nil {
+				return err
+			}
+		}
+		for i, entry := range append(employees, retired...) {
 			employee, err := continuityObject(entry)
 			if err != nil {
 				return err
@@ -99,7 +110,17 @@ func (l *PromptAuthorityLease) changeActiveEmployee(ctx context.Context, conn *s
 				return nil
 			}
 			updated, _ = json.Marshal(employee)
-			employees[i] = updated
+			if i < len(employees) {
+				employees[i] = updated
+			} else {
+				if string(employee["state"]) != `"queued"` {
+					return errors.New("retired employee requires a new admission")
+				}
+				j := i - len(employees)
+				retired = append(retired[:j], retired[j+1:]...)
+				state["retiredEmployees"], _ = json.Marshal(retired)
+				employees = append(employees, updated)
+			}
 			state["employees"], _ = json.Marshal(employees)
 			if _, err = incrementEnqueueCounter(state, "revision"); err != nil {
 				return err
