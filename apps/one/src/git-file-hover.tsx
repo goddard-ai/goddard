@@ -1,3 +1,4 @@
+import { diffText } from './diff-code-row'
 import type { WakuClient } from '@waku/client'
 import { VirtualList } from 'one/ui'
 import { createPortal } from 'react-dom'
@@ -104,7 +105,7 @@ export function GitFileHover({
           path,
           source: staged ? 'staged' : 'unstaged',
         }))
-        const lines = await parseGitReviewDiff(data.patch, () => current)
+        const lines = await parseGitReviewDiff(data.patch, () => current, path)
         if (!current || !lines) return
         if (!lines.length && data.patch) {
           setResult({ client, cwd, path, staged, revision, loadDiff, rows: [], error: null, raw: data.patch })
@@ -202,7 +203,7 @@ export function GitFileHover({
                     <span className={styles.gutter}>
                       {item.line.newLine ?? item.line.oldLine ?? ''}
                     </span>
-                    <span>{item.line.text}</span>
+                    <span>{diffText(item.line)}</span>
                   </div>
                 )
               }

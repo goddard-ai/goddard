@@ -32,7 +32,7 @@ export function DiffCodeRow({
             }
           : undefined
       }
-      className={`${styles.row} ${line.kind === 'add' ? styles.added : line.kind === 'remove' ? styles.removed : line.kind === 'hunk' || line.kind === 'gap' ? styles.meta : ''}`}
+      className={`${styles.row} ${line.kind === 'add' ? styles.added : line.kind === 'remove' ? styles.removed : line.kind === 'hunk' || line.kind === 'gap' ? styles.header : ''}`}
     >
       <span className={styles.gutter} aria-hidden="true">
         {line.newLine ??
@@ -53,8 +53,27 @@ export function DiffCodeRow({
               : undefined
         }
       >
-        {line.kind === 'gap' ? `${line.hiddenLines ?? 0} unmodified lines` : line.text}
+        {line.kind === 'gap' ? `${line.hiddenLines ?? 0} unmodified lines` : diffText(line)}
       </span>
     </div>
   )
+}
+
+export function diffText({ text, tokens }: DiffLine) {
+  if (!tokens?.length) return text
+  const parts = []
+  let offset = 0
+  for (const { start, end, kind } of tokens) {
+    if (start > offset) parts.push(text.slice(offset, start))
+    const className =
+      kind === 'added' ? styles.inserted : kind === 'removed' ? styles.deleted : styles[kind]
+    parts.push(
+      <span key={start} className={className}>
+        {text.slice(start, end)}
+      </span>,
+    )
+    offset = end
+  }
+  if (offset < text.length) parts.push(text.slice(offset))
+  return parts
 }

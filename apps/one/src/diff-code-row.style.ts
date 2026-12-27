@@ -1,6 +1,16 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
+  keyword: css({ color: 'var(--syntax-keyword)' }),
+  literal: css({ color: 'var(--syntax-literal)' }),
+  string: css({ color: 'var(--syntax-string)' }),
+  comment: css({ color: 'var(--syntax-comment)' }),
+  number: css({ color: 'var(--syntax-number)' }),
+  ty: css({ color: 'var(--syntax-ty)' }),
+  function: css({ color: 'var(--syntax-function)' }),
+  meta: css({ color: 'var(--syntax-meta)' }),
+  inserted: css({ color: 'var(--diff-add)' }),
+  deleted: css({ color: 'var(--diff-remove)' }),
   row: css({
     _focusVisible: { outline: '2px solid var(--accent)', outlineOffset: '-2px' },
     display: 'flex',
@@ -35,7 +45,7 @@ export default {
   }),
   added: css({ '--diff-edge': 'var(--diff-add)', borderLeft: '2px solid var(--diff-add)' }),
   removed: css({ '--diff-edge': 'var(--diff-remove)', borderLeft: '2px solid var(--diff-remove)' }),
-  meta: css({
+  header: css({
     minHeight: '24px',
     paddingBlock: '4px',
     fontSize: '12.5px',

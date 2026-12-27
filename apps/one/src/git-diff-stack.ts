@@ -24,7 +24,8 @@ export async function preparePagedDiffFile(
   complete: boolean,
   active: () => boolean,
 ) {
-  const lines = await parseGitReviewDiff(file.patch, active)
+  const path = reviewPath(file.patch)
+  const lines = await parseGitReviewDiff(file.patch, active, path)
   if (!lines) return null
   const rows = await collapseReviewContext(lines, complete, active)
   if (!rows || !active()) return null
@@ -44,7 +45,7 @@ export async function preparePagedDiffFile(
   }
   const count = rawLines?.length ?? rows.length
   return {
-    file: { ...file, path: reviewPath(file.patch), lines, rows, rawLines },
+    file: { ...file, path, lines, rows, rawLines },
     pages: Math.max(1, Math.ceil(count / (REVIEW_LINE_LIMIT - 1))),
   }
 }
@@ -79,7 +80,8 @@ export async function prepareDiffFiles(
       continue
     }
     remaining-- // File header
-    const lines = await parseGitReviewDiff(file.patch, active)
+    const path = reviewPath(file.patch)
+    const lines = await parseGitReviewDiff(file.patch, active, path)
     if (!lines) return null
     const rows = await collapseReviewContext(lines, complete, active)
     if (!rows) return null
@@ -89,7 +91,7 @@ export async function prepareDiffFiles(
     const count = raw?.length ?? rows.length
     result.push({
       ...file,
-      path: reviewPath(file.patch),
+      path,
       lines,
       rows: rows.length > remaining ? rows.slice(0, remaining) : rows,
       rawLines: raw?.slice(0, remaining),

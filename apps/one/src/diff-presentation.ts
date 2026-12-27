@@ -1,3 +1,4 @@
+import { diffHighlighter, type SyntaxToken } from './diff-highlight'
 export type DiffLineKind = 'hunk' | 'add' | 'remove' | 'context' | 'gap'
 
 export interface DiffLine {
@@ -6,6 +7,7 @@ export interface DiffLine {
   oldLine: number | null
   newLine: number | null
   hiddenLines?: number
+  tokens?: SyntaxToken[]
 }
 
 const MAX_DIFF_LINES = 400
@@ -26,6 +28,7 @@ function* diffLines(diff: string): Generator<string> {
 }
 
 interface ParseUnifiedDiffOptions {
+  syntaxPath?: string
   /** Collapse unchanged runs while retaining this many rows beside changes. */
   contextLines?: number
   /** Positioned hunk headers are redundant when numbered rows are shown. */
@@ -42,6 +45,7 @@ export function parseUnifiedDiff(
   options: ParseUnifiedDiffOptions = {},
 ): { lines: DiffLine[]; truncated: boolean } {
   const parsed: DiffLine[] = []
+  const boundaries = options.syntaxPath ? new Set<number>() : undefined
   const compact = options.contextLines !== undefined
   let oldLine: number | null = null
   let newLine: number | null = null
@@ -73,6 +77,7 @@ export function parseUnifiedDiff(
       continue
     }
     if (raw.startsWith('@@')) {
+      boundaries?.add(parsed.length)
       const starts = parseHunkStarts(raw)
       if (starts) {
         if (compact) {
@@ -143,8 +148,23 @@ export function parseUnifiedDiff(
   const presented = compact
     ? collapseContext(parsed, Math.max(0, options.contextLines ?? DEFAULT_CONTEXT_LINES))
     : parsed
+  const lines = presented.slice(0, MAX_DIFF_LINES)
+  // Activity parsing runs synchronously. Limit lexical work while retaining
+  // comment and string state through collapsed context before visible edits.
+  if (boundaries && options.syntaxPath) {
+    const visible = new Set(lines)
+    const highlight = diffHighlighter(options.syntaxPath)
+    let remaining = 65536
+    for (let i = 0; highlight && i < parsed.length; i++) {
+      const line = parsed[i]!
+      remaining -= line.text.length + 1
+      if (remaining < 0) break
+      if (boundaries.has(i)) highlight(null)
+      highlight(line, visible.has(line))
+    }
+  }
   return {
-    lines: presented.slice(0, MAX_DIFF_LINES),
+    lines,
     truncated: capped || presented.length > MAX_DIFF_LINES,
   }
 }
