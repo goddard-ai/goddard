@@ -44,7 +44,9 @@ export function destinationChoices(
 ) {
   const all = projects
     .filter(
-      (project) => !project.taskTarget && (purpose === 'files' || project.owner.kind === 'local'),
+      (project) =>
+        !project.taskTarget &&
+        (purpose === 'files' || project.owner.kind === 'local' || !!project.hostIdentity),
     )
     .map((destination) => ({
       key: JSON.stringify([

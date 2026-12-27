@@ -1,3 +1,5 @@
+import { standaloneScope, standaloneTerminalHosts } from './standalone-terminal-hosts'
+import { trackStandaloneTerminals } from './remote-terminals'
 import { terminalFileRoot } from './terminal-file-finder'
 import { currentDestination, reusableChat } from './draft-project-switch'
 import { useDraftProjectSwitcher } from './draft-project-switcher'
@@ -357,7 +359,9 @@ function DesktopWorkspace() {
   } | null>(null)
   const [remoteFinderProjects, setRemoteFinderProjects] = useState<FinderProject[]>([])
   const [pickedFile, setProjectFile] = useState<{
-    terminal?: { anchor: string; pane: string; client: WakuClient; privateTask: boolean }
+    terminal?: {
+      anchor: string; pane: string; client: WakuClient; privateTask: boolean; remote?: DesktopTerminal['remote']
+    }
     id: string
     projectId: string
     cwd: string
@@ -476,9 +480,6 @@ function DesktopWorkspace() {
   useEffect(() => () => terminalCloseQueue.dispose(), [terminalCloseQueue])
   const [selectedTaskId, setSelectedTask] = useState<string | null>(null)
   const [selectedTerminalId, setSelectedTerminalId] = useState<string | null>(null)
-  const projectFile = pickedFile?.terminal
-    ? pickedFile.terminal.anchor === selectedTerminalId && pickedFile.terminal.client === connectedClient ? pickedFile : null
-    : selectedTerminalId ? null : pickedFile
   const selectedTerminalRef = useRef(selectedTerminalId)
   selectedTerminalRef.current = selectedTerminalId
   const forkingTasks = useRef(new Set<string>())
@@ -661,6 +662,31 @@ function DesktopWorkspace() {
   const workspaceCatalogs = useRef<WorkspaceCatalogs | null>(null)
   const [remoteStartupFailed, setRemoteStartupFailed] = useState(false)
   const [remoteWorkspace, setRemoteWorkspace] = useState<RemoteWorkspace | null>(null)
+  const [, refreshTerminalHosts] = useState(0)
+  const [terminalHosts] = useState(() => standaloneTerminalHosts(
+    () => {
+      try { return globalThis.localStorage } catch { return null }
+    },
+    () => refreshTerminalHosts((version) => version + 1),
+  ))
+  useEffect(() => () => terminalHosts.dispose(), [terminalHosts])
+  useEffect(() => trackStandaloneTerminals(terminals), [terminals])
+  function paneClient(item: DesktopTerminal) {
+    return item.remote ? terminalHosts.client(item.remote) : terminalClient.current
+  }
+  const projectFile = pickedFile?.terminal
+    ? pickedFile.terminal.anchor === selectedTerminalId && (pickedFile.terminal.remote ||
+        pickedFile.terminal.client === connectedClient) ? pickedFile : null
+    : selectedTerminalId ? null : pickedFile
+  function paneProjects(item: DesktopTerminal) {
+    if (item.remote && !paneClient(item)) return []
+    return item.remote
+      ? remoteWorkspace?.remotes.state.hosts[item.remote.hostId]?.catalog?.projects ?? []
+      : projects
+  }
+  function paneCloseQueue(item: DesktopTerminal) {
+    return item.remote ? terminalHosts.queue(item.remote) : terminalCloseQueue
+  }
   const [primaryTreeScope, setPrimaryTreeScope] = useState<string | null>(
     daemonConfig.kind === 'unconfigured' ? 'local' : null,
   )
@@ -685,6 +711,7 @@ function DesktopWorkspace() {
     if (!remoteWorkspace) return
     const { remotes } = remoteWorkspace
     const publishProjects = () => {
+      terminalHosts.refresh(remotes, Object.keys(remotes.state.hosts))
       const found: FinderProject[] = []
       for (const [hostId, host] of Object.entries(remotes.state.hosts)) {
         const catalog = host.catalog
@@ -706,8 +733,11 @@ function DesktopWorkspace() {
     }
     const unsubscribeProjects = subscribe(remotes.state, publishProjects, true)
     publishProjects()
-    return unsubscribeProjects
-  }, [remoteWorkspace])
+    return () => {
+      unsubscribeProjects()
+      terminalHosts.refresh(null, [])
+    }
+  }, [remoteWorkspace, terminalHosts])
   const remoteSelected = useRemoteSelection(remoteWorkspace)
   const panelHost = remoteWorkspace?.catalogs.selection.state.hostId
   const panelIdentity = panelHost && remoteWorkspace?.remotes.identityFor(panelHost)
@@ -1515,6 +1545,7 @@ function DesktopWorkspace() {
           if (legacyReadFailed) throw new Error('Could not read desktop state.')
           return readMacLegacyTerminals(taskState, legacy)
         },
+        (host, id) => terminalHosts.queue(host).isPending(id),
       )
       if (saved.terminals.length) {
         retainedTerminals.current = new Set(saved.terminals.map((item) => item.id))
@@ -2594,14 +2625,20 @@ function DesktopWorkspace() {
     const navigation = navigationVersion.current
     if (!fromComposer && ambientGit) {
       const { cwd, scope } = ambientGit
-      return paletteGit(null, connectedClient, daemonIdentity, cwd,
+      const remote = terminals.find(item => item.id === ambientGit.pane)?.remote
+      const client = remote ? terminalHosts.client(remote) : connectedClient
+      const owner = remote ? standaloneScope(remote) : undefined
+      return paletteGit(null, client, owner ?? daemonIdentity, cwd,
         () => navigation === navigationVersion.current && ambientGitRef.current === scope &&
-          connectedClientRef.current === connectedClient,
-        notify, () => refreshWorkspace.current?.(), () => {
+          (remote ? terminalHosts.client(remote) : connectedClientRef.current) === client,
+        notify, () => {
+          if (remote) void remoteWorkspace?.remotes.connect(remote.hostId).catch(() => {})
+          else refreshWorkspace.current?.()
+        }, () => {
           if (!ambientGit.pane) return
           setPaneFocus(ambientGit.pane)
           setTerminalFocusRequest((current) => current + 1)
-        }, undefined, autoResolveSync, autoResolveWorktree, commitReminder)
+        }, owner, autoResolveSync, autoResolveWorktree, commitReminder)
     }
     if (selectedTerminalId || (!fromComposer && standaloneDock)) return null
     if (!remoteSelected) {
@@ -2677,8 +2714,14 @@ function DesktopWorkspace() {
         ? null
         : (projects.find((project) => project.id === selectedTask?.project_id)?.path ?? null)
   const terminalRoot = terminalFileRoot(selectedTerminalId, paneGroups, terminals, paneZoom, paneFocus)
+  const terminalHost = terminalRoot ? terminals.find(item => item.id === terminalRoot.pane)?.remote : undefined
+  const terminalFinderClient = terminalHost ? terminalHosts.client(terminalHost) : connectedClient
   const terminalRootRef = useRef(terminalRoot?.scope)
   terminalRootRef.current = terminalRoot?.scope
+  function currentTerminalFinder() {
+    return terminalRoot && terminalRootRef.current === terminalRoot.scope && terminalFinderClient?.connected &&
+      (terminalHost ? terminalHosts.client(terminalHost) : connectedClientRef.current) === terminalFinderClient
+  }
   const finderBase =
     !finderProject && selectedTask?.workspace?.kind === 'newWorktree'
       ? (selectedTask.workspace.baseBranch ?? null)
@@ -2771,12 +2814,12 @@ function DesktopWorkspace() {
   }, [finderProject, finderProjects])
   useEffect(() => {
     if (fileFinderOpen === 'terminal') {
-      if (!terminalRoot || !connectedClient || phase !== 'connected') setFileFinderOpen(false)
+      if (!currentTerminalFinder()) setFileFinderOpen(false)
     } else if (fileFinderOpen && (selectedTerminalId || !(selectedTask || finderProject) ||
         !finderCwd || !finderClient || (finderProject ? !finderProjectConnected() : phase !== 'connected'))) {
       setFileFinderOpen(false)
     }
-  }, [fileFinderOpen, selectedTask, selectedTerminalId, terminalRoot?.scope, connectedClient,
+  }, [fileFinderOpen, selectedTask, selectedTerminalId, terminalRoot?.scope, terminalFinderClient, connectedClient,
     finderProject, finderCwd, finderClient, phase, remoteFinderProjects])
   const gitBase =
     selectedTask?.workspace?.kind === 'worktree'
@@ -3488,8 +3531,7 @@ function DesktopWorkspace() {
 
   function closeTerminalFinder() {
     setFileFinderOpen(false)
-    if (terminalRoot && terminalRootRef.current === terminalRoot.scope &&
-        connectedClientRef.current === connectedClient) {
+    if (currentTerminalFinder()) {
       setTerminalFocusRequest((current) => current + 1)
     }
   }
@@ -3519,7 +3561,7 @@ function DesktopWorkspace() {
     setCommandPaletteOpen(false)
     if (selectedTerminalId) {
       if (fileFinderOpen) closeTerminalFinder()
-      else if (terminalRoot) setFileFinderOpen('terminal')
+      else if (currentTerminalFinder()) setFileFinderOpen('terminal')
       else setWorkspaceError('The terminal working directory is unavailable.')
       return
     }
@@ -3563,6 +3605,7 @@ function DesktopWorkspace() {
   }, [
     selectedTask,
     terminalRoot?.scope,
+    terminalFinderClient,
     finderCwd,
     connectedClient,
     phase,
@@ -4479,6 +4522,7 @@ function DesktopWorkspace() {
 
   function createTerminal(cwd: string, owner?: string, dock = false, options?: {
     launchDirectory?: string
+    remote?: DesktopTerminal['remote']
     command?: CustomCommand
     background?: boolean
   }) {
@@ -4489,6 +4533,7 @@ function DesktopWorkspace() {
       id: crypto.randomUUID(),
       cwd,
       launchDirectory,
+      remote: options?.remote,
       owner,
       title: command?.name?.trim() || 'Terminal',
       customTitle: command?.name?.trim() || undefined,
@@ -4735,7 +4780,7 @@ function DesktopWorkspace() {
 
   function openTerminalProjectPicker() {
     if (!connectedClient?.connected) return
-    if (!finderProjects.some((project) => project.owner.kind === 'local')) {
+    if (!finderProjects.length) {
       createAnotherTerminal(true)
       return
     }
@@ -4938,15 +4983,21 @@ function DesktopWorkspace() {
   }
 
   function createAnotherTerminal(dock = false) {
-    const selected = terminals.find((terminal) => terminal.id === selectedTerminalId)
-    const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
-    const cwd =
-      selected?.shell.workingDirectory ?? gitCwd ?? (daemonConfig.kind !== 'external' ? home : null)
-    if (!cwd) {
-      if (connectedClient) void createHomeTerminal(connectedClient, dock)
+    const selected = terminals.find((terminal) => terminal.id === (terminalRoot?.pane ?? selectedTerminalId))
+    if (selected?.remote && !paneClient(selected)) {
+      setWorkspaceError('The remote host is unavailable.')
       return
     }
-    createTerminal(cwd, undefined, dock)
+    const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
+    const cwd = selected
+      ? selected.shell.workingDirectory || selected.launchDirectory || selected.cwd
+      : gitCwd ?? (daemonConfig.kind !== 'external' ? home : null)
+    if (!cwd) {
+      if (selected?.remote) setWorkspaceError('The remote working directory is unavailable.')
+      else if (connectedClient) void createHomeTerminal(connectedClient, dock)
+      return
+    }
+    createTerminal(cwd, undefined, dock, { remote: selected?.remote })
   }
 
   async function createHomeTerminal(client: WakuClient, dock = false) {
@@ -5027,7 +5078,7 @@ function DesktopWorkspace() {
     const oldId = terminal.id
     if (terminalCloseIntents.current.has(oldId)) return
     const replacement =
-      connectedClient?.connected && taskState && !terminalToClose?.includes(oldId)
+      paneClient(terminal)?.connected && taskState && !terminalToClose?.includes(oldId)
         ? relaunchTerminal(terminal, taskState.sessions, taskState.projects)
         : null
     if (!replacement) {
@@ -5066,15 +5117,20 @@ function DesktopWorkspace() {
       const item = row.members.find((entry) => entry.id === target)
       if (item && retainedTerminals.current.has(target)) {
         try {
-          terminalHistory(terminalCloseScope, item.scrollbackId ?? target).remove()
+          terminalHistory(item.remote ? standaloneScope(item.remote) : terminalCloseScope, item.scrollbackId ?? target).remove()
         } catch {
           setWorkspaceError('Could not remove the closed terminal’s history.')
         }
       }
-      if (!terminalCloseQueue.stage(target))
+      const queue = item ? paneCloseQueue(item) : terminalCloseQueue
+      if (!queue.stage(target))
         setWorkspaceError(
           'Could not save the pending terminal close; keep the app open until it reconnects.',
         )
+      if (item?.remote && !paneClient(item)) {
+        terminalCloseIntents.current.delete(target)
+        queue.release(target)
+      }
     }
     const terminal = terminals.find((item) => item.id === id)
     const remaining = withoutTerminal(terminals, row.members, ids)
@@ -5120,7 +5176,7 @@ function DesktopWorkspace() {
   function requestCloseTerminal(id: string) {
     const terminal = terminals.find((item) => item.id === id)
     if (!terminal) return
-    if (terminalCloseReason([terminal], !!connectedClient?.connected)) setTerminalToClose([id])
+    if (terminalCloseReason([terminal], !!paneClient(terminal)?.connected)) setTerminalToClose([id])
     else closeTerminal([id])
   }
 
@@ -5201,7 +5257,8 @@ function DesktopWorkspace() {
     const hit = terminalDropAt(x, y)
     const target = sidebarTerminals.find(({ members }) => members.some((item) => item.id === hit))
     const limit = selectedTerminalId || standaloneDock ? paneLimit : taskPaneLimit
-    const valid = target && joinPaneGroups(paneGroups, target.anchor.id, drag.source, limit) ? hit : null
+    const valid = target && target.anchor.remote?.transport === terminals.find(row => row.id === drag.source)?.remote?.transport &&
+      joinPaneGroups(paneGroups, target.anchor.id, drag.source, limit) ? hit : null
     setTerminalDrop((current) => current === valid ? current : valid)
   }
   function endTerminalDrag(x: number, y: number, cancel: boolean) {
@@ -5216,7 +5273,8 @@ function DesktopWorkspace() {
     const target = sidebarTerminals.find(({ members }) => members.some((item) => item.id === targetId))
     const limit = selectedTerminalId || standaloneDock ? paneLimit : taskPaneLimit
     const unchanged = source && JSON.stringify(source.members.map((item) => item.id)) === JSON.stringify(drag.members)
-    const joined = source && target && unchanged && !terminalToClose && connectedClient?.connected
+    const joined = source && target && source.anchor.remote?.transport === target.anchor.remote?.transport &&
+      unchanged && !terminalToClose && connectedClient?.connected
       ? joinPaneGroups(paneGroups, target.anchor.id, source.anchor.id, limit)
       : null
     if (joined && source && target) {
@@ -5280,7 +5338,7 @@ function DesktopWorkspace() {
   }, [terminals, paneGroups, surfaceId, zoomed, visibleGroup])
 
   function splitTerminal(terminal: (typeof terminals)[number], down: boolean) {
-    if (!terminalIsVisible(terminal) || terminalToClose || !surface || !connectedClient?.connected) return
+    if (!terminalIsVisible(terminal) || terminalToClose || !surface || !paneClient(terminal)?.connected) return
     const id = crypto.randomUUID()
     const limit = selectedTerminalId || standaloneDock ? paneLimit : taskPaneLimit
     const groups = splitPane(paneGroups, terminal.id, id, down, limit)
@@ -5288,9 +5346,9 @@ function DesktopWorkspace() {
       setWorkspaceError(`A terminal group can have up to ${limit} panes.`)
       return
     }
-    const directory = surface.shell.workingDirectory || surface.cwd
+    const directory = terminal.shell.workingDirectory || terminal.cwd
     setTerminals((items) => [...items, {
-      id, owner: surface.owner, detached: surface.detached, cwd: surface.cwd, openedAt: Date.now(),
+      id, owner: terminal.owner, detached: terminal.detached, cwd: terminal.cwd, remote: terminal.remote, openedAt: Date.now(),
       launchDirectory: directory, title: 'Terminal', error: null, exited: false,
       shell: { workingDirectory: directory, running: false, lastExit: null },
     }])
@@ -5631,7 +5689,7 @@ function DesktopWorkspace() {
     const group = sidebarTerminals.find(row => row.members.some(item => item.id === id))
     if (!group) return
     const ids = group.members.map(item => item.id)
-    if (terminalCloseReason(group.members, !!connectedClient?.connected)) setTerminalToClose(ids)
+    if (terminalCloseReason(group.members, !!paneClient(group.anchor)?.connected)) setTerminalToClose(ids)
     else closeTerminal(ids)
   }
   function closeTab(tab: PanelTab) {
@@ -5694,8 +5752,11 @@ function DesktopWorkspace() {
     }
   }
 
+  const previewRemote = projectFile?.terminal?.remote
   const previewOwner = projectFile?.terminal
-    ? { client: projectFile.terminal.client, scope: daemonIdentity, treeScope: primaryTreeScope,
+    ? { client: (previewRemote && terminalHosts.client(previewRemote)) || projectFile.terminal.client,
+        scope: previewRemote ? standaloneScope(previewRemote) : daemonIdentity,
+        treeScope: previewRemote ? previewRemote.transport : primaryTreeScope,
         taskId: projectFile.projectId, privateTask: projectFile.terminal.privateTask }
     : projectFile && finderProject && projectFile.projectId === finderProject.id && projectFile.cwd === finderProject.path
       ? { client: finderProject.client, scope: finderProject.scope,
@@ -6176,9 +6237,9 @@ function DesktopWorkspace() {
                       key={anchor.id}
                       id={anchor.id}
                       drag={{ start: startTerminalDrag, move: moveTerminalDrag, end: endTerminalDrag, keyboard: keyboardTerminalJoin }}
-                      client={terminalClient.current}
+                      client={paneClient(anchor)}
                       cwd={anchor.shell.workingDirectory}
-                      projects={projects}
+                      projects={paneProjects(anchor)}
                       title={anchor.customTitle ?? anchor.title}
                       startedAt={anchor.commandStartedAt ?? anchor.openedAt}
                       now={sidebarNow}
@@ -6716,8 +6777,9 @@ function DesktopWorkspace() {
         {showSideTerminal && !remoteSelected && <SurfaceStrip />}
         <div className={sideTerminal || split || selectedTerminalId ? styles.paneGroup : styles.paneDock} style={split && !sideTerminal && !selectedTerminalId ? { height: cardHeight } : undefined}>
         {terminalClient.current &&
-          terminals.filter((terminal) => !terminal.deferred).map((terminal) => (
-            <section
+          terminals.filter((terminal) => !terminal.deferred).map((terminal) => {
+            const client = paneClient(terminal)
+            return <section
               key={terminal.id}
               aria-label="Terminal"
               data-terminal-drop={terminalIsVisible(terminal) ? terminal.id : undefined}
@@ -6758,13 +6820,13 @@ function DesktopWorkspace() {
                   else setTerminalEscapeArm({ id: terminal.id, deadline: now + 3000 })
                 }}
               >
-                {!terminalIsVisible(terminal) ? null : !selectedTerminalId || split ? (
+                {!terminalIsVisible(terminal) ? null : client && (!selectedTerminalId || split) ? (
                   <TerminalCardHeader
                     actions={paneMenu(terminal)}
                     title={terminal.customTitle ?? terminal.title}
-                    client={terminalClient.current!}
+                    client={client}
                     cwd={terminal.shell.workingDirectory}
-                    projects={projects}
+                    projects={paneProjects(terminal)}
                     armed={terminalEscapeArm?.id === terminal.id}
                     expand={() => toggleTerminalMaximize(terminal)}
                     dismiss={() => selectedTerminalId ? requestCloseTerminal(terminal.id) : hideDockedTerminal(terminal)}
@@ -6843,25 +6905,32 @@ function DesktopWorkspace() {
                 </div>
               )}
               <div className={selectedTerminalId ? styles.terminalBody : styles.terminalCardBody}>
-                <TerminalView
-                  client={terminalClient.current!}
+                {!client ? (
+                  <div role="status" className="error-message">Waiting for the original remote host.</div>
+                ) : <TerminalView
+                  client={client}
                   id={terminal.id}
                   owner={terminal.owner}
                   command={terminal.command}
                   cwd={terminal.launchDirectory ?? terminal.cwd}
-                  historyScope={terminalCloseScope}
+                  restoreRoot={terminal.remote ? terminal.cwd : undefined}
+                  historyScope={terminal.remote ? standaloneScope(terminal.remote) : terminalCloseScope}
                   historyId={terminal.scrollbackId ?? terminal.id}
                   historyAllowed={() => terminalHistoryAllowed(terminal.owner, [
                     ...(terminalHistoryOwners.current.taskState?.sessions ?? []),
                     ...Object.values(terminalHistoryOwners.current.draftTasks),
                   ])}
-                  legacyScrollbackId={daemonConfig.kind === 'external' ? undefined : terminal.legacyScrollbackId}
+                  legacyScrollbackId={terminal.remote || daemonConfig.kind === 'external' ? undefined : terminal.legacyScrollbackId}
                   resume={!!terminal.resume}
                   savedDirectory={terminal.shell.workingDirectory}
                   onMissing={(workingDirectory) => restoreMissingTerminal({
                     ...terminal, shell: { ...terminal.shell, workingDirectory },
                   })}
-                  retain={() => retainedTerminals.current.has(terminal.id) &&
+                  onStarted={terminal.remote ? () => setTerminals(items => items.map(item =>
+                    item.id === terminal.id && (!item.resume || item.error)
+                      ? { ...item, resume: true, error: null } : item,
+                  )) : undefined}
+                  retain={() => (!!terminal.remote || retainedTerminals.current.has(terminal.id)) &&
                     !terminalCloseIntents.current.has(terminal.id)}
                   focusPane={terminal.id === (zoomed ?? (paneFocus && frames.has(paneFocus) ? paneFocus : surfaceId))}
                   active={terminalIsVisible(terminal)}
@@ -6892,11 +6961,12 @@ function DesktopWorkspace() {
                   }}
                   onDisposed={(closed) => {
                     if (!terminalCloseIntents.current.delete(terminal.id)) return
-                    if (closed) terminalCloseQueue.confirm(terminal.id)
-                    else terminalCloseQueue.release(terminal.id)
+                    const queue = paneCloseQueue(terminal)
+                    if (closed) queue.confirm(terminal.id)
+                    else queue.release(terminal.id)
                   }}
-                  onOpenServer={openServer}
-                  onServer={(url) => {
+                  onOpenServer={terminal.remote ? undefined : openServer}
+                  onServer={terminal.remote ? undefined : (url) => {
                     const row = sidebarTerminals.find(({ members }) =>
                       members.some(item => item.id === terminal.id),
                     )
@@ -6988,7 +7058,7 @@ function DesktopWorkspace() {
                           composer.client === connectedClient) composer.stopFromTerminal()
                     }
                     else if (shortcut === 'new' && selectedTerminalId && !zoomed)
-                      createTerminal(terminal.shell.workingDirectory || terminal.cwd, undefined, true)
+                      createTerminal(terminal.shell.workingDirectory || terminal.cwd, undefined, true, { remote: terminal.remote })
                     else if (shortcut === 'new' && !selectedTerminalId && !standaloneDock && terminal.owner)
                       createTaskTerminalTab(terminal)
                     else if (shortcut === 'split' || shortcut === 'split-down' || shortcut === 'new')
@@ -7003,10 +7073,10 @@ function DesktopWorkspace() {
                     } else if (shortcut === 'cycle') openTerminals()
                     else toggleTaskTerminal()
                   }}
-                />
+                />}
               </div>
             </section>
-          ))}
+          })}
         </div>
         {showSideTerminal && !remoteSelected && <TerminalPanelResize />}
         </div>
@@ -7883,9 +7953,7 @@ function DesktopWorkspace() {
           key={finderProjectPickerOpen}
           history={finderProjectPickerOpen === 'task' ? undefined : draftSwitcher.history.current}
           purpose={finderProjectPickerOpen === 'task' && taskPickerIncognito ? 'incognito' : finderProjectPickerOpen}
-          projects={finderProjectPickerOpen === 'terminal'
-            ? finderProjects.filter((project) => project.owner.kind === 'local')
-            : finderProjectPickerOpen === 'task' ? taskProjects : finderProjects}
+          projects={finderProjectPickerOpen === 'task' ? taskProjects : finderProjects}
           error={finderProjectError}
           connecting={finderProjectConnecting}
           onBrowse={finderProjectPickerOpen === 'task' ? () => {
@@ -7938,8 +8006,8 @@ function DesktopWorkspace() {
               setFinderProjectPickerOpen(false)
               return
             }
-            if (finderProjectPickerOpen === 'terminal') {
-              if (project.owner.kind !== 'local' || !connectedClient.connected) return
+            if (finderProjectPickerOpen === 'terminal' && project.owner.kind === 'local') {
+              if (!connectedClient.connected) return
               setFinderProjectPickerOpen(false)
               createTerminal(project.path, undefined, true)
               return
@@ -7961,6 +8029,26 @@ function DesktopWorkspace() {
               }
               if (!ownerClient?.connected) throw new Error('The remote daemon is disconnected.')
               if (finderProjectRequest.current !== request || connectedClientRef.current !== connectedClient) return
+              if (finderProjectPickerOpen === 'terminal' && project.owner.kind === 'remote') {
+                const hostId = project.owner.hostId
+                const transport = hostIdentity && await remoteWorkspace?.remotes.terminalScopeFor(hostId, hostIdentity)
+                if (finderProjectRequest.current !== request || connectedClientRef.current !== connectedClient) return
+                if (!transport || !remoteWorkspace ||
+                    remoteWorkspace.remotes.identityFor(hostId) !== hostIdentity ||
+                    remoteWorkspace.remotes.clientFor(hostId) !== ownerClient || !ownerClient.connected ||
+                    !remoteWorkspace.remotes.state.hosts[hostId]?.catalog?.projects.some(
+                      row => row.id === project.id && row.path === project.path && !row.temporary && row.kind !== 'friends',
+                    )) throw new Error('The remote project changed.')
+                const remote = { hostId, transport }
+                terminalHosts.refresh(remoteWorkspace.remotes, Object.keys(remoteWorkspace.remotes.state.hosts))
+                if (!terminalHosts.queue(remote).isDurable()) {
+                  setFinderProjectError('Terminal close recovery is unavailable.')
+                  return
+                }
+                createTerminal(project.path, undefined, true, { remote })
+                setFinderProjectPickerOpen(false)
+                return
+              }
               if (finderProjectPickerOpen === 'task' && project.owner.kind === 'remote') {
                 if (!hostIdentity || !startRemoteProjectDraft(project.owner.hostId, hostIdentity, project.id, {
                   incognito: taskPickerIncognito,
@@ -8011,25 +8099,24 @@ function DesktopWorkspace() {
             />
           </DesktopSidePanel>
         )}
-      {fileFinderOpen === 'terminal' && selectedTerminalId && terminalRoot && connectedClient?.connected && (
+      {fileFinderOpen === 'terminal' && selectedTerminalId && terminalRoot && terminalFinderClient?.connected && (
         <FileFinder
           key={terminalRoot.scope}
-          client={connectedClient}
+          client={terminalFinderClient}
           root={terminalRoot.path}
           task={null}
           previousFocus={fileFinderPreviousFocus.current}
-          canRestoreFocus={() => terminalRootRef.current === terminalRoot.scope && connectedClientRef.current === connectedClient}
+          canRestoreFocus={() => !!currentTerminalFinder()}
           onClose={closeTerminalFinder}
           onSelect={(target) => {
-            if (terminalRootRef.current !== terminalRoot.scope || connectedClientRef.current !== connectedClient ||
-                !connectedClient.connected) return
+            if (!currentTerminalFinder()) return
             const privateTask = !terminalHistoryAllowed(terminalRoot.owner, [
               ...(terminalHistoryOwners.current.taskState?.sessions ?? []),
               ...Object.values(terminalHistoryOwners.current.draftTasks),
             ])
             setProjectFile({
               id: crypto.randomUUID(), projectId: 'terminal:' + terminalRoot.pane, cwd: terminalRoot.path, target,
-              terminal: { anchor: selectedTerminalId, pane: terminalRoot.pane, client: connectedClient, privateTask },
+              terminal: { anchor: selectedTerminalId, pane: terminalRoot.pane, client: terminalFinderClient, privateTask, remote: terminalHost },
             })
             setFileFinderOpen(false)
           }}

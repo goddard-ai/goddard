@@ -4,7 +4,19 @@ import type { DetachedTerminalReason } from './terminal-ownership'
 import type { TerminalShellState } from './terminal-shell-state'
 import { insideWorkspace } from './archive-cleanup'
 
+export type TerminalHost = { hostId: string; transport: string }
+function validHost(value: unknown): value is TerminalHost {
+  const host = value as Partial<TerminalHost> | null
+  return (
+    typeof host?.hostId === 'string' &&
+    !!host.hostId &&
+    typeof host.transport === 'string' &&
+    /^remote-terminal-v1:[a-f0-9]{64}$/.test(host.transport)
+  )
+}
+
 export type DesktopTerminal = {
+  remote?: TerminalHost
   id: string
   cwd: string
   title: string
@@ -48,6 +60,7 @@ export function savedTerminalLayoutUses(
   scope: string,
   owners: readonly string[],
   workspace: string,
+  transport?: string,
 ) {
   const raw = storage.getItem(key(scope))
   if (raw === null) return false
@@ -57,7 +70,19 @@ export function savedTerminalLayoutUses(
     directory(value) && !value.split('/').some((segment) => segment === '.' || segment === '..')
   return data.terminals.some((item: unknown) => {
     if (!item || typeof item !== 'object') throw new Error('Invalid saved terminal')
-    const terminal = item as { owner?: unknown; cwd?: unknown; directory?: unknown }
+    const terminal = item as {
+      owner?: unknown
+      cwd?: unknown
+      directory?: unknown
+      remote?: unknown
+      remoteCwd?: unknown
+    }
+    if ('remote' in terminal) {
+      if (!validHost(terminal.remote) || !checkPath(terminal.remoteCwd))
+        throw new Error('Invalid remote terminal')
+      if (terminal.remote.transport !== transport) return false
+      terminal.cwd = terminal.remoteCwd
+    } else if (transport) return false
     if (
       !checkPath(terminal.cwd) ||
       (terminal.directory != null && !checkPath(terminal.directory)) ||
@@ -112,6 +137,7 @@ function repair(groups: unknown, items: DesktopTerminal[]) {
     }
     const tree = read(group, 0)
     if (invalid || !tree || typeof tree === 'string') continue
+    if (new Set([...members].map((id) => records.get(id)?.remote?.transport)).size !== 1) continue
     for (const id of members) used.add(id)
     result.push(tree)
   }
@@ -127,6 +153,7 @@ export function encodeTerminalLayout(layout: Layout, sessions: readonly Owner[])
     ({
       id,
       cwd,
+      remote,
       owner,
       pinned,
       customTitle,
@@ -141,7 +168,8 @@ export function encodeTerminalLayout(layout: Layout, sessions: readonly Owner[])
       commandTerminal,
     }) => ({
       id,
-      cwd,
+      // Older readers require cwd. Never let them launch a remote path locally.
+      ...(remote ? { remote, remoteCwd: cwd } : { cwd }),
       owner,
       pinned,
       customTitle,
@@ -172,6 +200,7 @@ export function readTerminalLayout(
   sessions: readonly Owner[],
   closing: (id: string) => boolean,
   legacy?: () => Layout | undefined,
+  remoteClosing?: (host: TerminalHost, id: string) => boolean,
 ): Layout {
   const raw = storage.getItem(key(scope))
   if (raw === null && legacy) {
@@ -184,13 +213,18 @@ export function readTerminalLayout(
   const terminals: DesktopTerminal[] = []
   const seen = new Set<string>()
   for (const item of data.terminals) {
-    if (!validId(item?.id) || !directory(item.cwd) || seen.has(item.id) || closing(item.id))
+    if (!validId(item?.id) || seen.has(item.id)) continue
+    const remote = 'remote' in item ? item.remote : undefined
+    if (remote !== undefined && (!validHost(remote) || item.owner !== undefined || !remoteClosing))
       continue
+    const cwd = remote ? item.remoteCwd : item.cwd
+    if (!directory(cwd) || (remote ? remoteClosing!(remote, item.id) : closing(item.id))) continue
     if (item.owner !== undefined && (!item.owner || !owners.has(item.owner))) continue
     seen.add(item.id)
     terminals.push({
       id: item.id,
-      cwd: item.cwd,
+      cwd,
+      remote,
       owner: item.owner,
       pinned: item.pinned === true,
       customTitle: typeof item.customTitle === 'string' ? item.customTitle : undefined,
@@ -212,7 +246,7 @@ export function readTerminalLayout(
       legacyScrollbackId:
         typeof item.legacyScrollbackId === 'string' ? item.legacyScrollbackId : undefined,
       shell: {
-        workingDirectory: directory(item.directory) ? item.directory : item.cwd,
+        workingDirectory: directory(item.directory) ? item.directory : cwd,
         running: false,
         initial: 'restoring',
         lastExit: null,

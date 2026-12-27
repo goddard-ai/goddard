@@ -142,15 +142,17 @@ test('file finder visits distinguish identically named remote projects and fall 
   expect(next.rows[next.index]?.destination).toBe(second)
 })
 
-test('terminal switcher cannot open a remote path on the local daemon or offer draft actions', () => {
+test('terminal switcher retains the selected host and excludes unbound rows and draft actions', () => {
   const pool = destinationChoices(
     [local, second, remote, { ...local, taskTarget: 'directory' }],
     [JSON.stringify(['build', 'lake'])],
     'terminal',
   )
-  expect(pool.initial.map((row) => row.destination)).toEqual([second, local])
-  expect(searchDraftProjects(pool, 'lake').map((row) => row.destination)).toEqual([local])
-  expect(destinationChoices([remote], [], 'terminal').initial).toEqual([])
+  expect(pool.initial.map((row) => row.destination)).toEqual([remote, second, local])
+  expect(searchDraftProjects(pool, 'lake').map((row) => row.destination)).toEqual([local, remote])
+  expect(
+    destinationChoices([{ ...remote, hostIdentity: undefined }], [], 'terminal').initial,
+  ).toEqual([])
 })
 
 test('selection rejects changed paths, replaced host identities and local aliases after opening', () => {

@@ -1,4 +1,4 @@
-import { readTerminalLayout, writeTerminalLayout } from './terminal-layout'
+import { readTerminalLayout, writeTerminalLayout, savedTerminalLayoutUses, type DesktopTerminal } from './terminal-layout'
 import { terminalRows } from './terminal-sidebar'
 import { insideWorkspace } from './archive-cleanup'
 import type { AgentSession, CustomCommand, Project } from '@waku/client'
@@ -262,12 +262,22 @@ export function remoteTerminalUses(identity: object, ids: readonly string[], pat
 }
 
 /** Saved docks can own a remote checkout before they have been reopened. */
+const standalone = new Set<readonly DesktopTerminal[]>()
+export function trackStandaloneTerminals(rows: readonly DesktopTerminal[]) {
+  standalone.add(rows)
+  return () => { standalone.delete(rows) }
+}
+
 export function remoteSavedTerminalUses(
   storage: Storage,
   transport: string,
   ids: readonly string[],
   path: string,
 ) {
+  for (const rows of standalone) {
+    if (rows.some(row => row.remote?.transport === transport && !row.exited &&
+        (insideWorkspace(row.cwd, path) || insideWorkspace(row.shell.workingDirectory, path)))) return true
+  }
   const prefix = 'goddard.one.terminal-layout.v1:'
   for (let index = 0; index < storage.length; index++) {
     const key = storage.key(index)
@@ -278,6 +288,10 @@ export function remoteSavedTerminalUses(
       scope = decodeURIComponent(key.slice(prefix.length))
       parts = JSON.parse(scope)
     } catch {
+      continue
+    }
+    if (Array.isArray(parts) && (parts[0] === 'local' || parts[0] === 'external')) {
+      if (savedTerminalLayoutUses(storage, scope, ids, path, transport)) return true
       continue
     }
     if (

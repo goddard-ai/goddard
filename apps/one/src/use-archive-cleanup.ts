@@ -6,6 +6,7 @@ import { isProjectlessPath } from './projectless'
 import { savedTerminalLayoutUses } from './terminal-layout'
 
 type Terminal = {
+  remote?: object
   deferred?: boolean
   owner?: string
   exited: boolean
@@ -119,7 +120,7 @@ export function useArchiveCleanup(
               (!!selected && ids.includes(selected)) ||
               terminals.some(
                 (item) =>
-                  !item.exited &&
+                  !item.remote && !item.exited &&
                   !item.deferred &&
                   ((item.owner && ids.includes(item.owner)) ||
                     insideWorkspace(item.cwd, path) ||

@@ -1,3 +1,5 @@
+import { standaloneTerminalHosts, standaloneScope } from './standalone-terminal-hosts'
+import { remoteSavedTerminalUses, trackStandaloneTerminals } from './remote-terminals'
 import { expect, test } from 'bun:test'
 import {
   readTerminalLayout,
@@ -222,4 +224,171 @@ test('a deferred legacy pane retains its sidecar reference until the new shell t
   layout.terminals[0] = { ...layout.terminals[0], deferred: false, resume: false }
   save()
   expect(read().terminals[0].legacyScrollbackId).toBeUndefined()
+})
+
+const host = { hostId: 'dev', transport: 'remote-terminal-v1:' + 'a'.repeat(64) }
+const otherHost = { hostId: 'dev', transport: 'remote-terminal-v1:' + 'b'.repeat(64) }
+
+test('standalone remote layouts round trip without exposing remote roots to local launchers', () => {
+  const storage = memoryStorage()
+  const local = terminal()
+  const remote = {
+    ...terminal(),
+    remote: host,
+    cwd: '/server',
+    shell: { ...local.shell, workingDirectory: '/server/sub' },
+  }
+  const layout = {
+    terminals: [remote, local],
+    groups: [{ first: remote.id, second: local.id, down: false }],
+    selected: remote.id,
+    expanded: true,
+  }
+  writeTerminalLayout(storage, 'local', layout, [])
+  const raw = JSON.parse(storage.getItem(storage.key(0)!)!)
+  expect(raw.terminals[0].cwd).toBeUndefined()
+  expect(
+    readTerminalLayout(storage, 'local', [], () => false).terminals.map((item) => item.id),
+  ).toEqual([local.id])
+  const restored = readTerminalLayout(
+    storage,
+    'local',
+    [],
+    () => false,
+    undefined,
+    () => false,
+  )
+  expect(restored.terminals[0]).toMatchObject({
+    remote: host,
+    cwd: '/server',
+    resume: true,
+    shell: { workingDirectory: '/server/sub' },
+  })
+  expect(restored.groups).toEqual([])
+  expect(restored.selected).toBe(remote.id)
+  expect(
+    readTerminalLayout(
+      storage,
+      'local',
+      [],
+      () => false,
+      undefined,
+      (route, id) => route.transport === host.transport && id === remote.id,
+    ).selected,
+  ).toBeNull()
+  raw.terminals[0].remote.transport = 'bad'
+  raw.terminals[0].cwd = '/should-not-open'
+  storage.setItem(storage.key(0)!, JSON.stringify(raw))
+  expect(
+    readTerminalLayout(
+      storage,
+      'local',
+      [],
+      () => false,
+      undefined,
+      () => false,
+    ).terminals.map((item) => item.id),
+  ).toEqual([local.id])
+})
+
+test('remote panes hold archive cleanup only for the matching transport, before and after restore', () => {
+  const storage = memoryStorage()
+  const scope = JSON.stringify(['local', 'default'])
+  const remote = { ...terminal(), remote: host }
+  const untrack = trackStandaloneTerminals([remote])
+  try {
+    expect(remoteSavedTerminalUses(storage, host.transport, [], '/repo')).toBe(true)
+    expect(remoteSavedTerminalUses(storage, otherHost.transport, [], '/repo')).toBe(false)
+  } finally {
+    untrack()
+  }
+  expect(remoteSavedTerminalUses(storage, host.transport, [], '/repo')).toBe(false)
+  writeTerminalLayout(
+    storage,
+    scope,
+    { terminals: [remote], groups: [], selected: null, expanded: true },
+    [],
+  )
+  expect(remoteSavedTerminalUses(storage, host.transport, [], '/repo/sub')).toBe(true)
+  expect(remoteSavedTerminalUses(storage, otherHost.transport, [], '/repo')).toBe(false)
+  expect(savedTerminalLayoutUses(storage, scope, [], '/repo')).toBe(false)
+})
+
+test('a pending close cannot follow a reused host name, even across restart', async () => {
+  const storage = memoryStorage()
+  const id = crypto.randomUUID()
+  const first = standaloneTerminalHosts(
+    () => storage,
+    () => {},
+  )
+  expect(first.queue(host).stage(id)).toBe(true)
+  first.dispose()
+  const closed: string[] = []
+  const routes = standaloneTerminalHosts(
+    () => storage,
+    () => {},
+  )
+  const conn = (name: string) =>
+    ({
+      connected: true,
+      request: async (command: { type: string }, target: string) => {
+        closed.push([name, command.type, target].join('/'))
+        return { type: 'ack' }
+      },
+    }) as unknown as WakuClient
+  let client = conn('other'),
+    identity = {},
+    transport = otherHost.transport
+  const remotes = {
+    clientFor: () => client,
+    identityFor: () => identity,
+    terminalScopeFor: async () => transport,
+  }
+  routes.refresh(remotes, ['dev'])
+  await Promise.resolve()
+  expect(routes.client(host)).toBeNull()
+  expect(routes.client(otherHost)).toBe(client)
+  expect(closed).toEqual([])
+  expect(standaloneScope(host)).not.toBe(standaloneScope(otherHost))
+  identity = {}
+  expect(routes.client(otherHost)).toBeNull()
+  transport = host.transport
+  client = conn('original')
+  routes.refresh(remotes, ['dev'])
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(routes.client(host)).toBe(client)
+  expect(closed).toEqual(['original/closeTerminal/' + id])
+  expect(routes.queue(host).isPending(id)).toBe(true)
+  expect(storage.length).toBe(0)
+  routes.dispose()
+})
+
+test('late transport resolution cannot rebind an old terminal to a replacement client', async () => {
+  const routes = standaloneTerminalHosts(
+    () => null,
+    () => {},
+  )
+  let release!: (scope: string) => void
+  const old = new Promise<string>((resolve) => {
+    release = resolve
+  })
+  let identity = {},
+    client = { connected: true } as WakuClient
+  const remotes = {
+    identityFor: () => identity,
+    clientFor: () => client,
+    terminalScopeFor: () => old,
+  }
+  routes.refresh(remotes, ['dev'])
+  client = { connected: true } as WakuClient
+  identity = {}
+  routes.refresh({ ...remotes, terminalScopeFor: async () => otherHost.transport }, ['dev'])
+  release(host.transport)
+  await Promise.resolve()
+  expect(routes.client(host)).toBeNull()
+  expect(routes.client(otherHost)).toBe(client)
+  routes.refresh(null, [])
+  expect(routes.client(otherHost)).toBeNull()
+  routes.dispose()
 })
