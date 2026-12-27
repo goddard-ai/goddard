@@ -1,0 +1,1 @@
+- In the One desktop preview, Find and Replace accepts named regex captures such as `(?<item.id>\d+)` and `${item.id}`.

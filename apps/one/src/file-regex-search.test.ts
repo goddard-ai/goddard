@@ -37,6 +37,41 @@ test('regex replacement expands Rust-style captures and skips empty matches', ()
   ).toEqual({ text: 'bb', count: 0 })
 })
 
+test('search and replace share Rust capture names and braced references', () => {
+  const input = {
+    text: 'a1 b2',
+    query: '(?<café>[a-z])(?P<item[0].id>\\d)',
+    replacement: '${item[0].id}-${café}-$1-$2-$$-${missing.name}-$g0',
+    ...flags,
+  }
+  const { matches } = findFileRegex(input)
+  expect(matches).toEqual([
+    { start: 0, end: 2 },
+    { start: 3, end: 5 },
+  ])
+  expect(replaceFileRegex({ ...input, only: matches[1] })).toEqual({
+    text: 'a1 2-b-b-2-$--',
+    count: 1,
+  })
+  for (const query of ['(?<1>x)', '(?<a-b>x)', '(?<é>a)(?P<é>b)'])
+    expect(() => findFileRegex({ ...input, query })).toThrow('Invalid')
+})
+
+test('replacement keeps literal dollars and bounds repeated capture expansion', () => {
+  const input = { text: 'ab', query: '(a)(?<g0>b)', ...flags }
+  expect(
+    replaceFileRegex({ ...input, replacement: '$g0 $$ $0 ${missing} ${open' }),
+  ).toEqual({ text: 'b $ ab  ${open', count: 1 })
+  expect(() =>
+    replaceFileRegex({
+      ...input,
+      text: 'a'.repeat(8192),
+      query: '(?<row.value>a+)',
+      replacement: '${row.value}'.repeat(513),
+    }),
+  ).toThrow('too large')
+})
+
 test('regex result cap does not truncate replacement', () => {
   const text = 'a '.repeat(20_001)
   const input = { text, query: 'a', ...flags }

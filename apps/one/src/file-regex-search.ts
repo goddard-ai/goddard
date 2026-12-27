@@ -38,13 +38,34 @@ function wholeWord(text: string, start: number, end: number) {
   return left !== first && final !== right
 }
 
-// RE2 uses ASCII shorthand classes; desktop Rust regex uses Unicode by default.
-function unicodeShorthands(pattern: string) {
+// RE2 uses ASCII shorthands and capture names. Keep Rust names in the
+// replacement namespace and give the engine a unique ASCII name per group.
+function translatePattern(pattern: string, names: Map<string, string>) {
   const wordClass = '\\p{Alphabetic}\\p{M}\\p{Nd}\\p{Pc}\\x{200C}\\x{200D}'
   let result = ''
   let inClass = false
   for (let i = 0; i < pattern.length; i++) {
     const char = pattern[i]!
+    if (
+      !inClass &&
+      char === '(' &&
+      (pattern.startsWith('(?<', i) || pattern.startsWith('(?P<', i))
+    ) {
+      const start = i + (pattern[i + 2] === 'P' ? 4 : 3)
+      const end = pattern.indexOf('>', start)
+      const name = pattern.slice(start, end)
+      if (
+        end < 0 ||
+        names.has(name) ||
+        !/^[\p{Alphabetic}_][\p{Alphabetic}\p{N}_.\[\]]*$/u.test(name)
+      )
+        throw new Error('Invalid capture name.')
+      const alias = 'g' + names.size
+      names.set(name, alias)
+      result += '(?P<' + alias + '>'
+      i = end
+      continue
+    }
     if (char === '[') {
       inClass = true
       result += char
@@ -88,6 +109,7 @@ function unicodeShorthands(pattern: string) {
 }
 
 function expression(input: RegexRequest) {
+  const names = new Map<string, string>()
   if (input.query.length > 1024)
     throw new Error('Regular expression is too long.')
   if (input.query.includes('(?-u'))
@@ -95,7 +117,7 @@ function expression(input: RegexRequest) {
   const flags = RE2JS.MULTILINE | (input.matchCase ? 0 : RE2JS.CASE_INSENSITIVE)
   let regex: RE2JS
   try {
-    regex = RE2JS.compile(unicodeShorthands(input.query), flags)
+    regex = RE2JS.compile(translatePattern(input.query, names), flags)
   } catch (cause) {
     if (
       cause instanceof Error &&
@@ -107,12 +129,14 @@ function expression(input: RegexRequest) {
   }
   if (regex.programSize() > 10_000)
     throw new Error('Regular expression is too complex.')
-  return regex
+  return { regex, names }
 }
 
-function* matches(input: RegexRequest): Generator<RegExpMatchArray> {
-  if (!input.query) return
-  for (const match of expression(input).matchAll(input.text)) {
+function* matches(
+  input: RegexRequest,
+  regex: RE2JS,
+): Generator<RegExpMatchArray> {
+  for (const match of regex.matchAll(input.text)) {
     const start = match.index!
     const end = start + match[0].length
     if (
@@ -125,37 +149,53 @@ function* matches(input: RegexRequest): Generator<RegExpMatchArray> {
 }
 
 /** Rust regex replacement uses $name, ${name}, $1, and $$ references. */
-function expand(template: string, match: RegExpMatchArray) {
-  let result = ''
-  for (let index = 0; index < template.length;) {
-    if (template[index] !== '$') {
-      result += template[index++]
+function replacementParts(
+  template: string,
+  names: Map<string, string>,
+  regex: RE2JS,
+) {
+  const groups = regex.namedGroups()
+  const parts: (number | string)[] = []
+  const lastBrace = template.lastIndexOf('}')
+  let offset = 0
+  for (
+    let i = template.indexOf('$');
+    i >= 0;
+    i = template.indexOf('$', offset)
+  ) {
+    if (i > offset) parts.push(template.slice(offset, i))
+    offset = i + 1
+    if (template[offset] === '$') {
+      parts.push('$')
+      offset++
       continue
     }
-    if (template[index + 1] === '$') {
-      result += '$'
-      index += 2
-      continue
+    let key: string
+    if (template[offset] === '{' && offset < lastBrace) {
+      const end = template.indexOf('}', offset)
+      key = template.slice(offset + 1, end)
+      offset = end + 1
+    } else {
+      const name = /^[A-Za-z0-9_]+/.exec(template.slice(offset))
+      if (!name) {
+        parts.push('$')
+        continue
+      }
+      key = name[0]
+      offset += key.length
     }
-    const rest = template.slice(index + 1)
-    const named = /^(?:\{([A-Za-z0-9_]+)\}|([A-Za-z0-9_]+))/.exec(rest)
-    if (!named) {
-      result += '$'
-      index++
-      continue
-    }
-    const key = named[1] ?? named[2]!
-    result += /^\d+$/.test(key)
-      ? (match[Number(key)] ?? '')
-      : (match.groups?.[key] ?? '')
-    index += 1 + named[0].length
+    const alias = names.get(key)
+    if (alias) parts.push(groups[alias]!)
+    else if (/^\+?\d+$/.test(key)) parts.push(Number(key))
   }
-  return result
+  if (offset < template.length) parts.push(template.slice(offset))
+  return parts
 }
 
 export function findFileRegex(input: RegexRequest) {
   const result: FileMatch[] = []
-  for (const match of matches(input)) {
+  if (!input.query) return { matches: result, limited: false }
+  for (const match of matches(input, expression(input).regex)) {
     if (result.length === 20_000) return { matches: result, limited: true }
     result.push({ start: match.index!, end: match.index! + match[0].length })
   }
@@ -163,22 +203,30 @@ export function findFileRegex(input: RegexRequest) {
 }
 
 export function replaceFileRegex(input: RegexReplaceRequest) {
+  if (!input.query) return { text: input.text, count: 0 }
+  const { regex, names } = expression(input)
+  const template = replacementParts(input.replacement, names, regex)
   const parts: string[] = []
   let batch: string[] = []
   let offset = 0
   let length = 0
   let count = 0
-  for (const match of matches(input)) {
+  for (const match of matches(input, regex)) {
     const start = match.index!
     const end = start + match[0].length
     if (input.only && (start !== input.only.start || end !== input.only.end))
       continue
     const prefix = input.text.slice(offset, start)
-    const replacement = expand(input.replacement, match)
-    length += prefix.length + replacement.length
-    if (length > maxEditableFileUnits)
-      throw new Error('The replacement would make the file too large.')
-    batch.push(prefix, replacement)
+    batch.push(prefix)
+    length += prefix.length
+    for (const part of template) {
+      const value = typeof part === 'number' ? match[part] : part
+      if (!value) continue
+      length += value.length
+      if (length > maxEditableFileUnits)
+        throw new Error('The replacement would make the file too large.')
+      batch.push(value)
+    }
     offset = end
     count++
     if (count % 2048 === 0) {
