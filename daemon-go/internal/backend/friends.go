@@ -31,7 +31,7 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 	}
 	var key string
 	switch kind {
-	case "sendFileToFriend", "sendMessageToFriend", "cancelTransfer", "disableFriendSync", "unshareProjectWithFriend", "shareProjectWithFriend", "setFriendSessionSharing", "getFriendSessions", "setFriendNickname", "sendFriendRequest", "respondFriendRequest", "probeFriend", "getFriends", "setFriendSyncConfig", "getFriendSyncBranches":
+	case "sendFileToFriend", "sendMessageToFriend", "cancelTransfer", "disableFriendSync", "enableFriendSync", "syncProjectWithFriend", "unshareProjectWithFriend", "shareProjectWithFriend", "setFriendSessionSharing", "getFriendSessions", "setFriendNickname", "sendFriendRequest", "respondFriendRequest", "probeFriend", "getFriends", "setFriendSyncConfig", "getFriendSyncBranches":
 	case "setFriendDisplayName":
 		key = "name"
 	case "withdrawFriendRequest", "removeFriend":
@@ -97,25 +97,35 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 			return nil, err
 		}
 		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
-	case "unshareProjectWithFriend", "shareProjectWithFriend", "setFriendSessionSharing":
+	case "enableFriendSync", "syncProjectWithFriend", "unshareProjectWithFriend", "shareProjectWithFriend", "setFriendSessionSharing":
 		if b.Network == nil {
 			return nil, errors.New("friend transport unavailable")
 		}
 		var peer, origin, path string
-		if kind == "unshareProjectWithFriend" {
+		if kind == "unshareProjectWithFriend" || kind == "enableFriendSync" {
 			fields, err := exactObject(request.Command, "type", "nodeId", "originUrl")
 			if err != nil || requiredWorkspaceString(fields, "nodeId", &peer) != nil || requiredWorkspaceString(fields, "originUrl", &origin) != nil {
 				return nil, errors.New("invalid project share")
 			}
-			if err = b.Network.Unshare(peer, origin); err != nil {
+			if kind == "enableFriendSync" {
+				err = b.Network.EnableSync(ctx, peer, origin)
+			} else {
+				err = b.Network.Unshare(peer, origin)
+			}
+			if err != nil {
 				return nil, err
 			}
-		} else if kind == "shareProjectWithFriend" {
+		} else if kind == "shareProjectWithFriend" || kind == "syncProjectWithFriend" {
 			fields, err := exactObject(request.Command, "type", "nodeId", "projectPath")
 			if err != nil || requiredWorkspaceString(fields, "nodeId", &peer) != nil || requiredWorkspaceString(fields, "projectPath", &path) != nil {
 				return nil, errors.New("invalid project share")
 			}
-			if err = b.Network.Share(ctx, peer, path); err != nil {
+			if kind == "syncProjectWithFriend" {
+				err = b.Network.SyncProject(ctx, peer, path)
+			} else {
+				err = b.Network.Share(ctx, peer, path)
+			}
+			if err != nil {
 				return nil, err
 			}
 		} else {
@@ -251,14 +261,14 @@ func (b *FriendsBackend) sync(ctx context.Context, cmd json.RawMessage, kind str
 	if out != "" {
 		names = strings.Split(out, "\n")
 	}
-	def, err := friendDefaultBranch(ctx, repo)
+	def, err := FriendDefaultBranch(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
 	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "friendSyncBranches", "linkId": *id, "branches": names, "defaultBranch": def}})
 }
 
-func friendDefaultBranch(ctx context.Context, repo string) (*string, error) {
+func FriendDefaultBranch(ctx context.Context, repo string) (*string, error) {
 	remote, err := branchOptional(ctx, repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
 	if err != nil {
 		return nil, err

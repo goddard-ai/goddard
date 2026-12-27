@@ -232,6 +232,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return id, err
 	}
 	peers.Cleanup = backend.FriendCleanup(friendStore.Dir)
+	peers.DefaultBranch = backend.FriendDefaultBranch
 	peers.Repositories = backend.FriendRepositories(state.Live)
 	peers.ListSessions = backend.FriendSessionSource(state.Live)
 	defer peers.Close()

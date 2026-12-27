@@ -81,6 +81,34 @@ func safeOrigin(origin string) bool {
 }
 
 func (n *Network) editShares(peer, direction string, edit func(document, projects, []projectRecord) ([]projectRecord, error)) error {
+	return n.editProjects(peer, direction == "outgoing", func(d document, p projects, doc map[string]json.RawMessage) error {
+		var err error
+		records := []projectRecord{}
+		if raw := doc[direction]; raw != nil {
+			decoder := json.NewDecoder(bytes.NewReader(raw))
+			decoder.UseNumber()
+			if err := decoder.Decode(&records); err != nil {
+				return err
+			}
+			for _, record := range records {
+				if record == nil {
+					return errors.New("invalid project share")
+				}
+			}
+		}
+		records, err = edit(d, p, records)
+		if err != nil {
+			return err
+		}
+		doc[direction], err = json.Marshal(records)
+		if err != nil {
+			return err
+		}
+		return nil
+	})
+}
+
+func (n *Network) editProjects(peer string, announce bool, edit func(document, projects, map[string]json.RawMessage) error) error {
 	s := n.store
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -110,25 +138,7 @@ func (n *Network) editShares(peer, direction string, edit func(document, project
 	if err := json.Unmarshal(initial, &p); err != nil {
 		return err
 	}
-	records := []projectRecord{}
-	if raw := doc[direction]; raw != nil {
-		decoder := json.NewDecoder(bytes.NewReader(raw))
-		decoder.UseNumber()
-		if err := decoder.Decode(&records); err != nil {
-			return err
-		}
-		for _, record := range records {
-			if record == nil {
-				return errors.New("invalid project share")
-			}
-		}
-	}
-	records, err = edit(d, p, records)
-	if err != nil {
-		return err
-	}
-	doc[direction], err = json.Marshal(records)
-	if err != nil {
+	if err := edit(d, p, doc); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(doc, "", "  ")
@@ -142,7 +152,7 @@ func (n *Network) editShares(peer, direction string, edit func(document, project
 	if err = install(path, data, false); err != nil {
 		return err
 	}
-	if direction == "outgoing" {
+	if announce {
 		set := []sharedRepo{}
 		for _, o := range p.Outgoing {
 			if o.Peer == peer && safeOrigin(o.Origin) {
@@ -162,6 +172,14 @@ func (n *Network) editShares(peer, direction string, edit func(document, project
 }
 
 func (n *Network) Share(ctx context.Context, peer, path string) error {
+	return n.share(ctx, peer, path, false)
+}
+
+func (n *Network) SyncProject(ctx context.Context, peer, path string) error {
+	return n.share(ctx, peer, path, true)
+}
+
+func (n *Network) share(ctx context.Context, peer, path string, syncProject bool) error {
 	if n.Repositories == nil {
 		return errors.New("project catalog unavailable")
 	}
@@ -175,12 +193,19 @@ func (n *Network) Share(ctx context.Context, peer, path string) error {
 		if !safeOrigin(repo.Origin) {
 			return errors.New("use an origin without embedded credentials or query parameters before sharing")
 		}
-		return n.editShares(peer, "outgoing", func(_ document, p projects, records []projectRecord) ([]projectRecord, error) {
+		err := n.editShares(peer, "outgoing", func(_ document, p projects, records []projectRecord) ([]projectRecord, error) {
 			if shareIndex(p.Outgoing, peer, repo.Origin) >= 0 {
+				if syncProject {
+					return records, nil
+				}
 				return nil, errors.New("already shared with them")
 			}
 			return append(records, projectRecord{"peer": peer, "name": repo.Name, "repo_path": repo.Path, "origin_url": repo.Origin, "peer_sync_enabled": false, "share_sessions": false, "shared_at_ms": time.Now().UnixMilli()}), nil
 		})
+		if err != nil || !syncProject {
+			return err
+		}
+		return n.enableLink(ctx, peer, repo.Origin, outgoingLink)
 	}
 	return errors.New("no project at that path")
 }

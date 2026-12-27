@@ -45,6 +45,7 @@ func TestIrohFriendRequests(t *testing.T) {
 				return live.ReceiveFriendChat(ctx, store.Dir, id, sender, title, text)
 			}
 		}
+		n.DefaultBranch = func(context.Context, string) (*string, error) { branch := "main"; return &branch, nil }
 		n.Repositories = func(context.Context) []Repository {
 			if name == "Bob" {
 				return []Repository{{Name: "Shared", Path: "/shared", Origin: "git@host:Owner/Repo"}}
@@ -167,6 +168,9 @@ func TestIrohFriendRequests(t *testing.T) {
 	if _, err := a.Sessions(ctx, bob, origin); err == nil || err.Error() != "session sharing is off for that project" {
 		t.Fatal("unexpected session grant", err)
 	}
+	if err = a.EnableSync(ctx, bob, origin); err == nil {
+		t.Fatal("enabled unshared repository")
+	}
 	if err = b.Share(ctx, alice, "/shared"); err != nil {
 		t.Fatal(err)
 	}
@@ -195,6 +199,7 @@ func TestIrohFriendRequests(t *testing.T) {
 		}
 	}
 	waitShare(false)
+	testSyncHandshake(t, ctx, a, b, alice, bob, origin)
 	if _, err = a.Sessions(ctx, bob, origin); err == nil {
 		t.Fatal("sessions on by default")
 	}
@@ -353,4 +358,58 @@ func testTransfers(t *testing.T, ctx context.Context, a, b *Network, bob string,
 			t.Fatal("bad file receipt")
 		}
 	}
+}
+
+func testSyncHandshake(t *testing.T, ctx context.Context, a, b *Network, alice, bob, origin string) {
+	t.Helper()
+	wait := func(n *Network, path string) string {
+		t.Helper()
+		for {
+			var p projects
+			if err := read(n.store.Dir+"/share.json", &p); err != nil {
+				t.Fatal(err)
+			}
+			if path == "" && len(p.Links) == 0 {
+				return ""
+			}
+			if path != "" && len(p.Links) == 1 && p.Links[0].PeerSync {
+				l := p.Links[0]
+				if l.Repo != path || l.ID == "" || len(l.Enabled) != 1 || l.Enabled[0] != "main" || l.AutoPush == nil || !*l.AutoPush {
+					t.Fatal("incorrect sync link")
+				}
+				if n == b && !p.Outgoing[0].PeerSync {
+					t.Fatal("missing outgoing peer state")
+				}
+				return l.ID
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("sync handshake timed out", path, p.Links)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	if err := a.EnableSync(ctx, bob, origin); err != nil {
+		t.Fatal(err)
+	}
+	id := wait(a, "/local")
+	other := wait(b, "/shared")
+	if err := b.SyncProject(ctx, alice, "/shared"); err != nil {
+		t.Fatal(err)
+	}
+	if wait(b, "/shared") != other {
+		t.Fatal("retry replaced sync link")
+	}
+	if err := a.DisableSync(id); err != nil {
+		t.Fatal(err)
+	}
+	wait(b, "")
+	if err := b.SyncProject(ctx, alice, "/shared"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.EnableSync(ctx, bob, origin); err != nil {
+		t.Fatal(err)
+	}
+	wait(a, "/local")
+	wait(b, "/shared")
 }
