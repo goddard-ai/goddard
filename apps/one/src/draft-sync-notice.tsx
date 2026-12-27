@@ -89,26 +89,24 @@ export function DraftSyncNotice(props: Props) {
   }
 
   return (
-    <div className={styles.slot}>
-      {status && (
-        <div className={styles.strip}>
-          <GitActionIcon size={12} name={!info ? 'loading' : info.behind ? 'download' : 'push'} />
-          <span className={styles.summary}>
-            {info ? draftSyncSummary(locale, info) : desktopText(locale, 'sync.refreshing')}
-          </span>
-          {info && hint && (
-            <Tooltip.Root>
-              <Tooltip.Trigger
-                render={<Action type="button" disabled={running} onClick={() => void sync()} />}
-              >
-                <GitActionIcon size={11} name={info.behind ? 'sync' : 'push'} />
-                {name}
-              </Tooltip.Trigger>
-              <Tooltip.Popup className={toolbar.tip}>{hint}</Tooltip.Popup>
-            </Tooltip.Root>
-          )}
-        </div>
-      )}
-    </div>
+    status && (
+      <div className={styles.strip}>
+        <GitActionIcon size={12} name={!info ? 'loading' : info.behind ? 'download' : 'push'} />
+        <span className={styles.summary}>
+          {info ? draftSyncSummary(locale, info) : desktopText(locale, 'sync.refreshing')}
+        </span>
+        {info && hint && (
+          <Tooltip.Root>
+            <Tooltip.Trigger
+              render={<Action type="button" disabled={running} onClick={() => void sync()} />}
+            >
+              <GitActionIcon size={11} name={info.behind ? 'sync' : 'push'} />
+              {name}
+            </Tooltip.Trigger>
+            <Tooltip.Popup className={toolbar.tip}>{hint}</Tooltip.Popup>
+          </Tooltip.Root>
+        )}
+      </div>
+    )
   )
 }

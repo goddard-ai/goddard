@@ -1,6 +1,15 @@
 // Compile the ported surfaces from the same catalogs as the Rust desktop.
 // Keep YAML parsing and filesystem reads out of the native runtime.
 const keys = [
+  'onboarding.open_project_to_begin',
+  'onboarding.description',
+  'onboarding.web_description',
+  'onboarding.open_project_folder',
+  'project.no_project',
+  'onboarding.what_should_we_build',
+  'onboarding.what_should_we_build_in',
+  'onboarding.question_mark',
+  'project.your_project',
   'settings.general',
   'settings.group_git',
   'settings.sync_strategy',

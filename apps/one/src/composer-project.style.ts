@@ -1,5 +1,20 @@
 import { css } from '../styled-system/css/index.mjs'
 export default {
+  greeting: css({
+    background: 'transparent',
+    border: 0,
+    borderBottom: '1px dashed var(--text-secondary)',
+    padding: 0,
+    color: 'var(--text)',
+    fontSize: 'calc(20px * var(--ui-font-scale, 1))',
+    fontWeight: 500,
+    minWidth: 0,
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    _expanded: { borderBottomColor: 'var(--text)' },
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
   panel: css({
     width: '420px',
     maxHeight: '420px',

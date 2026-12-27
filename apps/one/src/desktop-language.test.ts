@@ -69,3 +69,14 @@ test('Find renders the active locale from the same live search state', () => {
   expect(findStatus('ja', 'query', result)).toBe('42+ 件中 2 件目')
   expect(findStatus('zh-CN', 'query', { ...result, limited: false })).toBe('2 / 42')
 })
+
+test('new task greetings keep the selectable project in each language’s word order', () => {
+  const greeting = (locale: 'en' | 'ja' | 'zh-CN') =>
+    desktopText(locale, 'onboarding.what_should_we_build_in') +
+    'Atlas' +
+    desktopText(locale, 'onboarding.question_mark')
+  expect(greeting('en')).toBe('What should we build in\u00a0Atlas?')
+  expect(greeting('ja')).toBe('Atlas\u00a0で何を作りましょうか？')
+  expect(greeting('zh-CN')).toBe('想在\u00a0Atlas 中构建什么？')
+  expect(desktopText('en', 'onboarding.what_should_we_build')).toBe('What should we build?')
+})

@@ -6,6 +6,7 @@ import { transcriptFilePath } from './file-finder-links'
 import { transcriptTaskLink } from './transcript-task-link'
 import { RemoteRewindTranscript } from './remote-rewind-transcript'
 import { RemoteSessionComposer } from './remote-submission-recovery'
+import { isProjectlessPath } from './projectless'
 import { RemoteDraftComposer } from './remote-draft-composer'
 import type { DraftDirectory } from './saved-drafts'
 import { composerGoal } from './goal-command'
@@ -70,6 +71,7 @@ export function useRemoteSelection(workspace: RemoteWorkspace | null) {
 }
 
 export function RemoteTranscript({
+  projectName,
   turnNavigation,
   workspaceTarget,
   workspace,
@@ -94,6 +96,7 @@ export function RemoteTranscript({
   openPastedTextPanel,
   ...terminal
 }: RemoteTerminalProps & {
+  projectName: (projectId: string, hostId?: string) => string | undefined
   turnNavigation: React.ComponentProps<typeof TranscriptView>['turnNavigation']
   workspaceTarget?: React.ComponentProps<typeof Composer>['workspaceTarget']
   workspace: RemoteWorkspace
@@ -305,7 +308,7 @@ export function RemoteTranscript({
       ? selection.captureVisit(hostId, sessionId, client)
       : null
   const directory: DraftDirectory = {
-    name: project?.name ?? 'No project',
+    name: projectName(projectId, hostId) ?? project?.name ?? 'No project',
     sessions: catalog && 'type' in catalog ? catalog.sessions : [],
     canStart: !!client && !!project,
     open: async (id) => {
@@ -343,6 +346,8 @@ export function RemoteTranscript({
         identity={identity}
         projectId={projectId}
         path={project.path}
+        projectless={isProjectlessPath(project.path, catalog?.projectlessRoot)}
+        restoreFocus={() => focusComposer.current?.()}
         initialWorktree={draftWorktree ?? undefined}
         incognitoId={draftIncognitoId ?? undefined}
         directory={directory}

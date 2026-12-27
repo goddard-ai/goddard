@@ -1,0 +1,1 @@
+- Restore the project picker and projectless greeting on new tasks in One, with folder and projectless actions on first launch.

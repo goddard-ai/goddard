@@ -42,6 +42,7 @@ export function ComposerProject({
   task,
   store,
   draft,
+  greeting = false,
   blocked,
   label,
   disableTemporary,
@@ -53,6 +54,7 @@ export function ComposerProject({
   task: AgentSession
   store: ProjectDraftStore
   draft: boolean
+  greeting?: boolean
   blocked: boolean
   label: string
   disableTemporary?: () => void
@@ -110,7 +112,7 @@ export function ComposerProject({
     return () => cancelAnimationFrame(frame)
   }, [open, locked])
   useEffect(() => {
-    if (!menu || !draft || locked || pending || open) return
+    if (greeting || !menu || !draft || locked || pending || open) return
     const binding: DraftShortcut = {
       client,
       projectId: task.project_id,
@@ -189,15 +191,21 @@ export function ComposerProject({
           <Tooltip.Trigger
             render={
               <Popover.Trigger
-                className={common.chip}
+                className={greeting ? styles.greeting : common.chip}
                 data-project="true"
                 disabled={locked || (pending && !open)}
                 aria-label={'Choose a project: ' + label}
               />
             }
           >
-            <PickerIcon icon={host ? 'server' : 'folder'} />
-            <span className={common.label}>{label}</span>
+            {greeting ? (
+              label
+            ) : (
+              <>
+                <PickerIcon icon={host ? 'server' : 'folder'} />
+                <span className={common.label}>{label}</span>
+              </>
+            )}
           </Tooltip.Trigger>
           <Tooltip.Popup className={common.tooltip}>
             {draft ? 'Choose a project (⌘N)' : 'Choose a project'}
@@ -206,7 +214,7 @@ export function ComposerProject({
         {open && (
           <Popover.Popup
             className={styles.panel}
-            side="top"
+            side={greeting ? 'bottom' : 'top'}
             align="start"
             sideOffset={6}
             aria-label="Projects"

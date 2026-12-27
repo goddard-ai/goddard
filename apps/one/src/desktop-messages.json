@@ -159,15 +159,60 @@
     "ja": "%{count} 日前",
     "zh-CN": "%{count} 天前"
   },
+  "project.no_project": {
+    "en": "Don't work in a project",
+    "ja": "プロジェクトを使用しない",
+    "zh-CN": "不使用项目"
+  },
   "project.no_project_name": {
     "en": "No project",
     "ja": "プロジェクトなし",
     "zh-CN": "无项目"
   },
+  "project.your_project": {
+    "en": "your project",
+    "ja": "あなたのプロジェクト",
+    "zh-CN": "你的项目"
+  },
   "activity.loading": {
     "en": "Loading…",
     "ja": "読み込み中…",
     "zh-CN": "正在加载…"
+  },
+  "onboarding.open_project_to_begin": {
+    "en": "Open a project to begin",
+    "ja": "プロジェクトを開いて始めましょう",
+    "zh-CN": "打开一个项目即可开始"
+  },
+  "onboarding.description": {
+    "en": "Goddard runs coding agents in folders you choose. Your code, sessions, and history stay on this computer",
+    "ja": "Goddard は選択したフォルダでコーディングエージェントを実行します。コード、タスク、履歴はこのコンピュータに保存されます",
+    "zh-CN": "Goddard 会在你选择的文件夹中运行编程智能体。代码、任务和历史记录都保留在这台电脑上"
+  },
+  "onboarding.web_description": {
+    "en": "Choose a path on the daemon host, or start without a project.",
+    "ja": "デーモンホスト上のパスを選ぶか、プロジェクトなしで開始してください。",
+    "zh-CN": "请选择守护进程主机上的路径，或在不使用项目的情况下开始。"
+  },
+  "onboarding.open_project_folder": {
+    "en": "Open project folder…",
+    "ja": "プロジェクトフォルダを開く…",
+    "zh-CN": "打开项目文件夹…"
+  },
+  "onboarding.what_should_we_build": {
+    "en": "What should we build?",
+    "ja": "何を作りましょうか？",
+    "zh-CN": "想构建什么？"
+  },
+  "onboarding.what_should_we_build_in": {
+    "en": "What should we build in ",
+    "ja": "",
+    "zh-CN": "想在 "
+  },
+  "onboarding.question_mark": {
+    "en": "?",
+    "ja": " で何を作りましょうか？",
+    "zh-CN": " 中构建什么？"
   },
   "common.copied": {
     "en": "Copied",

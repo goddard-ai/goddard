@@ -1,4 +1,4 @@
-import { providerMarks } from './provider-marks'
+import { goddardMark, providerMarks } from './provider-marks'
 
 const marks: Record<
   string,
@@ -11,14 +11,26 @@ const marks: Record<
       fillOpacity?: string
     }[]
   }
-> = providerMarks
+> = { ...providerMarks, goddard: goddardMark }
 
-export function ProviderMark({
+export function GoddardMark({ className }: { className: string }) {
+  return <Mark name="goddard" className={className} />
+}
+
+export function ProviderMark(props: {
+  name: keyof typeof providerMarks
+  className?: string
+  size?: number
+}) {
+  return <Mark {...props} />
+}
+
+function Mark({
   name,
   className,
   size,
 }: {
-  name: keyof typeof providerMarks
+  name: keyof typeof providerMarks | 'goddard'
   className?: string
   size?: number
 }) {

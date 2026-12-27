@@ -11,6 +11,7 @@ import {
   type AgentSession,
   type WakuClient,
 } from '@waku/client'
+import { NewTaskGreeting } from './new-task-greeting'
 import { Composer } from './composer'
 import { ModelOptions } from './model-options'
 import { NewTaskOptions } from './new-task-options'
@@ -35,6 +36,8 @@ export function RemoteDraftComposer({
   identity,
   projectId,
   path,
+  projectless,
+  restoreFocus,
   initialWorktree,
   incognitoId,
   directory,
@@ -51,6 +54,8 @@ export function RemoteDraftComposer({
   identity: object
   projectId: string
   path: string
+  projectless: boolean
+  restoreFocus: () => void
   initialWorktree?: DraftWorktree
   incognitoId?: string
   directory: DraftDirectory
@@ -179,7 +184,17 @@ export function RemoteDraftComposer({
     <>
       <header className="task-header">{draft.title}</header>
       <div className={styles.taskBody}>
-        <div className={styles.taskBody} />
+        <NewTaskGreeting
+          client={client}
+          task={draft}
+          store={store}
+          label={directory.name}
+          projectless={projectless}
+          blocked={!client?.connected || busy || moving || !!pending}
+          current={() => current() && !operation.current && !submissionBusy.current}
+          restoreFocus={restoreFocus}
+          onError={message => { if (message) setNotice(message) }}
+        />
         {controls}
         <NewTaskOptions
           draftTask={draft}

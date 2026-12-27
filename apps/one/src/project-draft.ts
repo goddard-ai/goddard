@@ -4,6 +4,27 @@ import type { createComposerDraftStore } from './composer-draft-store'
 
 export type ProjectDraftStore = ReturnType<typeof createComposerDraftStore>
 
+// Both project triggers can start a transfer. Serialize by draft slot on
+// its original host, including the async work before transferProjectDraft.
+const switching = new WeakMap<ProjectDraftStore, Set<string>>()
+
+export async function withDraftProjectSwitch(
+  store: ProjectDraftStore,
+  task: AgentSession,
+  change: () => Promise<void>,
+) {
+  const key = composerDraftTarget(task, task.project_id).id
+  const active = switching.get(store) ?? new Set<string>()
+  if (active.has(key)) return
+  switching.set(store, active)
+  active.add(key)
+  try {
+    await change()
+  } finally {
+    active.delete(key)
+  }
+}
+
 export function retargetDraft(task: AgentSession, projectId: string, git: boolean) {
   return {
     ...task,

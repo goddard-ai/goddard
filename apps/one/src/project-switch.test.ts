@@ -8,7 +8,7 @@ import {
   switchTaskProject,
   type ProjectSource,
 } from './project-switch'
-import { retargetDraft, transferProjectDraft } from './project-draft'
+import { retargetDraft, transferProjectDraft, withDraftProjectSwitch } from './project-draft'
 import { createComposerDraftStore } from './composer-draft-store'
 import { composerDraftTarget } from './composer-drafts'
 import { withWorkspaceUse } from './workspace-use'
@@ -208,4 +208,23 @@ test('private drafts stay private across hosts', async () => {
   await transferProjectDraft(source.store, task, destination.store, next, yes, yes)
   expect(destination.store.drafts['new-private:two:private']?.draft.text).toBe('private')
   expect([...source.writes, ...destination.writes]).toEqual([])
+})
+
+test('greeting and footer cannot transfer the same draft twice, and failed transfers unlock', async () => {
+  const { store } = await drafts()
+  const other = await drafts()
+  const task = newTask('one')
+  const actions: string[] = []
+  const change = (name: string) => async () => {
+    actions.push(name)
+  }
+  const first = withDraftProjectSwitch(store, task, async () => {
+    actions.push('greeting')
+    await withDraftProjectSwitch(store, newTask('one'), change('footer'))
+    await withDraftProjectSwitch(other.store, task, change('remote'))
+    throw new Error('offline')
+  })
+  await expect(first).rejects.toThrow('offline')
+  await withDraftProjectSwitch(store, task, change('retry'))
+  expect(actions).toEqual(['greeting', 'remote', 'retry'])
 })

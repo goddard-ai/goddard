@@ -13,8 +13,9 @@ import { TaskSwitcher } from './task-switcher'
 import { useDraftProjectSwitcher } from './draft-project-switcher'
 import { ProjectMenuContext } from './composer-project'
 import type { ProjectSource, ProjectOption } from './project-switch'
-import { retargetDraft, transferProjectDraft, type ProjectDraftStore } from './project-draft'
+import { retargetDraft, transferProjectDraft, withDraftProjectSwitch, type ProjectDraftStore } from './project-draft'
 import { peekRemoteDraftState, saveRemoteDraftState } from './remote-draft-state'
+import { NewTaskGreeting, OpenProjectGreeting } from './new-task-greeting'
 import { DraftSyncNotice } from './draft-sync-notice'
 import { invalidateCheckout } from './workspace-invalidation'
 import { branchBusy, changeComposerBranch } from './branch-choice'
@@ -3313,7 +3314,7 @@ function DesktopWorkspace() {
     return sources
   }
 
-  async function openProjectDraft(task: AgentSession, store: ProjectDraftStore, option: ProjectOption | null, current: () => boolean) {
+  async function switchDraftProject(task: AgentSession, store: ProjectDraftStore, option: ProjectOption | null, current: () => boolean) {
     const source = option?.source ?? projectSources().find((row) => !row.host)
     if (!source?.current() || preparedDrafts.current.has(task.id)) throw new Error('The project is unavailable.')
     const version = navigationVersion.current
@@ -6746,7 +6747,8 @@ function DesktopWorkspace() {
         shortcut: draftSwitcher.binding,
         sources: projectSources,
         add: () => setProjectPickerOpen(true),
-        openDraft: openProjectDraft,
+        openDraft: (task, store, option, current) =>
+          withDraftProjectSwitch(store, task, () => switchDraftProject(task, store, option, current)),
         moved: (task, { source: { host }, project }) => {
           if (host && remoteWorkspace) {
             void remoteWorkspace.catalogs.selection.select({
@@ -6800,6 +6802,7 @@ function DesktopWorkspace() {
       >
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
+            projectName={projectName}
             turnNavigation={{ owner: pageScope, handle: turnHandle }}
             workspaceTarget={remoteRow && !remoteRow.status ? composerWorkspace(remoteRow.task as AgentSession, false, remoteRow.target) : undefined}
             onReviewTurn={openTurnReview}
@@ -7513,28 +7516,45 @@ function DesktopWorkspace() {
               </>
             ) : selectedTask && draftTask?.id === selectedTask.id ? (
               <>
-                <div className="empty-title">New task</div>
-                {draftSyncCwd && connectedClient && !movingWorktree && (
-                  <DraftSyncNotice
-                    key={JSON.stringify([selectedTask.id, draftSyncCwd, selectedTask.workspace])}
-                    client={connectedClient}
-                    cwd={draftSyncCwd}
-                    taskId={selectedTask.id}
-                    daemon={daemonIdentity}
-                    planned={selectedTask.workspace?.kind === 'newWorktree' ? selectedTask.workspace : undefined}
-                    autoFetch={desktopPreferences.autoFetchRemotes}
-                    merge={desktopPreferences.syncWithMerge}
-                    running={terminals.some(item => item.cwd === draftSyncCwd && item.syncCommand &&
-                      item.backgroundCommand && !item.exited && !item.error)}
-                    current={() => selectedTaskRef.current === selectedTask &&
-                      connectedClientRef.current === connectedClient && !movingDraft.current &&
-                      !preparedDrafts.current.has(selectedTask.id)}
-                    notify={pushNotice}
-                    run={command => createTerminal(draftSyncCwd, selectedTask.id, false, {
-                      command, background: true, syncCommand: true,
-                    })}
-                  />
-                )}
+                <NewTaskGreeting
+                  key={selectedTask.id}
+                  client={connectedClient}
+                  task={selectedTask}
+                  store={drafts$}
+                  label={projectName(selectedTask.project_id)}
+                  projectless={projectlessProjects.some(project => project.id === selectedTask.project_id)}
+                  blocked={!connectedClient?.connected || movingWorktree ||
+                    preparedDrafts.current.has(selectedTask.id) || uncertainTaskIds.has(selectedTask.id)}
+                  current={() => selectedTaskRef.current === selectedTask && !movingDraft.current &&
+                    connectedClientRef.current === connectedClient && !!connectedClient?.connected &&
+                    !preparedDrafts.current.has(selectedTask.id)}
+                  restoreFocus={() => setComposerFocus(current => ({
+                    taskId: selectedTask.id, sequence: (current?.sequence ?? 0) + 1,
+                  }))}
+                  onError={message => { if (message) pushNotice(message) }}
+                >
+                  {draftSyncCwd && connectedClient && !movingWorktree && (
+                    <DraftSyncNotice
+                      key={JSON.stringify([selectedTask.id, draftSyncCwd, selectedTask.workspace])}
+                      client={connectedClient}
+                      cwd={draftSyncCwd}
+                      taskId={selectedTask.id}
+                      daemon={daemonIdentity}
+                      planned={selectedTask.workspace?.kind === 'newWorktree' ? selectedTask.workspace : undefined}
+                      autoFetch={desktopPreferences.autoFetchRemotes}
+                      merge={desktopPreferences.syncWithMerge}
+                      running={terminals.some(item => item.cwd === draftSyncCwd && item.syncCommand &&
+                        item.backgroundCommand && !item.exited && !item.error)}
+                      current={() => selectedTaskRef.current === selectedTask &&
+                        connectedClientRef.current === connectedClient && !movingDraft.current &&
+                        !preparedDrafts.current.has(selectedTask.id)}
+                      notify={pushNotice}
+                      run={command => createTerminal(draftSyncCwd, selectedTask.id, false, {
+                        command, background: true, syncCommand: true,
+                      })}
+                    />
+                  )}
+                </NewTaskGreeting>
                 {uncertainTaskIds.has(selectedTask.id) && (
                   <button
                     type="button"
@@ -7565,6 +7585,13 @@ function DesktopWorkspace() {
               ) : (
                 <div className="empty-title">Loading task…</div>
               )
+            ) : !focusedProject && connectedClient ? (
+              <OpenProjectGreeting
+                external={daemonConfig.kind === 'external'}
+                disabled={projectlessPending || !connectedClient.connected}
+                open={() => setProjectPickerOpen(true)}
+                withoutProject={() => void startProjectless(true)}
+              />
             ) : (
               <div className="empty-title">Select a task</div>
             )}

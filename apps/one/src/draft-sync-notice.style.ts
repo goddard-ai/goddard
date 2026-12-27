@@ -1,13 +1,6 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
-  slot: css({
-    display: 'flex',
-    height: '38px',
-    maxWidth: '100%',
-    marginTop: '-8px',
-    justifyContent: 'center',
-  }),
   strip: css({
     display: 'flex',
     alignItems: 'center',
